@@ -1,0 +1,1165 @@
+diff --git a/scad-modeler/rust/crates/scad-check/src/main.rs b/scad-modeler/rust/crates/scad-check/src/main.rs
+index 525b739..e237682 100644
+--- a/scad-modeler/rust/crates/scad-check/src/main.rs
++++ b/scad-modeler/rust/crates/scad-check/src/main.rs
+@@ -1,22 +1,23 @@
+ use clap::{Parser, Subcommand};
++use scad_checks::attachment;
+ use scad_checks::bore_reachability;
+ use scad_checks::check_connectivity;
+ use scad_checks::check_features;
+ use scad_checks::check_proportions;
++use scad_checks::check_relations;
+ use scad_checks::check_sensitivity;
+ use scad_checks::check_silhouette;
+ use scad_checks::check_topology;
++use scad_checks::collisions;
++use scad_checks::fasteners;
++use scad_checks::strength;
++use scad_checks::subfeature_overlap;
+ use scad_checks::{
+     acceptance, bore_candidates, check_assumptions, check_joint_graph, check_limits,
+     check_param_context, check_plan, check_rules, check_service_envelope, check_stackup,
+     dependencies, dimensions, env_gate, incidents, intake, margin_provenance, scad_lint,
+     stl_extent, validation_log,
+ };
+-use scad_checks::attachment;
+-use scad_checks::subfeature_overlap;
+-use scad_checks::strength;
+-use scad_checks::collisions;
+-use scad_checks::check_relations;
+ use scad_core::{ExitMap, Outcome};
+ use std::ffi::OsString;
+ use std::path::PathBuf;
+@@ -210,6 +211,14 @@ enum Command {
+         loads: PathBuf,
+         stls: Vec<PathBuf>,
+     },
++    /// Validate declared fastener paths through positioned assembly meshes.
++    CheckFasteners {
++        #[arg(long, default_value = ".")]
++        project_dir: PathBuf,
++        #[arg(long, default_value = "fasteners.json")]
++        fasteners: PathBuf,
++        stls: Vec<PathBuf>,
++    },
+     /// Check positioned meshes for interference and minimum clearance.
+     CheckCollisions {
+         #[arg(long, default_value_t = 0.0)]
+@@ -848,6 +857,7 @@ fn run(cli: Cli) -> CliOutput {
+                 ("check-attachment", attachment::EXIT_MAP),
+                 ("check-subfeature-overlap", subfeature_overlap::EXIT_MAP),
+                 ("check-strength", strength::EXIT_MAP),
++                ("check-fasteners", fasteners::EXIT_MAP),
+                 ("check-collisions", collisions::EXIT_MAP),
+                 ("check-relations", check_relations::EXIT_MAP),
+                 ("env-gate", env_gate::EXIT_MAP),
+@@ -1143,6 +1153,14 @@ fn run(cli: Cli) -> CliOutput {
+             check_stackup::run(&project_dir, &stackup),
+             check_stackup::EXIT_MAP,
+         ),
++        Command::CheckFasteners {
++            project_dir,
++            fasteners: file,
++            stls,
++        } => CliOutput::from_outcome(
++            fasteners::run(&project_dir, &file, &stls),
++            fasteners::EXIT_MAP,
++        ),
+     }
+ }
+ 
+@@ -1172,9 +1190,9 @@ fn main() {
+ #[cfg(test)]
+ mod tests {
+     use super::{
+-        CHECK_PLAN_HELP, CHECK_PLAN_USAGE, CheckPlanArgs, CliOutput, VALIDATION_LOG_HELP,
+-        VALIDATION_LOG_USAGE, check_plan_cli, parse_check_plan_args, parse_validation_log_args,
+-        validation_log_cli,
++        check_plan_cli, parse_check_plan_args, parse_validation_log_args, validation_log_cli,
++        CheckPlanArgs, CliOutput, CHECK_PLAN_HELP, CHECK_PLAN_USAGE, VALIDATION_LOG_HELP,
++        VALIDATION_LOG_USAGE,
+     };
+     use std::ffi::OsString;
+     use std::path::PathBuf;
+@@ -1350,11 +1368,9 @@ mod tests {
+         assert!(std::fs::write(&path, [0xff]).is_ok());
+         let output = check_plan_cli(&args(&["--plan", path.to_str().unwrap_or_default()]));
+         assert!(output.stdout.is_empty());
+-        assert!(
+-            output
+-                .stderr
+-                .starts_with("check_plan.py: error: could not read plan file:")
+-        );
++        assert!(output
++            .stderr
++            .starts_with("check_plan.py: error: could not read plan file:"));
+         assert_eq!(output.exit_code, 1);
+         let _ = std::fs::remove_file(path);
+     }
+@@ -1371,11 +1387,9 @@ mod tests {
+         let layout_arg = layout.to_str().unwrap_or_default();
+         let output = check_plan_cli(&args(&["--plan", plan_arg, "--layout", layout_arg]));
+         assert!(output.stdout.is_empty());
+-        assert!(
+-            output
+-                .stderr
+-                .starts_with("check_plan.py: error: could not read layout file:")
+-        );
++        assert!(output
++            .stderr
++            .starts_with("check_plan.py: error: could not read layout file:"));
+         assert_eq!(output.exit_code, 1);
+         let _ = std::fs::remove_file(plan);
+         let _ = std::fs::remove_file(layout);
+diff --git a/scad-modeler/rust/crates/scad-checks/src/lib.rs b/scad-modeler/rust/crates/scad-checks/src/lib.rs
+index 2aaeaf1..df19d1f 100644
+--- a/scad-modeler/rust/crates/scad-checks/src/lib.rs
++++ b/scad-modeler/rust/crates/scad-checks/src/lib.rs
+@@ -34,3 +34,4 @@ pub mod check_silhouette;
+ mod volume_formula;
+ pub mod bore_reachability;
+ pub mod strength;
++pub mod fasteners;
+diff --git a/scad-modeler/scripts/_engine.py b/scad-modeler/scripts/_engine.py
+index 03ff71a..4d2a26f 100644
+--- a/scad-modeler/scripts/_engine.py
++++ b/scad-modeler/scripts/_engine.py
+@@ -11,7 +11,7 @@ from pathlib import Path
+ 
+ SCRIPTS = Path(__file__).resolve().parent
+ SKILL_ROOT = SCRIPTS.parent
+-RUST_READY = frozenset({"acceptance", "bore_candidates", "check_assumptions", "check_attachment", "check_bore_reachability", "check_collisions", "check_connectivity", "check_dependencies", "check_dimensions", "check_features", "check_intake", "check_joint_graph", "check_limits", "check_margin_provenance", "check_param_context", "check_plan", "check_proportions", "check_relations", "check_rules", "check_scad_lint", "check_sensitivity", "check_service_envelope", "check_silhouette", "check_stackup", "check_strength", "check_subfeature_overlap", "check_topology", "env_gate", "incidents", "stl_extent", "validation_log"})
++RUST_READY = frozenset({"acceptance", "bore_candidates", "check_assumptions", "check_attachment", "check_bore_reachability", "check_collisions", "check_connectivity", "check_dependencies", "check_dimensions", "check_features", "check_fasteners", "check_intake", "check_joint_graph", "check_limits", "check_margin_provenance", "check_param_context", "check_plan", "check_proportions", "check_relations", "check_rules", "check_scad_lint", "check_sensitivity", "check_service_envelope", "check_silhouette", "check_stackup", "check_strength", "check_subfeature_overlap", "check_topology", "env_gate", "incidents", "stl_extent", "validation_log"})
+ # F0-06 pilot only: this checker is read-only. Keep shadow execution off for
+ # commands that may write files, logs, locks, or generated outputs.
+ DIFF_SAFE = frozenset({"bore_candidates", "check_assumptions", "check_bore_reachability", "check_dependencies", "check_dimensions", "check_features", "check_intake", "check_joint_graph", "check_margin_provenance", "check_param_context", "check_plan", "check_proportions", "check_relations", "check_scad_lint", "check_sensitivity", "check_service_envelope", "check_silhouette", "check_stackup", "check_strength", "check_topology", "stl_extent"})
+diff --git a/scad-modeler/tests/diff/run_diff.py b/scad-modeler/tests/diff/run_diff.py
+index f1b2313..73a2afd 100644
+--- a/scad-modeler/tests/diff/run_diff.py
++++ b/scad-modeler/tests/diff/run_diff.py
+@@ -800,7 +800,6 @@ def relations_cases():
+         relation("symmetric", "arm_r", "arm_l", **x_plane),
+         relation("symmetric", "arm_r", "arm_bad", **x_plane),
+     ]
+-
+     def case(name, relations, code):
+         source = json.dumps({"relations": relations})
+         return name, args, {**positioned, "relations.json": source}, code
+@@ -817,8 +816,58 @@ def relations_cases():
+     ]
+ 
+ 
++def fastener_cases():
++    cases = []
++    for fixture_name, head_hole, expected in (
++        ("fasteners_pass", True, 0),
++        ("fasteners_head_cross_fail", False, 3),
++    ):
++        fixture = SKILL / "tests/fixtures" / fixture_name
++        files = {"fasteners.json": (fixture / "fasteners.json").read_bytes()}
++        with tempfile.TemporaryDirectory(prefix="scad-fasteners-fixture-") as temporary:
++            root = Path(temporary)
++            for name in ("block", "cover"):
++                source = fixture / f"{name}.scad"
++                args = [os.environ.get("OPENSCAD", "openscad"), "--backend=Manifold", "--render"]
++                if name == "cover" and head_hole:
++                    args += ["-D", "HEAD_HOLE=true"]
++                target = root / f"{name}.stl"
++                subprocess.run([*args, "-o", str(target), str(source)], check=True,
++                               capture_output=True, timeout=120)
++                files[target.name] = target.read_bytes()
++        cases.append((fixture_name, ("--fasteners", "fasteners.json", "block.stl", "cover.stl"), files, expected))
++    mount_fixture = SKILL / "tests/fixtures/fasteners_mount"
++    def mount_case(name, reliefs, holes, extra, json_path, expected, covered_ok=False):
++        with tempfile.TemporaryDirectory(prefix="scad-fasteners-mount-") as temporary:
++            subprocess.run([sys.executable, str(mount_fixture / "make_stls.py"), temporary,
++                            str(int(reliefs)), str(int(holes)), str(int(extra))],
++                           check=True, timeout=120)
++            files = {f"{part}.stl": (Path(temporary) / f"{part}.stl").read_bytes()
++                     for part in ("plate", "leg")}
++        declaration = json.loads((SKILL / "tests/fixtures" / json_path).read_text(encoding="utf-8"))
++        if covered_ok:
++            declaration["mounts"][0]["covered_ok"] = [[30, 20, 10]]
++        files["fasteners.json"] = json.dumps(declaration)
++        return (name, ("--fasteners", "fasteners.json", "plate.stl", "leg.stl"), files, expected)
++
++    cases.extend([
++        mount_case("fasteners_mount_no_reliefs", False, True, False,
++                   "fasteners_mount/fasteners_full.json", 3),
++        mount_case("fasteners_mount_reliefs", True, True, False,
++                   "fasteners_mount/fasteners_full.json", 0),
++        mount_case("fasteners_mount_unfastened_fail", True, False, False,
++                   "fasteners_mount_unfastened_fail/fasteners.json", 3),
++        mount_case("fasteners_mount_covers_host_hole_fail", True, True, True,
++                   "fasteners_mount/fasteners_full.json", 3),
++        mount_case("fasteners_mount_covers_host_hole_allowed", True, True, True,
++                   "fasteners_mount/fasteners_full.json", 0, covered_ok=True),
++    ])
++    return cases
++
++
+ CHECKERS = {
+     "check_relations": ("F3", "check-relations", relations_cases),
++    "check_fasteners": ("F4", "check-fasteners", fastener_cases),
+     "check_strength": ("F3", "check-strength", strength_cases),
+     "check_subfeature_overlap": ("F3", "check-subfeature-overlap", subfeature_overlap_cases),
+     "check_attachment": ("F3", "check-attachment", attachment_cases),
+@@ -858,7 +907,7 @@ CHECKER_ORACLE_CONTRACTS = {
+         "check_margin_provenance", "check_param_context", "check_plan", "check_rules",
+         "check_scad_lint", "check_service_envelope", "check_stackup", "check_connectivity",
+         "check_features", "check_proportions", "check_sensitivity", "check_silhouette",
+-        "check_topology", "check_relations",
++        "check_topology", "check_relations", "check_fasteners",
+     )
+ }
+ 
+diff --git a/scad-modeler/tests/diff/semantic_mutants_rust.tsv b/scad-modeler/tests/diff/semantic_mutants_rust.tsv
+index 0855174..7cb6c58 100644
+--- a/scad-modeler/tests/diff/semantic_mutants_rust.tsv
++++ b/scad-modeler/tests/diff/semantic_mutants_rust.tsv
+@@ -47,3 +47,12 @@ strength_my_only	check_strength	crates/scad-checks/src/strength.rs	let mx = dot(
+ strength_grid_depth	check_strength	crates/scad-checks/src/strength.rs	while hi - lo > 0.01 {	while hi - lo > 0.3 {	p27_strength
+ collisions_touch_missed	check_collisions	crates/scad-checks/src/collisions.rs	Ok(distance) if distance <= touch_tolerance	Ok(distance) if distance < 0.0	collisions_candidate_touch
+ relations_ignore_symmetry	check_relations	crates/scad-checks/src/check_relations.rs	if dev > tol {	if dev > tol + 1e9 {	relations_declared
++fasteners_no_head	check_fasteners	crates/scad-checks/src/fasteners.rs	test(samples(-f.hh, -0.05), f.hd / 2., "head blocked");	// omit head cylinder check	fasteners_head_cross_fail
++fasteners_no_seat	check_fasteners	crates/scad-checks/src/fasteners.rs	if !f.external && !contains(parts, &ring(add(f.s, mul(f.ax, 0.3)), f.ax, sr)) {	if false {	fasteners_empty_space
++fasteners_no_purchased	check_fasteners	crates/scad-checks/src/fasteners.rs	for (name, defs) in &purchased {	for (name, defs) in std::iter::empty::<(&String, &Value)>() {	fasteners_purchased
++fasteners_instances_dropped	check_fasteners	crates/scad-checks/src/fasteners.rs	for instance in &instances {	for instance in std::iter::empty::<Value>() {	p27_fasteners
++fasteners_bite_half_d	check_fasteners	crates/scad-checks/src/fasteners.rs	((f.d - p) / 2. + 0.04 * f.d).min(f.d / 2. - 0.01)	f.d / 2.	p27_fasteners
++fasteners_bite_044	check_fasteners	crates/scad-checks/src/fasteners.rs	((f.d - p) / 2. + 0.04 * f.d).min(f.d / 2. - 0.01)	0.44 * f.d	p27_fasteners
++fasteners_watertight_strict	check_fasteners	crates/scad-checks/src/fasteners.rs	if leaky(&mesh) {	if !mesh.topology().is_watertight {	p27_fasteners
++fasteners_no_leak_check	check_fasteners	crates/scad-checks/src/fasteners.rs	if leaky(&mesh) {	if false {	p27_fasteners
++fasteners_no_host_hole_check	check_fasteners	crates/scad-checks/src/fasteners.rs	for point in covered_host_holes(mount, &parts) {	for point in std::iter::empty::<Point>() {	fasteners_mount_covers_host_hole_fail
+diff --git a/scad-modeler/tests/diff/stub_mutants_rust.tsv b/scad-modeler/tests/diff/stub_mutants_rust.tsv
+index 133ba65..c149124 100644
+--- a/scad-modeler/tests/diff/stub_mutants_rust.tsv
++++ b/scad-modeler/tests/diff/stub_mutants_rust.tsv
+@@ -1,3 +1,4 @@
+ incidents	incidents_document
+ bore_candidates	bore_candidates_taper	bore_candidates
+ stl_extent	stl_extent_encodings
++check_fasteners	fasteners_head_cross_fail
+diff --git a/scad-modeler/rust/crates/scad-checks/src/fasteners.rs b/scad-modeler/rust/crates/scad-checks/src/fasteners.rs
+new file mode 100644
+index 0000000..59c244e
+--- /dev/null
++++ b/scad-modeler/rust/crates/scad-checks/src/fasteners.rs
+@@ -0,0 +1,917 @@
++//! Validate declared fastener paths through positioned assembly meshes.
++use scad_core::{ExitMap, Outcome, Verdict};
++use scad_mesh::{
++    sampling::{sample_surface_even_seed_zero, sample_surface_seed_zero},
++    Containment, Mesh, Point,
++};
++use serde_json::Value;
++use std::collections::{BTreeMap, HashMap, VecDeque};
++use std::{
++    fs,
++    path::{Path, PathBuf},
++    process::Command,
++};
++
++pub const EXIT_MAP: ExitMap = ExitMap {
++    pass: 0,
++    fail: 3,
++    degraded: None,
++    usage: 2,
++    extra: &[],
++};
++const COARSE: &[(f64, f64)] = &[
++    (1.6, 0.35),
++    (2., 0.4),
++    (2.5, 0.45),
++    (3., 0.5),
++    (3.5, 0.6),
++    (4., 0.7),
++    (5., 0.8),
++    (6., 1.),
++    (8., 1.25),
++    (10., 1.5),
++    (12., 1.75),
++    (14., 2.),
++    (16., 2.),
++    (18., 2.5),
++    (20., 2.5),
++    (22., 2.5),
++    (24., 3.),
++    (27., 3.),
++    (30., 3.5),
++    (33., 3.5),
++    (36., 4.),
++];
++fn add(a: Point, b: Point) -> Point {
++    std::array::from_fn(|i| a[i] + b[i])
++}
++fn sub(a: Point, b: Point) -> Point {
++    std::array::from_fn(|i| a[i] - b[i])
++}
++fn mul(a: Point, s: f64) -> Point {
++    a.map(|x| x * s)
++}
++fn dot(a: Point, b: Point) -> f64 {
++    a.into_iter().zip(b).map(|(x, y)| x * y).sum()
++}
++fn norm(a: Point) -> f64 {
++    dot(a, a).sqrt()
++}
++fn unit(a: Point) -> Option<Point> {
++    let n = norm(a);
++    (n.is_finite() && n > 1e-12).then(|| mul(a, 1. / n))
++}
++fn cross(a: Point, b: Point) -> Point {
++    [
++        a[1] * b[2] - a[2] * b[1],
++        a[2] * b[0] - a[0] * b[2],
++        a[0] * b[1] - a[1] * b[0],
++    ]
++}
++fn ring(c: Point, ax: Point, r: f64) -> Vec<Point> {
++    let u = unit(cross(
++        ax,
++        if ax[2].abs() < 0.9 {
++            [0., 0., 1.]
++        } else {
++            [1., 0., 0.]
++        },
++    ))
++    .unwrap_or([1., 0., 0.]);
++    let v = cross(ax, u);
++    if r == 0. {
++        return vec![c];
++    }
++    (0..12)
++        .map(|i| {
++            let t = std::f64::consts::TAU * i as f64 / 12.;
++            add(c, add(mul(u, r * t.cos()), mul(v, r * t.sin())))
++        })
++        .collect()
++}
++fn samples(a: f64, b: f64) -> Vec<f64> {
++    if b <= a {
++        return vec![];
++    }
++    let n = (((b - a) / 0.5).ceil() as usize + 1).max(2);
++    (0..n)
++        .map(|i| a + (b - a) * i as f64 / (n - 1) as f64)
++        .collect()
++}
++fn num(v: &Value) -> Option<f64> {
++    v.as_f64()
++        .or_else(|| v.as_str()?.parse().ok())
++        .filter(|x| x.is_finite())
++}
++fn vec3(v: &Value) -> Option<Point> {
++    let a = v.as_array()?;
++    if a.len() != 3 {
++        return None;
++    }
++    Some([num(&a[0])?, num(&a[1])?, num(&a[2])?])
++}
++struct Part {
++    name: String,
++    mesh: Mesh,
++    index: Containment,
++}
++fn pyname(path: &Path) -> String {
++    path.file_stem()
++        .unwrap_or_default()
++        .to_string_lossy()
++        .to_string()
++}
++#[derive(Clone)]
++struct F {
++    name: String,
++    s: Point,
++    ax: Point,
++    d: f64,
++    l: f64,
++    hd: f64,
++    hh: f64,
++    tf: f64,
++    bf: f64,
++    acc: f64,
++    into: Option<String>,
++    external: bool,
++    pitch: Option<f64>,
++}
++fn parse_f(v: &Value, i: usize) -> Result<F, String> {
++    let name = v["name"]
++        .as_str()
++        .ok_or_else(|| format!("fastener #{i}: missing name"))?
++        .to_owned();
++    let s = vec3(&v["start"])
++        .ok_or_else(|| format!("{name}: start must have three finite coordinates"))?;
++    let ax = unit(
++        vec3(&v["axis"])
++            .ok_or_else(|| format!("{name}: axis must have three finite coordinates"))?,
++    )
++    .ok_or_else(|| format!("{name}: axis must be nonzero"))?;
++    let d = num(&v["d"])
++        .filter(|x| *x > 0.)
++        .ok_or_else(|| format!("{name}: d must be positive"))?;
++    let l = num(&v["length"])
++        .filter(|x| *x >= 0.)
++        .ok_or_else(|| format!("{name}: length must be nonnegative"))?;
++    let get = |k: &str, default: f64| {
++        if v.get(k).is_some() {
++            num(&v[k]).unwrap_or(f64::NAN)
++        } else {
++            default
++        }
++    };
++    let hd = get("head_d", 1.8 * d);
++    let hh = get("head_h", 0.7 * d);
++    let tf = get("thread_from", 0.);
++    let bf = get("bite_from", tf);
++    let acc = get("access_mm", 0.);
++    if [hd, hh, tf, bf, acc]
++        .iter()
++        .any(|x| !x.is_finite() || *x < 0.)
++    {
++        return Err(format!("{name}: dimensions must be finite and nonnegative"));
++    }
++    Ok(F {
++        name,
++        s,
++        ax,
++        d,
++        l,
++        hd,
++        hh,
++        tf,
++        bf,
++        acc,
++        into: v["into"].as_str().map(str::to_owned),
++        external: v["seat_external"]
++            .as_str()
++            .is_some_and(|s| !s.trim().is_empty()),
++        pitch: v.get("pitch").and_then(num),
++    })
++}
++fn bite(f: &F) -> f64 {
++    let p = f.pitch.unwrap_or_else(|| {
++        COARSE
++            .iter()
++            .min_by(|a, b| (a.0 - f.d).abs().total_cmp(&(b.0 - f.d).abs()))
++            .map_or(0.45, |x| x.1)
++    });
++    ((f.d - p) / 2. + 0.04 * f.d).min(f.d / 2. - 0.01)
++}
++fn contains(parts: &[Part], points: &[Point]) -> bool {
++    parts
++        .iter()
++        .any(|m| points.iter().any(|p| m.index.contains(*p)))
++}
++fn hits(parts: &[Part], points: &[Point]) -> Vec<String> {
++    let mut h = parts
++        .iter()
++        .filter(|m| points.iter().any(|p| m.index.contains(*p)))
++        .map(|m| m.name.clone())
++        .collect::<Vec<_>>();
++    h.sort();
++    h
++}
++fn fastener_errors(f: &F, parts: &[Part]) -> Vec<String> {
++    let mut e = Vec::new();
++    let mut seen = std::collections::BTreeSet::new();
++    let mut test = |ts: Vec<f64>, r: f64, label: &str| {
++        for t in ts {
++            let h = hits(parts, &ring(add(f.s, mul(f.ax, t)), f.ax, r));
++            if !h.is_empty() {
++                let msg = format!("{label} at {t:+0.1} mm (r {r:0.2}) by {}", h.join(", "));
++                if seen.insert(label.to_string()) {
++                    e.push(msg)
++                }
++            }
++        }
++    };
++    test(samples(-f.hh, -0.05), f.hd / 2., "head blocked");
++    test(
++        samples(-f.hh - f.acc, -f.hh - 0.05),
++        f.hd / 2.,
++        "tool access blocked",
++    );
++    test(samples(0.05, f.tf - 0.05), f.d / 2., "shank blocked");
++    test(samples(f.tf + 0.05, f.l), 0.35 * f.d, "no pilot");
++    let sr = (f.d / 2. + f.hd / 2.) / 2. + 0.15;
++    if !f.external && !contains(parts, &ring(add(f.s, mul(f.ax, 0.3)), f.ax, sr)) {
++        e.push(format!(
++            "head seats on nothing at +0.3 mm (r {sr:0.2}) -- no part under the head"
++        ));
++    }
++    if !samples(0.3, f.l)
++        .iter()
++        .any(|t| contains(parts, &ring(add(f.s, mul(f.ax, *t)), f.ax, f.d / 2. + 0.6)))
++    {
++        e.push(format!(
++            "shank passes through no part (r {:0.2}) -- the screw is in empty space",
++            f.d / 2. + 0.6
++        ));
++    }
++    if let Some(into) = &f.into {
++        let targets: Vec<_> = parts
++            .iter()
++            .filter(|m| m.name.eq_ignore_ascii_case(into))
++            .collect();
++        if targets.is_empty() {
++            e.push(format!("'into' part '{into}' matches no positioned STL"))
++        } else {
++            for t in samples(f.bf + 0.3, f.l - 0.3) {
++                if !targets.iter().any(|m| {
++                    ring(add(f.s, mul(f.ax, t)), f.ax, bite(f))
++                        .iter()
++                        .all(|p| m.index.contains(*p))
++                }) {
++                    let msg = format!(
++                        "no thread material at {t:+0.1} mm (r {:0.2}, pilot over {:0.2}) in {into}",
++                        bite(f),
++                        2. * bite(f)
++                    );
++                    if seen.insert("no thread material".into()) {
++                        e.push(msg)
++                    }
++                }
++            }
++        }
++    }
++    e
++}
++fn mount_count(m: &Value, fs: &[F], parts: &[Part]) -> Option<usize> {
++    let part_name = m["part"].as_str()?;
++    let host = m["on"].as_str()?;
++    let matches: Vec<_> = parts
++        .iter()
++        .filter(|p| p.name.eq_ignore_ascii_case(part_name))
++        .collect();
++    if matches.is_empty() {
++        return None;
++    }
++    Some(
++        fs.iter()
++            .filter(|f| {
++                if !f
++                    .into
++                    .as_deref()
++                    .is_some_and(|name| name.eq_ignore_ascii_case(host))
++                {
++                    return false;
++                }
++                let radius = f.d / 2. + 0.75;
++                samples(0.05, f.l).iter().any(|t| {
++                    let points = ring(add(f.s, mul(f.ax, *t)), f.ax, radius);
++                    matches
++                        .iter()
++                        .any(|p| points.iter().any(|point| p.index.contains(*point)))
++                })
++            })
++            .count(),
++    )
++}
++
++fn covered_host_holes(m: &Value, parts: &[Part]) -> Vec<Point> {
++    let Some(part_name) = m["part"].as_str() else {
++        return Vec::new();
++    };
++    let Some(host_name) = m["on"].as_str() else {
++        return Vec::new();
++    };
++    let mut part_matches = parts
++        .iter()
++        .filter(|p| p.name.eq_ignore_ascii_case(part_name));
++    let Some(part) = part_matches.next() else {
++        return Vec::new();
++    };
++    if part_matches.next().is_some() {
++        return Vec::new();
++    }
++    let hosts: Vec<_> = parts
++        .iter()
++        .filter(|p| p.name.eq_ignore_ascii_case(host_name))
++        .collect();
++    if hosts.is_empty() {
++        return Vec::new();
++    }
++    let samples = sample_surface_even_seed_zero(&part.mesh, 20_000);
++    if samples.is_empty() {
++        return Vec::new();
++    }
++    let normals: Vec<_> = part
++        .mesh
++        .faces
++        .iter()
++        .map(|face| {
++            let a = part.mesh.vertices[face[0] as usize];
++            let b = part.mesh.vertices[face[1] as usize];
++            let c = part.mesh.vertices[face[2] as usize];
++            unit(cross(sub(b, a), sub(c, a))).unwrap_or([0.; 3])
++        })
++        .collect();
++    let initial_touches: Vec<_> = samples
++        .iter()
++        .map(|sample| {
++            let n = normals.get(sample.face).copied().unwrap_or([0.; 3]);
++            let q = add(sample.point, mul(n, 0.3));
++            (hosts.iter().any(|h| h.index.contains(q)), n)
++        })
++        .collect();
++    let mut plane_counts: BTreeMap<([i64; 3], i64), usize> = BTreeMap::new();
++    for (sample, (touch, n)) in samples.iter().zip(&initial_touches) {
++        if *touch {
++            let key = (
++                n.map(|x| (x * 1000.).round() as i64),
++                (dot(*n, sample.point) * 10.).round() as i64,
++            );
++            *plane_counts.entry(key).or_default() += 1;
++        }
++    }
++    let Some(((normal_key, offset_key), _)) =
++        plane_counts.into_iter().max_by_key(|(_, count)| *count)
++    else {
++        return Vec::new();
++    };
++    let normal = normal_key.map(|x| x as f64 / 1000.);
++    let offset = offset_key as f64 / 10.;
++    let face_on: Vec<_> = part
++        .mesh
++        .faces
++        .iter()
++        .enumerate()
++        .filter_map(|(i, face)| {
++            let n = normals[i];
++            let centre = mul(
++                add(
++                    add(
++                        part.mesh.vertices[face[0] as usize],
++                        part.mesh.vertices[face[1] as usize],
++                    ),
++                    part.mesh.vertices[face[2] as usize],
++                ),
++                1. / 3.,
++            );
++            (dot(n, normal) > 0.999 && (dot(centre, normal) - offset).abs() < 0.1)
++                .then_some((i, *face))
++        })
++        .collect();
++    let area: f64 = face_on
++        .iter()
++        .map(|(_, face)| {
++            let a = part.mesh.vertices[face[0] as usize];
++            let b = part.mesh.vertices[face[1] as usize];
++            let c = part.mesh.vertices[face[2] as usize];
++            norm(cross(sub(b, a), sub(c, a))) / 2.
++        })
++        .sum();
++    let mut surface = samples
++        .iter()
++        .map(|sample| {
++            (
++                sample.point,
++                normals.get(sample.face).copied().unwrap_or([0.; 3]),
++            )
++        })
++        .collect::<Vec<_>>();
++    if !face_on.is_empty() && area.is_finite() {
++        let submesh = Mesh {
++            vertices: part.mesh.vertices.clone(),
++            faces: face_on.iter().map(|(_, face)| *face).collect(),
++        };
++        let count = 4usize
++            .saturating_mul(area.ceil() as usize)
++            .clamp(20_000, 400_000);
++        let subnormals: Vec<_> = submesh
++            .faces
++            .iter()
++            .map(|face| {
++                let a = submesh.vertices[face[0] as usize];
++                let b = submesh.vertices[face[1] as usize];
++                let c = submesh.vertices[face[2] as usize];
++                unit(cross(sub(b, a), sub(c, a))).unwrap_or([0.; 3])
++            })
++            .collect();
++        surface.extend(
++            sample_surface_seed_zero(&submesh, count)
++                .into_iter()
++                .map(|p| (p, subnormals.first().copied().unwrap_or([0.; 3]))),
++        );
++    }
++    let touches: Vec<_> = surface
++        .iter()
++        .map(|(point, n)| {
++            let q = add(*point, mul(*n, 0.3));
++            hosts.iter().any(|h| h.index.contains(q))
++        })
++        .collect();
++    let mut candidates = Vec::new();
++    for ((point, n), touch) in surface.iter().zip(&touches) {
++        if !touch && dot(*n, normal) > 0.999 && (dot(normal, *point) - offset).abs() < 0.1 {
++            candidates.push(*point);
++        }
++    }
++    let mut unique = std::collections::HashSet::new();
++    let candidates: Vec<_> = candidates
++        .into_iter()
++        .filter(|point| unique.insert(point.map(|x| (x / 0.5).round_ties_even() as i64)))
++        .collect();
++    let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
++    for (i, p) in candidates.iter().enumerate() {
++        grid.entry(p.map(|x| (x / 1.5).floor() as i64))
++            .or_default()
++            .push(i);
++    }
++    let mut visited = vec![false; candidates.len()];
++    let mut holes = Vec::new();
++    for seed in 0..candidates.len() {
++        if visited[seed] {
++            continue;
++        }
++        visited[seed] = true;
++        let mut todo = VecDeque::from([seed]);
++        let mut cluster = Vec::new();
++        while let Some(i) = todo.pop_front() {
++            cluster.push(candidates[i]);
++            let cell = candidates[i].map(|x| (x / 1.5).floor() as i64);
++            for dx in -1..=1 {
++                for dy in -1..=1 {
++                    for dz in -1..=1 {
++                        if let Some(neighbors) =
++                            grid.get(&[cell[0] + dx, cell[1] + dy, cell[2] + dz])
++                        {
++                            for &j in neighbors {
++                                if !visited[j] && norm(sub(candidates[i], candidates[j])) <= 1.5 {
++                                    visited[j] = true;
++                                    todo.push_back(j);
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        if cluster.len() < 3 {
++            continue;
++        }
++        let low: Point = std::array::from_fn(|axis| {
++            cluster
++                .iter()
++                .map(|p| p[axis])
++                .fold(f64::INFINITY, f64::min)
++        });
++        let high: Point = std::array::from_fn(|axis| {
++            cluster
++                .iter()
++                .map(|p| p[axis])
++                .fold(f64::NEG_INFINITY, f64::max)
++        });
++        if (0..3).any(|axis| high[axis] - low[axis] > 20.) {
++            continue;
++        }
++        let centre = mul(
++            cluster.iter().copied().fold([0.; 3], add),
++            1. / cluster.len() as f64,
++        );
++        let q = add(centre, mul(normal, 0.3));
++        if hosts
++            .iter()
++            .any(|h| h.index.contains(add(q, mul(normal, 1.))))
++        {
++            continue;
++        }
++        let surrounded = [3., 6., 10.].into_iter().any(|radius| {
++            let ring_points = ring(q, normal, radius);
++            ring_points
++                .iter()
++                .filter(|point| hosts.iter().any(|h| h.index.contains(**point)))
++                .count() as f64
++                / ring_points.len() as f64
++                > 0.9
++        });
++        if surrounded {
++            holes.push(centre);
++        }
++    }
++    let ok: Vec<_> = m["covered_ok"]
++        .as_array()
++        .into_iter()
++        .flatten()
++        .filter_map(vec3)
++        .collect();
++    holes
++        .into_iter()
++        .filter(|point| ok.iter().all(|allow| norm(sub(*point, *allow)) >= 3.))
++        .collect()
++}
++fn segdist(p: Point, q: Point, x: Point, y: Point) -> f64 {
++    let d1 = sub(q, p);
++    let d2 = sub(y, x);
++    let r = sub(p, x);
++    let a = dot(d1, d1);
++    let ee = dot(d2, d2);
++    let ff = dot(d2, r);
++    let c = dot(d1, r);
++    let b = dot(d1, d2);
++    if a <= 1e-12 && ee <= 1e-12 {
++        return norm(r);
++    }
++    if a <= 1e-12 {
++        return norm(sub(p, add(x, mul(d2, (ff / ee).clamp(0., 1.)))));
++    }
++    if ee <= 1e-12 {
++        return norm(sub(x, add(p, mul(d1, (-c / a).clamp(0., 1.)))));
++    }
++    let den = a * ee - b * b;
++    let mut s = if den > 1e-12 {
++        ((b * ff - c * ee) / den).clamp(0., 1.)
++    } else {
++        0.
++    };
++    let mut t = (b * s + ff) / ee;
++    if t < 0. {
++        t = 0.;
++        s = (-c / a).clamp(0., 1.)
++    } else if t > 1. {
++        t = 1.;
++        s = ((b - c) / a).clamp(0., 1.)
++    }
++    norm(sub(add(p, mul(d1, s)), add(x, mul(d2, t))))
++}
++fn crossing(fs: &[F], i: usize, j: usize) -> Option<f64> {
++    let (a, b) = (&fs[i], &fs[j]);
++    let ca = [
++        (sub(a.s, mul(a.ax, a.hh)), a.s, a.hd / 2.),
++        (a.s, add(a.s, mul(a.ax, a.l)), a.d / 2.),
++    ];
++    let cb = [
++        (sub(b.s, mul(b.ax, b.hh)), b.s, b.hd / 2.),
++        (b.s, add(b.s, mul(b.ax, b.l)), b.d / 2.),
++    ];
++    let gap = ca
++        .iter()
++        .flat_map(|x| {
++            cb.iter()
++                .map(move |y| segdist(x.0, x.1, y.0, y.1) - x.2 - y.2)
++        })
++        .fold(f64::INFINITY, f64::min);
++    (gap < 0.5).then_some(gap)
++}
++fn usage(message: String) -> Outcome {
++    Outcome::new(Verdict::Usage(message.clone()), vec![]).with_stderr(vec![message])
++}
++fn render(
++    project: &Path,
++    name: &str,
++    definitions: &Value,
++    outdir: &str,
++    strict: bool,
++) -> Result<PathBuf, String> {
++    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
++        return Err(format!("purchased {name:?}: invalid name"));
++    }
++    let Some(defs) = definitions.as_object() else {
++        return Err(format!("purchased {name:?}: definitions must be an object"));
++    };
++    let output = project.join(outdir).join(format!("{name}.stl"));
++    let newest_source = newest_source(project);
++    let sidecar_matches = !strict
++        || fs::read_to_string(output.with_extension("D.json"))
++            .ok()
++            .as_deref()
++            == Some(definitions.to_string().as_str());
++    let stale = output
++        .metadata()
++        .and_then(|m| m.modified())
++        .ok()
++        .is_none_or(|mtime| newest_source.is_some_and(|source| source > mtime));
++    if output.is_file() && !stale && sidecar_matches {
++        return Ok(output);
++    }
++    if !project.join("assembly.scad").is_file() {
++        return Err(format!(
++            "{} declared but no assembly.scad here",
++            if strict {
++                "purchased bodies"
++            } else {
++                "instances"
++            }
++        ));
++    }
++    fs::create_dir_all(output.parent().unwrap_or(project)).map_err(|e| e.to_string())?;
++    let mut command =
++        Command::new(std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into()));
++    command.current_dir(project).args(["--backend=Manifold"]);
++    if strict {
++        command.arg("--hardwarnings");
++    }
++    command
++        .args(["-o"])
++        .arg(&output)
++        .args(["--export-format=binstl"]);
++    for (key, value) in defs {
++        if !key
++            .chars()
++            .next()
++            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
++            || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
++            || value.is_boolean()
++            || !(value.is_string() || value.is_number())
++        {
++            return Err(format!(
++                "purchased {name:?}: needs {{-D name: string or number}}"
++            ));
++        }
++        command.arg("-D").arg(format!("{key}={value}"));
++    }
++    command.arg("assembly.scad");
++    let result = command.output().map_err(|e| e.to_string())?;
++    if !result.status.success() {
++        let _ = fs::remove_file(&output);
++        return Err(format!(
++            "{name}: render failed: {}",
++            String::from_utf8_lossy(&result.stderr).trim()
++        ));
++    }
++    if strict {
++        fs::write(output.with_extension("D.json"), definitions.to_string())
++            .map_err(|e| e.to_string())?;
++    }
++    Ok(output)
++}
++fn newest_source(project: &Path) -> Option<std::time::SystemTime> {
++    fn scan(directory: &Path, newest: &mut Option<std::time::SystemTime>) {
++        let Ok(entries) = fs::read_dir(directory) else {
++            return;
++        };
++        for entry in entries.flatten() {
++            let path = entry.path();
++            if path.file_name().is_some_and(|name| name == "build") {
++                continue;
++            }
++            if path.is_dir() {
++                scan(&path, newest);
++                continue;
++            }
++            let extension = path
++                .extension()
++                .and_then(|x| x.to_str())
++                .unwrap_or_default()
++                .to_ascii_lowercase();
++            let name = path
++                .file_name()
++                .and_then(|x| x.to_str())
++                .unwrap_or_default();
++            let modified = path.metadata().and_then(|m| m.modified()).ok();
++            #[allow(clippy::collapsible_if)]
++            if (extension == "scad"
++                || [
++                    "stl", "dxf", "svg", "off", "3mf", "obj", "amf", "dat", "png",
++                ]
++                .contains(&extension.as_str()))
++                && name != "fasteners.json"
++            {
++                if let Some(time) = modified {
++                    *newest = Some(newest.map_or(time, |old| old.max(time)));
++                }
++            }
++        }
++    }
++    let mut newest = None;
++    scan(project, &mut newest);
++    newest
++}
++fn leaky(mesh: &Mesh) -> bool {
++    let mut counts: HashMap<[u32; 2], usize> = HashMap::new();
++    for &[a, b, c] in &mesh.faces {
++        for (u, v) in [(a, b), (b, c), (c, a)] {
++            *counts.entry([u.min(v), u.max(v)]).or_default() += 1;
++        }
++    }
++    counts.values().any(|count| count % 2 != 0)
++}
++pub fn run(project: &Path, fasteners: &Path, stls: &[PathBuf]) -> Outcome {
++    let path = if fasteners.is_absolute() {
++        fasteners.to_path_buf()
++    } else {
++        project.join(fasteners)
++    };
++    let source = match fs::read_to_string(&path) {
++        Ok(s) => s,
++        Err(e) => return usage(format!("bad {}: {e}", path.display())),
++    };
++    let data: Value = match serde_json::from_str(&source) {
++        Ok(v) => v,
++        Err(e) => return usage(format!("bad {}: {e}", path.display())),
++    };
++    let fsval = if data.is_array() {
++        data.as_array()
++    } else {
++        data["fasteners"].as_array()
++    };
++    let Some(fvals) = fsval else {
++        return usage(format!("bad {}: fasteners must be a list", path.display()));
++    };
++    if fvals.is_empty() {
++        return usage(format!("bad {}: no fasteners", path.display()));
++    };
++    let mut fs = Vec::new();
++    for (i, v) in fvals.iter().enumerate() {
++        match parse_f(v, i + 1) {
++            Ok(f) => fs.push(f),
++            Err(e) => return usage(format!("bad {}: {e}", path.display())),
++        }
++    }
++    let instances = data["instances"].as_array().cloned().unwrap_or_default();
++    let purchased = data["purchased"].as_object().cloned().unwrap_or_default();
++    let mut inputs = stls.to_vec();
++    if inputs.is_empty() {
++        let dir = project.join("build/positioned");
++        if let Ok(entries) = fs::read_dir(dir) {
++            inputs.extend(
++                entries
++                    .flatten()
++                    .map(|x| x.path())
++                    .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("stl"))),
++            )
++        }
++    }
++    if stls.is_empty() {
++        for instance in &instances {
++            let Some(name) = instance.as_str() else {
++                return usage("bad instances: names must be strings".into());
++            };
++            let defs = serde_json::json!({"MODE":"part", "PART":name});
++            match render(project, name, &defs, "build/positioned", false) {
++                Ok(path) => inputs.push(path),
++                Err(error) => return usage(error),
++            }
++        }
++    }
++    inputs.sort();
++    if inputs.is_empty() {
++        return usage("no positioned STLs or no fasteners -- nothing checked".into());
++    }
++    for (name, defs) in &purchased {
++        match render(project, name, defs, "build/purchased", true) {
++            Ok(path) => inputs.push(path),
++            Err(error) => return usage(error),
++        }
++    }
++    let mut parts = Vec::new();
++    for p in inputs {
++        let mesh = match scad_mesh::load(&p) {
++            Ok(m) => m,
++            Err(e) => return usage(format!("ERROR: cannot load mesh {}: {e}", p.display())),
++        };
++        let Some(index) = Containment::new(&mesh) else {
++            return usage(format!("ERROR: STL is empty or invalid: {}", p.display()));
++        };
++        if leaky(&mesh) {
++            return usage(format!(
++                "not watertight, screw paths cannot be tested: {} -- re-export closed meshes",
++                pyname(&p)
++            ));
++        }
++        parts.push(Part {
++            name: pyname(&p),
++            mesh,
++            index,
++        });
++    }
++    let mut lines = Vec::new();
++    let mut failed = 0;
++    for f in &fs {
++        let errs = fastener_errors(f, &parts);
++        if errs.is_empty() {
++            lines.push(format!("OK   {}", f.name))
++        } else {
++            failed += 1;
++            lines.push(format!("FAIL {}", f.name));
++            lines.extend(errs.into_iter().map(|e| format!("       {e}")));
++        }
++    }
++    let mut crossings = 0;
++    for i in 0..fs.len() {
++        for j in i + 1..fs.len() {
++            if let Some(g) = crossing(&fs, i, j) {
++                crossings += 1;
++                lines.push(format!(
++                    "FAIL fasteners cross: {} / {} (gap {g:0.2} mm < 0.5)",
++                    fs[i].name, fs[j].name
++                ));
++            }
++        }
++    }
++    let mounts = data["mounts"].as_array().cloned().unwrap_or_default();
++    let mut mount_failures = 0;
++    for mount in &mounts {
++        let part = mount["part"].as_str().unwrap_or("?");
++        let host = mount["on"].as_str().unwrap_or("?");
++        let required = mount["min"].as_u64().unwrap_or(1) as usize;
++        let count = mount_count(mount, &fs, &parts);
++        match count {
++            None => {
++                lines.push(format!(
++                    "FAIL mount {part} -> {host}: part matches no positioned STL"
++                ));
++                mount_failures += 1;
++            }
++            Some(count) if count < required => {
++                if count == 0 {
++                    lines.push(format!("FAIL mount {part} -> {host}: no declared fastener goes through it into {host}"));
++                } else {
++                    lines.push(format!(
++                        "FAIL mount {part} -> {host}: {count} fastener(s), need {required}"
++                    ));
++                }
++                mount_failures += 1;
++            }
++            Some(count) => lines.push(format!("OK   mount {part} -> {host}: {count} fastener(s)")),
++        }
++        if count.is_some() {
++            for point in covered_host_holes(mount, &parts) {
++                lines.push(format!("FAIL mount {part} -> {host}: covers host hole at ({:.1}, {:.1}, {:.1}) -- no declared fastener uses it; add a hole/relief, declare its screw, or list it in covered_ok", point[0], point[1], point[2]));
++                mount_failures += 1;
++            }
++        }
++    }
++    lines.push(format!(
++        "fasteners: {}/{} OK, {crossings} crossing pair(s){}",
++        fs.len() - failed,
++        fs.len(),
++        if mounts.is_empty() {
++            String::new()
++        } else {
++            format!(
++                ", mounts {}/{} OK",
++                mounts.len() as isize - mount_failures as isize,
++                mounts.len()
++            )
++        }
++    ));
++    Outcome::new(
++        if failed > 0 || crossings > 0 || mount_failures > 0 {
++            Verdict::Fail
++        } else {
++            Verdict::Pass
++        },
++        lines,
++    )
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn usage_has_the_historical_exit_code_and_diagnostic() {
++        let outcome = usage("bad fasteners input".to_owned());
++        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 2);
++        assert_eq!(outcome.stderr_lines, ["bad fasteners input"]);
++    }
++
++    #[test]
++    fn zero_length_fastener_segment_does_not_make_a_nan_gap() {
++        assert_eq!(segdist([0.; 3], [0.; 3], [0.; 3], [0.; 3]), 0.);
++    }
++}

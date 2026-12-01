@@ -1,0 +1,1510 @@
+diff --git a/scad-modeler/rust/crates/scad-check/src/main.rs b/scad-modeler/rust/crates/scad-check/src/main.rs
+index 88db1ce..6e25d8e 100644
+--- a/scad-modeler/rust/crates/scad-check/src/main.rs
++++ b/scad-modeler/rust/crates/scad-check/src/main.rs
+@@ -305,6 +305,10 @@ enum Command {
+         wall_samples: usize,
+         #[arg(long, default_value_t = 0.05)]
+         baseplate_eps: f64,
++        #[arg(long, num_args = 3, value_names = ["X", "Y", "Z"])]
++        bed: Option<Vec<f64>>,
++        #[arg(long, default_value_t = printability::DEFAULT_LAYER_MM)]
++        layer: f64,
+     },
+     /// Trace parameter changes to dependent parts and requirements.
+     CheckDependencies {
+@@ -926,8 +930,11 @@ fn run(cli: Cli) -> CliOutput {
+             min_wall,
+             wall_samples,
+             baseplate_eps,
++            bed,
++            layer,
+         } => {
+             let axis: Result<Vec<f64>, _> = build_axis.split(',').map(str::parse).collect();
++            let bed = bed.map(|v| [v[0], v[1], v[2]]);
+             match axis {
+                 Ok(v) if v.len() == 3 => CliOutput::from_outcome(
+                     printability::run(
+@@ -938,6 +945,8 @@ fn run(cli: Cli) -> CliOutput {
+                         min_wall,
+                         wall_samples,
+                         baseplate_eps,
++                        bed,
++                        layer,
+                     ),
+                     printability::EXIT_MAP,
+                 ),
+diff --git a/scad-modeler/rust/crates/scad-checks/src/printability.rs b/scad-modeler/rust/crates/scad-checks/src/printability.rs
+index 91772a5..084784d 100644
+--- a/scad-modeler/rust/crates/scad-checks/src/printability.rs
++++ b/scad-modeler/rust/crates/scad-checks/src/printability.rs
+@@ -3,7 +3,10 @@ use scad_mesh::{
+     Mesh, Point,
+     query::{QueryMesh, QueryPose},
+ };
+-use std::path::Path;
++use std::{
++    collections::{BTreeMap, HashSet, VecDeque},
++    path::Path,
++};
+ 
+ pub const EXIT_MAP: ExitMap = ExitMap {
+     pass: 0,
+@@ -16,6 +19,13 @@ pub const EXIT_MAP: ExitMap = ExitMap {
+ fn usage(message: String) -> Outcome {
+     Outcome::new(Verdict::Usage(message.clone()), Vec::new()).with_stderr(vec![message])
+ }
++fn add(a: Point, b: Point) -> Point {
++    std::array::from_fn(|i| a[i] + b[i])
++}
++fn unit(a: Point) -> Option<Point> {
++    let n = norm(a);
++    (n.is_finite() && n > 0.0).then(|| scale(a, 1.0 / n))
++}
+ fn dot(a: Point, b: Point) -> f64 {
+     a.into_iter().zip(b).map(|(x, y)| x * y).sum()
+ }
+@@ -66,41 +76,6 @@ fn faces(mesh: &Mesh) -> Vec<Face> {
+         .collect()
+ }
+ 
+-fn check_overhang(faces: &[Face], axis: Point, angle: f64, eps: f64) -> (f64, f64, Option<f64>) {
+-    let length = norm(axis);
+-    let up = scale(axis, 1.0 / length);
+-    let min = faces
+-        .iter()
+-        .map(|f| dot(f.center, up))
+-        .fold(f64::INFINITY, f64::min);
+-    let down: Vec<_> = faces
+-        .iter()
+-        .filter_map(|f| {
+-            let c = dot(f.normal, scale(up, -1.0));
+-            (c > 0.0 && dot(f.center, up) > min + eps).then_some((f, c))
+-        })
+-        .collect();
+-    let total = down.iter().map(|(f, _)| f.area).sum::<f64>();
+-    if total == 0.0 {
+-        return (0.0, 0.0, None);
+-    }
+-    let angles: Vec<_> = down
+-        .iter()
+-        .map(|(_, c)| c.clamp(-1.0, 1.0).acos().to_degrees())
+-        .collect();
+-    let mut bad = down
+-        .iter()
+-        .zip(&angles)
+-        .filter(|(_, a)| **a < 90.0 - angle)
+-        .map(|((f, _), _)| f.area)
+-        .sum::<f64>();
+-    if bad == 0.0 {
+-        bad = 0.0;
+-    }
+-    let worst = angles.into_iter().min_by(f64::total_cmp);
+-    (bad, total, worst)
+-}
+-
+ fn samples(n: usize, cap: usize) -> Vec<usize> {
+     if n <= cap {
+         (0..n).collect()
+@@ -143,6 +118,786 @@ fn thickness(
+     (Some(min), idx.len(), below, misses)
+ }
+ 
++const BRIDGE_MAX_MM: f64 = 5.0;
++const FLAT_DEG: f64 = 5.0;
++const MIN_REGION_MM2: f64 = 1.0;
++const FACET_TOL_DEG: f64 = 1.0;
++const DEFAULT_BED: Point = [256.0, 256.0, 256.0];
++const SHARP_CORNER_DEG: f64 = 100.0;
++const WARP_MIN_SIDE_MM: f64 = 50.0;
++const CARRIED_COVER: f64 = 0.8;
++const KNIFE_DEG: f64 = 45.0;
++const STAIR_DEG: f64 = 20.0;
++const STAIR_FLAT_DEG: f64 = 0.5;
++pub const DEFAULT_LAYER_MM: f64 = 0.2;
++
++#[derive(Default)]
++struct Overhang {
++    total: f64,
++    worst: Option<f64>,
++    regions: Vec<(f64, Point, Vec<usize>)>,
++    bridges: Vec<(f64, f64, Point)>,
++    small: usize,
++    arcs: usize,
++    faces: Vec<bool>,
++}
++fn face_adjacency(mesh: &Mesh) -> Vec<(usize, usize, [u32; 2])> {
++    let mut edges = BTreeMap::<[u32; 2], Vec<usize>>::new();
++    for (i, &[a, b, c]) in mesh.faces.iter().enumerate() {
++        for (x, y) in [(a, b), (b, c), (c, a)] {
++            edges.entry([x.min(y), x.max(y)]).or_default().push(i);
++        }
++    }
++    edges
++        .into_iter()
++        .filter_map(|(e, fs)| {
++            if fs.len() == 2 {
++                Some((fs[0], fs[1], e))
++            } else {
++                None
++            }
++        })
++        .collect()
++}
++fn regions(mesh: &Mesh, selected: &[bool]) -> Vec<Vec<usize>> {
++    let mut adj = vec![Vec::new(); mesh.faces.len()];
++    for (a, b, _) in face_adjacency(mesh) {
++        if selected.get(a) == Some(&true) && selected.get(b) == Some(&true) {
++            adj[a].push(b);
++            adj[b].push(a);
++        }
++    }
++    let mut seen = vec![false; mesh.faces.len()];
++    let mut out = Vec::new();
++    for i in 0..mesh.faces.len() {
++        if !selected.get(i).copied().unwrap_or(false) || seen[i] {
++            continue;
++        }
++        let mut q = VecDeque::from([i]);
++        seen[i] = true;
++        let mut c = Vec::new();
++        while let Some(v) = q.pop_front() {
++            c.push(v);
++            for &u in &adj[v] {
++                if !seen[u] {
++                    seen[u] = true;
++                    q.push_back(u);
++                }
++            }
++        }
++        c.sort_unstable();
++        out.push(c);
++    }
++    out
++}
++fn point_on_face(mesh: &Mesh, face: usize) -> Face {
++    let [a, b, c] = mesh.faces[face].map(|i| mesh.vertices[i as usize]);
++    let n = cross(sub(b, a), sub(c, a));
++    let twice = norm(n);
++    Face {
++        center: scale(add(add(a, b), c), 1.0 / 3.0),
++        normal: if twice > 0.0 {
++            scale(n, 1.0 / twice)
++        } else {
++            [0.0; 3]
++        },
++        area: twice / 2.0,
++    }
++}
++fn region_stats(mesh: &Mesh, c: &[usize]) -> (f64, Point) {
++    let fs: Vec<_> = c.iter().map(|&i| point_on_face(mesh, i)).collect();
++    let area = fs.iter().map(|f| f.area).sum::<f64>();
++    let center = if area > 0.0 {
++        std::array::from_fn(|k| fs.iter().map(|f| f.center[k] * f.area).sum::<f64>() / area)
++    } else {
++        [0.0; 3]
++    };
++    (area, center)
++}
++fn proj(p: Point, axis: Point) -> f64 {
++    dot(p, axis)
++}
++fn points_bounds(mesh: &Mesh, faces: &[usize], axis: Point) -> (f64, f64) {
++    let mut lo = f64::INFINITY;
++    let mut hi = f64::NEG_INFINITY;
++    for &fi in faces {
++        for idx in mesh.faces[fi] {
++            let v = mesh.vertices[idx as usize];
++            let x = proj(v, axis);
++            lo = lo.min(x);
++            hi = hi.max(x);
++        }
++    }
++    (lo, hi)
++}
++fn bridge_span(mesh: &Mesh, c: &[usize], up: Point) -> Option<f64> {
++    let mut inside = vec![false; mesh.faces.len()];
++    for &i in c {
++        inside[i] = true;
++    }
++    let adj = face_adjacency(mesh);
++    let avg_h = c
++        .iter()
++        .map(|&i| dot(point_on_face(mesh, i).center, up))
++        .sum::<f64>()
++        / c.len() as f64;
++    let mut edges = Vec::new();
++    for (a, b, e) in adj {
++        if inside[a] ^ inside[b] {
++            let (region, other) = if inside[a] { (a, b) } else { (b, a) };
++            if dot(point_on_face(mesh, other).center, up) < avg_h - 1e-4 {
++                let p = mesh.vertices[e[0] as usize];
++                let q = mesh.vertices[e[1] as usize];
++                edges.push((region, scale(add(p, q), 0.5), p, q));
++            }
++        }
++    }
++    if edges.is_empty() {
++        return None;
++    }
++    let reference = if up[0].abs() < 0.9 {
++        [1.0, 0.0, 0.0]
++    } else {
++        [0.0, 1.0, 0.0]
++    };
++    let u = unit(cross(up, reference))?;
++    let v = cross(up, u);
++    let mut spans = Vec::new();
++    for ax in [u, v] {
++        let (lo, hi) = points_bounds(mesh, c, ax);
++        let ob = cross(up, ax);
++        let (olo, ohi) = points_bounds(mesh, c, ob);
++        let span = hi - lo;
++        let mut valid = true;
++        for high_end in [false, true] {
++            let mut p_axis = Vec::new();
++            let mut other_axis = Vec::new();
++            for (_, mid, a, b) in &edges {
++                let x = dot(*mid, ax);
++                if if high_end {
++                    x >= hi - 0.1 * span
++                } else {
++                    x <= lo + 0.1 * span
++                } {
++                    p_axis.push(x);
++                    other_axis.push(dot(*a, ob));
++                    other_axis.push(dot(*b, ob));
++                }
++            }
++            if p_axis.is_empty() {
++                valid = false;
++                break;
++            }
++            let omin = other_axis.iter().copied().fold(f64::INFINITY, f64::min);
++            let omax = other_axis.iter().copied().fold(f64::NEG_INFINITY, f64::max);
++            if omax - omin < CARRIED_COVER * (ohi - olo) {
++                valid = false;
++                break;
++            }
++        }
++        if valid {
++            spans.push(span);
++        }
++    }
++    spans.into_iter().min_by(f64::total_cmp)
++}
++fn horizontal_arc(normals: &[Point]) -> bool {
++    if normals.len() < 2 {
++        return false;
++    }
++    let mut m = [[0.0; 3]; 3];
++    for n in normals {
++        for i in 0..3 {
++            for j in 0..3 {
++                m[i][j] += n[i] * n[j];
++            }
++        }
++    }
++    // Jacobi diagonalization; the smallest-eigenvalue vector is the common normal axis.
++    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
++    for _ in 0..18 {
++        let (mut p, mut q) = (0, 1);
++        for (i, j) in [(0, 2), (1, 2)] {
++            if m[i][j].abs() > m[p][q].abs() {
++                p = i;
++                q = j;
++            }
++        }
++        if m[p][q].abs() < 1e-12 {
++            break;
++        }
++        let phi = 0.5 * (2.0 * m[p][q]).atan2(m[q][q] - m[p][p]);
++        let (sn, cs) = phi.sin_cos();
++        for k in 0..3 {
++            let x = m[k][p];
++            let y = m[k][q];
++            m[k][p] = cs * x - sn * y;
++            m[k][q] = sn * x + cs * y;
++        }
++        for k in 0..3 {
++            let x = m[p][k];
++            let y = m[q][k];
++            m[p][k] = cs * x - sn * y;
++            m[q][k] = sn * x + cs * y;
++        }
++        for row in &mut v {
++            let x = row[p];
++            let y = row[q];
++            row[p] = cs * x - sn * y;
++            row[q] = sn * x + cs * y;
++        }
++    }
++    let k = (0..3)
++        .min_by(|&a, &b| m[a][a].total_cmp(&m[b][b]))
++        .unwrap_or(0);
++    let axis = [v[0][k], v[1][k], v[2][k]];
++    let perp = normals
++        .iter()
++        .map(|n| dot(*n, axis).abs())
++        .fold(0.0, f64::max);
++    let spread = normals
++        .iter()
++        .map(|n| dot(*n, normals[0]).clamp(-1.0, 1.0).acos().to_degrees())
++        .fold(0.0, f64::max);
++    perp < 3f64.to_radians().sin() && spread > 10.0
++}
++fn check_overhang_regions(mesh: &Mesh, fs: &[Face], up: Point, deg: f64, eps: f64) -> Overhang {
++    let min = fs
++        .iter()
++        .map(|f| dot(f.center, up))
++        .fold(f64::INFINITY, f64::min);
++    let mut down = vec![false; fs.len()];
++    let mut theta = vec![0.0; fs.len()];
++    let mut out = Overhang {
++        faces: vec![false; fs.len()],
++        ..Overhang::default()
++    };
++    for (i, f) in fs.iter().enumerate() {
++        let c = dot(f.normal, scale(up, -1.0));
++        if c > 0.0 && dot(f.center, up) > min + eps {
++            down[i] = true;
++            theta[i] = c.clamp(-1.0, 1.0).acos().to_degrees();
++            out.total += f.area;
++            out.worst = Some(out.worst.map_or(theta[i], |w| w.min(theta[i])));
++        }
++    }
++    let flagged: Vec<_> = down
++        .iter()
++        .enumerate()
++        .map(|(i, d)| *d && theta[i] < 90.0 - deg - FACET_TOL_DEG)
++        .collect();
++    let mut pre = flagged.clone();
++    if deg < 90.0 {
++        let flats: Vec<_> = pre
++            .iter()
++            .enumerate()
++            .map(|(i, x)| *x && theta[i] < FLAT_DEG)
++            .collect();
++        for c in regions(mesh, &flats) {
++            if let Some(span) = bridge_span(mesh, &c, up) {
++                let (area, center) = region_stats(mesh, &c);
++                for &i in &c {
++                    pre[i] = false;
++                }
++                if area >= MIN_REGION_MM2 {
++                    out.bridges.push((area, span, center));
++                }
++            }
++        }
++    }
++    for c in regions(mesh, &pre) {
++        let (area, center) = region_stats(mesh, &c);
++        if area < MIN_REGION_MM2 {
++            out.small += 1;
++        } else {
++            for &i in &c {
++                out.faces[i] = true;
++            }
++            let normals: Vec<_> = c.iter().map(|&i| fs[i].normal).collect();
++            out.arcs += usize::from(horizontal_arc(&normals));
++            out.regions.push((area, center, c));
++        }
++    }
++    out
++}
++fn build_extents(mesh: &Mesh, up: Point) -> [f64; 3] {
++    let k = (0..3)
++        .max_by(|&a, &b| up[a].abs().total_cmp(&up[b].abs()))
++        .unwrap_or(2);
++    let len = norm(up);
++    let up = scale(up, 1.0 / len);
++    if up[k].abs() > 0.999 {
++        let mut b = [f64::INFINITY; 3];
++        let mut t = [f64::NEG_INFINITY; 3];
++        for p in &mesh.vertices {
++            for i in 0..3 {
++                b[i] = b[i].min(p[i]);
++                t[i] = t[i].max(p[i]);
++            }
++        }
++        let mut o = Vec::new();
++        for i in 0..3 {
++            if i != k {
++                o.push(t[i] - b[i]);
++            }
++        }
++        o.push(t[k] - b[k]);
++        return [o[0], o[1], o[2]];
++    }
++    let reference = if up[0].abs() < 0.9 {
++        [1.0, 0.0, 0.0]
++    } else {
++        [0.0, 1.0, 0.0]
++    };
++    let u = unit(cross(up, reference)).unwrap_or([1.0, 0.0, 0.0]);
++    let v = cross(up, u);
++    std::array::from_fn(|i| {
++        let axis = [v, u, up][i];
++        let mut lo = f64::INFINITY;
++        let mut hi = f64::NEG_INFINITY;
++        for p in &mesh.vertices {
++            let x = dot(*p, axis);
++            lo = lo.min(x);
++            hi = hi.max(x);
++        }
++        hi - lo
++    })
++}
++fn build_fits(ext: [f64; 3], bed: Point) -> Option<[f64; 3]> {
++    let perms = [
++        [ext[0], ext[1], ext[2]],
++        [ext[0], ext[2], ext[1]],
++        [ext[1], ext[0], ext[2]],
++        [ext[1], ext[2], ext[0]],
++        [ext[2], ext[0], ext[1]],
++        [ext[2], ext[1], ext[0]],
++    ];
++    perms
++        .into_iter()
++        .find(|e| (0..3).all(|i| e[i] <= bed[i] + 1e-6))
++}
++
++fn support_volume(mesh: &Mesh, fs: &[Face], keep: &[bool], up: Point) -> f64 {
++    let ids: Vec<_> = keep
++        .iter()
++        .enumerate()
++        .filter_map(|(i, x)| x.then_some(i))
++        .collect();
++    if ids.is_empty() {
++        return 0.0;
++    }
++    let selected = if ids.len() > 3000 {
++        scad_mesh::sampling::sample_face_indices_seed_zero(ids.len(), 3000)
++            .into_iter()
++            .map(|i| ids[i])
++            .collect::<Vec<_>>()
++    } else {
++        ids.clone()
++    };
++    let proj_sum = ids
++        .iter()
++        .map(|&i| fs[i].area * dot(fs[i].normal, scale(up, -1.0)))
++        .sum::<f64>();
++    let proj_sel = selected
++        .iter()
++        .map(|&i| fs[i].area * dot(fs[i].normal, scale(up, -1.0)))
++        .sum::<f64>();
++    let factor = if selected.len() < ids.len() && proj_sel > 0.0 {
++        proj_sum / proj_sel
++    } else {
++        1.0
++    };
++    let floor = mesh
++        .vertices
++        .iter()
++        .map(|p| dot(*p, up))
++        .fold(f64::INFINITY, f64::min);
++    let Ok(query) = QueryMesh::new(mesh) else {
++        return 0.0;
++    };
++    selected
++        .iter()
++        .map(|&i| {
++            let f = fs[i];
++            let origin = sub(f.center, scale(up, 1e-3));
++            let drop = match query.cast_ray(&QueryPose::IDENTITY, origin, scale(up, -1.0), 1e9) {
++                Ok(Some(hit)) => (dot(origin, up) - dot(hit.point, up)).max(0.0),
++                _ => (dot(origin, up) - floor).max(0.0),
++            };
++            f.area * dot(f.normal, scale(up, -1.0)) * drop * factor
++        })
++        .sum()
++}
++fn knife_edges(mesh: &Mesh, fs: &[Face]) -> Vec<(f64, f64, Point)> {
++    let mut out = Vec::new();
++    for (a, b, [u, v]) in face_adjacency(mesh) {
++        let edge = sub(mesh.vertices[v as usize], mesh.vertices[u as usize]);
++        let angle = dot(fs[a].normal, fs[b].normal)
++            .clamp(-1.0, 1.0)
++            .acos()
++            .to_degrees();
++        let interior = 180.0 - angle;
++        let convex = dot(cross(fs[a].normal, fs[b].normal), edge) > 0.0;
++        if convex && interior < KNIFE_DEG {
++            let p = scale(
++                add(mesh.vertices[u as usize], mesh.vertices[v as usize]),
++                0.5,
++            );
++            out.push((interior, norm(edge), p));
++        }
++    }
++    out
++}
++fn stair_steps(
++    mesh: &Mesh,
++    fs: &[Face],
++    up: Point,
++    layer: f64,
++) -> Vec<(f64, f64, f64, f64, Point)> {
++    let tilt: Vec<_> = fs
++        .iter()
++        .map(|f| dot(f.normal, up).clamp(-1.0, 1.0).acos().to_degrees())
++        .collect();
++    let selected: Vec<_> = tilt
++        .iter()
++        .map(|a| *a > STAIR_FLAT_DEG && *a < STAIR_DEG)
++        .collect();
++    let mut out = Vec::new();
++    for c in regions(mesh, &selected) {
++        let area = c.iter().map(|&i| fs[i].area).sum::<f64>();
++        if area <= 0.0 {
++            continue;
++        }
++        let ang = c.iter().map(|&i| tilt[i] * fs[i].area).sum::<f64>() / area;
++        let center = std::array::from_fn(|k| {
++            c.iter().map(|&i| fs[i].center[k] * fs[i].area).sum::<f64>() / area
++        });
++        out.push((
++            area,
++            ang,
++            layer * ang.to_radians().cos(),
++            layer / ang.to_radians().tan(),
++            center,
++        ));
++    }
++    out.sort_by(|a, b| b.0.total_cmp(&a.0));
++    out
++}
++fn bed_corners(mesh: &Mesh, fs: &[Face], up: Point, eps: f64) -> Vec<Point> {
++    let min = fs
++        .iter()
++        .map(|f| dot(f.center, up))
++        .fold(f64::INFINITY, f64::min);
++    let contact: Vec<_> = fs
++        .iter()
++        .map(|f| dot(f.center, up) <= min + eps && dot(f.normal, scale(up, -1.0)) > 0.99)
++        .collect();
++    if !contact.iter().any(|x| *x) {
++        return Vec::new();
++    }
++    let reference = if up[0].abs() < 0.9 {
++        [1.0, 0.0, 0.0]
++    } else {
++        [0.0, 1.0, 0.0]
++    };
++    let u = unit(cross(up, reference)).unwrap_or([1.0, 0.0, 0.0]);
++    let v = cross(up, u);
++    let mut lo = [f64::INFINITY; 2];
++    let mut hi = [f64::NEG_INFINITY; 2];
++    let mut ids = HashSet::new();
++    let mut sums = vec![0.0; mesh.vertices.len()];
++    for (i, yes) in contact.iter().enumerate() {
++        if !yes {
++            continue;
++        }
++        let face = mesh.faces[i];
++        for j in 0..3 {
++            let vi = face[j] as usize;
++            ids.insert(vi);
++            let a = mesh.vertices[vi];
++            let b = mesh.vertices[face[(j + 1) % 3] as usize];
++            let c = mesh.vertices[face[(j + 2) % 3] as usize];
++            let x = sub(b, a);
++            let y = sub(c, a);
++            let angle = (dot(x, y) / (norm(x) * norm(y)))
++                .clamp(-1.0, 1.0)
++                .acos()
++                .to_degrees();
++            sums[vi] += angle;
++        }
++    }
++    for i in &ids {
++        let p = mesh.vertices[*i];
++        for (k, ax) in [u, v].iter().enumerate() {
++            let x = dot(p, *ax);
++            lo[k] = lo[k].min(x);
++            hi[k] = hi[k].max(x);
++        }
++    }
++    if (hi[0] - lo[0]).max(hi[1] - lo[1]) < WARP_MIN_SIDE_MM {
++        return Vec::new();
++    }
++    let mut ids: Vec<_> = ids.into_iter().collect();
++    ids.sort_unstable();
++    ids.into_iter()
++        .filter(|i| sums[*i] > 0.0 && sums[*i] <= SHARP_CORNER_DEG)
++        .map(|i| mesh.vertices[i])
++        .collect()
++}
++
++fn ring_area(ring: &[[f64; 3]]) -> f64 {
++    ring.windows(2)
++        .map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1])
++        .sum::<f64>()
++        .abs()
++        * 0.5
++}
++fn inside_section(rings: &[Vec<[f64; 3]>], p: [f64; 2]) -> bool {
++    let mut inside = false;
++    for r in rings {
++        for e in r.windows(2) {
++            let (a, b) = (e[0], e[1]);
++            if (a[1] > p[1]) != (b[1] > p[1]) {
++                let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
++                if x > p[0] {
++                    inside = !inside;
++                }
++            }
++        }
++    }
++    inside
++}
++fn section_distance(rings: &[Vec<[f64; 3]>], p: [f64; 2]) -> f64 {
++    let mut d = f64::INFINITY;
++    for r in rings {
++        for e in r.windows(2) {
++            let a = [e[0][0], e[0][1]];
++            let b = [e[1][0], e[1][1]];
++            let v = [b[0] - a[0], b[1] - a[1]];
++            let den = v[0] * v[0] + v[1] * v[1];
++            let t = if den > 0.0 {
++                (((p[0] - a[0]) * v[0] + (p[1] - a[1]) * v[1]) / den).clamp(0.0, 1.0)
++            } else {
++                0.0
++            };
++            d = d.min((p[0] - a[0] - t * v[0]).hypot(p[1] - a[1] - t * v[1]));
++        }
++    }
++    if inside_section(rings, p) { 0.0 } else { d }
++}
++
++fn section_grid(mesh: &Mesh, z: f64, step: f64) -> Vec<[f64; 2]> {
++    let Some(sec) = mesh.section([0.0, 0.0, z], [0.0, 0.0, 1.0]) else {
++        return Vec::new();
++    };
++    if sec.closed.is_empty() {
++        return Vec::new();
++    }
++    let mut bounds = [
++        f64::INFINITY,
++        f64::INFINITY,
++        f64::NEG_INFINITY,
++        f64::NEG_INFINITY,
++    ];
++    for ring in &sec.closed {
++        for p in ring {
++            bounds[0] = bounds[0].min(p[0]);
++            bounds[1] = bounds[1].min(p[1]);
++            bounds[2] = bounds[2].max(p[0]);
++            bounds[3] = bounds[3].max(p[1]);
++        }
++    }
++    let mut out = Vec::new();
++    let mut x = bounds[0] + step / 2.0;
++    while x < bounds[2] {
++        let mut y = bounds[1] + step / 2.0;
++        while y < bounds[3] {
++            if inside_section(&sec.closed, [x, y]) {
++                out.push([x, y]);
++            }
++            y += step;
++        }
++        x += step;
++    }
++    out
++}
++fn nearest_hit(p: [f64; 2], dir: [f64; 2], held: &[[f64; 2]], reach: f64, tol: f64) -> f64 {
++    held.iter()
++        .filter_map(|q| {
++            let dx = q[0] - p[0];
++            let dy = q[1] - p[1];
++            let along = dx * dir[0] + dy * dir[1];
++            let side = (dx * dir[1] - dy * dir[0]).abs();
++            (along > 0.0 && along <= reach && side <= tol).then_some(along)
++        })
++        .fold(f64::INFINITY, f64::min)
++}
++fn layer_support(
++    mesh: &Mesh,
++    up: Point,
++    overhang_deg: f64,
++    layer: f64,
++) -> Option<(f64, f64, [f64; 2])> {
++    let reference = if up[0].abs() < 0.9 {
++        [1.0, 0.0, 0.0]
++    } else {
++        [0.0, 1.0, 0.0]
++    };
++    let u = unit(cross(up, reference))?;
++    let v = cross(up, u);
++    let local = Mesh {
++        vertices: mesh
++            .vertices
++            .iter()
++            .map(|p| [dot(*p, v), dot(*p, u), dot(*p, up)])
++            .collect(),
++        faces: mesh.faces.clone(),
++    };
++    let z0 = local
++        .vertices
++        .iter()
++        .map(|p| p[2])
++        .fold(f64::INFINITY, f64::min);
++    let z1 = local
++        .vertices
++        .iter()
++        .map(|p| p[2])
++        .fold(f64::NEG_INFINITY, f64::max);
++    let zs: Vec<_> = {
++        let mut z = z0 + layer / 2.0;
++        let mut out = Vec::new();
++        while z < z1 {
++            out.push(z);
++            z += layer;
++        }
++        out
++    };
++    if zs.len() < 2 {
++        return None;
++    }
++    let grow = layer * overhang_deg.to_radians().tan();
++    let mut sup: Vec<[f64; 2]> = Vec::new();
++    let mut prior_rings: Vec<Vec<[f64; 3]>> = Vec::new();
++    let mut prior_step = 0.3_f64;
++    let mut worst: Option<(f64, f64, [f64; 2])> = None;
++    for (li, z) in zs.iter().copied().enumerate() {
++        let sec = local.section([0.0, 0.0, z], [0.0, 0.0, 1.0]);
++        let Some(sec) = sec.filter(|s| !s.closed.is_empty()) else {
++            sup.clear();
++            continue;
++        };
++        let area = sec.closed.iter().map(|r| ring_area(r)).sum::<f64>();
++        let step = 0.3f64.max((area / 2000.0).sqrt());
++        let current = section_grid(&local, z, step);
++        if z > 25.0 && z < 34.0 {
++            eprintln!(
++                "LAYER z={z} current={} sup={} closed={} step={step}",
++                current.len(),
++                sup.len(),
++                sec.closed.len()
++            );
++        }
++        if current.is_empty() {
++            sup.clear();
++            continue;
++        }
++        if li == 0 || z - z0 < layer {
++            sup = current;
++            prior_rings = sec.closed;
++            continue;
++        }
++        let grid_tolerance = 0.5_f64.sqrt() * 0.5 * (step + prior_step);
++        let held: Vec<_> = current
++            .iter()
++            .copied()
++            .filter(|p| {
++                section_distance(&prior_rings, *p) <= grow + 1e-8
++                    || sup
++                        .iter()
++                        .any(|q| (p[0] - q[0]).hypot(p[1] - q[1]) <= grow + grid_tolerance + 1e-8)
++            })
++            .collect();
++        let free: Vec<_> = current
++            .iter()
++            .copied()
++            .filter(|p| !held.iter().any(|q| q[0] == p[0] && q[1] == p[1]))
++            .collect();
++        let mut bins: BTreeMap<(i64, i64), usize> = BTreeMap::new();
++        let mut coords = Vec::new();
++        for (i, p) in free.iter().enumerate() {
++            let key = ((p[0] / step).round() as i64, (p[1] / step).round() as i64);
++            bins.insert(key, i);
++            coords.push(key);
++        }
++        let mut seen = vec![false; free.len()];
++        let dirs: Vec<_> = (0..8)
++            .map(|i| {
++                let a = std::f64::consts::PI * i as f64 / 8.0;
++                [a.cos(), a.sin()]
++            })
++            .collect();
++        let tol = step * 0.75 + 0.01;
++        let mut next_sup = held.clone();
++        for i in 0..free.len() {
++            if seen[i] {
++                continue;
++            }
++            let mut q = VecDeque::from([i]);
++            seen[i] = true;
++            let mut comp = Vec::new();
++            while let Some(j) = q.pop_front() {
++                comp.push(j);
++                let (x, y) = coords[j];
++                for key in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
++                    if let Some(&k) = bins.get(&key) {
++                        if !seen[k] {
++                            seen[k] = true;
++                            q.push_back(k);
++                        }
++                    }
++                }
++            }
++            let sample_step = comp.len().div_ceil(150).max(1);
++            let sampled: Vec<_> = comp.iter().step_by(sample_step).copied().collect();
++            let mut ok = 0usize;
++            let mut badpts = Vec::new();
++            for &j in &sampled {
++                let p = free[j];
++                let bridged = dirs.iter().any(|d| {
++                    nearest_hit(p, *d, &held, BRIDGE_MAX_MM, tol)
++                        + nearest_hit(p, [-d[0], -d[1]], &held, BRIDGE_MAX_MM, tol)
++                        <= BRIDGE_MAX_MM
++                });
++                if bridged {
++                    ok += 1;
++                } else {
++                    badpts.push(p);
++                }
++            }
++            let bad = badpts.len();
++            if bad == 0 {
++                next_sup.extend(comp.iter().map(|&j| free[j]));
++            } else if ok + bad > 0 {
++                let a = comp.len() as f64 * step * step * bad as f64 / (ok + bad) as f64;
++                if a >= MIN_REGION_MM2 {
++                    let c = badpts[0];
++                    if worst.is_none_or(|w| a > w.0) {
++                        worst = Some((a, z, c));
++                    }
++                }
++            }
++        }
++        if free.is_empty() {
++            prior_rings = sec.closed;
++        } else {
++            prior_rings.clear();
++        }
++        sup = next_sup;
++        prior_step = step;
++    }
++    worst
++}
++
+ pub fn run(
+     stl: &Path,
+     axis: Point,
+@@ -151,6 +906,8 @@ pub fn run(
+     min_wall: Option<f64>,
+     wall_samples: usize,
+     baseplate_eps: f64,
++    bed: Option<Point>,
++    layer: f64,
+ ) -> Outcome {
+     if !stl.is_file() {
+         return usage(format!("error: {} not found", stl.display()));
+@@ -165,8 +922,14 @@ pub fn run(
+     if mesh.faces.is_empty() {
+         return usage(format!("ERROR: {} contains no geometry.", stl.display()));
+     }
++    let up = scale(axis, 1.0 / norm(axis));
+     let fs = faces(&mesh);
+     let min_wall = min_wall.unwrap_or(2.0 * nozzle);
++    let bed_explicit = bed.is_some();
++    let bed = bed.unwrap_or(DEFAULT_BED);
++    let ext = build_extents(&mesh, up);
++    let turned = build_fits(ext, bed);
++    let fits = turned.is_some() && turned == Some(ext);
+     let mut lines = Vec::new();
+     let mut failures = Vec::new();
+     let mut degraded = false;
+@@ -174,22 +937,117 @@ pub fn run(
+         lines.push(format!("DEGRADED: {} is not watertight -- overhang area is still measured (face-normal based, doesn't need watertightness), but wall-thickness ray-casting on it is unreliable.",stl.display()));
+         degraded = true;
+     }
+-    let (bad, total, worst) = check_overhang(&fs, axis, overhang_deg, baseplate_eps);
+-    if total == 0.0 {
++    lines.push(format!("Build volume: part {:.1} x {:.1} x {:.1} mm (build axis last) vs bed {} x {} x {} mm{} -- {}.",ext[0],ext[1],ext[2],bed[0],bed[1],bed[2],if bed==DEFAULT_BED{" (default bed, unverified: set --bed)"}else{""},if fits{"fits"}else{"DOES NOT FIT"}));
++    if !fits {
++        let hint = if let Some(t) = turned {
++            format!(
++                " It would fit after a 90 deg turn (extents {:.1} x {:.1} x {:.1}); that changes the build direction, re-check overhang.",
++                t[0], t[1], t[2]
++            )
++        } else {
++            " No 90 deg turn fits either.".to_owned()
++        };
++        let msg = format!(
++            "part {:.1} x {:.1} x {:.1} mm exceeds bed {} x {} x {} mm.{hint}",
++            ext[0], ext[1], ext[2], bed[0], bed[1], bed[2]
++        );
++        if bed_explicit {
++            failures.push(format!(
++                "BUILD VOLUME: {msg} Hint: shrink the part, split it, or pass the real --bed X Y Z."
++            ));
++        } else {
++            lines.push(format!(
++                "WARN: BUILD VOLUME: {msg} (default bed 256^3 unverified; pass --bed X Y Z)"
++            ));
++        }
++    }
++    let ov = check_overhang_regions(&mesh, &fs, up, overhang_deg, baseplate_eps);
++    if ov.total == 0.0 {
+         lines.push("Overhang: no downward-facing area at all -- nothing to flag.".into());
+     } else {
+-        let pct = 100.0 * bad / total;
+-        lines.push(format!("Overhang: {bad:.1} mm^2 of {total:.1} mm^2 downward-facing area ({pct:.1}%) exceeds {overhang_deg:.0} deg from vertical (worst face {:.1} deg from vertical).",90.0-worst.unwrap_or(90.0)));
++        let bad = ov.regions.iter().map(|r| r.0).sum::<f64>();
++        let pct = 100.0 * bad / ov.total;
++        lines.push(format!("Overhang: {bad:.1} mm^2 of {:.1} mm^2 downward-facing area ({pct:.1}%) exceeds {overhang_deg:.0} deg from vertical (worst face {:.1} deg from vertical).",ov.total,90.0-ov.worst.unwrap_or(90.0)));
++        for (i, (a, c, _)) in ov.regions.iter().enumerate() {
++            lines.push(format!(
++                "  overhang region {}: {a:.1} mm^2, centre ({:.1}, {:.1}, {:.1})",
++                i + 1,
++                c[0],
++                c[1],
++                c[2]
++            ));
++        }
++        if ov.small > 0 {
++            lines.push(format!("  {} region(s) under {MIN_REGION_MM2} mm^2 ignored (floor unverified: text-to-cad's own value).",ov.small));
++        }
++        for (a, span, c) in &ov.bridges {
++            let verdict = if *span <= BRIDGE_MAX_MM {
++                "ok (<= 5 mm)"
++            } else {
++                "TOO LONG"
++            };
++            lines.push(format!("  bridge: {a:.1} mm^2 flat ceiling carried both sides, span {span:.1} mm at ({:.1}, {:.1}, {:.1}) -- {verdict}",c[0],c[1],c[2]));
++            if *span > BRIDGE_MAX_MM {
++                failures.push(format!("BRIDGE SPAN: flat ceiling {a:.1} mm^2 at ({:.1}, {:.1}, {:.1}) spans {span:.1} mm > {BRIDGE_MAX_MM} mm between its supports -- will sag. Hint: add a support under the span, split it, or change the print orientation.",c[0],c[1],c[2]));
++            }
++        }
+         if bad > 0.0 {
+-            failures.push(format!("UNSUPPORTED OVERHANG: {bad:.1} mm^2 steeper than {overhang_deg:.0} deg from vertical (build axis ({:?}, {:?}, {:?})) -- will need support material or a different print orientation.",axis[0],axis[1],axis[2]));
++            let arc = if ov.arcs > 0 {
++                format!(
++                    " {} region(s) curve round a horizontal axis (a horizontal hole or arch roof): give it a 45 deg teardrop or diamond top (patterns.scad has no helper yet; a hull of the circle and a point r*sqrt(2) above its centre).",
++                    ov.arcs
++                )
++            } else {
++                String::new()
++            };
++            failures.push(format!("UNSUPPORTED OVERHANG: {bad:.1} mm^2 in {} region(s) steeper than {overhang_deg:.0} deg from vertical (build axis ({:?}, {:?}, {:?})) -- will need support material or a different print orientation. Hint: change the print orientation, or add a chamfer/45 deg slope on the overhanging faces.{arc}",ov.regions.len(),axis[0],axis[1],axis[2]));
++        }
++    }
++    if overhang_deg < 90.0 && ov.regions.iter().map(|r| r.0).sum::<f64>() == 0.0 {
++        if let Some((a, z, [x, y])) = layer_support(&mesh, up, overhang_deg, layer) {
++            failures.push(format!("UNSUPPORTED LAYER: {a:.1} mm^2 of the layer at height {z:.2} (near {x:.1}, {y:.1} in build coordinates) is neither on the plate nor within {overhang_deg:.0} deg / a {BRIDGE_MAX_MM} mm bridge carried on two sides -- it starts printing in air (face normals missed it). Hint: add support, a 45 deg slope from the part below, or reorient."));
+         }
+     }
++    if ov.total > 0.0 && ov.faces.iter().any(|v| *v) {
++        let vol = support_volume(&mesh, &fs, &ov.faces, up);
++        lines.push(format!("INFO: SUPPORT VOLUME: about {vol:.0} mm^3 of support under the flagged overhang region(s), down to the plate or the part below (estimate: centroid columns; informational only)."));
++    }
++    let mut knives = knife_edges(&mesh, &fs);
++    if !knives.is_empty() {
++        knives.sort_by(|a, b| a.0.total_cmp(&b.0));
++        let where_ = knives
++            .iter()
++            .take(4)
++            .map(|(a, len, m)| {
++                format!(
++                    "{a:.0} deg at ({:.1}, {:.1}, {:.1}) len {len:.1}",
++                    m[0], m[1], m[2]
++                )
++            })
++            .collect::<Vec<_>>()
++            .join("; ");
++        lines.push(format!("WARN: KNIFE EDGE: {} convex edge piece(s) sharper than {KNIFE_DEG} deg, e.g. {where_} -- thin sharp edges print poorly and break; add a chamfer or radius (threshold unverified: text-to-cad's own value).",knives.len()));
++    }
++    let stairs = stair_steps(&mesh, &fs, up, layer);
++    if let Some((a, ang, cusp, step, c)) = stairs.first() {
++        lines.push(format!("INFO: STAIR STEPPING: {} up-facing slope region(s) under {STAIR_DEG} deg from horizontal at layer {layer} mm; largest {a:.1} mm^2 at ({:.1}, {:.1}, {:.1}), {ang:.1} deg, step width {step:.1} mm, cusp {cusp:.2} mm (threshold unverified; informational only).",stairs.len(),c[0],c[1],c[2]));
++    }
++    let corners = bed_corners(&mesh, &fs, up, baseplate_eps);
++    if !corners.is_empty() {
++        let where_ = corners
++            .iter()
++            .take(4)
++            .map(|p| format!("({:.1}, {:.1})", p[0], p[1]))
++            .collect::<Vec<_>>()
++            .join(", ");
++        lines.push(format!("WARN: BED CONTACT: {} sharp corner(s) (<= {SHARP_CORNER_DEG} deg) on the plate-contact face, e.g. {where_} -- sharp first-layer corners lift/warp; add a 45 deg chamfer or radius (threshold unverified: our own value; advice: Hubs).",corners.len()));
++    }
+     if mesh.topology().is_watertight {
+         let (min_t, n, below, misses) = thickness(&mesh, &fs, min_wall, wall_samples);
+         if let Some(t) = min_t {
+             lines.push(format!("Wall thickness: min {t:.3} mm found across {n} sample(s) ({below} below {min_wall:.2} mm threshold, {misses} ray miss(es))."));
+             if below > 0 {
+-                failures.push(format!("THIN WALL: minimum measured thickness {t:.3} mm < required {min_wall:.2} mm ({below}/{n} sample(s) below threshold) -- likely to fail or warp during printing."));
++                failures.push(format!("THIN WALL: minimum measured thickness {t:.3} mm < required {min_wall:.2} mm ({below}/{n} sample(s) below threshold) -- likely to fail or warp during printing. Hint: thicken the wall in the part's .scad to at least {min_wall:.2} mm, or lower the wall limit only if the printer can hold it."));
+             }
+             if misses as f64 > n as f64 * 0.1 {
+                 lines.push(format!("DEGRADED: {misses}/{n} wall-thickness rays missed entirely -- results may be incomplete."));
+@@ -221,8 +1079,7 @@ pub fn run(
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::Face;
+-    use super::{check_overhang, samples};
++    use super::samples;
+     use scad_core::Verdict;
+     use std::path::Path;
+ 
+@@ -238,14 +1095,6 @@ mod tests {
+ 
+     #[test]
+     fn printability_degraded_and_usage_paths_are_covered() {
+-        let fs = [Face {
+-            center: [0.0, 0.0, 1.0],
+-            normal: [0.0, 0.0, -1.0],
+-            area: 1.0,
+-        }];
+-        let (bad, total, worst) = check_overhang(&fs, [0.0, 0.0, 1.0], 45.0, 0.05);
+-        assert_eq!((bad, total), (0.0, 0.0));
+-        assert_eq!(worst, None);
+         let result = super::run(
+             Path::new("missing-printability.stl"),
+             [0.0, 0.0, 1.0],
+@@ -254,6 +1103,8 @@ mod tests {
+             None,
+             1500,
+             0.05,
++            None,
++            super::DEFAULT_LAYER_MM,
+         );
+         assert!(matches!(result.verdict, Verdict::Usage(_)));
+ 
+@@ -262,7 +1113,17 @@ mod tests {
+         let triangle = "solid open\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid open\n";
+         let written = std::fs::write(&path, triangle);
+         assert!(written.is_ok());
+-        let degraded = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05);
++        let degraded = super::run(
++            &path,
++            [0.0, 0.0, 1.0],
++            45.0,
++            0.4,
++            None,
++            1500,
++            0.05,
++            None,
++            super::DEFAULT_LAYER_MM,
++        );
+         let removed = std::fs::remove_file(&path);
+         assert!(removed.is_ok());
+         assert!(matches!(degraded.verdict, Verdict::Degraded(_)));
+diff --git a/scad-modeler/tests/fixtures/printability_bed_volume/big.scad b/scad-modeler/tests/fixtures/printability_bed_volume/big.scad
+new file mode 100644
+index 0000000..a1153c9
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_bed_volume/big.scad
+@@ -0,0 +1,2 @@
++// 300 mm long: over the unverified default 256 bed, over an explicit 256 bed.
++cube([300, 20, 10]);
+diff --git a/scad-modeler/tests/fixtures/printability_bed_volume/fail.scad b/scad-modeler/tests/fixtures/printability_bed_volume/fail.scad
+new file mode 100644
+index 0000000..bfcfec8
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_bed_volume/fail.scad
+@@ -0,0 +1,2 @@
++// 20 x 100 x 50 mm: does not fit --bed 100 50 20 as modelled, but fits after a 90 deg turn.
++cube([20, 100, 50]);
+diff --git a/scad-modeler/tests/fixtures/printability_bed_volume/pass.scad b/scad-modeler/tests/fixtures/printability_bed_volume/pass.scad
+new file mode 100644
+index 0000000..9f08865
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_bed_volume/pass.scad
+@@ -0,0 +1,2 @@
++// 100 x 50 x 10 mm: fits the default 256^3 bed.
++cube([100, 50, 10]);
+diff --git a/scad-modeler/tests/fixtures/printability_bed_volume/run_test.sh b/scad-modeler/tests/fixtures/printability_bed_volume/run_test.sh
+new file mode 100644
+index 0000000..25d77ee
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_bed_volume/run_test.sh
+@@ -0,0 +1,24 @@
++#!/usr/bin/env bash
++# P38 rule 1: build volume. Part bbox vs --bed (default 256^3); a too-big part FAILs and the
++# message says when a 90 deg turn would fit; a fitting part passes. --overhang-deg 90 / --min-wall 0
++# isolate the verdict from the other checks.
++set -uo pipefail
++OPENSCAD=${OPENSCAD:-openscad}
++P="$SCAD_MODELER_SCRIPTS/check_printability.py"
++"$OPENSCAD" --backend=Manifold --render -o fail.stl fail.scad >/dev/null 2>&1
++"$OPENSCAD" --backend=Manifold --render -o pass.stl pass.scad >/dev/null 2>&1
++"$OPENSCAD" --backend=Manifold --render -o big.stl big.scad >/dev/null 2>&1
++fo=$(python3 "$P" --stl fail.stl --bed 100 50 20 --overhang-deg 90 --min-wall 0 2>&1); frc=$?
++po=$(python3 "$P" --stl pass.stl --overhang-deg 90 --min-wall 0 2>&1); prc=$?
++# default bed is unverified: WARN only (exit 0); an explicit --bed FAILs; --build-axis moves the length onto Z
++do=$(python3 "$P" --stl big.stl --overhang-deg 90 --min-wall 0 2>&1); drc=$?
++eo=$(python3 "$P" --stl big.stl --bed 256 256 256 --overhang-deg 90 --min-wall 0 2>&1); erc=$?
++ao=$(python3 "$P" --stl big.stl --bed 256 256 400 --build-axis 1,0,0 --overhang-deg 90 --min-wall 0 2>&1); arc=$?
++rm -f fail.stl pass.stl big.stl
++if [ "$frc" -eq 3 ] && grep -q <<< "$fo" "BUILD VOLUME" && grep -q <<< "$fo" "90 deg" \
++   && [ "$prc" -eq 0 ] && ! grep -q <<< "$po" "BUILD VOLUME" \
++   && [ "$drc" -eq 0 ] && grep -q <<< "$do" "WARN: BUILD VOLUME" && ! grep -q <<< "$do" "FAIL" \
++   && [ "$erc" -eq 3 ] && grep -q <<< "$eo" "BUILD VOLUME" \
++   && [ "$arc" -eq 0 ] && ! grep -q <<< "$ao" "BUILD VOLUME"; then exit 0; fi
++echo "fail case rc=$frc:"; echo "$fo"; echo "pass case rc=$prc:"; echo "$po"; echo "default rc=$drc:"; echo "$do"; echo "explicit rc=$erc:"; echo "$eo"; echo "axis rc=$arc:"; echo "$ao"
++exit 1
+diff --git a/scad-modeler/tests/fixtures/printability_bed_warp/pass.scad b/scad-modeler/tests/fixtures/printability_bed_warp/pass.scad
+new file mode 100644
+index 0000000..4f03cf5
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_bed_warp/pass.scad
+@@ -0,0 +1,3 @@
++// Same 60 x 20 footprint with r=3 rounded corners.
++$fn = 32;
++linear_extrude(10) offset(r = 3) offset(delta = -3) square([60, 20]);
+diff --git a/scad-modeler/tests/fixtures/printability_bed_warp/run_test.sh b/scad-modeler/tests/fixtures/printability_bed_warp/run_test.sh
+new file mode 100644
+index 0000000..4c127b3
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_bed_warp/run_test.sh
+@@ -0,0 +1,18 @@
++#!/usr/bin/env bash
++# P38 rule 4: bed contact. WARN only: sharp corners on the plate face print a BED CONTACT warning
++# (exit stays 0); a rounded footprint prints none.
++set -uo pipefail
++OPENSCAD=${OPENSCAD:-openscad}
++P="$SCAD_MODELER_SCRIPTS/check_printability.py"
++"$OPENSCAD" --backend=Manifold --render -o warn.stl warn.scad >/dev/null 2>&1
++"$OPENSCAD" --backend=Manifold --render -o pass.stl pass.scad >/dev/null 2>&1
++wo=$(python3 "$P" --stl warn.stl 2>&1); wrc=$?
++"$OPENSCAD" --backend=Manifold --render -o small.stl small.scad >/dev/null 2>&1
++so=$(python3 "$P" --stl small.stl 2>&1); src=$?
++po=$(python3 "$P" --stl pass.stl 2>&1); prc=$?
++rm -f small.stl warn.stl pass.stl
++if [ "$wrc" -eq 0 ] && grep -q <<< "$wo" "WARN: BED CONTACT" \
++   && [ "$prc" -eq 0 ] && ! grep -q <<< "$po" "BED CONTACT" \
++   && [ "$src" -eq 0 ] && ! grep -q <<< "$so" "BED CONTACT" && [ "$(grep -c "BED CONTACT" <<< "$wo")" -eq 1 ]; then exit 0; fi
++echo "warn case rc=$wrc:"; echo "$wo"; echo "pass case rc=$prc:"; echo "$po"
++exit 1
+diff --git a/scad-modeler/tests/fixtures/printability_bed_warp/small.scad b/scad-modeler/tests/fixtures/printability_bed_warp/small.scad
+new file mode 100644
+index 0000000..8ff6eb6
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_bed_warp/small.scad
+@@ -0,0 +1,2 @@
++// Sharp corners but a 20 mm footprint: below the 50 mm advisory floor, no warning.
++cube([20, 20, 10]);
+diff --git a/scad-modeler/tests/fixtures/printability_bed_warp/warn.scad b/scad-modeler/tests/fixtures/printability_bed_warp/warn.scad
+new file mode 100644
+index 0000000..a479cc3
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_bed_warp/warn.scad
+@@ -0,0 +1,2 @@
++// Sharp 90 deg corners on a 60 mm long plate face.
++cube([60, 20, 10]);
+diff --git a/scad-modeler/tests/fixtures/printability_bridge/cantilever.scad b/scad-modeler/tests/fixtures/printability_bridge/cantilever.scad
+new file mode 100644
+index 0000000..ad98675
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_bridge/cantilever.scad
+@@ -0,0 +1,2 @@
++// Flat shelf carried on ONE side only: not a bridge, still an unsupported overhang.
++union() { cube([10, 20, 10]); translate([10, 0, 5]) cube([20, 20, 2]); }
+diff --git a/scad-modeler/tests/fixtures/printability_bridge/long.scad b/scad-modeler/tests/fixtures/printability_bridge/long.scad
+new file mode 100644
+index 0000000..304f53a
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_bridge/long.scad
+@@ -0,0 +1,2 @@
++// 8 mm tunnel, flat ceiling carried by both walls: bridge span 8 mm > 5 mm.
++difference() { cube([30, 20, 10]); translate([11, -1, -1]) cube([8, 22, 6]); }
+diff --git a/scad-modeler/tests/fixtures/printability_bridge/run_test.sh b/scad-modeler/tests/fixtures/printability_bridge/run_test.sh
+new file mode 100644
+index 0000000..dc8efbd
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_bridge/run_test.sh
+@@ -0,0 +1,19 @@
++#!/usr/bin/env bash
++# P38 rule 3: bridge span. 8 mm flat ceiling carried both sides = BRIDGE SPAN FAIL; 4 mm = pass
++# (Hubs: bridges under 5 mm print unsupported); a one-sided shelf is still an UNSUPPORTED OVERHANG
++# (the bridge exemption must not swallow cantilevers).
++set -uo pipefail
++OPENSCAD=${OPENSCAD:-openscad}
++P="$SCAD_MODELER_SCRIPTS/check_printability.py"
++for n in long short cantilever slab; do "$OPENSCAD" --backend=Manifold --render -o $n.stl $n.scad >/dev/null 2>&1; done
++lo=$(python3 "$P" --stl long.stl --min-wall 0 2>&1); lrc=$?
++so=$(python3 "$P" --stl short.stl --min-wall 0 2>&1); src=$?
++co=$(python3 "$P" --stl cantilever.stl --min-wall 0 2>&1); crc=$?
++so2=$(python3 "$P" --stl slab.stl --min-wall 0 2>&1); slrc=$?
++rm -f slab.stl long.stl short.stl cantilever.stl
++if [ "$lrc" -eq 3 ] && grep -q <<< "$lo" "BRIDGE SPAN" \
++   && [ "$src" -eq 0 ] \
++   && [ "$crc" -eq 3 ] && grep -q <<< "$co" "UNSUPPORTED OVERHANG" && ! grep -q <<< "$co" "BRIDGE SPAN" \
++   && [ "$slrc" -eq 3 ] && grep -q <<< "$so2" "UNSUPPORTED OVERHANG" && ! grep -q <<< "$so2" "BRIDGE SPAN"; then exit 0; fi
++echo "long rc=$lrc:"; echo "$lo"; echo "short rc=$src:"; echo "$so"; echo "cantilever rc=$crc:"; echo "$co"; echo "slab rc=$slrc:"; echo "$so2"
++exit 1
+diff --git a/scad-modeler/tests/fixtures/printability_bridge/short.scad b/scad-modeler/tests/fixtures/printability_bridge/short.scad
+new file mode 100644
+index 0000000..8342836
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_bridge/short.scad
+@@ -0,0 +1,2 @@
++// Same tunnel 4 mm wide: bridge span 4 mm <= 5 mm prints without support.
++difference() { cube([30, 20, 10]); translate([13, -1, -1]) cube([4, 22, 6]); }
+diff --git a/scad-modeler/tests/fixtures/printability_bridge/slab.scad b/scad-modeler/tests/fixtures/printability_bridge/slab.scad
+new file mode 100644
+index 0000000..e706109
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_bridge/slab.scad
+@@ -0,0 +1,4 @@
++// 40 x 4 x 2 slab on two 0.3 mm posts under ONE end (x 0-2): a cantilever, not a 4 mm bridge.
++translate([0, 0, 0.3]) cube([40, 4, 2]);
++translate([0.2, 0.2, 0]) cube([1.8, 0.3, 0.4]);
++translate([0.2, 3.5, 0]) cube([1.8, 0.3, 0.4]);
+diff --git a/scad-modeler/tests/fixtures/printability_horizontal_hole/run_test.sh b/scad-modeler/tests/fixtures/printability_horizontal_hole/run_test.sh
+new file mode 100755
+index 0000000..4e9d243
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_horizontal_hole/run_test.sh
+@@ -0,0 +1,40 @@
++#!/usr/bin/env bash
++# P47 (2026-11-29): horizontal round holes. A round bore lying in the bed plane has a roof steeper than 45 deg, so the
++# overhang rule FAILs it (seen 2026-11-29 for Ø4, Ø8 and Ø12 in a 30x20x30 block); a 45 deg teardrop top (hull of the
++# circle and a point r*sqrt(2) above its centre) has no face past 45 deg and PASSes. The FAIL names the hole roof
++# (normals curving round one horizontal axis) and suggests the teardrop; a flat sloped underside FAILs without it.
++# Open: whether small round holes print acceptably without support needs a primary source; until then they FAIL.
++set -uo pipefail
++t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
++python3 - "$t" <<'PY'
++import sys, numpy as np, trimesh
++from shapely.geometry import Point, MultiPoint
++d = sys.argv[1]
++def block(profile, name):
++    hole = trimesh.creation.extrude_polygon(profile, 30)
++    hole.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))   # local +Y (apex) -> +Z
++    hole.apply_translation([0, 25, 0])                                                   # along Y through the block
++    trimesh.creation.box(bounds=[[-15, 0, -15], [15, 20, 15]]).difference(hole).export(f"{d}/{name}.stl")
++for r in (2, 6):
++    block(Point(0, 0).buffer(r, resolution=32), f"round{2 * r}")
++c = Point(0, 0).buffer(6, resolution=32)
++block(MultiPoint(list(c.exterior.coords) + [(0, 6 * np.sqrt(2))]).convex_hull, "tear12")
++# flat underside 20 deg from horizontal (70 deg from vertical): an overhang, not a hole roof
++base = trimesh.creation.box(bounds=[[0, 0, 0], [20, 20, 30]])
++wing = trimesh.convex.convex_hull(np.array([[20, 0, 30], [20, 20, 30], [40, 0, 30], [40, 20, 30],
++       [20, 0, 30 - 20 * np.tan(np.radians(20)) - 0.0], [20, 20, 30 - 20 * np.tan(np.radians(20))],
++       [40, 0, 30 - 0.01], [40, 20, 30 - 0.01]]))
++trimesh.boolean.union([base, wing]).export(f"{d}/slope.stl")
++PY
++P="$SCAD_MODELER_SCRIPTS/check_printability.py"; fail=0
++for n in round4 round12; do
++    o=$(python3 "$P" --stl "$t/$n.stl" 2>&1); r=$?
++    [ "$r" -eq 3 ] && grep -q "UNSUPPORTED OVERHANG" <<< "$o" || { echo "$n: round horizontal hole must FAIL (rc $r): $o"; fail=1; }
++    grep -q "curve round a horizontal axis" <<< "$o" && grep -q "teardrop" <<< "$o" || { echo "$n: FAIL must name the hole roof and the teardrop"; fail=1; }
++done
++o=$(python3 "$P" --stl "$t/tear12.stl" 2>&1); r=$?
++[ "$r" -eq 0 ] || { echo "tear12: 45 deg teardrop must PASS (rc $r): $o"; fail=1; }
++o=$(python3 "$P" --stl "$t/slope.stl" 2>&1); r=$?
++[ "$r" -eq 3 ] && grep -q "UNSUPPORTED OVERHANG" <<< "$o" || { echo "slope: flat 20 deg underside must FAIL (rc $r): $o"; fail=1; }
++grep -q "curve round a horizontal axis" <<< "$o" && { echo "slope: a flat slope is not a hole roof: $o"; fail=1; }
++exit $fail
+diff --git a/scad-modeler/tests/fixtures/printability_knife_edge/fail.scad b/scad-modeler/tests/fixtures/printability_knife_edge/fail.scad
+new file mode 100644
+index 0000000..adc10dc
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_knife_edge/fail.scad
+@@ -0,0 +1,2 @@
++// 30 deg wedge standing on its base, apex up: a convex edge sharper than 45 deg (and nothing else).
++rotate([90,0,0]) linear_extrude(20) polygon([[0,0],[10,0],[5,5/tan(15)]]);
+diff --git a/scad-modeler/tests/fixtures/printability_knife_edge/pass.scad b/scad-modeler/tests/fixtures/printability_knife_edge/pass.scad
+new file mode 100644
+index 0000000..45f4f0a
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_knife_edge/pass.scad
+@@ -0,0 +1,6 @@
++// 20 mm block with a 30 deg V groove (5 mm deep) cut in the top: the groove bottom is a sharp
++// CONCAVE edge, which is not a knife; every convex edge is >= 90 deg.
++difference() {
++  cube([20,20,20]);
++  translate([0,20,20.01]) rotate([90,0,0]) linear_extrude(20) polygon([[10,-5],[10-5.01*tan(15),0.01],[10+5.01*tan(15),0.01]]);
++}
+diff --git a/scad-modeler/tests/fixtures/printability_knife_edge/run_test.sh b/scad-modeler/tests/fixtures/printability_knife_edge/run_test.sh
+new file mode 100644
+index 0000000..5d123a9
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_knife_edge/run_test.sh
+@@ -0,0 +1,15 @@
++#!/usr/bin/env bash
++# P38 rest (AC-I1): knife edges. A 30 deg convex wedge edge prints WARN: KNIFE EDGE (exit stays 0);
++# a cube with a sharp concave V groove prints none.
++set -uo pipefail
++OPENSCAD=${OPENSCAD:-openscad}
++P="$SCAD_MODELER_SCRIPTS/check_printability.py"
++"$OPENSCAD" --backend=Manifold --render -o fail.stl fail.scad >/dev/null 2>&1
++"$OPENSCAD" --backend=Manifold --render -o pass.stl pass.scad >/dev/null 2>&1
++fo=$(python3 "$P" --stl fail.stl --min-wall 0 2>&1); frc=$?
++po=$(python3 "$P" --stl pass.stl --min-wall 0 2>&1); prc=$?
++rm -f fail.stl pass.stl
++if [ "$frc" -eq 0 ] && grep -q <<< "$fo" "WARN: KNIFE EDGE" && grep -q <<< "$fo" "30 deg" \
++   && [ "$prc" -eq 0 ] && ! grep -q <<< "$po" "KNIFE EDGE"; then exit 0; fi
++echo "fail case rc=$frc:"; echo "$fo"; echo "pass case rc=$prc:"; echo "$po"
++exit 1
+diff --git a/scad-modeler/tests/fixtures/printability_layer_support/run_test.sh b/scad-modeler/tests/fixtures/printability_layer_support/run_test.sh
+new file mode 100644
+index 0000000..94f8682
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_layer_support/run_test.sh
+@@ -0,0 +1,24 @@
++#!/usr/bin/env bash
++# Audit A2 (2026-11-28): face normals alone passed a 40 x 40 mm cantilever whose underside is an egg-crate
++# of 60 deg pockets (each flat 0.81 mm2 < the region floor), and a 5 mm ledge held only by a V-lip that
++# itself hangs in air. Layer support propagation (each layer supported only within layer*tan(overhang)
++# of the supported layer below, bridges up to BRIDGE_MAX accepted) FAILs both; a cube, a 4 mm bridge
++# between two pillars and a 45 deg chamfered ledge still pass.
++# 2026-11-28: a 2.4 mm cantilever whose underside is 60 deg ridges passed as a 'bridge' (anything within
++# BRIDGE_MAX/2 counted); a bridge must now be carried on two opposite sides. A Ø4 horizontal hole still passes.
++set -uo pipefail
++OPENSCAD=${OPENSCAD:-openscad}
++t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; cd "$t"
++mk() { printf '%s\n' "$2" > $1.scad; "$OPENSCAD" --backend=Manifold --render -o $1.stl $1.scad >/dev/null 2>&1 || { echo "render $1 failed"; exit 1; }; }
++mk egg 'cube([20,40,40]); difference(){ translate([20,0,26]) cube([40,40,14]); for (x=[25:10:55], y=[5:10:35]) translate([x,y,25.99]) linear_extrude(height=7.89, scale=0.9/10.02) square(10.02, center=true); }'
++mk vlip 'cube([10,40,20]); translate([10,0,16]) cube([7,40,4]); translate([15,40,16]) rotate([90,0,0]) linear_extrude(40) polygon([[0,0],[2,0],[1,-1.732]]);'
++mk saw 'cube([20,40,40]); translate([20,0,26]) cube([2.4,40,4]); translate([19.99,0,26]) for (y=[0:2:38]) translate([0,y,0]) rotate([90,0,90]) linear_extrude(2.41) polygon([[0,0],[2,0],[1,-1.732]]);'
++mk hole 'difference(){ cube([20,20,20]); translate([-1,10,10]) rotate([0,90,0]) cylinder(d=4,h=22,$fn=32); }'
++mk cube 'cube(20);'
++mk bridge 'cube([4,10,10]); translate([8,0,0]) cube([4,10,10]); translate([0,0,10]) cube([12,10,2]);'
++mk chamfer 'cube([10,20,20]); translate([10,0,10]) rotate([-90,0,0]) linear_extrude(20) polygon([[0,0],[10,-10],[0,-10]]);'
++fail=0
++run() { o=$(python3 "$SCAD_MODELER_SCRIPTS/check_printability.py" --stl $1.stl 2>&1); r=$?; }
++for c in egg vlip saw; do run $c; [ $r -ne 0 ] && grep -q "UNSUPPORTED LAYER" <<< "$o" || { echo "$c passed (rc $r): $(grep -iE 'overhang|bridge|unsupported|OK' <<< "$o")"; fail=1; }; done
++for c in cube bridge chamfer hole; do run $c; grep -q "UNSUPPORTED LAYER" <<< "$o" && { echo "$c false FAIL: $(grep UNSUPPORTED <<< "$o")"; fail=1; }; done
++exit $fail
+diff --git a/scad-modeler/tests/fixtures/printability_overhang_region/fail.scad b/scad-modeler/tests/fixtures/printability_overhang_region/fail.scad
+new file mode 100644
+index 0000000..1a198a0
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_overhang_region/fail.scad
+@@ -0,0 +1,3 @@
++// ~60 deg from vertical (r grows 17.3 over 10): a real overhang region far past 45.
++$fn = 48;
++cylinder(h = 10, r1 = 10, r2 = 10 + 10 * tan(60));
+diff --git a/scad-modeler/tests/fixtures/printability_overhang_region/pass.scad b/scad-modeler/tests/fixtures/printability_overhang_region/pass.scad
+new file mode 100644
+index 0000000..91198a8
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_overhang_region/pass.scad
+@@ -0,0 +1,10 @@
++// Three things that must NOT fail the 45 deg limit:
++//  1. a true 45 deg cone;
++//  2. a wedge whose underside is 45.5 deg from vertical: 0.5 deg past the limit, inside the 1 deg
++//     facet tolerance (tessellation / STL rounding noise);
++//  3. a 0.5 x 0.5 mm nub whose 0.25 mm^2 underside is below the 1 mm^2 region floor.
++$fn = 48;
++cylinder(h = 10, r1 = 10, r2 = 20);
++translate([40, 0, 0]) rotate([90, 0, 0]) linear_extrude(20) polygon([[10.17, 0], [30, 0], [30, 10], [0, 10]]);
++translate([80, 0, 0]) cube([10, 10, 10]);
++translate([89.8, 0, 4]) cube([0.7, 0.5, 1]);
+diff --git a/scad-modeler/tests/fixtures/printability_overhang_region/run_test.sh b/scad-modeler/tests/fixtures/printability_overhang_region/run_test.sh
+new file mode 100644
+index 0000000..94167ea
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_overhang_region/run_test.sh
+@@ -0,0 +1,15 @@
++#!/usr/bin/env bash
++# P38 rule 2: overhang regions. A real ~60 deg overhang FAILs and is reported per region
++# (area + centre); a faceted true-45 deg cone and a sub-1mm^2 sliver do not FAIL.
++set -uo pipefail
++OPENSCAD=${OPENSCAD:-openscad}
++P="$SCAD_MODELER_SCRIPTS/check_printability.py"
++"$OPENSCAD" --backend=Manifold --render -o fail.stl fail.scad >/dev/null 2>&1
++"$OPENSCAD" --backend=Manifold --render -o pass.stl pass.scad >/dev/null 2>&1
++fo=$(python3 "$P" --stl fail.stl --min-wall 0 2>&1); frc=$?
++po=$(python3 "$P" --stl pass.stl --min-wall 0 2>&1); prc=$?
++rm -f fail.stl pass.stl
++if [ "$frc" -eq 3 ] && grep -q <<< "$fo" "UNSUPPORTED OVERHANG" && grep -q <<< "$fo" "region 1" \
++   && [ "$prc" -eq 0 ] && ! grep -q <<< "$po" "UNSUPPORTED OVERHANG"; then exit 0; fi
++echo "fail case rc=$frc:"; echo "$fo"; echo "pass case rc=$prc:"; echo "$po"
++exit 1
+diff --git a/scad-modeler/tests/fixtures/printability_stair_step/fail.scad b/scad-modeler/tests/fixtures/printability_stair_step/fail.scad
+new file mode 100644
+index 0000000..63f53e5
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_stair_step/fail.scad
+@@ -0,0 +1,2 @@
++// 40 mm long ramp rising 7.05 mm (10 deg from horizontal), up-facing: stair stepping.
++rotate([90,0,0]) linear_extrude(20) polygon([[0,0],[40,0],[40,2+40*tan(10)],[0,2]]);
+diff --git a/scad-modeler/tests/fixtures/printability_stair_step/pass.scad b/scad-modeler/tests/fixtures/printability_stair_step/pass.scad
+new file mode 100644
+index 0000000..9fa919f
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_stair_step/pass.scad
+@@ -0,0 +1,2 @@
++// flat top + a 45 deg chamfer (steeper than 20 deg): no stair-step line.
++rotate([90,0,0]) linear_extrude(20) polygon([[0,0],[30,0],[30,10],[20,20],[0,20]]);
+diff --git a/scad-modeler/tests/fixtures/printability_stair_step/run_test.sh b/scad-modeler/tests/fixtures/printability_stair_step/run_test.sh
+new file mode 100644
+index 0000000..5d3a596
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_stair_step/run_test.sh
+@@ -0,0 +1,16 @@
++#!/usr/bin/env bash
++# P38 rest (AC-I2): stair stepping INFO with --layer. 10 deg ramp at layer 0.4 prints INFO with step
++# width layer/tan(10)=2.3 mm (exit 0); a flat top + 45 deg chamfer prints none.
++set -uo pipefail
++OPENSCAD=${OPENSCAD:-openscad}
++P="$SCAD_MODELER_SCRIPTS/check_printability.py"
++"$OPENSCAD" --backend=Manifold --render -o fail.stl fail.scad >/dev/null 2>&1
++"$OPENSCAD" --backend=Manifold --render -o pass.stl pass.scad >/dev/null 2>&1
++fo=$(python3 "$P" --stl fail.stl --min-wall 0 --layer 0.4 2>&1); frc=$?
++po=$(python3 "$P" --stl pass.stl --min-wall 0 2>&1); prc=$?
++rm -f fail.stl pass.stl
++if [ "$frc" -eq 0 ] && grep -q <<< "$fo" "INFO: STAIR STEPPING" && grep -q <<< "$fo" "step width 2.3 mm" \
++   && grep -q <<< "$fo" "layer 0.4 mm" \
++   && [ "$prc" -eq 0 ] && ! grep -q <<< "$po" "STAIR STEPPING"; then exit 0; fi
++echo "fail case rc=$frc:"; echo "$fo"; echo "pass case rc=$prc:"; echo "$po"
++exit 1
+diff --git a/scad-modeler/tests/fixtures/printability_support_volume/part.scad b/scad-modeler/tests/fixtures/printability_support_volume/part.scad
+new file mode 100644
+index 0000000..70fe744
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_support_volume/part.scad
+@@ -0,0 +1,5 @@
++// same mushroom raised on a wider pad r20 h3: column ends on the pad top (drop 8), 628.3*8 = 5027 mm^3.
++$fn = 96;
++cylinder(h = 3, r = 20);
++cylinder(h = 13, r = 5);
++translate([0,0,11]) cylinder(h = 2, r = 15);
+diff --git a/scad-modeler/tests/fixtures/printability_support_volume/pass.scad b/scad-modeler/tests/fixtures/printability_support_volume/pass.scad
+new file mode 100644
+index 0000000..57ae6a5
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_support_volume/pass.scad
+@@ -0,0 +1 @@
++cube([20,20,20]);
+diff --git a/scad-modeler/tests/fixtures/printability_support_volume/plate.scad b/scad-modeler/tests/fixtures/printability_support_volume/plate.scad
+new file mode 100644
+index 0000000..2cb151b
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_support_volume/plate.scad
+@@ -0,0 +1,4 @@
++// mushroom: post r5 h10 + flat disk r15 h2 on top. Support = annulus pi*(15^2-5^2)=628.3 * 10 = 6283 mm^3.
++$fn = 96;
++cylinder(h = 10, r = 5);
++translate([0,0,10]) cylinder(h = 2, r = 15);
+diff --git a/scad-modeler/tests/fixtures/printability_support_volume/run_test.sh b/scad-modeler/tests/fixtures/printability_support_volume/run_test.sh
+new file mode 100644
+index 0000000..054cf12
+--- /dev/null
++++ b/scad-modeler/tests/fixtures/printability_support_volume/run_test.sh
+@@ -0,0 +1,17 @@
++#!/usr/bin/env bash
++# P38 rest (AC-I3): support volume INFO under flagged overhang regions, exit code unchanged by it.
++# Hand-computed: mushroom to the plate ~6283 mm^3, mushroom over a pad ~5027 mm^3 (column stops at the
++# part below); a plain cube prints no line.
++set -uo pipefail
++OPENSCAD=${OPENSCAD:-openscad}
++P="$SCAD_MODELER_SCRIPTS/check_printability.py"
++for n in plate part pass; do "$OPENSCAD" --backend=Manifold --render -o $n.stl $n.scad >/dev/null 2>&1; done
++vol() { python3 "$P" --stl $1.stl --min-wall 0 2>&1 | sed -n 's/.*SUPPORT VOLUME: about \([0-9]*\) mm.*/\1/p'; }
++a=$(vol plate); b=$(vol part)
++python3 "$P" --stl plate.stl --min-wall 0 >/dev/null 2>&1; arc=$?
++po=$(python3 "$P" --stl pass.stl --min-wall 0 2>&1); prc=$?
++rm -f plate.stl part.stl pass.stl
++if [ -n "$a" ] && [ -n "$b" ] && [ "$a" -ge 6000 ] && [ "$a" -le 6500 ] && [ "$b" -ge 4800 ] && [ "$b" -le 5250 ] \
++   && [ "$arc" -eq 3 ] && [ "$prc" -eq 0 ] && ! grep -q <<< "$po" "SUPPORT VOLUME"; then exit 0; fi
++echo "plate=$a (want ~6283, rc $arc==3) part=$b (want ~5027) pass rc=$prc:"; echo "$po"
++exit 1

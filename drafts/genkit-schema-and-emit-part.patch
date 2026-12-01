@@ -1,0 +1,1322 @@
+diff --git a/scad-modeler/rust/PARITY_NOTES.md b/scad-modeler/rust/PARITY_NOTES.md
+index 6f3cf3d..5e6dcaf 100644
+--- a/scad-modeler/rust/PARITY_NOTES.md
++++ b/scad-modeler/rust/PARITY_NOTES.md
+@@ -23,3 +23,11 @@ The native command matched exact stdout, stderr, and exit status for both reposi
+ ## `env-gate` draft
+ 
+ Six paired cases match the pinned oracle's verdicts, diagnostic lines, JSON library identities, and generated lock bytes. Rust emits `ENV rust=…` and checks executable availability and OpenSCAD libraries without a Python module probe. The cases still to verify include symlinked library subdirectories, argument error wording, and permission failures.
++
++## `gen validate-schema` draft
++
++The validator is native and uses the workspace's pinned jsonschema crate and `gen/schema.json`. Self-check, no-argument self-check, all 12 GenKit fixture JSON files, and eight standalone invalid documents matched exact stdout and exit status against `e42df09`, including required/type/enum/format, minLength, exclusiveMinimum, and additionalProperties failures. A missing file reports the same exit 4 and Python-style `OSError` text for the tested errno. Malformed JSON parse diagnostics remain different between serde_json and Python's decoder; Clap help/invalid-argument diagnostics are also not argparse snapshots. Rust does not need the Python `jsonschema` re-exec/import fallback (its schema validator is a compile-time dependency).
++
++## `gen emit-part` draft
++
++The Rust generator implements all eight standard parametric kinds and the `box_with_lid` composite. All 12 pinned GenKit fixture inputs matched `e42df09` in exit code, stdout, stderr, and generated `.scad` bytes. A temporary `box_with_lid` case also matched all generated files (`parts/box.scad`, `parts/lid.scad`, `assembly.scad`, `joints.json`, and `behavior.json`). Schema validation uses the workspace's pinned jsonschema crate; explicit `custom` and unknown kinds fail rather than generating a placeholder. Clap help/argument diagnostics and malformed JSON decoder wording are not argparse/Python-identical. Filesystem failures, unusual numeric rounding edges, and exotic custom input types have not been exhaustively paired; standard fixture output is the verified compatibility surface. `--check` validates without writing.
+diff --git a/scad-modeler/rust/crates/scad-check/src/main.rs b/scad-modeler/rust/crates/scad-check/src/main.rs
+index 881f9a5..96741fa 100644
+--- a/scad-modeler/rust/crates/scad-check/src/main.rs
++++ b/scad-modeler/rust/crates/scad-check/src/main.rs
+@@ -1,8 +1,8 @@
+ use clap::{Parser, Subcommand, ValueEnum};
+ use scad_checks::{
+     acceptance, bore_candidates, check_assumptions, check_joint_graph, check_limits,
+-    check_param_context, check_plan, check_service_envelope, dependencies, env_gate, intake,
+-    margin_provenance, scad_lint, stl_extent, validation_log,
++    check_param_context, check_plan, check_service_envelope, dependencies, env_gate, gen_emit_part,
++    gen_validate_schema, intake, margin_provenance, scad_lint, stl_extent, validation_log,
+ };
+ use scad_core::{ExitMap, Outcome};
+ use std::ffi::OsString;
+@@ -201,6 +201,30 @@ enum Command {
+         #[arg(long)]
+         brief: bool,
+     },
++    /// Run native GenKit commands.
++    Gen {
++        #[command(subcommand)]
++        action: GenAction,
++    },
++}
++
++#[derive(Debug, Subcommand)]
++enum GenAction {
++    /// Validate JSON files against gen/schema.json.
++    ValidateSchema {
++        #[arg(allow_hyphen_values = true)]
++        args: Vec<OsString>,
++    },
++    /// Generate a parametric SCAD part from requirements JSON.
++    EmitPart {
++        json_path: PathBuf,
++        #[arg(short, long)]
++        output: Option<PathBuf>,
++        #[arg(long)]
++        kit_root: Option<PathBuf>,
++        #[arg(long)]
++        check: bool,
++    },
+ }
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+@@ -657,6 +681,8 @@ fn run(cli: Cli) -> CliOutput {
+                 ("check-scad-lint", CHECK_SCAD_LINT_EXIT),
+                 ("check-service-envelope", CHECK_SERVICE_ENVELOPE_EXIT),
+                 ("env-gate", env_gate::EXIT_MAP),
++                ("gen-validate-schema", gen_validate_schema::EXIT_MAP),
++                ("gen-emit-part", gen_emit_part::EXIT_MAP),
+                 ("stl-extent", STL_EXTENT_EXIT),
+                 ("validation-log", VALIDATION_LOG_EXIT),
+             ] {
+@@ -758,6 +784,21 @@ fn run(cli: Cli) -> CliOutput {
+             margin_provenance::run(&scad, Some(&parts_dir)),
+             margin_provenance::EXIT_MAP,
+         ),
++        Command::Gen { action } => match action {
++            GenAction::ValidateSchema { args } => CliOutput::from_outcome(
++                gen_validate_schema::run(&args),
++                gen_validate_schema::EXIT_MAP,
++            ),
++            GenAction::EmitPart {
++                json_path,
++                output,
++                kit_root,
++                check,
++            } => CliOutput::from_outcome(
++                gen_emit_part::run(&json_path, output.as_deref(), kit_root.as_deref(), check),
++                gen_emit_part::EXIT_MAP,
++            ),
++        },
+         Command::ValidationLog {
+             checker,
+             exit_code,
+diff --git a/scad-modeler/rust/crates/scad-checks/src/gen_emit_part.rs b/scad-modeler/rust/crates/scad-checks/src/gen_emit_part.rs
+new file mode 100644
+index 0000000..5f965e7
+--- /dev/null
++++ b/scad-modeler/rust/crates/scad-checks/src/gen_emit_part.rs
+@@ -0,0 +1,869 @@
++use jsonschema::error::{TypeKind, ValidationError, ValidationErrorKind};
++use jsonschema::{Draft, options};
++use scad_core::{Outcome, Verdict};
++use serde_json::{Map, Value, json};
++use std::fs;
++use std::path::{Component, Path, PathBuf};
++
++const BBOX_TOL_MM: f64 = 0.01;
++pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
++    pass: 0,
++    fail: 4,
++    degraded: None,
++    usage: 2,
++    extra: &[],
++};
++
++fn schema_path() -> PathBuf {
++    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../gen/schema.json")
++}
++fn default_kit() -> PathBuf {
++    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../kit")
++}
++fn absolute(path: &Path) -> PathBuf {
++    if path.is_absolute() {
++        normalize(path)
++    } else {
++        std::env::current_dir()
++            .unwrap_or_else(|_| PathBuf::from("."))
++            .join(normalize(path))
++    }
++}
++fn normalize(path: &Path) -> PathBuf {
++    let mut out = PathBuf::new();
++    for c in path.components() {
++        match c {
++            Component::CurDir => {}
++            Component::ParentDir => {
++                out.pop();
++            }
++            _ => out.push(c.as_os_str()),
++        }
++    }
++    out
++}
++fn py_repr(s: &str) -> String {
++    let q = if s.contains('\'') && !s.contains('"') {
++        '"'
++    } else {
++        '\''
++    };
++    let mut o = String::from(q);
++    for c in s.chars() {
++        if c == q || c == '\\' {
++            o.push('\\');
++        }
++        match c {
++            '\n' => o.push_str("\\n"),
++            '\r' => o.push_str("\\r"),
++            '\t' => o.push_str("\\t"),
++            _ => o.push(c),
++        }
++    }
++    o.push(q);
++    o
++}
++fn py_value(v: &Value) -> String {
++    match v {
++        Value::String(s) => py_repr(s),
++        Value::Null => "None".into(),
++        Value::Bool(true) => "True".into(),
++        Value::Bool(false) => "False".into(),
++        Value::Array(a) => format!(
++            "[{}]",
++            a.iter().map(py_value).collect::<Vec<_>>().join(", ")
++        ),
++        Value::Object(m) => format!(
++            "{{{}}}",
++            m.iter()
++                .map(|(k, v)| format!("{}: {}", py_repr(k), py_value(v)))
++                .collect::<Vec<_>>()
++                .join(", ")
++        ),
++        _ => v.to_string(),
++    }
++}
++fn python_type(kind: &TypeKind) -> String {
++    match kind {
++        TypeKind::Single(t) => t.to_string(),
++        TypeKind::Multiple(ts) => ts
++            .iter()
++            .map(|t| py_repr(&t.to_string()))
++            .collect::<Vec<_>>()
++            .join(" or "),
++    }
++}
++fn validation_message(e: &ValidationError<'_>) -> String {
++    match e.kind() {
++        ValidationErrorKind::Required { property } => {
++            format!("{} is a required property", py_value(property))
++        }
++        ValidationErrorKind::Type { kind } => format!(
++            "{} is not of type {}",
++            py_value(e.instance()),
++            py_repr(&python_type(kind))
++        ),
++        ValidationErrorKind::MinLength { .. } | ValidationErrorKind::MinItems { .. } => {
++            format!("{} is too short", py_value(e.instance()))
++        }
++        ValidationErrorKind::MaxLength { .. } | ValidationErrorKind::MaxItems { .. } => {
++            format!("{} is too long", py_value(e.instance()))
++        }
++        ValidationErrorKind::Format { format } => {
++            format!("{} is not a {}", py_value(e.instance()), py_repr(format))
++        }
++        ValidationErrorKind::Enum { options } => format!(
++            "{} is not one of {}",
++            py_value(e.instance()),
++            py_value(options)
++        ),
++        _ => e.to_string(),
++    }
++}
++fn schema_validator() -> Result<(PathBuf, Value, jsonschema::Validator), String> {
++    let path = schema_path();
++    let text =
++        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
++    let schema: Value = serde_json::from_str(&text).map_err(|e| format!("invalid schema: {e}"))?;
++    let validator = options()
++        .with_draft(Draft::Draft202012)
++        .should_validate_formats(true)
++        .build(&schema)
++        .map_err(|e| e.to_string())?;
++    let path = path.canonicalize().unwrap_or(path);
++    Ok((path, schema, validator))
++}
++fn hole_table(kit: &Path) -> std::collections::BTreeMap<String, f64> {
++    let mut out = std::collections::BTreeMap::new();
++    let Ok(text) = fs::read_to_string(kit.join("lib.scad")) else {
++        return out;
++    };
++    let Ok(re) = regex::Regex::new(r#"hole\s*==\s*"(M\d)"\s*\?\s*([0-9.]+)"#) else {
++        return out;
++    };
++    for c in re.captures_iter(&text) {
++        if let (Some(n), Some(v)) = (c.get(1), c.get(2))
++            && let Ok(f) = v.as_str().parse()
++        {
++            out.insert(n.as_str().to_owned(), f);
++        }
++    }
++    out
++}
++fn fmt_num(v: f64) -> String {
++    if v.is_nan() {
++        return "nan".into();
++    }
++    if v.is_infinite() {
++        return if v.is_sign_negative() {
++            "-inf".into()
++        } else {
++            "inf".into()
++        };
++    }
++    let r = (v * 10000.0).round_ties_even() / 10000.0;
++    if r == 0.0 {
++        return "0".into();
++    }
++    if r.fract() == 0.0 {
++        return format!("{r:.0}");
++    }
++    let mut s = format!("{r:.4}");
++    while s.ends_with('0') {
++        s.pop();
++    }
++    if s.ends_with('.') {
++        s.pop();
++    }
++    s
++}
++fn fmt_value(v: &Value) -> String {
++    match v {
++        Value::String(s) => s.clone(),
++        Value::Bool(b) => if *b { "true" } else { "false" }.into(),
++        Value::Number(n) => n.as_f64().map(fmt_num).unwrap_or_else(|| n.to_string()),
++        _ => v.to_string(),
++    }
++}
++fn fmt_param(v: &Value) -> String {
++    if let Value::String(s) = v {
++        format!("\"{s}\"")
++    } else {
++        fmt_value(v)
++    }
++}
++fn numeric(params: &[(String, Value)], key: &str) -> Result<f64, String> {
++    p(params, key)
++        .and_then(Value::as_f64)
++        .ok_or_else(|| format!("parameter {key} must be numeric"))
++}
++fn parameter_list(kind: &str, params: &Map<String, Value>) -> Result<Vec<(String, Value)>, String> {
++    let (order, defaults): (&[&str], &[(&str, Value)]) = match kind {
++        "plate" => (
++            &["w", "d", "t", "corner_r", "chamfer"],
++            &[("corner_r", json!(0)), ("chamfer", json!(0))],
++        ),
++        "plate_with_holes" => (
++            &["w", "d", "t", "hole", "inset", "corner_r", "pattern"],
++            &[("corner_r", json!(0)), ("pattern", json!("corners"))],
++        ),
++        "bracket_l" => (&["w", "d", "h", "t", "hole"], &[]),
++        "box" => (
++            &["w", "d", "h", "wall", "floor", "corner_r", "hole", "inset"],
++            &[
++                ("wall", json!(2.4)),
++                ("floor", json!(2.4)),
++                ("corner_r", json!(0)),
++                ("hole", json!("")),
++                ("inset", json!(0)),
++            ],
++        ),
++        "lid" => (
++            &[
++                "w",
++                "d",
++                "t",
++                "lip",
++                "clearance",
++                "wall",
++                "corner_r",
++                "hole",
++                "inset",
++            ],
++            &[
++                ("t", json!(3)),
++                ("lip", json!(1.8)),
++                ("clearance", json!(0.2)),
++                ("wall", json!(2.4)),
++                ("corner_r", json!(0)),
++                ("hole", json!("")),
++                ("inset", json!(0)),
++            ],
++        ),
++        "box_with_lid" => (
++            &[
++                "w",
++                "d",
++                "h",
++                "wall",
++                "floor",
++                "corner_r",
++                "lid_t",
++                "lip",
++                "clearance",
++                "hole",
++                "inset",
++            ],
++            &[
++                ("wall", json!(2.4)),
++                ("floor", json!(2.4)),
++                ("corner_r", json!(0)),
++                ("lid_t", json!(3)),
++                ("lip", json!(1.8)),
++                ("clearance", json!(0.2)),
++                ("hole", json!("")),
++                ("inset", json!(0)),
++            ],
++        ),
++        "boss" => (&["d_out", "d_bore", "h"], &[]),
++        "hole_pattern" => (&["nx", "ny", "dx", "dy", "hole", "t"], &[]),
++        "snap_hook" => (&["beam_l", "beam_w", "beam_t", "hook_h", "undercut"], &[]),
++        _ => return Err(format!("unsupported part kind {kind}")),
++    };
++    let mut out = Vec::new();
++    for key in order {
++        if let Some(v) = params.get(*key) {
++            out.push(((*key).to_owned(), v.clone()));
++        } else if let Some((_, v)) = defaults.iter().find(|(k, _)| k == key) {
++            out.push(((*key).to_owned(), v.clone()));
++        }
++    }
++    Ok(out)
++}
++fn p<'a>(params: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
++    params.iter().find(|(k, _)| k == key).map(|(_, v)| v)
++}
++fn hole_d(hole: &Value, holes: &std::collections::BTreeMap<String, f64>) -> Result<f64, String> {
++    if let Some(s) = hole.as_str() {
++        holes.get(s).copied().ok_or_else(|| {
++            format!(
++                "hole designation {} not found in the kit/lib.scad table",
++                py_repr(s)
++            )
++        })
++    } else {
++        hole.as_f64()
++            .ok_or_else(|| "hole must be a string or number".into())
++    }
++}
++
++fn single_part(
++    kind: &str,
++    params: &Map<String, Value>,
++    json_path: &str,
++    kit_root: &Path,
++) -> Result<String, String> {
++    let values = parameter_list(kind, params)?;
++    let holes = hole_table(kit_root);
++    let get = |k: &str| p(&values, k).ok_or_else(|| format!("missing parameter {k}"));
++    let bbox: Vec<f64> = match kind {
++        "plate" | "plate_with_holes" => vec![
++            numeric(&values, "w")?,
++            numeric(&values, "d")?,
++            numeric(&values, "t")?,
++        ],
++        "bracket_l" | "box" => vec![
++            numeric(&values, "w")?,
++            numeric(&values, "d")?,
++            numeric(&values, "h")?,
++        ],
++        "lid" => vec![
++            numeric(&values, "w")?,
++            numeric(&values, "d")?,
++            numeric(&values, "t")? + numeric(&values, "lip")?,
++        ],
++        "boss" => vec![
++            numeric(&values, "d_out")?,
++            numeric(&values, "d_out")?,
++            numeric(&values, "h")?,
++        ],
++        "hole_pattern" => vec![
++            numeric(&values, "nx")? * numeric(&values, "dx")?,
++            numeric(&values, "ny")? * numeric(&values, "dy")?,
++            numeric(&values, "t")?,
++        ],
++        "snap_hook" => vec![
++            numeric(&values, "beam_w")?,
++            numeric(&values, "beam_t")?,
++            numeric(&values, "beam_l")?,
++        ],
++        _ => return Err(format!("unsupported part kind {kind}")),
++    };
++    let through: i64 = match kind {
++        "plate" | "snap_hook" => 0,
++        "plate_with_holes" => {
++            if p(&values, "pattern").and_then(Value::as_str) == Some("corners6") {
++                6
++            } else {
++                4
++            }
++        }
++        "bracket_l" => 2,
++        "box" | "lid" => {
++            if !p(&values, "hole")
++                .and_then(Value::as_str)
++                .unwrap_or("")
++                .is_empty()
++            {
++                4
++            } else {
++                0
++            }
++        }
++        "boss" => 1,
++        "hole_pattern" => (numeric(&values, "nx")? * numeric(&values, "ny")?) as i64,
++        _ => 0,
++    };
++    let bbox_text = bbox
++        .iter()
++        .map(|v| fmt_num(*v))
++        .collect::<Vec<_>>()
++        .join(", ");
++    let mut decls = vec![
++        format!("// EXPECTED_BBOX: [{bbox_text}]"),
++        format!("// EXPECTED_BBOX_TOL: {}", fmt_num(BBOX_TOL_MM)),
++        format!("// EXPECTED_THROUGH_HOLES: {through}"),
++    ];
++    let hole = || get("hole");
++    if kind == "boss" {
++        decls.push(format!(
++            "// EXPECTED_HOLE: [0, 0, 0, \"Z\", {}]",
++            fmt_num(numeric(&values, "d_bore")?)
++        ));
++    } else if kind == "bracket_l" {
++        let hd = hole_d(hole()?, &holes)?;
++        let inset = hd / 2.0 + 2.0;
++        let hy = -numeric(&values, "d")? / 2.0 + inset;
++        let vz = numeric(&values, "h")? - inset;
++        decls.push(format!(
++            "// EXPECTED_HOLE: [0, {}, {}, \"Z\", {}]",
++            fmt_num(hy),
++            fmt_num(numeric(&values, "t")? / 2.0),
++            fmt_num(hd)
++        ));
++        decls.push(format!(
++            "// EXPECTED_HOLE: [0, {}, {}, \"Y\", {}]",
++            fmt_num(numeric(&values, "d")? / 2.0 - numeric(&values, "t")? / 2.0),
++            fmt_num(vz),
++            fmt_num(hd)
++        ));
++    } else if kind == "plate_with_holes" {
++        let hd = hole_d(hole()?, &holes)?;
++        let w = numeric(&values, "w")?;
++        let d = numeric(&values, "d")?;
++        let ins = numeric(&values, "inset")?;
++        let z = numeric(&values, "t")? / 2.0;
++        let mut pts = vec![
++            (w / 2.0 - ins, d / 2.0 - ins),
++            (-w / 2.0 + ins, d / 2.0 - ins),
++            (-w / 2.0 + ins, -d / 2.0 + ins),
++            (w / 2.0 - ins, -d / 2.0 + ins),
++        ];
++        if p(&values, "pattern").and_then(Value::as_str) == Some("corners6") {
++            if w >= d {
++                pts.extend([(0.0, d / 2.0 - ins), (0.0, -d / 2.0 + ins)])
++            } else {
++                pts.extend([(w / 2.0 - ins, 0.0), (-w / 2.0 + ins, 0.0)])
++            }
++        }
++        for (x, y) in pts {
++            decls.push(format!(
++                "// EXPECTED_HOLE: [{}, {}, {}, \"Z\", {}]",
++                fmt_num(x),
++                fmt_num(y),
++                fmt_num(z),
++                fmt_num(hd)
++            ));
++        }
++    } else if kind == "hole_pattern" {
++        let hd = hole_d(hole()?, &holes)?;
++        let nx = numeric(&values, "nx")? as usize;
++        let ny = numeric(&values, "ny")? as usize;
++        let dx = numeric(&values, "dx")?;
++        let dy = numeric(&values, "dy")?;
++        let z = numeric(&values, "t")? / 2.0;
++        let w = nx as f64 * dx;
++        let d = ny as f64 * dy;
++        for i in 0..nx {
++            for j in 0..ny {
++                let x = -w / 2.0 + dx / 2.0 + i as f64 * dx;
++                let y = -d / 2.0 + dy / 2.0 + j as f64 * dy;
++                decls.push(format!(
++                    "// EXPECTED_HOLE: [{}, {}, {}, \"Z\", {}]",
++                    fmt_num(x),
++                    fmt_num(y),
++                    fmt_num(z),
++                    fmt_num(hd)
++                ));
++            }
++        }
++    } else if (kind == "box" || kind == "lid")
++        && !p(&values, "hole")
++            .and_then(Value::as_str)
++            .unwrap_or("")
++            .is_empty()
++    {
++        let hd = hole_d(hole()?, &holes)?;
++        let w = numeric(&values, "w")?;
++        let d = numeric(&values, "d")?;
++        let ins = numeric(&values, "inset")?;
++        let z = if kind == "box" {
++            numeric(&values, "h")? / 2.0
++        } else {
++            numeric(&values, "lip")? + numeric(&values, "t")? / 2.0
++        };
++        for (x, y) in [
++            (w / 2.0 - ins, d / 2.0 - ins),
++            (-w / 2.0 + ins, d / 2.0 - ins),
++            (-w / 2.0 + ins, -d / 2.0 + ins),
++            (w / 2.0 - ins, -d / 2.0 + ins),
++        ] {
++            decls.push(format!(
++                "// EXPECTED_HOLE: [{}, {}, {}, \"Z\", {}]",
++                fmt_num(x),
++                fmt_num(y),
++                fmt_num(z),
++                fmt_num(hd)
++            ));
++        }
++    }
++    let kit = absolute(kit_root).display().to_string();
++    let call_items = values
++        .iter()
++        .filter(|(k, _)| {
++            !(kind == "box"
++                && ["hole", "inset"].contains(&k.as_str())
++                && p(&values, "hole")
++                    .and_then(Value::as_str)
++                    .unwrap_or("")
++                    .is_empty()
++                && p(&values, "inset").and_then(Value::as_f64).unwrap_or(0.0) == 0.0)
++        })
++        .map(|(k, v)| format!("{k} = {}", fmt_param(v)))
++        .collect::<Vec<_>>()
++        .join(", ");
++    let mut lines = vec![
++        format!("// GENERATED: gen/emit_part.py from {json_path}"),
++        format!("// kind: {kind}"),
++        format!("include <{kit}/lib.scad>"),
++        format!("include <{kit}/{kind}.scad>"),
++        String::new(),
++    ];
++    lines.extend(decls);
++    lines.extend([
++        String::new(),
++        "$fn = 64;".into(),
++        format!("kit_{kind}({call_items});"),
++        String::new(),
++    ]);
++    Ok(lines.join("\n"))
++}
++
++fn missing_required(schema: &Value, kind: &str, params: &Value) -> Vec<String> {
++    let required = schema
++        .get("$defs")
++        .and_then(|d| d.get(kind))
++        .and_then(|k| k.get("required"))
++        .and_then(Value::as_array);
++    let Some(r) = required else { return Vec::new() };
++    r.iter()
++        .filter_map(Value::as_str)
++        .filter(|k| !params.get(*k).is_some())
++        .map(str::to_owned)
++        .collect()
++}
++fn errors_text(errors: Vec<ValidationError<'_>>) -> Vec<String> {
++    errors
++        .into_iter()
++        .map(|e| {
++            format!(
++                "  {}: {}",
++                if e.instance_path().is_empty() {
++                    "<root>".into()
++                } else {
++                    e.instance_path()
++                        .segments()
++                        .map(|s| s.to_string())
++                        .collect::<Vec<_>>()
++                        .join("/")
++                },
++                validation_message(&e)
++            )
++        })
++        .collect()
++}
++
++fn validate_doc<'a>(
++    schema: &Value,
++    validator: &'a jsonschema::Validator,
++    doc: &'a Value,
++) -> Vec<ValidationError<'a>> {
++    let _ = schema;
++    let mut errors: Vec<_> = validator.iter_errors(doc).collect();
++    errors.sort_by_key(|e| e.instance_path().to_string());
++    errors
++}
++
++fn params_map(values: &[(String, Value)], keys: &[&str]) -> Map<String, Value> {
++    let mut out = Map::new();
++    for key in keys {
++        if let Some(value) = p(values, key) {
++            out.insert((*key).to_owned(), value.clone());
++        }
++    }
++    out
++}
++
++fn composite_output(
++    doc: &Value,
++    json_path: &Path,
++    kit_root: &Path,
++    output: &Path,
++) -> Result<(), String> {
++    let raw = doc
++        .get("params")
++        .and_then(Value::as_object)
++        .ok_or_else(|| "params must be an object".to_owned())?;
++    let p_all = parameter_list("box_with_lid", raw)?;
++    let box_params = params_map(
++        &p_all,
++        &["w", "d", "h", "wall", "floor", "corner_r", "hole", "inset"],
++    );
++    let mut lid_params = Map::new();
++    for (dest, source) in [
++        ("w", "w"),
++        ("d", "d"),
++        ("t", "lid_t"),
++        ("lip", "lip"),
++        ("clearance", "clearance"),
++        ("wall", "wall"),
++        ("corner_r", "corner_r"),
++        ("hole", "hole"),
++        ("inset", "inset"),
++    ] {
++        if let Some(v) = p(&p_all, source) {
++            lid_params.insert(dest.into(), v.clone());
++        }
++    }
++    let json_text = json_path.display().to_string();
++    let mut box_scad = single_part("box", &box_params, &json_text, kit_root)?;
++    box_scad
++        .push_str("\n// NO_RETENTION: base part, stands on the table; the lid closes onto it\n");
++    let mut lid_scad = single_part("lid", &lid_params, &json_text, kit_root)?;
++    let hole = p(&p_all, "hole").and_then(Value::as_str).unwrap_or("");
++    let lid_retention = if !hole.is_empty() {
++        format!("\n// NO_RETENTION: held by 4 {hole} screws into the box corner posts\n")
++    } else {
++        "\n// NO_RETENTION: rests on the box rim, lip keeps it from sliding (no screws)\n"
++            .to_owned()
++    };
++    lid_scad.push_str(&lid_retention);
++    let kit = absolute(kit_root).display().to_string();
++    let box_call = p_all
++        .iter()
++        .filter(|(k, _)| {
++            !(["hole", "inset"].contains(&k.as_str())
++                && hole.is_empty()
++                && p(&p_all, "inset").and_then(Value::as_f64).unwrap_or(0.0) == 0.0)
++        })
++        .filter(|(k, _)| {
++            ["w", "d", "h", "wall", "floor", "corner_r", "hole", "inset"].contains(&k.as_str())
++        })
++        .map(|(k, v)| format!("{k} = {}", fmt_param(v)))
++        .collect::<Vec<_>>()
++        .join(", ");
++    let lid_call = lid_params
++        .iter()
++        .map(|(k, v)| format!("{k} = {}", fmt_param(v)))
++        .collect::<Vec<_>>()
++        .join(", ");
++    let h = numeric(&p_all, "h")?;
++    let lip = numeric(&p_all, "lip")?;
++    let clearance = numeric(&p_all, "clearance")?;
++    let asm_scad = [
++        format!("// GENERATED: gen/emit_part.py from {json_text}"),
++        "// kind: box_with_lid (2-part assembly)".to_owned(),
++        format!("include <{kit}/lib.scad>"),
++        format!("include <{kit}/box.scad>"),
++        format!("include <{kit}/lid.scad>"),
++        String::new(),
++        "$fn = 64;".to_owned(),
++        format!("BOX_H = {};", fmt_num(h)),
++        format!("LIP = {};", fmt_num(lip)),
++        String::new(),
++        "module part_box() {".to_owned(),
++        format!("    kit_box({box_call});"),
++        "}".to_owned(),
++        "module part_lid() {".to_owned(),
++        "    translate([0, 0, BOX_H - LIP])".to_owned(),
++        format!("        kit_lid({lid_call});"),
++        "}".to_owned(),
++        "module full_assembly() { part_box(); part_lid(); }".to_owned(),
++        String::new(),
++        "MODE = is_undef(MODE) ? \"assembly\" : MODE;".to_owned(),
++        "PART = is_undef(PART) ? \"\" : PART;".to_owned(),
++        String::new(),
++        "if (MODE == \"assembly\") full_assembly();".to_owned(),
++        "else if (MODE == \"part\") {".to_owned(),
++        "    if (PART == \"box\") part_box();".to_owned(),
++        "    else if (PART == \"lid\") part_lid();".to_owned(),
++        "    else assert(false, str(\"ERROR: unknown part '\", PART, \"'\"));".to_owned(),
++        "} else assert(false, str(\"ERROR: unknown MODE '\", MODE, \"'\"));".to_owned(),
++        String::new(),
++    ]
++    .join("\n");
++    let joints = json!({"contacts":[{"pair":["box","lid"],"joint_type":"touching","expected_interference_mm":[0.0,0.0],"derivation":format!("lid plate rests on the box rim (and the corner posts) at z = {} mm; the lip enters the cavity with {} mm clearance",fmt_num(h),fmt_num(clearance))}]});
++    let behavior = json!({"bodies":{"box":{"render":[{"MODE":"part","PART":"box"}]},"lid":{"render":[{"MODE":"part","PART":"lid"}]}},"joints":[{"a":"box","b":"lid","max_gap":0.05,"why":"lid plate rests on the box rim (joints.json contact, interference [0, 0])"}],"ground":{"z":0,"bodies":["box"],"tol":0.05}});
++    let abs_out = absolute(output);
++    let out_string = abs_out.to_string_lossy();
++    let project = if out_string.ends_with(".scad") {
++        abs_out
++            .parent()
++            .unwrap_or_else(|| Path::new("."))
++            .to_path_buf()
++    } else {
++        abs_out.clone()
++    };
++    fs::create_dir_all(project.join("parts")).map_err(|e| e.to_string())?;
++    fs::write(project.join("parts/box.scad"), box_scad).map_err(|e| e.to_string())?;
++    fs::write(project.join("parts/lid.scad"), lid_scad).map_err(|e| e.to_string())?;
++    let asm_path = project.join("assembly.scad");
++    fs::write(&asm_path, &asm_scad).map_err(|e| e.to_string())?;
++    if out_string.ends_with(".scad") && abs_out != asm_path {
++        fs::write(&abs_out, &asm_scad).map_err(|e| e.to_string())?;
++    }
++    let joints_text = serde_json::to_string_pretty(&joints).map_err(|e| e.to_string())?;
++    fs::write(project.join("joints.json"), format!("{joints_text}\n"))
++        .map_err(|e| e.to_string())?;
++    let behavior_text = serde_json::to_string_pretty(&behavior).map_err(|e| e.to_string())?;
++    fs::write(project.join("behavior.json"), format!("{behavior_text}\n"))
++        .map_err(|e| e.to_string())?;
++    Ok(())
++}
++
++pub fn run(
++    json_path: &Path,
++    output: Option<&Path>,
++    kit_root: Option<&Path>,
++    check_only: bool,
++) -> Outcome {
++    if !check_only && output.is_none() {
++        return Outcome::new(Verdict::Usage("output required".into()), vec![])
++            .with_stderr(vec!["error: need -o/--output (or --check)".into()]);
++    }
++    let (schema_file, schema, validator) = match schema_validator() {
++        Ok(v) => v,
++        Err(e) => {
++            return Outcome::new(
++                Verdict::Inconclusive("schema-error".into()),
++                vec![format!("ERROR: {e}")],
++            );
++        }
++    };
++    let _ = schema_file;
++    let doc_text = match fs::read_to_string(json_path) {
++        Ok(v) => v,
++        Err(e) => {
++            return Outcome::new(Verdict::Fail, vec![]).with_stderr(vec![format!(
++                "FAIL {}: cannot read ({e})",
++                json_path.display()
++            )]);
++        }
++    };
++    let doc: Value = match serde_json::from_str(&doc_text) {
++        Ok(v) => v,
++        Err(e) => {
++            return Outcome::new(Verdict::Fail, vec![]).with_stderr(vec![format!(
++                "FAIL {}: cannot read ({e})",
++                json_path.display()
++            )]);
++        }
++    };
++    let kind = doc.get("kind");
++    let kind_text = kind.and_then(Value::as_str).unwrap_or("None");
++    if kind_text == "custom" {
++        return Outcome::new(Verdict::Fail,vec![]).with_stderr(vec![format!("unsupported_kind: custom — GenKit generates 8 parametric modules and box_with_lid\n  ({})\n  What to do:\n   1) gears / hinges / free-form shapes → BOSL2 (gear, hinges) or\n      a hand-written .scad with // EXPECTED_* declarations (docs/03 §custom);\n   2) box with lid (and screws) → use kind=\"box_with_lid\"; split other\n      composite requests into one module each (box, lid, plate_with_holes,\n      bracket_l, boss, hole_pattern, snap_hook);\n   3) unfilled parameters → put them in params (our fast path\n      is an honest `assumptions` entry, not a silent guess).",json_path.display())]);
++    }
++    let known = [
++        "plate",
++        "plate_with_holes",
++        "bracket_l",
++        "box",
++        "lid",
++        "box_with_lid",
++        "boss",
++        "hole_pattern",
++        "snap_hook",
++    ];
++    if !known.contains(&kind_text) {
++        let k = kind
++            .map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| py_value(v)))
++            .unwrap_or_else(|| "None".into());
++        let mut sorted = known.to_vec();
++        sorted.sort_unstable();
++        return Outcome::new(Verdict::Fail, vec![]).with_stderr(vec![format!(
++            "unsupported_kind: {k} — supported: {}",
++            sorted.join(", ")
++        )]);
++    }
++    let errors = validate_doc(&schema, &validator, &doc);
++    if !errors.is_empty() {
++        let missing = missing_required(
++            &schema,
++            kind_text,
++            doc.get("params").unwrap_or(&Value::Null),
++        );
++        let mut out = Vec::new();
++        if !missing.is_empty() {
++            out.push(format!(
++                "missing: {}",
++                missing
++                    .iter()
++                    .map(|m| format!("params.{m}"))
++                    .collect::<Vec<_>>()
++                    .join(", ")
++            ));
++        }
++        out.extend(errors_text(errors));
++        return Outcome::new(Verdict::Fail, vec![]).with_stderr(out);
++    }
++    if check_only {
++        return Outcome::new(Verdict::Pass, Vec::new());
++    }
++    let kit = kit_root.map(Path::to_path_buf).unwrap_or_else(default_kit);
++    let params = doc
++        .get("params")
++        .and_then(Value::as_object)
++        .cloned()
++        .unwrap_or_default();
++    if kind_text == "box_with_lid" {
++        let Some(out) = output else {
++            return Outcome::new(Verdict::Usage("output required".into()), vec![]);
++        };
++        return match composite_output(&doc, json_path, &kit, out) {
++            Ok(()) => Outcome::new(
++                Verdict::Pass,
++                vec![format!(
++                    "OK {} (kind=box_with_lid, parts=box+lid)",
++                    out.display()
++                )],
++            ),
++            Err(e) => Outcome::new(Verdict::Fail, vec![]).with_stderr(vec![format!("ERROR: {e}")]),
++        };
++    }
++    let text = match single_part(kind_text, &params, &json_path.display().to_string(), &kit) {
++        Ok(s) => s,
++        Err(e) => {
++            return Outcome::new(Verdict::Fail, vec![]).with_stderr(vec![format!("ERROR: {e}")]);
++        }
++    };
++    let Some(out) = output else {
++        return Outcome::new(Verdict::Usage("output required".into()), vec![]);
++    };
++    if let Some(parent) = out.parent()
++        && let Err(e) = fs::create_dir_all(if parent.as_os_str().is_empty() {
++            Path::new(".")
++        } else {
++            parent
++        })
++    {
++        return Outcome::new(Verdict::Fail, vec![]).with_stderr(vec![format!("ERROR: {e}")]);
++    }
++    if let Err(e) = fs::write(out, &text) {
++        return Outcome::new(Verdict::Fail, vec![]).with_stderr(vec![format!("ERROR: {e}")]);
++    }
++    Outcome::new(
++        Verdict::Pass,
++        vec![format!("OK {} (kind={kind_text})", out.display())],
++    )
++}
++
++#[cfg(test)]
++mod tests {
++    use super::run;
++    use scad_core::Verdict;
++    use std::fs;
++    use std::path::PathBuf;
++    use std::time::{SystemTime, UNIX_EPOCH};
++
++    #[test]
++    fn golden_standard_kinds_generate_into_temporary_paths() {
++        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
++        let fixtures = base.join("../../../tests/genkit/fixtures");
++        let nonce = SystemTime::now()
++            .duration_since(UNIX_EPOCH)
++            .map_or(0, |d| d.as_nanos());
++        let outdir =
++            std::env::temp_dir().join(format!("genkit-emit-{}-{nonce}", std::process::id()));
++        fs::create_dir_all(&outdir).unwrap_or_else(|e| panic!("temp output dir: {e}"));
++        for entry in fs::read_dir(&fixtures).unwrap_or_else(|e| panic!("fixtures: {e}")) {
++            let path = entry
++                .unwrap_or_else(|e| panic!("fixture entry: {e}"))
++                .path();
++            if path.extension().and_then(|s| s.to_str()) != Some("json") {
++                continue;
++            }
++            let out = outdir
++                .join(path.file_stem().unwrap_or_default())
++                .with_extension("scad");
++            assert_eq!(
++                run(&path, Some(&out), None, false).verdict,
++                Verdict::Pass,
++                "{}",
++                path.display()
++            );
++            assert!(fs::read_to_string(&out).is_ok_and(|s| s.contains("// EXPECTED_BBOX:")));
++        }
++        let _ = fs::remove_dir_all(outdir);
++    }
++}
+diff --git a/scad-modeler/rust/crates/scad-checks/src/gen_validate_schema.rs b/scad-modeler/rust/crates/scad-checks/src/gen_validate_schema.rs
+new file mode 100644
+index 0000000..67bdf0a
+--- /dev/null
++++ b/scad-modeler/rust/crates/scad-checks/src/gen_validate_schema.rs
+@@ -0,0 +1,335 @@
++use jsonschema::error::{TypeKind, ValidationError, ValidationErrorKind};
++use jsonschema::{Draft, options};
++use scad_core::{Outcome, Verdict};
++use serde_json::Value;
++use std::cmp::Ordering;
++use std::fs;
++use std::path::{Path, PathBuf};
++
++pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
++    pass: 0,
++    fail: 4,
++    degraded: None,
++    usage: 4,
++    extra: &[],
++};
++
++fn schema_path() -> PathBuf {
++    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../gen/schema.json")
++}
++
++fn load_schema() -> Result<(PathBuf, Value), String> {
++    let path = schema_path();
++    let text = fs::read_to_string(&path)
++        .map_err(|e| format!("cannot read schema {}: {e}", path.display()))?;
++    let schema = serde_json::from_str(&text)
++        .map_err(|e| format!("invalid schema {}: {e}", path.display()))?;
++    Ok((path.canonicalize().unwrap_or(path), schema))
++}
++
++fn python_repr_string(value: &str) -> String {
++    let quote = if value.contains('\'') && !value.contains('"') {
++        '"'
++    } else {
++        '\''
++    };
++    let mut out = String::with_capacity(value.len() + 2);
++    out.push(quote);
++    for c in value.chars() {
++        if c == quote || c == '\\' {
++            out.push('\\');
++        }
++        match c {
++            '\n' => out.push_str("\\n"),
++            '\r' => out.push_str("\\r"),
++            '\t' => out.push_str("\\t"),
++            _ => out.push(c),
++        }
++    }
++    out.push(quote);
++    out
++}
++
++fn python_value_repr(value: &Value) -> String {
++    match value {
++        Value::String(s) => python_repr_string(s),
++        Value::Null => "None".into(),
++        Value::Bool(true) => "True".into(),
++        Value::Bool(false) => "False".into(),
++        Value::Array(values) => format!(
++            "[{}]",
++            values
++                .iter()
++                .map(python_value_repr)
++                .collect::<Vec<_>>()
++                .join(", ")
++        ),
++        Value::Object(values) => format!(
++            "{{{}}}",
++            values
++                .iter()
++                .map(|(k, v)| format!("{}: {}", python_repr_string(k), python_value_repr(v)))
++                .collect::<Vec<_>>()
++                .join(", ")
++        ),
++        _ => value.to_string(),
++    }
++}
++
++fn type_name(kind: &TypeKind) -> String {
++    match kind {
++        TypeKind::Single(t) => t.to_string(),
++        TypeKind::Multiple(ts) => ts
++            .iter()
++            .map(|t| t.to_string())
++            .map(|s| python_repr_string(&s))
++            .collect::<Vec<_>>()
++            .join(" or "),
++    }
++}
++
++fn validation_message(error: &ValidationError<'_>) -> String {
++    match error.kind() {
++        ValidationErrorKind::Required { property } => {
++            format!("{} is a required property", python_value_repr(property))
++        }
++        ValidationErrorKind::Type { kind } => format!(
++            "{} is not of type {}",
++            python_value_repr(error.instance()),
++            python_repr_string(&type_name(kind))
++        ),
++        ValidationErrorKind::MinItems { .. } => {
++            format!("{} is too short", python_value_repr(error.instance()))
++        }
++        ValidationErrorKind::MaxItems { .. } => {
++            format!("{} is too long", python_value_repr(error.instance()))
++        }
++        ValidationErrorKind::MinLength { .. } => {
++            format!("{} is too short", python_value_repr(error.instance()))
++        }
++        ValidationErrorKind::MaxLength { .. } => {
++            format!("{} is too long", python_value_repr(error.instance()))
++        }
++        ValidationErrorKind::Format { format } => {
++            format!(
++                "{} is not a {}",
++                python_value_repr(error.instance()),
++                python_repr_string(format)
++            )
++        }
++        ValidationErrorKind::Enum { options } => format!(
++            "{} is not one of {}",
++            python_value_repr(error.instance()),
++            python_value_repr(options)
++        ),
++        _ => error.to_string(),
++    }
++}
++
++fn python_io_error(path: &Path, error: &std::io::Error) -> String {
++    let number = error.raw_os_error().unwrap_or(0);
++    let description = match number {
++        2 => "No such file or directory",
++        13 => "Permission denied",
++        21 => "Is a directory",
++        20 => "Not a directory",
++        _ => {
++            return format!(
++                "[Errno {number}] {}: {}",
++                error,
++                python_repr_string(&path.display().to_string())
++            );
++        }
++    };
++    format!(
++        "[Errno {number}] {description}: {}",
++        python_repr_string(&path.display().to_string())
++    )
++}
++
++#[derive(Eq, PartialEq)]
++enum SegmentKey {
++    Index(usize),
++    Property(String),
++}
++impl Ord for SegmentKey {
++    fn cmp(&self, other: &Self) -> Ordering {
++        match (self, other) {
++            (Self::Index(a), Self::Index(b)) => a.cmp(b),
++            (Self::Property(a), Self::Property(b)) => a.cmp(b),
++            (Self::Index(_), Self::Property(_)) => Ordering::Less,
++            (Self::Property(_), Self::Index(_)) => Ordering::Greater,
++        }
++    }
++}
++impl PartialOrd for SegmentKey {
++    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
++        Some(self.cmp(other))
++    }
++}
++
++fn error_sort_key(error: &ValidationError<'_>) -> Vec<SegmentKey> {
++    error
++        .instance_path()
++        .segments()
++        .map(|s| match s {
++            jsonschema::paths::LocationSegment::Index(i) => SegmentKey::Index(i),
++            jsonschema::paths::LocationSegment::Property(p) => SegmentKey::Property(p.into_owned()),
++        })
++        .collect()
++}
++
++fn error_location(error: &ValidationError<'_>) -> String {
++    let parts: Vec<_> = error
++        .instance_path()
++        .segments()
++        .map(|s| s.to_string())
++        .collect();
++    if parts.is_empty() {
++        "<root>".into()
++    } else {
++        parts.join("/")
++    }
++}
++
++fn schema_validator(schema: &Value) -> Result<jsonschema::Validator, String> {
++    options()
++        .with_draft(Draft::Draft202012)
++        .should_validate_formats(true)
++        .build(schema)
++        .map_err(|e| e.to_string())
++}
++
++pub fn run(args: &[std::ffi::OsString]) -> Outcome {
++    let (schema_file, schema) = match load_schema() {
++        Ok(x) => x,
++        Err(e) => {
++            return Outcome::new(
++                Verdict::Inconclusive("schema-error".into()),
++                vec![format!("ERROR: {e}")],
++            );
++        }
++    };
++    let validator = match schema_validator(&schema) {
++        Ok(v) => v,
++        Err(e) => {
++            return Outcome::new(
++                Verdict::Inconclusive("schema-error".into()),
++                vec![format!("ERROR: invalid schema: {e}")],
++            );
++        }
++    };
++    let self_check = args.iter().any(|a| a.to_str() == Some("--self-check"));
++    let paths: Vec<PathBuf> = args
++        .iter()
++        .filter(|a| !a.to_string_lossy().starts_with('-'))
++        .map(PathBuf::from)
++        .collect();
++    if self_check || paths.is_empty() {
++        return Outcome::new(
++            Verdict::Pass,
++            vec![format!("OK schema {}", schema_file.display())],
++        );
++    }
++    let mut failures = 0_usize;
++    let mut lines = Vec::new();
++    for path in &paths {
++        let bytes = match fs::read(path) {
++            Ok(t) => t,
++            Err(e) => {
++                lines.push(format!(
++                    "FAIL {}: cannot read ({})",
++                    path.display(),
++                    python_io_error(path, &e)
++                ));
++                failures += 1;
++                continue;
++            }
++        };
++        let text = match String::from_utf8(bytes) {
++            Ok(t) => t,
++            Err(e) => {
++                lines.push(format!("FAIL {}: cannot read ({e})", path.display()));
++                failures += 1;
++                continue;
++            }
++        };
++        let instance: Value = match serde_json::from_str(&text) {
++            Ok(v) => v,
++            Err(e) => {
++                lines.push(format!("FAIL {}: cannot read ({e})", path.display()));
++                failures += 1;
++                continue;
++            }
++        };
++        let mut errors: Vec<_> = validator.iter_errors(&instance).collect();
++        errors.sort_by_key(error_sort_key);
++        if errors.is_empty() {
++            lines.push(format!("OK   {}", path.display()));
++            continue;
++        }
++        failures += 1;
++        lines.push(format!("FAIL {}", path.display()));
++        for err in errors {
++            lines.push(format!(
++                "       {}: {}",
++                error_location(&err),
++                validation_message(&err)
++            ));
++        }
++    }
++    let total = paths.len();
++    lines.push(String::new());
++    lines.push(format!(
++        "{}/{} OK, {} failed",
++        total - failures,
++        total,
++        failures
++    ));
++    Outcome::new(
++        if failures == 0 {
++            Verdict::Pass
++        } else {
++            Verdict::Fail
++        },
++        lines,
++    )
++}
++
++#[cfg(test)]
++mod tests {
++    use super::run;
++    use scad_core::Verdict;
++    use std::ffi::OsString;
++    use std::fs;
++    use std::time::{SystemTime, UNIX_EPOCH};
++
++    #[test]
++    fn schema_self_check_and_valid_fixture_pass() {
++        assert_eq!(
++            run(&[OsString::from("--self-check")]).verdict,
++            Verdict::Pass
++        );
++        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
++            .join("../../../tests/genkit/fixtures/plate.json");
++        assert_eq!(run(&[fixture.into_os_string()]).verdict, Verdict::Pass);
++    }
++
++    #[test]
++    fn invalid_schema_instance_uses_schema_failure_exit() {
++        let nonce = SystemTime::now()
++            .duration_since(UNIX_EPOCH)
++            .map_or(0, |d| d.as_nanos());
++        let path = std::env::temp_dir().join(format!(
++            "schema-invalid-{}-{nonce}.json",
++            std::process::id()
++        ));
++        assert!(fs::write(&path,r#"{"version":1,"kind":"plate","params":{},"source":{"brief":"x","date":"not-a-date"}}"#).is_ok());
++        let out = run(&[path.clone().into_os_string()]);
++        assert_eq!(out.verdict, Verdict::Fail);
++        assert!(out.lines.iter().any(|l| l.contains("source/brief")
++            || l.contains("source/date")
++            || l.contains("params")));
++        let _ = fs::remove_file(path);
++    }
++}
+diff --git a/scad-modeler/rust/crates/scad-checks/src/lib.rs b/scad-modeler/rust/crates/scad-checks/src/lib.rs
+index d148d6c..b22f9b3 100644
+--- a/scad-modeler/rust/crates/scad-checks/src/lib.rs
++++ b/scad-modeler/rust/crates/scad-checks/src/lib.rs
+@@ -10,6 +10,8 @@ pub mod check_plan;
+ pub mod check_service_envelope;
+ pub mod dependencies;
+ pub mod env_gate;
++pub mod gen_emit_part;
++pub mod gen_validate_schema;
+ pub mod intake;
+ pub mod margin_provenance;
+ pub mod scad_lint;

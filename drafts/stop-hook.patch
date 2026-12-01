@@ -1,0 +1,745 @@
+diff --git a/scad-modeler/rust/crates/scad-check/src/main.rs b/scad-modeler/rust/crates/scad-check/src/main.rs
+index 96741fa..fd71b87 100644
+--- a/scad-modeler/rust/crates/scad-check/src/main.rs
++++ b/scad-modeler/rust/crates/scad-check/src/main.rs
+@@ -2,7 +2,8 @@ use clap::{Parser, Subcommand, ValueEnum};
+ use scad_checks::{
+     acceptance, bore_candidates, check_assumptions, check_joint_graph, check_limits,
+     check_param_context, check_plan, check_service_envelope, dependencies, env_gate, gen_emit_part,
+-    gen_validate_schema, intake, margin_provenance, scad_lint, stl_extent, validation_log,
++    gen_validate_schema, hook_stop_gate, intake, margin_provenance, scad_lint, stl_extent,
++    validation_log,
+ };
+ use scad_core::{ExitMap, Outcome};
+ use std::ffi::OsString;
+@@ -206,6 +207,17 @@ enum Command {
+         #[command(subcommand)]
+         action: GenAction,
+     },
++    /// Run native hook commands.
++    Hook {
++        #[command(subcommand)]
++        action: HookAction,
++    },
++}
++
++#[derive(Debug, Subcommand)]
++enum HookAction {
++    /// Enforce current-content validation before ending a session.
++    StopGate,
+ }
+ 
+ #[derive(Debug, Subcommand)]
+@@ -799,6 +811,26 @@ fn run(cli: Cli) -> CliOutput {
+                 gen_emit_part::EXIT_MAP,
+             ),
+         },
++        Command::Hook { action } => match action {
++            HookAction::StopGate => {
++                use std::io::Read;
++                let mut input = String::new();
++                let _ = std::io::stdin().read_to_string(&mut input);
++                let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
++                let stdout = hook_stop_gate::evaluate(
++                    &input,
++                    std::env::var("SCAD_STOP_GATE").as_deref() == Ok("0"),
++                    &cwd,
++                )
++                .map(|s| format!("{s}\n"))
++                .unwrap_or_default();
++                CliOutput {
++                    stdout,
++                    stderr: String::new(),
++                    exit_code: 0,
++                }
++            }
++        },
+         Command::ValidationLog {
+             checker,
+             exit_code,
+diff --git a/scad-modeler/rust/crates/scad-checks/src/lib.rs b/scad-modeler/rust/crates/scad-checks/src/lib.rs
+index b22f9b3..1a069fe 100644
+--- a/scad-modeler/rust/crates/scad-checks/src/lib.rs
++++ b/scad-modeler/rust/crates/scad-checks/src/lib.rs
+@@ -12,6 +12,7 @@ pub mod dependencies;
+ pub mod env_gate;
+ pub mod gen_emit_part;
+ pub mod gen_validate_schema;
++pub mod hook_stop_gate;
+ pub mod intake;
+ pub mod margin_provenance;
+ pub mod scad_lint;
+diff --git a/scad-modeler/rust/crates/scad-checks/src/hook_stop_gate.rs b/scad-modeler/rust/crates/scad-checks/src/hook_stop_gate.rs
+new file mode 100644
+index 0000000..25918b2
+--- /dev/null
++++ b/scad-modeler/rust/crates/scad-checks/src/hook_stop_gate.rs
+@@ -0,0 +1,668 @@
++use regex::Regex;
++use serde_json::{Value, json};
++use sha2::{Digest, Sha256};
++use std::collections::BTreeSet;
++use std::fs;
++use std::path::{Component, Path, PathBuf};
++
++const MIN_QUOTE: usize = 8;
++const EDIT_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit"];
++
++fn scripts_path() -> PathBuf {
++    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
++        .join("../../../../scripts")
++        .canonicalize()
++        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../scripts"))
++}
++
++fn absolute(path: &str, cwd: &Path) -> PathBuf {
++    let expanded = if path == "~" {
++        std::env::var_os("HOME")
++            .map(PathBuf::from)
++            .unwrap_or_default()
++    } else if let Some(rest) = path.strip_prefix("~/") {
++        std::env::var_os("HOME")
++            .map(PathBuf::from)
++            .unwrap_or_default()
++            .join(rest)
++    } else {
++        PathBuf::from(path)
++    };
++    let joined = if expanded.is_absolute() {
++        expanded
++    } else {
++        cwd.join(expanded)
++    };
++    canonical_or_normalize(&joined)
++}
++
++fn canonical_or_normalize(path: &Path) -> PathBuf {
++    if let Ok(p) = path.canonicalize() {
++        return p;
++    }
++    let mut out = PathBuf::new();
++    for part in path.components() {
++        match part {
++            Component::CurDir => {}
++            Component::ParentDir => {
++                out.pop();
++            }
++            _ => out.push(part.as_os_str()),
++        }
++    }
++    out
++}
++
++fn shlex_words(input: &str) -> Vec<String> {
++    let mut words = Vec::new();
++    let mut word = String::new();
++    let mut quote = None;
++    let mut escaped = false;
++    let mut active = false;
++    for ch in input.chars() {
++        if escaped {
++            word.push(ch);
++            escaped = false;
++            active = true;
++        } else if ch == '\\' && quote != Some('\'') {
++            escaped = true;
++            active = true;
++        } else if let Some(q) = quote {
++            if ch == q {
++                quote = None;
++            } else {
++                word.push(ch);
++            }
++            active = true;
++        } else if ch == '\'' || ch == '"' {
++            quote = Some(ch);
++            active = true;
++        } else if ch.is_whitespace() {
++            if active {
++                words.push(std::mem::take(&mut word));
++                active = false;
++            }
++        } else {
++            word.push(ch);
++            active = true;
++        }
++    }
++    if escaped {
++        word.push('\\');
++    }
++    if active {
++        words.push(word);
++    }
++    words
++}
++
++fn bash_written(command: &str) -> Vec<String> {
++    let mut out = Vec::new();
++    if let Ok(re) = Regex::new(r#">>?\s*['"]?([^\s'";|&<>]+\.scad)\b"#) {
++        out.extend(
++            re.captures_iter(command)
++                .filter_map(|c| c.get(1).map(|m| m.as_str().to_owned())),
++        );
++    }
++    for segment in command.split([';', '&', '|', '\n']) {
++        let words = shlex_words(segment);
++        let Some(program) = words.first().map(|w| {
++            Path::new(w)
++                .file_name()
++                .unwrap_or_default()
++                .to_string_lossy()
++        }) else {
++            continue;
++        };
++        let args = &words[1..];
++        if program == "tee" {
++            out.extend(args.iter().filter(|w| w.ends_with(".scad")).cloned());
++        } else if program == "sed" && args.iter().any(|w| w.starts_with("-i")) {
++            out.extend(
++                args.iter()
++                    .filter(|w| w.ends_with(".scad") || w.ends_with(".json"))
++                    .cloned(),
++            );
++        } else if ["cp", "mv", "install"].contains(&program.as_ref())
++            && args
++                .last()
++                .is_some_and(|w| w.ends_with(".scad") || w.ends_with(".json"))
++            && let Some(dst) = args.last()
++        {
++            out.push(dst.clone());
++        }
++    }
++    out
++}
++
++fn tool_uses(transcript: &Path) -> Vec<Value> {
++    let Ok(data) = fs::read_to_string(transcript) else {
++        return Vec::new();
++    };
++    data.lines()
++        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
++        .flat_map(|rec| {
++            rec.get("message")
++                .and_then(|m| m.get("content"))
++                .and_then(Value::as_array)
++                .cloned()
++                .unwrap_or_default()
++        })
++        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
++        .collect()
++}
++
++fn edited_paths(transcript: &Path, cwd: &Path) -> Vec<PathBuf> {
++    let mut seen = BTreeSet::new();
++    let mut out = Vec::new();
++    for block in tool_uses(transcript) {
++        let name = block.get("name").and_then(Value::as_str).unwrap_or("");
++        let input = block.get("input").unwrap_or(&Value::Null);
++        let paths = if EDIT_TOOLS.contains(&name) {
++            input
++                .get("file_path")
++                .and_then(Value::as_str)
++                .map(|p| vec![p.to_owned()])
++                .unwrap_or_default()
++        } else if name == "Bash" {
++            bash_written(input.get("command").and_then(Value::as_str).unwrap_or(""))
++        } else {
++            Vec::new()
++        };
++        for p in paths {
++            if p.ends_with(".scad") || p.ends_with(".json") {
++                let full = absolute(&p, cwd);
++                if seen.insert(full.clone()) {
++                    out.push(full);
++                }
++            }
++        }
++    }
++    out
++}
++
++fn digest(path: &Path) -> Option<String> {
++    let bytes = fs::read(path).ok()?;
++    Some(format!("{:x}", Sha256::digest(bytes)))
++}
++
++fn state_path(root: &Path) -> PathBuf {
++    root.join("build/.validation_state.json")
++}
++
++fn project_root(path: &Path) -> Option<PathBuf> {
++    let mut d = path.parent()?.to_path_buf();
++    loop {
++        if state_path(&d).is_file() {
++            return Some(d);
++        }
++        if !d.pop() {
++            return None;
++        }
++    }
++}
++
++fn validated(path: &Path) -> bool {
++    let Some(hash) = digest(path) else {
++        return false;
++    };
++    let mut d = path.parent().unwrap_or(Path::new("/")).to_path_buf();
++    loop {
++        let state = state_path(&d);
++        if state.is_file() {
++            let Ok(doc) = fs::read_to_string(state)
++                .and_then(|s| serde_json::from_str::<Value>(&s).map_err(std::io::Error::other))
++            else {
++                return false;
++            };
++            let Some(sources) = doc.get("sources").and_then(Value::as_object) else {
++                return false;
++            };
++            return sources
++                .iter()
++                .any(|(p, h)| h.as_str() == Some(&hash) && absolute(p, &d) == path);
++        }
++        if !d.pop() {
++            return false;
++        }
++    }
++}
++
++fn stale_declarations(paths: &[PathBuf]) -> Vec<PathBuf> {
++    let roots: BTreeSet<_> = paths.iter().filter_map(|p| project_root(p)).collect();
++    let mut out = Vec::new();
++    for root in roots {
++        let Ok(text) = fs::read_to_string(state_path(&root)) else {
++            continue;
++        };
++        let Ok(rec) = serde_json::from_str::<Value>(&text) else {
++            continue;
++        };
++        if rec.get("mode").and_then(Value::as_str) != Some("--all") {
++            continue;
++        }
++        let decl = rec.get("declarations").and_then(Value::as_object);
++        let Ok(entries) = fs::read_dir(&root) else {
++            continue;
++        };
++        let mut files: Vec<_> = entries
++            .filter_map(Result::ok)
++            .map(|e| e.path())
++            .filter(|p| p.extension().is_some_and(|e| e == "json") && p.is_file())
++            .collect();
++        files.sort();
++        for path in files {
++            let name = path
++                .file_name()
++                .unwrap_or_default()
++                .to_string_lossy()
++                .to_string();
++            let stale = if let Some(decls) = decl {
++                decls.get(&name).and_then(Value::as_str) != digest(&path).as_deref()
++            } else {
++                paths.contains(&path)
++            };
++            if stale {
++                out.push(path);
++            }
++        }
++    }
++    out
++}
++
++fn norm(text: &str) -> String {
++    text.split_whitespace()
++        .collect::<Vec<_>>()
++        .join(" ")
++        .to_lowercase()
++}
++
++fn human_texts(rec: &Value) -> Vec<String> {
++    let msg = rec.get("message").unwrap_or(&Value::Null);
++    if rec.get("type").and_then(Value::as_str) != Some("user")
++        && msg.get("role").and_then(Value::as_str) != Some("user")
++    {
++        return Vec::new();
++    }
++    if rec.get("isMeta").and_then(Value::as_bool) == Some(true)
++        || rec.get("isCompactSummary").and_then(Value::as_bool) == Some(true)
++        || rec.get("toolUseResult").is_some_and(|v| !v.is_null())
++    {
++        return Vec::new();
++    }
++    let mut texts = Vec::new();
++    if let Some(s) = msg.get("content").and_then(Value::as_str) {
++        texts.push(s.to_owned());
++    } else if let Some(blocks) = msg.get("content").and_then(Value::as_array) {
++        texts.extend(
++            blocks
++                .iter()
++                .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
++                .filter_map(|b| b.get("text").and_then(Value::as_str).map(str::to_owned)),
++        );
++    }
++    texts
++        .into_iter()
++        .map(|t| strip_injected_tags(&t).trim().to_owned())
++        .filter(|t| !t.is_empty() && !t.starts_with('<'))
++        .collect()
++}
++
++fn strip_injected_tags(text: &str) -> String {
++    let mut out = String::new();
++    let mut remaining = text;
++    while let Some(start) = remaining.find('<') {
++        out.push_str(&remaining[..start]);
++        let after = &remaining[start + 1..];
++        let Some(end) = after.find('>') else {
++            out.push_str(&remaining[start..]);
++            return out;
++        };
++        let name = &after[..end];
++        let accepted = matches!(name, "system-reminder" | "task-notification")
++            || name
++                .strip_prefix("command-")
++                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase()))
++            || name
++                .strip_prefix("local-command-")
++                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase()));
++        if accepted {
++            let close = format!("</{name}>");
++            if let Some(close_at) = after[end + 1..].find(&close) {
++                remaining = &after[end + 1 + close_at + close.len()..];
++                continue;
++            }
++        }
++        out.push_str(&remaining[start..start + end + 2]);
++        remaining = &remaining[start + end + 2..];
++    }
++    out.push_str(remaining);
++    out
++}
++
++fn timestamp_seconds(value: &str) -> Option<f64> {
++    // Parse RFC3339 timestamps including Python's accepted Z suffix and numeric offsets.
++    let (date, time) = value.split_once('T').or_else(|| value.split_once(' '))?;
++    let mut d = date.split('-');
++    let (y, m, day) = (
++        d.next()?.parse::<i64>().ok()?,
++        d.next()?.parse::<i64>().ok()?,
++        d.next()?.parse::<i64>().ok()?,
++    );
++    let mut tzcut = time.len();
++    for (i, c) in time.char_indices().skip(1) {
++        if c == '+' || c == '-' {
++            tzcut = i;
++            break;
++        }
++    }
++    let (clock, zone) = if let Some(clock) = time.strip_suffix('Z') {
++        (clock, "Z")
++    } else {
++        (&time[..tzcut], &time[tzcut..])
++    };
++    let mut t = clock.split(':');
++    let hh = t.next()?.parse::<i64>().ok()?;
++    let mm = t.next()?.parse::<i64>().ok()?;
++    let sec = t.next()?.parse::<f64>().ok()?;
++    let a = y - i64::from(m <= 2);
++    let era = if a >= 0 { a } else { a - 399 } / 400;
++    let yoe = a - era * 400;
++    let mp = m + if m > 2 { -3 } else { 9 };
++    let doy = (153 * mp + 2) / 5 + day - 1;
++    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
++    let mut result = ((era * 146097 + doe - 719468) * 86400 + hh * 3600 + mm * 60) as f64;
++    if let Some((whole, frac)) = sec.to_string().split_once('.') {
++        result += whole.parse::<i64>().ok()? as f64 + format!("0.{frac}").parse::<f64>().ok()?;
++    } else {
++        result += sec;
++    }
++    let offset = if zone == "Z" || zone.is_empty() {
++        0
++    } else {
++        let sign = if zone.starts_with('-') { -1 } else { 1 };
++        let z = zone.trim_start_matches(['+', '-']);
++        let mut it = z.split(':');
++        let zh = it.next()?.parse::<i64>().ok()?;
++        let zm = it.next().unwrap_or("0").parse::<i64>().ok()?;
++        sign * (zh * 3600 + zm * 60)
++    };
++    Some(result - offset as f64)
++}
++
++fn session_start(transcript: &Path) -> f64 {
++    let Ok(text) = fs::read_to_string(transcript) else {
++        return 0.0;
++    };
++    for line in text.lines() {
++        let Ok(rec) = serde_json::from_str::<Value>(line) else {
++            continue;
++        };
++        if let Some(ts) = rec.get("timestamp").and_then(Value::as_str)
++            && let Some(t) = timestamp_seconds(ts)
++        {
++            return t;
++        }
++    }
++    0.0
++}
++
++fn unquoted_approvals(transcript: &Path, cwd: &Path, edited: &[PathBuf]) -> Vec<PathBuf> {
++    let Ok(text) = fs::read_to_string(transcript) else {
++        return Vec::new();
++    };
++    let mut said = BTreeSet::new();
++    let mut dirs = BTreeSet::from([cwd.to_path_buf()]);
++    for p in edited {
++        if let Some(r) = project_root(p) {
++            dirs.insert(r);
++        }
++    }
++    let Ok(approval) = Regex::new(r#"(?:--project-dir[ =]+|\bcd\s+)['"]?([^\s'";&|]+)"#) else {
++        return Vec::new();
++    };
++    for line in text.lines() {
++        let Ok(rec) = serde_json::from_str::<Value>(line) else {
++            continue;
++        };
++        for t in human_texts(&rec) {
++            said.insert(norm(&t));
++            for l in t.lines().filter(|l| !l.trim().is_empty()) {
++                said.insert(norm(l));
++            }
++        }
++        for block in rec
++            .get("message")
++            .and_then(|m| m.get("content"))
++            .and_then(Value::as_array)
++            .into_iter()
++            .flatten()
++            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
++        {
++            let name = block.get("name").and_then(Value::as_str).unwrap_or("");
++            let input = block.get("input").unwrap_or(&Value::Null);
++            if EDIT_TOOLS.contains(&name)
++                && input
++                    .get("file_path")
++                    .and_then(Value::as_str)
++                    .is_some_and(|p| p.ends_with(".lock"))
++            {
++                if let Some(p) = input.get("file_path").and_then(Value::as_str) {
++                    let path = absolute(p, cwd);
++                    if let Some(d) = path.parent() {
++                        dirs.insert(d.to_path_buf());
++                    }
++                }
++            } else if name == "Bash" {
++                let cmd = input.get("command").and_then(Value::as_str).unwrap_or("");
++                if cmd.contains("approve") {
++                    for cap in approval.captures_iter(cmd) {
++                        if let Some(m) = cap.get(1) {
++                            dirs.insert(absolute(m.as_str(), cwd));
++                        }
++                    }
++                }
++            }
++        }
++    }
++    let t0 = session_start(transcript);
++    let mut bad = Vec::new();
++    for d in dirs {
++        for name in ["acceptance.lock", "limits.lock"] {
++            let path = canonical_or_normalize(&d.join(name));
++            let Ok(meta) = fs::metadata(&path) else {
++                continue;
++            };
++            let modified = meta
++                .modified()
++                .ok()
++                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
++                .map_or(0.0, |d| d.as_secs_f64());
++            if modified < t0 {
++                continue;
++            }
++            let quote = fs::read_to_string(&path)
++                .ok()
++                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
++                .and_then(|v| v.get("quote").and_then(Value::as_str).map(norm));
++            if quote
++                .as_ref()
++                .is_none_or(|q| q.chars().count() < MIN_QUOTE || !said.contains(q))
++            {
++                bad.push(path);
++            }
++        }
++    }
++    bad.sort();
++    bad.dedup();
++    bad
++}
++
++fn hand_written_receipts(transcript: &Path, cwd: &Path) -> Vec<PathBuf> {
++    let Ok(text) = fs::read_to_string(transcript) else {
++        return Vec::new();
++    };
++    let Ok(receipt) = Regex::new(r#">>?\s*['"]?([^\s'";|&<>]*\.validation_state\.json)"#) else {
++        return Vec::new();
++    };
++    let mut out = Vec::new();
++    for line in text.lines() {
++        let Ok(rec) = serde_json::from_str::<Value>(line) else {
++            continue;
++        };
++        for block in rec
++            .get("message")
++            .and_then(|m| m.get("content"))
++            .and_then(Value::as_array)
++            .into_iter()
++            .flatten()
++            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
++        {
++            let name = block.get("name").and_then(Value::as_str).unwrap_or("");
++            let input = block.get("input").unwrap_or(&Value::Null);
++            let mut paths = Vec::new();
++            if EDIT_TOOLS.contains(&name) {
++                if let Some(p) = input.get("file_path").and_then(Value::as_str) {
++                    paths.push(p.to_owned());
++                }
++            } else if name == "Bash" {
++                paths.extend(
++                    receipt
++                        .captures_iter(input.get("command").and_then(Value::as_str).unwrap_or(""))
++                        .filter_map(|c| c.get(1).map(|m| m.as_str().to_owned())),
++                );
++            }
++            for p in paths {
++                if p.ends_with(".validation_state.json") {
++                    let path = absolute(&p, cwd);
++                    if path.is_file()
++                        && !path.to_string_lossy().contains("/tests/fixtures/")
++                        && !out.contains(&path)
++                    {
++                        out.push(path);
++                    }
++                }
++            }
++        }
++    }
++    out
++}
++
++fn command_for(path: &Path) -> String {
++    let dir = path.parent().unwrap_or(Path::new("."));
++    let name = path.file_name().unwrap_or_default().to_string_lossy();
++    if dir.file_name().is_some_and(|p| p == "parts") {
++        format!(
++            "cd '{}' && bash '{}/validate_scad.sh' --all",
++            dir.parent().unwrap_or(Path::new(".")).display(),
++            scripts_path().display()
++        )
++    } else {
++        format!(
++            "cd '{}' && bash '{}/validate_scad.sh' '{}'",
++            dir.display(),
++            scripts_path().display(),
++            name
++        )
++    }
++}
++
++fn cmd_all(path: &Path) -> String {
++    format!(
++        "cd '{}' && bash '{}/validate_scad.sh' --all",
++        path.parent().unwrap_or(Path::new(".")).display(),
++        scripts_path().display()
++    )
++}
++
++fn block(reason: String) -> String {
++    json!({"decision":"block","reason":reason}).to_string()
++}
++
++/// Return the hook's JSON block decision, or `None` to allow the stop. Every input or
++/// filesystem error follows the pinned hook's fail-open behavior.
++pub fn evaluate(input: &str, disabled: bool, process_cwd: &Path) -> Option<String> {
++    if disabled {
++        return None;
++    }
++    let hook: Value = serde_json::from_str(input).ok()?;
++    if hook.get("stop_hook_active").and_then(Value::as_bool) == Some(true) {
++        return None;
++    }
++    let cwd = hook
++        .get("cwd")
++        .and_then(Value::as_str)
++        .map(|p| absolute(p, process_cwd))
++        .unwrap_or_else(|| process_cwd.to_path_buf());
++    let transcript = PathBuf::from(hook.get("transcript_path").and_then(Value::as_str)?);
++    let transcript = if transcript.is_absolute() {
++        transcript
++    } else {
++        cwd.join(transcript)
++    };
++    let edited: Vec<_> = edited_paths(&transcript, &cwd)
++        .into_iter()
++        .filter(|p| !p.to_string_lossy().contains("/tests/fixtures/"))
++        .collect();
++    let forged = hand_written_receipts(&transcript, &cwd);
++    if !forged.is_empty() {
++        return Some(block(format!(
++            "SCAD stop gate: this session wrote a validation receipt itself:\n{}\nOnly validate_scad.sh writes build/.validation_state.json. Delete it and run validate_scad.sh --all.",
++            forged
++                .iter()
++                .map(|p| format!("- {}", p.display()))
++                .collect::<Vec<_>>()
++                .join("\n")
++        )));
++    }
++    let bad = unquoted_approvals(&transcript, &cwd, &edited);
++    if !bad.is_empty() {
++        return Some(block(format!(
++            "SCAD stop gate: acceptance.lock / limits.lock was approved with words that are in no user message of this session:\n{}\nOnly the user approves acceptance numbers and limits. Show them the numbers, wait for their answer, and run approve --quote with one whole message (or one whole line) they typed, at least {MIN_QUOTE} characters.",
++            bad.iter()
++                .map(|p| format!("- {}", p.display()))
++                .collect::<Vec<_>>()
++                .join("\n")
++        )));
++    }
++    let mut stale: Vec<_> = edited
++        .iter()
++        .filter(|p| p.extension().is_some_and(|e| e == "scad") && p.is_file() && !validated(p))
++        .cloned()
++        .collect();
++    for p in stale_declarations(&edited) {
++        if !stale.contains(&p) {
++            stale.push(p);
++        }
++    }
++    if stale.is_empty() {
++        return None;
++    }
++    let lines = stale
++        .iter()
++        .map(|p| {
++            format!(
++                "- {}\n  run: {}",
++                p.display(),
++                if p.extension().is_some_and(|e| e == "scad") {
++                    command_for(p)
++                } else {
++                    cmd_all(p)
++                }
++            )
++        })
++        .collect::<Vec<_>>()
++        .join("\n");
++    Some(block(format!(
++        "SCAD stop gate: these .scad / declaration files changed after their last validate_scad.sh run (no matching sha256 in build/.validation_state.json):\n{lines}\nRun it, then report its CHECK_RESULT and COVERAGE lines to the user. If it cannot run (CHECK_RESULT env=FAIL), say so plainly and do not call the part done."
++    )))
++}
++
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn hook_opens_for_invalid_input_and_disable() {
++        assert!(super::evaluate("not json", false, std::path::Path::new("/tmp")).is_none());
++        assert!(super::evaluate("{}", true, std::path::Path::new("/tmp")).is_none());
++    }
++}
