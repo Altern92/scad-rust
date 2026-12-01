@@ -1,0 +1,29 @@
+usage: check_plan.py [-h] --plan PLAN [--layout LAYOUT]
+
+Enforce §0.5 Planning actually happened, not just that prose asked for it. Why
+this exists ---------------- Every other check in this skill is a script, not
+a paragraph, for one consistent reason: prose in SKILL.md is advice a model
+can skip under pressure; a script that fails validate_scad.sh is a gate it
+can't. §0.5 ("Planning") existed only as methodology (references/planning.md)
+with nothing enforcing it was actually followed -- exactly the gap that let
+the rear_axle incident happen in the first place (INCIDENTS.md, 2026-08-18):
+architecture decided mid-calculation because nothing stopped work from
+proceeding without it being settled first. This script closes that gap by
+checking a project's plan.md (templates/plan.md) for three concrete failure
+modes: 1. Fewer than 2 architecture options listed, and no declared exemption
+-- comparing one option against itself isn't a comparison, it's an assumption
+wearing a table. 2. No `Decision` row with `Status: Confirmed` in the
+decisions log -- the comparison happened but nothing was actually decided. 3.
+A part named in layout.scad's LAYOUT that never appears in the plan's parts
+table -- a part invented later, during detailing, that skipped planning
+entirely. This is the most valuable check here: the other two catch a plan
+that's incomplete, this one catches a plan that was silently bypassed
+altogether for a specific part. Requires: nothing beyond the standard library.
+Usage: python3 check_plan.py --plan plan.md --layout layout.scad Exit codes: 0
+pass (no plan.md -- not opted in -- or all three checks pass) 1 at least one
+check failed 4 usage error
+
+options:
+  -h, --help       show this help message and exit
+  --plan PLAN
+  --layout LAYOUT

@@ -1,0 +1,166 @@
+fixture	harness_exit	status	checker_cli_calls	detail
+acceptance_lock	0	PASS	5	-
+assembly_sequence	0	PASS	13	-
+assumptions_critical_open_fail	0	PASS	1	-
+attachment_bare_fail	0	PASS	2	-
+attachment_missing_fail	0	PASS	1	-
+attachment_present_pass	0	PASS	1	-
+behavior_gates	0	PASS	20	-
+behavior_multishell	0	PASS	5	-
+bore_candidates	0	PASS	3	-
+bore_reachability_open_pass	0	PASS	1	-
+bore_reachability_sealed_fail	0	PASS	1	-
+bore_reachability_skin_fail	0	PASS	4	-
+collisions_candidate_touch	0	PASS	1	-
+collisions_coplanar_contact	0	PASS	2	-
+collisions_near_miss	0	PASS	1	-
+collisions_sunk_plate	0	PASS	2	-
+collisions_tilted_contact	0	PASS	0	contact 0.0 sunk 0.1 mm 0.09999326573368116 sunk 0.5 mm 0.4999943094648692
+collisions_two_face_tenon	0	PASS	2	-
+connectivity_cavity_declared	0	PASS	3	-
+connectivity_declared_bodies_pass	0	PASS	1	-
+connectivity_degenerate_edge_note	0	PASS	2	-
+connectivity_disconnected_fail	0	PASS	1	-
+connectivity_shattered_fail	0	PASS	1	-
+contact_geometry	0	PASS	0	-
+declarations_unparsed	0	PASS	7	-
+dependencies_change_class	0	PASS	1	-
+dependencies_reaches_part	0	PASS	1	-
+dimensions_bbox_fail	0	PASS	1	-
+dimensions_bbox_pass	0	PASS	1	-
+dimensions_declared_tol_fail	0	PASS	3	-
+dimensions_minkowski_sphere_pass	0	PASS	1	-
+dimensions_volume	0	PASS	13	-
+doctor_calibration_fresh	0	PASS	5	-
+doctor_machine_report	0	PASS	1	-
+doctor_reports_degraded	0	PASS	2	-
+doctor_uses_mesh_python	0	PASS	0	-
+empty_part_and_lone_file	0	PASS	0	-
+env_gate_documented	0	PASS	0	-
+env_gate_run_all	0	PASS	0	-
+env_gate_validate	0	PASS	0	-
+env_python_resolution	0	PASS	0	-
+env_setup	0	PASS	3	Could not find platform dependent libraries <exec_prefix>
+example_gear_reduction	0	PASS	0	-
+fail_hints	0	PASS	412	fail_hints: 453 FAIL block(s) seen, 0 without a Hint:
+fasteners_2p	0	PASS	3	-
+fasteners_aluminum_alias_fail	0	PASS	1	-
+fasteners_bottom_out_fail	0	PASS	1	-
+fasteners_empty_space	0	PASS	7	-
+fasteners_engage_pass	0	PASS	1	-
+fasteners_engage_short_alu_fail	0	PASS	1	-
+fasteners_engage_short_warn	0	PASS	1	-
+fasteners_head_cross_fail	0	PASS	1	-
+fasteners_insert_pass	0	PASS	1	-
+fasteners_insert_short_fail	0	PASS	1	-
+fasteners_mount	0	PASS	2	-
+fasteners_mount_covers_host_hole_fail	0	PASS	2	-
+fasteners_mount_two_plane_fail	0	PASS	2	-
+fasteners_mount_unfastened_fail	0	PASS	1	-
+fasteners_pass	0	PASS	1	-
+fasteners_position_tol	0	PASS	10	-
+fasteners_purchased	0	PASS	5	-
+fasteners_unknown_insert_usage	0	PASS	1	-
+fasteners_unknown_material_usage	0	PASS	1	-
+features_axis_offset_fail	0	PASS	1	-
+features_coarse_fn_fail	0	PASS	1	-
+features_fine_fn_pass	0	PASS	1	-
+features_slot_fail	0	PASS	3	-
+fits	0	PASS	13	-
+fits_seat_depth	0	PASS	3	-
+honest_verdict	0	PASS	0	-
+incidents_index_accurate	0	PASS	7	OK: 148 incidents validated in INCIDENTS.json (schema_version=1)
+intake_manifest_runs	0	PASS	0	-
+intake_no_manifest	0	PASS	1	-
+joint_graph	0	PASS	6	-
+kinematics_gates	0	PASS	19	-
+layout_instances	0	PASS	0	PASS: layout_instances
+libs_lock	0	PASS	5	-
+limits_lock	0	PASS	42	-
+margin_provenance_fail	0	PASS	1	FAIL: possible margin-provenance gap(s):
+margin_provenance_pass	0	PASS	1	OK: 1 assert(s) in params.scad checked against 2 clearance variable(s); 2 file(s) checked for wrong-variable-family gaps -- nothing found.
+margin_wrong_variable_fail	0	PASS	1	-
+margin_wrong_variable_pass	0	PASS	1	OK: 0 assert(s) in params.scad checked against 0 clearance variable(s); 2 file(s) checked for wrong-variable-family gaps -- nothing found.
+mechanics_empty_motion_is_skip	0	PASS	0	-
+mesh_scripts_reexec_venv	0	PASS	0	-
+metal_fatigue_bolt_weld	0	PASS	10	-
+metal_parts_lib	0	PASS	0	provenance ok: 7 families, 69 rows
+metamorphic_checks	0	PASS	13	sections match closed forms (40 cases)
+minkowski_radius_forms	0	PASS	0	OK: 10 radius forms (6 resolved, 4 skipped)
+motion_declared_pair_still_swept	0	PASS	0	-
+motion_entry_without_drivers	0	PASS	0	-
+motion_groups	0	PASS	2	-
+motion_groups_unassigned_fail	0	PASS	1	-
+motion_sign_fail	0	PASS	1	-
+motion_sign_internal_optout	0	PASS	1	-
+motion_sign_pass	0	PASS	1	-
+motion_stops	0	PASS	5	-
+mutant_coverage	0	PASS	0	-
+openscad_shim	0	PASS	0	-
+organic_checks	0	PASS	6	-
+p27_behavior	0	PASS	3	-
+p27_fasteners	0	PASS	14	-
+p27_features_dims	0	PASS	7	-
+p27_limits	0	PASS	20	-
+p27_motion	0	PASS	11	-
+p27_strength	0	PASS	5	-
+p29_gear_axes	0	PASS	12	-
+p32_gear_kinds	0	PASS	11	-
+param_context_fail	0	PASS	1	FAIL: 1 parameter-context gap(s) found (checked 1 multi-context parameter(s)):
+param_context_pass	0	PASS	1	OK: 2 use_param() declaration(s) across 1 parameter name(s), 1 of them shared across ≥2 contexts -- every context has a matching assert().
+pipeline_catches_three_defects	0	PASS	0	seen: defect 1, disconnected bodies
+pipeline_empty_run_fails	0	PASS	0	-
+plan_no_decision_fail	0	PASS	1	-
+positioned_tripwire_single_part	0	PASS	0	-
+printability_bed_volume	0	PASS	5	-
+printability_bed_warp	0	PASS	3	-
+printability_bridge	0	PASS	4	-
+printability_horizontal_hole	0	PASS	4	-
+printability_knife_edge	0	PASS	2	-
+printability_layer_support	0	PASS	7	-
+printability_overhang_fail	0	PASS	1	-
+printability_overhang_region	0	PASS	2	-
+printability_stair_step	0	PASS	2	-
+printability_support_volume	0	PASS	4	-
+printability_wall_fail	0	PASS	1	Build volume: part 20.0 x 20.0 x 20.0 mm (build axis last) vs bed 256 x 256 x 256 mm (default bed, unverified: set --bed) -- fits.
+purchased_parts_lib	0	PASS	0	-
+reference_toc_matches_headings	0	PASS	0	-
+relations_declared	0	PASS	12	-
+retention	0	PASS	5	-
+rules_cover_and_pervasive	0	PASS	1	-
+rules_gate_fails_unchecked_project	0	PASS	2	-
+rules_gate_interpreter	0	PASS	0	-
+rules_ignore_echoed_verdict	0	PASS	1	-
+rules_no_vacuous_pass	0	PASS	1	-
+rules_unique_ids	0	PASS	2	-
+run_leaves_trace	0	PASS	0	ok  trace written: FAIL, 2 source(s) hashed
+scad_lint_clean_pass	0	PASS	1	-
+scad_lint_computed_default_fail	0	PASS	1	-
+scad_lint_rounded_standard_fail	0	PASS	1	-
+semantic_mutants	0	PASS	0	KILLED          strength_no_wall  (check_strength -> strength_gates)
+sensitivity	0	PASS	4	-
+service_envelope_blank_fail	0	PASS	1	-
+skill_docs_match_code	0	PASS	0	OK: 20 docs match the code
+slicer_oracle_stub	0	PASS	6	-
+stackup_chain	0	PASS	6	-
+stl_extent_both_formats	0	PASS	3	-
+stop_gate	0	PASS	5	-
+stop_gate_declarations	0	PASS	4	-
+strength_formulas	0	PASS	3	-
+strength_gates	0	PASS	3	-
+strength_shaft_spring	0	PASS	2	-
+strength_single_piece	0	PASS	2	-
+strength_snap_column	0	PASS	5	-
+strength_thermal	0	PASS	2	-
+subfeature_names_exact	0	PASS	2	-
+subfeature_overlap_fail	0	PASS	1	-
+subfeature_overlap_pass	0	PASS	1	-
+subfeature_overlap_wired	0	PASS	0	-
+tessellation_minkowski_sphere	0	PASS	0	OK: minkowski term 0.021388 (expected 0.021388); plain=0.0; unresolvable=0.0
+topology_cases	0	PASS	3	-
+topology_sealed_hole_fail	0	PASS	1	-
+validate_libs_state_and_warning	0	PASS	0	-
+validate_lint_topology_wired	0	PASS	0	-
+validate_quiet_render_log	0	PASS	0	-
+validate_single_file	0	PASS	0	-
+verdict_schema_closed	0	PASS	0	ok  all 14 success_pattern(s) require PASS

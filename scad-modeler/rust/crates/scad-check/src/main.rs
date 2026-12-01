@@ -1,0 +1,1526 @@
+use clap::{Parser, Subcommand};
+use scad_checks::bore_reachability;
+use scad_checks::check_connectivity;
+use scad_checks::check_features;
+use scad_checks::check_proportions;
+use scad_checks::check_sensitivity;
+use scad_checks::check_silhouette;
+use scad_checks::check_topology;
+use scad_checks::{
+    acceptance, bore_candidates, check_assumptions, check_joint_graph, check_limits,
+    check_param_context, check_plan, check_rules, check_service_envelope, check_stackup,
+    dependencies, dimensions, env_gate, incidents, intake, margin_provenance, scad_lint,
+    stl_extent, validation_log,
+};
+use scad_checks::attachment;
+use scad_checks::subfeature_overlap;
+use scad_checks::strength;
+use scad_checks::collisions;
+use scad_checks::check_relations;
+use scad_checks::check_fits;
+use scad_checks::assembly_sequence;
+use scad_checks::metal_strength;
+use scad_checks::printability;
+use scad_checks::receipt_sign;
+use scad_core::{ExitMap, Outcome};
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+const CHECK_JOINT_GRAPH_EXIT: ExitMap = check_joint_graph::EXIT_MAP;
+const CHECK_ASSUMPTIONS_EXIT: ExitMap = ExitMap {
+    pass: 0,
+    fail: 1,
+    degraded: None,
+    usage: 4,
+    extra: &[],
+};
+const CHECK_SERVICE_ENVELOPE_EXIT: ExitMap = ExitMap {
+    pass: 0,
+    fail: 1,
+    degraded: None,
+    usage: 4,
+    extra: &[],
+};
+const CHECK_SCAD_LINT_EXIT: ExitMap = ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: None,
+    usage: 4,
+    extra: &[],
+};
+const CHECK_PARAM_CONTEXT_EXIT: ExitMap = ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: None,
+    usage: 4,
+    extra: &[("decode", 1)],
+};
+const CHECK_PLAN_EXIT: ExitMap = ExitMap {
+    pass: 0,
+    fail: 1,
+    degraded: None,
+    usage: 2,
+    extra: &[],
+};
+const VALIDATION_LOG_EXIT: ExitMap = ExitMap {
+    pass: 0,
+    fail: 0,
+    degraded: None,
+    usage: 2,
+    extra: &[],
+};
+const CHECK_PLAN_USAGE: &str = "usage: check_plan.py [-h] --plan PLAN [--layout LAYOUT]";
+const CHECK_PLAN_HELP: &str = include_str!("../help/check_plan.txt");
+
+const VALIDATION_LOG_HELP: &str = include_str!("../help/validation_log.txt");
+const VALIDATION_LOG_USAGE: &str = "usage: validation_log.py [-h] --checker CHECKER --exit EXIT_CODE --command\n                         COMMAND [--summary SUMMARY] [--project PROJECT]";
+
+#[derive(Debug, Parser)]
+#[command(name = "scad-check", version, about = "SCAD model validation CLI")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Print the CLI version.
+    Version,
+    /// List implemented commands and their exit contracts.
+    List {
+        /// Include all exit-map fields.
+        #[arg(long)]
+        exit_map: bool,
+    },
+    /// List subtracted cylindrical bore candidates from exported OpenSCAD CSG.
+    BoreCandidates {
+        #[arg(long, required = true)]
+        scad: Vec<PathBuf>,
+        #[arg(long)]
+        part: Option<String>,
+    },
+    /// Check OpenSCAD availability and installed library identities.
+    EnvGate {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long)]
+        openscad: Option<OsString>,
+        #[arg(long, conflicts_with = "libs_json")]
+        write_lock: bool,
+        #[arg(long)]
+        libs_json: bool,
+    },
+    /// Validate the Stage 0 design manifest.
+    CheckIntake {
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+    },
+    /// Fail if a Critical assumption or risk is unresolved.
+    CheckAssumptions {
+        #[arg(long)]
+        calc: PathBuf,
+    },
+    /// Enforce the project rule manifest and report coverage.
+    CheckRules {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+    },
+    /// Lint SCAD sources for risky computed defaults and rounded standards.
+    CheckScadLint {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long = "scad", action = clap::ArgAction::Append)]
+        scad: Vec<PathBuf>,
+    },
+    /// Verify that every declared service-envelope field is populated.
+    CheckJointGraph {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long)]
+        geometry: Option<PathBuf>,
+    },
+    CheckServiceEnvelope {
+        #[arg(long)]
+        envelope: PathBuf,
+    },
+    /// Measure the XYZ bounding-box extents of STL files.
+    StlExtent { files: Vec<PathBuf> },
+    /// Count declared through-holes in a watertight STL.
+    CheckTopology {
+        #[arg(long)]
+        stl: PathBuf,
+        #[arg(long)]
+        scad: PathBuf,
+    },
+    /// Check connected material bodies and enclosed cavities.
+    CheckConnectivity {
+        #[arg(long)]
+        stl: PathBuf,
+        #[arg(long)]
+        scad: PathBuf,
+    },
+    /// Validate declared dimensional and sectional proportions.
+    CheckProportions {
+        #[arg(long)]
+        scad: PathBuf,
+        #[arg(long)]
+        stl: PathBuf,
+    },
+    /// Re-render the model to test its declared parameter sensitivity.
+    CheckSensitivity {
+        #[arg(long)]
+        scad: PathBuf,
+        #[arg(long)]
+        stl: PathBuf,
+    },
+    /// Measure declared holes in mesh sections perpendicular to their axes.
+    CheckFeatures {
+        #[arg(long)]
+        stl: PathBuf,
+        #[arg(long)]
+        scad: PathBuf,
+        #[arg(long, default_value_t = 0.05, allow_negative_numbers = true)]
+        tol: f64,
+    },
+    /// Compare projected mesh outlines with declared reference silhouettes.
+    CheckSilhouette {
+        #[arg(long)]
+        scad: PathBuf,
+        #[arg(long)]
+        stl: PathBuf,
+    },
+    /// Confirm material at attachment points declared for mesh parts.
+    CheckAttachment {
+        #[arg(long)]
+        attachments: PathBuf,
+        stls: Vec<PathBuf>,
+    },
+    /// Measure overlap between sub-features exported before union.
+    CheckSubfeatureOverlap {
+        stls: Vec<PathBuf>,
+        #[arg(long, default_value_t = 0.5, allow_negative_numbers = true)]
+        max_overlap_mm3: f64,
+        #[arg(long)]
+        exempt: Option<PathBuf>,
+    },
+    /// Measure heat-set inserts and strength of loaded printed sections.
+    CheckStrength {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long, default_value = "fasteners.json")]
+        fasteners: PathBuf,
+        #[arg(long, default_value = "loads.json")]
+        loads: PathBuf,
+        stls: Vec<PathBuf>,
+    },
+    /// Check positioned meshes for interference and minimum clearance.
+    CheckCollisions {
+        #[arg(long, default_value_t = 0.0)]
+        min_clearance: f64,
+        #[arg(long)]
+        expected_contacts: Option<PathBuf>,
+        #[arg(long)]
+        strict: bool,
+        #[arg(long, default_value_t = 0.05)]
+        touch_tolerance: f64,
+        #[arg(long, default_value_t = 0.2)]
+        near_miss_tolerance: f64,
+        stls: Vec<PathBuf>,
+    },
+    /// Measure declared geometric relations between positioned parts.
+    CheckRelations {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long, default_value = "relations.json")]
+        relations: PathBuf,
+    },
+    /// Check declared round fits and warn on undeclared near contacts.
+    CheckFits {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long)]
+        positioned: Option<PathBuf>,
+        #[arg(long)]
+        joints: Option<PathBuf>,
+        #[arg(long, default_value_t = 0.05)]
+        tol: f64,
+        #[arg(long = "meas-tol", default_value_t = 0.01)]
+        meas_tol: f64,
+        #[arg(long, default_value_t = 0.3)]
+        near: f64,
+        #[arg(long = "min-area", default_value_t = 1.0)]
+        min_area: f64,
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Search for a straight-line assembly order.
+    CheckAssemblySequence {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long)]
+        positioned: Option<PathBuf>,
+        #[arg(long)]
+        exceptions: Option<PathBuf>,
+        #[arg(long, default_value_t = 0.05, allow_negative_numbers = true)]
+        clearance: f64,
+        #[arg(long, default_value_t = 60.0, allow_negative_numbers = true)]
+        time_budget: f64,
+    },
+    /// Check fatigue, bolted joints and weld strength.
+    CheckMetalStrength {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long, default_value = "metal_loads.json")]
+        loads: PathBuf,
+    },
+    /// Check rendered STL overhangs and sampled wall thickness.
+    CheckPrintability {
+        #[arg(long, required = true)]
+        stl: PathBuf,
+        #[arg(long, default_value = "0,0,1")]
+        build_axis: String,
+        #[arg(long, default_value_t = 45.0)]
+        overhang_deg: f64,
+        #[arg(long, default_value_t = 0.4)]
+        nozzle_d: f64,
+        #[arg(long)]
+        min_wall: Option<f64>,
+        #[arg(long, default_value_t = 1500)]
+        wall_samples: usize,
+        #[arg(long, default_value_t = 0.05)]
+        baseplate_eps: f64,
+    },
+    /// Sign or verify a validation receipt with the machine key.
+    ReceiptSign { action: String, receipt: PathBuf },
+    /// Query or update the structured incident database.
+    Incidents {
+        #[command(subcommand)]
+        action: IncidentsAction,
+    },
+    /// Compare an STL bounding box with its declared SCAD dimensions.
+    CheckDimensions {
+        #[arg(long, required = true)]
+        stl: PathBuf,
+        #[arg(long, required = true)]
+        scad: PathBuf,
+        #[arg(long = "fn")]
+        fn_: Option<f64>,
+        #[arg(long)]
+        fa: Option<f64>,
+        #[arg(long)]
+        fs: Option<f64>,
+        #[arg(long)]
+        abs_tol: Option<f64>,
+        #[arg(long)]
+        rel_tol: Option<f64>,
+        #[arg(long, default_value_t = 0.005)]
+        floor: f64,
+    },
+    /// Check or approve protected validation limits.
+    CheckLimits {
+        #[arg(value_enum)]
+        action: LimitAction,
+        #[arg(long)]
+        quote: Option<String>,
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long)]
+        brief: bool,
+    },
+    /// Check that assertions account for clearance terms and geometry variables.
+    CheckMarginProvenance {
+        #[arg(long)]
+        scad: PathBuf,
+        #[arg(long, default_value = "parts")]
+        parts_dir: PathBuf,
+    },
+    /// Approve, emit, or check the user-approved acceptance specification.
+    Acceptance {
+        #[arg(value_parser = ["approve", "emit", "check"])]
+        action: String,
+        #[arg(long)]
+        quote: Option<String>,
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+    },
+    /// Verify that declared bore paths are open through the matching STL parts.
+    CheckBoreReachability {
+        #[arg(long)]
+        bores: PathBuf,
+        #[arg(value_name = "STL")]
+        stls: Vec<PathBuf>,
+    },
+    /// Trace parameter changes to dependent parts and requirements.
+    CheckDependencies {
+        #[arg(long)]
+        scad: PathBuf,
+        #[arg(long)]
+        all: bool,
+        #[arg(long, value_name = "VAR")]
+        change: Option<String>,
+        #[arg(long, value_name = "DIR")]
+        parts_dir: Option<PathBuf>,
+        #[arg(long, default_value = "joints.json")]
+        joints: PathBuf,
+        #[arg(long, default_value = "bores.json")]
+        bores: PathBuf,
+    },
+    /// Check that every declared use of a shared parameter has an assertion.
+    CheckParamContext {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+    },
+    /// Check the planning document against its architecture and layout.
+    CheckPlan {
+        #[arg(long)]
+        plan: PathBuf,
+        #[arg(long)]
+        layout: Option<PathBuf>,
+    },
+    /// Evaluate declared worst-case and RSS tolerance chains.
+    CheckStackup {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long, default_value = "stackup.json")]
+        stackup: PathBuf,
+    },
+    /// Append a validation event to the shared JSONL history.
+    ValidationLog {
+        #[arg(long)]
+        checker: String,
+        #[arg(long = "exit")]
+        exit_code: i32,
+        #[arg(long)]
+        command: String,
+        #[arg(long, default_value = "")]
+        summary: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum IncidentsAction {
+    Check {
+        positional_file: Option<PathBuf>,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    List {
+        #[arg(long)]
+        date: Option<String>,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    Search {
+        query: String,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    Show {
+        id: String,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    Add {
+        #[arg(long, required = true)]
+        title: String,
+        #[arg(long = "where", required = true)]
+        where_: String,
+        #[arg(long, required = true)]
+        symptom: String,
+        #[arg(long = "root-cause", required = true)]
+        root_cause: String,
+        #[arg(long, required = true)]
+        fix: String,
+        #[arg(long = "promoted-to-rule", default_value = "not yet")]
+        promoted_to_rule: String,
+        #[arg(long, default_value = "")]
+        details: String,
+        #[arg(long, default_value = "")]
+        date: String,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum LimitAction {
+    Approve,
+    Check,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct CliOutput {
+    stdout: String,
+    stderr: String,
+    exit_code: i32,
+}
+
+impl CliOutput {
+    fn usage_error(message: String) -> Self {
+        Self {
+            stdout: String::new(),
+            stderr: format!("{CHECK_PLAN_USAGE}\ncheck_plan.py: error: {message}\n"),
+            exit_code: CHECK_PLAN_EXIT.usage,
+        }
+    }
+
+    fn validation_log_usage_error(message: String) -> Self {
+        Self {
+            stdout: String::new(),
+            stderr: format!("{VALIDATION_LOG_USAGE}\nvalidation_log.py: error: {message}\n"),
+            exit_code: VALIDATION_LOG_EXIT.usage,
+        }
+    }
+
+    fn from_outcome(outcome: Outcome, exit_map: ExitMap) -> Self {
+        let stdout = lines_to_text(outcome.lines);
+        let stderr = lines_to_text(outcome.stderr_lines);
+        let exit_code = exit_map.code_for(&outcome.verdict);
+        Self {
+            stdout,
+            stderr,
+            exit_code,
+        }
+    }
+}
+
+fn lines_to_text(lines: Vec<String>) -> String {
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", lines.join("\n"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CheckPlanOption {
+    Help,
+    Plan,
+    Layout,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum CheckPlanArgs {
+    Help,
+    Run {
+        plan: PathBuf,
+        layout: Option<PathBuf>,
+    },
+    Error(String),
+}
+
+fn option_name(token: &str) -> (&str, Option<&str>) {
+    token
+        .split_once('=')
+        .map_or((token, None), |(name, value)| (name, Some(value)))
+}
+
+fn resolve_option(name: &str) -> Result<Option<CheckPlanOption>, String> {
+    if name == "-h" {
+        return Ok(Some(CheckPlanOption::Help));
+    }
+    if !name.starts_with("--") {
+        return Ok(None);
+    }
+    let known = [
+        ("--help", CheckPlanOption::Help),
+        ("--plan", CheckPlanOption::Plan),
+        ("--layout", CheckPlanOption::Layout),
+    ];
+    if let Some((_, option)) = known.iter().find(|(long, _)| *long == name) {
+        return Ok(Some(*option));
+    }
+    let matches: Vec<_> = known
+        .iter()
+        .filter(|(long, _)| long.starts_with(name))
+        .collect();
+    match matches.as_slice() {
+        [] => Ok(None),
+        [(_, option)] => Ok(Some(*option)),
+        _ => {
+            let choices = matches
+                .iter()
+                .map(|(long, _)| *long)
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(format!("ambiguous option: {name} could match {choices}"))
+        }
+    }
+}
+
+fn looks_like_option(token: &str) -> bool {
+    if !token.starts_with('-') || token == "-" {
+        return false;
+    }
+    let Some(number) = token.strip_prefix('-') else {
+        return true;
+    };
+    let is_integer = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+    let is_decimal = number.split_once('.').is_some_and(|(whole, fraction)| {
+        fraction.bytes().all(|byte| byte.is_ascii_digit())
+            && !fraction.is_empty()
+            && whole.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    !(is_integer || is_decimal)
+}
+
+fn value_option_name(option: CheckPlanOption) -> Option<&'static str> {
+    match option {
+        CheckPlanOption::Plan => Some("--plan"),
+        CheckPlanOption::Layout => Some("--layout"),
+        CheckPlanOption::Help => None,
+    }
+}
+
+fn parse_check_plan_args(args: &[OsString]) -> CheckPlanArgs {
+    let mut plan = None;
+    let mut layout = None;
+    let mut unrecognized = Vec::new();
+    let mut options_ended = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let raw = args[i].to_string_lossy();
+        if !options_ended && raw == "--" {
+            unrecognized.push(raw.into_owned());
+            options_ended = true;
+            i += 1;
+            continue;
+        }
+        if !options_ended {
+            let (name, inline_value) = option_name(&raw);
+            match resolve_option(name) {
+                Err(error) => return CheckPlanArgs::Error(error),
+                Ok(Some(CheckPlanOption::Help)) => {
+                    if let Some(value) = inline_value {
+                        return CheckPlanArgs::Error(format!(
+                            "argument -h/--help: ignored explicit argument '{value}'"
+                        ));
+                    }
+                    return CheckPlanArgs::Help;
+                }
+                Ok(Some(option @ (CheckPlanOption::Plan | CheckPlanOption::Layout))) => {
+                    let Some(option_label) = value_option_name(option) else {
+                        return CheckPlanArgs::Error("invalid check-plan option".to_owned());
+                    };
+                    let value = if let Some(value) = inline_value {
+                        OsString::from(value)
+                    } else {
+                        let Some(next) = args.get(i + 1) else {
+                            return CheckPlanArgs::Error(format!(
+                                "argument {option_label}: expected one argument"
+                            ));
+                        };
+                        if looks_like_option(&next.to_string_lossy()) {
+                            return CheckPlanArgs::Error(format!(
+                                "argument {option_label}: expected one argument"
+                            ));
+                        }
+                        i += 1;
+                        next.clone()
+                    };
+                    match option {
+                        CheckPlanOption::Plan => plan = Some(PathBuf::from(value)),
+                        CheckPlanOption::Layout => layout = Some(PathBuf::from(value)),
+                        CheckPlanOption::Help => {
+                            return CheckPlanArgs::Error("invalid check-plan option".to_owned());
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
+                Ok(None) => {}
+            }
+        }
+        unrecognized.push(raw.into_owned());
+        i += 1;
+    }
+
+    if plan.is_none() {
+        return CheckPlanArgs::Error("the following arguments are required: --plan".to_owned());
+    }
+    if !unrecognized.is_empty() {
+        return CheckPlanArgs::Error(format!(
+            "unrecognized arguments: {}",
+            unrecognized.join(" ")
+        ));
+    }
+    let Some(plan) = plan else {
+        return CheckPlanArgs::Error("the following arguments are required: --plan".to_owned());
+    };
+    CheckPlanArgs::Run { plan, layout }
+}
+
+fn check_plan_cli(args: &[OsString]) -> CliOutput {
+    match parse_check_plan_args(args) {
+        CheckPlanArgs::Help => CliOutput {
+            stdout: CHECK_PLAN_HELP.to_owned(),
+            stderr: String::new(),
+            exit_code: 0,
+        },
+        CheckPlanArgs::Error(message) => CliOutput::usage_error(message),
+        CheckPlanArgs::Run { plan, layout } => {
+            CliOutput::from_outcome(check_plan::run(&plan, layout.as_deref()), CHECK_PLAN_EXIT)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ValidationLogOption {
+    Help,
+    Checker,
+    Exit,
+    Command,
+    Summary,
+    Project,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum ValidationLogArgs {
+    Help,
+    Run {
+        checker: String,
+        exit_code: i32,
+        command: String,
+        summary: String,
+        project: Option<String>,
+    },
+    Error(String),
+}
+
+fn resolve_validation_log_option(name: &str) -> Result<Option<ValidationLogOption>, String> {
+    if name == "-h" {
+        return Ok(Some(ValidationLogOption::Help));
+    }
+    if !name.starts_with("--") {
+        return Ok(None);
+    }
+    let known = [
+        ("--checker", ValidationLogOption::Checker),
+        ("--exit", ValidationLogOption::Exit),
+        ("--command", ValidationLogOption::Command),
+        ("--summary", ValidationLogOption::Summary),
+        ("--project", ValidationLogOption::Project),
+        ("--help", ValidationLogOption::Help),
+    ];
+    if let Some((_, option)) = known.iter().find(|(long, _)| *long == name) {
+        return Ok(Some(*option));
+    }
+    let matches: Vec<_> = known
+        .iter()
+        .filter(|(long, _)| long.starts_with(name))
+        .collect();
+    match matches.as_slice() {
+        [] => Ok(None),
+        [(_, option)] => Ok(Some(*option)),
+        _ => Err(format!(
+            "ambiguous option: {name} could match {}",
+            matches
+                .iter()
+                .map(|(long, _)| *long)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+fn validation_log_option_name(option: ValidationLogOption) -> Option<&'static str> {
+    match option {
+        ValidationLogOption::Checker => Some("--checker"),
+        ValidationLogOption::Exit => Some("--exit"),
+        ValidationLogOption::Command => Some("--command"),
+        ValidationLogOption::Summary => Some("--summary"),
+        ValidationLogOption::Project => Some("--project"),
+        ValidationLogOption::Help => None,
+    }
+}
+
+fn parse_validation_log_args(args: &[OsString]) -> ValidationLogArgs {
+    let mut checker = None;
+    let mut exit_code = None;
+    let mut command = None;
+    let mut summary = String::new();
+    let mut project = None;
+    let mut unrecognized = Vec::new();
+    let mut options_ended = false;
+    let mut index = 0;
+
+    while index < args.len() {
+        let raw = args[index].to_string_lossy();
+        if !options_ended && raw == "--" {
+            unrecognized.push(raw.into_owned());
+            options_ended = true;
+            index += 1;
+            continue;
+        }
+        if !options_ended {
+            let (name, inline_value) = option_name(&raw);
+            match resolve_validation_log_option(name) {
+                Err(error) => return ValidationLogArgs::Error(error),
+                Ok(Some(ValidationLogOption::Help)) => {
+                    if inline_value.is_some() {
+                        return ValidationLogArgs::Error(format!(
+                            "argument -h/--help: ignored explicit argument '{}'",
+                            inline_value.unwrap_or_default()
+                        ));
+                    }
+                    return ValidationLogArgs::Help;
+                }
+                Ok(Some(option)) => {
+                    let Some(option_label) = validation_log_option_name(option) else {
+                        return ValidationLogArgs::Error(
+                            "invalid validation-log option".to_owned(),
+                        );
+                    };
+                    let value = if let Some(value) = inline_value {
+                        value.to_owned()
+                    } else {
+                        let Some(next) = args.get(index + 1) else {
+                            return ValidationLogArgs::Error(format!(
+                                "argument {name}: expected one argument"
+                            ));
+                        };
+                        if looks_like_option(&next.to_string_lossy()) {
+                            return ValidationLogArgs::Error(format!(
+                                "argument {name}: expected one argument"
+                            ));
+                        }
+                        index += 1;
+                        next.to_string_lossy().into_owned()
+                    };
+                    match option {
+                        ValidationLogOption::Checker => checker = Some(value),
+                        ValidationLogOption::Exit => {
+                            let parsed = match value.trim().parse::<i32>() {
+                                Ok(value) => value,
+                                Err(_) => {
+                                    return ValidationLogArgs::Error(format!(
+                                        "argument {option_label}: invalid int value: '{value}'"
+                                    ));
+                                }
+                            };
+                            exit_code = Some(parsed);
+                        }
+                        ValidationLogOption::Command => command = Some(value),
+                        ValidationLogOption::Summary => summary = value,
+                        ValidationLogOption::Project => project = Some(value),
+                        ValidationLogOption::Help => {
+                            return ValidationLogArgs::Error(
+                                "invalid validation-log option".to_owned(),
+                            );
+                        }
+                    }
+                    index += 1;
+                    continue;
+                }
+                Ok(None) => {}
+            }
+        }
+        unrecognized.push(raw.into_owned());
+        index += 1;
+    }
+
+    let missing: Vec<&str> = [
+        checker.is_none().then_some("--checker"),
+        exit_code.is_none().then_some("--exit"),
+        command.is_none().then_some("--command"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !missing.is_empty() {
+        return ValidationLogArgs::Error(format!(
+            "the following arguments are required: {}",
+            missing.join(", ")
+        ));
+    }
+    if !unrecognized.is_empty() {
+        return ValidationLogArgs::Error(format!(
+            "unrecognized arguments: {}",
+            unrecognized.join(" ")
+        ));
+    }
+    ValidationLogArgs::Run {
+        checker: checker.unwrap_or_default(),
+        exit_code: exit_code.unwrap_or_default(),
+        command: command.unwrap_or_default(),
+        summary,
+        project,
+    }
+}
+
+fn validation_log_cli(args: &[OsString]) -> CliOutput {
+    match parse_validation_log_args(args) {
+        ValidationLogArgs::Help => CliOutput {
+            stdout: VALIDATION_LOG_HELP.to_owned(),
+            stderr: String::new(),
+            exit_code: 0,
+        },
+        ValidationLogArgs::Error(message) => CliOutput::validation_log_usage_error(message),
+        ValidationLogArgs::Run {
+            checker,
+            exit_code,
+            command,
+            summary,
+            project,
+        } => CliOutput::from_outcome(
+            validation_log::run(&checker, exit_code, &command, &summary, project.as_deref()),
+            VALIDATION_LOG_EXIT,
+        ),
+    }
+}
+
+fn run(cli: Cli) -> CliOutput {
+    match cli.command {
+        Command::Version => CliOutput {
+            stdout: format!("scad-check {}\n", env!("CARGO_PKG_VERSION")),
+            stderr: String::new(),
+            exit_code: 0,
+        },
+        Command::List { exit_map } => {
+            let mut stdout = String::from("list\nversion\n");
+            let commands = [
+                ("acceptance", acceptance::EXIT_MAP),
+                ("bore-candidates", bore_candidates::EXIT_MAP),
+                ("check-assumptions", CHECK_ASSUMPTIONS_EXIT),
+                ("check-bore-reachability", bore_reachability::EXIT_MAP),
+                ("check-dependencies", dependencies::EXIT_MAP),
+                ("check-dimensions", dimensions::EXIT_MAP),
+                ("check-intake", intake::EXIT_MAP),
+                ("check-limits", check_limits::EXIT_MAP),
+                ("check-margin-provenance", margin_provenance::EXIT_MAP),
+                ("check-joint-graph", CHECK_JOINT_GRAPH_EXIT),
+                ("check-param-context", CHECK_PARAM_CONTEXT_EXIT),
+                ("check-plan", CHECK_PLAN_EXIT),
+                ("check-rules", check_rules::EXIT_MAP),
+                ("check-scad-lint", CHECK_SCAD_LINT_EXIT),
+                ("check-stackup", check_stackup::EXIT_MAP),
+                ("check-service-envelope", CHECK_SERVICE_ENVELOPE_EXIT),
+                ("check-topology", check_topology::EXIT_MAP),
+                ("check-connectivity", check_connectivity::EXIT_MAP),
+                ("check-proportions", check_proportions::EXIT_MAP),
+                ("check-sensitivity", check_sensitivity::EXIT_MAP),
+                ("check-features", check_features::EXIT_MAP),
+                ("check-silhouette", check_silhouette::EXIT_MAP),
+                ("check-attachment", attachment::EXIT_MAP),
+                ("check-subfeature-overlap", subfeature_overlap::EXIT_MAP),
+                ("check-strength", strength::EXIT_MAP),
+                ("check-collisions", collisions::EXIT_MAP),
+                ("check-relations", check_relations::EXIT_MAP),
+                ("check-fits", check_fits::EXIT_MAP),
+                ("check-assembly-sequence", assembly_sequence::EXIT_MAP),
+                ("check-metal-strength", metal_strength::EXIT_MAP),
+                ("check-printability", printability::EXIT_MAP),
+                ("receipt-sign", receipt_sign::EXIT_MAP),
+                ("env-gate", env_gate::EXIT_MAP),
+                ("incidents", incidents::EXIT_MAP),
+                ("stl-extent", stl_extent::EXIT_MAP),
+                ("validation-log", VALIDATION_LOG_EXIT),
+            ];
+            for (name, map) in commands {
+                if exit_map {
+                    use std::fmt::Write;
+                    let _ = writeln!(
+                        stdout,
+                        "{name} pass={} fail={} degraded={:?} usage={}",
+                        map.pass, map.fail, map.degraded, map.usage,
+                    );
+                } else {
+                    stdout.push_str(name);
+                    stdout.push('\n');
+                }
+            }
+            CliOutput {
+                stdout,
+                stderr: String::new(),
+                exit_code: 0,
+            }
+        }
+        Command::BoreCandidates { scad, part } => CliOutput::from_outcome(
+            bore_candidates::run(&scad, part.as_deref()),
+            bore_candidates::EXIT_MAP,
+        ),
+        Command::EnvGate {
+            project_dir,
+            openscad,
+            write_lock,
+            libs_json,
+        } => {
+            let mode = if libs_json {
+                env_gate::Mode::LibrariesJson
+            } else if write_lock {
+                env_gate::Mode::WriteLock
+            } else {
+                env_gate::Mode::Check
+            };
+            CliOutput::from_outcome(
+                env_gate::run(&project_dir, openscad, mode),
+                env_gate::EXIT_MAP,
+            )
+        }
+        Command::CheckBoreReachability { bores, stls } => CliOutput::from_outcome(
+            bore_reachability::run(&bores, &stls),
+            bore_reachability::EXIT_MAP,
+        ),
+        Command::ValidationLog {
+            checker,
+            exit_code,
+            command,
+            summary,
+            project,
+        } => CliOutput::from_outcome(
+            validation_log::run(&checker, exit_code, &command, &summary, project.as_deref()),
+            VALIDATION_LOG_EXIT,
+        ),
+        Command::CheckAssumptions { calc } => {
+            CliOutput::from_outcome(check_assumptions::run(&calc), CHECK_ASSUMPTIONS_EXIT)
+        }
+        Command::CheckRules {
+            project_dir,
+            manifest,
+        } => CliOutput::from_outcome(
+            check_rules::run(&project_dir, manifest.as_deref()),
+            check_rules::EXIT_MAP,
+        ),
+        Command::CheckScadLint { project_dir, scad } => {
+            CliOutput::from_outcome(scad_lint::run(&project_dir, &scad), CHECK_SCAD_LINT_EXIT)
+        }
+        Command::CheckJointGraph {
+            project_dir,
+            geometry,
+        } => CliOutput::from_outcome(
+            check_joint_graph::run(&project_dir, geometry.as_deref()),
+            CHECK_JOINT_GRAPH_EXIT,
+        ),
+        Command::CheckServiceEnvelope { envelope } => CliOutput::from_outcome(
+            check_service_envelope::run(&envelope),
+            CHECK_SERVICE_ENVELOPE_EXIT,
+        ),
+        Command::CheckIntake { manifest } => CliOutput::from_outcome(
+            intake::run(manifest.as_deref(), std::path::Path::new(".")),
+            intake::EXIT_MAP,
+        ),
+        Command::StlExtent { files } => {
+            CliOutput::from_outcome(stl_extent::run(&files), stl_extent::EXIT_MAP)
+        }
+        Command::CheckTopology { stl, scad } => {
+            CliOutput::from_outcome(check_topology::run(&stl, &scad), check_topology::EXIT_MAP)
+        }
+        Command::CheckConnectivity { stl, scad } => CliOutput::from_outcome(
+            check_connectivity::run(&stl, &scad),
+            check_connectivity::EXIT_MAP,
+        ),
+        Command::CheckProportions { scad, stl } => CliOutput::from_outcome(
+            check_proportions::run(&scad, &stl),
+            check_proportions::EXIT_MAP,
+        ),
+        Command::CheckSensitivity { scad, stl } => CliOutput::from_outcome(
+            check_sensitivity::run(&scad, &stl),
+            check_sensitivity::EXIT_MAP,
+        ),
+        Command::CheckFeatures { stl, scad, tol } => CliOutput::from_outcome(
+            check_features::run(&stl, &scad, tol),
+            check_features::EXIT_MAP,
+        ),
+        Command::CheckSilhouette { scad, stl } => CliOutput::from_outcome(
+            check_silhouette::run(&scad, &stl),
+            check_silhouette::EXIT_MAP,
+        ),
+        Command::CheckAttachment { attachments, stls } => {
+            CliOutput::from_outcome(attachment::run(&attachments, &stls), attachment::EXIT_MAP)
+        }
+        Command::CheckSubfeatureOverlap {
+            stls,
+            max_overlap_mm3,
+            exempt,
+        } => {
+            let outcome = subfeature_overlap::run(&stls, max_overlap_mm3, exempt.as_deref());
+            let code = subfeature_overlap::EXIT_MAP.code_for(&outcome.verdict);
+            let args: Vec<_> = std::env::args_os()
+                .skip(2)
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let command = format!("check_subfeature_overlap.py {}", args.join(" "));
+            validation_log::log_run(
+                "subfeature_overlap",
+                code,
+                &command,
+                &validation_log::label_for_exit(code),
+                None,
+            );
+            CliOutput::from_outcome(outcome, subfeature_overlap::EXIT_MAP)
+        }
+        Command::CheckStrength {
+            project_dir,
+            fasteners,
+            loads,
+            stls,
+        } => CliOutput::from_outcome(
+            strength::run(&project_dir, &fasteners, &loads, &stls),
+            strength::EXIT_MAP,
+        ),
+        Command::CheckCollisions {
+            min_clearance,
+            expected_contacts,
+            strict,
+            touch_tolerance,
+            near_miss_tolerance,
+            stls,
+        } => CliOutput::from_outcome(
+            collisions::run(
+                &stls,
+                min_clearance,
+                expected_contacts.as_deref(),
+                strict,
+                touch_tolerance,
+                near_miss_tolerance,
+            ),
+            collisions::EXIT_MAP,
+        ),
+        Command::CheckRelations {
+            project_dir,
+            relations,
+        } => CliOutput::from_outcome(
+            check_relations::run(&project_dir, &relations),
+            check_relations::EXIT_MAP,
+        ),
+        Command::CheckFits {
+            project_dir,
+            positioned,
+            joints,
+            tol,
+            meas_tol,
+            near,
+            min_area,
+            strict,
+        } => CliOutput::from_outcome(
+            check_fits::run(
+                &project_dir,
+                positioned.as_deref(),
+                joints.as_deref(),
+                check_fits::FitOptions {
+                    tolerance: tol,
+                    measurement_tolerance: meas_tol,
+                    near_distance: near,
+                    minimum_area: min_area,
+                    strict,
+                },
+            ),
+            check_fits::EXIT_MAP,
+        ),
+        Command::CheckAssemblySequence {
+            project_dir,
+            positioned,
+            exceptions,
+            clearance,
+            time_budget,
+        } => CliOutput::from_outcome(
+            assembly_sequence::run(
+                &project_dir,
+                positioned.as_deref(),
+                exceptions.as_deref(),
+                clearance,
+                time_budget,
+            ),
+            assembly_sequence::EXIT_MAP,
+        ),
+        Command::CheckMetalStrength { project_dir, loads } => CliOutput::from_outcome(
+            metal_strength::run(&project_dir, &loads),
+            metal_strength::EXIT_MAP,
+        ),
+        Command::CheckPrintability {
+            stl,
+            build_axis,
+            overhang_deg,
+            nozzle_d,
+            min_wall,
+            wall_samples,
+            baseplate_eps,
+        } => {
+            let axis: Result<Vec<f64>, _> = build_axis.split(',').map(str::parse).collect();
+            match axis {
+                Ok(v) if v.len() == 3 => CliOutput::from_outcome(
+                    printability::run(
+                        &stl,
+                        [v[0], v[1], v[2]],
+                        overhang_deg,
+                        nozzle_d,
+                        min_wall,
+                        wall_samples,
+                        baseplate_eps,
+                    ),
+                    printability::EXIT_MAP,
+                ),
+                _ => CliOutput::usage_error(format!(
+                    "error: --build-axis must be 3 comma-separated numbers, got {build_axis:?}"
+                )),
+            }
+        }
+        Command::ReceiptSign { action, receipt } => {
+            CliOutput::from_outcome(receipt_sign::run(&action, &receipt), receipt_sign::EXIT_MAP)
+        }
+        Command::Incidents { action } => {
+            let output = match action {
+                IncidentsAction::Check {
+                    positional_file,
+                    file,
+                } => incidents::check(file.as_deref().or(positional_file.as_deref())),
+                IncidentsAction::List { date, file } => {
+                    incidents::list(file.as_deref(), date.as_deref())
+                }
+                IncidentsAction::Search { query, json, file } => {
+                    incidents::search(file.as_deref(), &query, json)
+                }
+                IncidentsAction::Show { id, file } => incidents::show(file.as_deref(), &id),
+                IncidentsAction::Add {
+                    title,
+                    where_,
+                    symptom,
+                    root_cause,
+                    fix,
+                    promoted_to_rule,
+                    details,
+                    date,
+                    file,
+                } => incidents::add(
+                    file.as_deref(),
+                    incidents::NewIncident {
+                        title: &title,
+                        where_: &where_,
+                        symptom: &symptom,
+                        root_cause: &root_cause,
+                        fix: &fix,
+                        promoted_to_rule: Some(&promoted_to_rule),
+                        details: Some(&details),
+                        date: Some(&date),
+                    },
+                ),
+            };
+            CliOutput::from_outcome(output, incidents::EXIT_MAP)
+        }
+        Command::CheckDimensions {
+            stl,
+            scad,
+            fn_,
+            fa,
+            fs,
+            abs_tol,
+            rel_tol,
+            floor,
+        } => CliOutput::from_outcome(
+            dimensions::run(&stl, &scad, fn_, fa, fs, abs_tol, rel_tol, floor),
+            dimensions::EXIT_MAP,
+        ),
+        Command::CheckLimits {
+            action,
+            quote,
+            project_dir,
+            brief,
+        } => {
+            let outcome = match action {
+                LimitAction::Approve => {
+                    check_limits::approve(&project_dir, quote.as_deref().unwrap_or(""))
+                }
+                LimitAction::Check => check_limits::check(&project_dir, brief),
+            };
+            CliOutput::from_outcome(outcome, check_limits::EXIT_MAP)
+        }
+        Command::CheckMarginProvenance { scad, parts_dir } => CliOutput::from_outcome(
+            margin_provenance::run(&scad, Some(&parts_dir)),
+            margin_provenance::EXIT_MAP,
+        ),
+        Command::Acceptance {
+            action,
+            quote,
+            project_dir,
+        } => CliOutput::from_outcome(
+            acceptance::run(&action, &project_dir, quote.as_deref()),
+            acceptance::EXIT_MAP,
+        ),
+        Command::CheckDependencies {
+            scad,
+            all,
+            change,
+            parts_dir,
+            joints,
+            bores,
+        } => {
+            if all {
+                CliOutput::from_outcome(dependencies::run_all(&scad), dependencies::EXIT_MAP)
+            } else if let Some(change) = change {
+                CliOutput::from_outcome(
+                    dependencies::run_change_args(
+                        &change,
+                        &scad,
+                        parts_dir.as_deref(),
+                        &joints,
+                        &bores,
+                    ),
+                    dependencies::EXIT_MAP,
+                )
+            } else {
+                CliOutput {
+                    stdout: String::new(),
+                    stderr: "error: provide --all or --change\n".into(),
+                    exit_code: dependencies::EXIT_MAP.usage,
+                }
+            }
+        }
+        Command::CheckParamContext { project_dir } => CliOutput::from_outcome(
+            check_param_context::run(&project_dir),
+            CHECK_PARAM_CONTEXT_EXIT,
+        ),
+        Command::CheckPlan { plan, layout } => {
+            CliOutput::from_outcome(check_plan::run(&plan, layout.as_deref()), CHECK_PLAN_EXIT)
+        }
+        Command::CheckStackup {
+            project_dir,
+            stackup,
+        } => CliOutput::from_outcome(
+            check_stackup::run(&project_dir, &stackup),
+            check_stackup::EXIT_MAP,
+        ),
+    }
+}
+
+fn emit(output: CliOutput) -> i32 {
+    print!("{}", output.stdout);
+    eprint!("{}", output.stderr);
+    output.exit_code
+}
+
+fn main() {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let exit_code = if args.get(1).and_then(|arg| arg.to_str()) == Some("check-plan") {
+        emit(check_plan_cli(&args[2..]))
+    } else if args.get(1).and_then(|arg| arg.to_str()) == Some("validation-log") {
+        emit(validation_log_cli(&args[2..]))
+    } else if args.get(1).and_then(|arg| arg.to_str()) == Some("stl-extent") {
+        let files = args[2..].iter().map(PathBuf::from).collect();
+        emit(run(Cli {
+            command: Command::StlExtent { files },
+        }))
+    } else {
+        emit(run(Cli::parse_from(args)))
+    };
+    std::process::exit(exit_code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CHECK_PLAN_HELP, CHECK_PLAN_USAGE, CheckPlanArgs, CliOutput, VALIDATION_LOG_HELP,
+        VALIDATION_LOG_USAGE, check_plan_cli, parse_check_plan_args, parse_validation_log_args,
+        validation_log_cli,
+    };
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    fn args(values: &[&str]) -> Vec<OsString> {
+        values.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn help_matches_the_python_argparse_snapshot() {
+        let output = check_plan_cli(&args(&["--help"]));
+        assert_eq!(output.stdout, CHECK_PLAN_HELP);
+        assert!(output.stderr.is_empty());
+        assert_eq!(output.exit_code, 0);
+    }
+
+    #[test]
+    fn long_option_abbreviations_resolve_and_repeated_values_use_last() {
+        assert_eq!(
+            parse_check_plan_args(&args(&[
+                "--pl",
+                "first.md",
+                "--plan",
+                "last.md",
+                "--la",
+                "first.scad",
+                "--layout=last.scad",
+            ])),
+            CheckPlanArgs::Run {
+                plan: PathBuf::from("last.md"),
+                layout: Some(PathBuf::from("last.scad")),
+            }
+        );
+    }
+
+    #[test]
+    fn validation_log_help_matches_the_python_argparse_snapshot() {
+        let output = validation_log_cli(&args(&["--help"]));
+        assert_eq!(output.stdout, VALIDATION_LOG_HELP);
+        assert!(output.stderr.is_empty());
+        assert_eq!(output.exit_code, 0);
+    }
+
+    #[test]
+    fn validation_log_usage_required_args_precede_unknown_args() {
+        assert_eq!(
+            validation_log_cli(&args(&["--unknown"])),
+            CliOutput {
+                stdout: String::new(),
+                stderr: format!(
+                    "{VALIDATION_LOG_USAGE}\nvalidation_log.py: error: the following arguments are required: --checker, --exit, --command\n"
+                ),
+                exit_code: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn validation_log_rejects_ambiguous_abbreviations_and_bad_exit_values() {
+        assert!(matches!(
+            parse_validation_log_args(&args(&["--c"])),
+            super::ValidationLogArgs::Error(message)
+                if message == "ambiguous option: --c could match --checker, --command"
+        ));
+        assert!(matches!(
+            parse_validation_log_args(&args(&[
+                "--checker", "check_plan", "--exit", "two", "--command", "fixture"
+            ])),
+            super::ValidationLogArgs::Error(message)
+                if message == "argument --exit: invalid int value: 'two'"
+        ));
+    }
+
+    #[test]
+    fn validation_log_abbreviations_and_repeated_values_match_argparse() {
+        assert_eq!(
+            parse_validation_log_args(&args(&[
+                "--ch",
+                "old",
+                "--checker",
+                "check_plan",
+                "--ex",
+                "2",
+                "--co",
+                "fixture",
+                "--summary=done",
+                "--summary",
+                "last",
+                "--pr",
+                "project",
+            ])),
+            super::ValidationLogArgs::Run {
+                checker: "check_plan".to_owned(),
+                exit_code: 2,
+                command: "fixture".to_owned(),
+                summary: "last".to_owned(),
+                project: Some("project".to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn plan_usage_missing_required_option_takes_precedence_over_unknown_arguments() {
+        assert_eq!(
+            check_plan_cli(&args(&["--wat"])),
+            CliOutput {
+                stdout: String::new(),
+                stderr: format!(
+                    "{CHECK_PLAN_USAGE}\ncheck_plan.py: error: the following arguments are required: --plan\n"
+                ),
+                exit_code: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn help_option_abbreviations_and_explicit_values_match_argparse() {
+        for token in ["-h", "--h", "--he"] {
+            let output = check_plan_cli(&args(&[token]));
+            assert_eq!(output.stdout, CHECK_PLAN_HELP);
+            assert_eq!(output.exit_code, 0);
+        }
+        assert_eq!(
+            check_plan_cli(&args(&["--he=foo"])).stderr,
+            format!(
+                "{CHECK_PLAN_USAGE}\ncheck_plan.py: error: argument -h/--help: ignored explicit argument 'foo'\n"
+            )
+        );
+    }
+
+    #[test]
+    fn negative_numeric_plan_paths_are_argument_values() {
+        assert_eq!(
+            parse_check_plan_args(&args(&["--plan", "-1.5"])),
+            CheckPlanArgs::Run {
+                plan: PathBuf::from("-1.5"),
+                layout: None,
+            }
+        );
+        assert!(matches!(
+            parse_check_plan_args(&args(&["--plan", "-nan"])),
+            CheckPlanArgs::Error(message) if message == "argument --plan: expected one argument"
+        ));
+    }
+
+    #[test]
+    fn missing_option_value_matches_argparse_diagnostic() {
+        assert_eq!(
+            check_plan_cli(&args(&["--plan", "--layout"])).stderr,
+            format!(
+                "{CHECK_PLAN_USAGE}\ncheck_plan.py: error: argument --plan: expected one argument\n"
+            )
+        );
+    }
+
+    #[test]
+    fn unknown_argument_matches_argparse_diagnostic() {
+        assert_eq!(
+            check_plan_cli(&args(&["--plan", "x", "--wat", "tail"])).stderr,
+            format!(
+                "{CHECK_PLAN_USAGE}\ncheck_plan.py: error: unrecognized arguments: --wat tail\n"
+            )
+        );
+        assert_eq!(
+            check_plan_cli(&args(&["--plan", "x", "--", "tail"])).stderr,
+            format!("{CHECK_PLAN_USAGE}\ncheck_plan.py: error: unrecognized arguments: -- tail\n")
+        );
+    }
+    #[test]
+    fn invalid_utf8_plan_is_a_stderr_error_with_python_exit_code() {
+        let path =
+            std::env::temp_dir().join(format!("scad-check-bad-plan-{}.md", std::process::id()));
+        assert!(std::fs::write(&path, [0xff]).is_ok());
+        let output = check_plan_cli(&args(&["--plan", path.to_str().unwrap_or_default()]));
+        assert!(output.stdout.is_empty());
+        assert!(
+            output
+                .stderr
+                .starts_with("check_plan.py: error: could not read plan file:")
+        );
+        assert_eq!(output.exit_code, 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn invalid_utf8_layout_is_a_stderr_error_with_python_exit_code() {
+        let dir = std::env::temp_dir();
+        let plan = dir.join(format!("scad-check-plan-{}.md", std::process::id()));
+        let layout = dir.join(format!("scad-check-bad-layout-{}.scad", std::process::id()));
+        let plan_text = "## Architecture Options\n| A | B |\n|---|---|\n| one | x |\n| two | y |\n\n## Decision\n| ID | Type | Criticality | Statement | Status | Evidence |\n|---|---|---|---|---|---|\n| D1 | Decision | high | choose | Confirmed | reviewed |\n";
+        assert!(std::fs::write(&plan, plan_text).is_ok());
+        assert!(std::fs::write(&layout, [0xff]).is_ok());
+        let plan_arg = plan.to_str().unwrap_or_default();
+        let layout_arg = layout.to_str().unwrap_or_default();
+        let output = check_plan_cli(&args(&["--plan", plan_arg, "--layout", layout_arg]));
+        assert!(output.stdout.is_empty());
+        assert!(
+            output
+                .stderr
+                .starts_with("check_plan.py: error: could not read layout file:")
+        );
+        assert_eq!(output.exit_code, 1);
+        let _ = std::fs::remove_file(plan);
+        let _ = std::fs::remove_file(layout);
+    }
+}

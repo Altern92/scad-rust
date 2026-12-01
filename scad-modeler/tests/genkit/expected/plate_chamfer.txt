@@ -1,0 +1,1 @@
+ERROR: chamfer 6.0 mm → must be 0 ≤ chamfer < t=6.0 → reduce chamfer or increase t

@@ -1,0 +1,42 @@
+# checker	fixture	[pass_fixture] -- P1b: fixture that MUST fail when this checker is replaced by a silent `exit 0` stub.
+# P25 / AC-7: the first row per checker must ALSO fail when the checker rejects everything (exit 1 stub);
+# when the FAIL fixture cannot see that, the third column names a PASS fixture that can.
+check_assumptions	assumptions_critical_open_fail
+check_attachment	attachment_missing_fail
+check_bore_reachability	bore_reachability_sealed_fail
+check_collisions	collisions_candidate_touch
+check_connectivity	connectivity_disconnected_fail
+check_dependencies	dependencies_reaches_part
+check_dimensions	dimensions_bbox_fail	dimensions_bbox_pass
+check_features	features_coarse_fn_fail	features_fine_fn_pass
+check_intake	intake_no_manifest
+check_margin_provenance	margin_provenance_fail
+check_param_context	param_context_fail
+check_plan	plan_no_decision_fail
+check_printability	printability_overhang_fail
+check_rules	rules_gate_fails_unchecked_project
+check_service_envelope	service_envelope_blank_fail
+check_subfeature_overlap	subfeature_overlap_fail
+check_scad_lint	scad_lint_rounded_standard_fail
+check_topology	topology_sealed_hole_fail
+acceptance	acceptance_lock
+check_joint_graph	joint_graph
+bore_candidates	bore_candidates
+check_sensitivity	sensitivity
+check_proportions	organic_checks
+check_silhouette	organic_checks
+check_joint_graph	retention
+check_fasteners	fasteners_head_cross_fail
+motion_sweep	motion_groups_unassigned_fail
+check_fasteners	fasteners_mount_unfastened_fail
+check_fasteners	fasteners_mount_covers_host_hole_fail
+check_behavior	behavior_gates
+check_connectivity	connectivity_cavity_declared
+check_strength	strength_gates
+check_behavior	kinematics_gates
+check_limits	limits_lock
+check_stackup	stackup_chain
+check_relations	relations_declared
+check_fits	fits
+check_assembly_sequence	assembly_sequence
+check_metal_strength	metal_fatigue_bolt_weld

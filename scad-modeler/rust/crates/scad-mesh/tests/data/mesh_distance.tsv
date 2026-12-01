@@ -1,0 +1,10 @@
+# oracle_commit=e42df09 trimesh=5.2.0 python-fcl=0.7.0.11
+scenario	name_a	offset_a	name_b	offset_b	colliding	min_distance
+pair-18	a	0	b	18	1	0
+pair-20	a	0	b	20	1	0
+pair-20.25	a	0	b	20.25	0	0.25
+pair-25	a	0	b	25	0	5
+pair-100	a	0	b	100	0	80
+triad	a	0	b	18	1	0
+triad	a	0	c	35	0	15
+triad	b	18	c	35	1	0

@@ -1,0 +1,1 @@
+ERROR: hook_h 0.5 mm → 0.5 < undercut + 0.5 = 1.0 mm → increase hook_h to 1.0

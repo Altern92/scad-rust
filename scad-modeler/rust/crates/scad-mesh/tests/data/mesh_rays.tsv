@@ -1,0 +1,5 @@
+# oracle_commit=e42df09 trimesh=5.2.0 ray_triangle
+ox	oy	oz	dx	dy	dz	max_distance	hit	distance	x	y	z
+10	10	10	0	0	-1	50	1	10	10	10	0
+-30	10	-10	1	0	0	50	1	20	-10	10	-10
+30	30	10	0	0	-1	50	0	0	0	0	0

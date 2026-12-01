@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "kind": "box",
+  "params": {
+    "w": 120,
+    "d": 80,
+    "h": 40,
+    "wall": 60,
+    "floor": 2.4,
+    "corner_r": 6
+  },
+  "assumptions": [
+    "box without a lid, electronics inside"
+  ],
+  "source": {
+    "brief": "open box 120x80x40 with 2.4 mm walls",
+    "date": "2026-11-01"
+  }
+}

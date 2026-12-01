@@ -1,0 +1,12 @@
+# oracle_commit=e42df09 trimesh=5.2.0 process=True fixtures=10
+path	vertices	faces
+tests/fixtures/p27_motion/arm.stl	8	12
+tests/fixtures/p27_motion/m2_arm.stl	136	272
+tests/fixtures/p27_motion/m2_far.stl	8	12
+tests/fixtures/p27_motion/m2_pin.stl	130	256
+tests/fixtures/p27_motion/m3_gear.stl	259	514
+tests/fixtures/p27_motion/m3_post.stl	130	256
+tests/fixtures/p27_motion/post.stl	130	256
+tests/fixtures/p27_strength/s1/bar.stl	8	12
+tests/fixtures/p27_strength/s2/blk_655.stl	201	398
+tests/fixtures/p27_strength/s2/blk_670.stl	201	398

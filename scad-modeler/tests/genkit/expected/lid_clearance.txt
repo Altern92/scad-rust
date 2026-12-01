@@ -1,0 +1,1 @@
+ERROR: clearance 0.05 mm → 0.05 < 0.15 mm → FDM parts will not fit together; increase clearance to 0.15

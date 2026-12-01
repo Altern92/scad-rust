@@ -1,0 +1,1 @@
+ERROR: wall 1.25 mm → 1.25 < 1.5 mm → reduce d_bore to 21.0 or increase d_out

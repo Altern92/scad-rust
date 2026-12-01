@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "kind": "boss",
+  "params": {
+    "d_out": 24,
+    "d_bore": 21.5,
+    "h": 12
+  },
+  "assumptions": [
+    "boss for an M6 screw or a 12 mm shaft"
+  ],
+  "source": {
+    "brief": "boss 24 mm outside, 12 mm bore, 12 mm tall",
+    "date": "2026-11-01"
+  }
+}

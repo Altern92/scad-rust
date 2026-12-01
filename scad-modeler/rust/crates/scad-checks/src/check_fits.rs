@@ -1,0 +1,626 @@
+//! Round-fit measurement, verified ISO 286 classes, and undeclared proximity.
+use crate::fit_limits;
+use scad_core::{ExitMap, Outcome, Verdict};
+use scad_mesh::{
+    Mesh, Point,
+    query::{QueryMesh, QueryPose},
+    sampling::sample_surface_seed_zero,
+};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+
+pub const EXIT_MAP: ExitMap = ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: None,
+    usage: 4,
+    extra: &[],
+};
+const RAYS: usize = 24;
+const SEAT_STEP: f64 = 0.1;
+const SEAT_LIMIT: f64 = 200.0;
+
+struct Part {
+    mesh: Mesh,
+    query: QueryMesh,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FitOptions {
+    pub tolerance: f64,
+    pub measurement_tolerance: f64,
+    pub near_distance: f64,
+    pub minimum_area: f64,
+    pub strict: bool,
+}
+
+fn usage(message: String) -> Outcome {
+    Outcome::new(Verdict::Usage(message.clone()), Vec::new())
+        .with_stderr(vec![format!("ERROR: {message}")])
+}
+fn skip(message: String) -> Outcome {
+    Outcome::new(Verdict::Pass, vec![message])
+}
+fn num(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+        .filter(|v| v.is_finite())
+}
+fn vec3(value: &Value, name: &str) -> Result<Point, String> {
+    let values = value
+        .as_array()
+        .filter(|a| a.len() == 3)
+        .ok_or_else(|| format!("{name} must be a three-number vector"))?;
+    let point = [
+        num(&values[0]).ok_or_else(|| format!("{name} must contain finite numbers"))?,
+        num(&values[1]).ok_or_else(|| format!("{name} must contain finite numbers"))?,
+        num(&values[2]).ok_or_else(|| format!("{name} must contain finite numbers"))?,
+    ];
+    Ok(point)
+}
+fn add(a: Point, b: Point) -> Point {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+fn sub(a: Point, b: Point) -> Point {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+fn scale(a: Point, k: f64) -> Point {
+    a.map(|v| v * k)
+}
+fn norm(a: Point) -> f64 {
+    a.iter().map(|v| v * v).sum::<f64>().sqrt()
+}
+fn unit(a: Point) -> Option<Point> {
+    let n = norm(a);
+    (n.is_finite() && n > 0.0).then(|| scale(a, 1.0 / n))
+}
+fn cross(a: Point, b: Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn bounds(mesh: &Mesh) -> Option<[Point; 2]> {
+    mesh.metrics().bounds
+}
+fn axis(mesh: &Mesh) -> Result<Point, String> {
+    let [lo, hi] = bounds(mesh).ok_or("mesh has no bounds")?;
+    let size = sub(hi, lo);
+    let i = (0..3)
+        .max_by(|a, b| size[*a].total_cmp(&size[*b]))
+        .unwrap_or(2);
+    let mut result = [0.0; 3];
+    result[i] = 1.0;
+    Ok(result)
+}
+fn section_centre(mesh: &Mesh, at: Point, ax: Point) -> Option<Point> {
+    let section = mesh.section(at, ax)?;
+    let points = section
+        .closed
+        .iter()
+        .chain(&section.open)
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>();
+    if points.is_empty() {
+        return None;
+    }
+    let mut lo = points[0];
+    let mut hi = points[0];
+    for p in points.iter().skip(1) {
+        for i in 0..3 {
+            lo[i] = lo[i].min(p[i]);
+            hi[i] = hi[i].max(p[i]);
+        }
+    }
+    Some(scale(add(lo, hi), 0.5))
+}
+fn section_dia(part: &Part, c: Point, ax: Point) -> Result<Option<f64>, String> {
+    let ax = unit(ax).ok_or("axis must be nonzero")?;
+    let guide = if ax[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let u = unit(cross(ax, guide)).ok_or("cannot construct radial section basis")?;
+    let v = cross(ax, u);
+    let b = bounds(&part.mesh).ok_or("mesh has no bounds")?;
+    let reach = norm(sub(b[1], b[0])) * 2.0 + 1.0;
+    let pose = QueryPose::identity();
+    let mut distances = Vec::new();
+    for i in 0..RAYS {
+        let angle = (i as f64) * std::f64::consts::TAU / (RAYS as f64) + 0.1;
+        let direction = add(scale(u, angle.cos()), scale(v, angle.sin()));
+        if let Some(hit) = part
+            .query
+            .cast_ray(&pose, c, direction, reach)
+            .map_err(|e| e.to_string())?
+        {
+            distances.push(hit.distance);
+        }
+    }
+    if distances.len() < (RAYS * 3) / 4 {
+        return Ok(None);
+    }
+    distances.sort_by(f64::total_cmp);
+    let mid = distances.len() / 2;
+    let median = if distances.len() % 2 == 0 {
+        (distances[mid - 1] + distances[mid]) / 2.0
+    } else {
+        distances[mid]
+    };
+    Ok(Some(2.0 * median))
+}
+
+// Deterministic area-weighted triangle sampling. The seed is fixed per mesh and
+// the BVH handles each nearest-surface query without scanning all faces.
+fn closest(part: &Part, point: Point) -> Result<(Point, f64), String> {
+    let value = part
+        .query
+        .closest_point(&QueryPose::identity(), point, false, None)
+        .map_err(|e| e.to_string())?
+        .ok_or("closest-point query returned no result")?;
+    Ok((value.point, norm(sub(value.point, point))))
+}
+fn closest_pair(peg: &Part, hole: &Part) -> Result<Point, String> {
+    let sampled = sample_surface_seed_zero(&peg.mesh, 3000);
+    if sampled.is_empty() {
+        return Err("peg has no sampleable surface".into());
+    }
+    let mut best = None;
+    for point in sampled {
+        let (projected, distance) = closest(hole, point)?;
+        if best.is_none_or(|(_, d)| distance < d) {
+            best = Some((point, distance));
+            let _ = projected;
+        }
+    }
+    best.map(|(point, _)| point)
+        .ok_or_else(|| "peg has no sampleable surface".into())
+}
+fn area_near(a: &Part, b: &Part, d: f64) -> Result<f64, String> {
+    let area = a.mesh.metrics().area;
+    let n = ((area / 0.1) as usize).clamp(500, 30000);
+    let _box_a = bounds(&a.mesh).ok_or("mesh has no bounds")?;
+    let box_b = bounds(&b.mesh).ok_or("mesh has no bounds")?;
+    let points = sample_surface_seed_zero(&a.mesh, n);
+    if points.len() != n {
+        return Err("mesh has no sampleable surface".into());
+    }
+    let mut near = 0usize;
+    for p in points {
+        if (0..3).any(|i| p[i] < box_b[0][i] - d || p[i] > box_b[1][i] + d) {
+            continue;
+        }
+        if closest(b, p)?.1 < d {
+            near += 1;
+        }
+    }
+    Ok(area * (near as f64) / (n as f64))
+}
+fn fmt_axis(axis: Point) -> String {
+    format!("[{:?}, {:?}, {:?}]", axis[0], axis[1], axis[2])
+}
+fn iso_range(class: &str, nominal: f64) -> Result<(f64, f64), String> {
+    let (low, high) = fit_limits::deviations(class, nominal)?;
+    Ok((nominal + low, nominal + high))
+}
+fn seat_length(hole: &Part, cen: Point, axis: Point, diameter: f64) -> Result<f64, String> {
+    let mut length = 0.0;
+    for sign in [1.0, -1.0] {
+        let mut t = SEAT_STEP;
+        while t < SEAT_LIMIT {
+            let at = add(cen, scale(axis, sign * t));
+            // The oracle accepts triangles hit along the opening's boundary
+            // despite rounding in the step accumulator. Resolve a missed ray
+            // there by moving its origin a numerical tolerance toward the seat.
+            let d = match section_dia(hole, at, axis)? {
+                value @ Some(_) => value,
+                None => section_dia(hole, add(at, scale(axis, -sign * 1.0e-8)), axis)?,
+            };
+            if d.is_none_or(|diameter_at_step| (diameter_at_step - diameter).abs() > 0.1) {
+                break;
+            }
+            t += SEAT_STEP;
+        }
+        length += t - SEAT_STEP;
+    }
+    Ok(length)
+}
+fn display_value(v: &Value) -> String {
+    v.as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| v.to_string())
+}
+fn parse_contacts(value: Value, path: &Path) -> Result<Vec<Value>, String> {
+    let contacts = if let Some(obj) = value.as_object() {
+        obj.get("contacts")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    } else if let Some(array) = value.as_array() {
+        array.clone()
+    } else {
+        return Err(format!(
+            "{}: expected an object or contact array",
+            path.display()
+        ));
+    };
+    Ok(contacts
+        .into_iter()
+        .filter(|c| c.is_object() && c.get("pair").is_some())
+        .collect())
+}
+
+fn measure_fit(
+    fit: &Value,
+    peg: &Part,
+    hole: &Part,
+    pn: &str,
+    hn: &str,
+    options: &FitOptions,
+    joints: &Path,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut fails = Vec::new();
+    let mut oks = Vec::new();
+    let at = match fit.get("at") {
+        Some(v) => {
+            vec3(v, "at").map_err(|e| format!("{}: fit {pn}/{hn}: {e}", joints.display()))?
+        }
+        None => closest_pair(peg, hole).map_err(|e| format!("fits, cannot measure: {e}"))?,
+    };
+    let ax = if let Some(v) = fit.get("axis") {
+        let v = vec3(v, "axis").map_err(|e| format!("{}: fit {pn}/{hn}: {e}", joints.display()))?;
+        unit(v)
+            .ok_or_else(|| format!("{}: fit {pn}/{hn}: axis must be nonzero", joints.display()))?
+    } else {
+        axis(&peg.mesh).map_err(|e| format!("fits, cannot measure: {e}"))?
+    };
+    let allow_shift = fit.get("at").is_none();
+    let mut measurement = None;
+    for offset in (0..=10).flat_map(|step| {
+        if step == 0 {
+            vec![0.0]
+        } else {
+            vec![step as f64 * 0.1, -(step as f64) * 0.1]
+        }
+    }) {
+        if offset != 0.0 && !allow_shift {
+            continue;
+        }
+        let sample_at = add(at, scale(ax, offset));
+        let cen = section_centre(&peg.mesh, sample_at, ax);
+        let pd = if let Some(c) = cen {
+            section_dia(peg, c, ax)
+        } else {
+            Ok(None)
+        }
+        .map_err(|e| format!("fits, cannot measure: {e}"))?;
+        let hd = if let Some(c) = cen {
+            section_dia(hole, c, ax)
+        } else {
+            Ok(None)
+        }
+        .map_err(|e| format!("fits, cannot measure: {e}"))?;
+        if pd.is_some() && hd.is_some() {
+            measurement = Some((cen, pd, hd));
+            break;
+        }
+    }
+    let (cen, pd, hd) = measurement.unwrap_or((None, None, None));
+    let tag = format!(
+        "fit {pn} in {hn} at ({:.1}, {:.1}, {:.1})",
+        at[0], at[1], at[2]
+    );
+    let (Some(pd), Some(hd)) = (pd, hd) else {
+        let missing = if pd.is_none() { "peg" } else { "hole" };
+        fails.push(format!("{tag}: cannot measure Ø ({missing} section has no closed wall along axis {}); give \"axis\" and \"at\" -- Hint: add \"axis\" and \"at\" to the fit in joints.json",fmt_axis(ax)));
+        return Ok((fails, oks));
+    };
+    if let Some(value) = fit.get("seat_depth_mm") {
+        let want = num(value).ok_or_else(|| {
+            format!(
+                "{}: fit {pn}/{hn}: seat_depth_mm must be a number",
+                joints.display()
+            )
+        })?;
+        let seat = seat_length(hole, cen.unwrap_or(at), ax, hd)
+            .map_err(|e| format!("fits, cannot measure: {e}"))?;
+        if seat < want - 0.15 {
+            fails.push(format!("{tag}: seat {seat:.1} mm < seat_depth_mm {want} (bore Ø{hd:.3} along {}) -- Hint: deepen the bore to the part's width, or move the shoulder",fmt_axis(ax)));
+        } else {
+            oks.push(format!("{tag}: seat {seat:.1} mm >= seat_depth_mm {want}"));
+        }
+    }
+    if let Some(iso) = fit.get("iso286").and_then(Value::as_str) {
+        let meas_tol = options.measurement_tolerance;
+        let (hc,pc)=iso.split_once('/').ok_or_else(||format!("{}: fit {pn}/{hn}: not enough values to unpack (expected 2, got 1) (supported: H7, H8, g6, h6, k6, p6, H9, H11, c11, d9, f7, n6, s6, u6; nominal_mm required)",joints.display()))?;
+        let nom=num(&fit["nominal_mm"]).ok_or_else(||format!("{}: fit {pn}/{hn}: 'nominal_mm' (supported: H7, H8, g6, h6, k6, p6, H9, H11, c11, d9, f7, n6, s6, u6; nominal_mm required)",joints.display()))?;
+        let (hl0,hl1)=iso_range(hc,nom).map_err(|e|format!("{}: fit {pn}/{hn}: {e} (supported: H7, H8, g6, h6, k6, p6, H9, H11, c11, d9, f7, n6, s6, u6; nominal_mm required)",joints.display()))?;
+        let (pl0,pl1)=iso_range(pc,nom).map_err(|e|format!("{}: fit {pn}/{hn}: {e} (supported: H7, H8, g6, h6, k6, p6, H9, H11, c11, d9, f7, n6, s6, u6; nominal_mm required)",joints.display()))?;
+        let mut bad = Vec::new();
+        if !(hl0 - options.measurement_tolerance..=hl1 + options.measurement_tolerance)
+            .contains(&hd)
+        {
+            bad.push(format!("hole {hn} Ø{hd:.3} outside {hc} [{hl0:.3}, {hl1:.3}] -- Hint: resize the hole to the class limits"));
+        }
+        if !(pl0 - options.measurement_tolerance..=pl1 + options.measurement_tolerance)
+            .contains(&pd)
+        {
+            bad.push(format!("peg {pn} Ø{pd:.3} outside {pc} [{pl0:.3}, {pl1:.3}] -- Hint: resize the peg to the class limits"));
+        }
+        if hl0 - pl1 >= 0.0 && hd - pd < 0.0 {
+            bad.push(format!("interference: hole Ø{hd:.3} < peg Ø{pd:.3} ({:+.3} mm) in clearance fit {iso}; --meas-tol {meas_tol} mm is a mesh-noise allowance on each class limit only -- Hint: enlarge the hole or shrink the peg to clear",hd-pd));
+        }
+        if bad.is_empty() {
+            oks.push(format!("{tag}: {iso} @ {nom} mm, hole Ø{hd:.3}, peg Ø{pd:.3} (limits widened by --meas-tol {meas_tol} mm, a mesh-noise allowance)"));
+        } else {
+            fails.push(format!("{tag}: {}", bad.join("; ")));
+        }
+    } else {
+        let c = hd - pd;
+        let want = num(&fit["clearance_mm"]).ok_or_else(|| {
+            format!(
+                "{}: fit {pn}/{hn}: clearance_mm must be a finite number",
+                joints.display()
+            )
+        })?;
+        let tol = options.tolerance;
+        if (c - want).abs() > tol {
+            fails.push(format!("hole {hn} vs peg {pn} at ({:.1}, {:.1}, {:.1}): clearance {c:.2} (hole Ø{hd:.3}, peg Ø{pd:.3}) is outside {want:.2} +- {tol:.2} -- Hint: resize the hole or the peg, or correct clearance_mm in the fit in joints.json",at[0],at[1],at[2]));
+        } else {
+            oks.push(format!(
+                "{tag}: clearance {c:.2} (hole Ø{hd:.3}, peg Ø{pd:.3}), declared {want:.2}"
+            ));
+        }
+    }
+    Ok((fails, oks))
+}
+
+pub fn run(
+    project_dir: &Path,
+    positioned: Option<&Path>,
+    joints: Option<&Path>,
+    options: FitOptions,
+) -> Outcome {
+    let positioned = positioned
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| project_dir.join("build/positioned"));
+    let mut stls = match fs::read_dir(&positioned) {
+        Ok(entries) => entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("stl")))
+            .collect::<Vec<_>>(),
+        Err(_) => Vec::new(),
+    };
+    stls.sort();
+    if stls.is_empty() {
+        return skip(format!(
+            "SKIP: fits, no positioned STLs in {} (run validate_scad.sh --all) -- not checked",
+            positioned.display()
+        ));
+    }
+    if !options.tolerance.is_finite()
+        || !options.measurement_tolerance.is_finite()
+        || !options.near_distance.is_finite()
+        || !options.minimum_area.is_finite()
+        || options.tolerance < 0.0
+        || options.measurement_tolerance < 0.0
+        || options.near_distance < 0.0
+        || options.minimum_area < 0.0
+    {
+        return usage(
+            "fit tolerances and proximity thresholds must be finite and nonnegative".into(),
+        );
+    }
+    let joints = joints
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| project_dir.join("joints.json"));
+    let mut contacts = Vec::new();
+    if joints.is_file() {
+        let text = match fs::read_to_string(&joints) {
+            Ok(t) => t,
+            Err(e) => return usage(format!("{}: {e}", joints.display())),
+        };
+        let value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => return usage(format!("{}: {e}", joints.display())),
+        };
+        contacts = match parse_contacts(value, &joints) {
+            Ok(v) => v,
+            Err(e) => return usage(e),
+        };
+    }
+    let mut paths = BTreeMap::new();
+    for path in stls {
+        if let Some(name) = path.file_stem().and_then(|n| n.to_str()) {
+            paths.insert(name.to_lowercase(), path);
+        }
+    }
+    let mut declared = BTreeSet::<Vec<String>>::new();
+    let mut fits = Vec::new();
+    for c in &contacts {
+        let pair = c["pair"].as_array().ok_or_else(|| {
+            usage(format!(
+                "{}: contact pair must be an array",
+                joints.display()
+            ))
+        });
+        let pair = match pair {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        declared.insert(
+            pair.iter()
+                .map(|v| display_value(v).to_lowercase())
+                .collect(),
+        );
+        if let Some(f) = c.get("fit").filter(|v| !v.is_null()) {
+            let Some(object) = f.as_object() else {
+                return usage(format!(
+                    "{}: contact {} has a malformed fit (fit is not an object)",
+                    joints.display(),
+                    c["pair"]
+                ));
+            };
+            let Some(peg) = object.get("peg") else {
+                return usage(format!(
+                    "{}: contact {} has a malformed fit (missing field `peg`)",
+                    joints.display(),
+                    c["pair"]
+                ));
+            };
+            let Some(hole) = object.get("hole") else {
+                return usage(format!(
+                    "{}: contact {} has a malformed fit (missing field `hole`)",
+                    joints.display(),
+                    c["pair"]
+                ));
+            };
+            let pn = display_value(peg).to_lowercase();
+            let hn = display_value(hole).to_lowercase();
+            if f.get("iso286").is_none() && f.get("clearance_mm").is_none() {
+                return usage(format!(
+                    "{}: contact {} has a malformed fit (clearance_mm or iso286)",
+                    joints.display(),
+                    c["pair"]
+                ));
+            }
+            declared.insert(vec![pn.clone(), hn.clone()]);
+            fits.push((pn, hn, f.clone()));
+        }
+    }
+    let unknown = fits
+        .iter()
+        .flat_map(|(p, h, _)| [p, h])
+        .filter(|n| !paths.contains_key(*n))
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    if !unknown.is_empty() {
+        return usage(format!(
+            "{} fit names no such positioned part: {}",
+            joints.display(),
+            unknown.iter().cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    let mut parts = BTreeMap::new();
+    for (name, path) in paths {
+        let mesh = match scad_mesh::load(&path) {
+            Ok(m) if !m.faces.is_empty() => m,
+            Ok(_) => return usage(format!("{}: STL is empty or invalid", path.display())),
+            Err(e) => return usage(format!("{}: {e}", path.display())),
+        };
+        let query = match QueryMesh::new(&mesh) {
+            Ok(q) => q,
+            Err(e) => return usage(format!("{}: {e}", path.display())),
+        };
+        parts.insert(name, Part { mesh, query });
+    }
+    let mut fails = Vec::new();
+    let mut warns = Vec::new();
+    let mut oks = Vec::new();
+    for (pn, hn, f) in &fits {
+        let result = measure_fit(f, &parts[pn], &parts[hn], pn, hn, &options, &joints);
+        match result {
+            Ok((bad, good)) => {
+                fails.extend(bad);
+                oks.extend(good)
+            }
+            Err(message) => return usage(message),
+        }
+    }
+    let names = parts.keys().cloned().collect::<Vec<_>>();
+    for i in 0..names.len() {
+        for j in i + 1..names.len() {
+            let (x, y) = (&names[i], &names[j]);
+            if declared.contains(&vec![x.clone(), y.clone()])
+                || declared.contains(&vec![y.clone(), x.clone()])
+            {
+                continue;
+            }
+            let a = &parts[x];
+            let b = &parts[y];
+            let (Some(ba), Some(bb)) = (bounds(&a.mesh), bounds(&b.mesh)) else {
+                continue;
+            };
+            let lo: Point = std::array::from_fn(|k| ba[0][k].max(bb[0][k]));
+            let hi: Point = std::array::from_fn(|k| ba[1][k].min(bb[1][k]));
+            if (0..3).any(|k| {
+                hi[k] + options.near_distance < lo[k] || lo[k] - hi[k] > options.near_distance
+            }) {
+                continue;
+            }
+            let area = area_near(a, b, options.near_distance)
+                .and_then(|a1| area_near(b, a, options.near_distance).map(|a2| a1.min(a2)));
+            let area = match area {
+                Ok(v) => v,
+                Err(e) => return usage(format!("fits, cannot measure: {e}")),
+            };
+            if area >= options.minimum_area {
+                let near = options.near_distance;
+                let ctr: Point = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
+                warns.push(format!("{x} <-> {y}: surfaces within {near} mm over ~{area:.0} mm2 near ({:.1}, {:.1}, {:.1}) and the pair is untoleranced: declare it in joints.json \"contacts\" (touch / fit / expected_interference_mm) or open the gap",ctr[0],ctr[1],ctr[2]));
+            }
+        }
+    }
+    let mut lines = oks
+        .into_iter()
+        .map(|line| format!("OK: {line}"))
+        .collect::<Vec<_>>();
+    lines.extend(warns.iter().map(|w| {
+        format!(
+            "{}: untoleranced contact {w}{}",
+            if options.strict { "FAIL" } else { "WARN" },
+            if options.strict {
+                " -- Hint: declare the pair in joints.json or open the gap"
+            } else {
+                ""
+            }
+        )
+    }));
+    lines.extend(fails.into_iter().map(|f| format!("FAIL: {f}")));
+    if lines.iter().any(|line| line.starts_with("FAIL:")) {
+        return Outcome::new(Verdict::Fail, lines);
+    }
+    if options.strict && !warns.is_empty() {
+        return Outcome::new(Verdict::Fail, lines);
+    }
+    if fits.is_empty() && warns.is_empty() {
+        return skip("SKIP: fits, no fit declared in joints.json and no undeclared near-contact -- nothing to check".into());
+    }
+    lines.push(format!(
+        "PASS: fits, {} fit(s) checked, {} warning(s)",
+        fits.len(),
+        warns.len()
+    ));
+    Outcome::new(Verdict::Pass, lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_fit_exit_map_and_shared_iso_limits_are_preserved() {
+        assert_eq!(EXIT_MAP.pass, 0);
+        assert_eq!(EXIT_MAP.fail, 3);
+        assert_eq!(EXIT_MAP.usage, 4);
+        assert_eq!(EXIT_MAP.degraded, None);
+        assert!(EXIT_MAP.extra.is_empty());
+        let h7 = iso_range("H7", 10.0).unwrap_or_default();
+        let g6 = iso_range("g6", 10.0).unwrap_or_default();
+        assert!((h7.0 - 10.0).abs() < 1e-12);
+        assert!((h7.1 - 10.015).abs() < 1e-12);
+        assert!((g6.0 - 9.986).abs() < 1e-12);
+        assert!((g6.1 - 9.995).abs() < 1e-12);
+        assert!(iso_range("u6", 25.0).is_err());
+        assert!(iso_range("H7", 3.0).is_err());
+    }
+}

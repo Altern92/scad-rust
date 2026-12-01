@@ -1,0 +1,1 @@
+ERROR: box holes with inset 45.0 do not fit in 120.0×80.0 → 94.5 > 80.0 → reduce inset or enlarge the box

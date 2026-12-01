@@ -1,0 +1,1 @@
+ERROR: hook_h 25.0 mm → 25.0 ≥ beam_l=20.0 mm → increase beam_l or reduce hook_h

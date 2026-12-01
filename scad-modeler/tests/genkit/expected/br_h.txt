@@ -1,0 +1,1 @@
+ERROR: vertical part 5.0 mm → 5.0 ≤ 6.0 mm → too low for 4.0 mm thickness; increase h to 6.0

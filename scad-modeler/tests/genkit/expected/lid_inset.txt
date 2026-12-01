@@ -1,0 +1,1 @@
+ERROR: lid inset 4.0 mm leaves 1.75 mm wall → 1.75 < 2.0 mm → increase inset to 4.25

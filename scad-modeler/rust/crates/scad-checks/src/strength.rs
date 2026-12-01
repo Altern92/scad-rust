@@ -1,0 +1,930 @@
+mod analytic;
+
+use scad_core::{ExitMap, Outcome, Verdict};
+use scad_geom2d::{Point as PlanePoint, Ring};
+use scad_mesh::{Containment, Mesh, Point};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    f64::consts::TAU,
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub const EXIT_MAP: ExitMap = ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: None,
+    usage: 4,
+    extra: &[("none", 2)],
+};
+
+fn minus(a: Point, b: Point) -> Point {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+
+fn add(a: Point, b: Point) -> Point {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+
+fn scale(a: Point, value: f64) -> Point {
+    a.map(|coordinate| coordinate * value)
+}
+
+fn dot(a: Point, b: Point) -> f64 {
+    a.into_iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+fn cross([a, b, c]: Point, [p, q, r]: Point) -> Point {
+    [b * r - c * q, c * p - a * r, a * q - b * p]
+}
+
+fn norm(a: Point) -> f64 {
+    dot(a, a).sqrt()
+}
+
+fn unit(a: Point) -> Option<Point> {
+    let length = norm(a);
+    (length.is_finite() && length > 0.0).then(|| scale(a, 1.0 / length))
+}
+
+struct Plane {
+    centre: Point,
+    normal: Point,
+    u: Point,
+    v: Point,
+}
+
+impl Plane {
+    fn new(centre: Point, normal: Point) -> Option<Self> {
+        let reference = if normal[2].abs() < 0.9 {
+            [0., 0., 1.]
+        } else {
+            [1., 0., 0.]
+        };
+        let u = unit(cross(normal, reference))?;
+        let v = cross(normal, u);
+        Some(Self {
+            centre,
+            normal,
+            u,
+            v,
+        })
+    }
+
+    fn project(&self, point: Point) -> PlanePoint {
+        let relative = minus(point, self.centre);
+        [dot(relative, self.u), dot(relative, self.v)]
+    }
+
+    fn lift(&self, [x, y]: PlanePoint) -> Point {
+        add(self.centre, add(scale(self.u, x), scale(self.v, y)))
+    }
+
+    fn ring<const N: usize>(&self, radius: f64) -> [Point; N] {
+        std::array::from_fn(|index| {
+            let (sin, cos) = (TAU * index as f64 / N as f64).sin_cos();
+            self.lift([radius * cos, radius * sin])
+        })
+    }
+}
+
+struct Insert {
+    start: Point,
+    axis: Point,
+    from: f64,
+    length: f64,
+    outer: f64,
+    drill: f64,
+    wall: f64,
+}
+
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values[(values.len() - 1) / 2].midpoint(values[values.len() / 2])
+}
+
+fn hole_radius(index: &Containment, plane: &Plane, max: f64) -> f64 {
+    let mut first = [max; 12];
+    let mut pending = [true; 12];
+    let mut previous = 0.0_f64;
+    for step in 0.. {
+        let radius = 0.3 + f64::from(step) * 0.025;
+        if radius >= max || pending.iter().all(|value| !value) {
+            break;
+        }
+        for (ray, point) in plane.ring::<12>(radius).into_iter().enumerate() {
+            if pending[ray] && index.contains(point) {
+                let (mut lo, mut hi) = (previous, radius);
+                for _ in 0..4 {
+                    let mid = lo.midpoint(hi);
+                    let angle = TAU * ray as f64 / 12.0;
+                    if index.contains(plane.lift([mid * angle.cos(), mid * angle.sin()])) {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                first[ray] = hi;
+                pending[ray] = false;
+            }
+        }
+        previous = radius;
+    }
+    median(&mut first)
+}
+
+fn check_insert(
+    spec: &Insert,
+    index: &Containment,
+) -> Result<(f64, Option<f64>, Vec<String>), String> {
+    let Insert {
+        start,
+        axis,
+        from,
+        length,
+        outer,
+        drill,
+        wall,
+    } = *spec;
+    let plane = |offset| {
+        Plane::new(add(start, scale(axis, offset)), axis)
+            .ok_or_else(|| "insert axis must be non-zero".to_owned())
+    };
+    let depths: [f64; 5] =
+        std::array::from_fn(|step| from + 0.6 + step as f64 * (length - 1.2) / 4.0);
+    let mut diameters = [0.0; 5];
+    for (measured, depth) in diameters.iter_mut().zip(depths) {
+        *measured = 2.0 * hole_radius(index, &plane(depth)?, outer / 2.0 + wall + 1.0);
+    }
+    let low = drill - 0.05;
+    let high = drill + 0.35;
+    let mut worst = 0;
+    let deviation = |value: f64| ((low - value).max(value - high) * 100.0).round_ties_even();
+    for sample in 1..diameters.len() {
+        if deviation(diameters[sample]) > deviation(diameters[worst]) {
+            worst = sample;
+        }
+    }
+    let diameter = if diameters.iter().all(|value| (low..=high).contains(value)) {
+        median(&mut diameters.clone())
+    } else {
+        diameters[worst]
+    };
+    let mut failures = Vec::new();
+    if !(low..=high).contains(&diameter) {
+        let hint = if diameter >= outer - 0.15 {
+            " -- a hole at the knurl OD leaves the knurls nothing to grip"
+        } else {
+            ""
+        };
+        let depth = depths[worst] - from;
+        failures.push(format!(
+            "hole Ø{diameter:.2} at depth {depth:.1} mm of the insert outside [{low:.2}, {high:.2}] (datasheet {drill:?}, knurl OD {outer:?}){hint} -- Hint: set the hole diameter to the datasheet {drill:?} mm in the part's .scad"
+        ));
+    }
+    let ring = |offset, radius| -> Result<[Point; 360], String> { Ok(plane(offset)?.ring(radius)) };
+    let solid = |offset, radius| -> Result<bool, String> {
+        Ok(ring(offset, radius)?
+            .into_iter()
+            .all(|point| index.contains(point)))
+    };
+    let mut bottom = None;
+    let mut step = 1;
+    while f64::from(step) * 0.25 < length + 3.0 {
+        let depth = from + f64::from(step) * 0.25;
+        let radius = drill / 2.0 - 0.15;
+        if solid(depth, radius)? {
+            let (mut lo, mut hi) = (depth - 0.25, depth);
+            while hi - lo > 0.01 {
+                let mid = lo.midpoint(hi);
+                if solid(mid, radius)? {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            bottom = Some(hi - from);
+            break;
+        }
+        step += 1;
+    }
+    if let Some(depth) = bottom.filter(|depth| *depth < length + 1.0 - 0.05) {
+        failures.push(format!("blind depth {depth:.2} mm < L + 1 = {:.1} (insert bottoms out, melt has nowhere to go) -- Hint: drill the blind hole deeper, to at least L + 1", length + 1.0));
+    }
+    let outer_radius = drill / 2.0 + wall;
+    let mut radius = diameters.into_iter().fold(0.0, f64::max) / 2.0 + 0.15;
+    let mut gap = None;
+    'rings: while radius < outer_radius + 1e-9 {
+        for step in 0..5 {
+            let depth = from + 0.3 + f64::from(step) * (length - 0.6) / 4.0;
+            if !solid(depth, radius)? {
+                let open = ring(depth, outer_radius)?
+                    .into_iter()
+                    .filter(|&point| !index.contains(point))
+                    .count();
+                gap = Some((radius, depth - from, open));
+                break 'rings;
+            }
+        }
+        radius += 0.25;
+    }
+    match gap {
+        Some((radius, depth, open)) if open < 36 => failures.push(format!(
+            "the wall is cut around the hole (a gap at r {radius:.2} mm, depth {depth:.1} mm, within the {wall:?} mm wall) -- a split boss does not hold an insert -- Hint: close the slit or move the insert away from it"
+        )),
+        Some(_) => failures.push(format!(
+            "wall under {wall:?} mm around the hole (ring at r {outer_radius:.2} leaves the part) -- Hint: thicken the wall around the insert hole to at least {wall:?} mm"
+        )),
+        None if !solid(from + length - 0.3, outer / 2.0 + 0.3)? => failures.push(format!(
+            "material ends before the insert does (no wall at {:.1} mm of its {length:?} mm length): it sticks out -- Hint: extend the material over the whole insert length or shorten the insert", length - 0.3
+        )),
+        None => {}
+    }
+    Ok((diameter, bottom, failures))
+}
+
+struct Contour {
+    points: Vec<PlanePoint>,
+    ring: Ring,
+}
+
+struct SectionPiece<'a> {
+    exterior: &'a Contour,
+    holes: Vec<&'a Contour>,
+}
+
+fn contour_terms(contour: &Contour) -> [f64; 6] {
+    let mut terms = [0.0; 6];
+    for &[[x, y], [x1, y1]] in contour
+        .points
+        .windows(2)
+        .filter_map(|pair| <&[PlanePoint; 2]>::try_from(pair).ok())
+    {
+        let cr = x * y1 - x1 * y;
+        for (term, value) in terms.iter_mut().zip([
+            cr,
+            (x + x1) * cr,
+            (y + y1) * cr,
+            (x * x + x * x1 + x1 * x1) * cr,
+            (y * y + y * y1 + y1 * y1) * cr,
+            (x * y1 + 2. * x * y + 2. * x1 * y1 + x1 * y) * cr,
+        ]) {
+            *term += value;
+        }
+    }
+    let sign = terms[0].signum();
+    std::array::from_fn(|i| sign * (terms[i] / [2.0, 6.0, 6.0, 12.0, 12.0, 24.0][i]))
+}
+
+impl SectionPiece<'_> {
+    fn terms(&self) -> [f64; 6] {
+        let mut terms = contour_terms(self.exterior);
+        for hole in &self.holes {
+            for (value, hole_value) in terms.iter_mut().zip(contour_terms(hole)) {
+                *value -= hole_value;
+            }
+        }
+        terms
+    }
+
+    fn distance_to_line(&self) -> f64 {
+        let origin = [0.0, 0.0];
+        if !self.exterior.ring.contains(origin) {
+            self.exterior.ring.edge_distance(origin)
+        } else if let Some(hole) = self.holes.iter().find(|hole| hole.ring.contains(origin)) {
+            hole.ring.edge_distance(origin)
+        } else {
+            0.0
+        }
+    }
+}
+
+fn section_stress(
+    mesh: &Mesh,
+    plane: &Plane,
+    at: Point,
+    force: Point,
+    reach: f64,
+) -> Option<(f64, f64, f64)> {
+    let section = mesh.section(plane.centre, plane.normal)?;
+    let contours: Vec<_> = section
+        .closed
+        .into_iter()
+        .filter_map(|path| {
+            let points: Vec<_> = path.into_iter().map(|point| plane.project(point)).collect();
+            let ring = Ring::new(points.clone())?;
+            Some(Contour { ring, points })
+        })
+        .collect();
+    let parents: Vec<_> = contours
+        .iter()
+        .map(|item| {
+            let point = item.ring.interior_point()?;
+            let area = item.ring.area();
+            contours
+                .iter()
+                .enumerate()
+                .filter(|(_, candidate)| {
+                    candidate.ring.area() > area && candidate.ring.contains(point)
+                })
+                .min_by(|(_, a), (_, b)| a.ring.area().total_cmp(&b.ring.area()))
+                .map(|(index, _)| index)
+        })
+        .collect();
+
+    let candidates: Vec<_> = contours
+        .iter()
+        .enumerate()
+        .filter_map(|(index, exterior)| {
+            let mut depth = 0;
+            let mut parent = parents[index];
+            while let Some(ancestor) = parent {
+                depth += 1;
+                parent = parents[ancestor];
+            }
+            if depth % 2 == 1 {
+                return None;
+            }
+            let holes = contours
+                .iter()
+                .enumerate()
+                .filter_map(|(child, ring)| (parents[child] == Some(index)).then_some(ring))
+                .collect();
+            let piece = SectionPiece { exterior, holes };
+            let terms @ [area, mx, my, ..] = piece.terms();
+            let centre = [mx / area, my / area];
+            (area > 0.0 && centre[0].hypot(centre[1]) <= reach).then_some((piece, terms))
+        })
+        .collect();
+    let selected = candidates
+        .iter()
+        .min_by(|(a, _), (b, _)| a.distance_to_line().total_cmp(&b.distance_to_line()))?;
+    let loaded = std::slice::from_ref(selected);
+    let [area, mx, my, ixx, iyy, ixy] = loaded.iter().fold([0.0; 6], |total, (_, terms)| {
+        std::array::from_fn(|index| total[index] + terms[index])
+    });
+    let [cx, cy] = [mx / area, my / area];
+    let moment = cross(minus(at, plane.lift([cx, cy])), force);
+    let mx = dot(moment, plane.u);
+    let my = dot(moment, plane.v);
+    let axial = dot(force, plane.normal).abs() / area;
+    let sxx = ixx - area * cx * cx;
+    let syy = iyy - area * cy * cy;
+    let sxy = ixy - area * cx * cy;
+    let weaker = (sxx + syy) / 2.0 - ((sxx - syy) / 2.0).hypot(sxy);
+    if mx.hypot(my) <= 1e-9 {
+        return Some((axial, area, weaker));
+    }
+    let determinant = sxy * sxy - sxx * syy;
+    if !determinant.is_finite() || determinant == 0.0 {
+        return None;
+    }
+    let (a, b) = if sxy == 0.0 {
+        // The principal axes decouple. Avoid multiplying by the second
+        // moment only to divide by it again in the determinant formula.
+        (-my * sxx.recip(), mx * syy.recip())
+    } else {
+        (
+            (mx * sxy + my * syy) / determinant,
+            (-my * sxy - mx * sxx) / determinant,
+        )
+    };
+    let bending = loaded
+        .iter()
+        .flat_map(|(piece, _)| &piece.exterior.points)
+        .map(|[x, y]| ((x - cx) * a + (y - cy) * b).abs())
+        .fold(0.0, f64::max);
+    Some((axial + bending, area, weaker))
+}
+
+struct LoadCase {
+    support: Point,
+    at: Point,
+    force: Point,
+    up: Point,
+    safety: f64,
+    reach: f64,
+    xy_mpa: f64,
+    z_mpa: f64,
+    shear: f64,
+    explicit_shear: Option<f64>,
+}
+
+fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
+    let span = minus(case.at, case.support);
+    let length = norm(span);
+    let axis = unit(span).ok_or_else(|| "support and load point must differ".to_owned())?;
+    let z_dir = dot(axis, case.up).abs() >= 30_f64.to_radians().cos();
+    let strength = if z_dir { case.z_mpa } else { case.xy_mpa };
+    let allow = strength / case.safety;
+    let layer = if z_dir { "Z" } else { "X-Y" };
+    let nst = ((length - 1e-6).ceil() as usize).max(10);
+    let inset = (0.2 / length).min(0.05);
+    let mut worst = None::<(f64, usize, f64)>;
+    let mut gaps = 0;
+    let mut first_gap = None;
+    let transverse = norm(minus(case.force, scale(axis, dot(case.force, axis))));
+    let mut shear: f64 = 0.0;
+    for station in 0..nst {
+        let fraction = inset + station as f64 * ((1.0 - inset) - inset) / (nst - 1) as f64;
+        let centre = add(case.support, scale(span, fraction));
+        let measured = Plane::new(centre, axis)
+            .and_then(|plane| section_stress(mesh, &plane, case.at, case.force, case.reach));
+        if let Some((stress, area, _)) = measured {
+            shear = shear.max(1.5 * transverse / area);
+            if worst.is_none_or(|row| stress > row.0) {
+                worst = Some((stress, station + 1, area));
+            }
+        } else {
+            gaps += 1;
+            first_gap.get_or_insert(centre);
+        }
+    }
+    let mut failures = Vec::new();
+    if let Some(point @ [x, y, z]) = first_gap {
+        failures.push(format!(
+            "no material at {gaps}/{nst} station(s), first {:.1} mm from the support [{x:.1}, {y:.1}, {z:.1}] -- the part does not connect the support to the load -- Hint: join the part so material runs from the support to the load point, or correct their coordinates in loads.json",
+            norm(minus(point, case.support))
+        ));
+    }
+    if let Some((stress, station, area)) = worst.filter(|row| row.0 > allow) {
+        let direction = if z_dir {
+            "Z (layers pulled apart)"
+        } else {
+            layer
+        };
+        failures.push(format!(
+            "stress {stress:.1} MPa at station {station} (section {area:.1} mm2) > {allow:.1} MPa = {direction} {strength} / safety {:?} -- Hint: enlarge the section at that station, or lower the load or change the material in loads.json",
+            case.safety
+        ));
+    }
+    let description = worst.map_or_else(
+        || "no section".to_owned(),
+        |(stress, _, _)| format!("{stress:.1} MPa (allow {allow:.1}, {layer})"),
+    );
+    let mut report = CaseReport::new(format!(
+        "{description}, shear {shear:.1} MPa (allow {:.1})",
+        case.shear
+    ));
+    report.failures = failures;
+    if shear > case.shear {
+        let rule = if let Some(given) = case.explicit_shear {
+            format!("shear_mpa {given} / safety {:?}", case.safety)
+        } else {
+            format!(
+                "{} / safety {:?}, not a datasheet value (WARN only)",
+                analytic::SHEAR_RULE,
+                case.safety
+            )
+        };
+        report.add(case.explicit_shear.is_some(), format!("shear {shear:.1} MPa > {:.1} MPa = {rule} -- Hint: enlarge the web/section, or lower the shear load in loads.json", case.shear));
+    }
+    Ok(report)
+}
+
+fn column(entry: &Value, material: &Value, mesh: &Mesh) -> Result<CaseReport, String> {
+    let start = read_vec(entry, "from")?;
+    let end = read_vec(entry, "to")?;
+    let span = minus(end, start);
+    let length = norm(span);
+    let [fixity, modulus, force] = analytic::values(entry, ["K", "E_mpa", "force_N"])?;
+    if fixity <= 0.0 || modulus <= 0.0 || force <= 0.0 || length <= 0.0 {
+        return Err("K, E_mpa, force_N and the from-to length must be > 0".into());
+    }
+    let safety = number(entry, "safety", 2.0);
+    let reach = number(entry, "reach", 30.0);
+    let axis = scale(span, 1.0 / length);
+    let upright = analytic::along_vector(entry, axis)?;
+    let strength = required_number(material, if upright { "z_mpa" } else { "xy_mpa" })?;
+    let stations = ((length - 1e-6).ceil() as usize).max(10);
+    let inset = (0.2 / length).min(0.05);
+    let mut weakest = None::<(f64, f64)>;
+    let mut gaps = 0;
+    for station in 0..stations {
+        let fraction = inset + station as f64 * ((1.0 - inset) - inset) / (stations - 1) as f64;
+        let centre = add(start, scale(span, fraction));
+        let measured = Plane::new(centre, axis)
+            .and_then(|plane| section_stress(mesh, &plane, centre, [0.0; 3], reach));
+        if let Some((_, area, inertia)) = measured {
+            if weakest.is_none_or(|(weak, _)| inertia < weak) {
+                weakest = Some((inertia, area));
+            }
+        } else {
+            gaps += 1;
+        }
+    }
+    let mut report = CaseReport::new(format!("L {length:.1}, no section"));
+    if gaps > 0 {
+        report.add(true, format!("no material at {gaps}/{stations} station(s) -- the part does not connect the column ends -- Hint: join the part from end to end, or correct from/to in loads.json"));
+    }
+    if let Some((inertia, area)) = weakest {
+        let effective = fixity * length;
+        let lambda = effective / (inertia / area).sqrt();
+        let pi_squared = std::f64::consts::PI.powi(2);
+        let critical = (2.0 * pi_squared * modulus / strength).sqrt();
+        let (regime, capacity) = if lambda >= critical {
+            ("Euler", pi_squared * modulus * inertia / effective.powi(2))
+        } else {
+            (
+                "Johnson",
+                area * (strength
+                    - strength.powi(2) * lambda.powi(2) / (4.0 * pi_squared * modulus)),
+            )
+        };
+        let allow = capacity / safety;
+        report.description = format!(
+            "L {length:.1}, I_min {inertia:.2} mm4, A {area:.2} mm2, lambda {lambda:.1} (crit {critical:.1}), {regime} P {capacity:.1} N, allow {allow:.1} N, force {force} N (solid section assumed: infill lowers I)"
+        );
+        if force > allow {
+            report.add(true, format!("force {force} N > {regime} {capacity:.1} N / safety {safety} -- Hint: a thicker section (P grows with I), a shorter column, or stiffer end fixing (smaller K)"));
+        }
+    }
+    Ok(report)
+}
+
+fn read_json(path: &Path) -> Result<Value, String> {
+    let body = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    serde_json::from_slice(&body).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn optional_json(project: &Path, path: &Path) -> Result<Value, String> {
+    let absolute = project.join(path);
+    if absolute.is_file() {
+        read_json(&absolute)
+    } else {
+        Ok(Value::Null)
+    }
+}
+
+fn read_vec(entry: &Value, name: &str) -> Result<Point, String> {
+    let problem = || format!("{name} must be [x, y, z]");
+    let values = entry
+        .get(name)
+        .and_then(Value::as_array)
+        .ok_or_else(problem)?;
+    let [x, y, z]: &[Value; 3] = values.as_slice().try_into().map_err(|_| problem())?;
+    let real = |value: &Value| {
+        value
+            .as_f64()
+            .or_else(|| value.as_str()?.parse().ok())
+            .filter(|x: &f64| x.is_finite())
+            .ok_or_else(problem)
+    };
+    Ok([real(x)?, real(y)?, real(z)?])
+}
+
+fn number(entry: &Value, key: &str, default: f64) -> f64 {
+    entry
+        .get(key)
+        .and_then(|value| value.as_f64().or_else(|| value.as_str()?.parse().ok()))
+        .filter(|value: &f64| value.is_finite())
+        .unwrap_or(default)
+}
+
+fn required_number(entry: &Value, key: &str) -> Result<f64, String> {
+    let value = number(entry, key, f64::NAN);
+    value
+        .is_finite()
+        .then_some(value)
+        .ok_or_else(|| format!("missing numeric {key}"))
+}
+
+fn keys(table: &Value) -> String {
+    let mut names: Vec<_> = table
+        .as_object()
+        .into_iter()
+        .flat_map(|object| object.keys())
+        .filter(|key| !key.starts_with('_'))
+        .map(|key| format!("'{key}'"))
+        .collect();
+    names.sort();
+    format!("[{}]", names.join(", "))
+}
+
+fn skill_root() -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("SCAD_MODELER_SKILL_ROOT") {
+        return Some(PathBuf::from(root));
+    }
+    let exe = std::env::current_exe().ok()?;
+    let installed = exe.parent()?.parent()?;
+    if installed.join("references/materials.json").is_file() {
+        Some(installed.to_path_buf())
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .map(Path::to_owned)
+    }
+}
+
+fn positioned(project: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<_> = fs::read_dir(project.join("build/positioned"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "stl"))
+        .collect();
+    files.sort();
+    files
+}
+
+fn selected_mesh<'a>(
+    meshes: &'a BTreeMap<String, Mesh>,
+    name: &str,
+    field: &str,
+) -> Result<&'a Mesh, String> {
+    meshes.get(name).ok_or_else(|| {
+        format!("{field} '{name}' matches 0 positioned STL(s) [] -- want exactly one")
+    })
+}
+
+struct CaseReport {
+    description: String,
+    failures: Vec<String>,
+    warnings: Vec<String>,
+}
+
+impl CaseReport {
+    fn new(description: String) -> Self {
+        Self {
+            description,
+            failures: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, fail: bool, detail: String) {
+        if fail {
+            self.failures.push(detail);
+        } else {
+            self.warnings.push(detail);
+        }
+    }
+
+    fn append(self, lines: &mut Vec<String>, subject: &str) -> usize {
+        let status = if !self.failures.is_empty() {
+            "FAIL"
+        } else if !self.warnings.is_empty() {
+            "WARN"
+        } else {
+            "OK  "
+        };
+        lines.push(format!("{status} {subject}: {}", self.description));
+        let count = self.failures.len();
+        lines.extend(
+            self.failures
+                .into_iter()
+                .chain(self.warnings)
+                .map(|detail| format!("       {detail}")),
+        );
+        count
+    }
+}
+
+fn measure(
+    project: &Path,
+    fasteners: &Path,
+    loads: &Path,
+    paths: &[PathBuf],
+    lines: &mut Vec<String>,
+) -> Result<Verdict, String> {
+    let fasteners = optional_json(project, fasteners)?;
+    let loads = optional_json(project, loads)?;
+    let insert_entries: Vec<_> = fasteners
+        .as_array()
+        .or_else(|| fasteners.get("fasteners")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .get("insert")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.is_empty())
+        })
+        .collect();
+    let cases = loads
+        .get("cases")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    if insert_entries.is_empty() && cases.is_empty() {
+        lines.push(
+            "STRENGTH: nothing declared (no fasteners with \"insert\", no loads.json)".into(),
+        );
+        return Ok(Verdict::Inconclusive("none".into()));
+    }
+    let paths = if paths.is_empty() {
+        positioned(project)
+    } else {
+        paths.iter().map(|path| project.join(path)).collect()
+    };
+    let needs_mesh = !insert_entries.is_empty()
+        || cases
+            .iter()
+            .any(|entry| entry.get("type").is_none_or(Value::is_null) || entry["type"] == "column");
+    if paths.is_empty() && needs_mesh {
+        lines.push(
+            "FAIL strength: no positioned STLs (build/positioned) -- nothing could be measured -- Hint: run validate_scad.sh --all to build the positioned STLs first"
+                .into(),
+        );
+        return Ok(Verdict::Fail);
+    }
+    let mut meshes = BTreeMap::new();
+    for path in paths {
+        let name = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let mesh = scad_mesh::load(&path)
+            .map_err(|error| format!("cannot load {}: {error}", path.display()))?;
+        meshes.insert(name, mesh);
+    }
+    let skill =
+        skill_root().ok_or_else(|| "could not locate strength reference tables".to_owned())?;
+    let table = read_json(&skill.join("references/inserts.json"))?;
+    let materials = read_json(&skill.join("references/materials.json"))?;
+    let mut total = 0;
+    let mut indices = BTreeMap::new();
+    for entry in &insert_entries {
+        let id = entry["insert"].as_str().unwrap_or_default();
+        let name = entry.get("name").and_then(Value::as_str).unwrap_or("?");
+        let spec = table.get(id).ok_or_else(|| {
+            format!(
+                "{name}: unknown insert '{id}' (references/inserts.json: {})",
+                keys(&table)
+            )
+        })?;
+        let host = entry
+            .get("insert_in")
+            .and_then(Value::as_str)
+            .filter(|host| !host.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "{name}: \"insert\" needs \"insert_in\" (the part the insert is melted into)"
+                )
+            })?;
+        let mesh = selected_mesh(&meshes, host, "insert_in")?;
+        let index = indices
+            .entry(host)
+            .or_insert_with(|| Containment::new(mesh))
+            .as_ref()
+            .ok_or_else(|| format!("{host}: missing mesh geometry"))?;
+        let insert = Insert {
+            start: read_vec(entry, "start")?,
+            axis: unit(read_vec(entry, "axis")?)
+                .ok_or_else(|| "insert axis must be non-zero".to_owned())?,
+            from: number(entry, "insert_from", number(entry, "thread_from", 0.0)),
+            length: required_number(spec, "L")?,
+            outer: required_number(spec, "D1")?,
+            drill: required_number(spec, "D3")?,
+            wall: required_number(spec, "W")?,
+        };
+        let (diameter, bottom, failures) = check_insert(&insert, index)?;
+        let depth = bottom.map_or_else(|| "through".into(), |value| format!("{value:.2}"));
+        let mut report = CaseReport::new(format!("Ø{diameter:.2}, depth {depth}"));
+        report.failures = failures;
+        total += report.append(lines, &format!("insert {id} {name}"));
+    }
+    for entry in cases {
+        let name = entry.get("name").and_then(Value::as_str).unwrap_or("?");
+        let kind = entry.get("type").and_then(Value::as_str);
+        let material = entry
+            .get("material")
+            .and_then(Value::as_str)
+            .unwrap_or("PETG Basic");
+        let spec = || {
+            materials.get(material).ok_or_else(|| {
+                format!(
+                    "load {name}: unknown material '{material}' (references/materials.json: {})",
+                    keys(&materials)
+                )
+            })
+        };
+        let analytic = |result: Result<CaseReport, String>| {
+            result.map_err(|error| {
+                let name = if error.starts_with("missing field") {
+                    name
+                } else {
+                    entry.get("name").and_then(Value::as_str).unwrap_or("None")
+                };
+                format!("case {name}: {error}")
+            })
+        };
+        let (label, report) = match kind {
+            Some("screw_pullout") => (
+                format!("screw_pullout {name}"),
+                analytic(analytic::pullout(entry, spec()?))?,
+            ),
+            Some("press_fit") => (
+                format!("press_fit {name}"),
+                analytic(analytic::press_fit(entry, spec()?))?,
+            ),
+            Some("shaft") => (
+                format!("shaft {name}"),
+                analytic(analytic::shaft(entry, spec()?))?,
+            ),
+            Some("spring") => (format!("spring {name}"), analytic(analytic::spring(entry))?),
+            Some("snap") => {
+                let material = if analytic::real(entry, "max_strain").is_some()
+                    && analytic::along_layers_normal(entry, "beam_axis", [1.0, 0.0, 0.0])?
+                {
+                    spec()?
+                } else {
+                    &Value::Null
+                };
+                (
+                    format!("snap {name}"),
+                    analytic(analytic::snap(entry, material))?,
+                )
+            }
+            Some("thermal") => (
+                format!("thermal {name}"),
+                analytic(analytic::thermal(entry, spec()?))?,
+            ),
+            Some("column") | None => {
+                let part = entry
+                    .get("part")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("case {name}: missing field 'part'"))?;
+                let mesh = selected_mesh(&meshes, part, &format!("load {name}: part"))?;
+                let mat = spec()?;
+                if kind == Some("column") {
+                    (
+                        format!("column {name} on {part}"),
+                        analytic(column(entry, mat, mesh))?,
+                    )
+                } else {
+                    let up = if entry.get("print_up").is_some() {
+                        read_vec(entry, "print_up")?
+                    } else {
+                        [0.0, 0.0, 1.0]
+                    };
+                    let safety = number(entry, "safety", 2.0);
+                    let (shear, _) = analytic::shear_limit(entry, mat, safety)?;
+                    let case = LoadCase {
+                        support: read_vec(entry, "support")?,
+                        at: read_vec(entry, "at")?,
+                        force: read_vec(entry, "force_N")?,
+                        up: unit(up).ok_or("print_up cannot be zero")?,
+                        safety,
+                        reach: number(entry, "reach", 30.0),
+                        xy_mpa: required_number(mat, "xy_mpa")?,
+                        z_mpa: required_number(mat, "z_mpa")?,
+                        shear,
+                        explicit_shear: analytic::real(entry, "shear_mpa"),
+                    };
+                    (
+                        format!("load {name} on {part}"),
+                        analytic(check_load(&case, mesh))?,
+                    )
+                }
+            }
+            Some(kind) => {
+                return Err(format!(
+                    "case {name}: unknown type '{kind}' (screw_pullout, press_fit, shaft, spring, snap, column, thermal, or none = beam)"
+                ));
+            }
+        };
+        total += report.append(lines, &label);
+    }
+    lines.push(format!(
+        "STRENGTH: {} insert(s), {} load case(s), {total} failure(s)",
+        insert_entries.len(),
+        cases.len()
+    ));
+    Ok(if total == 0 {
+        Verdict::Pass
+    } else {
+        Verdict::Fail
+    })
+}
+
+pub fn run(project: &Path, fasteners: &Path, loads: &Path, paths: &[PathBuf]) -> Outcome {
+    let mut lines = Vec::new();
+    match measure(project, fasteners, loads, paths, &mut lines) {
+        Ok(verdict) => Outcome::new(verdict, lines),
+        Err(error) => Outcome::new(Verdict::Usage(error.clone()), lines)
+            .with_stderr(vec![format!("ERROR: {error}")]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EXIT_MAP, read_vec, run};
+    use serde_json::json;
+    use std::path::Path;
+
+    #[test]
+    fn invalid_load_vector_is_a_usage_error() {
+        assert!(read_vec(&json!({"force_N": [1, 2]}), "force_N").is_err());
+        let outcome = run(
+            Path::new("unavailable"),
+            Path::new("fasteners.json"),
+            Path::new("loads.json"),
+            &[],
+        );
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 2);
+    }
+}

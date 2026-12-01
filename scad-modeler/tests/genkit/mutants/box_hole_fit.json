@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "kind": "box",
+  "params": {
+    "w": 120,
+    "d": 80,
+    "h": 40,
+    "wall": 2.4,
+    "floor": 2.4,
+    "corner_r": 6,
+    "hole": "M4",
+    "inset": 45
+  },
+  "assumptions": [
+    "box with 4 M4 screw posts in the corners"
+  ],
+  "source": {
+    "brief": "box 120x80x40 with 4 M4 screw holes in the corners",
+    "date": "2026-11-02"
+  }
+}
+

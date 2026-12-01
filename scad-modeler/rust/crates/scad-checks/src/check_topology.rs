@@ -1,0 +1,127 @@
+use regex::Regex;
+use scad_core::{ExitMap, Outcome, Verdict, markers};
+use std::{fs, path::Path, sync::LazyLock};
+
+pub const EXIT_MAP: ExitMap = ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: None,
+    usage: 4,
+    extra: &[],
+};
+
+static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^\s*//\s*EXPECTED_THROUGH_HOLES\s*:\s*([0-9]+)")
+        .unwrap_or_else(|error| panic!("invalid topology declaration expression: {error}"))
+});
+
+fn usage(message: String) -> Outcome {
+    Outcome::new(Verdict::Usage(message.clone()), Vec::new()).with_stderr(vec![message])
+}
+
+pub fn run(stl: &Path, scad: &Path) -> Outcome {
+    for path in [stl, scad] {
+        if !path.is_file() {
+            return usage(format!("ERROR: file not found: {}", path.display()));
+        }
+    }
+
+    let bad = match markers::unparsed(scad, "EXPECTED_THROUGH_HOLES", &DECLARATION) {
+        Ok(bad) => bad,
+        Err(error) => return usage(format!("ERROR: cannot read {}: {error}", scad.display())),
+    };
+    if !bad.is_empty() {
+        let lines = bad.into_iter().map(|line| {
+            format!(
+                "FAIL: cannot read declaration `{line}` in {} -- write it as the documented form (numbers, not placeholders); an unreadable declaration is not a measured one -- Hint: write `// EXPECTED_THROUGH_HOLES: <integer>`",
+                scad.display()
+            )
+        }).collect();
+        return Outcome::new(Verdict::Fail, lines);
+    }
+    let contents = match fs::read(scad) {
+        Ok(contents) => contents,
+        Err(error) => return usage(format!("ERROR: cannot read {}: {error}", scad.display())),
+    };
+    let text = String::from_utf8_lossy(&contents)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let expected = text.lines().find_map(|line| {
+        DECLARATION
+            .captures(line)
+            .and_then(|capture| capture.get(1).map(|value| value.as_str()))
+    });
+    let Some(expected) = expected else {
+        return Outcome::new(
+            Verdict::Pass,
+            vec![format!(
+                "SKIP: topology, {} declares no // EXPECTED_THROUGH_HOLES: N",
+                scad.display()
+            )],
+        );
+    };
+    let expected = expected.trim_start_matches('0');
+    let expected = if expected.is_empty() { "0" } else { expected };
+
+    let mesh = match scad_mesh::load(stl) {
+        Ok(mesh) => mesh,
+        Err(error) => {
+            return usage(format!(
+                "ERROR: cannot load mesh {}: {error}",
+                stl.display()
+            ));
+        }
+    };
+    if mesh.faces.is_empty() {
+        return Outcome::new(
+            Verdict::Fail,
+            vec![format!("FAIL: topology, {} is empty -- Hint: make the part's .scad produce geometry (check its MODE/PART selection)", stl.display())],
+        );
+    }
+    let topology = mesh.topology();
+    if !topology.is_watertight {
+        return Outcome::new(
+            Verdict::Fail,
+            vec![format!(
+                "FAIL: topology, genus undefined: mesh not watertight ({}); cannot count through-holes on an open surface -- Hint: close the mesh (fix the non-manifold edges / coincident faces in the .scad)",
+                stl.display()
+            )],
+        );
+    }
+    let count = (2 * topology.split_count as i64 - topology.euler_number).div_euclid(2);
+    let detail = format!(
+        "chi={}, components={}",
+        topology.euler_number, topology.split_count
+    );
+    if count.to_string() != expected {
+        return Outcome::new(
+            Verdict::Fail,
+            vec![format!(
+                "FAIL: topology, expected {expected} through-hole(s), found {count} ({detail}). Fewer = a bore is blind or sealed by a skin; more = an unintended opening or crossing bores. Hint: fix the bores in the .scad, or correct EXPECTED_THROUGH_HOLES."
+            )],
+        );
+    }
+    Outcome::new(
+        Verdict::Pass,
+        vec![format!(
+            "PASS: topology, {count} through-hole(s) ({detail})"
+        )],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EXIT_MAP, run};
+    use std::path::Path;
+
+    #[test]
+    fn missing_mesh_is_usage_error() {
+        let path = Path::new("unavailable/topology.stl");
+        let output = run(path, Path::new("model.scad"));
+        assert_eq!(EXIT_MAP.code_for(&output.verdict), 4);
+        assert_eq!(
+            output.stderr_lines,
+            ["ERROR: file not found: unavailable/topology.stl"]
+        );
+    }
+}

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "kind": "plate",
+  "params": {
+    "w": 100,
+    "d": 60,
+    "t": 8,
+    "corner_r": 6,
+    "chamfer": 1.0
+  },
+  "assumptions": [
+    "top edge chamfered 1 mm so it does not dig in"
+  ],
+  "source": {
+    "brief": "plate 100x60x8 with a 1 mm chamfer on top",
+    "date": "2026-11-01"
+  }
+}

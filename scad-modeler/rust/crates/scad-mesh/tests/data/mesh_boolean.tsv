@@ -1,0 +1,7 @@
+# trimesh=5.2.0 manifold3d=3.5.4
+name	left	right	shift_x	volume
+p27_overlap	tests/fixtures/p27_strength/s2/blk_655.stl	tests/fixtures/p27_strength/s2/blk_670.stl	0	7907.24162290101
+identical	tests/fixtures/p27_motion/arm.stl	tests/fixtures/p27_motion/arm.stl	0	640
+overlap	tests/fixtures/p27_motion/arm.stl	tests/fixtures/p27_motion/arm.stl	20	320
+face_contact	tests/fixtures/p27_motion/arm.stl	tests/fixtures/p27_motion/arm.stl	40	0
+separated	tests/fixtures/p27_motion/arm.stl	tests/fixtures/p27_motion/arm.stl	50	0

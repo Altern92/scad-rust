@@ -1,0 +1,1 @@
+ERROR: boss 1.0 mm → 1.0 < 2.0 mm → increase h to 2.0

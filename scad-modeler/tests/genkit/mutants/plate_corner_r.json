@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "kind": "plate",
+  "params": {
+    "w": 120,
+    "d": 80,
+    "t": 6,
+    "corner_r": 50
+  },
+  "assumptions": [
+    "plate lies on a flat surface"
+  ],
+  "source": {
+    "brief": "simple 120x80x6 plate with rounded corners",
+    "date": "2026-11-01"
+  }
+}

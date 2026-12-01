@@ -1,0 +1,9 @@
+[package]
+name = "scad-geometry-spike"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+stl_io = "=0.11.0"
+parry3d-f64 = "=0.31.1"
+manifold3d = "=0.4.2"

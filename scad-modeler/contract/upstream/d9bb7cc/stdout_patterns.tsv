@@ -1,0 +1,405 @@
+source	line	mode	flags	ignore_case	pattern	review
+tests/fixtures/acceptance_lock/run_test.sh	19	BRE	q	false	^CHECK_RESULT acceptance=FAIL	literal_assertion
+tests/fixtures/acceptance_lock/run_test.sh	20	BRE	qi	true	not approved	literal_assertion
+tests/fixtures/acceptance_lock/run_test.sh	23	BRE	q	false	"""quote"": ""taip, tinka"""	literal_assertion
+tests/fixtures/acceptance_lock/run_test.sh	26	BRE	q	false	^CHECK_RESULT acceptance=PASS	literal_assertion
+tests/fixtures/acceptance_lock/run_test.sh	29	BRE	q	false	^CHECK_RESULT acceptance=FAIL	literal_assertion
+tests/fixtures/acceptance_lock/run_test.sh	30	BRE	q	false	plate	literal_assertion
+tests/fixtures/acceptance_lock/run_test.sh	30	BRE	q	false	20, 10, 5	literal_assertion
+tests/fixtures/acceptance_lock/run_test.sh	32	BRE	q	false	^CHECK_RESULT acceptance=FAIL	literal_assertion
+tests/fixtures/acceptance_lock/run_test.sh	34	BRE	q	false	^CHECK_RESULT acceptance=FAIL	literal_assertion
+tests/fixtures/acceptance_lock/run_test.sh	38	BRE	q	false	^CHECK_RESULT acceptance=FAIL	literal_assertion
+tests/fixtures/acceptance_lock/run_test.sh	39	BRE	qi	true	changed after approval	literal_assertion
+tests/fixtures/acceptance_lock/run_test.sh	43	BRE	q	false	^CHECK_RESULT acceptance=FAIL	literal_assertion
+tests/fixtures/acceptance_lock/run_test.sh	44	BRE	q	false	lid	literal_assertion
+tests/fixtures/acceptance_lock/run_test.sh	47	BRE	q	false	^// EXPECTED_BBOX: \[20, 10, 5\]	literal_assertion
+tests/fixtures/acceptance_lock/run_test.sh	47	BRE	q	false	^// EXPECTED_THROUGH_HOLES: 0	literal_assertion
+tests/fixtures/acceptance_lock/run_test.sh	50	BRE	q	false	^CHECK_RESULT acceptance=SKIP	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	12	BRE	q	false	^PASS: assembly_sequence, 3 part	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	12	BRE	q	false	lid along	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	14	BRE	q	false	part pin is trapped: no straight removal direction	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	17	BRE	q	false	^PASS	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	17	BRE	q	false	pin skipped (inserted_before): moulded	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	20	BRE	q	false	^SKIP	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	20	BRE	q	false	^PASS	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	22	BRE	q	false	^PASS: assembly_sequence, 2 part	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	25	BRE	q	false	^NOT VERIFIED: removal of .* needs overlap	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	25	BRE	q	false	^PASS	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	28	BRE	q	false	^PASS	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	28	BRE	q	false	^INFO: assembly_sequence, .* leaves through declared press fit	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	31	BRE	q	false	^PASS	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	34	BRE	q	false	^PASS	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	38	BRE	q	false	^SKIP	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	38	BRE	q	false	^PASS	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	43	BRE	q	false	^PASS	literal_assertion
+tests/fixtures/assembly_sequence/run_test.sh	45	BRE	q	false	initial overlap	literal_assertion
+tests/fixtures/assumptions_critical_open_fail/run_test.sh	14	BRE	q	false	2 CRITICAL	literal_assertion
+tests/fixtures/assumptions_critical_open_fail/run_test.sh	16	BRE	q	false	D3	literal_assertion
+tests/fixtures/attachment_bare_fail/run_test.sh	15	BRE	q	false	side_panel.stl is a bare block	literal_assertion
+tests/fixtures/attachment_missing_fail/run_test.sh	17	BRE	q	false	no material;	literal_assertion
+tests/fixtures/attachment_present_pass/run_test.sh	16	BRE	q	false	OK;	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	18	BRE	q	false	HOLDS: PASS	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	19	BRE	q	false	MOVES: PASS	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	20	BRE	q	false	STANDS: PASS	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	21	BRE	q	false	2 pose	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	25	BRE	q	false	column: lowest point z=-25.00 is 20.00 mm below the ground	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	28	BRE	q	false	arm.*not held	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	31	BRE	q	false	post <-> arm.*gap 2.00	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	34	BRE	q	false	post: separate piece	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	38	BRE	q	false	bridges it	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	41	BRE	q	false	detached.*arm	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	44	BRE	q	false	arm <-> column.*interfere.*A=45	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	47	BRE	q	false	arm <-> column.*< 50	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	50	BRE	q	false	foot.*ground	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	53	BRE	q	false	matches no pose	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	57	BRE	q	false	mass centre.*outside	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	60	BRE	q	false	stop at A=45: arm <-> column meet	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	62	BRE	q	false	FAIL moves: nothing stops the motion at A=-45	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	73	BRE	q	false	^CHECK_RESULT behavior=PASS	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	75	BRE	q	false	^CHECK_RESULT behavior=FAIL	literal_assertion
+tests/fixtures/behavior_gates/run_test.sh	77	BRE	q	false	^CHECK_RESULT behavior=SKIP	literal_assertion
+tests/fixtures/bore_reachability_sealed_fail/run_test.sh	18	BRE	q	false	BLOCKED: 'bearing_tower_bore';	literal_assertion
+tests/fixtures/bore_reachability_skin_fail/run_test.sh	15	BRE	q	false	BLOCKED	literal_assertion
+tests/fixtures/bore_reachability_skin_fail/run_test.sh	16	BRE	q	false	narrower than the declared diameter 8	literal_assertion
+tests/fixtures/bore_reachability_skin_fail/run_test.sh	18	BRE	q	false	"no ""diameter"""	literal_assertion
+tests/fixtures/collisions_candidate_touch/run_test.sh	17	BRE	q	false	CANDIDATE INTENTIONAL TOUCH;	literal_assertion
+tests/fixtures/collisions_coplanar_contact/run_test.sh	23	E	Eq	false	penetration depth (is )?(0\.9[0-9]*|1\.0[0-9]*) mm	preserve_numeric_tokens
+tests/fixtures/collisions_near_miss/run_test.sh	17	BRE	q	false	NEAR MISS;	literal_assertion
+tests/fixtures/collisions_sunk_plate/run_test.sh	14	E	Eq	false	penetration depth (is )?$2 mm	literal_assertion
+tests/fixtures/collisions_two_face_tenon/run_test.sh	18	E	E	false	depth|FAIL	literal_assertion
+tests/fixtures/collisions_two_face_tenon/run_test.sh	23	E	Eq	false	penetration depth (is )?0\.(4[5-9]|5[0-5])[0-9]* mm	preserve_numeric_tokens
+tests/fixtures/collisions_two_face_tenon/run_test.sh	23	BRE		false	depth	literal_assertion
+tests/fixtures/connectivity_cavity_declared/run_test.sh	11	BRE	q	false	EXPECTED_CAVITIES: 1	literal_assertion
+tests/fixtures/connectivity_degenerate_edge_note/run_test.sh	24	BRE	q	false	DEGENERATE GEOMETRY	literal_assertion
+tests/fixtures/connectivity_degenerate_edge_note/run_test.sh	26	BRE	q	false	shortest edge	literal_assertion
+tests/fixtures/connectivity_degenerate_edge_note/run_test.sh	28	BRE	q	false	printability	literal_assertion
+tests/fixtures/connectivity_degenerate_edge_note/run_test.sh	44	BRE	q	false	DEGENERATE GEOMETRY	literal_assertion
+tests/fixtures/connectivity_disconnected_fail/run_test.sh	19	BRE	q	false	disconnected;	literal_assertion
+tests/fixtures/connectivity_disconnected_fail/run_test.sh	24	BRE	q	false	EXPECTED_BODIES;	literal_assertion
+tests/fixtures/connectivity_shattered_fail/run_test.sh	23	BRE	q	false	disconnected;	literal_assertion
+tests/fixtures/connectivity_shattered_fail/run_test.sh	30	BRE	c	false	^  - body)	literal_assertion
+tests/fixtures/connectivity_shattered_fail/run_test.sh	53	BRE	q	false	\.\.\. and .* more material components;	literal_assertion
+tests/fixtures/contact_geometry/run_test.sh	23	BRE	o	false	CHECK_RESULT $1=[A-Z]*	literal_assertion
+tests/fixtures/declarations_unparsed/run_test.sh	18	BRE	q	false	cannot read declaration	literal_assertion
+tests/fixtures/dependencies_change_class/run_test.sh	17	BRE	q	false	post_d->derived_gap	literal_assertion
+tests/fixtures/dependencies_change_class/run_test.sh	19	BRE	q	false	C1	literal_assertion
+tests/fixtures/dependencies_change_class/run_test.sh	23	BRE	qi	true	advisory	literal_assertion
+tests/fixtures/dependencies_reaches_part/run_test.sh	19	BRE	q	false	C1	literal_assertion
+tests/fixtures/dependencies_reaches_part/run_test.sh	23	E	qE	false	C[2345]	literal_assertion
+tests/fixtures/dependencies_reaches_part/run_test.sh	27	BRE	q	false	panel	literal_assertion
+tests/fixtures/dimensions_bbox_fail/run_test.sh	18	E	qiE	true	FAIL|mismatch;	literal_assertion
+tests/fixtures/dimensions_declared_tol_fail/run_test.sh	14	BRE	v	false	EXPECTED_BBOX_TOL	literal_assertion
+tests/fixtures/dimensions_declared_tol_fail/run_test.sh	21	BRE	q	false	looser than the derived bound	literal_assertion
+tests/fixtures/dimensions_minkowski_sphere_pass/run_test.sh	18	BRE	q	false	minkowski-sphere term;	literal_assertion
+tests/fixtures/dimensions_minkowski_sphere_pass/run_test.sh	25	E	qE	false	OK: .* within \[0\.0[0-9]+, ;	preserve_numeric_tokens
+tests/fixtures/dimensions_volume/run_test.sh	14	E	Eq	false	$4	literal_assertion
+tests/fixtures/dimensions_volume/run_test.sh	52	BRE	q	false	CHECK_RESULT dimensions=FAIL	literal_assertion
+tests/fixtures/dimensions_volume/run_test.sh	52	E	E	false	CHECK_RESULT|volume	literal_assertion
+tests/fixtures/doctor_calibration_fresh/run_test.sh	13	BRE	q	false	^ok 	literal_assertion
+tests/fixtures/doctor_calibration_fresh/run_test.sh	14	BRE	q	false	calibration	literal_assertion
+tests/fixtures/doctor_calibration_fresh/run_test.sh	17	BRE	q	false	^invalid 2 .*material	literal_assertion
+tests/fixtures/doctor_calibration_fresh/run_test.sh	18	BRE	q	false	^invalid 2 .*holes	literal_assertion
+tests/fixtures/doctor_calibration_fresh/run_test.sh	19	BRE	q	false	^none 2	literal_assertion
+tests/fixtures/doctor_reports_degraded/run_test.sh	36	BRE	q	false	MISSING  trimesh;	literal_assertion
+tests/fixtures/doctor_reports_degraded/run_test.sh	46	BRE	q	false	MISSING  trimesh	literal_assertion
+tests/fixtures/doctor_reports_degraded/run_test.sh	52	BRE	A1	false	MISSING  trimesh	literal_assertion
+tests/fixtures/doctor_reports_degraded/run_test.sh	52	BRE	qi	true	STL-side check	literal_assertion
+tests/fixtures/doctor_reports_degraded/run_test.sh	54	BRE	A1	false	trimesh	literal_assertion
+tests/fixtures/doctor_uses_mesh_python/run_test.sh	12	BRE	v	false	scad-modeler-shim	literal_assertion
+tests/fixtures/empty_part_and_lone_file/run_test.sh	10	BRE	o	false	CHECK_RESULT $1=[A-Z]*	literal_assertion
+tests/fixtures/env_gate_documented/run_test.sh	10	BRE	q	false	$2	literal_assertion
+tests/fixtures/env_gate_documented/run_test.sh	14	E	nE	false	^[^#]*check_(dimensions|features)\.py +--	literal_assertion
+tests/fixtures/env_gate_run_all/run_test.sh	11	BRE	q	false	^CHECK_RESULT env=FAIL	literal_assertion
+tests/fixtures/env_gate_run_all/run_test.sh	12	BRE	q	false	setup_env.sh	literal_assertion
+tests/fixtures/env_gate_run_all/run_test.sh	13	BRE	q	false	^--- 	literal_assertion
+tests/fixtures/env_gate_run_all/run_test.sh	13	BRE		false	^--- 	literal_assertion
+tests/fixtures/env_gate_validate/run_test.sh	19	BRE	q	false	^CHECK_RESULT env=FAIL	literal_assertion
+tests/fixtures/env_gate_validate/run_test.sh	20	BRE	c	false	^CHECK_RESULT )	literal_assertion
+tests/fixtures/env_gate_validate/run_test.sh	40	BRE	q	false	^CHECK_RESULT env=PASS	literal_assertion
+tests/fixtures/env_setup/run_test.sh	25	BRE	qi	true	already	literal_assertion
+tests/fixtures/example_gear_reduction/run_test.sh	10	E	E	false	FAIL|INCONCLUSIVE	literal_assertion
+tests/fixtures/example_gear_reduction/run_test.sh	11	BRE	q	false	OK: face overlap pinion<->spur	literal_assertion
+tests/fixtures/example_gear_reduction/run_test.sh	15	BRE	q	false	center_distance, 0, 8.2	literal_assertion
+tests/fixtures/fail_hints/run_test.sh	28	BRE	v	false	^$	literal_assertion
+tests/fixtures/fail_hints/run_test.sh	38	BRE	v	false	^SEEN	literal_assertion
+tests/fixtures/fasteners_2p/run_test.sh	10	BRE	q	false	2P	literal_assertion
+tests/fixtures/fasteners_2p/run_test.sh	12	E	Eq	false	WARN .*2\.0 mm past the tip < 2P = 2\.5	literal_assertion
+tests/fixtures/fasteners_2p/run_test.sh	14	BRE	q	false	2P	literal_assertion
+tests/fixtures/fasteners_aluminum_alias_fail/run_test.sh	8	BRE	q	false	aluminium, Tameson	literal_assertion
+tests/fixtures/fasteners_bottom_out_fail/run_test.sh	9	E	Eq	false	bottoms out	literal_assertion
+tests/fixtures/fasteners_empty_space/run_test.sh	24	BRE	q	false	seats on nothing	literal_assertion
+tests/fixtures/fasteners_empty_space/run_test.sh	26	BRE	q	false	seats on nothing	literal_assertion
+tests/fixtures/fasteners_empty_space/run_test.sh	28	BRE	q	false	empty space	literal_assertion
+tests/fixtures/fasteners_empty_space/run_test.sh	31	BRE	q	false	matches no positioned STL	literal_assertion
+tests/fixtures/fasteners_engage_pass/run_test.sh	9	E	Eq	false	^OK   screw	literal_assertion
+tests/fixtures/fasteners_engage_short_alu_fail/run_test.sh	9	E	Eq	false	FAIL screw|engagement 4.5 mm < 2 d	literal_assertion
+tests/fixtures/fasteners_engage_short_warn/run_test.sh	9	E	Eq	false	WARN .*engagement 4.5 mm < 1.5 d	literal_assertion
+tests/fixtures/fasteners_insert_pass/run_test.sh	9	E	Eq	false	^OK   screw	literal_assertion
+tests/fixtures/fasteners_insert_short_fail/run_test.sh	9	E	Eq	false	engagement 4.0 mm < insert length 5.7	literal_assertion
+tests/fixtures/fasteners_mount/run_test.sh	15	BRE	q	false	mount leg -> plate: 2 fastener	literal_assertion
+tests/fixtures/fasteners_mount_covers_host_hole_fail/run_test.sh	12	E	Eq	false	mount leg -> plate: covers host hole at \((29\.9|30\.0|30\.1), (19\.9|20\.0|20\.1),	literal_assertion
+tests/fixtures/fasteners_mount_two_plane_fail/run_test.sh	10	E	Eq	false	covers host hole at \((69\.9|70\.0|70\.1), (19\.9|20\.0|20\.1), 15	literal_assertion
+tests/fixtures/fasteners_mount_unfastened_fail/run_test.sh	11	BRE	q	false	mount leg -> plate: no declared fastener	literal_assertion
+tests/fixtures/fasteners_mount_unfastened_fail/run_test.sh	22	BRE	q	false	All executed checks passed	literal_assertion
+tests/fixtures/fasteners_mount_unfastened_fail/run_test.sh	23	BRE	q	false	CHECK_RESULT fasteners=FAIL	literal_assertion
+tests/fixtures/fasteners_mount_unfastened_fail/run_test.sh	23	BRE	i	true	fasten;	literal_assertion
+tests/fixtures/fasteners_position_tol/run_test.sh	12	BRE	q	false	H - T = F	literal_assertion
+tests/fixtures/fasteners_position_tol/run_test.sh	15	BRE	q	false	H - 2T = F	literal_assertion
+tests/fixtures/fasteners_purchased/run_test.sh	23	BRE	q	false	seats on nothing	literal_assertion
+tests/fixtures/fasteners_purchased/run_test.sh	25	BRE	q	false	tab	literal_assertion
+tests/fixtures/fasteners_unknown_insert_usage/run_test.sh	11	E	Eq	false	accepted: .*M3	literal_assertion
+tests/fixtures/fasteners_unknown_material_usage/run_test.sh	11	E	Eq	false	accepted: .*aluminium	literal_assertion
+tests/fixtures/features_axis_offset_fail/run_test.sh	16	BRE	qi	true	axis offset;	literal_assertion
+tests/fixtures/features_coarse_fn_fail/run_test.sh	17	BRE	qi	true	undersiz\|across.flat\|FAIL;	literal_assertion
+tests/fixtures/features_slot_fail/run_test.sh	14	BRE	q	false	not round: across corners 30.000 mm	literal_assertion
+tests/fixtures/fits/run_test.sh	19	BRE	q	false	^PASS: fits, 1 fit	literal_assertion
+tests/fixtures/fits/run_test.sh	19	BRE	q	false	clearance 0.20	literal_assertion
+tests/fixtures/fits/run_test.sh	21	BRE	q	false	^FAIL: .*plate.*peg	literal_assertion
+tests/fixtures/fits/run_test.sh	21	BRE	q	false	clearance -0.10	literal_assertion
+tests/fixtures/fits/run_test.sh	23	BRE	q	false	^PASS: fits, 1 fit	literal_assertion
+tests/fixtures/fits/run_test.sh	25	BRE	q	false	^FAIL: .*H7	literal_assertion
+tests/fixtures/fits/run_test.sh	27	BRE	q	false	^FAIL: .*g6	literal_assertion
+tests/fixtures/fits/run_test.sh	29	BRE	q	false	^FAIL: .*interference	literal_assertion
+tests/fixtures/fits/run_test.sh	33	BRE	q	false	^WARN: .*blk_a.*blk_b.*untoleranced	literal_assertion
+tests/fixtures/fits/run_test.sh	33	BRE	q	false	^SKIP	literal_assertion
+tests/fixtures/fits/run_test.sh	35	BRE	q	false	^FAIL: .*untoleranced	literal_assertion
+tests/fixtures/fits/run_test.sh	38	BRE	q	false	WARN	literal_assertion
+tests/fixtures/fits/run_test.sh	41	BRE	q	false	^SKIP	literal_assertion
+tests/fixtures/fits/run_test.sh	43	BRE	q	false	^SKIP	literal_assertion
+tests/fixtures/fits/run_test.sh	57	BRE	q	false	^PASS: fits, 1 fit	literal_assertion
+tests/fixtures/fits/run_test.sh	59	BRE	q	false	^OK: 1[0-9][0-9] ISO 286 cells	preserve_numeric_tokens
+tests/fixtures/fits_seat_depth/run_test.sh	12	E	Eq	false	seat (6\.9|7\.0)	literal_assertion
+tests/fixtures/fits_seat_depth/run_test.sh	14	E	Eq	false	FAIL: .*seat (4\.9|5\.0) mm < seat_depth_mm 7	literal_assertion
+tests/fixtures/honest_verdict/run_test.sh	16	BRE	q	false	^CHECK_RESULT declarations=FAIL	literal_assertion
+tests/fixtures/honest_verdict/run_test.sh	17	BRE	q	false	EXPECTED_BBOX	literal_assertion
+tests/fixtures/honest_verdict/run_test.sh	18	BRE	q	false	EXPECTED_THROUGH_HOLES	literal_assertion
+tests/fixtures/honest_verdict/run_test.sh	23	BRE	q	false	^CHECK_RESULT declarations=FAIL	literal_assertion
+tests/fixtures/honest_verdict/run_test.sh	29	BRE	q	false	^CHECK_RESULT declarations=PASS	literal_assertion
+tests/fixtures/honest_verdict/run_test.sh	30	BRE	q	false	^All executed checks passed (	literal_assertion
+tests/fixtures/honest_verdict/run_test.sh	31	BRE	q	false	^All validations passed	literal_assertion
+tests/fixtures/honest_verdict/run_test.sh	38	BRE	q	false	^CHECK_RESULT plan=FAIL	literal_assertion
+tests/fixtures/honest_verdict/run_test.sh	39	BRE	q	false	^CHECK_RESULT service_envelope=SKIP	literal_assertion
+tests/fixtures/honest_verdict/run_test.sh	40	BRE	q	false	^CHECK_RESULT declarations=PASS	literal_assertion
+tests/fixtures/honest_verdict/run_test.sh	45	BRE	q	false	^CHECK_RESULT plan=SKIP	literal_assertion
+tests/fixtures/honest_verdict/run_test.sh	52	BRE	q	false	^CHECK_RESULT mechanics=INCONCLUSIVE	literal_assertion
+tests/fixtures/honest_verdict/run_test.sh	54	BRE	q	false	^NOT VERIFIED:	literal_assertion
+tests/fixtures/honest_verdict/run_test.sh	55	BRE	q	false	"""verdict"":""INCONCLUSIVE"""	literal_assertion
+tests/fixtures/incidents_index_accurate/run_test.sh	24	BRE	q	false	^INC-2026-11-02-01	literal_assertion
+tests/fixtures/incidents_index_accurate/run_test.sh	27	BRE	q	false	INC-2026-11-02-01	literal_assertion
+tests/fixtures/incidents_index_accurate/run_test.sh	30	BRE	q	false	"""date"": ""2026-11-02"""	literal_assertion
+tests/fixtures/intake_manifest_runs/run_test.sh	9	E	E	false	intake|CHECK_RESULT	literal_assertion
+tests/fixtures/intake_manifest_runs/run_test.sh	15	BRE	q	false	^CHECK_RESULT intake=PASS	literal_assertion
+tests/fixtures/intake_manifest_runs/run_test.sh	17	BRE	q	false	^CHECK_RESULT intake=FAIL	literal_assertion
+tests/fixtures/intake_manifest_runs/run_test.sh	19	BRE	q	false	^CHECK_RESULT intake=SKIP	literal_assertion
+tests/fixtures/intake_no_manifest/run_test.sh	19	BRE	qi	true	manifest	literal_assertion
+tests/fixtures/joint_graph/run_test.sh	21	BRE	q	false	parts/c.scad	literal_assertion
+tests/fixtures/joint_graph/run_test.sh	22	BRE	q	false	preview_x	literal_assertion
+tests/fixtures/joint_graph/run_test.sh	30	BRE	q	false	^CHECK_RESULT joints=FAIL	literal_assertion
+tests/fixtures/joint_graph/run_test.sh	32	BRE	q	false	^SKIP	literal_assertion
+tests/fixtures/layout_instances/run_test.sh	36	BRE	o	false	CHECK_RESULT $1=[A-Z]*	literal_assertion
+tests/fixtures/layout_instances/run_test.sh	50	BRE	q	false	matches no STL	literal_assertion
+tests/fixtures/libs_lock/run_test.sh	19	BRE	qx	false	BOSL2 2.0.750	literal_assertion
+tests/fixtures/libs_lock/run_test.sh	20	E	qE	false	^NopSCADlib tree:[0-9a-f]{12}$	literal_assertion
+tests/fixtures/libs_lock/run_test.sh	30	BRE	q	false	NopSCADlib	literal_assertion
+tests/fixtures/limits_lock/run_test.sh	91	BRE	q	false	CHECK_RESULT limits=FAIL	literal_assertion
+tests/fixtures/limits_lock/run_test.sh	91	BRE		false	CHECK_RESULT	literal_assertion
+tests/fixtures/margin_wrong_variable_fail/run_test.sh	15	BRE	q	false	_deck_socket_depth.*no assert;	literal_assertion
+tests/fixtures/mechanics_empty_motion_is_skip/run_test.sh	29	BRE	q	false	CHECK_RESULT mechanics=INCONCLUSIVE	literal_assertion
+tests/fixtures/mechanics_empty_motion_is_skip/run_test.sh	31	E	E	false	CHECK_RESULT mechanics|COVERAGE	literal_assertion
+tests/fixtures/mechanics_empty_motion_is_skip/run_test.sh	34	BRE	q	false	CHECK_RESULT mechanics=SKIP	literal_assertion
+tests/fixtures/mechanics_empty_motion_is_skip/run_test.sh	36	E	E	false	CHECK_RESULT mechanics|COVERAGE	literal_assertion
+tests/fixtures/mechanics_empty_motion_is_skip/run_test.sh	40	BRE		false	COVERAGE:	literal_assertion
+tests/fixtures/mechanics_empty_motion_is_skip/run_test.sh	40	BRE	q	false	0 inconclusive	literal_assertion
+tests/fixtures/mechanics_empty_motion_is_skip/run_test.sh	42	BRE		false	COVERAGE:	literal_assertion
+tests/fixtures/mesh_scripts_reexec_venv/run_test.sh	18	BRE	qi	true	not installed;	literal_assertion
+tests/fixtures/mesh_scripts_reexec_venv/run_test.sh	22	BRE	qi	true	not installed	literal_assertion
+tests/fixtures/metal_fatigue_bolt_weld/run_test.sh	71	BRE	q	false	^SKIP	literal_assertion
+tests/fixtures/metal_fatigue_bolt_weld/run_test.sh	89	BRE	q	false	CHECK_RESULT metal=FAIL	literal_assertion
+tests/fixtures/metal_fatigue_bolt_weld/run_test.sh	89	E	E	false	CHECK_RESULT|METAL	literal_assertion
+tests/fixtures/metamorphic_checks/run_test.sh	14	BRE	q	false	STRENGTH: 6 insert	literal_assertion
+tests/fixtures/minkowski_radius_forms/run_test.sh	42	BRE	q	false	^OK:	literal_assertion
+tests/fixtures/motion_declared_pair_still_swept/run_test.sh	18	BRE	q	false	nothing to check	literal_assertion
+tests/fixtures/motion_entry_without_drivers/run_test.sh	17	BRE	q	false	Traceback	literal_assertion
+tests/fixtures/motion_entry_without_drivers/run_test.sh	18	BRE	q	false	"""drivers"""	literal_assertion
+tests/fixtures/motion_groups/run_test.sh	14	BRE	q	false	home_sensor	literal_assertion
+tests/fixtures/motion_groups/run_test.sh	15	BRE	q	false	carriage_block	literal_assertion
+tests/fixtures/motion_groups/run_test.sh	17	BRE	q	false	worst clearance .* home_sensor	literal_assertion
+tests/fixtures/motion_groups_unassigned_fail/run_test.sh	11	BRE	q	false	unassigned.*cable_tray	literal_assertion
+tests/fixtures/motion_groups_unassigned_fail/run_test.sh	12	BRE	q	false	Sweeping	literal_assertion
+tests/fixtures/motion_sign_fail/run_test.sh	16	BRE	q	false	SAME-sign ratio;	literal_assertion
+tests/fixtures/motion_sign_internal_optout/run_test.sh	9	BRE	q	false	SAME-sign ratio\|ratio 0;	literal_assertion
+tests/fixtures/motion_sign_internal_optout/run_test.sh	14	BRE	q	false	cannot load fake_a.stl;	literal_assertion
+tests/fixtures/motion_sign_pass/run_test.sh	10	BRE	q	false	SAME-sign ratio\|ratio 0;	literal_assertion
+tests/fixtures/motion_sign_pass/run_test.sh	15	BRE	q	false	cannot load fake_a.stl;	literal_assertion
+tests/fixtures/motion_stops/run_test.sh	20	BRE	q	false	stop at the high end: parts meet at t=83.0deg	literal_assertion
+tests/fixtures/motion_stops/run_test.sh	22	BRE	q	false	nothing stops 'swing' within 10.0 deg past its high end (80.0)	literal_assertion
+tests/fixtures/motion_stops/run_test.sh	24	BRE	q	false	past its low end (0.0)	literal_assertion
+tests/fixtures/mutant_coverage/run_test.sh	25	BRE	v	false	^#	literal_assertion
+tests/fixtures/openscad_shim/run_test.sh	47	BRE	v	false	/scripts/bin$	literal_assertion
+tests/fixtures/openscad_shim/run_test.sh	50	BRE		false	CHECK_RESULT)	literal_assertion
+tests/fixtures/openscad_shim/run_test.sh	54	BRE	q	false	scripts/bin	literal_assertion
+tests/fixtures/organic_checks/run_test.sh	19	E	Eq	false	measured 2\.(59|60)	literal_assertion
+tests/fixtures/organic_checks/run_test.sh	22	BRE	q	false	^SKIP	literal_assertion
+tests/fixtures/organic_checks/run_test.sh	42	BRE	q	false	IoU	literal_assertion
+tests/fixtures/organic_checks/run_test.sh	46	BRE	q	false	^CHECK_RESULT proportions=FAIL	literal_assertion
+tests/fixtures/organic_checks/run_test.sh	47	BRE	q	false	^CHECK_RESULT silhouette=FAIL	literal_assertion
+tests/fixtures/p27_behavior/run_test.sh	32	BRE	q	false	40	literal_assertion
+tests/fixtures/p27_fasteners/run_test.sh	26	BRE	q	false	head blocked	literal_assertion
+tests/fixtures/p27_fasteners/run_test.sh	28	BRE	q	false	head blocked	literal_assertion
+tests/fixtures/p27_fasteners/run_test.sh	33	BRE	q	false	fasteners cross	literal_assertion
+tests/fixtures/p27_fasteners/run_test.sh	35	BRE	q	false	typo	literal_assertion
+tests/fixtures/p27_fasteners/run_test.sh	37	BRE	q	false	watertight	literal_assertion
+tests/fixtures/p27_fasteners/run_test.sh	39	BRE	q	false	no thread material	literal_assertion
+tests/fixtures/p27_fasteners/run_test.sh	63	BRE	q	false	covers host hole	literal_assertion
+tests/fixtures/p27_limits/run_test.sh	42	BRE	q	false	approved before schema	literal_assertion
+tests/fixtures/p27_motion/run_test.sh	35	BRE	q	false	gear periodicity: sweeping	literal_assertion
+tests/fixtures/p27_strength/run_test.sh	17	BRE	q	false	blind depth	literal_assertion
+tests/fixtures/p27_strength/run_test.sh	18	BRE	q	false	blind depth	literal_assertion
+tests/fixtures/p29_gear_axes/run_test.sh	28	BRE	q	false	real axis is	literal_assertion
+tests/fixtures/p29_gear_axes/run_test.sh	30	BRE	q	false	centre distance pinion<->spur: axes are	literal_assertion
+tests/fixtures/p29_gear_axes/run_test.sh	32	BRE	q	false	NOT CHECKED: centre distance	literal_assertion
+tests/fixtures/p29_gear_axes/run_test.sh	34	BRE	q	false	NOT CHECKED: axis	literal_assertion
+tests/fixtures/p29_gear_axes/run_test.sh	34	BRE	q	false	FAIL.*axis	literal_assertion
+tests/fixtures/p29_gear_axes/run_test.sh	37	BRE	q	false	real axis is	literal_assertion
+tests/fixtures/p29_gear_axes/run_test.sh	39	BRE	q	false	FAIL: gear axis	literal_assertion
+tests/fixtures/p29_gear_axes/run_test.sh	41	BRE	q	false	centre distance pinion<->keyed: axes are	literal_assertion
+tests/fixtures/p29_gear_axes/run_test.sh	43	BRE	q	false	NOT CHECKED: centre distance pinion<->spur -- both need	literal_assertion
+tests/fixtures/p29_gear_axes/run_test.sh	45	BRE	q	false	"""profile_shift"" must be"	literal_assertion
+tests/fixtures/p29_gear_axes/run_test.sh	47	BRE	q	false	tilted	literal_assertion
+tests/fixtures/p29_gear_axes/run_test.sh	59	BRE	q	false	OK: centre distance h1<->h2	literal_assertion
+tests/fixtures/p32_gear_kinds/run_test.sh	34	BRE	q	false	$3	literal_assertion
+tests/fixtures/p32_gear_kinds/run_test.sh	38	BRE	q	false	OK: bevel axes b1<->b2	literal_assertion
+tests/fixtures/p32_gear_kinds/run_test.sh	44	BRE	q	false	OK: bevel axes	literal_assertion
+tests/fixtures/p32_gear_kinds/run_test.sh	46	BRE	q	false	NOT CHECKED: centre distance b1<->b2 -- the axes are not parallel	literal_assertion
+tests/fixtures/p32_gear_kinds/run_test.sh	58	BRE	q	false	OK: worm centre distance worm<->wgear	literal_assertion
+tests/fixtures/p32_gear_kinds/run_test.sh	70	BRE	q	false	worm_dist() unavailable	literal_assertion
+tests/fixtures/p32_gear_kinds/run_test.sh	72	BRE	q	false	perpendicular	literal_assertion
+tests/fixtures/pipeline_catches_three_defects/run_test.sh	27	E	qE	false	$2;	literal_assertion
+tests/fixtures/pipeline_catches_three_defects/run_test.sh	46	BRE	c	false	^CHECK_RESULT)	literal_assertion
+tests/fixtures/pipeline_catches_three_defects/run_test.sh	51	BRE	q	false	COVERAGE:	literal_assertion
+tests/fixtures/pipeline_empty_run_fails/run_test.sh	31	BRE	q	false	NOTHING was rendered or checked	literal_assertion
+tests/fixtures/pipeline_empty_run_fails/run_test.sh	35	BRE	q	false	scad/parts/	literal_assertion
+tests/fixtures/plan_no_decision_fail/run_test.sh	15	BRE	q	false	Decision	literal_assertion
+tests/fixtures/positioned_tripwire_single_part/run_test.sh	19	BRE	q	false	MODE/PART switch did not take effect	literal_assertion
+tests/fixtures/positioned_tripwire_single_part/run_test.sh	20	BRE	q	false	^CHECK_RESULT mechanics=FAIL	literal_assertion
+tests/fixtures/positioned_tripwire_single_part/run_test.sh	21	BRE	q	false	^CHECK_RESULT collisions=SKIP	literal_assertion
+tests/fixtures/positioned_tripwire_single_part/run_test.sh	32	BRE	q	false	MODE/PART switch did not take effect	literal_assertion
+tests/fixtures/printability_bed_volume/run_test.sh	22	BRE	q	false	BUILD VOLUME;	literal_assertion
+tests/fixtures/printability_bed_warp/run_test.sh	16	BRE	q	false	BED CONTACT	literal_assertion
+tests/fixtures/printability_bridge/run_test.sh	17	BRE	q	false	UNSUPPORTED OVERHANG	literal_assertion
+tests/fixtures/printability_bridge/run_test.sh	17	BRE	q	false	BRIDGE SPAN;	literal_assertion
+tests/fixtures/printability_horizontal_hole/run_test.sh	32	BRE	q	false	UNSUPPORTED OVERHANG	literal_assertion
+tests/fixtures/printability_horizontal_hole/run_test.sh	33	BRE	q	false	curve round a horizontal axis	literal_assertion
+tests/fixtures/printability_horizontal_hole/run_test.sh	33	BRE	q	false	teardrop	literal_assertion
+tests/fixtures/printability_horizontal_hole/run_test.sh	38	BRE	q	false	UNSUPPORTED OVERHANG	literal_assertion
+tests/fixtures/printability_horizontal_hole/run_test.sh	39	BRE	q	false	curve round a horizontal axis	literal_assertion
+tests/fixtures/printability_knife_edge/run_test.sh	13	BRE	q	false	KNIFE EDGE;	literal_assertion
+tests/fixtures/printability_layer_support/run_test.sh	22	BRE	q	false	UNSUPPORTED LAYER	literal_assertion
+tests/fixtures/printability_layer_support/run_test.sh	23	BRE	q	false	UNSUPPORTED LAYER	literal_assertion
+tests/fixtures/printability_overhang_fail/run_test.sh	13	BRE	q	false	UNSUPPORTED OVERHANG;	literal_assertion
+tests/fixtures/printability_overhang_region/run_test.sh	13	BRE	q	false	UNSUPPORTED OVERHANG;	literal_assertion
+tests/fixtures/printability_stair_step/run_test.sh	14	BRE	q	false	STAIR STEPPING;	literal_assertion
+tests/fixtures/printability_support_volume/run_test.sh	15	BRE	q	false	SUPPORT VOLUME;	literal_assertion
+tests/fixtures/purchased_parts_lib/run_test.sh	14	F	qF	false	$2	literal_assertion
+tests/fixtures/relations_declared/run_test.sh	49	BRE	q	false	^SKIP	literal_assertion
+tests/fixtures/relations_declared/run_test.sh	79	E	E	false	CHECK_RESULT|relation|coplanar	literal_assertion
+tests/fixtures/retention/run_test.sh	17	BRE	q	false	FAIL: retention, parts/shelf.scad	literal_assertion
+tests/fixtures/retention/run_test.sh	18	BRE	q	false	joined to nothing	literal_assertion
+tests/fixtures/retention/run_test.sh	22	BRE	q	false	parts/shelf.scad	literal_assertion
+tests/fixtures/retention/run_test.sh	23	BRE	q	false	FAIL: retention, parts/panel.scad	literal_assertion
+tests/fixtures/rules_cover_and_pervasive/run_test.sh	31	BRE	q	false	COVER:	literal_assertion
+tests/fixtures/rules_cover_and_pervasive/run_test.sh	38	BRE		false	COVER:	literal_assertion
+tests/fixtures/rules_cover_and_pervasive/run_test.sh	38	E	qE	false	R-[0-9]+	preserve_numeric_tokens
+tests/fixtures/rules_cover_and_pervasive/run_test.sh	40	BRE		false	COVER:	literal_assertion
+tests/fixtures/rules_cover_and_pervasive/run_test.sh	45	BRE	q	false	PERVASIVE:;	literal_assertion
+tests/fixtures/rules_cover_and_pervasive/run_test.sh	49	BRE	q	false	only .* of .* automated rules had their antecedent fire	literal_assertion
+tests/fixtures/rules_cover_and_pervasive/run_test.sh	56	BRE		false	COVER:	literal_assertion
+tests/fixtures/rules_gate_fails_unchecked_project/run_test.sh	32	E	qE	false	\[PASS[^]]*\] R-04	preserve_numeric_tokens
+tests/fixtures/rules_gate_fails_unchecked_project/run_test.sh	37	E	qE	false	\[N/A[^]]*\] R-04	preserve_numeric_tokens
+tests/fixtures/rules_gate_fails_unchecked_project/run_test.sh	61	E	qE	false	\[FAIL[^]]*\] R-04	preserve_numeric_tokens
+tests/fixtures/rules_gate_fails_unchecked_project/run_test.sh	68	E	qE	false	\[N/A|\[MANUAL|\[PASS|\[FAIL	literal_assertion
+tests/fixtures/rules_gate_interpreter/run_test.sh	21	BRE	v	false	scad-modeler-shim	literal_assertion
+tests/fixtures/rules_ignore_echoed_verdict/run_test.sh	10	BRE	q	false	^\[FAIL	literal_assertion
+tests/fixtures/rules_no_vacuous_pass/run_test.sh	36	BRE	q	false	^CHECK_RESULT mechanics=PASS	literal_assertion
+tests/fixtures/rules_no_vacuous_pass/run_test.sh	41	BRE	q	false	^CHECK_RESULT mechanics=SKIP;	literal_assertion
+tests/fixtures/rules_no_vacuous_pass/run_test.sh	42	BRE	qi	true	no assembly.scad	literal_assertion
+tests/fixtures/rules_no_vacuous_pass/run_test.sh	44	BRE	A1	false	mechanics=SKIP	literal_assertion
+tests/fixtures/rules_no_vacuous_pass/run_test.sh	54	BRE		false	R-09	preserve_numeric_tokens
+tests/fixtures/rules_no_vacuous_pass/run_test.sh	64	E	qE	false	\[(FAIL|INCONC)[^]]*\] R-09	preserve_numeric_tokens
+tests/fixtures/rules_no_vacuous_pass/run_test.sh	66	BRE		false	R-09	preserve_numeric_tokens
+tests/fixtures/rules_unique_ids/run_test.sh	8	BRE	q	false	duplicate rule id	literal_assertion
+tests/fixtures/rules_unique_ids/run_test.sh	12	BRE	q	false	duplicate rule id(s).*R-1	preserve_numeric_tokens
+tests/fixtures/run_leaves_trace/run_test.sh	28	BRE	q	false	check_rules.py --project-dir	literal_assertion
+tests/fixtures/scad_lint_rounded_standard_fail/run_test.sh	8	BRE	q	false	params.scad:2	literal_assertion
+tests/fixtures/scad_lint_rounded_standard_fail/run_test.sh	9	BRE	q	false	params.scad:3	literal_assertion
+tests/fixtures/scad_lint_rounded_standard_fail/run_test.sh	10	BRE	q	false	44.45	literal_assertion
+tests/fixtures/sensitivity/run_test.sh	18	BRE	q	false	wall	literal_assertion
+tests/fixtures/sensitivity/run_test.sh	19	BRE	q	false	^SKIP	literal_assertion
+tests/fixtures/sensitivity/run_test.sh	25	BRE	q	false	^CHECK_RESULT sensitivity=FAIL	literal_assertion
+tests/fixtures/service_envelope_blank_fail/run_test.sh	17	BRE	qi	true	blank\|missing	literal_assertion
+tests/fixtures/slicer_oracle_stub/run_test.sh	36	BRE	q	false	^STRICTER round4.stl: slicer support 0.0 s, check_printability FAILs an overhang	literal_assertion
+tests/fixtures/slicer_oracle_stub/run_test.sh	37	BRE	q	false	^AGREE    round12.stl: slicer support 78.4 s	literal_assertion
+tests/fixtures/slicer_oracle_stub/run_test.sh	41	BRE	q	false	^MISSED   cube.stl	literal_assertion
+tests/fixtures/slicer_oracle_stub/run_test.sh	41	BRE	q	false	Hint:	literal_assertion
+tests/fixtures/slicer_oracle_stub/run_test.sh	43	BRE	q	false	^SKIP	literal_assertion
+tests/fixtures/stackup_chain/run_test.sh	40	BRE	q	false	^SKIP	literal_assertion
+tests/fixtures/stackup_chain/run_test.sh	54	BRE	q	false	CHECK_RESULT stackup=FAIL	literal_assertion
+tests/fixtures/stackup_chain/run_test.sh	54	E	E	false	CHECK_RESULT|chain	literal_assertion
+tests/fixtures/stl_extent_both_formats/run_test.sh	27	BRE	q	false	solid	literal_assertion
+tests/fixtures/stl_extent_both_formats/run_test.sh	37	BRE	q	false	solid	literal_assertion
+tests/fixtures/stop_gate/run_test.sh	31	BRE	q	false	"""decision"": *""block"";"	literal_assertion
+tests/fixtures/stop_gate/run_test.sh	90	BRE	q	false	acceptance	literal_assertion
+tests/fixtures/stop_gate/run_test.sh	102	BRE	q	false	limits.lock	literal_assertion
+tests/fixtures/stop_gate/run_test.sh	154	BRE	q	false	receipt signer	literal_assertion
+tests/fixtures/stop_gate_declarations/run_test.sh	22	BRE	q	false	"""decision"": *""block"";"	literal_assertion
+tests/fixtures/strength_formulas/run_test.sh	38	F	qF	false	STRENGTH: 0 insert(s), 7 load case(s), 3 failure(s)	literal_assertion
+tests/fixtures/strength_single_piece/run_test.sh	22	BRE	q	false	matches 2	literal_assertion
+tests/fixtures/strength_single_piece/run_test.sh	23	BRE	q	false	FAIL load rod	literal_assertion
+tests/fixtures/strength_single_piece/run_test.sh	24	BRE	q	false	FAIL load fork	literal_assertion
+tests/fixtures/strength_single_piece/run_test.sh	25	BRE	A1	false	FAIL load short	literal_assertion
+tests/fixtures/strength_single_piece/run_test.sh	25	BRE	q	false	no material	literal_assertion
+tests/fixtures/strength_single_piece/run_test.sh	28	BRE	q	false	Traceback	literal_assertion
+tests/fixtures/strength_snap_column/run_test.sh	56	BRE	q	false	solid section assumed	literal_assertion
+tests/fixtures/strength_thermal/run_test.sh	30	BRE	q	false	def check_thermal	literal_assertion
+tests/fixtures/strength_thermal/run_test.sh	31	BRE	q	false	^WARN thermal pla_room	literal_assertion
+tests/fixtures/strength_thermal/run_test.sh	31	BRE	q	false	NOT CHECKED	literal_assertion
+tests/fixtures/subfeature_overlap_fail/run_test.sh	18	BRE	qi	true	overlap\|FAIL;	literal_assertion
+tests/fixtures/subfeature_overlap_wired/run_test.sh	24	BRE	q	false	UNINTENDED SUB-FEATURE OVERLAP	literal_assertion
+tests/fixtures/subfeature_overlap_wired/run_test.sh	26	BRE	q	false	CHECK_RESULT subfeature_overlap=FAIL	literal_assertion
+tests/fixtures/subfeature_overlap_wired/run_test.sh	28	BRE	c	false	^CHECK_RESULT subfeature_overlap)	literal_assertion
+tests/fixtures/subfeature_overlap_wired/run_test.sh	31	BRE		false	subfeature_overlap	literal_assertion
+tests/fixtures/subfeature_overlap_wired/run_test.sh	38	BRE	q	false	CHECK_RESULT subfeature_overlap=SKIP	literal_assertion
+tests/fixtures/subfeature_overlap_wired/run_test.sh	40	BRE	qi	true	templates/part_template.scad	literal_assertion
+tests/fixtures/subfeature_overlap_wired/run_test.sh	42	BRE	A1	false	subfeature_overlap	literal_assertion
+tests/fixtures/tessellation_minkowski_sphere/run_test.sh	53	BRE	q	false	^OK:	literal_assertion
+tests/fixtures/topology_cases/run_test.sh	17	BRE	q	false	PASS	literal_assertion
+tests/fixtures/topology_cases/run_test.sh	22	BRE	q	false	SKIP	literal_assertion
+tests/fixtures/topology_cases/run_test.sh	23	BRE	q	false	EXPECTED_THROUGH_HOLES	literal_assertion
+tests/fixtures/topology_cases/run_test.sh	40	BRE	q	false	not watertight	literal_assertion
+tests/fixtures/topology_sealed_hole_fail/run_test.sh	11	BRE	q	false	expected 2	literal_assertion
+tests/fixtures/topology_sealed_hole_fail/run_test.sh	12	BRE	q	false	found 1	literal_assertion
+tests/fixtures/validate_libs_state_and_warning/run_test.sh	17	BRE	q	false	"""libs"":{""BOSL2"":""2.0.750""}"	literal_assertion
+tests/fixtures/validate_libs_state_and_warning/run_test.sh	22	BRE	q	false	^CHECK_RESULT analytic_bounds=FAIL	literal_assertion
+tests/fixtures/validate_libs_state_and_warning/run_test.sh	23	BRE	q	false	warning under --hardwarnings	literal_assertion
+tests/fixtures/validate_libs_state_and_warning/run_test.sh	24	BRE	q	false	WARNING: Ignoring unknown function 'no_such_function'	literal_assertion
+tests/fixtures/validate_libs_state_and_warning/run_test.sh	25	BRE	q	false	an assert() in params.scad failed	literal_assertion
+tests/fixtures/validate_lint_topology_wired/run_test.sh	18	BRE	q	false	^CHECK_RESULT scad_lint=PASS	literal_assertion
+tests/fixtures/validate_lint_topology_wired/run_test.sh	19	BRE	q	false	^CHECK_RESULT topology=PASS	literal_assertion
+tests/fixtures/validate_lint_topology_wired/run_test.sh	23	BRE	q	false	^CHECK_RESULT scad_lint=FAIL	literal_assertion
+tests/fixtures/validate_lint_topology_wired/run_test.sh	24	BRE	q	false	^CHECK_RESULT topology=SKIP	literal_assertion
+tests/fixtures/validate_lint_topology_wired/run_test.sh	28	BRE	q	false	^CHECK_RESULT topology=FAIL	literal_assertion
+tests/fixtures/validate_lint_topology_wired/run_test.sh	32	BRE	q	false	^CHECK_RESULT scad_lint=FAIL	literal_assertion
+tests/fixtures/validate_lint_topology_wired/run_test.sh	33	BRE	q	false	^CHECK_RESULT topology=PASS	literal_assertion
+tests/fixtures/validate_quiet_render_log/run_test.sh	15	BRE	q	false	HELLO_ECHO	literal_assertion
+tests/fixtures/validate_quiet_render_log/run_test.sh	16	BRE	q	false	^CHECK_RESULT render=PASS	literal_assertion
+tests/fixtures/validate_quiet_render_log/run_test.sh	17	BRE	q	false	^CHECK_RESULT dimensions=PASS	literal_assertion
+tests/fixtures/validate_single_file/run_test.sh	20	BRE	q	false	^COVERAGE:	literal_assertion
+tests/fixtures/validate_single_file/run_test.sh	27	BRE	q	false	^CHECK_RESULT dimensions=FAIL	literal_assertion
+tests/fixtures/validate_single_file/run_test.sh	28	BRE	q	false	"""verdict"":""FAIL"""	literal_assertion
+tests/fixtures/validate_single_file/run_test.sh	33	BRE	q	false	ERROR: missing.scad not found	literal_assertion
+tests/genkit/run_all.sh	53	BRE	q	false	^COVERAGE:.* 0 failed, .* 0 inconclusive,	literal_assertion
+tests/genkit/run_all.sh	144	BRE	q	false	^COVERAGE:.* 0 failed, .* 0 inconclusive,	literal_assertion
+tests/genkit/run_all.sh	166	BRE	q	false	^COVERAGE:.* 0 failed, .* 0 inconclusive,	literal_assertion
+tests/genkit/run_all.sh	203	BRE	q	false	^CHECK_RESULT features=FAIL	literal_assertion
+tests/genkit/run_all.sh	219	BRE	q	false	^kit_plate(w = 120,	literal_assertion
+tests/genkit/run_all.sh	226	BRE	q	false	^CHECK_RESULT dimensions=FAIL	literal_assertion

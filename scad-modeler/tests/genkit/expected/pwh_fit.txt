@@ -1,0 +1,1 @@
+ERROR: holes M4 with inset 24.0 do not fit in 80.0×50.0 → 52.5 > 50.0 → reduce inset or enlarge the plate

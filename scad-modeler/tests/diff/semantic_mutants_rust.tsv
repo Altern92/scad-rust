@@ -1,0 +1,53 @@
+# id	checker	Rust source relative to rust/	find	replace	fixture
+plan_missing_decision	check_plan	crates/scad-checks/src/check_plan.rs	(!confirmed).then	confirmed.then	plan_no_decision_fail
+env_gate_missing_openscad_passes	env_gate	crates/scad-checks/src/env_gate.rs	if problems.is_empty() {	if true {	env_gate_missing_openscad
+validation_log_wrong_file	validation_log	crates/scad-checks/src/validation_log.rs	log_dir.join("validation_log.jsonl")	log_dir.join("lost_validation_log.jsonl")	validation_log_records
+assumptions_skip_unresolved	check_assumptions	crates/scad-checks/src/check_assumptions.rs	if unresolved.is_empty() {	if true {	assumptions_critical_open_fail
+service_envelope_accepts_blank	check_service_envelope	crates/scad-checks/src/check_service_envelope.rs	if !blank_fields.is_empty() {	if false {	service_envelope_blank_fail
+rules_trust_scad_echo	check_rules	crates/scad-checks/src/check_rules.rs	line.starts_with("CHECK_RESULT ")	line.contains("CHECK_RESULT ")	rules_ignore_echoed_verdict
+scad_lint_rounded_standard_ignored	check_scad_lint	crates/scad-checks/src/scad_lint.rs	if re.is_match(name) && val != exact && (val - exact).abs() <= 0.02 * exact {	if false {	scad_lint_rounded_standard_fail
+param_context_skips_shared_uses	check_param_context	crates/scad-checks/src/check_param_context.rs	if distinct_contexts.len() < 2 {	if true {	param_context_fail
+margin_accepts_unproven_clearance	check_margin_provenance	crates/scad-checks/src/margin_provenance.rs	if !failures.is_empty() {	if false {	margin_provenance_fail
+dependencies_ignore_affected_parts	check_dependencies	crates/scad-checks/src/dependencies.rs	else if !affected.is_empty() {	else if false {	dependencies_reaches_part
+limits_no_min	check_limits	crates/scad-checks/src/check_limits.rs	if (dir == "max" && *v > *v0 + 1e-9) || (dir == "min" && *v < *v0 - 1e-9) {	if dir == "max" && *v > *v0 + 1e-9 {	limits_lock
+limits_no_step	check_limits	crates/scad-checks/src/check_limits.rs	get(m, "step_deg"),	None,	p27_limits
+limits_no_default_for	check_limits	crates/scad-checks/src/check_limits.rs	else if let Some(base) = default_for(k, &locked)	else if let Some(base) = None::<f64>	p27_limits
+limits_force_dir_negzero	check_limits	crates/scad-checks/src/check_limits.rs	json!((((x / mag) * 1e6).round_ties_even() / 1e6) + 0.0)	json!(((x / mag) * 1e6).round_ties_even() / 1e6)	p27_limits
+limits_no_drivers	check_limits	crates/scad-checks/src/check_limits.rs	Some(&Value::Array(driver_values)),	None,	p27_limits
+acceptance_ignores_modified_spec	acceptance	crates/scad-checks/src/acceptance.rs	if lock.get("sha256").and_then(Value::as_str) != Some(&hash) {	if false {	acceptance_lock
+incidents_ignore_id_format	incidents	crates/scad-checks/src/incidents.rs	if !ids.is_match(id) {	if false && !ids.is_match(id) {	incidents_document
+incidents_ignore_duplicates	incidents	crates/scad-checks/src/incidents.rs	if !seen.insert(id.to_owned()) {	if false && !seen.insert(id.to_owned()) {	incidents_document
+bore_candidates_ignore_cut_polarity	bore_candidates	crates/scad-checks/src/bore_candidates.rs	cut ^ (index > 0)	cut ^ (index == 0)	bore_candidates
+bore_candidates_no_inset	bore_candidates	crates/scad-checks/src/bore_candidates.rs	let inset = 0.05_f64.min(height / 4.0);	let inset = 0.0;	bore_candidates
+bore_candidates_count_taper	bore_candidates	crates/scad-checks/src/bore_candidates.rs	if (radius - numeric(&node.args, "r2")?).abs() > 1e-9 {	if false {	bore_candidates_taper
+joint_graph_no_retention_reason	check_joint_graph	crates/scad-checks/src/check_joint_graph.rs	if no_joint.is_match(&src) || no_retention.is_match(&src) {	if no_joint.is_match(&src) {	retention
+stackup_worst_band_sum	check_stackup	crates/scad-checks/src/check_stackup.rs	width += span;	width += span / 2.0;	stackup_chain
+stackup_sign_ignored	check_stackup	crates/scad-checks/src/check_stackup.rs	gap += sign * mid;	gap += mid;	stackup_chain
+stackup_iso_no_shift	check_stackup	crates/scad-checks/src/check_stackup.rs	Ok((nominal + (lower + upper) / 2.0, (upper - lower) / 2.0))	Ok((nominal, (upper - lower) / 2.0))	stackup_chain
+stackup_rss_always	check_stackup	crates/scad-checks/src/check_stackup.rs	if judge_rss {	if false {	stackup_chain
+stackup_max_unchecked	check_stackup	crates/scad-checks/src/check_stackup.rs	if let Some(max) = max.filter(|value| high > value + EPS) {	if let Some(max) = max.filter(|_| false) {	stackup_chain
+stl_extent_only_initial_vertex	stl_extent	crates/scad-checks/src/stl_extent.rs	for vertex in record[12..48].as_chunks::<12>().0 {	for vertex in &record[12..48].as_chunks::<12>().0[..1] {	stl_extent_encodings
+dims_two_sided	check_dimensions	crates/scad-checks/src/dimensions.rs	            over[i]	            tolerances[i]	p27_features_dims
+dims_no_offset_allowance	check_dimensions	crates/scad-checks/src/dimensions.rs	if !flat && uses_offset_delta(scad, &mut Vec::new()) {	if false && !flat && uses_offset_delta(scad, &mut Vec::new()) {	p27_features_dims
+topology_ignore_genus	check_topology	crates/scad-checks/src/check_topology.rs	let count = (2 * topology.split_count as i64 - topology.euler_number).div_euclid(2);	let count = 0;	topology_sealed_hole_fail
+connectivity_default_body_count_wrong	check_connectivity	crates/scad-checks/src/check_connectivity.rs	declared(&text, &EXPECTED_BODIES, "1")	declared(&text, &EXPECTED_BODIES, "5")	connectivity_disconnected_fail
+proportions_ignore_tolerance	check_proportions	crates/scad-checks/src/check_proportions.rs	if (ratio - value).abs() <= tolerance {	if (ratio - value).abs() <= tolerance + 100.0 {	organic_checks
+sensitivity_ignore_unchanged_geometry	check_sensitivity	crates/scad-checks/src/check_sensitivity.rs	.all(|(x, y)| (x - y).abs() <= 1e-6 * y.abs().max(1.0))	.all(|(x, y)| (x - y).abs() < 0.0)	sensitivity
+features_pin_as_hole	check_features	crates/scad-checks/src/check_features.rs	if depth % 2 == 0 {	if false {	p27_features_dims
+silhouette_ignore_threshold	check_silhouette	crates/scad-checks/src/check_silhouette.rs	if score >= decl.threshold {	if score + 1.0 >= decl.threshold {	organic_checks
+bore_missed_blockage	check_bore_reachability	crates/scad-checks/src/bore_reachability.rs	if strictly_inside(containment, query, point)? {	if false {	bore_reachability_sealed_fail
+attachment_only_name	check_attachment	crates/scad-checks/src/attachment.rs	let inside = index.contains(entry.point);	let inside = index.contains(entry.point) || entry.point[0].is_finite();	attachment_missing_fail
+subfeature_ignore_overlap	check_subfeature_overlap	crates/scad-checks/src/subfeature_overlap.rs	if volume <= max_overlap {	if volume <= max_overlap + 1e9 {	subfeature_overlap_fail
+strength_no_wall	check_strength	crates/scad-checks/src/strength.rs	if !solid(from + length / 2.0, drill / 2.0 + wall)? {	if false && !solid(from + length / 2.0, drill / 2.0 + wall)? {	strength_gates
+strength_depth_L	check_strength	crates/scad-checks/src/strength.rs	*depth < length + 1.0 - 0.05	*depth < length - 0.05	strength_gates
+strength_no_z	check_strength	crates/scad-checks/src/strength.rs	let z_dir = dot(axis, case.up).abs() >= 30_f64.to_radians().cos();	let z_dir = dot(axis, case.up).abs() > 2.0;	strength_gates
+strength_union	check_strength	crates/scad-checks/src/strength.rs	let loaded = std::slice::from_ref(selected);	let loaded = &candidates[..];	strength_single_piece
+strength_mx_only	check_strength	crates/scad-checks/src/strength.rs	let my = dot(moment, plane.v);	let my = 0.0;	p27_strength
+strength_my_only	check_strength	crates/scad-checks/src/strength.rs	let mx = dot(moment, plane.u);	let mx = 0.0_f64;	p27_strength
+strength_grid_depth	check_strength	crates/scad-checks/src/strength.rs	while hi - lo > 0.01 {	while hi - lo > 0.3 {	p27_strength
+collisions_touch_missed	check_collisions	crates/scad-checks/src/collisions.rs	Ok(distance) if distance <= touch_tolerance	Ok(distance) if distance < 0.0	collisions_candidate_touch
+relations_ignore_symmetry	check_relations	crates/scad-checks/src/check_relations.rs	if dev > tol {	if dev > tol + 1e9 {	relations_declared
+fits_ignore_clearance_mismatch	check_fits	crates/scad-checks/src/check_fits.rs	(c - want).abs() > tol	false	fits
+fits_strict_near_warn_label	check_fits	crates/scad-checks/src/check_fits.rs	if options.strict { "FAIL" } else { "WARN" }	"WARN"	fits
+geometry_no_cap	check_joint_graph	crates/scad-checks/src/check_joint_graph.rs	} else if gap > MAX_GAP_MM {	} else if gap > 1e9 {	contact_geometry
+printability_ignore_thin_wall	check_printability	crates/scad-checks/src/printability.rs	if below > 0 {	if false {	printability_wall_fail

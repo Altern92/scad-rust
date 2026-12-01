@@ -1,0 +1,55 @@
+{
+  "_comment": "Joint declarations for check_collisions.py and motion_sweep.py. Part names are matched case-insensitively as substrings of each STL's basename, so 'bearing_608' matches 'build/bearing_608.stl'. Delete this _comment and replace the examples. The older bare-list form (contacts only, no motion) is still accepted.",
+  "static": ["frame", "home_sensor"],
+  "_static_comment": "P21: once 'static' exists, every STL must be named by a driver ('part' or a group 'parts': [...]) or listed here, else motion_sweep FAILs before sweeping. A machine axis is one driver with \"parts\": [every part it carries]; parts within one group are not checked against each other.",
+
+  "contacts": [
+    {
+      "_comment": "Declaring a pair licenses the interference you state -- not any interference. An overlap outside the range fails, and so does a declared press fit whose parts do not touch. Declared pairs are also exempt from the motion sweep, since they are meant to stay in contact. A pair within range is ALSO required to touch in exactly one contiguous region by default -- a legitimate contact plus an unrelated structural collision can otherwise hide behind the same declared range (INCIDENTS.md, 2026-08-19). Add \"multi_region_ok\": true only for a joint that genuinely touches in several places on purpose (e.g. a splined shaft) -- but that only bounds the COUNT of regions, not WHERE they are; for a stronger authorization, also declare \"expected_bounds\" (assembly-space bounding box every detected region must fall inside, added 2026-08-21) and/or \"forbidden_regions\" (list of boxes a contact must NEVER touch, added 2026-08-21 -- the negative complement of expected_bounds, useful when the legitimate zone is awkward to bound tightly but a specific nearby feature must stay untouched). \"derivation\" is REQUIRED whenever expected_interference_mm is declared -- a non-empty trace back to the source parameters/formula this range came from, not a hand-typed guess (INCIDENTS.md, 2026-08-21).",
+      "pair": ["housing_bore", "bearing_608"],
+      "joint_type": "press_fit",
+      "expected_interference_mm": [0.05, 0.15],
+      "derivation": "bearing_608 OD 22.0mm nominal (catalogue), housing_bore modeled at 21.9mm -- 0.05-0.15mm radial interference per the shaft-fit table in references/hardware.md"
+    },
+    {
+      "pair": ["lid", "body"],
+      "joint_type": "touching",
+      "expected_interference_mm": [0.0, 0.0],
+      "derivation": "lid and body share a nominal mating face at the same Z in layout.scad -- zero interference by construction, not measured"
+    },
+    {
+      "pair": ["bracket", "housing"],
+      "joint_type": "press_fit",
+      "expected_interference_mm": [0.05, 0.15],
+      "forbidden_regions": [[[55.0, 0.0, 0.0], [61.0, 10.0, 10.0]]],
+      "derivation": "press-fit boss only -- forbidden_regions excludes the adjacent mounting-tab zone at X=[55,61], which must never bear contact load per calculations.md section 5"
+    }
+  ],
+
+  "motion": [
+    {
+      "_comment": "'ratio' is this part's motion per unit of the sweep parameter. Meshing external gears turn OPPOSITE ways, so one ratio is negative -- getting that sign wrong is the easy mistake and produces a sweep that proves nothing. Give 'teeth' on every revolute driver and the sweep collapses to one tooth pitch; omit it to force the full range.",
+      "id": "gear_train",
+      "drivers": [
+        {"part": "gear_1", "type": "revolute",
+         "axis": [0, 0, 1], "origin": [0, 0, 0], "ratio": 1.0, "teeth": 20},
+        {"part": "gear_2", "type": "revolute",
+         "axis": [0, 0, 1], "origin": [45, 0, 0], "ratio": -0.5, "teeth": 40}
+      ],
+      "range_deg": [0, 360],
+      "step_deg": 2.0,
+      "min_clearance_mm": 0.3
+    },
+    {
+      "_comment": "For a prismatic driver, 'ratio' is millimetres per unit of the sweep parameter, so range_deg [0, 100] with ratio 0.5 travels 50 mm.",
+      "id": "drawer_slide",
+      "drivers": [
+        {"part": "slider", "type": "prismatic",
+         "axis": [1, 0, 0], "ratio": 0.5}
+      ],
+      "range_deg": [0, 100],
+      "step_deg": 1.0,
+      "min_clearance_mm": 0.4
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+module	assert	mutant	expected
+boss	1	boss_wall	ERROR: wall 1.25 mm → 1.25 < 1.5 mm → reduce d_bore to 21.0 or increase d_out
+boss	2	boss_bore	ERROR: bore Ø1.0 mm → 1.0 < 2.0 mm → increase d_bore to 2.0
+boss	3	boss_h	ERROR: boss 1.0 mm → 1.0 < 2.0 mm → increase h to 2.0
+box	1	box_wall	ERROR: wall 1.0 mm → 1.0 < 1.2 mm (FDM minimum) → increase wall to 1.2
+box	2	box_fit	ERROR: walls 60.0×2 do not fit 120.0×80.0 → 120.0 ≥ 80.0 → enlarge the box or reduce wall
+box	3	box_floor	ERROR: floor 50.0 mm → must be 1.2 ≤ floor < h=40.0 → set floor between 1.2 and 40.0
+box	4	box_corner_r	ERROR: corner_r 50.0 does not fit in 120.0×80.0 → 100.0 ≥ 80.0 → reduce corner_r
+bracket_l	1	br_hole_unknown	ERROR: hole M7 unknown designation → use M3, M4, M5, M6 or Ø mm → change hole
+bracket_l	2	br_t	ERROR: L bracket thickness 2.0 mm → 2.0 < 2.5 mm → will not carry the load; increase t to 2.5
+bracket_l	3	br_h	ERROR: vertical part 5.0 mm → 5.0 ≤ 6.0 mm → too low for 4.0 mm thickness; increase h to 6.0
+bracket_l	4	br_hole_fit	ERROR: hole Ø5.5 does not fit 8.0×8.0 with 2.0 mm wall → 9.5 > 8.0 → enlarge the bracket or reduce hole
+bracket_l	5	br_v_hole	ERROR: vertical flange hole Ø5.5 does not fit h=10.0 → need h ≥ 13.5 → increase h or reduce hole
+hole_pattern	1	hp_hole_unknown	ERROR: hole M7 unknown designation → use M3, M4, M5, M6 or Ø mm → change hole
+hole_pattern	2	hp_grid	ERROR: grid 1×1 → 1 < 2 → a grid needs at least 2 holes; increase nx or ny
+hole_pattern	3	hp_dx	ERROR: pitch dx 5.0 mm → 5.0 < Ø3.4+4.0 → increase dx to 7.4
+hole_pattern	4	hp_dy	ERROR: pitch dy 5.0 mm → 5.0 < Ø3.4+4.0 → increase dy to 7.4
+hole_pattern	5	hp_hole_big	ERROR: hole Ø6.6 too large for grid 11.0×22.0 → 6.6 > 5.5 → reduce hole or increase the pitches
+lid	1	lid_clearance	ERROR: clearance 0.05 mm → 0.05 < 0.15 mm → FDM parts will not fit together; increase clearance to 0.15
+lid	2	lid_lip	ERROR: lip 0.5 mm → 0.5 < 1.0 mm → lid will not hold; increase lip to 1.0
+lid	3	lid_t	ERROR: lid thickness 1.0 mm → 1.0 < 1.6 mm → increase t to 1.6
+lid	4	lid_wall	ERROR: wall 0.3 mm too thin for clearance 0.2 mm → 0.3 ≤ 0.4 → increase wall or reduce clearance
+lid	5	lid_lip_fit	ERROR: lip 59.6×19.6 too small for walls 30.0×2 → enlarge the lid or reduce wall
+lid	6	lid_corner_r	ERROR: corner_r 50.0 does not fit in 120.0×80.0 → 100.0 ≥ 80.0 → reduce corner_r
+lid	7	lid_hole_range	ERROR: hole M6 = Ø6.6 mm → supported 3.0–6.5 mm → use M3..M6
+lid	8	lid_inset	ERROR: lid inset 4.0 mm leaves 1.75 mm wall → 1.75 < 2.0 mm → increase inset to 4.25
+lid	9	lid_hole_fit	ERROR: lid holes with inset 45.0 do not fit in 120.0×80.0 → 94.5 > 80.0 → reduce inset or enlarge the lid
+plate	1	plate_t	ERROR: thickness 1.0 mm → 1.0 < 1.2 mm (FDM minimum) → increase t to 1.2
+plate	2	plate_corner_r	ERROR: corner_r 50.0 too large for 120.0×80.0 plate → 100.0 ≥ 80.0 → increase width or reduce corner_r
+plate	3	plate_chamfer	ERROR: chamfer 6.0 mm → must be 0 ≤ chamfer < t=6.0 → reduce chamfer or increase t
+plate_with_holes	1	pwh_hole_unknown	ERROR: hole M7 unknown designation → use M3, M4, M5, M6 or Ø mm → change hole
+plate_with_holes	2	pwh_range	ERROR: hole M6 = Ø6.6 mm → 6.6 < 3.0 or > 6.5 mm → use M3..M6
+plate_with_holes	3	pwh_inset	ERROR: inset 4.0 mm leaves 1.75 mm wall → 1.75 < 2.0 mm → increase inset to 4.25
+plate_with_holes	4	pwh_fit	ERROR: holes M4 with inset 24.0 do not fit in 80.0×50.0 → 52.5 > 50.0 → reduce inset or enlarge the plate
+plate_with_holes	5	pwh_t	ERROR: thickness 1.0 mm → 1.0 < 1.2 mm (FDM minimum) → increase t to 1.2
+plate_with_holes	6	pwh_corner_r	ERROR: corner_r 30.0 too large for 80.0×50.0 plate → 60.0 ≥ 50.0 → increase width or reduce corner_r
+snap_hook	1	sh_beam_t	ERROR: beam 1.0 mm → 1.0 < 1.2 mm → increase beam_t to 1.2
+snap_hook	2	sh_undercut	ERROR: undercut 1.0 mm → 1.0 > 0.54 (30 % of beam) → reduce undercut to 0.54 or increase beam_t
+snap_hook	3	sh_hook_h	ERROR: hook_h 0.5 mm → 0.5 < undercut + 0.5 = 1.0 mm → increase hook_h to 1.0
+snap_hook	4	sh_beam_l	ERROR: beam too short 5.0 mm → 5.0 < 4×1.8 = 7.2 mm → will have no spring; increase beam_l
+snap_hook	5	sh_hook_l	ERROR: hook_h 25.0 mm → 25.0 ≥ beam_l=20.0 mm → increase beam_l or reduce hook_h

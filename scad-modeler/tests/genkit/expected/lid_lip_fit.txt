@@ -1,0 +1,1 @@
+ERROR: lip 59.6×19.6 too small for walls 30.0×2 → enlarge the lid or reduce wall

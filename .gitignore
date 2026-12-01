@@ -1,0 +1,6 @@
+/scad-modeler/bin/
+/scad-modeler/rust/target/
+/scad-modeler/tests/diff/report/
+__pycache__/
+*.pyc
+.DS_Store

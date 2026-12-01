@@ -1,0 +1,26 @@
+radius	fn	fa	fs	observed_fragments	oracle_fragments	status	openscad_version
+0.10000000000000001	0	12	2	5	5	match	OpenSCAD version 2026.10.11
+0.10000000000000001	12	12	2	12	12	match	OpenSCAD version 2026.10.11
+0.10000000000000001	24	12	2	24	24	match	OpenSCAD version 2026.10.11
+0.10000000000000001	0	6	1	5	5	match	OpenSCAD version 2026.10.11
+0.10000000000000001	0	30	5	5	5	match	OpenSCAD version 2026.10.11
+0.5	0	12	2	5	5	match	OpenSCAD version 2026.10.11
+0.5	12	12	2	12	12	match	OpenSCAD version 2026.10.11
+0.5	24	12	2	24	24	match	OpenSCAD version 2026.10.11
+0.5	0	6	1	5	5	match	OpenSCAD version 2026.10.11
+0.5	0	30	5	5	5	match	OpenSCAD version 2026.10.11
+1	0	12	2	5	5	match	OpenSCAD version 2026.10.11
+1	12	12	2	12	12	match	OpenSCAD version 2026.10.11
+1	24	12	2	24	24	match	OpenSCAD version 2026.10.11
+1	0	6	1	7	7	match	OpenSCAD version 2026.10.11
+1	0	30	5	5	5	match	OpenSCAD version 2026.10.11
+2	0	12	2	7	7	match	OpenSCAD version 2026.10.11
+2	12	12	2	12	12	match	OpenSCAD version 2026.10.11
+2	24	12	2	24	24	match	OpenSCAD version 2026.10.11
+2	0	6	1	13	13	match	OpenSCAD version 2026.10.11
+2	0	30	5	5	5	match	OpenSCAD version 2026.10.11
+5	0	12	2	16	16	match	OpenSCAD version 2026.10.11
+5	12	12	2	12	12	match	OpenSCAD version 2026.10.11
+5	24	12	2	24	24	match	OpenSCAD version 2026.10.11
+5	0	6	1	32	32	match	OpenSCAD version 2026.10.11
+5	0	30	5	7	7	match	OpenSCAD version 2026.10.11

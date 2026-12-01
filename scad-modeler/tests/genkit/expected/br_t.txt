@@ -1,0 +1,1 @@
+ERROR: L bracket thickness 2.0 mm → 2.0 < 2.5 mm → will not carry the load; increase t to 2.5

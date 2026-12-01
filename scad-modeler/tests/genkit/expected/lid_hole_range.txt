@@ -1,0 +1,1 @@
+ERROR: hole M6 = Ø6.6 mm → supported 3.0–6.5 mm → use M3..M6

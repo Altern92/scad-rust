@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "kind": "plate_with_holes",
+  "params": { "w": 80, "d": 50, "t": 6, "hole": "M4", "inset": 8, "corner_r": 5 },
+  "assumptions": ["plate mounts to an MDF board, load ~2 kg"],
+  "source": { "brief": "under-shelf bracket 80x50, 4 M4 holes", "date": "2026-11-01" }
+}

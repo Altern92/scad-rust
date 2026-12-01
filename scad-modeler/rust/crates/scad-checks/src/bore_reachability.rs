@@ -1,0 +1,592 @@
+use scad_core::{ExitMap, Outcome, Verdict};
+use scad_mesh::{
+    Containment, Mesh, Point,
+    query::{QueryMesh, QueryPose},
+};
+use serde_json::Value;
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub const EXIT_MAP: ExitMap = ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: None,
+    usage: 4,
+    extra: &[],
+};
+
+#[derive(Clone, Debug)]
+struct Bore {
+    name: Value,
+    part: String,
+    start: Point,
+    end: Point,
+    step_mm: f64,
+    diameter: Option<f64>,
+}
+
+fn python_string(value: &Value) -> String {
+    match value {
+        Value::Null => "None".to_owned(),
+        Value::Bool(value) => {
+            if *value {
+                "True".to_owned()
+            } else {
+                "False".to_owned()
+            }
+        }
+        Value::Number(value) => value.to_string(),
+        Value::String(value) => value.clone(),
+        Value::Array(_) | Value::Object(_) => python_repr(value),
+    }
+}
+
+fn python_repr(value: &Value) -> String {
+    match value {
+        Value::Null => "None".to_owned(),
+        Value::Bool(value) => {
+            if *value {
+                "True".to_owned()
+            } else {
+                "False".to_owned()
+            }
+        }
+        Value::Number(value) => value.to_string(),
+        Value::String(value) => {
+            let escaped = value.replace('\\', "\\\\").replace('\'', "\\'");
+            format!("'{escaped}'")
+        }
+        Value::Array(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(python_repr)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Object(values) => format!(
+            "{{{}}}",
+            values
+                .iter()
+                .map(|(key, value)| format!(
+                    "{}: {}",
+                    python_repr(&Value::String(key.clone())),
+                    python_repr(value)
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+fn usage(message: String) -> Outcome {
+    Outcome::new(Verdict::Usage(message.clone()), Vec::new()).with_stderr(vec![message])
+}
+
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(value) => value.as_f64(),
+        Value::String(value) => value.parse().ok(),
+        Value::Bool(value) => Some(if *value { 1.0 } else { 0.0 }),
+        _ => None,
+    }
+}
+
+fn point(value: &Value) -> Option<Point> {
+    let values = value.as_array()?;
+    if values.len() != 3 {
+        return None;
+    }
+    Some([
+        number(&values[0])?,
+        number(&values[1])?,
+        number(&values[2])?,
+    ])
+}
+
+fn parse_bores(path: &Path) -> Result<Vec<Bore>, Box<Outcome>> {
+    let data = match fs::read_to_string(path) {
+        Ok(data) => data,
+        Err(error) => {
+            let message = if error.kind() == std::io::ErrorKind::NotFound {
+                format!(
+                    "ERROR: cannot read bores file {}: [Errno 2] No such file or directory: '{}'",
+                    path.display(),
+                    path.display()
+                )
+            } else {
+                format!("ERROR: cannot read bores file {}: {error}", path.display())
+            };
+            return Err(Box::new(usage(message)));
+        }
+    };
+    let mut value: Value = match serde_json::from_str(&data) {
+        Ok(value) => value,
+        Err(error) => {
+            let message = if data.trim().is_empty() {
+                format!(
+                    "ERROR: cannot read bores file {}: Expecting value: line 1 column 1 (char 0)",
+                    path.display()
+                )
+            } else if error.to_string().starts_with("expected ident at ") {
+                let line_start = data
+                    .split_inclusive('\n')
+                    .take(error.line().saturating_sub(1))
+                    .map(str::len)
+                    .sum::<usize>();
+                let byte_offset = line_start
+                    .saturating_add(error.column().saturating_sub(2))
+                    .min(data.len());
+                let prefix = &data[..byte_offset];
+                let char_offset = prefix.chars().count();
+                let column = prefix
+                    .rsplit('\n')
+                    .next()
+                    .map_or(1, |line| line.chars().count() + 1);
+                format!(
+                    "ERROR: cannot read bores file {}: Expecting value: line {} column {} (char {})",
+                    path.display(),
+                    error.line(),
+                    column,
+                    char_offset
+                )
+            } else {
+                format!(
+                    "ERROR: cannot read bores file {}: {}",
+                    path.display(),
+                    error
+                )
+            };
+            return Err(Box::new(usage(message)));
+        }
+    };
+    if let Value::Object(map) = &value {
+        value = map
+            .get("bores")
+            .cloned()
+            .unwrap_or_else(|| Value::Array(Vec::new()));
+    }
+    let entries = match value {
+        Value::Array(entries) => entries,
+        _ => {
+            return Err(Box::new(usage(format!(
+                "ERROR: {} must contain a JSON list of bore entries, or an object with a \"bores\" list.",
+                path.display()
+            ))));
+        }
+    };
+    let mut bores = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let fields = match &entry {
+            Value::Object(fields) => fields,
+            _ => {
+                return Err(Box::new(usage(format!(
+                    "ERROR: bore entry must be an object: {}",
+                    python_repr(&entry)
+                ))));
+            }
+        };
+        let required = ["name", "part", "start", "end"];
+        let missing: Vec<_> = required
+            .iter()
+            .filter(|field| !fields.contains_key(**field))
+            .copied()
+            .collect();
+        if !missing.is_empty() {
+            let fields = missing
+                .iter()
+                .map(|field| format!("'{field}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(Box::new(usage(format!(
+                "ERROR: bore entry missing [{fields}]: {}",
+                python_repr(&entry)
+            ))));
+        }
+        let start_value = &fields["start"];
+        let end_value = &fields["end"];
+        let (Some(start_values), Some(end_values)) = (start_value.as_array(), end_value.as_array())
+        else {
+            return Err(Box::new(usage(format!(
+                "ERROR: bore '{}' start/end must be [x,y,z]: {}",
+                python_string(&fields["name"]),
+                python_repr(&entry)
+            ))));
+        };
+        if start_values.len() != 3 || end_values.len() != 3 {
+            return Err(Box::new(usage(format!(
+                "ERROR: bore '{}' start/end must be [x,y,z]: {}",
+                python_string(&fields["name"]),
+                python_repr(&entry)
+            ))));
+        }
+        let (Some(start), Some(end)) = (point(start_value), point(end_value)) else {
+            return Err(Box::new(usage(format!(
+                "ERROR: bore '{}' start/end must be [x,y,z]: {}",
+                python_string(&fields["name"]),
+                python_repr(&entry)
+            ))));
+        };
+        let step_mm = fields.get("step_mm").and_then(number).unwrap_or(0.25);
+        bores.push(Bore {
+            name: fields["name"].clone(),
+            part: python_string(&fields["part"]),
+            start,
+            end,
+            step_mm,
+            diameter: fields.get("diameter").and_then(number),
+        });
+    }
+    Ok(bores)
+}
+
+fn stl_part_name(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_lowercase()
+}
+
+fn match_part<'a>(bores: &'a [Bore], stl_path: &Path) -> Vec<&'a Bore> {
+    let base = stl_part_name(stl_path);
+    bores
+        .iter()
+        .filter(|bore| bore.part.to_lowercase() == base)
+        .collect()
+}
+
+fn sample_axis(start: Point, end: Point, step_mm: f64) -> Vec<Point> {
+    let delta = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
+    let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+    if length == 0.0 {
+        return vec![start];
+    }
+    let count = ((length / step_mm) as usize + 1).max(2);
+    let intervals = (count - 1) as f64;
+    let increment = [
+        delta[0] / intervals,
+        delta[1] / intervals,
+        delta[2] / intervals,
+    ];
+    (0..count)
+        .map(|index| {
+            if index + 1 == count {
+                end
+            } else {
+                let index = index as f64;
+                [
+                    start[0] + increment[0] * index,
+                    start[1] + increment[1] * index,
+                    start[2] + increment[2] * index,
+                ]
+            }
+        })
+        .collect()
+}
+
+const SURFACE_TOLERANCE_MM: f64 = 1e-8;
+
+fn strictly_inside(
+    containment: &Containment,
+    query: &QueryMesh,
+    point: Point,
+) -> Result<bool, String> {
+    if !containment.contains(point) {
+        return Ok(false);
+    }
+    let closest = query
+        .closest_point(&QueryPose::identity(), point, false, None)
+        .map_err(|error| error.to_string())?;
+    let Some(closest) = closest else {
+        return Ok(true);
+    };
+    let distance = (0..3)
+        .map(|axis| (point[axis] - closest.point[axis]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    Ok(distance > SURFACE_TOLERANCE_MM)
+}
+
+fn blocked_points(
+    containment: &Containment,
+    query: &QueryMesh,
+    start: Point,
+    end: Point,
+    step_mm: f64,
+) -> Result<(usize, usize, Option<Point>), String> {
+    let samples = sample_axis(start, end, step_mm);
+    let mut blocked = Vec::new();
+    for point in samples.iter().copied() {
+        if strictly_inside(containment, query, point)? {
+            blocked.push(point);
+        }
+    }
+    Ok((blocked.len(), samples.len(), blocked.first().copied()))
+}
+
+fn axis_direction(start: Point, end: Point) -> (f64, Point) {
+    let delta = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
+    let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+    if length == 0.0 {
+        (length, [0.0, 0.0, 1.0])
+    } else {
+        (
+            length,
+            [delta[0] / length, delta[1] / length, delta[2] / length],
+        )
+    }
+}
+
+fn first_ray_hit(
+    query: &QueryMesh,
+    origin: Point,
+    direction: Point,
+    length: f64,
+) -> Result<Option<Point>, String> {
+    let hit = query
+        .cast_ray(&QueryPose::identity(), origin, direction, length)
+        .map_err(|error| error.to_string())?;
+    Ok(hit.filter(|hit| hit.distance < length).map(|hit| hit.point))
+}
+
+fn cross(a: Point, b: Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn normalize(vector: Point) -> Point {
+    let length = (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt();
+    [vector[0] / length, vector[1] / length, vector[2] / length]
+}
+
+fn ring_origins(start: Point, direction: Point, radius: f64) -> [Point; 16] {
+    let reference = if direction[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let a = normalize(cross(direction, reference));
+    let b = cross(direction, a);
+    std::array::from_fn(|index| {
+        let angle = std::f64::consts::TAU * index as f64 / 16.0;
+        [
+            start[0] + radius * (angle.cos() * a[0] + angle.sin() * b[0]),
+            start[1] + radius * (angle.cos() * a[1] + angle.sin() * b[1]),
+            start[2] + radius * (angle.cos() * a[2] + angle.sin() * b[2]),
+        ]
+    })
+}
+
+fn ring_hits(
+    query: &QueryMesh,
+    start: Point,
+    direction: Point,
+    radius: f64,
+    length: f64,
+) -> Result<bool, String> {
+    for origin in ring_origins(start, direction, radius) {
+        if first_ray_hit(query, origin, direction, length)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn python_g(value: f64) -> String {
+    let mut formatted = format!("{value:.6}");
+    while formatted.contains('.') && formatted.ends_with('0') {
+        formatted.pop();
+    }
+    if formatted.ends_with('.') {
+        formatted.pop();
+    }
+    formatted
+}
+
+pub fn run(bores_path: &Path, stls: &[PathBuf]) -> Outcome {
+    if stls.is_empty() {
+        return usage("Need at least 1 STL file to check.".to_owned());
+    }
+    let bores = match parse_bores(bores_path) {
+        Ok(bores) => bores,
+        Err(outcome) => return *outcome,
+    };
+    if bores.is_empty() {
+        return usage(format!(
+            "ERROR: {} declares no bores.",
+            bores_path.display()
+        ));
+    }
+
+    let mut failures = Vec::new();
+    let mut notes = Vec::new();
+    let mut checked = 0;
+    let mut matched_names = HashSet::new();
+    for stl_path in stls {
+        let entries = match_part(&bores, stl_path);
+        if entries.is_empty() {
+            continue;
+        }
+        let mesh: Mesh = match scad_mesh::load(stl_path) {
+            Ok(mesh) => mesh,
+            Err(error) => {
+                return usage(format!(
+                    "ERROR: cannot load {}: {error}",
+                    stl_path.display()
+                ));
+            }
+        };
+        if mesh.faces.is_empty() {
+            return usage(format!(
+                "ERROR: {} contains no geometry.",
+                stl_path.display()
+            ));
+        }
+        if !mesh.topology().is_watertight {
+            return usage(format!(
+                "ERROR: {} is not watertight -- containment results for it are unreliable.",
+                stl_path.display()
+            ));
+        }
+        let Some(containment) = Containment::new(&mesh) else {
+            return usage(format!(
+                "ERROR: {} contains no geometry.",
+                stl_path.display()
+            ));
+        };
+        let query = match QueryMesh::new(&mesh) {
+            Ok(query) => query,
+            Err(error) => {
+                return usage(format!(
+                    "ERROR: cannot query mesh {}: {error}",
+                    stl_path.display()
+                ));
+            }
+        };
+        for bore in entries {
+            let name = python_string(&bore.name);
+            matched_names.insert(name.clone());
+            let (mut blocked, total, mut first) =
+                match blocked_points(&containment, &query, bore.start, bore.end, bore.step_mm) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        return usage(format!(
+                            "ERROR: cannot query mesh {}: {error}",
+                            stl_path.display()
+                        ));
+                    }
+                };
+            checked += 1;
+            let (length, direction) = axis_direction(bore.start, bore.end);
+            if blocked == 0 && length > 0.0 {
+                first = match first_ray_hit(&query, bore.start, direction, length) {
+                    Ok(point) => point,
+                    Err(error) => {
+                        return usage(format!(
+                            "ERROR: cannot query mesh {}: {error}",
+                            stl_path.display()
+                        ));
+                    }
+                };
+                if first.is_some() {
+                    blocked = 1;
+                }
+            }
+            if bore.diameter.is_none() {
+                notes.push(format!(
+                    "NOTE: '{name}' has no \"diameter\" -- only its centreline is checked; a pinhole would pass"
+                ));
+            } else if blocked == 0 && length > 0.0 {
+                let diameter = bore.diameter.unwrap_or_default();
+                let radius = diameter / 2.0;
+                match ring_hits(&query, bore.start, direction, radius - 0.01, length) {
+                    Ok(true) => {
+                        failures.push(format!(
+                            "BLOCKED: '{name}' in {} -- narrower than the declared diameter {}: a ray at radius {} mm from the axis hits material before the seat",
+                            stl_path.file_name().and_then(|value| value.to_str()).unwrap_or_default(),
+                            python_g(diameter),
+                            python_g(radius)
+                        ));
+                        continue;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        return usage(format!(
+                            "ERROR: cannot query mesh {}: {error}",
+                            stl_path.display()
+                        ));
+                    }
+                }
+            }
+            if let Some(first) = first {
+                failures.push(format!(
+                    "BLOCKED: '{name}' in {} -- {blocked}/{total} sampled points along the bore axis are inside solid material, first at ({:.2}, {:.2}, {:.2})",
+                    stl_path.file_name().and_then(|value| value.to_str()).unwrap_or_default(),
+                    first[0], first[1], first[2]
+                ));
+            }
+        }
+    }
+
+    let unmatched: Vec<_> = bores
+        .iter()
+        .map(|bore| python_string(&bore.name))
+        .filter(|name| !matched_names.contains(name))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if !unmatched.is_empty() {
+        let mut unmatched = unmatched;
+        unmatched.sort();
+        return usage(format!(
+            "ERROR: no input STL matched these declared bores' \"part\": [{}]",
+            unmatched
+                .iter()
+                .map(|name| format!("'{name}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if !failures.is_empty() {
+        let mut lines = notes;
+        lines.push("FAIL:".to_owned());
+        lines.extend(
+            failures
+                .into_iter()
+                .map(|failure| format!("  - {failure} -- Hint: extend the bore/pocket geometry in the part's .scad so material is removed along the whole declared path (or correct the bore's start/end in bores.json)")),
+        );
+        lines.push(
+            "Fix at the source -- extend the bore/pocket geometry so material is actually removed along the whole declared path. Do not shorten the declared 'end' just to make this pass; 'end' is the real seat position the bearing/shaft/fastener needs to reach.".to_owned(),
+        );
+        return Outcome::new(Verdict::Fail, lines);
+    }
+    notes.push(format!(
+        "OK: {checked} declared bore(s) clear along their full path."
+    ));
+    Outcome::new(Verdict::Pass, notes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bore_reachability_missing_stls_returns_usage() {
+        let result = run(Path::new("bores.json"), &[]);
+        assert!(matches!(result.verdict, Verdict::Usage(_)));
+    }
+
+    #[test]
+    fn bore_reachability_samples_zero_length_once() {
+        assert_eq!(
+            sample_axis([1.0, 2.0, 3.0], [1.0, 2.0, 3.0], 0.25),
+            vec![[1.0, 2.0, 3.0]]
+        );
+    }
+}

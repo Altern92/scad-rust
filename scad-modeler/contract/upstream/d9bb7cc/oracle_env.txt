@@ -1,0 +1,22 @@
+python Python 3.12.15
+openscad OpenSCAD version 2026.10.11
+attrs==26.1.0
+cython==3.3.0
+ezdxf==1.4.5
+fonttools==4.68.0
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+manifold3d==3.5.4
+networkx==3.7
+numpy==2.5.4
+pillow==13.0.0
+pyparsing==3.3.3
+python-fcl==0.7.0.11
+pyyaml==6.0.3
+referencing==0.37.0
+rpds-py==2026.9.1
+rtree==1.4.1
+scipy==1.18.1
+shapely==2.2.0
+trimesh==5.2.0
+typing-extensions==4.16.0

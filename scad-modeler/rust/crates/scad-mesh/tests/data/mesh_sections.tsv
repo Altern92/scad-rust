@@ -1,0 +1,6 @@
+fixture	z_mm	closed_loop_areas_mm2
+features_axis_offset_fail	3.0	34.157013062045,900
+features_coarse_fn_fail	0.0	45.254833995939,900
+features_coarse_fn_fail	3.0	45.254833995939,900
+features_fine_fn_pass	0.0	50.218622890077,900
+features_fine_fn_pass	3.0	50.218622890077,900

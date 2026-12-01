@@ -1,0 +1,1 @@
+ERROR: corner_r 50.0 too large for 120.0×80.0 plate → 100.0 ≥ 80.0 → increase width or reduce corner_r

@@ -1,0 +1,1 @@
+ERROR: floor 50.0 mm → must be 1.2 ≤ floor < h=40.0 → set floor between 1.2 and 40.0

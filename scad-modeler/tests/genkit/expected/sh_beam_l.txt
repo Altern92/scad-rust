@@ -1,0 +1,1 @@
+ERROR: beam too short 5.0 mm → 5.0 < 4×1.8 = 7.2 mm → will have no spring; increase beam_l

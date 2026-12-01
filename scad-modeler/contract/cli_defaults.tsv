@@ -1,0 +1,199 @@
+component	option	subcommand	dest	type	action	nargs	default	required	choices
+acceptance	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+acceptance	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+acceptance	cmd		cmd		_StoreAction	null	null	true	"[""approve"", ""emit"", ""check""]"
+acceptance	--quote		quote		_StoreAction	null	null	false	null
+acceptance	--project-dir		project_dir		_StoreAction	null	"""."""	false	null
+bore_candidates	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+bore_candidates	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+bore_candidates	--scad		scad		_AppendAction	null	null	true	null
+bore_candidates	--part		part		_StoreAction	null	null	false	null
+check_assumptions	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_assumptions	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_assumptions	--calc		calc		_StoreAction	null	null	true	null
+check_attachment	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_attachment	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_attachment	--attachments		attachments		_StoreAction	null	null	true	null
+check_attachment	stls		stls		_StoreAction	"""+"""	null	true	null
+check_behavior	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_behavior	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_behavior	--project-dir		project_dir		_StoreAction	null	"""."""	false	null
+check_behavior	--behavior		behavior		_StoreAction	null	"""behavior.json"""	false	null
+check_behavior	-D		D		_AppendAction	null	[]	false	null
+check_bore_reachability	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_bore_reachability	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_bore_reachability	stls		stls		_StoreAction	"""*"""	null	false	null
+check_bore_reachability	--bores		bores		_StoreAction	null	null	true	null
+check_collisions	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_collisions	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_collisions	stls		stls		_StoreAction	"""*"""	null	false	null
+check_collisions	--min-clearance		min_clearance	float	_StoreAction	null	0.0	false	null
+check_collisions	--expected-contacts		expected_contacts		_StoreAction	null	null	false	null
+check_collisions	--strict		strict		_StoreTrueAction	0	false	false	null
+check_collisions	--touch-tolerance		touch_tolerance	float	_StoreAction	null	0.05	false	null
+check_collisions	--near-miss-tolerance		near_miss_tolerance	float	_StoreAction	null	0.2	false	null
+check_connectivity	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_connectivity	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_connectivity	--stl		stl		_StoreAction	null	null	true	null
+check_connectivity	--scad		scad		_StoreAction	null	null	true	null
+check_dependencies	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_dependencies	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_dependencies	--scad		scad		_StoreAction	null	null	true	null
+check_dependencies	--all		all		_StoreTrueAction	0	false	false	null
+check_dependencies	--change		change		_StoreAction	null	null	false	null
+check_dependencies	--parts-dir		parts_dir		_StoreAction	null	null	false	null
+check_dependencies	--joints		joints		_StoreAction	null	"""joints.json"""	false	null
+check_dependencies	--bores		bores		_StoreAction	null	"""bores.json"""	false	null
+check_dimensions	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_dimensions	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_dimensions	--stl		stl		_StoreAction	null	null	true	null
+check_dimensions	--scad		scad		_StoreAction	null	null	true	null
+check_dimensions	--fn		fn	float	_StoreAction	null	null	false	null
+check_dimensions	--fa		fa	float	_StoreAction	null	null	false	null
+check_dimensions	--fs		fs	float	_StoreAction	null	null	false	null
+check_dimensions	--abs-tol		abs_tol	float	_StoreAction	null	null	false	null
+check_dimensions	--rel-tol		rel_tol	float	_StoreAction	null	null	false	null
+check_dimensions	--floor		floor	float	_StoreAction	null	0.005	false	null
+check_fasteners	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_fasteners	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_fasteners	--fasteners		fasteners		_StoreAction	null	"""fasteners.json"""	false	null
+check_fasteners	stls		stls		_StoreAction	"""*"""	null	false	null
+check_features	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_features	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_features	--stl		stl		_StoreAction	null	null	true	null
+check_features	--scad		scad		_StoreAction	null	null	true	null
+check_features	--tol		tol	float	_StoreAction	null	0.05	false	null
+check_intake	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_intake	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_intake	--manifest		manifest		_StoreAction	null	null	false	null
+check_joint_graph	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_joint_graph	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_joint_graph	--project-dir		project_dir		_StoreAction	null	"""."""	false	null
+check_joint_graph	--geometry		geometry		_StoreAction	null	null	false	null
+check_limits	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_limits	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_limits	cmd		cmd		_StoreAction	null	null	true	"[""approve"", ""check""]"
+check_limits	--quote		quote		_StoreAction	null	null	false	null
+check_limits	--project-dir		project_dir		_StoreAction	null	"""."""	false	null
+check_limits	--brief		brief		_StoreTrueAction	0	false	false	null
+check_margin_provenance	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_margin_provenance	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_margin_provenance	--scad		scad		_StoreAction	null	null	true	null
+check_margin_provenance	--parts-dir		parts_dir		_StoreAction	null	"""parts"""	false	null
+check_param_context	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_param_context	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_param_context	--project-dir		project_dir		_StoreAction	null	"""."""	false	null
+check_plan	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_plan	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_plan	--plan		plan		_StoreAction	null	null	true	null
+check_plan	--layout		layout		_StoreAction	null	null	false	null
+check_printability	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_printability	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_printability	--stl		stl		_StoreAction	null	null	true	null
+check_printability	--build-axis		build_axis		_StoreAction	null	"""0,0,1"""	false	null
+check_printability	--overhang-deg		overhang_deg	float	_StoreAction	null	45.0	false	null
+check_printability	--nozzle-d		nozzle_d	float	_StoreAction	null	0.4	false	null
+check_printability	--min-wall		min_wall	float	_StoreAction	null	null	false	null
+check_printability	--wall-samples		wall_samples	int	_StoreAction	null	1500	false	null
+check_printability	--baseplate-eps		baseplate_eps	float	_StoreAction	null	0.05	false	null
+check_proportions	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_proportions	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_proportions	--scad		scad		_StoreAction	null	null	true	null
+check_proportions	--stl		stl		_StoreAction	null	null	true	null
+check_rules	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_rules	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_rules	--project-dir		project_dir		_StoreAction	null	"""."""	false	null
+check_rules	--manifest		manifest		_StoreAction	null	null	false	null
+check_scad_lint	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_scad_lint	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_scad_lint	--project-dir		project_dir		_StoreAction	null	"""."""	false	null
+check_scad_lint	--scad		scad		_AppendAction	null	[]	false	null
+check_sensitivity	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_sensitivity	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_sensitivity	--scad		scad		_StoreAction	null	null	true	null
+check_sensitivity	--stl		stl		_StoreAction	null	null	true	null
+check_service_envelope	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_service_envelope	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_service_envelope	--envelope		envelope		_StoreAction	null	null	true	null
+check_silhouette	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_silhouette	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_silhouette	--scad		scad		_StoreAction	null	null	true	null
+check_silhouette	--stl		stl		_StoreAction	null	null	true	null
+check_strength	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_strength	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_strength	--project-dir		project_dir		_StoreAction	null	"""."""	false	null
+check_strength	--fasteners		fasteners		_StoreAction	null	"""fasteners.json"""	false	null
+check_strength	--loads		loads		_StoreAction	null	"""loads.json"""	false	null
+check_strength	stls		stls		_StoreAction	"""*"""	null	false	null
+check_subfeature_overlap	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_subfeature_overlap	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_subfeature_overlap	stls		stls		_StoreAction	"""*"""	null	false	null
+check_subfeature_overlap	--max-overlap-mm3		max_overlap_mm3	float	_StoreAction	null	0.5	false	null
+check_subfeature_overlap	--exempt		exempt		_StoreAction	null	null	false	null
+check_topology	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_topology	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+check_topology	--stl		stl		_StoreAction	null	null	true	null
+check_topology	--scad		scad		_StoreAction	null	null	true	null
+doctor	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+doctor	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+doctor	--json		json		_StoreTrueAction	0	false	false	null
+env_gate	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+env_gate	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+env_gate	--project-dir		project_dir		_StoreAction	null	"""."""	false	null
+env_gate	--openscad		openscad		_StoreAction	null	"""openscad"""	false	null
+env_gate	--write-lock		write_lock		_StoreTrueAction	0	false	false	null
+env_gate	--libs-json		libs_json		_StoreTrueAction	0	false	false	null
+incidents	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+incidents	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+incidents	cmd		cmd		_SubParsersAction	"""A..."""	null	false	"[""check"", ""list"", ""search"", ""show"", ""add""]"
+incidents	-h	check	help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+incidents	--help	check	help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+incidents	positional_file	check	positional_file		_StoreAction	"""?"""	null	false	null
+incidents	--file	check	file		_StoreAction	null	null	false	null
+incidents	-h	list	help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+incidents	--help	list	help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+incidents	--date	list	date		_StoreAction	null	null	false	null
+incidents	--file	list	file		_StoreAction	null	null	false	null
+incidents	-h	search	help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+incidents	--help	search	help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+incidents	query	search	query		_StoreAction	null	null	true	null
+incidents	--json	search	json		_StoreTrueAction	0	false	false	null
+incidents	--file	search	file		_StoreAction	null	null	false	null
+incidents	-h	show	help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+incidents	--help	show	help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+incidents	id	show	id		_StoreAction	null	null	true	null
+incidents	--file	show	file		_StoreAction	null	null	false	null
+incidents	-h	add	help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+incidents	--help	add	help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+incidents	--title	add	title		_StoreAction	null	null	true	null
+incidents	--where	add	where		_StoreAction	null	null	true	null
+incidents	--symptom	add	symptom		_StoreAction	null	null	true	null
+incidents	--root-cause	add	root_cause		_StoreAction	null	null	true	null
+incidents	--fix	add	fix		_StoreAction	null	null	true	null
+incidents	--promoted-to-rule	add	promoted_to_rule		_StoreAction	null	"""not yet"""	false	null
+incidents	--details	add	details		_StoreAction	null	""""""	false	null
+incidents	--date	add	date		_StoreAction	null	""""""	false	null
+incidents	--file	add	file		_StoreAction	null	null	false	null
+motion_sweep	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+motion_sweep	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+motion_sweep	stls		stls		_StoreAction	"""*"""	null	false	null
+motion_sweep	--joints		joints		_StoreAction	null	null	true	null
+motion_sweep	--step-deg		step_deg	float	_StoreAction	null	null	false	null
+motion_sweep	--json		json		_StoreAction	null	null	false	null
+selftest	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+selftest	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+selftest	--keep		keep		_StoreTrueAction	0	false	false	null
+validation_log	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+validation_log	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+validation_log	--checker		checker		_StoreAction	null	null	true	null
+validation_log	--exit		exit_code	int	_StoreAction	null	null	true	null
+validation_log	--command		command		_StoreAction	null	null	true	null
+validation_log	--summary		summary		_StoreAction	null	""""""	false	null
+validation_log	--project		project		_StoreAction	null	null	false	null
+emit_part	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+emit_part	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
+emit_part	json		json		_StoreAction	null	null	true	null
+emit_part	-o		output		_StoreAction	null	null	false	null
+emit_part	--output		output		_StoreAction	null	null	false	null
+emit_part	--kit-root		kit_root		_StoreAction	null	"""<scad-modeler>/kit"""	false	null
+emit_part	--check		check		_StoreTrueAction	0	false	false	null

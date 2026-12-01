@@ -1,0 +1,746 @@
+use scad_core::{ExitMap, Outcome, Verdict};
+use scad_mesh::{
+    Mesh, boolean,
+    query::{QueryMesh, QueryPose, contact, distance},
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub const EXIT_MAP: ExitMap = ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: Some(2),
+    usage: 4,
+    extra: &[],
+};
+const NOISE_FLOOR: f64 = 0.5;
+
+struct Part {
+    path: PathBuf,
+    mesh: Mesh,
+    query: QueryMesh,
+    watertight: bool,
+}
+
+#[derive(Clone)]
+struct Region {
+    volume: f64,
+    bounds: [[f64; 3]; 2],
+}
+
+struct FaceGroup {
+    normal: [f64; 3],
+    area: f64,
+    faces: Vec<(usize, f64)>,
+}
+
+fn usage(message: String) -> Outcome {
+    Outcome::new(Verdict::Usage(message.clone()), Vec::new()).with_stderr(vec![message])
+}
+
+fn failed(lines: Vec<String>) -> Outcome {
+    Outcome::new(Verdict::Fail, lines)
+}
+
+fn py_float(value: f64) -> String {
+    let text = format!("{value}");
+    if !text.contains('.') && !text.contains('e') && !text.contains('E') {
+        format!("{text}.0")
+    } else {
+        text
+    }
+}
+
+fn basename(path: &Path) -> String {
+    path.file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_lowercase()
+}
+
+fn load_contacts(path: &Path) -> Result<Vec<Value>, String> {
+    let source = fs::read_to_string(path).map_err(|error| {
+        format!(
+            "ERROR: cannot read contacts file {}: {error}",
+            path.display()
+        )
+    })?;
+    let mut data: Value = serde_json::from_str(&source).map_err(|error| {
+        format!(
+            "ERROR: cannot read contacts file {}: {error}",
+            path.display()
+        )
+    })?;
+    if let Some(object) = data.as_object_mut() {
+        data = object
+            .remove("contacts")
+            .unwrap_or_else(|| Value::Array(Vec::new()));
+    }
+    let Some(entries) = data.as_array() else {
+        return Err(format!(
+            "ERROR: {} must contain a JSON list of contact entries, or an object with a \"contacts\" list.",
+            path.display()
+        ));
+    };
+    let contacts: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            entry
+                .as_object()
+                .is_some_and(|object| object.contains_key("pair"))
+        })
+        .cloned()
+        .collect();
+    for entry in &contacts {
+        let pair = entry.get("pair").and_then(Value::as_array);
+        if pair.is_none_or(|pair| pair.len() != 2) {
+            return Err(format!(
+                "ERROR: contact entry missing a 2-element 'pair': {entry}"
+            ));
+        }
+        if entry.get("expected_interference_mm").is_some() {
+            let derivation = entry.get("derivation").and_then(Value::as_str);
+            if derivation.is_none_or(str::is_empty) {
+                let pair = entry
+                    .get("pair")
+                    .and_then(Value::as_array)
+                    .map(|pair| {
+                        format!(
+                            "['{}', '{}']",
+                            pair.first().map(value_string).unwrap_or_default(),
+                            pair.get(1).map(value_string).unwrap_or_default()
+                        )
+                    })
+                    .unwrap_or_else(|| "[]".to_owned());
+                return Err(format!(
+                    "ERROR: contact {pair} declares expected_interference_mm but has no non-empty 'derivation' field. State which source parameters and formula this range came from (e.g. \"gear addendum overlap at module=1, see calculations.md section 3\") -- a hand-typed range with no traceable origin is exactly how a wrong declaration goes unnoticed (INCIDENTS.md, 2026-08-21)."
+                ));
+            }
+        }
+    }
+    Ok(contacts)
+}
+
+fn match_contact<'a>(contacts: &'a [Value], a: &Path, b: &Path) -> Option<&'a Value> {
+    let first = stem(a);
+    let second = stem(b);
+    contacts.iter().find(|entry| {
+        let Some(pair) = entry.get("pair").and_then(Value::as_array) else {
+            return false;
+        };
+        let left = pair
+            .first()
+            .map(value_string)
+            .unwrap_or_default()
+            .to_lowercase();
+        let right = pair
+            .get(1)
+            .map(value_string)
+            .unwrap_or_default()
+            .to_lowercase();
+        (left == first && right == second) || (left == second && right == first)
+    })
+}
+
+fn value_string(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        _ => value.to_string(),
+    }
+}
+
+fn range(decl: &Value) -> (f64, f64) {
+    let values = decl
+        .get("expected_interference_mm")
+        .and_then(Value::as_array);
+    let lo = values
+        .and_then(|values| values.first())
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let hi = values
+        .and_then(|values| values.get(1))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    (lo, hi)
+}
+
+fn joint(decl: &Value) -> String {
+    decl.get("joint_type")
+        .and_then(Value::as_str)
+        .unwrap_or("declared")
+        .to_owned()
+}
+
+fn suggested_stub(a: &Path, b: &Path) -> String {
+    let value = json!({
+        "pair": [
+            a.file_stem().and_then(|value| value.to_str()).unwrap_or_default(),
+            b.file_stem().and_then(|value| value.to_str()).unwrap_or_default(),
+        ],
+        "joint_type": "touching",
+        "expected_interference_mm": [0.0, 0.0],
+        "derivation": "AUTO-SUGGESTED by check_collisions.py -- REPLACE with the real reason this touch is intentional before trusting it.",
+    });
+    serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_owned())
+}
+
+fn intersection(a: &Mesh, b: &Mesh) -> Option<Mesh> {
+    boolean::intersection(a, b).ok()
+}
+
+fn overlap_volume(intersection: Option<&Mesh>) -> Option<f64> {
+    let mesh = intersection?;
+    if mesh.faces.is_empty() {
+        return Some(0.0);
+    }
+    mesh.topology().is_volume.then(|| mesh.metrics().volume)
+}
+
+fn piece_depth(mesh: &Mesh) -> Option<f64> {
+    let bounds = mesh.metrics().bounds?;
+    let mut best = extents(bounds).into_iter().fold(f64::INFINITY, f64::min);
+    let query = QueryMesh::new(mesh).ok()?;
+    let mut groups: Vec<FaceGroup> = Vec::new();
+    for (index, face) in mesh.faces.iter().enumerate() {
+        let [a, b, c] = face.map(|vertex| mesh.vertices[vertex as usize]);
+        let ab = std::array::from_fn::<_, 3, _>(|axis| b[axis] - a[axis]);
+        let ac = std::array::from_fn::<_, 3, _>(|axis| c[axis] - a[axis]);
+        let cross = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ];
+        let area = cross.iter().map(|value| value * value).sum::<f64>().sqrt() * 0.5;
+        if area <= 1e-12 {
+            continue;
+        }
+        let normal = cross.map(|value| value / (2.0 * area));
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|group| dot(group.normal, normal) > 0.99)
+        {
+            group.area += area;
+            group.faces.push((index, area));
+        } else {
+            groups.push(FaceGroup {
+                normal,
+                area,
+                faces: vec![(index, area)],
+            });
+        }
+    }
+    let largest = groups.iter().map(|group| group.area).fold(0.0, f64::max);
+    let identity = QueryPose::IDENTITY;
+    for FaceGroup {
+        normal,
+        area,
+        mut faces,
+    } in groups
+    {
+        if area < 0.1 * largest {
+            continue;
+        }
+        faces.sort_by(|left, right| right.1.total_cmp(&left.1));
+        faces.truncate(64);
+        let mut thickness = 0.0_f64;
+        for (index, _) in faces {
+            let face = mesh.faces[index];
+            let [a, b, c] = face.map(|vertex| mesh.vertices[vertex as usize]);
+            let origin = std::array::from_fn(|axis| {
+                (a[axis] + b[axis] + c[axis]) / 3.0 - 1e-5 * normal[axis]
+            });
+            if let Ok(Some(hit)) = query.cast_ray(
+                &identity,
+                origin,
+                normal.map(|value| -value),
+                2.0 * extents(bounds)
+                    .into_iter()
+                    .map(|v| v * v)
+                    .sum::<f64>()
+                    .sqrt(),
+            ) && hit.distance > 1e-4
+            {
+                thickness = thickness.max(hit.distance);
+            }
+        }
+        if thickness > 0.0 {
+            best = best.min(thickness);
+        }
+    }
+    best.is_finite().then_some(best)
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3).map(|axis| a[axis] * b[axis]).sum()
+}
+
+fn intersection_regions(inter: Option<&Mesh>) -> Option<Vec<Region>> {
+    let mesh = inter?;
+    if mesh.faces.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut regions = Vec::new();
+    for piece in mesh.split() {
+        let measurements = piece.metrics();
+        let volume = measurements.volume;
+        if !piece.topology().is_volume && volume.abs() >= 1.0 {
+            continue;
+        }
+        if volume.abs() < NOISE_FLOOR {
+            continue;
+        }
+        let Some(bounds) = measurements.bounds else {
+            continue;
+        };
+        regions.push(Region { volume, bounds });
+    }
+    Some(regions)
+}
+
+fn bounded_depth(
+    depth: Option<f64>,
+    inter: Option<&Mesh>,
+    mesh_a: &Mesh,
+    mesh_b: &Mesh,
+) -> Option<f64> {
+    let Some(inter) = inter else {
+        return depth;
+    };
+    if inter.faces.is_empty() {
+        return Some(0.0);
+    }
+    let pieces = inter.split();
+    let mut measured = Vec::new();
+    for piece in pieces {
+        let metrics = piece.metrics();
+        if metrics.volume.abs() <= 1e-6
+            || 2.0 * metrics.volume.abs() / metrics.area.max(1e-9) < 0.01
+        {
+            continue;
+        }
+        if let Some(depth) = piece_depth(&piece) {
+            measured.push(depth);
+        } else if let Some(extents) = metrics.bounds.map(extents) {
+            measured.push(extents.into_iter().fold(f64::INFINITY, f64::min));
+        }
+    }
+    let geometric = measured.into_iter().fold(0.0, f64::max);
+    let capped = depth
+        .filter(|depth| *depth > 1e-8)
+        .unwrap_or(geometric)
+        .min(geometric.max(depth.unwrap_or(0.0)));
+    let metrics_a = mesh_a.metrics();
+    let metrics_b = mesh_b.metrics();
+    let volume_a = metrics_a.volume.abs();
+    let volume_b = metrics_b.volume.abs();
+    let intersection_volume = inter.metrics().volume.abs();
+    let (small, big, small_volume) = if volume_a <= volume_b {
+        (metrics_a.bounds, metrics_b.bounds, volume_a)
+    } else {
+        (metrics_b.bounds, metrics_a.bounds, volume_b)
+    };
+    if intersection_volume >= 0.99 * small_volume
+        && small_volume > 0.0
+        && let (Some([small_min, small_max]), Some([big_min, big_max])) = (small, big)
+    {
+        let exit = (0..3)
+            .map(|axis| (big_max[axis] - small_min[axis]).min(small_max[axis] - big_min[axis]))
+            .fold(f64::INFINITY, f64::min);
+        return Some(capped.max(exit));
+    }
+    Some(capped)
+}
+
+fn extents(bounds: [[f64; 3]; 2]) -> [f64; 3] {
+    std::array::from_fn(|axis| bounds[1][axis] - bounds[0][axis])
+}
+
+fn bounds_overlap(a: &Mesh, b: &Mesh) -> bool {
+    let (Some(a), Some(b)) = (a.metrics().bounds, b.metrics().bounds) else {
+        return false;
+    };
+    (0..3).all(|axis| a[0][axis] <= b[1][axis] && b[0][axis] <= a[1][axis])
+}
+
+fn region_list(regions: &[Region]) -> String {
+    regions
+        .iter()
+        .map(|region| {
+            let [[x0, y0, z0], [x1, y1, z1]] = region.bounds;
+            format!(
+                "{:.1}mm^3 at [[{}, {}, {}], [{}, {}, {}]]",
+                region.volume,
+                py_float((x0 * 10.0).round() / 10.0),
+                py_float((y0 * 10.0).round() / 10.0),
+                py_float((z0 * 10.0).round() / 10.0),
+                py_float((x1 * 10.0).round() / 10.0),
+                py_float((y1 * 10.0).round() / 10.0),
+                py_float((z1 * 10.0).round() / 10.0),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn bbox_inside(region: &Region, expected: [[f64; 3]; 2], margin: f64) -> bool {
+    (0..3).all(|axis| {
+        region.bounds[0][axis] >= expected[0][axis] - margin
+            && region.bounds[1][axis] <= expected[1][axis] + margin
+    })
+}
+
+fn intersects(left: [[f64; 3]; 2], right: [[f64; 3]; 2]) -> bool {
+    (0..3).all(|axis| left[0][axis] <= right[1][axis] && left[1][axis] >= right[0][axis])
+}
+
+fn value_bounds(value: &Value) -> Option<[[f64; 3]; 2]> {
+    let rows = value.as_array()?;
+    if rows.len() != 2 {
+        return None;
+    }
+    let mut result = [[0.0; 3]; 2];
+    for row in 0..2 {
+        let values = rows[row].as_array()?;
+        if values.len() != 3 {
+            return None;
+        }
+        for axis in 0..3 {
+            result[row][axis] = values[axis].as_f64()?;
+        }
+    }
+    Some(result)
+}
+
+fn make_label(a: &Path, b: &Path) -> String {
+    format!("{} <-> {}", basename(a), basename(b))
+}
+
+fn evaluate_pairs(
+    parts: &[Part],
+    contacts: &[Value],
+    min_clearance: f64,
+    touch_tolerance: f64,
+    near_miss_tolerance: f64,
+) -> (Vec<String>, Vec<String>, bool) {
+    let mut failures = Vec::new();
+    let mut notes = Vec::new();
+    let mut degraded = false;
+    for left in 0..parts.len() {
+        for right in (left + 1)..parts.len() {
+            let a = &parts[left];
+            let b = &parts[right];
+            let declaration = match_contact(contacts, &a.path, &b.path);
+            let label = make_label(&a.path, &b.path);
+            let identity = QueryPose::IDENTITY;
+            let hit = contact(&a.query, &identity, &b.query, &identity, 0.0)
+                .ok()
+                .flatten();
+            let inter = bounds_overlap(&a.mesh, &b.mesh)
+                .then(|| intersection(&a.mesh, &b.mesh))
+                .flatten();
+            let volume = overlap_volume(inter.as_ref());
+            let hit_depth = hit.map(|hit| -hit.signed_distance);
+            let depth = (hit_depth.is_some() || inter.is_some())
+                .then(|| bounded_depth(hit_depth, inter.as_ref(), &a.mesh, &b.mesh))
+                .flatten();
+            // Parry reports exact face contact as a zero-depth contact. The pinned
+            // FCL oracle distinguishes that from overlap; a positive-volume
+            // manifold result supplies the missing distinction when available.
+            let overlaps = depth.is_some_and(|depth| depth > 1e-8)
+                || volume.is_some_and(|volume| volume > 1e-6);
+            if overlaps {
+                if declaration.is_none() {
+                    let extra = depth
+                        .map(|depth| format!(", penetration depth {depth:.3} mm"))
+                        .unwrap_or_else(|| {
+                            volume
+                                .filter(|volume| *volume != 0.0)
+                                .map(|volume| format!(", overlap volume {volume:.2} mm^3"))
+                                .unwrap_or_default()
+                        });
+                    if depth.is_some_and(|depth| depth <= touch_tolerance) {
+                        failures.push(format!(
+                            "CANDIDATE INTENTIONAL TOUCH: {label}{extra} -- shallow enough (<= {touch_tolerance} mm) to plausibly be an intentional design touch (e.g. a split line) that was never declared. NOT auto-authorized -- Hint: confirm it's actually intentional, then add this to joints.json's \"contacts\":\n{}",
+                            suggested_stub(&a.path, &b.path)
+                        ));
+                    } else {
+                        failures.push(format!("UNINTENDED INTERFERENCE: {label}{extra} -- Hint: move or resize one of the two, or declare the pair in joints.json with an interference window"));
+                    }
+                    continue;
+                }
+                let declaration = declaration.unwrap_or(&Value::Null);
+                let (lo, hi) = range(declaration);
+                let joint_type = joint(declaration);
+                if let Some(depth) = depth {
+                    if depth < lo || depth > hi {
+                        failures.push(format!(
+                            "DECLARED INTERFERENCE OUT OF RANGE: {label} is declared '{joint_type}' ({lo}-{hi} mm), but measured penetration depth is {depth:.3} mm -- Hint: change the fit size/position so the depth lands in the declared range, or correct expected_interference_mm in joints.json"
+                        ));
+                        continue;
+                    }
+                    let regions = intersection_regions(inter.as_ref());
+                    let multi_region_ok = declaration
+                        .get("multi_region_ok")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let forbidden = declaration
+                        .get("forbidden_regions")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    if let Some(regions) = regions.as_ref() {
+                        let mut hits = Vec::new();
+                        for region in regions {
+                            for forbidden in &forbidden {
+                                let Some(bounds) = value_bounds(forbidden) else {
+                                    continue;
+                                };
+                                if intersects(region.bounds, bounds) {
+                                    hits.push((region, forbidden));
+                                    break;
+                                }
+                            }
+                        }
+                        if !hits.is_empty() {
+                            let hit_list = hits
+                                .iter()
+                                .map(|(region, forbidden)| {
+                                    format!(
+                                        "{} overlaps forbidden {}",
+                                        region_list(std::slice::from_ref(region)),
+                                        forbidden
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                            failures.push(format!(
+                                "CONTACT IN FORBIDDEN REGION: {label} is declared '{joint_type}', but touches inside a declared forbidden_regions box: {hit_list}. This zone was explicitly named as NOT part of this joint -- Hint: fix the position/size at the source, or correct forbidden_regions in joints.json."
+                            ));
+                            continue;
+                        }
+                        if let Some(expected) =
+                            declaration.get("expected_bounds").and_then(value_bounds)
+                        {
+                            let unauthorized: Vec<_> = regions
+                                .iter()
+                                .filter(|region| !bbox_inside(region, expected, 0.5))
+                                .collect();
+                            if !unauthorized.is_empty() {
+                                failures.push(format!(
+                                    "UNAUTHORIZED CONTACT REGION: {label} is declared '{joint_type}' with expected_bounds {}, but {} region(s) fall outside it: {}. A declaration authorizes contact only where its own derivation says it should occur -- this looks like a real, unrelated collision, not the declared joint. Hint: move or resize the part that overlaps outside expected_bounds, or correct expected_bounds in joints.json.",
+                                    declaration.get("expected_bounds").map(Value::to_string).unwrap_or_default(),
+                                    unauthorized.len(),
+                                    region_list(&unauthorized.into_iter().cloned().collect::<Vec<_>>()),
+                                ));
+                                continue;
+                            }
+                        }
+                        if regions.len() > 1 && !multi_region_ok {
+                            failures.push(format!(
+                                "MULTIPLE DISJOINT CONTACT REGIONS: {label} is declared '{joint_type}' as a single contact, but the overlap splits into {} spatially separate regions: {}. A single-purpose joint touches in one contiguous region -- this looks like a legitimate contact PLUS an unrelated structural collision hiding behind the same declared range. Hint: separate the extra overlap at the source. If this joint genuinely touches in several places on purpose, declare \"multi_region_ok\": true on this contact entry.",
+                                regions.len(), region_list(regions)
+                            ));
+                            continue;
+                        }
+                    }
+                    let volume_text = volume
+                        .map(|volume| format!(", overlap volume {volume:.2} mm^3"))
+                        .unwrap_or_default();
+                    let region_text = regions
+                        .as_ref()
+                        .map(|regions| format!(", {} contact region(s)", regions.len()))
+                        .unwrap_or_default();
+                    notes.push(format!(
+                        "OK (intentional {joint_type}): {label}, penetration depth {depth:.3} mm, declared range {}-{} mm{volume_text}{region_text}",
+                        py_float(lo), py_float(hi)
+                    ));
+                    continue;
+                }
+                if volume.is_none() {
+                    notes.push(format!(
+                        "UNVERIFIED {joint_type}: {label} overlaps as declared, but neither penetration depth nor a mesh boolean engine is available to measure it against the {}-{} mm range (pip install manifold3d)",
+                        py_float(lo), py_float(hi)
+                    ));
+                    degraded = true;
+                } else if hi <= 0.0 && volume.is_some_and(|volume| volume > 0.0) {
+                    failures.push(format!(
+                        "DECLARED CONTACT EXCEEDED: {label} is declared '{joint_type}' with no permitted interference, but overlaps by {:.2} mm^3 -- Hint: remove the overlap at the source, or give the contact an expected_interference_mm window in joints.json",
+                        volume.unwrap_or_default()
+                    ));
+                } else {
+                    let min_own_volume = if hi > 0.0 && a.watertight && b.watertight {
+                        Some(
+                            a.mesh
+                                .metrics()
+                                .volume
+                                .abs()
+                                .min(b.mesh.metrics().volume.abs()),
+                        )
+                    } else {
+                        None
+                    };
+                    if let (Some(volume), Some(min_own_volume)) = (volume, min_own_volume)
+                        && min_own_volume > 0.0
+                        && volume > 0.25 * min_own_volume
+                    {
+                        failures.push(format!(
+                            "IMPLAUSIBLE DECLARED OVERLAP: {label} is declared '{joint_type}' ({}-{} mm), but the {volume:.2} mm^3 overlap is {:.0}% of the smaller part's own volume -- far beyond what a surface-level interference fit produces. This is gross overlap, not a press fit; Hint: fix the position/size at the source.",
+                            py_float(lo), py_float(hi), 100.0 * volume / min_own_volume
+                        ));
+                    } else if let Some(volume) = volume {
+                        notes.push(format!(
+                            "OK (intentional {joint_type}, volume-only fallback): {label}, overlap {volume:.2} mm^3, declared range {}-{} mm",
+                            py_float(lo), py_float(hi)
+                        ));
+                    }
+                }
+                continue;
+            }
+            if let Some(declaration) = declaration {
+                let (lo, _) = range(declaration);
+                if lo > 0.0 {
+                    failures.push(format!(
+                        "MISSING INTERFERENCE: {label} is declared '{}' needing at least {} mm interference, but the parts do not touch -- Hint: move the parts so they overlap by the declared amount, or lower expected_interference_mm in joints.json",
+                        declaration.get("joint_type").and_then(Value::as_str).unwrap_or("press_fit"),
+                        py_float(lo)
+                    ));
+                }
+                continue;
+            }
+            match distance(&a.query, &identity, &b.query, &identity) {
+                Ok(distance) if distance <= touch_tolerance => {
+                    let distance = if distance == 0.0 && hit.is_some() { -0.0 } else { distance };
+                    failures.push(format!(
+                        "CANDIDATE INTENTIONAL TOUCH: {label} gap {distance:.3} mm -- close enough (<= {touch_tolerance} mm) to plausibly be an intentional design touch that was never declared. NOT auto-authorized -- Hint: confirm it's actually intentional, then add this to joints.json's \"contacts\":\n{}",
+                        suggested_stub(&a.path, &b.path)
+                    ));
+                }
+                Ok(distance) if min_clearance > 0.0 && distance < min_clearance => failures.push(format!(
+                    "INSUFFICIENT CLEARANCE: {label} gap {distance:.3} mm < required {min_clearance:.3} mm -- Hint: open the gap at the source (move or resize one part), do not lower --min-clearance"
+                )),
+                Ok(distance) if distance <= near_miss_tolerance => notes.push(format!(
+                    "NEAR MISS: {label} gap {distance:.3} mm (<= {near_miss_tolerance} mm) -- not failed, but this band is more often a real design sensitivity than a benign touch, so it's flagged rather than auto-suggested as intentional. Worth a second look."
+                )),
+                Ok(_) => {}
+                Err(_) => {
+                    notes.push(format!("UNVERIFIED clearance: {label} (distance query failed)"));
+                    degraded = true;
+                }
+            }
+        }
+    }
+    (failures, notes, degraded)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run(
+    paths: &[PathBuf],
+    min_clearance: f64,
+    expected_contacts: Option<&Path>,
+    strict: bool,
+    touch_tolerance: f64,
+    near_miss_tolerance: f64,
+) -> Outcome {
+    if paths.len() < 2 {
+        let message = "Need at least 2 STL files to check for collisions.".to_owned();
+        return Outcome::new(Verdict::Usage(message.clone()), Vec::new())
+            .with_stderr(vec![message]);
+    }
+    let contacts = match expected_contacts {
+        Some(path) => match load_contacts(path) {
+            Ok(contacts) => contacts,
+            Err(message) => return usage(message),
+        },
+        None => Vec::new(),
+    };
+    let mut parts = Vec::new();
+    let mut prefix = Vec::new();
+    let mut degraded = false;
+    for path in paths {
+        let mesh = match scad_mesh::load(path) {
+            Ok(mesh) => mesh,
+            Err(error) => return usage(format!("ERROR: cannot load {}: {error}", path.display())),
+        };
+        if mesh.faces.is_empty() {
+            return usage(format!("ERROR: {} contains no geometry.", path.display()));
+        }
+        let watertight = mesh.topology().is_watertight;
+        if !watertight {
+            let level = if strict { "ERROR" } else { "DEGRADED" };
+            prefix.push(format!(
+                "{level}: {} is not watertight -- collision results for it are unreliable.",
+                path.display()
+            ));
+            if strict {
+                return failed(prefix);
+            }
+            degraded = true;
+        }
+        let query = match QueryMesh::new(&mesh) {
+            Ok(query) => query,
+            Err(error) => {
+                return usage(format!(
+                    "ERROR: cannot load mesh {}: {error}",
+                    path.display()
+                ));
+            }
+        };
+        parts.push(Part {
+            path: path.clone(),
+            mesh,
+            query,
+            watertight,
+        });
+    }
+    let (failures, notes, pair_degraded) = evaluate_pairs(
+        &parts,
+        &contacts,
+        min_clearance,
+        touch_tolerance,
+        near_miss_tolerance,
+    );
+    let mut lines = prefix;
+    lines.extend(notes.into_iter().map(|note| format!("  {note}")));
+    if !failures.is_empty() {
+        lines.push("FAIL:".to_owned());
+        lines.extend(failures.into_iter().map(|failure| format!("  - {failure}")));
+        lines.push("Fix these at the source -- a wrong parameter or a wrong layout position. Do not raise --min-clearance or add a contact declaration just to silence a real overlap.".to_owned());
+        return failed(lines);
+    }
+    let scope = format!(
+        "{} parts, static pose, min-clearance {:.3} mm",
+        paths.len(),
+        min_clearance
+    );
+    if degraded || pair_degraded {
+        lines.push(format!("DEGRADED: no failures found, but some results are unreliable ({scope}). Treat as not checked."));
+        return Outcome::new(Verdict::Degraded("mesh-query-unreliable".to_owned()), lines);
+    }
+    lines.push(format!(
+        "OK: no unintended interference and no clearance violations ({scope})."
+    ));
+    lines.push("Note: this is one static configuration only -- it says nothing about interference through motion or assembly feasibility.".to_owned());
+    Outcome::new(Verdict::Pass, lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_for_fewer_than_two_meshes_uses_degraded_checker_exit_map() {
+        let outcome = run(&[], 0.0, None, false, 0.05, 0.2);
+        assert!(matches!(outcome.verdict, Verdict::Usage(_)));
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 4);
+    }
+}

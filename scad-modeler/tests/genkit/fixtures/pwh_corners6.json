@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "kind": "plate_with_holes",
+  "params": {
+    "w": 120,
+    "d": 60,
+    "t": 6,
+    "hole": "M4",
+    "inset": 10,
+    "corner_r": 4,
+    "pattern": "corners6"
+  },
+  "assumptions": [
+    "6 mounting holes: 4 in the corners + 2 at the middle of the longer sides"
+  ],
+  "source": {
+    "brief": "plate 120x60 with 6 M4 holes",
+    "date": "2026-11-01"
+  }
+}

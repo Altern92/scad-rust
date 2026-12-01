@@ -1,0 +1,916 @@
+checker	fixture	args	exit
+acceptance	acceptance_lock	approve	4
+acceptance	acceptance_lock	approve --quote '  '	4
+acceptance	acceptance_lock	approve --quote 'taip, tinka'	0
+acceptance	acceptance_lock	approve --quote taip	0
+acceptance	acceptance_lock	emit	0
+acceptance	fail_hints	approve	4
+acceptance	fail_hints	approve --quote '  '	4
+acceptance	fail_hints	approve --quote 'taip, tinka'	0
+acceptance	fail_hints	approve --quote taip	0
+acceptance	fail_hints	emit	0
+bore_candidates	bore_candidates	--scad '<tmp>/plate.scad'	0
+bore_candidates	fail_hints	--scad '<tmp>/plate.scad'	0
+check_assembly_sequence	assembly_sequence	--project-dir '<tmp>/alt' --positioned '<tmp>/alt/pos'	0
+check_assembly_sequence	assembly_sequence	--project-dir '<tmp>/closed'	0
+check_assembly_sequence	assembly_sequence	--project-dir '<tmp>/closed'	3
+check_assembly_sequence	assembly_sequence	--project-dir '<tmp>/closed'	3
+check_assembly_sequence	assembly_sequence	--project-dir '<tmp>/none'	0
+check_assembly_sequence	assembly_sequence	--project-dir '<tmp>/open'	0
+check_assembly_sequence	assembly_sequence	--project-dir '<tmp>/press'	0
+check_assembly_sequence	assembly_sequence	--project-dir '<tmp>/press'	0
+check_assembly_sequence	assembly_sequence	--project-dir '<tmp>/press'	2
+check_assembly_sequence	assembly_sequence	--project-dir '<tmp>/press'	4
+check_assembly_sequence	assembly_sequence	--project-dir '<tmp>/sealed_overlap'	2
+check_assembly_sequence	assembly_sequence	--project-dir '<tmp>/slide'	0
+check_assembly_sequence	assembly_sequence	--project-dir '<tmp>/thinwall'	3
+check_assembly_sequence	fail_hints	--project-dir '<tmp>/alt' --positioned '<tmp>/alt/pos'	0
+check_assembly_sequence	fail_hints	--project-dir '<tmp>/closed'	0
+check_assembly_sequence	fail_hints	--project-dir '<tmp>/closed'	3
+check_assembly_sequence	fail_hints	--project-dir '<tmp>/closed'	3
+check_assembly_sequence	fail_hints	--project-dir '<tmp>/none'	0
+check_assembly_sequence	fail_hints	--project-dir '<tmp>/open'	0
+check_assembly_sequence	fail_hints	--project-dir '<tmp>/press'	0
+check_assembly_sequence	fail_hints	--project-dir '<tmp>/press'	0
+check_assembly_sequence	fail_hints	--project-dir '<tmp>/press'	2
+check_assembly_sequence	fail_hints	--project-dir '<tmp>/press'	4
+check_assembly_sequence	fail_hints	--project-dir '<tmp>/sealed_overlap'	2
+check_assembly_sequence	fail_hints	--project-dir '<tmp>/slide'	0
+check_assembly_sequence	fail_hints	--project-dir '<tmp>/thinwall'	3
+check_assumptions	assumptions_critical_open_fail	--calc calculations.md	1
+check_assumptions	fail_hints	--calc calculations.md	1
+check_attachment	attachment_bare_fail	--attachments a.json side_panel.stl	3
+check_attachment	attachment_bare_fail	--attachments b.json lid_hinge.stl	4
+check_attachment	attachment_missing_fail	--attachments attachments.json part.stl	3
+check_attachment	attachment_present_pass	--attachments attachments.json part.stl	0
+check_attachment	fail_hints	--attachments a.json side_panel.stl	3
+check_attachment	fail_hints	--attachments attachments.json part.stl	3
+check_attachment	fail_hints	--attachments b.json lid_hinge.stl	4
+check_behavior	behavior_gates	--project-dir . --behavior '<fixture>/good.json'	0
+check_behavior	behavior_gates	--project-dir . --behavior '<fixture>/good.json'	3
+check_behavior	behavior_gates	--project-dir . --behavior '<fixture>/good.json' -D CHAIN=1	0
+check_behavior	behavior_gates	--project-dir . --behavior '<fixture>/good.json' -D FOOT=5	3
+check_behavior	behavior_gates	--project-dir . --behavior '<fixture>/good.json' -D GAP=2	3
+check_behavior	behavior_gates	--project-dir . --behavior '<fixture>/good.json' -D SINK=30	3
+check_behavior	behavior_gates	--project-dir . --behavior '<fixture>/good.json' -D STRAY=5	3
+check_behavior	behavior_gates	--project-dir . --behavior bad.json	4
+check_behavior	behavior_gates	--project-dir . --behavior v.json	0
+check_behavior	behavior_gates	--project-dir . --behavior v.json	3
+check_behavior	behavior_gates	--project-dir . --behavior v.json	3
+check_behavior	behavior_gates	--project-dir . --behavior v.json	3
+check_behavior	behavior_gates	--project-dir . --behavior v.json	3
+check_behavior	behavior_gates	--project-dir . --behavior v.json	3
+check_behavior	behavior_gates	--project-dir . --behavior v.json	3
+check_behavior	behavior_gates	--project-dir . --behavior v.json	3
+check_behavior	behavior_gates	--project-dir . --behavior v.json	3
+check_behavior	behavior_gates	--project-dir . --behavior v.json	4
+check_behavior	behavior_gates	--project-dir . --behavior v.json	4
+check_behavior	behavior_gates	--project-dir . --behavior v.json -D GAP=2	3
+check_behavior	behavior_multishell	--project-dir '<tmp>' --behavior balls.json	0
+check_behavior	behavior_multishell	--project-dir '<tmp>' --behavior balls.json -D TOP=5	3
+check_behavior	behavior_multishell	--project-dir '<tmp>' --behavior joint_echo.json	0
+check_behavior	behavior_multishell	--project-dir '<tmp>' --behavior joint_echo_over.json	3
+check_behavior	behavior_multishell	--project-dir '<tmp>' --behavior no_echo.json	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior anchor_far.json	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior angle_over.json	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior angle_second.json	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior axis_pin.json	0
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior balls.json	0
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior balls.json -D TOP=5	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior echo_lies.json	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior geom_only.json	0
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior geom_only_over.json	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior good.json	0
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior idle_ok.json	0
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior idle_static.json	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior idle_wrong.json	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior joint_echo.json	0
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior joint_echo_over.json	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior locked.json	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior loose.json	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior morph.json	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior multi_piece.json	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior no_dof.json	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior no_echo.json	3
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior no_geom.json	4
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior no_source.json	4
+check_behavior	fail_hints	--project-dir '<tmp>' --behavior subset_at.json	0
+check_behavior	fail_hints	--project-dir .	0
+check_behavior	fail_hints	--project-dir .	3
+check_behavior	fail_hints	--project-dir .	3
+check_behavior	fail_hints	--project-dir . --behavior '<fixtures>/behavior_gates/good.json'	0
+check_behavior	fail_hints	--project-dir . --behavior '<fixtures>/behavior_gates/good.json'	3
+check_behavior	fail_hints	--project-dir . --behavior '<fixtures>/behavior_gates/good.json' -D CHAIN=1	0
+check_behavior	fail_hints	--project-dir . --behavior '<fixtures>/behavior_gates/good.json' -D FOOT=5	3
+check_behavior	fail_hints	--project-dir . --behavior '<fixtures>/behavior_gates/good.json' -D GAP=2	3
+check_behavior	fail_hints	--project-dir . --behavior '<fixtures>/behavior_gates/good.json' -D SINK=30	3
+check_behavior	fail_hints	--project-dir . --behavior '<fixtures>/behavior_gates/good.json' -D STRAY=5	3
+check_behavior	fail_hints	--project-dir . --behavior bad.json	4
+check_behavior	fail_hints	--project-dir . --behavior v.json	0
+check_behavior	fail_hints	--project-dir . --behavior v.json	3
+check_behavior	fail_hints	--project-dir . --behavior v.json	3
+check_behavior	fail_hints	--project-dir . --behavior v.json	3
+check_behavior	fail_hints	--project-dir . --behavior v.json	3
+check_behavior	fail_hints	--project-dir . --behavior v.json	3
+check_behavior	fail_hints	--project-dir . --behavior v.json	3
+check_behavior	fail_hints	--project-dir . --behavior v.json	3
+check_behavior	fail_hints	--project-dir . --behavior v.json	3
+check_behavior	fail_hints	--project-dir . --behavior v.json	4
+check_behavior	fail_hints	--project-dir . --behavior v.json	4
+check_behavior	fail_hints	--project-dir . --behavior v.json -D GAP=2	3
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior anchor_far.json	3
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior angle_over.json	3
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior angle_second.json	3
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior axis_pin.json	0
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior echo_lies.json	3
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior geom_only.json	0
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior geom_only_over.json	3
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior good.json	0
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior idle_ok.json	0
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior idle_static.json	3
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior idle_wrong.json	3
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior locked.json	3
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior loose.json	3
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior morph.json	3
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior multi_piece.json	3
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior no_dof.json	3
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior no_geom.json	4
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior no_source.json	4
+check_behavior	kinematics_gates	--project-dir '<tmp>' --behavior subset_at.json	0
+check_behavior	p27_behavior	--project-dir .	0
+check_behavior	p27_behavior	--project-dir .	3
+check_behavior	p27_behavior	--project-dir .	3
+check_bore_reachability	bore_candidates	--bores '<tmp>/bores.json' '<tmp>/plate.stl'	0
+check_bore_reachability	bore_candidates	--bores '<tmp>/bores.json' '<tmp>/sealed/plate.stl'	3
+check_bore_reachability	bore_reachability_open_pass	--bores bores.json part.stl	0
+check_bore_reachability	bore_reachability_sealed_fail	--bores bores.json part.stl	3
+check_bore_reachability	bore_reachability_skin_fail	--bores open.json open.stl	0
+check_bore_reachability	bore_reachability_skin_fail	--bores pin.json pin.stl	0
+check_bore_reachability	bore_reachability_skin_fail	--bores pin.json pin.stl	3
+check_bore_reachability	bore_reachability_skin_fail	--bores skin.json skin.stl	3
+check_bore_reachability	fail_hints	--bores '<tmp>/bores.json' '<tmp>/plate.stl'	0
+check_bore_reachability	fail_hints	--bores '<tmp>/bores.json' '<tmp>/sealed/plate.stl'	3
+check_bore_reachability	fail_hints	--bores bores.json part.stl	3
+check_bore_reachability	fail_hints	--bores open.json open.stl	0
+check_bore_reachability	fail_hints	--bores pin.json pin.stl	0
+check_bore_reachability	fail_hints	--bores pin.json pin.stl	3
+check_bore_reachability	fail_hints	--bores skin.json skin.stl	3
+check_collisions	collisions_candidate_touch	box_a.stl box_b.stl	3
+check_collisions	collisions_coplanar_contact	--expected-contacts '<tmp>/j1.json' '<tmp>/body.stl' '<tmp>/lid.stl'	0
+check_collisions	collisions_coplanar_contact	--expected-contacts '<tmp>/j2.json' '<tmp>/body.stl' '<tmp>/sunk.stl'	3
+check_collisions	collisions_near_miss	box_a.stl box_b.stl	0
+check_collisions	collisions_sunk_plate	'<tmp>/block.stl' '<tmp>/deep.stl'	3
+check_collisions	collisions_sunk_plate	'<tmp>/block.stl' '<tmp>/over.stl'	3
+check_collisions	collisions_two_face_tenon	--expected-contacts '<tmp>/j1.json' '<tmp>/upright.stl' '<tmp>/bar_touch.stl'	0
+check_collisions	collisions_two_face_tenon	--expected-contacts '<tmp>/j2.json' '<tmp>/upright.stl' '<tmp>/bar_sunk.stl'	3
+check_collisions	fail_hints	'<tmp>/block.stl' '<tmp>/deep.stl'	3
+check_collisions	fail_hints	'<tmp>/block.stl' '<tmp>/over.stl'	3
+check_collisions	fail_hints	--expected-contacts '<tmp>/j1.json' '<tmp>/body.stl' '<tmp>/lid.stl'	0
+check_collisions	fail_hints	--expected-contacts '<tmp>/j1.json' '<tmp>/upright.stl' '<tmp>/bar_touch.stl'	0
+check_collisions	fail_hints	--expected-contacts '<tmp>/j2.json' '<tmp>/body.stl' '<tmp>/sunk.stl'	3
+check_collisions	fail_hints	--expected-contacts '<tmp>/j2.json' '<tmp>/upright.stl' '<tmp>/bar_sunk.stl'	3
+check_collisions	fail_hints	box_a.stl box_b.stl	3
+check_connectivity	connectivity_cavity_declared	--stl '<tmp>/p.stl' --scad '<tmp>/p.scad'	0
+check_connectivity	connectivity_cavity_declared	--stl '<tmp>/p.stl' --scad '<tmp>/p.scad'	1
+check_connectivity	connectivity_cavity_declared	--stl '<tmp>/p.stl' --scad '<tmp>/p.scad'	1
+check_connectivity	connectivity_declared_bodies_pass	--stl part.stl --scad part.scad	0
+check_connectivity	connectivity_degenerate_edge_note	--stl clean.stl --scad clean.scad	0
+check_connectivity	connectivity_degenerate_edge_note	--stl part.stl --scad part.scad	0
+check_connectivity	connectivity_disconnected_fail	--stl part.stl --scad part.scad	1
+check_connectivity	connectivity_shattered_fail	--stl part.stl --scad part.scad	1
+check_connectivity	fail_hints	--stl '<tmp>/p.stl' --scad '<tmp>/p.scad'	0
+check_connectivity	fail_hints	--stl '<tmp>/p.stl' --scad '<tmp>/p.scad'	1
+check_connectivity	fail_hints	--stl '<tmp>/p.stl' --scad '<tmp>/p.scad'	1
+check_connectivity	fail_hints	--stl part.stl --scad part.scad	1
+check_connectivity	fail_hints	--stl part.stl --scad part.scad	1
+check_dependencies	dependencies_change_class	--scad params.scad --change post_d	0
+check_dependencies	dependencies_reaches_part	--scad params.scad --change wall --parts-dir parts	0
+check_dimensions	declarations_unparsed	--stl a.stl --scad a.scad	0
+check_dimensions	declarations_unparsed	--stl a.stl --scad a.scad	0
+check_dimensions	declarations_unparsed	--stl a.stl --scad a.scad	1
+check_dimensions	dimensions_bbox_fail	--stl part.stl --scad part.scad	1
+check_dimensions	dimensions_bbox_pass	--stl part.stl --scad part.scad	0
+check_dimensions	dimensions_declared_tol_fail	--stl part.stl --scad loose.scad	0
+check_dimensions	dimensions_declared_tol_fail	--stl part.stl --scad nodecl.scad	0
+check_dimensions	dimensions_declared_tol_fail	--stl part.stl --scad part.scad	1
+check_dimensions	dimensions_minkowski_sphere_pass	--stl part.stl --scad part.scad	0
+check_dimensions	dimensions_volume	--stl '<tmp>/bad_name.stl' --scad '<tmp>/bad_name.scad'	1
+check_dimensions	dimensions_volume	--stl '<tmp>/box_hole.stl' --scad '<tmp>/box_hole.scad'	0
+check_dimensions	dimensions_volume	--stl '<tmp>/file_fn.stl' --scad '<tmp>/file_fn.scad'	1
+check_dimensions	dimensions_volume	--stl '<tmp>/file_fn_ok.stl' --scad '<tmp>/file_fn_ok.scad'	0
+check_dimensions	dimensions_volume	--stl '<tmp>/mass_bad.stl' --scad '<tmp>/mass_bad.scad'	1
+check_dimensions	dimensions_volume	--stl '<tmp>/mass_ok.stl' --scad '<tmp>/mass_ok.scad'	0
+check_dimensions	dimensions_volume	--stl '<tmp>/no_code.stl' --scad '<tmp>/no_code.scad'	1
+check_dimensions	dimensions_volume	--stl '<tmp>/no_pocket.stl' --scad '<tmp>/no_pocket.scad'	1
+check_dimensions	dimensions_volume	--stl '<tmp>/pi_no_tol.stl' --scad '<tmp>/pi_no_tol.scad'	1
+check_dimensions	dimensions_volume	--stl '<tmp>/pi_tol.stl' --scad '<tmp>/pi_tol.scad'	0
+check_dimensions	dimensions_volume	--stl '<tmp>/sphere_fafs.stl' --scad '<tmp>/sphere_fafs.scad'	0
+check_dimensions	dimensions_volume	--stl '<tmp>/sphere_odd.stl' --scad '<tmp>/sphere_odd.scad'	0
+check_dimensions	dimensions_volume	--stl '<tmp>/wrong_hole.stl' --scad '<tmp>/wrong_hole.scad'	1
+check_dimensions	fail_hints	--stl '<tmp>/bad_name.stl' --scad '<tmp>/bad_name.scad'	1
+check_dimensions	fail_hints	--stl '<tmp>/box_hole.stl' --scad '<tmp>/box_hole.scad'	0
+check_dimensions	fail_hints	--stl '<tmp>/file_fn.stl' --scad '<tmp>/file_fn.scad'	1
+check_dimensions	fail_hints	--stl '<tmp>/file_fn_ok.stl' --scad '<tmp>/file_fn_ok.scad'	0
+check_dimensions	fail_hints	--stl '<tmp>/mass_bad.stl' --scad '<tmp>/mass_bad.scad'	1
+check_dimensions	fail_hints	--stl '<tmp>/mass_ok.stl' --scad '<tmp>/mass_ok.scad'	0
+check_dimensions	fail_hints	--stl '<tmp>/no_code.stl' --scad '<tmp>/no_code.scad'	1
+check_dimensions	fail_hints	--stl '<tmp>/no_pocket.stl' --scad '<tmp>/no_pocket.scad'	1
+check_dimensions	fail_hints	--stl '<tmp>/pi_no_tol.stl' --scad '<tmp>/pi_no_tol.scad'	1
+check_dimensions	fail_hints	--stl '<tmp>/pi_tol.stl' --scad '<tmp>/pi_tol.scad'	0
+check_dimensions	fail_hints	--stl '<tmp>/sphere_fafs.stl' --scad '<tmp>/sphere_fafs.scad'	0
+check_dimensions	fail_hints	--stl '<tmp>/sphere_odd.stl' --scad '<tmp>/sphere_odd.scad'	0
+check_dimensions	fail_hints	--stl '<tmp>/wrong_hole.stl' --scad '<tmp>/wrong_hole.scad'	1
+check_dimensions	fail_hints	--stl a.stl --scad a.scad	0
+check_dimensions	fail_hints	--stl a.stl --scad a.scad	0
+check_dimensions	fail_hints	--stl a.stl --scad a.scad	1
+check_dimensions	fail_hints	--stl hex.stl --scad hex.scad	0
+check_dimensions	fail_hints	--stl long0.stl --scad long0.scad	1
+check_dimensions	fail_hints	--stl long6.stl --scad long6.scad	1
+check_dimensions	fail_hints	--stl od0.stl --scad od0.scad	0
+check_dimensions	fail_hints	--stl od48.stl --scad od48.scad	0
+check_dimensions	fail_hints	--stl part.stl --scad loose.scad	0
+check_dimensions	fail_hints	--stl part.stl --scad nodecl.scad	0
+check_dimensions	fail_hints	--stl part.stl --scad part.scad	1
+check_dimensions	fail_hints	--stl part.stl --scad part.scad	1
+check_dimensions	p27_features_dims	--stl hex.stl --scad hex.scad	0
+check_dimensions	p27_features_dims	--stl long0.stl --scad long0.scad	1
+check_dimensions	p27_features_dims	--stl long6.stl --scad long6.scad	1
+check_dimensions	p27_features_dims	--stl od0.stl --scad od0.scad	0
+check_dimensions	p27_features_dims	--stl od48.stl --scad od48.scad	0
+check_fasteners	fail_hints	--fasteners '<fixtures>/fasteners_mount/fasteners_full.json' '<tmp>/a/leg.stl' '<tmp>/a/plate.stl'	3
+check_fasteners	fail_hints	--fasteners '<fixtures>/fasteners_mount/fasteners_full.json' '<tmp>/b/leg.stl' '<tmp>/b/plate.stl'	0
+check_fasteners	fail_hints	--fasteners '<fixtures>/fasteners_mount/fasteners_full.json' '<tmp>/leg.stl' '<tmp>/plate.stl'	3
+check_fasteners	fail_hints	--fasteners '<fixtures>/fasteners_mount_unfastened_fail/fasteners.json' '<tmp>/leg.stl' '<tmp>/plate.stl'	3
+check_fasteners	fail_hints	--fasteners '<tmp>/f.json' '<tmp>/base.stl' '<tmp>/top.stl'	0
+check_fasteners	fail_hints	--fasteners '<tmp>/f.json' '<tmp>/base.stl' '<tmp>/top.stl'	2
+check_fasteners	fail_hints	--fasteners '<tmp>/f.json' '<tmp>/base.stl' '<tmp>/top.stl'	2
+check_fasteners	fail_hints	--fasteners '<tmp>/f.json' '<tmp>/base.stl' '<tmp>/top.stl'	2
+check_fasteners	fail_hints	--fasteners '<tmp>/f.json' '<tmp>/base.stl' '<tmp>/top.stl'	3
+check_fasteners	fail_hints	--fasteners '<tmp>/f.json' '<tmp>/base.stl' '<tmp>/top.stl'	3
+check_fasteners	fail_hints	--fasteners '<tmp>/f.json' '<tmp>/block.stl'	3
+check_fasteners	fail_hints	--fasteners '<tmp>/f.json' '<tmp>/block.stl'	3
+check_fasteners	fail_hints	--fasteners '<tmp>/f.json' '<tmp>/block.stl'	3
+check_fasteners	fail_hints	--fasteners '<tmp>/f.json' '<tmp>/block.stl'	3
+check_fasteners	fail_hints	--fasteners '<tmp>/f.json' '<tmp>/bottom.stl' '<tmp>/nut.stl' '<tmp>/top.stl'	0
+check_fasteners	fail_hints	--fasteners '<tmp>/f.json' '<tmp>/bottom.stl' '<tmp>/top.stl'	0
+check_fasteners	fail_hints	--fasteners '<tmp>/f.json' '<tmp>/bottom.stl' '<tmp>/top.stl'	0
+check_fasteners	fail_hints	--fasteners '<tmp>/f.json' '<tmp>/bottom.stl' '<tmp>/top.stl'	3
+check_fasteners	fail_hints	--fasteners '<tmp>/f.json' '<tmp>/leg.stl' '<tmp>/plate.stl'	3
+check_fasteners	fail_hints	--fasteners '<tmp>/ok.json' '<tmp>/leg.stl' '<tmp>/plate.stl'	0
+check_fasteners	fail_hints	--fasteners '<tmp>/ok.json' '<tmp>/leg.stl' '<tmp>/plate.stl'	0
+check_fasteners	fail_hints	--fasteners fasteners.json	0
+check_fasteners	fail_hints	--fasteners fasteners.json	2
+check_fasteners	fail_hints	--fasteners fasteners.json	2
+check_fasteners	fail_hints	--fasteners fasteners.json	2
+check_fasteners	fail_hints	--fasteners fasteners.json	3
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl	0
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl	0
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl	3
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl	3
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl	3
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl	3
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl	3
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl cover.stl	0
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl cover.stl	0
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl cover.stl	0
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl cover.stl	0
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl cover.stl	3
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl cover.stl	3
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl cover.stl	3
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl cover.stl	3
+check_fasteners	fail_hints	--fasteners fasteners.json block.stl cover.stl	3
+check_fasteners	fail_hints	--fasteners h0.json	3
+check_fasteners	fail_hints	--fasteners inst.json	0
+check_fasteners	fail_hints	--fasteners inst.json	3
+check_fasteners	fail_hints	--fasteners inst.json	3
+check_fasteners	fail_hints	--fasteners m.json	3
+check_fasteners	fail_hints	--fasteners m.json	3
+check_fasteners	fail_hints	--fasteners m.json	3
+check_fasteners	fail_hints	--fasteners m10.json	0
+check_fasteners	fail_hints	--fasteners nostart.json	2
+check_fasteners	fail_hints	--fasteners plain.json	0
+check_fasteners	fail_hints	--fasteners plain.json	0
+check_fasteners	fail_hints	--fasteners plain.json	2
+check_fasteners	fail_hints	--fasteners plain.json	3
+check_fasteners	fail_hints	--fasteners plain.json	3
+check_fasteners	fasteners_2p	--fasteners '<tmp>/f.json' '<tmp>/base.stl' '<tmp>/cover.stl'	0
+check_fasteners	fasteners_2p	--fasteners '<tmp>/f.json' '<tmp>/base.stl' '<tmp>/cover.stl'	0
+check_fasteners	fasteners_2p	--fasteners '<tmp>/f.json' '<tmp>/base.stl' '<tmp>/cover.stl'	0
+check_fasteners	fasteners_aluminum_alias_fail	--fasteners '<tmp>/f.json' '<tmp>/block.stl'	3
+check_fasteners	fasteners_bottom_out_fail	--fasteners '<tmp>/f.json' '<tmp>/block.stl'	3
+check_fasteners	fasteners_empty_space	--fasteners fasteners.json block.stl	0
+check_fasteners	fasteners_empty_space	--fasteners fasteners.json block.stl	0
+check_fasteners	fasteners_empty_space	--fasteners fasteners.json block.stl	3
+check_fasteners	fasteners_empty_space	--fasteners fasteners.json block.stl	3
+check_fasteners	fasteners_empty_space	--fasteners fasteners.json block.stl	3
+check_fasteners	fasteners_empty_space	--fasteners fasteners.json block.stl	3
+check_fasteners	fasteners_empty_space	--fasteners fasteners.json block.stl	3
+check_fasteners	fasteners_engage_pass	--fasteners '<tmp>/f.json' '<tmp>/block.stl'	0
+check_fasteners	fasteners_engage_short_alu_fail	--fasteners '<tmp>/f.json' '<tmp>/block.stl'	3
+check_fasteners	fasteners_engage_short_warn	--fasteners '<tmp>/f.json' '<tmp>/block.stl'	0
+check_fasteners	fasteners_head_cross_fail	--fasteners fasteners.json block.stl cover.stl	3
+check_fasteners	fasteners_insert_pass	--fasteners '<tmp>/f.json' '<tmp>/block.stl'	0
+check_fasteners	fasteners_insert_short_fail	--fasteners '<tmp>/f.json' '<tmp>/block.stl'	3
+check_fasteners	fasteners_mount	--fasteners '<fixture>/fasteners_full.json' '<tmp>/a/leg.stl' '<tmp>/a/plate.stl'	3
+check_fasteners	fasteners_mount	--fasteners '<fixture>/fasteners_full.json' '<tmp>/b/leg.stl' '<tmp>/b/plate.stl'	0
+check_fasteners	fasteners_mount_covers_host_hole_fail	--fasteners '<fixtures>/fasteners_mount/fasteners_full.json' '<tmp>/leg.stl' '<tmp>/plate.stl'	3
+check_fasteners	fasteners_mount_covers_host_hole_fail	--fasteners '<tmp>/ok.json' '<tmp>/leg.stl' '<tmp>/plate.stl'	0
+check_fasteners	fasteners_mount_two_plane_fail	--fasteners '<tmp>/f.json' '<tmp>/leg.stl' '<tmp>/plate.stl'	3
+check_fasteners	fasteners_mount_two_plane_fail	--fasteners '<tmp>/ok.json' '<tmp>/leg.stl' '<tmp>/plate.stl'	0
+check_fasteners	fasteners_mount_unfastened_fail	--fasteners '<fixture>/fasteners.json' '<tmp>/leg.stl' '<tmp>/plate.stl'	3
+check_fasteners	fasteners_pass	--fasteners fasteners.json block.stl cover.stl	0
+check_fasteners	fasteners_position_tol	--fasteners '<tmp>/f.json' '<tmp>/base.stl' '<tmp>/top.stl'	0
+check_fasteners	fasteners_position_tol	--fasteners '<tmp>/f.json' '<tmp>/base.stl' '<tmp>/top.stl'	2
+check_fasteners	fasteners_position_tol	--fasteners '<tmp>/f.json' '<tmp>/base.stl' '<tmp>/top.stl'	2
+check_fasteners	fasteners_position_tol	--fasteners '<tmp>/f.json' '<tmp>/base.stl' '<tmp>/top.stl'	2
+check_fasteners	fasteners_position_tol	--fasteners '<tmp>/f.json' '<tmp>/base.stl' '<tmp>/top.stl'	3
+check_fasteners	fasteners_position_tol	--fasteners '<tmp>/f.json' '<tmp>/base.stl' '<tmp>/top.stl'	3
+check_fasteners	fasteners_position_tol	--fasteners '<tmp>/f.json' '<tmp>/bottom.stl' '<tmp>/nut.stl' '<tmp>/top.stl'	0
+check_fasteners	fasteners_position_tol	--fasteners '<tmp>/f.json' '<tmp>/bottom.stl' '<tmp>/top.stl'	0
+check_fasteners	fasteners_position_tol	--fasteners '<tmp>/f.json' '<tmp>/bottom.stl' '<tmp>/top.stl'	0
+check_fasteners	fasteners_position_tol	--fasteners '<tmp>/f.json' '<tmp>/bottom.stl' '<tmp>/top.stl'	3
+check_fasteners	fasteners_purchased	--fasteners fasteners.json	0
+check_fasteners	fasteners_purchased	--fasteners fasteners.json	2
+check_fasteners	fasteners_purchased	--fasteners fasteners.json	2
+check_fasteners	fasteners_purchased	--fasteners fasteners.json	2
+check_fasteners	fasteners_purchased	--fasteners fasteners.json	3
+check_fasteners	fasteners_unknown_insert_usage	--fasteners '<tmp>/f.json' '<tmp>/block.stl'	4
+check_fasteners	fasteners_unknown_material_usage	--fasteners '<tmp>/f.json' '<tmp>/block.stl'	4
+check_fasteners	metamorphic_checks	--fasteners fasteners.json block.stl cover.stl	0
+check_fasteners	metamorphic_checks	--fasteners fasteners.json block.stl cover.stl	0
+check_fasteners	metamorphic_checks	--fasteners fasteners.json block.stl cover.stl	0
+check_fasteners	metamorphic_checks	--fasteners fasteners.json block.stl cover.stl	0
+check_fasteners	metamorphic_checks	--fasteners fasteners.json block.stl cover.stl	3
+check_fasteners	metamorphic_checks	--fasteners fasteners.json block.stl cover.stl	3
+check_fasteners	metamorphic_checks	--fasteners fasteners.json block.stl cover.stl	3
+check_fasteners	metamorphic_checks	--fasteners fasteners.json block.stl cover.stl	3
+check_fasteners	p27_fasteners	--fasteners h0.json	3
+check_fasteners	p27_fasteners	--fasteners inst.json	0
+check_fasteners	p27_fasteners	--fasteners inst.json	3
+check_fasteners	p27_fasteners	--fasteners inst.json	3
+check_fasteners	p27_fasteners	--fasteners m.json	3
+check_fasteners	p27_fasteners	--fasteners m.json	3
+check_fasteners	p27_fasteners	--fasteners m.json	3
+check_fasteners	p27_fasteners	--fasteners m10.json	0
+check_fasteners	p27_fasteners	--fasteners nostart.json	2
+check_fasteners	p27_fasteners	--fasteners plain.json	0
+check_fasteners	p27_fasteners	--fasteners plain.json	0
+check_fasteners	p27_fasteners	--fasteners plain.json	2
+check_fasteners	p27_fasteners	--fasteners plain.json	3
+check_fasteners	p27_fasteners	--fasteners plain.json	3
+check_features	declarations_unparsed	--stl a.stl --scad a.scad	1
+check_features	fail_hints	--stl a.stl --scad a.scad	1
+check_features	fail_hints	--stl bore.stl --scad bore.scad	0
+check_features	fail_hints	--stl hex.stl --scad hex.scad	0
+check_features	fail_hints	--stl part.stl --scad part.scad	1
+check_features	fail_hints	--stl part.stl --scad part.scad	1
+check_features	fail_hints	--stl pin.stl --scad pin.scad	4
+check_features	fail_hints	--stl round.stl --scad round.scad	0
+check_features	fail_hints	--stl slot.stl --scad slot.scad	1
+check_features	features_axis_offset_fail	--stl part.stl --scad part.scad	1
+check_features	features_coarse_fn_fail	--stl part.stl --scad part.scad	1
+check_features	features_fine_fn_pass	--stl part.stl --scad part.scad	0
+check_features	features_slot_fail	--stl hex.stl --scad hex.scad	0
+check_features	features_slot_fail	--stl round.stl --scad round.scad	0
+check_features	features_slot_fail	--stl slot.stl --scad slot.scad	1
+check_features	p27_features_dims	--stl bore.stl --scad bore.scad	0
+check_features	p27_features_dims	--stl pin.stl --scad pin.scad	4
+check_fits	fail_hints	--project-dir '<tmp>/clr'	0
+check_fits	fail_hints	--project-dir '<tmp>/clr'	4
+check_fits	fail_hints	--project-dir '<tmp>/far' --strict	0
+check_fits	fail_hints	--project-dir '<tmp>/iso_bad'	3
+check_fits	fail_hints	--project-dir '<tmp>/iso_int'	3
+check_fits	fail_hints	--project-dir '<tmp>/iso_ok'	0
+check_fits	fail_hints	--project-dir '<tmp>/iso_peg'	3
+check_fits	fail_hints	--project-dir '<tmp>/mate'	0
+check_fits	fail_hints	--project-dir '<tmp>/near'	0
+check_fits	fail_hints	--project-dir '<tmp>/near' --strict	0
+check_fits	fail_hints	--project-dir '<tmp>/near' --strict	3
+check_fits	fail_hints	--project-dir '<tmp>/none'	0
+check_fits	fail_hints	--project-dir '<tmp>/none'	0
+check_fits	fail_hints	--project-dir '<tmp>/ok'	0
+check_fits	fail_hints	--project-dir '<tmp>/short'	3
+check_fits	fail_hints	--project-dir '<tmp>/small'	3
+check_fits	fits	--project-dir '<tmp>/clr'	0
+check_fits	fits	--project-dir '<tmp>/clr'	4
+check_fits	fits	--project-dir '<tmp>/far' --strict	0
+check_fits	fits	--project-dir '<tmp>/iso_bad'	3
+check_fits	fits	--project-dir '<tmp>/iso_int'	3
+check_fits	fits	--project-dir '<tmp>/iso_ok'	0
+check_fits	fits	--project-dir '<tmp>/iso_peg'	3
+check_fits	fits	--project-dir '<tmp>/mate'	0
+check_fits	fits	--project-dir '<tmp>/near'	0
+check_fits	fits	--project-dir '<tmp>/near' --strict	0
+check_fits	fits	--project-dir '<tmp>/near' --strict	3
+check_fits	fits	--project-dir '<tmp>/none'	0
+check_fits	fits	--project-dir '<tmp>/small'	3
+check_fits	fits_seat_depth	--project-dir '<tmp>/none'	0
+check_fits	fits_seat_depth	--project-dir '<tmp>/ok'	0
+check_fits	fits_seat_depth	--project-dir '<tmp>/short'	3
+check_intake	intake_no_manifest		2
+check_joint_graph	fail_hints	--project-dir .	0
+check_joint_graph	fail_hints	--project-dir .	0
+check_joint_graph	fail_hints	--project-dir .	0
+check_joint_graph	fail_hints	--project-dir .	0
+check_joint_graph	fail_hints	--project-dir .	0
+check_joint_graph	fail_hints	--project-dir .	3
+check_joint_graph	fail_hints	--project-dir .	3
+check_joint_graph	fail_hints	--project-dir .	3
+check_joint_graph	fail_hints	--project-dir .	3
+check_joint_graph	fail_hints	--project-dir .	3
+check_joint_graph	fail_hints	--project-dir .	3
+check_joint_graph	joint_graph	--project-dir .	0
+check_joint_graph	joint_graph	--project-dir .	0
+check_joint_graph	joint_graph	--project-dir .	0
+check_joint_graph	joint_graph	--project-dir .	3
+check_joint_graph	joint_graph	--project-dir .	3
+check_joint_graph	joint_graph	--project-dir .	3
+check_joint_graph	retention	--project-dir .	0
+check_joint_graph	retention	--project-dir .	0
+check_joint_graph	retention	--project-dir .	3
+check_joint_graph	retention	--project-dir .	3
+check_joint_graph	retention	--project-dir .	3
+check_limits	fail_hints	approve --project-dir '<tmp>/p'	4
+check_limits	fail_hints	approve --quote 'taip, tinka tie limitai' --project-dir '<tmp>/p'	0
+check_limits	fail_hints	approve --quote 'taip, tinka' --project-dir '<tmp>/p'	0
+check_limits	fail_hints	approve --quote 'taip, tinka' --project-dir '<tmp>/p'	0
+check_limits	fail_hints	approve --quote 'test approval'	0
+check_limits	fail_hints	approve --quote 'test approval'	0
+check_limits	fail_hints	approve --quote 'test approval'	0
+check_limits	fail_hints	approve --quote 'test approval'	0
+check_limits	fail_hints	approve --quote taip	0
+check_limits	fail_hints	check	0
+check_limits	fail_hints	check	0
+check_limits	fail_hints	check	0
+check_limits	fail_hints	check	0
+check_limits	fail_hints	check	3
+check_limits	fail_hints	check	3
+check_limits	fail_hints	check	3
+check_limits	fail_hints	check	3
+check_limits	fail_hints	check	3
+check_limits	fail_hints	check	3
+check_limits	fail_hints	check	3
+check_limits	fail_hints	check	3
+check_limits	fail_hints	check	3
+check_limits	fail_hints	check	3
+check_limits	fail_hints	check	3
+check_limits	fail_hints	check	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	0
+check_limits	fail_hints	check --project-dir '<tmp>/p'	0
+check_limits	fail_hints	check --project-dir '<tmp>/p'	0
+check_limits	fail_hints	check --project-dir '<tmp>/p'	2
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	3
+check_limits	fail_hints	check --project-dir '<tmp>/p'	4
+check_limits	limits_lock	approve --project-dir '<tmp>/p'	4
+check_limits	limits_lock	approve --quote 'taip, tinka tie limitai' --project-dir '<tmp>/p'	0
+check_limits	limits_lock	approve --quote 'taip, tinka' --project-dir '<tmp>/p'	0
+check_limits	limits_lock	approve --quote 'taip, tinka' --project-dir '<tmp>/p'	0
+check_limits	limits_lock	approve --quote taip	0
+check_limits	limits_lock	check --project-dir '<tmp>/p'	0
+check_limits	limits_lock	check --project-dir '<tmp>/p'	0
+check_limits	limits_lock	check --project-dir '<tmp>/p'	0
+check_limits	limits_lock	check --project-dir '<tmp>/p'	2
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	3
+check_limits	limits_lock	check --project-dir '<tmp>/p'	4
+check_limits	p27_limits	approve --quote 'test approval'	0
+check_limits	p27_limits	approve --quote 'test approval'	0
+check_limits	p27_limits	approve --quote 'test approval'	0
+check_limits	p27_limits	approve --quote 'test approval'	0
+check_limits	p27_limits	check	0
+check_limits	p27_limits	check	0
+check_limits	p27_limits	check	0
+check_limits	p27_limits	check	0
+check_limits	p27_limits	check	3
+check_limits	p27_limits	check	3
+check_limits	p27_limits	check	3
+check_limits	p27_limits	check	3
+check_limits	p27_limits	check	3
+check_limits	p27_limits	check	3
+check_limits	p27_limits	check	3
+check_limits	p27_limits	check	3
+check_limits	p27_limits	check	3
+check_limits	p27_limits	check	3
+check_limits	p27_limits	check	3
+check_limits	p27_limits	check	3
+check_margin_provenance	fail_hints	--scad params.scad --parts-dir parts	3
+check_margin_provenance	fail_hints	--scad params.scad --parts-dir parts	3
+check_margin_provenance	margin_provenance_fail	--scad params.scad --parts-dir parts	3
+check_margin_provenance	margin_provenance_pass	--scad params.scad --parts-dir parts	0
+check_margin_provenance	margin_wrong_variable_fail	--scad params.scad --parts-dir parts	3
+check_margin_provenance	margin_wrong_variable_pass	--scad params.scad --parts-dir parts	0
+check_metal_strength	fail_hints	--project-dir '<tmp>'	3
+check_metal_strength	fail_hints	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	fail_hints	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	fail_hints	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	fail_hints	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	fail_hints	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	fail_hints	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	fail_hints	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	fail_hints	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	fail_hints	--project-dir '<tmp>/none'	2
+check_metal_strength	metal_fatigue_bolt_weld	--project-dir '<tmp>'	3
+check_metal_strength	metal_fatigue_bolt_weld	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	metal_fatigue_bolt_weld	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	metal_fatigue_bolt_weld	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	metal_fatigue_bolt_weld	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	metal_fatigue_bolt_weld	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	metal_fatigue_bolt_weld	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	metal_fatigue_bolt_weld	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	metal_fatigue_bolt_weld	--project-dir '<tmp>' --loads metal_loads.json.bad	4
+check_metal_strength	metal_fatigue_bolt_weld	--project-dir '<tmp>/none'	2
+check_param_context	fail_hints	--project-dir .	3
+check_param_context	param_context_fail	--project-dir .	3
+check_param_context	param_context_pass	--project-dir .	0
+check_plan	fail_hints	--plan plan.md	1
+check_plan	plan_no_decision_fail	--plan plan.md	1
+check_printability	fail_hints	--stl '<tmp>/round12.stl'	3
+check_printability	fail_hints	--stl '<tmp>/round4.stl'	3
+check_printability	fail_hints	--stl '<tmp>/slope.stl'	3
+check_printability	fail_hints	--stl '<tmp>/tear12.stl'	0
+check_printability	fail_hints	--stl big.stl --bed 256 256 256 --overhang-deg 90 --min-wall 0	3
+check_printability	fail_hints	--stl big.stl --bed 256 256 400 --build-axis 1,0,0 --overhang-deg 90 --min-wall 0	0
+check_printability	fail_hints	--stl big.stl --overhang-deg 90 --min-wall 0	0
+check_printability	fail_hints	--stl cantilever.stl --min-wall 0	3
+check_printability	fail_hints	--stl fail.stl --bed 100 50 20 --overhang-deg 90 --min-wall 0	3
+check_printability	fail_hints	--stl fail.stl --min-wall 0	3
+check_printability	fail_hints	--stl long.stl --min-wall 0	3
+check_printability	fail_hints	--stl part.stl --min-wall 0	3
+check_printability	fail_hints	--stl part.stl --min-wall 0	3
+check_printability	fail_hints	--stl part.stl --overhang-deg 90	3
+check_printability	fail_hints	--stl pass.stl --min-wall 0	0
+check_printability	fail_hints	--stl pass.stl --min-wall 0	0
+check_printability	fail_hints	--stl pass.stl --overhang-deg 90 --min-wall 0	0
+check_printability	fail_hints	--stl plate.stl --min-wall 0	3
+check_printability	fail_hints	--stl plate.stl --min-wall 0	3
+check_printability	fail_hints	--stl short.stl --min-wall 0	0
+check_printability	fail_hints	--stl slab.stl --min-wall 0	3
+check_printability	printability_bed_volume	--stl big.stl --bed 256 256 256 --overhang-deg 90 --min-wall 0	3
+check_printability	printability_bed_volume	--stl big.stl --bed 256 256 400 --build-axis 1,0,0 --overhang-deg 90 --min-wall 0	0
+check_printability	printability_bed_volume	--stl big.stl --overhang-deg 90 --min-wall 0	0
+check_printability	printability_bed_volume	--stl fail.stl --bed 100 50 20 --overhang-deg 90 --min-wall 0	3
+check_printability	printability_bed_volume	--stl pass.stl --overhang-deg 90 --min-wall 0	0
+check_printability	printability_bed_warp	--stl pass.stl	0
+check_printability	printability_bed_warp	--stl small.stl	0
+check_printability	printability_bed_warp	--stl warn.stl	0
+check_printability	printability_bridge	--stl cantilever.stl --min-wall 0	3
+check_printability	printability_bridge	--stl long.stl --min-wall 0	3
+check_printability	printability_bridge	--stl short.stl --min-wall 0	0
+check_printability	printability_bridge	--stl slab.stl --min-wall 0	3
+check_printability	printability_horizontal_hole	--stl '<tmp>/round12.stl'	3
+check_printability	printability_horizontal_hole	--stl '<tmp>/round4.stl'	3
+check_printability	printability_horizontal_hole	--stl '<tmp>/slope.stl'	3
+check_printability	printability_horizontal_hole	--stl '<tmp>/tear12.stl'	0
+check_printability	printability_knife_edge	--stl fail.stl --min-wall 0	0
+check_printability	printability_knife_edge	--stl pass.stl --min-wall 0	0
+check_printability	printability_layer_support	--stl bridge.stl	0
+check_printability	printability_layer_support	--stl chamfer.stl	0
+check_printability	printability_layer_support	--stl cube.stl	0
+check_printability	printability_layer_support	--stl egg.stl	3
+check_printability	printability_layer_support	--stl hole.stl	3
+check_printability	printability_layer_support	--stl saw.stl	3
+check_printability	printability_layer_support	--stl vlip.stl	3
+check_printability	printability_overhang_fail	--stl part.stl --min-wall 0	3
+check_printability	printability_overhang_region	--stl fail.stl --min-wall 0	3
+check_printability	printability_overhang_region	--stl pass.stl --min-wall 0	0
+check_printability	printability_stair_step	--stl fail.stl --min-wall 0 --layer 0.4	0
+check_printability	printability_stair_step	--stl pass.stl --min-wall 0	0
+check_printability	printability_support_volume	--stl part.stl --min-wall 0	3
+check_printability	printability_support_volume	--stl pass.stl --min-wall 0	0
+check_printability	printability_support_volume	--stl plate.stl --min-wall 0	3
+check_printability	printability_support_volume	--stl plate.stl --min-wall 0	3
+check_printability	printability_wall_fail	--stl part.stl --overhang-deg 90	3
+check_printability	slicer_oracle_stub	--stl '<tmp>/cube.stl'	0
+check_printability	slicer_oracle_stub	--stl '<tmp>/round12.stl'	3
+check_printability	slicer_oracle_stub	--stl '<tmp>/round4.stl'	3
+check_proportions	fail_hints	--scad '<tmp>/f.scad' --stl '<tmp>/f.stl'	0
+check_proportions	fail_hints	--scad '<tmp>/f.scad' --stl '<tmp>/f.stl'	0
+check_proportions	fail_hints	--scad '<tmp>/f.scad' --stl '<tmp>/f.stl'	3
+check_proportions	fail_hints	--scad '<tmp>/f.scad' --stl '<tmp>/f.stl'	3
+check_proportions	organic_checks	--scad '<tmp>/f.scad' --stl '<tmp>/f.stl'	0
+check_proportions	organic_checks	--scad '<tmp>/f.scad' --stl '<tmp>/f.stl'	0
+check_proportions	organic_checks	--scad '<tmp>/f.scad' --stl '<tmp>/f.stl'	3
+check_proportions	organic_checks	--scad '<tmp>/f.scad' --stl '<tmp>/f.stl'	3
+check_relations	fail_hints	--project-dir '<tmp>'	3
+check_relations	fail_hints	--project-dir '<tmp>' --relations bad.json	4
+check_relations	fail_hints	--project-dir '<tmp>' --relations bad.json	4
+check_relations	fail_hints	--project-dir '<tmp>' --relations bad.json	4
+check_relations	fail_hints	--project-dir '<tmp>' --relations bad.json	4
+check_relations	fail_hints	--project-dir '<tmp>' --relations bad.json	4
+check_relations	fail_hints	--project-dir '<tmp>' --relations bad.json	4
+check_relations	fail_hints	--project-dir '<tmp>' --relations bad.json	4
+check_relations	fail_hints	--project-dir '<tmp>' --relations bad.json	4
+check_relations	fail_hints	--project-dir '<tmp>' --relations bad.json	4
+check_relations	fail_hints	--project-dir '<tmp>' --relations bad.json	4
+check_relations	fail_hints	--project-dir '<tmp>/none'	2
+check_relations	relations_declared	--project-dir '<tmp>'	3
+check_relations	relations_declared	--project-dir '<tmp>' --relations bad.json	4
+check_relations	relations_declared	--project-dir '<tmp>' --relations bad.json	4
+check_relations	relations_declared	--project-dir '<tmp>' --relations bad.json	4
+check_relations	relations_declared	--project-dir '<tmp>' --relations bad.json	4
+check_relations	relations_declared	--project-dir '<tmp>' --relations bad.json	4
+check_relations	relations_declared	--project-dir '<tmp>' --relations bad.json	4
+check_relations	relations_declared	--project-dir '<tmp>' --relations bad.json	4
+check_relations	relations_declared	--project-dir '<tmp>' --relations bad.json	4
+check_relations	relations_declared	--project-dir '<tmp>' --relations bad.json	4
+check_relations	relations_declared	--project-dir '<tmp>' --relations bad.json	4
+check_relations	relations_declared	--project-dir '<tmp>/none'	2
+check_rules	fail_hints	--project-dir .	0
+check_rules	fail_hints	--project-dir .	3
+check_rules	fail_hints	--project-dir .	3
+check_rules	fail_hints	--project-dir .	3
+check_rules	fail_hints	--project-dir .	3
+check_rules	rules_cover_and_pervasive	--project-dir .	3
+check_rules	rules_gate_fails_unchecked_project	--project-dir .	0
+check_rules	rules_gate_fails_unchecked_project	--project-dir .	3
+check_rules	rules_ignore_echoed_verdict	--project-dir .	3
+check_rules	rules_no_vacuous_pass	--project-dir .	3
+check_rules	rules_unique_ids	--project-dir '<tmp>' --manifest '<oracle>/scad-modeler/rules_manifest.yaml'	0
+check_rules	rules_unique_ids	--project-dir '<tmp>' --manifest '<tmp>/m.yaml'	4
+check_scad_lint	fail_hints	--project-dir .	3
+check_scad_lint	fail_hints	--project-dir .	3
+check_scad_lint	scad_lint_clean_pass	--project-dir .	0
+check_scad_lint	scad_lint_computed_default_fail	--project-dir .	3
+check_scad_lint	scad_lint_rounded_standard_fail	--project-dir .	3
+check_sensitivity	declarations_unparsed	--stl a.stl --scad a.scad	3
+check_sensitivity	fail_hints	--scad parts/bad.scad --stl build/bad.stl	3
+check_sensitivity	fail_hints	--scad parts/good.scad --stl build/good.stl	0
+check_sensitivity	fail_hints	--scad parts/none.scad --stl build/none.stl	0
+check_sensitivity	fail_hints	--scad parts/typo.scad --stl build/typo.stl	3
+check_sensitivity	fail_hints	--stl a.stl --scad a.scad	3
+check_sensitivity	sensitivity	--scad parts/bad.scad --stl build/bad.stl	3
+check_sensitivity	sensitivity	--scad parts/good.scad --stl build/good.stl	0
+check_sensitivity	sensitivity	--scad parts/none.scad --stl build/none.stl	0
+check_sensitivity	sensitivity	--scad parts/typo.scad --stl build/typo.stl	3
+check_service_envelope	fail_hints	--envelope envelope.md	1
+check_service_envelope	service_envelope_blank_fail	--envelope envelope.md	1
+check_silhouette	fail_hints	--scad '<tmp>/f.scad' --stl '<tmp>/f.stl'	0
+check_silhouette	fail_hints	--scad '<tmp>/f.scad' --stl '<tmp>/f.stl'	3
+check_silhouette	organic_checks	--scad '<tmp>/f.scad' --stl '<tmp>/f.stl'	0
+check_silhouette	organic_checks	--scad '<tmp>/f.scad' --stl '<tmp>/f.stl'	3
+check_stackup	fail_hints	--project-dir '<tmp>'	3
+check_stackup	fail_hints	--project-dir '<tmp>' --stackup stackup.json.bad	4
+check_stackup	fail_hints	--project-dir '<tmp>' --stackup stackup.json.bad	4
+check_stackup	fail_hints	--project-dir '<tmp>' --stackup stackup.json.bad	4
+check_stackup	fail_hints	--project-dir '<tmp>' --stackup stackup.json.bad	4
+check_stackup	fail_hints	--project-dir '<tmp>/none'	2
+check_stackup	stackup_chain	--project-dir '<tmp>'	3
+check_stackup	stackup_chain	--project-dir '<tmp>' --stackup stackup.json.bad	4
+check_stackup	stackup_chain	--project-dir '<tmp>' --stackup stackup.json.bad	4
+check_stackup	stackup_chain	--project-dir '<tmp>' --stackup stackup.json.bad	4
+check_stackup	stackup_chain	--project-dir '<tmp>' --stackup stackup.json.bad	4
+check_stackup	stackup_chain	--project-dir '<tmp>/none'	2
+check_strength	fail_hints	--project-dir '<tmp>'	2
+check_strength	fail_hints	--project-dir '<tmp>'	3
+check_strength	fail_hints	--project-dir '<tmp>'	3
+check_strength	fail_hints	--project-dir '<tmp>'	3
+check_strength	fail_hints	--project-dir '<tmp>'	3
+check_strength	fail_hints	--project-dir '<tmp>'	3
+check_strength	fail_hints	--project-dir '<tmp>'	3
+check_strength	fail_hints	--project-dir '<tmp>'	4
+check_strength	fail_hints	--project-dir '<tmp>'	4
+check_strength	fail_hints	--project-dir '<tmp>'	4
+check_strength	fail_hints	--project-dir '<tmp>' --loads l2.json	0
+check_strength	fail_hints	--project-dir '<tmp>' --loads l3.json	4
+check_strength	fail_hints	--project-dir '<tmp>' --loads loads.json.bad	4
+check_strength	fail_hints	--project-dir '<tmp>' --loads loads.json.bad	4
+check_strength	fail_hints	--project-dir '<tmp>' --loads loads.json.bad	4
+check_strength	fail_hints	--project-dir '<tmp>' --loads loads.json.bad	4
+check_strength	fail_hints	--project-dir '<tmp>/neg'	3
+check_strength	fail_hints	--project-dir '<tmp>/s0'	3
+check_strength	fail_hints	--project-dir '<tmp>/s1'	3
+check_strength	fail_hints	--project-dir '<tmp>/s2'	3
+check_strength	fail_hints	--project-dir '<tmp>/s3'	3
+check_strength	fail_hints	--project-dir .	2
+check_strength	fail_hints	--project-dir .	3
+check_strength	fail_hints	--project-dir a	0
+check_strength	fail_hints	--project-dir a	3
+check_strength	fail_hints	--project-dir a	3
+check_strength	fail_hints	--project-dir b	0
+check_strength	fail_hints	--project-dir b	3
+check_strength	metamorphic_checks	--project-dir '<tmp>/neg'	3
+check_strength	metamorphic_checks	--project-dir '<tmp>/s0'	3
+check_strength	metamorphic_checks	--project-dir '<tmp>/s1'	3
+check_strength	metamorphic_checks	--project-dir '<tmp>/s2'	3
+check_strength	metamorphic_checks	--project-dir '<tmp>/s3'	3
+check_strength	p27_strength	--project-dir a	0
+check_strength	p27_strength	--project-dir a	3
+check_strength	p27_strength	--project-dir a	3
+check_strength	p27_strength	--project-dir b	0
+check_strength	p27_strength	--project-dir b	3
+check_strength	strength_formulas	--project-dir '<tmp>'	3
+check_strength	strength_formulas	--project-dir '<tmp>'	3
+check_strength	strength_formulas	--project-dir '<tmp>'	4
+check_strength	strength_gates	--project-dir '<tmp>'	2
+check_strength	strength_gates	--project-dir '<tmp>'	3
+check_strength	strength_gates	--project-dir '<tmp>'	4
+check_strength	strength_shaft_spring	--project-dir '<tmp>'	3
+check_strength	strength_shaft_spring	--project-dir '<tmp>'	4
+check_strength	strength_single_piece	--project-dir .	2
+check_strength	strength_single_piece	--project-dir .	3
+check_strength	strength_snap_column	--project-dir '<tmp>'	3
+check_strength	strength_snap_column	--project-dir '<tmp>' --loads loads.json.bad	4
+check_strength	strength_snap_column	--project-dir '<tmp>' --loads loads.json.bad	4
+check_strength	strength_snap_column	--project-dir '<tmp>' --loads loads.json.bad	4
+check_strength	strength_snap_column	--project-dir '<tmp>' --loads loads.json.bad	4
+check_strength	strength_thermal	--project-dir '<tmp>'	3
+check_strength	strength_thermal	--project-dir '<tmp>' --loads l3.json	4
+check_subfeature_overlap	fail_hints	box_a.stl box_b.stl	3
+check_subfeature_overlap	subfeature_names_exact	--exempt right.json motor_tower__cradle.stl motor_tower__bearing_seat.stl	0
+check_subfeature_overlap	subfeature_names_exact	--exempt wrong.json motor_tower__cradle.stl motor_tower__bearing_seat.stl	3
+check_subfeature_overlap	subfeature_overlap_fail	box_a.stl box_b.stl	3
+check_subfeature_overlap	subfeature_overlap_pass	box_a.stl box_b.stl	0
+check_topology	declarations_unparsed	--stl a.stl --scad a.scad	0
+check_topology	declarations_unparsed	--stl a.stl --scad a.scad	3
+check_topology	fail_hints	--stl '<tmp>/ok.stl' --scad '<tmp>/none.scad'	0
+check_topology	fail_hints	--stl '<tmp>/ok.stl' --scad '<tmp>/ok.scad'	0
+check_topology	fail_hints	--stl '<tmp>/open.stl' --scad '<tmp>/ok.scad'	3
+check_topology	fail_hints	--stl a.stl --scad a.scad	0
+check_topology	fail_hints	--stl a.stl --scad a.scad	3
+check_topology	fail_hints	--stl part.stl --scad part.scad	3
+check_topology	topology_cases	--stl '<tmp>/ok.stl' --scad '<tmp>/none.scad'	0
+check_topology	topology_cases	--stl '<tmp>/ok.stl' --scad '<tmp>/ok.scad'	0
+check_topology	topology_cases	--stl '<tmp>/open.stl' --scad '<tmp>/ok.scad'	3
+check_topology	topology_sealed_hole_fail	--stl part.stl --scad part.scad	3
+doctor	doctor_calibration_fresh	--json	0
+doctor	doctor_calibration_fresh	--json	0
+doctor	doctor_calibration_fresh	--json	0
+doctor	doctor_calibration_fresh	--json	0
+doctor	doctor_calibration_fresh	--json	0
+doctor	doctor_machine_report	--json	0
+doctor	doctor_reports_degraded		0
+doctor	doctor_reports_degraded		2
+doctor	env_setup	--json	0
+doctor	env_setup	--json	0
+doctor	env_setup	--json	0
+env_gate	libs_lock	--project-dir '<tmp>/p'	0
+env_gate	libs_lock	--project-dir '<tmp>/p'	0
+env_gate	libs_lock	--project-dir '<tmp>/p'	5
+env_gate	libs_lock	--project-dir '<tmp>/p'	5
+env_gate	libs_lock	--project-dir '<tmp>/p' --write-lock	0
+incidents	incidents_index_accurate	add --file '<tmp>/inc.json' --date 2026-11-02 --title 'synthetic test incident' --where tests/fixtures/incidents_index_accurate --symptom none --root-cause test --fix none	0
+incidents	incidents_index_accurate	check --file '<oracle>/INCIDENTS.json'	0
+incidents	incidents_index_accurate	check --file '<tmp>/inc.json'	0
+incidents	incidents_index_accurate	check --file '<tmp>/inc.json'	1
+incidents	incidents_index_accurate	list --file '<tmp>/inc.json'	0
+incidents	incidents_index_accurate	search check_features.py --file '<tmp>/inc.json'	0
+incidents	incidents_index_accurate	show INC-2026-11-02-01 --file '<tmp>/inc.json'	0
+motion_sweep	fail_hints	--joints '<fixtures>/motion_groups/joints_ok.json' '<tmp>/cable_tray.stl' '<tmp>/carriage_block.stl' '<tmp>/carriage_plate.stl' '<tmp>/home_sensor.stl' '<tmp>/rail.stl'	3
+motion_sweep	fail_hints	--joints '<fixtures>/motion_groups/joints_ok.json' '<tmp>/in/carriage_block.stl' '<tmp>/in/carriage_plate.stl' '<tmp>/in/home_sensor.stl' '<tmp>/in/rail.stl'	3
+motion_sweep	fail_hints	--joints '<fixtures>/motion_groups/joints_ok.json' '<tmp>/out/carriage_block.stl' '<tmp>/out/carriage_plate.stl' '<tmp>/out/home_sensor.stl' '<tmp>/out/rail.stl'	0
+motion_sweep	fail_hints	--joints ang.json b1.stl b2.stl	3
+motion_sweep	fail_hints	--joints ang2.json b1.stl b2.stl	0
+motion_sweep	fail_hints	--joints asc.json arm.stl post.stl	3
+motion_sweep	fail_hints	--joints badps.json pinion.stl spur.stl	4
+motion_sweep	fail_hints	--joints c0.json arm2.stl pin.stl far.stl	0
+motion_sweep	fail_hints	--joints c3.json arm2.stl pin.stl far.stl	3
+motion_sweep	fail_hints	--joints c3own.json arm2.stl pin.stl far.stl	0
+motion_sweep	fail_hints	--joints c500.json arm2.stl pin.stl far.stl	3
+motion_sweep	fail_hints	--joints d385.json pinion.stl spur.stl	3
+motion_sweep	fail_hints	--joints desc.json arm.stl post.stl	3
+motion_sweep	fail_hints	--joints disct.json disc.stl post4.stl	0
+motion_sweep	fail_hints	--joints hel.json h1.stl h2.stl	0
+motion_sweep	fail_hints	--joints joints.json fake_a.stl fake_b.stl	3
+motion_sweep	fail_hints	--joints keyed.json pinion.stl keyed.stl	0
+motion_sweep	fail_hints	--joints keyedbad.json pinion.stl keyed.stl	3
+motion_sweep	fail_hints	--joints near.json pinion.stl spur.stl	3
+motion_sweep	fail_hints	--joints negstep.json arm.stl post.stl	4
+motion_sweep	fail_hints	--joints nokind.json b1.stl b2.stl	0
+motion_sweep	fail_hints	--joints nomod.json pinion.stl spur.stl	0
+motion_sweep	fail_hints	--joints noteeth.json pinion.stl spur.stl	0
+motion_sweep	fail_hints	--joints nub.json nub.stl post4.stl	3
+motion_sweep	fail_hints	--joints nubt.json nub.stl post4.stl	3
+motion_sweep	fail_hints	--joints off.json b1.stl b2.stl	3
+motion_sweep	fail_hints	--joints ok.json b1.stl b2.stl	0
+motion_sweep	fail_hints	--joints ok.json pinion.stl spur.stl	0
+motion_sweep	fail_hints	--joints ok.json pinion.stl spur.stl	3
+motion_sweep	fail_hints	--joints ok.json pinion.stl spur.stl	3
+motion_sweep	fail_hints	--joints t.json gear.stl post3.stl	3
+motion_sweep	fail_hints	--joints tiny.json pinion.stl spur.stl	0
+motion_sweep	fail_hints	--joints w_bad.json worm.stl wgear.stl	3
+motion_sweep	fail_hints	--joints w_ok.json worm.stl wgear.stl	0
+motion_sweep	fail_hints	--joints w_ok.json worm.stl wgear.stl	2
+motion_sweep	fail_hints	--joints w_ok.json worm.stl wgear.stl	3
+motion_sweep	fail_hints	--joints w_tilt.json worm.stl wgear.stl	3
+motion_sweep	fail_hints	--joints w_tilt.json worm.stl wgear.stl	3
+motion_sweep	motion_groups	--joints '<fixture>/joints_ok.json' '<tmp>/in/carriage_block.stl' '<tmp>/in/carriage_plate.stl' '<tmp>/in/home_sensor.stl' '<tmp>/in/rail.stl'	3
+motion_sweep	motion_groups	--joints '<fixture>/joints_ok.json' '<tmp>/out/carriage_block.stl' '<tmp>/out/carriage_plate.stl' '<tmp>/out/home_sensor.stl' '<tmp>/out/rail.stl'	0
+motion_sweep	motion_groups_unassigned_fail	--joints '<fixtures>/motion_groups/joints_ok.json' '<tmp>/cable_tray.stl' '<tmp>/carriage_block.stl' '<tmp>/carriage_plate.stl' '<tmp>/home_sensor.stl' '<tmp>/rail.stl'	3
+motion_sweep	motion_sign_fail	--joints joints.json fake_a.stl fake_b.stl	3
+motion_sweep	motion_sign_internal_optout	--joints joints.json fake_a.stl fake_b.stl	4
+motion_sweep	motion_sign_pass	--joints joints.json fake_a.stl fake_b.stl	4
+motion_sweep	motion_stops	--joints badend.json arm.stl post.stl	4
+motion_sweep	motion_stops	--joints both.json arm.stl post.stl	3
+motion_sweep	motion_stops	--joints far.json arm.stl postfar.stl	3
+motion_sweep	motion_stops	--joints near.json arm.stl post.stl	0
+motion_sweep	motion_stops	--joints none.json arm.stl postfar.stl	0
+motion_sweep	p27_motion	--joints asc.json arm.stl post.stl	3
+motion_sweep	p27_motion	--joints c0.json arm2.stl pin.stl far.stl	0
+motion_sweep	p27_motion	--joints c3.json arm2.stl pin.stl far.stl	3
+motion_sweep	p27_motion	--joints c3own.json arm2.stl pin.stl far.stl	0
+motion_sweep	p27_motion	--joints c500.json arm2.stl pin.stl far.stl	3
+motion_sweep	p27_motion	--joints desc.json arm.stl post.stl	3
+motion_sweep	p27_motion	--joints disct.json disc.stl post4.stl	0
+motion_sweep	p27_motion	--joints negstep.json arm.stl post.stl	4
+motion_sweep	p27_motion	--joints nub.json nub.stl post4.stl	3
+motion_sweep	p27_motion	--joints nubt.json nub.stl post4.stl	3
+motion_sweep	p27_motion	--joints t.json gear.stl post3.stl	3
+motion_sweep	p29_gear_axes	--joints badps.json pinion.stl spur.stl	4
+motion_sweep	p29_gear_axes	--joints d385.json pinion.stl spur.stl	3
+motion_sweep	p29_gear_axes	--joints hel.json h1.stl h2.stl	0
+motion_sweep	p29_gear_axes	--joints keyed.json pinion.stl keyed.stl	0
+motion_sweep	p29_gear_axes	--joints keyedbad.json pinion.stl keyed.stl	3
+motion_sweep	p29_gear_axes	--joints near.json pinion.stl spur.stl	3
+motion_sweep	p29_gear_axes	--joints nomod.json pinion.stl spur.stl	0
+motion_sweep	p29_gear_axes	--joints noteeth.json pinion.stl spur.stl	0
+motion_sweep	p29_gear_axes	--joints ok.json pinion.stl spur.stl	0
+motion_sweep	p29_gear_axes	--joints ok.json pinion.stl spur.stl	3
+motion_sweep	p29_gear_axes	--joints ok.json pinion.stl spur.stl	3
+motion_sweep	p29_gear_axes	--joints tiny.json pinion.stl spur.stl	0
+motion_sweep	p32_gear_kinds	--joints ang.json b1.stl b2.stl	3
+motion_sweep	p32_gear_kinds	--joints ang2.json b1.stl b2.stl	0
+motion_sweep	p32_gear_kinds	--joints nokind.json b1.stl b2.stl	0
+motion_sweep	p32_gear_kinds	--joints off.json b1.stl b2.stl	3
+motion_sweep	p32_gear_kinds	--joints ok.json b1.stl b2.stl	0
+motion_sweep	p32_gear_kinds	--joints w_bad.json worm.stl wgear.stl	3
+motion_sweep	p32_gear_kinds	--joints w_ok.json worm.stl wgear.stl	0
+motion_sweep	p32_gear_kinds	--joints w_ok.json worm.stl wgear.stl	2
+motion_sweep	p32_gear_kinds	--joints w_ok.json worm.stl wgear.stl	3
+motion_sweep	p32_gear_kinds	--joints w_tilt.json worm.stl wgear.stl	3
+motion_sweep	p32_gear_kinds	--joints w_tilt.json worm.stl wgear.stl	3
+receipt_sign	stop_gate	sign '<tmp>/proj/build/.validation_state.json'	0
+receipt_sign	stop_gate	sign '<tmp>/proj/build/.validation_state.json'	0
+receipt_sign	stop_gate	sign '<tmp>/proj/build/.validation_state.json'	0
+receipt_sign	stop_gate	sign '<tmp>/proj/build/.validation_state.json'	0
+receipt_sign	stop_gate	sign '<tmp>/proj/build/.validation_state.json'	0
+receipt_sign	stop_gate_declarations	sign '<tmp>/proj/build/.validation_state.json'	0
+receipt_sign	stop_gate_declarations	sign '<tmp>/proj/build/.validation_state.json'	0
+receipt_sign	stop_gate_declarations	sign '<tmp>/proj/build/.validation_state.json'	0
+receipt_sign	stop_gate_declarations	sign '<tmp>/proj/build/.validation_state.json'	0
+slicer_oracle	slicer_oracle_stub	'<tmp>/cube.stl'	2
+slicer_oracle	slicer_oracle_stub	'<tmp>/cube.stl' --machine M --process P --filament F	3
+slicer_oracle	slicer_oracle_stub	'<tmp>/round4.stl' '<tmp>/round12.stl' --machine M --process P --filament F	0
+stl_extent	stl_extent_both_formats	ascii.stl	0
+stl_extent	stl_extent_both_formats	binary.stl	0
+stl_extent	stl_extent_both_formats	junk.stl	3

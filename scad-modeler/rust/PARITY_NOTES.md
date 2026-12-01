@@ -1,0 +1,5 @@
+# Draft CLI parity notes
+
+The native `check-plan` command handles its arguments with Python `argparse` compatible behavior: the focused help text and usage diagnostics match the pinned Python checker, long option prefixes are accepted, and repeated `--plan` or `--layout` values use the last value. Other `scad-check` commands retain Clap's normal help and error output.
+
+File read failures keep the Python checker’s exit code and stderr channel. Rust reports a concise `check_plan.py: error: could not read ...` diagnostic; Python currently emits a traceback containing runtime-specific source paths and `UnicodeDecodeError` wording. That traceback text is not reproduced. The F0-06 diff logger compares stdout and exit status, not stderr, so its `match` field alone is not proof of full stream parity for these errors. The captured help snapshot uses argparse’s standard 80-column non-interactive formatting. Rust accepts the same negative integer/decimal values argparse treats as plan arguments; non-UTF-8 option values and help formatting under a different terminal width remain outside this draft’s compatibility surface.

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "kind": "hole_pattern",
+  "params": {
+    "nx": 1,
+    "ny": 2,
+    "dx": 11,
+    "dy": 11,
+    "hole": "M6",
+    "t": 6
+  },
+  "assumptions": [
+    "6-hole grid for ventilation or mounting"
+  ],
+  "source": {
+    "brief": "grid of 6 M3 holes 3x2, pitches 30 and 25 mm",
+    "date": "2026-11-01"
+  }
+}

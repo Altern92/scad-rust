@@ -1,0 +1,42 @@
+checker	observed_codes	labels	unknown	evidence
+acceptance	0,4	0=PASS;4=USAGE_RUNTIME_ERROR	other codes unobserved	exit_codes.tsv fixtures
+bore_candidates	0	0=PASS	other codes unobserved	exit_codes.tsv fixtures
+check_assumptions	1	1=FAIL	other codes unobserved	exit_codes.tsv fixtures
+check_attachment	0,3	0=PASS;3=FAIL	other codes unobserved	exit_codes.tsv fixtures
+check_behavior	0,3,4	0=PASS;3=UNKNOWN;4=USAGE_RUNTIME_ERROR	other codes unobserved	exit_codes.tsv fixtures
+check_bore_reachability	0,3	0=PASS;3=FAIL	other codes unobserved	exit_codes.tsv fixtures
+check_collisions	0,3	0=PASS;3=FAIL	other codes unobserved	exit_codes.tsv fixtures
+check_connectivity	0,1	0=PASS;1=FAIL	other codes unobserved	exit_codes.tsv fixtures
+check_dependencies	0	0=PASS	other codes unobserved	exit_codes.tsv fixtures
+check_dimensions	0,1	0=PASS;1=FAIL	other codes unobserved	exit_codes.tsv fixtures
+check_fasteners	0,2,3	0=PASS;2=UNKNOWN;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
+check_features	0,1,4	0=PASS;1=FAIL;4=USAGE_RUNTIME_ERROR	other codes unobserved	exit_codes.tsv fixtures
+check_intake	2	2=DEGRADED	other codes unobserved	exit_codes.tsv fixtures
+check_joint_graph	0,3	0=PASS;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
+check_limits	0,2,3,4	0=PASS;2=UNKNOWN;3=UNKNOWN;4=USAGE_RUNTIME_ERROR	other codes unobserved	exit_codes.tsv fixtures
+check_margin_provenance	0,3	0=PASS;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
+check_param_context	0,3	0=PASS;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
+check_plan	1	1=FAIL	other codes unobserved	exit_codes.tsv fixtures
+check_printability	3	3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
+check_proportions	0,3	0=PASS;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
+check_rules	0,3,4	0=PASS;3=FAIL;4=USAGE_RUNTIME_ERROR	other codes unobserved	exit_codes.tsv fixtures
+check_scad_lint	0,3	0=PASS;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
+check_sensitivity	0,3	0=PASS;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
+check_service_envelope	1	1=FAIL	other codes unobserved	exit_codes.tsv fixtures
+check_silhouette	0,3	0=PASS;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
+check_strength	0,2,3,4	0=PASS;2=UNKNOWN;3=UNKNOWN;4=USAGE_RUNTIME_ERROR	other codes unobserved	exit_codes.tsv fixtures
+check_subfeature_overlap	0,3	0=PASS;3=FAIL	other codes unobserved	exit_codes.tsv fixtures
+check_topology	0,3	0=PASS;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
+doctor	0,2	0=PASS;2=DEGRADED	other codes unobserved	exit_codes.tsv fixtures
+env_gate	0,5	0=PASS;5=ENV_ERROR	other codes unobserved	exit_codes.tsv fixtures
+incidents	0,1	0=PASS;1=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
+markers	-	UNKNOWN	all behavior unknown	no captured fixture invocation
+mesh_python	-	UNKNOWN	all behavior unknown	no captured fixture invocation
+motion_sweep	0,3,4	0=PASS;3=UNKNOWN;4=USAGE_RUNTIME_ERROR	other codes unobserved	exit_codes.tsv fixtures
+scad_tessellation	-	UNKNOWN	all behavior unknown	no captured fixture invocation
+selftest	-	UNKNOWN	all behavior unknown	no captured fixture invocation
+stl_extent	0,3	0=PASS;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
+validation_log	-	UNKNOWN	all behavior unknown	no captured fixture invocation
+emit_part	-	UNKNOWN	all behavior unknown	no captured fixture invocation
+validate_schema	-	UNKNOWN	all behavior unknown	no captured fixture invocation
+scad_stop_gate	-	UNKNOWN	all behavior unknown	no captured fixture invocation

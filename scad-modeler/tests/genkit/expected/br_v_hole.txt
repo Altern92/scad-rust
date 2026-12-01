@@ -1,0 +1,1 @@
+ERROR: vertical flange hole Ø5.5 does not fit h=10.0 → need h ≥ 13.5 → increase h or reduce hole

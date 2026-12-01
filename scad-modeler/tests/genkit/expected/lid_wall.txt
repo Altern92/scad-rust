@@ -1,0 +1,1 @@
+ERROR: wall 0.3 mm too thin for clearance 0.2 mm → 0.3 ≤ 0.4 → increase wall or reduce clearance

@@ -1,0 +1,200 @@
+use crate::scad_render::{RenderError, Scratch, general_six};
+use regex::Regex;
+use scad_core::{ExitMap, Outcome, Verdict, markers};
+use std::{collections::HashSet, fs, path::Path, sync::LazyLock, time::Duration};
+
+pub const EXIT_MAP: ExitMap = ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: None,
+    usage: 4,
+    extra: &[],
+};
+
+static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^[ \t]*//[ \t]*SENSITIVE_TO[ \t]*:[ \t]*([A-Za-z_]\w*)")
+        .unwrap_or_else(|error| panic!("invalid sensitivity declaration: {error}"))
+});
+static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^\s*(?:include|use)\s*<([^>]+)>")
+        .unwrap_or_else(|error| panic!("invalid include expression: {error}"))
+});
+
+fn value_of(name: &str, source: &str, includes: &[String]) -> Option<f64> {
+    let matches = Regex::new(&format!(
+        r"{}\s*=\s*(-?(?:[0-9]+\.?[0-9]*|\.[0-9]+))\s*;",
+        regex::escape(name),
+    ))
+    .ok()?;
+    let mut last = None;
+    for text in std::iter::once(source).chain(includes.iter().map(String::as_str)) {
+        for capture in matches.captures_iter(text) {
+            let (Some(assignment), Some(value)) = (capture.get(0), capture.get(1)) else {
+                continue;
+            };
+            if text[..assignment.start()]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| ch == '_' || ch == '.' || ch == '$' || ch.is_alphanumeric())
+            {
+                continue;
+            }
+            last = value.as_str().parse().ok();
+        }
+    }
+    last
+}
+
+fn signature(path: &Path) -> std::io::Result<[f64; 4]> {
+    let metrics = scad_mesh::load(path)?.metrics();
+    let [low, high] = metrics
+        .bounds
+        .ok_or_else(|| std::io::Error::other("empty STL"))?;
+    Ok([
+        high[0] - low[0],
+        high[1] - low[1],
+        high[2] - low[2],
+        metrics.volume.abs(),
+    ])
+}
+
+fn error(message: impl std::fmt::Display) -> Outcome {
+    let message = format!("ERROR: {message}");
+    Outcome::new(Verdict::Usage(message.clone()), Vec::new()).with_stderr(vec![message])
+}
+
+fn text(path: &Path) -> std::io::Result<String> {
+    let bytes = fs::read(path)?;
+    Ok(String::from_utf8_lossy(&bytes)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n"))
+}
+
+pub fn run(scad: &Path, stl: &Path) -> Outcome {
+    for path in [scad, stl] {
+        if !path.is_file() {
+            return error(format!("file not found: {}", path.display()));
+        }
+    }
+    let unparsed = match markers::unparsed(scad, "SENSITIVE_TO", &DECLARATION) {
+        Ok(lines) => lines,
+        Err(failure) => return error(failure),
+    };
+    if !unparsed.is_empty() {
+        return Outcome::new(Verdict::Fail, unparsed.into_iter().map(|line| format!(
+            "FAIL: cannot read declaration `{line}` in {} -- write it as the documented form (numbers, not placeholders); an unreadable declaration is not a measured one -- Hint: write the declaration as `// SENSITIVE_TO: <param>` naming a numeric parameter",
+            scad.display()
+        )).collect());
+    }
+    let source = match text(scad) {
+        Ok(source) => source,
+        Err(failure) => return error(failure),
+    };
+    let mut seen = HashSet::new();
+    let names: Vec<_> = DECLARATION
+        .captures_iter(&source)
+        .map(|capture| capture.extract::<1>().1[0])
+        .filter(|name| seen.insert(*name))
+        .collect();
+    if names.is_empty() {
+        return Outcome::new(
+            Verdict::Pass,
+            vec![format!(
+                "SKIP: sensitivity, {} declares no // SENSITIVE_TO: <param>",
+                scad.display()
+            )],
+        );
+    }
+    let base = match signature(stl) {
+        Ok(base) => base,
+        Err(failure) => return error(failure),
+    };
+    let parent = scad.parent().unwrap_or_else(|| Path::new("."));
+    let mut includes = Vec::new();
+    for capture in INCLUDE.captures_iter(&source) {
+        let relative = capture.extract::<1>().1[0];
+        let path = parent.join(relative);
+        if path.is_file() {
+            match text(&path) {
+                Ok(source) => includes.push(source),
+                Err(failure) => return error(failure),
+            }
+        }
+    }
+    let scratch = match Scratch::new() {
+        Ok(scratch) => scratch,
+        Err(failure) => return error(failure),
+    };
+    let mut failures = Vec::new();
+    for name in &names {
+        let Some(value) = value_of(name, &source, &includes) else {
+            failures.push(format!(
+                "{name}: no numeric `{name} = <number>;` in {} or its includes -- Hint: define `{name} = <number>;` in the scad (or its include), or fix the name in SENSITIVE_TO",
+                scad.display()
+            ));
+            continue;
+        };
+        let changed = if value != 0.0 { value * 1.5 } else { 1.0 };
+        let output = scratch.join(format!("{name}.stl"));
+        let define = format!("{name}={changed:?}");
+        if let Err(failure) = scratch.render(scad, &output, Some(&define), Duration::from_secs(600))
+        {
+            let cause = match failure {
+                RenderError::Io(failure) => failure.to_string(),
+                RenderError::TimedOut => "OpenSCAD timed out".into(),
+                RenderError::Failed(stderr) => stderr,
+            };
+            return error(format!(
+                "render with {name}={} failed: {cause}",
+                general_six(changed)
+            ));
+        }
+        let got = match signature(&output) {
+            Ok(got) => got,
+            Err(failure) => return error(failure),
+        };
+        if got
+            .into_iter()
+            .zip(base)
+            .all(|(x, y)| (x - y).abs() <= 1e-6 * y.abs().max(1.0))
+        {
+            failures.push(format!("{name}: {} -> {} left bbox and volume unchanged -- the part does not use {name} (a hard-coded number where {name} was meant?) -- Hint: use {name} in the geometry in place of the literal",
+                general_six(value), general_six(changed)));
+        }
+    }
+    if failures.is_empty() {
+        Outcome::new(
+            Verdict::Pass,
+            vec![format!(
+                "PASS: sensitivity, {} follows {}",
+                scad.display(),
+                names.join(", ")
+            )],
+        )
+    } else {
+        Outcome::new(
+            Verdict::Fail,
+            failures
+                .into_iter()
+                .map(|failure| format!("FAIL: sensitivity, {}: {failure}", scad.display()))
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EXIT_MAP, run};
+    use std::path::Path;
+
+    #[test]
+    fn missing_source_is_usage_error() {
+        let scad = Path::new("unavailable/sensitivity.scad");
+        let output = run(scad, Path::new("model.stl"));
+        assert_eq!(EXIT_MAP.code_for(&output.verdict), 4);
+        assert_eq!(
+            output.stderr_lines,
+            ["ERROR: file not found: unavailable/sensitivity.scad"]
+        );
+    }
+}

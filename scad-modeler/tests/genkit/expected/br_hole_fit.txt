@@ -1,0 +1,1 @@
+ERROR: hole Ø5.5 does not fit 8.0×8.0 with 2.0 mm wall → 9.5 > 8.0 → enlarge the bracket or reduce hole

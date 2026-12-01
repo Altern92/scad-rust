@@ -1,0 +1,1 @@
+ERROR: pitch dx 5.0 mm → 5.0 < Ø3.4+4.0 → increase dx to 7.4

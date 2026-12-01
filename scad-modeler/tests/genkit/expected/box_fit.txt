@@ -1,0 +1,1 @@
+ERROR: walls 60.0×2 do not fit 120.0×80.0 → 120.0 ≥ 80.0 → enlarge the box or reduce wall

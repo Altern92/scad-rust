@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "kind": "lid",
+  "params": {
+    "w": 120,
+    "d": 80,
+    "t": 3,
+    "lip": 1.8,
+    "clearance": 0.2,
+    "wall": 2.4,
+    "corner_r": 50
+  },
+  "assumptions": [
+    "lid for the same 120x80 box, FDM clearance 0.2 mm"
+  ],
+  "source": {
+    "brief": "lid 120x80 for the box, with an insertion lip",
+    "date": "2026-11-01"
+  }
+}

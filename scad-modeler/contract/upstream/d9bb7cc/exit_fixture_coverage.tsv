@@ -1,0 +1,205 @@
+fixture	subject	kind	result	evidence
+acceptance_lock		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=5
+assembly_sequence		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=13
+assumptions_critical_open_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+attachment_bare_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+attachment_missing_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+attachment_present_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+behavior_gates		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=20
+behavior_multishell		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=5
+bore_candidates		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=3
+bore_reachability_open_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+bore_reachability_sealed_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+bore_reachability_skin_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=4
+collisions_candidate_touch		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+collisions_coplanar_contact		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+collisions_near_miss		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+collisions_sunk_plate		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+collisions_tilted_contact		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+collisions_tilted_contact		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+collisions_tilted_contact	check_collisions.bounded_depth	python-import-helper	FIXTURE_PASS	run_test.sh:14; inline Python calls imported helper; no checker CLI process exit exists
+collisions_two_face_tenon		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+connectivity_cavity_declared		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=3
+connectivity_declared_bodies_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+connectivity_degenerate_edge_note		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+connectivity_disconnected_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+connectivity_shattered_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+contact_geometry		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+contact_geometry		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+declarations_unparsed		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=7
+dependencies_change_class		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+dependencies_reaches_part		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+dimensions_bbox_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+dimensions_bbox_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+dimensions_declared_tol_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=3
+dimensions_minkowski_sphere_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+dimensions_volume		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=13
+doctor_calibration_fresh		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=5
+doctor_machine_report		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+doctor_reports_degraded		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+doctor_uses_mesh_python		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+doctor_uses_mesh_python		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+empty_part_and_lone_file		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+empty_part_and_lone_file		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+env_gate_documented		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+env_gate_documented		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+env_gate_run_all		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+env_gate_run_all		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+env_gate_validate		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+env_gate_validate		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+env_python_resolution		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+env_python_resolution		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+env_setup		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=3
+example_gear_reduction		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+example_gear_reduction		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+fail_hints		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=412
+fasteners_2p		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=3
+fasteners_aluminum_alias_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+fasteners_bottom_out_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+fasteners_empty_space		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=7
+fasteners_engage_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+fasteners_engage_short_alu_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+fasteners_engage_short_warn		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+fasteners_head_cross_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+fasteners_insert_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+fasteners_insert_short_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+fasteners_mount		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+fasteners_mount_covers_host_hole_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+fasteners_mount_two_plane_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+fasteners_mount_unfastened_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+fasteners_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+fasteners_position_tol		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=10
+fasteners_purchased		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=5
+fasteners_unknown_insert_usage		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+fasteners_unknown_material_usage		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+features_axis_offset_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+features_coarse_fn_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+features_fine_fn_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+features_slot_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=3
+fits		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=13
+fits_seat_depth		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=3
+honest_verdict		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+honest_verdict		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+incidents_index_accurate		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=7
+intake_manifest_runs		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+intake_manifest_runs		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+intake_no_manifest		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+joint_graph		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=6
+kinematics_gates		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=19
+layout_instances		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+layout_instances		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+libs_lock		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=5
+limits_lock		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=42
+margin_provenance_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+margin_provenance_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+margin_wrong_variable_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+margin_wrong_variable_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+mechanics_empty_motion_is_skip		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+mechanics_empty_motion_is_skip		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+mesh_scripts_reexec_venv		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+mesh_scripts_reexec_venv		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+metal_fatigue_bolt_weld		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=10
+metal_parts_lib		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+metal_parts_lib		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+metamorphic_checks		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=13
+minkowski_radius_forms		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+minkowski_radius_forms		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+motion_declared_pair_still_swept		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+motion_declared_pair_still_swept		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+motion_entry_without_drivers		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+motion_entry_without_drivers		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+motion_groups		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+motion_groups_unassigned_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+motion_sign_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+motion_sign_internal_optout		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+motion_sign_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+motion_stops		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=5
+mutant_coverage		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+mutant_coverage		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+openscad_shim		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+openscad_shim		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+organic_checks		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=6
+p27_behavior		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=3
+p27_fasteners		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=14
+p27_features_dims		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=7
+p27_limits		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=20
+p27_motion		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=11
+p27_strength		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=5
+p29_gear_axes		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=12
+p32_gear_kinds		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=11
+param_context_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+param_context_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+pipeline_catches_three_defects		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+pipeline_catches_three_defects		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+pipeline_empty_run_fails		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+pipeline_empty_run_fails		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+plan_no_decision_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+positioned_tripwire_single_part		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+positioned_tripwire_single_part		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+printability_bed_volume		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=5
+printability_bed_warp		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=3
+printability_bridge		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=4
+printability_horizontal_hole		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=4
+printability_knife_edge		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+printability_layer_support		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=7
+printability_overhang_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+printability_overhang_region		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+printability_stair_step		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+printability_support_volume		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=4
+printability_wall_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+purchased_parts_lib		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+purchased_parts_lib		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+reference_toc_matches_headings		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+reference_toc_matches_headings		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+relations_declared		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=12
+retention		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=5
+rules_cover_and_pervasive		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+rules_gate_fails_unchecked_project		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+rules_gate_interpreter		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+rules_gate_interpreter		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+rules_ignore_echoed_verdict		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+rules_no_vacuous_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+rules_unique_ids		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+run_leaves_trace		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+run_leaves_trace		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+scad_lint_clean_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+scad_lint_computed_default_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+scad_lint_rounded_standard_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+semantic_mutants		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+semantic_mutants		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+sensitivity		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=4
+service_envelope_blank_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+skill_docs_match_code		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+skill_docs_match_code	check_dimensions --no-such-flag	generated-documentation-command-reference	NOT_EXECUTED	run_test.sh:16; generated fake option reference; docs_match_code.py must reject it
+skill_docs_match_code	check_nonexistent	generated-documentation-command-reference	NOT_EXECUTED	run_test.sh:13; generated fake script reference; docs_match_code.py must reject it
+skill_docs_match_code		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+slicer_oracle_stub		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=6
+stackup_chain		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=6
+stl_extent_both_formats		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=3
+stop_gate		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=5
+stop_gate_declarations		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=4
+strength_formulas		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=3
+strength_gates		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=3
+strength_shaft_spring		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+strength_single_piece		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+strength_snap_column		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=5
+strength_thermal		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+subfeature_names_exact		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=2
+subfeature_overlap_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+subfeature_overlap_pass		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+subfeature_overlap_wired		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+subfeature_overlap_wired		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+tessellation_minkowski_sphere		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+tessellation_minkowski_sphere		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+topology_cases		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=3
+topology_sealed_hole_fail		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=1
+validate_libs_state_and_warning		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+validate_libs_state_and_warning		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+validate_lint_topology_wired		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+validate_lint_topology_wired		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+validate_quiet_render_log		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+validate_quiet_render_log		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+validate_single_file		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+validate_single_file		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation
+verdict_schema_closed		fixture-harness	PASS	run_test.sh; harness_exit=0; recorded_checker_cli_calls=0
+verdict_schema_closed		no-checker-cli	NO_PROCESS_EXIT_OBSERVED	fixture completed without a recorded checker script invocation

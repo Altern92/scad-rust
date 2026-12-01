@@ -1,0 +1,1 @@
+ERROR: grid 1×1 → 1 < 2 → a grid needs at least 2 holes; increase nx or ny
