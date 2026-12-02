@@ -6,6 +6,7 @@
 set -uo pipefail
 H="$SCAD_MODELER_SCRIPTS/../hooks/scad_stop_gate.py"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+export SCAD_RECEIPT_KEY="$tmp/receipt.key"
 P="$tmp/proj"; mkdir -p "$P/parts" "$P/build" "$tmp/tests/fixtures/x"
 echo 'cube(10);' > "$P/parts/a.scad"
 echo 'cube(1);' > "$tmp/tests/fixtures/x/f.scad"
@@ -25,6 +26,7 @@ run() {  # $1 transcript, $2 stop_hook_active -> stdout; exit code must be 0
 }
 state() {  # $1 verdict, $2 hash for parts/a.scad
     printf '{"verdict":"%s","sources":{"parts/a.scad":"%s"}}\n' "$1" "$2" > "$P/build/.validation_state.json"
+    python3 "$SCAD_MODELER_SCRIPTS/receipt_sign.py" sign "$P/build/.validation_state.json" || exit 1
 }
 blocks() { echo "$1" | grep -q '"decision": *"block"'; }
 T="$tmp/t.jsonl"; transcript "$T" "$P/parts/a.scad"

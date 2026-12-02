@@ -1,0 +1,286 @@
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn sandbox() -> std::path::PathBuf {
+    let id = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let p = std::env::temp_dir().join(format!("scad-stop-gate-{}-{id}", std::process::id()));
+    fs::create_dir_all(p.join("parts")).unwrap();
+    fs::create_dir_all(p.join("build")).unwrap();
+    p
+}
+fn invoke(root: &std::path::Path, records: &str) -> (i32, String) {
+    invoke_with_key(root, records, None)
+}
+fn invoke_with_key(
+    root: &std::path::Path,
+    records: &str,
+    key: Option<&std::path::Path>,
+) -> (i32, String) {
+    let transcript = root.join("transcript.jsonl");
+    fs::write(&transcript, records).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_scad-check"));
+    command
+        .args(["hook", "stop-gate"])
+        .env_remove("SCAD_STOP_GATE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_remove("SCAD_RECEIPT_KEY");
+    if let Some(path) = key {
+        command.env("SCAD_RECEIPT_KEY", path);
+    }
+    let mut child = command.spawn().unwrap();
+    write!(
+        child.stdin.take().unwrap(),
+        "{{\"cwd\":{},\"transcript_path\":{},\"stop_hook_active\":false}}",
+        serde_json::to_string(&root.to_string_lossy()).unwrap(),
+        serde_json::to_string(&transcript.to_string_lossy()).unwrap()
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    (
+        output.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
+}
+fn key_file(root: &std::path::Path) -> std::path::PathBuf {
+    let p = root.join("receipt.key");
+    fs::write(&p, b"integration-test-key-not-a-production-secret").unwrap();
+    p
+}
+fn sign_receipt(receipt: &std::path::Path, key: &std::path::Path) {
+    let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["receipt-sign", "sign"])
+        .arg(receipt)
+        .env("SCAD_RECEIPT_KEY", key)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "receipt signing failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+fn edit_record(path: &std::path::Path) -> String {
+    format!(
+        "{{\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Edit\",\"input\":{{\"file_path\":{}}}}}]}}}}\n",
+        serde_json::to_string(&path.to_string_lossy()).unwrap()
+    )
+}
+
+#[test]
+fn stale_scad_blocks_and_matching_receipt_allows_with_zero_exit() {
+    let p = sandbox();
+    let scad = p.join("parts/a.scad");
+    fs::write(&scad, "cube(1);\n").unwrap();
+    let rec = edit_record(&scad);
+    let (code, out) = invoke(&p, &rec);
+    assert_eq!(code, 0);
+    let block: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(block["decision"], "block");
+    assert!(block["reason"].as_str().unwrap().contains("a.scad"));
+    let hash = format!("{:x}", Sha256::digest(fs::read(&scad).unwrap()));
+    let receipt = p.join("build/.validation_state.json");
+    fs::write(
+        &receipt,
+        format!("{{\"sources\":{{\"parts/a.scad\":\"{hash}\"}}}}\n"),
+    )
+    .unwrap();
+    let key = key_file(&p);
+    sign_receipt(&receipt, &key);
+    let (code, out) = invoke_with_key(&p, &rec, Some(&key));
+    assert_eq!(code, 0);
+    assert!(out.is_empty(), "{out}");
+    let _ = fs::remove_dir_all(p);
+}
+
+#[test]
+fn stop_loop_guard_and_forged_receipt_contract() {
+    let p = sandbox();
+    let receipt = p.join("build/.validation_state.json");
+    fs::write(&receipt, "{}\n").unwrap();
+    let rec = edit_record(&receipt);
+    let (code, out) = invoke(&p, &rec);
+    assert_eq!(code, 0);
+    let block: Value = serde_json::from_str(out.trim()).unwrap();
+    assert!(
+        block["reason"]
+            .as_str()
+            .unwrap()
+            .contains("wrote a validation receipt")
+    );
+    let transcript = p.join("transcript.jsonl");
+    fs::write(&transcript, &rec).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["hook", "stop-gate"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    write!(
+        child.stdin.take().unwrap(),
+        "{{\"cwd\":{},\"transcript_path\":{},\"stop_hook_active\":true}}",
+        serde_json::to_string(&p.to_string_lossy()).unwrap(),
+        serde_json::to_string(&transcript.to_string_lossy()).unwrap()
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+    let _ = fs::remove_dir_all(p);
+}
+
+#[test]
+fn native_approval_matching_uses_full_unicode_case_folding() {
+    let project = sandbox();
+    fs::write(
+        project.join("acceptance.lock"),
+        r#"{"quote":"STRASSE AKZEPTIERT"}"#,
+    )
+    .unwrap();
+    let transcript = serde_json::json!({"type":"user", "message":{"content":"Straße akzeptiert"}});
+    let (status, output) = invoke(&project, &transcript.to_string());
+    assert_eq!(status, 0);
+    assert!(output.is_empty(), "{output}");
+    let _ = fs::remove_dir_all(project);
+}
+
+#[test]
+fn unrelated_tags_do_not_turn_injected_text_into_a_user_approval() {
+    let p = sandbox();
+    fs::write(p.join("acceptance.lock"), "{\"quote\":\"taip, tinka\"}\n").unwrap();
+    let transcript = format!(
+        "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"<unrelated>taip, tinka</unrelated>\"}}}}\n{{\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{{\"command\":\"python acceptance.py approve --quote 'taip, tinka'\"}}}}]}}}}\n"
+    );
+    let (code, out) = invoke(&p, &transcript);
+    assert_eq!(code, 0);
+    let block: Value = serde_json::from_str(out.trim()).unwrap();
+    assert!(
+        block["reason"]
+            .as_str()
+            .unwrap()
+            .contains("acceptance.lock")
+    );
+    let _ = fs::remove_dir_all(p);
+}
+
+#[test]
+fn edited_declaration_after_all_receipt_blocks() {
+    let p = sandbox();
+    let declaration = p.join("behavior.json");
+    fs::write(&declaration, "{\"joints\":[]}\n").unwrap();
+    let old_hash = format!("{:x}", Sha256::digest(fs::read(&declaration).unwrap()));
+    let receipt = p.join("build/.validation_state.json");
+    fs::write(
+        &receipt,
+        format!("{{\"mode\":\"--all\",\"declarations\":{{\"behavior.json\":\"{old_hash}\"}}}}\n"),
+    )
+    .unwrap();
+    let key = key_file(&p);
+    sign_receipt(&receipt, &key);
+    fs::write(&declaration, "{\"joints\":[{{}}]}\n").unwrap();
+    let rec = edit_record(&declaration);
+    let (code, out) = invoke_with_key(&p, &rec, Some(&key));
+    assert_eq!(code, 0);
+    let block: Value = serde_json::from_str(out.trim()).unwrap();
+    assert!(block["reason"].as_str().unwrap().contains("behavior.json"));
+    assert!(block["reason"].as_str().unwrap().contains("--all"));
+    let _ = fs::remove_dir_all(p);
+}
+
+#[test]
+fn unsigned_and_tampered_project_receipts_block() {
+    for tamper in [false, true] {
+        let p = sandbox();
+        let scad = p.join("parts/a.scad");
+        fs::write(&scad, "cube(7);\n").unwrap();
+        let rec = edit_record(&scad);
+        let receipt = p.join("build/.validation_state.json");
+        fs::write(&receipt, "{\"mode\":\"--all\",\"verdict\":\"PASS\"}\n").unwrap();
+        let key = key_file(&p);
+        if tamper {
+            sign_receipt(&receipt, &key);
+            let mut signed: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+            signed["verdict"] = Value::String("FAIL".into());
+            fs::write(&receipt, serde_json::to_vec(&signed).unwrap()).unwrap();
+        }
+        let (code, out) = invoke_with_key(&p, &rec, Some(&key));
+        assert_eq!(code, 0);
+        let block: Value = serde_json::from_str(out.trim()).unwrap();
+        assert!(
+            block["reason"]
+                .as_str()
+                .unwrap()
+                .contains("not signed by validate_scad.sh")
+        );
+        let _ = fs::remove_dir_all(p);
+    }
+}
+
+#[test]
+fn signer_and_key_provenance_block_but_native_verify_is_allowed() {
+    for manual in [
+        "scad-check receipt-sign sign",
+        "python3 scripts/receipt_sign.py sign",
+    ] {
+        let p = sandbox();
+        let scad = p.join("parts/a.scad");
+        fs::write(&scad, "cube(8);\n").unwrap();
+        let hash = format!("{:x}", Sha256::digest(fs::read(&scad).unwrap()));
+        let receipt = p.join("build/.validation_state.json");
+        fs::write(
+            &receipt,
+            format!("{{\"sources\":{{\"parts/a.scad\":\"{hash}\"}}}}\n"),
+        )
+        .unwrap();
+        let key = key_file(&p);
+        sign_receipt(&receipt, &key);
+        let transcript = format!(
+            "{}{{\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{{\"command\":{}}}}}]}}}}\n",
+            edit_record(&scad),
+            serde_json::to_string(&format!("{manual} {}", receipt.display())).unwrap()
+        );
+        let (code, out) = invoke_with_key(&p, &transcript, Some(&key));
+        assert_eq!(code, 0);
+        let block: Value = serde_json::from_str(out.trim()).unwrap();
+        assert!(
+            block["reason"]
+                .as_str()
+                .unwrap()
+                .contains("read the receipt key or ran the receipt signer")
+        );
+        let _ = fs::remove_dir_all(p);
+    }
+    let p = sandbox();
+    let scad = p.join("parts/a.scad");
+    fs::write(&scad, "cube(9);\n").unwrap();
+    let hash = format!("{:x}", Sha256::digest(fs::read(&scad).unwrap()));
+    let receipt = p.join("build/.validation_state.json");
+    fs::write(
+        &receipt,
+        format!("{{\"sources\":{{\"parts/a.scad\":\"{hash}\"}}}}\n"),
+    )
+    .unwrap();
+    let key = key_file(&p);
+    sign_receipt(&receipt, &key);
+    let transcript = format!(
+        "{}{{\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{{\"command\":{}}}}}]}}}}\n",
+        edit_record(&scad),
+        serde_json::to_string(&format!(
+            "scad-check receipt-sign verify {}",
+            receipt.display()
+        ))
+        .unwrap()
+    );
+    let (code, out) = invoke_with_key(&p, &transcript, Some(&key));
+    assert_eq!(code, 0);
+    assert!(out.is_empty(), "{out}");
+    let _ = fs::remove_dir_all(p);
+}

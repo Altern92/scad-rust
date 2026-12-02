@@ -572,13 +572,10 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_geometry_returns_usage() {
+    fn geometry_with_no_declared_edges_is_not_applicable() {
         let p = Temp::new();
         let o = run(p.path(), Some(Path::new("build/positioned")));
-        assert_eq!(
-            o.verdict,
-            Verdict::Usage("geometry mode is not supported by the native text-mode draft".into())
-        );
-        assert!(o.stderr_lines[0].contains("--geometry"));
+        assert_eq!(o.verdict, Verdict::Pass);
+        assert!(o.lines.iter().any(|line| line.starts_with("SKIP")));
     }
 }

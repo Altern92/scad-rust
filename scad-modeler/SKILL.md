@@ -16,20 +16,17 @@ open a section there when a rule here is unclear or a gate fails.
 ## You are not done until these two commands have run
 
 ```
-S=~/.claude/skills/scad-modeler/scripts       # the skill's scripts, not the project's
-bash $S/validate_scad.sh --all                # from the project root
-$(bash $S/resolve_python.sh --print) $S/check_rules.py --project-dir .
+scad-check validate --all                    # from the project root
+scad-check check-rules --project-dir .
 ```
 
 Exit 0 = every executed check passed (the last line counts the not-applicable ones);
 1 = a check failed; 2 = `NOT VERIFIED`, a check could not determine its answer, which
 is never a pass; 5 = environment.
 
-`CHECK_RESULT env=FAIL` (exit 5): a Python module, OpenSCAD, an included library, or
-the library version in `libs.lock` is wrong, so nothing reported is about the
-geometry. Stop, show the user the `ENV_FAIL:` lines and their fix (usually
-`bash scripts/setup_env.sh`), report no PASS/FAIL. Once a project validates, pin its
-libraries: `python3 scripts/env_gate.py --project-dir . --write-lock`.
+`CHECK_RESULT env=FAIL` (exit 5) indicates that OpenSCAD, an included library, or
+the library version in `libs.lock` needs attention. Report the `ENV_FAIL:` lines.
+Once a project validates, pin its libraries with `scad-check env-gate --write-lock`.
 
 Paste BOTH outputs into the final report. A part is finished when the pipeline has
 run and you have quoted it, not when you believe it is right (an agent that ran one
@@ -40,13 +37,13 @@ checker by hand shipped 3 disconnected bodies; references/workflow_details.md, f
 1. Read the project's own facts first (`CLAUDE.md`, `AGENTS.md`, README,
    `design_decisions.md`). Ask once for a missing fact; never guess a bearing bore or
    shaft diameter.
-2. Query `../INCIDENTS.json` via `python3 scripts/incidents.py list` or
-   `python3 scripts/incidents.py search <term>` for entries matching what you
+2. Query `../INCIDENTS.json` via `scad-check incidents list` or
+   `scad-check incidents search <term>` for entries matching what you
    build. Not after something breaks.
    Then read `references/design_constraints.md` (what earlier designs did not think of:
    head holes, crossing screws, nuts on rails) and answer each line that applies.
-3. New designs: write `design_manifest.json` (Stage 0; `validate_scad.sh` runs
-   `check_intake.py` on it), classify each component **printed vs purchased**
+3. New designs: write `design_manifest.json` (Stage 0; `scad-check validate --all`
+   checks it), classify each component **printed vs purchased**
    (bearings, shafts, fasteners are never printed), and look at 2–3 similar past
    projects. How: `references/intake_and_analysis.md`.
 
@@ -130,7 +127,7 @@ translates/rotates a part into place. Copy `templates/layout.scad`.
 its own sensible origin, with origin and print orientation in a top comment; never
 transform the whole part inside its file (`at()` does that). For features within a
 part prefer BOSL2 attachments (always the `{ }` block form when attaching more than
-one). `python3 scripts/doctor.py` confirms BOSL2 is really installed.
+one). `scad-check env-gate` checks OpenSCAD and the libraries your project includes.
 
 **Every number that came from outside becomes a declaration**, not just code:
 
@@ -208,7 +205,7 @@ states its own `"min_clearance_mm"` (e.g. 0 for a hinge pin; `limits.lock` holds
 
 ## 7. Validation cycle (every part and the assembly)
 
-`bash scripts/validate_scad.sh --all` renders every `parts/*.scad` and the assembly
+`scad-check validate --all` renders every `parts/*.scad` and the assembly
 and prints one `CHECK_RESULT <gate>=PASS|FAIL|SKIP|INCONCLUSIVE|ADVISORY` line per gate
 and a `COVERAGE:` line. Read those lines, not just the exit code. What each gate
 catches, tolerances, field semantics: `references/validation.md`.
@@ -230,7 +227,7 @@ Then render a preview and look at it:
 **Approved numbers (P5).** Multi-part project: put the size and through-hole count the
 user agreed to in `acceptance.json` (`{"parts": {"plate": {"bbox": [40, 20, 5],
 "through_holes": 2}}}`), show it, and after their yes run
-`$S/acceptance.py approve --quote "<their exact words>"` (one whole message, or one whole line of it, ≥ 8 characters -- the stop hook checks every lock written this session); `$S/acceptance.py emit`
+`scad-check acceptance approve --quote "<their exact words>"` (one whole message, or one whole line of it, ≥ 8 characters for the stop hook), then `scad-check acceptance emit`
 prints the declaration lines. A failing part is fixed in the geometry, never in its
 comment. You cannot approve your own numbers.
 
@@ -246,7 +243,7 @@ calculation table; open `PATIKRINTI` items; print orientation per part; the
 confidence tier reached (`../openscad-cad/references/confidence-tiers.md`).
 
 A real bug found and fixed this session (wrong test, false pass, hang, wrong claim):
-register it in `../INCIDENTS.json` via `python3 scripts/incidents.py add --title ... --where ... --symptom ... --root-cause ... --fix ...` before finishing.
+register it in `../INCIDENTS.json` via `scad-check incidents add --title ... --where ... --symptom ... --root-cause ... --fix ...` before finishing.
 Something the design did not think of (the user or a print caught it, not a check): add one line
 to `references/design_constraints.md` **at once**, before fixing it, with its check or "manual".
 

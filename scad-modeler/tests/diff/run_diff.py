@@ -1168,7 +1168,15 @@ CHECKER_ORACLE_CONTRACTS = {
 def rust_identity(binary):
     binary = binary.expanduser().resolve(strict=True)
     with binary.open("rb") as stream:
-        if stream.read(4) not in NATIVE_HEADERS:
+        header = stream.read(4)
+        native = header in NATIVE_HEADERS
+        if header.startswith(b"MZ"):
+            stream.seek(0x3C)
+            offset = stream.read(4)
+            if len(offset) == 4:
+                stream.seek(int.from_bytes(offset, "little"))
+                native = stream.read(4) == b"PE\0\0"
+        if not native:
             raise ValueError(f"expected a compiled Rust executable, got {binary}")
     version = subprocess.check_output([str(binary), "--version"], text=True, timeout=15).strip()
     commands = set(subprocess.check_output([str(binary), "list"], text=True, timeout=15).splitlines())
@@ -1191,7 +1199,7 @@ def python_environment():
     return env
 
 
-def execute(command, directory, args, files, env):
+def execute(command, directory, args, files, env, *, timeout=30):
     directory.mkdir()
     for name, text in files.items():
         data = text if isinstance(text, bytes) else text.encode("utf-8")
@@ -1199,9 +1207,10 @@ def execute(command, directory, args, files, env):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     result = subprocess.run(
-        [*command, *args], cwd=directory, env=env, capture_output=True, timeout=30,
+        [*command, *args], cwd=directory, env=env, capture_output=True, timeout=timeout,
     )
-    return result.returncode, result.stdout, result.stderr
+    # Windows Python writes CRLF to redirected streams while Rust writes LF.
+    return result.returncode, result.stdout.replace(b"\r\n", b"\n"), result.stderr.replace(b"\r\n", b"\n")
 
 
 def display(value):
@@ -1210,7 +1219,7 @@ def display(value):
 
 def compare(
     oracle, candidate, cases, root, *, stdout_matches=None, json_matches=None,
-    log_records=False, project_heading=False, artifacts=(),
+    log_records=False, project_heading=False, artifacts=(), case_timeout=30,
 ):
     if not cases:
         raise ValueError("no registered differential cases ran")
@@ -1218,10 +1227,10 @@ def compare(
         left_dir = root / f"{case_id}-oracle"
         right_dir = root / f"{case_id}-candidate"
         extra_env = {"SCAD_MODELER_LOG_DIR": "observed"} if log_records else {}
-        left = execute(oracle, left_dir, args, files, {**python_environment(), **extra_env})
+        left = execute(oracle, left_dir, args, files, {**python_environment(), **extra_env}, timeout=case_timeout)
         if left[0] != expected_exit:
             raise ValueError(f"{case_id}: unexpected oracle exit {left[0]} (expected {expected_exit})")
-        right = execute(candidate[0], right_dir, args, files, {**candidate[1], **extra_env})
+        right = execute(candidate[0], right_dir, args, files, {**candidate[1], **extra_env}, timeout=case_timeout)
         if project_heading:
             left = (left[0], left[1].replace(f"Project: {left_dir}\n".encode(), b"Project: <fixture>\n", 1), left[2])
             right = (right[0], right[1].replace(f"Project: {right_dir}\n".encode(), b"Project: <fixture>\n", 1), right[2])
@@ -1269,6 +1278,7 @@ def main():
     parser.add_argument("--corpus-engine", choices=("rust", "mixed"), default="rust",
                         help="force all native commands, or dispatch only admitted Rust checkers")
     parser.add_argument("--corpus-timeout", type=int, default=1200)
+    parser.add_argument("--case-timeout", type=int, default=30, help="seconds allowed per checker invocation")
     parser.add_argument("--py-vs-baseline", action="store_true")
     parser.add_argument("--oracle-contract", type=Path, help="release contract directory containing commit.txt")
     parser.add_argument("--oracle-repo", type=Path, help="Git repository containing the pinned release commit")
@@ -1287,6 +1297,8 @@ def main():
         parser.error("release oracle selection requires a live comparison")
     if args.corpus_timeout <= 0:
         parser.error("--corpus-timeout must be positive")
+    if args.case_timeout <= 0:
+        parser.error("--case-timeout must be positive")
     if args.phase:
         selected = [checker for checker, spec in CHECKERS.items() if spec[0] == args.phase]
         if not selected:
@@ -1377,6 +1389,7 @@ def main():
                     log_records=checker == "validation_log",
                     project_heading=checker == "check_rules",
                     artifacts=("inc.json",) if checker == "incidents" else (),
+                    case_timeout=args.case_timeout,
                 ))
                 count += len(cases)
             if run_corpus:

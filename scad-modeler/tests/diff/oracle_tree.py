@@ -27,8 +27,11 @@ def baseline_commit(skill: Path, contract: Path | None = None):
 def checkout_oracle(root: Path, skill: Path, commit: str, repository: Path | None = None):
     archive = root / "oracle.tar"
     with archive.open("wb") as stream:
-        subprocess.run(["git", "-C", str(repository if repository is not None else skill.parent), "archive", commit], stdout=stream,
-                       check=True, timeout=60)
+        subprocess.run(
+            ["git", "-c", "core.autocrlf=false", "-C", str(repository if repository is not None else skill.parent),
+             "archive", commit],
+            stdout=stream, check=True, timeout=60,
+        )
     oracle = root / "oracle"
     oracle.mkdir()
     subprocess.run(["tar", "-xf", str(archive), "-C", str(oracle)], check=True, timeout=60)

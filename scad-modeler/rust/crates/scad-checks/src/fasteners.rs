@@ -1,0 +1,1102 @@
+//! Positioned fastener path, engagement, mounting, and host-hole checks.
+use scad_core::{ExitMap, Outcome, Verdict};
+use scad_mesh::{Containment, Mesh, Point, sampling};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const STEP: f64 = 0.5;
+const N: usize = 12;
+const CROSS_MARGIN: f64 = 0.5;
+pub const EXIT_MAP: ExitMap = ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: None,
+    usage: 2,
+    extra: &[("unknown insert", 4), ("unknown into_material", 4)],
+};
+
+fn usage(message: impl Into<String>) -> Outcome {
+    let message = message.into();
+    Outcome::new(Verdict::Usage(message.clone()), Vec::new()).with_stderr(vec![message])
+}
+fn extra_error(reason: &'static str, message: String) -> Outcome {
+    Outcome::new(Verdict::Inconclusive(reason.into()), Vec::new()).with_stderr(vec![message])
+}
+fn python_repr(value: &Value) -> String {
+    match value {
+        Value::Null => "None".into(),
+        Value::Bool(v) => if *v { "True" } else { "False" }.into(),
+        Value::String(v) => format!("'{}'", v.replace('\\', "\\\\").replace('\'', "\\'")),
+        Value::Array(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(python_repr)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Object(_) => "{...}".into(),
+        _ => value.to_string(),
+    }
+}
+fn vec3(v: &Value, key: &str) -> Result<Point, String> {
+    let a = v
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{key} must be [x, y, z]"))?;
+    if a.len() != 3 {
+        return Err(format!("{key} must be [x, y, z]"));
+    }
+    let mut p = [0.0; 3];
+    for i in 0..3 {
+        p[i] = number(&a[i]).ok_or_else(|| format!("{key} must contain numbers"))?;
+    }
+    Ok(p)
+}
+fn number(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str()?.parse().ok())
+}
+fn val(v: &Value, key: &str, default: f64) -> Result<f64, String> {
+    v.get(key)
+        .filter(|x| !x.is_null())
+        .map(number)
+        .flatten()
+        .map_or_else(
+            || {
+                if v.get(key).is_none() || v.get(key).is_some_and(Value::is_null) {
+                    Ok(default)
+                } else {
+                    Err(format!("{key} must be a number"))
+                }
+            },
+            Ok,
+        )
+}
+fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+fn dot(a: Point, b: Point) -> f64 {
+    (0..3).map(|i| a[i] * b[i]).sum()
+}
+fn add(a: Point, b: Point) -> Point {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+fn sub(a: Point, b: Point) -> Point {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+fn scale(a: Point, s: f64) -> Point {
+    a.map(|x| x * s)
+}
+fn norm(a: Point) -> f64 {
+    dot(a, a).sqrt()
+}
+fn cross(a: Point, b: Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn normalized(a: Point) -> Point {
+    scale(a, 1.0 / norm(a))
+}
+fn ring(c: Point, ax: Point, r: f64) -> Vec<Point> {
+    if r == 0.0 {
+        return vec![c];
+    }
+    let basis = if ax[2].abs() < 0.9 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let u = normalized(cross(ax, basis));
+    let v = cross(ax, u);
+    (0..N)
+        .map(|i| {
+            let t = std::f64::consts::TAU * i as f64 / N as f64;
+            add(c, add(scale(u, r * t.cos()), scale(v, r * t.sin())))
+        })
+        .collect()
+}
+fn samples(a: f64, b: f64) -> Vec<f64> {
+    if b <= a {
+        return vec![];
+    }
+    let n = (((b - a) / STEP).ceil() as usize + 1).max(2);
+    (0..n)
+        .map(|i| a + (b - a) * i as f64 / (n - 1) as f64)
+        .collect()
+}
+fn inside(meshes: &[(String, Mesh, Containment)], p: Point) -> Vec<usize> {
+    meshes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, _, q))| q.contains(p).then_some(i))
+        .collect()
+}
+fn pitch(f: &Value) -> f64 {
+    const P: &[(f64, f64)] = &[
+        (1.6, 0.35),
+        (2., 0.4),
+        (2.5, 0.45),
+        (3., 0.5),
+        (3.5, 0.6),
+        (4., 0.7),
+        (5., 0.8),
+        (6., 1.),
+        (8., 1.25),
+        (10., 1.5),
+        (12., 1.75),
+        (14., 2.),
+        (16., 2.),
+        (18., 2.5),
+        (20., 2.5),
+        (22., 2.5),
+        (24., 3.),
+        (27., 3.),
+        (30., 3.5),
+        (33., 3.5),
+        (36., 4.),
+    ];
+    let d = val(f, "d", 0.).unwrap_or(0.);
+    val(f, "pitch", 0.)
+        .ok()
+        .filter(|x| *x != 0.)
+        .unwrap_or_else(|| {
+            P.iter()
+                .find(|(k, _)| *k == d)
+                .map(|x| x.1)
+                .unwrap_or_else(|| {
+                    P.iter()
+                        .min_by(|a, b| (a.0 - d).abs().total_cmp(&(b.0 - d).abs()))
+                        .map(|x| x.1)
+                        .unwrap_or(0.5)
+                })
+        })
+}
+fn bite_radius(f: &Value) -> f64 {
+    let d = val(f, "d", 0.).unwrap_or(0.);
+    ((d - pitch(f)) / 2.0 + 0.04 * d).min(d / 2.0 - 0.01)
+}
+fn check_one(
+    f: &Value,
+    meshes: &[(String, Mesh, Containment)],
+    inserts: &Value,
+) -> (Vec<String>, Vec<String>) {
+    let mut errs = Vec::new();
+    let mut warns = Vec::new();
+    let s = vec3(f, "start").unwrap_or([0.; 3]);
+    let ax = normalized(vec3(f, "axis").unwrap_or([0., 0., 1.]));
+    let d = val(f, "d", 0.).unwrap_or(0.);
+    let l = val(f, "length", 0.).unwrap_or(0.);
+    let hd = val(f, "head_d", 1.8 * d).unwrap_or(1.8 * d);
+    let hh = val(f, "head_h", 0.7 * d).unwrap_or(0.7 * d);
+    let tf = val(f, "thread_from", 0.).unwrap_or(0.);
+    let acc = val(f, "access_mm", 0.).unwrap_or(0.);
+    let bf = val(f, "bite_from", tf).unwrap_or(tf);
+    let into = text(f, "into");
+    let mut empty = |t: f64, r: f64, what: &str, hint: &str| {
+        let hits: BTreeSet<_> = ring(add(s, scale(ax, t)), ax, r)
+            .iter()
+            .flat_map(|p| inside(meshes, *p).into_iter().map(|i| meshes[i].0.clone()))
+            .collect();
+        if !hits.is_empty() {
+            let names = hits.iter().cloned().collect::<Vec<_>>().join(", ");
+            errs.push(format!(
+                "{what} at {t:+.1} mm (r {r:.2}) by {names} -- Hint: {hint}"
+            ));
+        }
+    };
+    for t in samples(-hh, -0.05) {
+        empty(
+            t,
+            hd / 2.,
+            "head blocked",
+            "move or cut away the part over the head (counterbore), or lower head_d/head_h",
+        );
+    }
+    for t in samples(-hh - acc, -hh - 0.05) {
+        empty(
+            t,
+            hd / 2.,
+            "tool access blocked",
+            "clear the space over the head for the tool, or lower access_mm",
+        );
+    }
+    for t in samples(0.05, tf - 0.05) {
+        empty(
+            t,
+            d / 2.,
+            "shank blocked",
+            "enlarge the clearance hole for the shank in that part",
+        );
+    }
+    let tol = val(f, "position_tol", 0.).unwrap_or(0.);
+    if tol > 0. {
+        let fixed = into.is_some() || text(f, "insert").is_some();
+        let end = if fixed {
+            tf
+        } else if tf != 0. {
+            tf
+        } else {
+            l
+        };
+        for t in samples(0.05, end - 0.05) {
+            let r = d / 2. + if fixed { tol } else { tol / 2. };
+            empty(
+                t,
+                r,
+                &format!(
+                    "clearance hole under F + {} = {:0.3} mm (position_tol {tol}, {}, Bethune sec 8-4{})",
+                    if fixed { "2T" } else { "T" },
+                    d + if fixed { 2. * tol } else { tol },
+                    if fixed { "H - 2T = F" } else { "H - T = F" },
+                    if fixed { "6" } else { "3" }
+                ),
+                "enlarge the clearance hole in the part named to the stated diameter, or lower position_tol",
+            );
+        }
+    }
+    let axis_pts = samples(tf + 0.05, l);
+    let mut bottom = None;
+    for (i, t) in axis_pts.iter().enumerate() {
+        if !inside(meshes, add(s, scale(ax, *t))).is_empty() {
+            if i > 0 {
+                bottom = Some(*t);
+            }
+            break;
+        }
+    }
+    if let Some(b) = bottom.filter(|b| *b < l - 0.3) {
+        errs.push(format!("screw bottoms out: tip meets material at +{b:0.1} mm, {:0.1} mm short of seating the head -- Hint: drill the pilot deeper, or shorten the screw (length)",l-b));
+    } else {
+        for t in samples(tf + 0.05, l) {
+            empty(
+                t,
+                0.35 * d,
+                "no pilot",
+                "add a hole/relief along the screw path in that part",
+            );
+        }
+    }
+    let tgt: Vec<_> = meshes
+        .iter()
+        .filter(|(n, _, _)| into.is_some_and(|x| n.eq_ignore_ascii_case(x)))
+        .collect();
+    let p2 = 2. * pitch(f);
+    if !tgt.is_empty() && bottom.is_none_or(|b| b >= l - 0.3) {
+        let deep = samples((l - 0.3).max(tf + 0.05), l + p2)
+            .into_iter()
+            .find(|t| {
+                tgt.iter()
+                    .any(|(_, _, q)| q.contains(add(s, scale(ax, *t))))
+            });
+        if let Some(x) = deep {
+            warns.push(format!("WARN tapped hole ends {:0.1} mm past the tip < 2P = {p2:0.1} mm (Bethune sec 6-13)",(x-l).max(0.)));
+        }
+    }
+    let seat_r = (d / 2. + hd / 2.) / 2. + 0.15;
+    if text(f, "seat_external").unwrap_or("").trim().is_empty()
+        && !ring(add(s, scale(ax, 0.3)), ax, seat_r)
+            .iter()
+            .any(|p| !inside(meshes, *p).is_empty())
+    {
+        errs.push(format!("head seats on nothing at +0.3 mm (r {seat_r:0.2}) -- no part under the head -- Hint: move the fastener's start onto the seating face, or declare seat_external with a reason for an interface screw"));
+    }
+    if !(samples(0.3, l).iter().any(|t| {
+        ring(add(s, scale(ax, *t)), ax, d / 2. + 0.6)
+            .iter()
+            .any(|p| !inside(meshes, *p).is_empty())
+    })) {
+        errs.push(format!("shank passes through no part (r {:0.2}) -- the screw is in empty space -- Hint: correct start/axis in fasteners.json so the screw passes through the parts",d/2.+0.6));
+    }
+    if let Some(into) = into {
+        if tgt.is_empty() {
+            errs.push(format!("'into' part {into:?} matches no positioned STL -- Hint: set \"into\" to the name of a positioned STL (file name without .stl)"));
+        } else {
+            let rb = bite_radius(f);
+            for t in samples(bf + 0.3, l - 0.3) {
+                if !ring(add(s, scale(ax, t)), ax, rb)
+                    .iter()
+                    .all(|p| tgt.iter().any(|(_, _, q)| q.contains(*p)))
+                {
+                    errs.push(format!("no thread material at {t:+0.1} mm (r {rb:0.2}, pilot over {:0.2}) in {into} -- Hint: shrink the pilot hole or add wall material where the thread must bite",2.*rb));
+                }
+            }
+        }
+    }
+    if let Some(insert) = text(f, "insert") {
+        if let Some(spec) = inserts.get(insert) {
+            let il = spec.get("L").and_then(number).unwrap_or(0.);
+            let from = val(f, "insert_from", tf).unwrap_or(tf);
+            let engagement = (l - from).max(0.).min(il);
+            if engagement < il - 0.05 {
+                errs.push(format!("thread engagement {engagement:0.1} mm < insert length {il} mm ({insert}, inserts.json) -- Hint: lengthen the screw to reach through the whole insert, or pick a shorter insert"));
+            }
+        }
+    } else if into.is_some()
+        && !errs
+            .iter()
+            .any(|e| e.starts_with("no thread material") || e.starts_with("'into'"))
+    {
+        let eng = l - bf;
+        let mat = text(f, "into_material").unwrap_or("plastic");
+        if mat == "aluminium" && eng < 2. * d - 0.05 {
+            errs.push(format!("thread engagement {eng:0.1} mm < 2 d = {:0.1} mm (aluminium, Tameson chart 2.0-2.5 d) -- Hint: lengthen the screw or deepen the tapped hole to at least 2 d",2.*d));
+        } else if mat == "plastic" && eng < 1.5 * d - 0.05 {
+            warns.push(format!("WARN thread engagement {eng:0.1} mm < 1.5 d = {:0.1} mm (plastic, ‡ unverified floor)",1.5*d));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    errs.retain(|e| seen.insert(e.split(" at ").next().unwrap_or(e).to_string()));
+    (errs, warns)
+}
+fn cylinders(f: &Value) -> Vec<(Point, Point, f64)> {
+    let s = vec3(f, "start").unwrap_or([0.; 3]);
+    let ax = normalized(vec3(f, "axis").unwrap_or([0., 0., 1.]));
+    let d = val(f, "d", 0.).unwrap_or(0.);
+    let l = val(f, "length", 0.).unwrap_or(0.);
+    let hd = val(f, "head_d", 1.8 * d).unwrap_or(1.8 * d);
+    let hh = val(f, "head_h", 0.7 * d).unwrap_or(0.7 * d);
+    vec![
+        (sub(s, scale(ax, hh)), s, hd / 2.),
+        (s, add(s, scale(ax, l)), d / 2.),
+    ]
+}
+fn seg_dist(p1: Point, q1: Point, p2: Point, q2: Point) -> f64 {
+    let d1 = sub(q1, p1);
+    let d2 = sub(q2, p2);
+    let r = sub(p1, p2);
+    let a = dot(d1, d1);
+    let e = dot(d2, d2);
+    let f = dot(d2, r);
+    if a <= 1e-12 && e <= 1e-12 {
+        return norm(r);
+    }
+    if a <= 1e-12 {
+        return norm(sub(p1, add(p2, scale(d2, (f / e).clamp(0., 1.)))));
+    }
+    if e <= 1e-12 {
+        return norm(sub(p2, add(p1, scale(d1, (-dot(d1, r) / a).clamp(0., 1.)))));
+    }
+    let c = dot(d1, r);
+    let b = dot(d1, d2);
+    let den = a * e - b * b;
+    let mut s = if den > 1e-12 {
+        ((b * f - c * e) / den).clamp(0., 1.)
+    } else {
+        0.
+    };
+    let mut t = (b * s + f) / e;
+    if t < 0. {
+        t = 0.;
+        s = (-c / a).clamp(0., 1.)
+    } else if t > 1. {
+        t = 1.;
+        s = ((b - c) / a).clamp(0., 1.)
+    }
+    norm(sub(add(p1, scale(d1, s)), add(p2, scale(d2, t))))
+}
+fn crossings(fs: &[Value]) -> Vec<String> {
+    let mut out = Vec::new();
+    for i in 0..fs.len() {
+        for j in i + 1..fs.len() {
+            let a = cylinders(&fs[i]);
+            let b = cylinders(&fs[j]);
+            let gap = a
+                .iter()
+                .flat_map(|(p, q, r)| {
+                    b.iter()
+                        .map(move |(u, v, s)| seg_dist(*p, *q, *u, *v) - r - s)
+                })
+                .fold(f64::INFINITY, f64::min);
+            if gap < CROSS_MARGIN {
+                out.push(format!("fasteners cross: {} / {} (gap {gap:0.2} mm < {CROSS_MARGIN}) -- Hint: move one fastener or shorten it so the two do not meet",text(&fs[i],"name").unwrap_or("?"),text(&fs[j],"name").unwrap_or("?")));
+            }
+        }
+    }
+    out
+}
+fn mount_count(m: &Value, fs: &[Value], meshes: &[(String, Mesh, Containment)]) -> Option<usize> {
+    let part = text(m, "part")?;
+    let on = text(m, "on")?;
+    let pm: Vec<_> = meshes
+        .iter()
+        .filter(|(n, _, _)| n.eq_ignore_ascii_case(part))
+        .collect();
+    if pm.is_empty() {
+        return None;
+    }
+    let mut count = 0;
+    for f in fs {
+        if !text(f, "into").is_some_and(|x| x.eq_ignore_ascii_case(on)) {
+            continue;
+        }
+        let s = vec3(f, "start").unwrap_or([0.; 3]);
+        let ax = normalized(vec3(f, "axis").unwrap_or([0., 0., 1.]));
+        let d = val(f, "d", 0.).unwrap_or(0.);
+        let l = val(f, "length", 0.).unwrap_or(0.);
+        let r = d / 2. + 0.75;
+        if samples(0.05, l).iter().any(|t| {
+            ring(add(s, scale(ax, *t)), ax, r)
+                .iter()
+                .any(|p| pm.iter().any(|(_, _, q)| q.contains(*p)))
+        }) {
+            count += 1
+        }
+    }
+    Some(count)
+}
+
+fn face_data(mesh: &Mesh) -> Vec<(Point, Point, f64)> {
+    mesh.faces
+        .iter()
+        .map(|face| {
+            let a = mesh.vertices[face[0] as usize];
+            let b = mesh.vertices[face[1] as usize];
+            let c = mesh.vertices[face[2] as usize];
+            let raw = cross(sub(b, a), sub(c, a));
+            let twice = norm(raw);
+            (
+                scale(add(add(a, b), c), 1. / 3.),
+                if twice > 0. {
+                    scale(raw, 1. / twice)
+                } else {
+                    [0.; 3]
+                },
+                twice / 2.,
+            )
+        })
+        .collect()
+}
+fn covered_host_holes(m: &Value, meshes: &[(String, Mesh, Containment)]) -> Vec<Point> {
+    let Some(part) = text(m, "part") else {
+        return vec![];
+    };
+    let Some(on) = text(m, "on") else {
+        return vec![];
+    };
+    let ps: Vec<_> = meshes
+        .iter()
+        .filter(|(n, _, _)| n.eq_ignore_ascii_case(part))
+        .collect();
+    let hs: Vec<_> = meshes
+        .iter()
+        .filter(|(n, _, _)| n.eq_ignore_ascii_case(on))
+        .collect();
+    if ps.len() != 1 || hs.is_empty() {
+        return vec![];
+    }
+    let mesh = &ps[0].1;
+    let faces = face_data(mesh);
+    let base = sampling::sample_surface_even_seed_zero(mesh, 20_000);
+    if base.is_empty() {
+        return vec![];
+    }
+    let touch = base
+        .iter()
+        .map(|sample| {
+            hs.iter()
+                .any(|(_, _, q)| q.contains(add(sample.point, scale(faces[sample.face].1, 0.3))))
+        })
+        .collect::<Vec<_>>();
+    if !touch.iter().any(|x| *x) {
+        return vec![];
+    }
+    let mut planes: BTreeMap<([i64; 3], i64), Vec<usize>> = BTreeMap::new();
+    for (i, sample) in base.iter().enumerate() {
+        if !touch[i] {
+            continue;
+        }
+        let n = faces[sample.face].1;
+        let off = (dot(n, sample.point) * 10.).round() as i64;
+        let key = (n.map(|x| (x * 1000.).round() as i64), off);
+        planes.entry(key).or_default().push(i);
+    }
+    let mut result = Vec::new();
+    for ((nv_i, off_i), idx) in planes {
+        if idx.len() < 3 {
+            continue;
+        }
+        let nv = nv_i.map(|x| x as f64 / 1000.);
+        let off = off_i as f64 / 10.;
+        let selected: Vec<usize> = faces
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (c, n, _))| {
+                ((dot(*n, nv) > 1. - 1e-3) && (dot(*c, nv) - off).abs() < 0.1).then_some(i)
+            })
+            .collect();
+        let area: f64 = selected.iter().map(|i| faces[*i].2).sum();
+        if area < 1. {
+            continue;
+        }
+        let submesh = mesh_from_faces(mesh, &selected);
+        let count = 20_000usize.max((4. * area) as usize).min(400_000);
+        let extra = sampling::sample_surface_seed_zero(&submesh, count);
+        let mut candidates = Vec::new();
+        for (i, sample) in base.iter().enumerate() {
+            if dot(faces[sample.face].1, nv) > 1. - 1e-3
+                && (dot(sample.point, nv) - off).abs() < 0.1
+                && !touch[i]
+            {
+                candidates.push(sample.point);
+            }
+        }
+        for p in extra {
+            let is_touch = hs
+                .iter()
+                .any(|(_, _, q)| q.contains(add(p, scale(nv, 0.3))));
+            if !is_touch {
+                candidates.push(p);
+            }
+        }
+        candidates.sort_by_key(|p| p.map(|x| (x * 2.).round() as i64));
+        candidates.dedup_by_key(|p| p.map(|x| (x * 2.).round() as i64));
+        let mut grid: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
+        for (i, p) in candidates.iter().enumerate() {
+            grid.entry(p.map(|x| (x / 1.5).floor() as i64))
+                .or_default()
+                .push(i);
+        }
+        let mut seen = vec![false; candidates.len()];
+        for start in 0..candidates.len() {
+            if seen[start] {
+                continue;
+            }
+            let mut stack = vec![start];
+            seen[start] = true;
+            let mut group = Vec::new();
+            while let Some(i) = stack.pop() {
+                group.push(candidates[i]);
+                let cell = candidates[i].map(|x| (x / 1.5).floor() as i64);
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            if let Some(neighbors) =
+                                grid.get(&[cell[0] + dx, cell[1] + dy, cell[2] + dz])
+                            {
+                                for &j in neighbors {
+                                    if !seen[j] && norm(sub(candidates[i], candidates[j])) <= 1.5 {
+                                        seen[j] = true;
+                                        stack.push(j);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if group.len() < 3 {
+                continue;
+            }
+            let mut low = [f64::INFINITY; 3];
+            let mut high = [f64::NEG_INFINITY; 3];
+            for p in &group {
+                for k in 0..3 {
+                    low[k] = low[k].min(p[k]);
+                    high[k] = high[k].max(p[k]);
+                }
+            }
+            if (0..3).any(|k| high[k] - low[k] > 20.) {
+                continue;
+            }
+            let center = scale(
+                group.iter().copied().fold([0.; 3], add),
+                1. / group.len() as f64,
+            );
+            let q = add(center, scale(nv, 0.3));
+            if hs.iter().any(|(_, _, h)| h.contains(add(q, scale(nv, 1.)))) {
+                continue;
+            }
+            let mut surrounded = false;
+            for r in [3., 6., 10.] {
+                let count = ring(q, nv, r)
+                    .iter()
+                    .filter(|p| hs.iter().any(|(_, _, h)| h.contains(**p)))
+                    .count();
+                if count as f64 / N as f64 > 0.9 {
+                    surrounded = true;
+                    break;
+                }
+            }
+            if surrounded {
+                let ok = m
+                    .get("covered_ok")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_array())
+                    .filter_map(|a| {
+                        if a.len() != 3 {
+                            return None;
+                        }
+                        Some([number(&a[0])?, number(&a[1])?, number(&a[2])?])
+                    })
+                    .collect::<Vec<_>>();
+                if !ok.iter().any(|p| norm(sub(center, *p)) < 3.)
+                    && !result.iter().any(|p| norm(sub(center, *p)) < 1.)
+                {
+                    result.push(center);
+                }
+            }
+        }
+    }
+    result
+}
+fn mesh_from_faces(mesh: &Mesh, selected: &[usize]) -> Mesh {
+    let mut out = Mesh::default();
+    for &i in selected {
+        let f = mesh.faces[i];
+        let base = out.vertices.len() as u32;
+        for ix in f {
+            out.vertices.push(mesh.vertices[ix as usize]);
+        }
+        out.faces.push([base, base + 1, base + 2]);
+    }
+    out
+}
+
+fn read_json(path: &Path) -> Result<Value, String> {
+    let b = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", path.display()))
+}
+fn list_stls(project: &Path) -> Vec<PathBuf> {
+    let dir = project.join("build/positioned");
+    let mut v = fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| x.eq_ignore_ascii_case("stl"))
+        })
+        .collect::<Vec<_>>();
+    v.sort();
+    v
+}
+fn leaky(mesh: &Mesh) -> bool {
+    let mut counts: HashMap<[u32; 2], usize> = HashMap::new();
+    for &[a, b, c] in &mesh.faces {
+        for (x, y) in [(a, b), (b, c), (c, a)] {
+            *counts.entry([x.min(y), x.max(y)]).or_default() += 1;
+        }
+    }
+    counts.values().any(|n| n % 2 == 1)
+}
+fn latest_input(root: &Path) -> std::time::SystemTime {
+    let mut latest = std::time::UNIX_EPOCH;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if p.file_name().and_then(|x| x.to_str()) != Some("build") {
+                    stack.push(p)
+                }
+                continue;
+            }
+            let ext = p
+                .extension()
+                .and_then(|x| x.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let data = [
+                "stl", "dxf", "svg", "off", "3mf", "obj", "amf", "dat", "png",
+            ]
+            .contains(&ext.as_str());
+            if !(ext == "scad" || data)
+                || p.file_name().and_then(|x| x.to_str()) == Some("fasteners.json")
+            {
+                continue;
+            }
+            if let Ok(t) = fs::metadata(&p).and_then(|m| m.modified()) {
+                latest = latest.max(t);
+            }
+        }
+    }
+    latest
+}
+fn render(
+    project: &Path,
+    names: &[String],
+    outdir: &str,
+    defs: Option<&Value>,
+) -> Result<Vec<PathBuf>, String> {
+    let assembly = project.join("assembly.scad");
+    if !assembly.is_file() {
+        return Err("instances declared but no assembly.scad here".into());
+    }
+    let dest = project.join(outdir);
+    fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    let newest = latest_input(project);
+    let mut out = Vec::new();
+    for name in names {
+        let stl = dest.join(format!("{name}.stl"));
+        let explicit = defs.is_some();
+        let sidecar = dest.join(format!("{name}.D.json"));
+        let sidecar_matches = if let Some(v) = defs.and_then(|x| x.get(name)) {
+            read_json(&sidecar).ok().as_ref() == Some(v)
+        } else {
+            !explicit
+        };
+        let fresh = fs::metadata(&stl)
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t >= newest)
+            && sidecar_matches;
+        if fresh {
+            out.push(stl);
+            continue;
+        }
+        let mut cmd =
+            Command::new(std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into()));
+        cmd.current_dir(project).args(["--backend=Manifold"]);
+        if explicit {
+            cmd.arg("--hardwarnings");
+        }
+        let vals = defs.and_then(|x| x.get(name)).and_then(Value::as_object);
+        if let Some(vals) = vals {
+            for (k, v) in vals {
+                let rendered = match v {
+                    Value::String(s) => serde_json::to_string(s).unwrap_or_default(),
+                    _ => v.to_string(),
+                };
+                cmd.arg("-D").arg(format!("{k}={rendered}"));
+            }
+        } else {
+            cmd.arg("-D").arg(format!(
+                "MODE={}",
+                serde_json::to_string("part").unwrap_or_default()
+            ));
+            cmd.arg("-D").arg(format!(
+                "PART={}",
+                serde_json::to_string(name).unwrap_or_default()
+            ));
+        }
+        let status = cmd
+            .arg("-o")
+            .arg(&stl)
+            .args(["--export-format=binstl"])
+            .arg(&assembly)
+            .output()
+            .map_err(|e| format!("cannot run OpenSCAD: {e}"))?;
+        if !status.status.success() {
+            let _ = fs::remove_file(&stl);
+            let _ = fs::remove_file(&sidecar);
+            return Err(format!("instances failed to render: {}", stl.display()));
+        }
+        if let Some(v) = vals {
+            fs::write(&sidecar, serde_json::to_vec(v).unwrap_or_default())
+                .map_err(|e| e.to_string())?;
+        }
+        out.push(stl);
+    }
+    Ok(out)
+}
+/// Run against the project tree. `stls` is empty for the default positioned STL set.
+pub fn run(project: &Path, fasteners_path: &Path, stls: &[PathBuf]) -> Outcome {
+    let data = match read_json(&project.join(fasteners_path)) {
+        Ok(v) => v,
+        Err(e) => return usage(format!("bad {}: {e}", fasteners_path.display())),
+    };
+    let mounts = data
+        .get("mounts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for (i, mount) in mounts.iter().enumerate() {
+        if text(mount, "part").is_none() || text(mount, "on").is_none() {
+            return usage(format!(
+                "bad {}: mount #{i} needs \"part\" and \"on\"",
+                fasteners_path.display()
+            ));
+        }
+    }
+    let instances = data
+        .get("instances")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let purchased = data
+        .get("purchased")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (name, defs) in &purchased {
+        let valid_name =
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let valid_defs = defs.as_object().is_some_and(|o| {
+            !o.is_empty()
+                && o.iter().all(|(key, value)| {
+                    let mut chars = key.chars();
+                    chars
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && (value.is_string() || value.is_number())
+                })
+        });
+        if !valid_name || !valid_defs {
+            return usage(format!(
+                "bad {}: purchased {name:?}: needs {{-D name: string or number}}",
+                fasteners_path.display()
+            ));
+        }
+    }
+    let allf = if data.is_array() {
+        data.as_array().cloned()
+    } else {
+        data.get("fasteners").and_then(Value::as_array).cloned()
+    };
+    let Some(allf) = allf else {
+        return usage("bad fasteners: expected an array or object with fasteners");
+    };
+    let no_start: Vec<_> = allf
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            f.is_object()
+                && f.get("start").is_none()
+                && ["name", "axis", "d", "length"]
+                    .iter()
+                    .any(|k| f.get(k).is_some())
+        })
+        .map(|(i, f)| {
+            text(f, "name")
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("#{}", i + 1))
+        })
+        .collect();
+    if !no_start.is_empty() {
+        return usage(format!(
+            "bad {}: fastener(s) without \"start\": {}",
+            fasteners_path.display(),
+            no_start.join(", ")
+        ));
+    }
+    let mut fs = allf
+        .into_iter()
+        .filter(|f| f.get("start").is_some())
+        .collect::<Vec<_>>();
+    for f in &fs {
+        for k in ["name", "axis", "d", "length"] {
+            if f.get(k).is_none() {
+                return usage(format!(
+                    "bad {}: missing field {k}",
+                    fasteners_path.display()
+                ));
+            }
+        }
+        let tol = match val(f, "position_tol", 0.) {
+            Ok(x) => x,
+            Err(e) => return usage(format!("bad {}: {e}", fasteners_path.display())),
+        };
+        if !tol.is_finite() || tol < 0. {
+            return usage(format!(
+                "bad {}: fastener {}: position_tol must be a number >= 0 mm",
+                fasteners_path.display(),
+                text(f, "name").unwrap_or("?")
+            ));
+        }
+        if tol > 0.
+            && (text(f, "into").is_some() || text(f, "insert").is_some())
+            && val(f, "thread_from", 0.).unwrap_or(0.) <= 0.
+        {
+            return usage(format!(
+                "bad {}: fastener {}: position_tol on a screw into a part needs thread_from (where the clearance hole ends and the thread starts)",
+                fasteners_path.display(),
+                text(f, "name").unwrap_or("?")
+            ));
+        }
+    }
+    let refpath =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../references/inserts.json");
+    let inserts = match read_json(&refpath) {
+        Ok(v) => v,
+        Err(e) => return usage(e),
+    };
+    for f in &mut fs {
+        if let Some(ins) = text(f, "insert") {
+            if inserts.get(ins).is_none() {
+                let accepted = inserts
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| !k.starts_with('_'))
+                    .map(|(k, _)| k.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return extra_error(
+                    "unknown insert",
+                    format!(
+                        "bad {}: fastener {:?}: unknown insert {ins:?} (accepted: {accepted})",
+                        fasteners_path.display(),
+                        text(f, "name").unwrap_or("?")
+                    ),
+                );
+            }
+        }
+        let mut mat = f
+            .get("into_material")
+            .map(|v| {
+                v.as_str().map(str::to_owned).unwrap_or_else(|| {
+                    if v.is_null() {
+                        "None".into()
+                    } else {
+                        v.to_string()
+                    }
+                })
+            })
+            .unwrap_or_else(|| "plastic".into())
+            .to_ascii_lowercase();
+        if mat == "aluminum" {
+            mat = "aluminium".into()
+        }
+        if mat != "plastic" && mat != "aluminium" {
+            let original = f.get("into_material").map(python_repr).unwrap_or_default();
+            return extra_error(
+                "unknown into_material",
+                format!(
+                    "bad {}: fastener {:?}: unknown into_material {original} (accepted: plastic, aluminium, aluminum)",
+                    fasteners_path.display(),
+                    text(f, "name").unwrap_or("?")
+                ),
+            );
+        }
+        if let Some(o) = f.as_object_mut() {
+            o.insert("into_material".into(), Value::String(mat));
+        }
+    }
+    let mut paths = if stls.is_empty() {
+        list_stls(project)
+    } else {
+        stls.iter()
+            .map(|p| {
+                if p.is_absolute() {
+                    p.clone()
+                } else {
+                    project.join(p)
+                }
+            })
+            .collect()
+    };
+    if !instances.is_empty() && stls.is_empty() {
+        let names = instances
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        if names.len() != instances.len() {
+            return usage("bad instances: expected string names");
+        }
+        match render(project, &names, "build/positioned", None) {
+            Ok(v) => paths.extend(v),
+            Err(e) => return usage(e),
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    if paths.is_empty() || fs.is_empty() {
+        return usage("no positioned STLs or no fasteners -- nothing checked");
+    }
+    if !purchased.is_empty() {
+        let names = purchased.keys().cloned().collect::<Vec<_>>();
+        let defs = Value::Object(purchased.clone());
+        match render(project, &names, "build/purchased", Some(&defs)) {
+            Ok(v) => paths.extend(v),
+            Err(e) => return usage(e),
+        }
+    }
+    let mut meshes = Vec::new();
+    for p in paths {
+        let mesh = match scad_mesh::load(&p) {
+            Ok(m) => m,
+            Err(e) => return usage(format!("cannot load {}: {e}", p.display())),
+        };
+        if leaky(&mesh) {
+            return usage(format!(
+                "not watertight, screw paths cannot be tested: {} -- re-export closed meshes",
+                p.file_stem().and_then(|x| x.to_str()).unwrap_or("?")
+            ));
+        }
+        let Some(q) = Containment::new(&mesh) else {
+            return usage(format!("{} contains no geometry", p.display()));
+        };
+        meshes.push((
+            p.file_stem()
+                .and_then(|x| x.to_str())
+                .unwrap_or("")
+                .to_owned(),
+            mesh,
+            q,
+        ));
+    }
+    let mut lines = Vec::new();
+    let mut nbad = 0;
+    for f in &fs {
+        let (errs, warns) = check_one(f, &meshes, &inserts);
+        nbad += usize::from(!errs.is_empty());
+        lines.push(format!(
+            "{}{}",
+            if errs.is_empty() { "OK   " } else { "FAIL " },
+            text(f, "name").unwrap_or("?")
+        ));
+        lines.extend(errs.into_iter().chain(warns).map(|e| format!("       {e}")));
+    }
+    let cross = crossings(&fs);
+    lines.extend(cross.iter().map(|e| format!("FAIL {e}")));
+    let mut mbad = 0;
+    for m in &mounts {
+        let part = text(m, "part").unwrap_or("?");
+        let on = text(m, "on").unwrap_or("?");
+        let k = mount_count(m, &fs, &meshes);
+        let need = m.get("min").and_then(Value::as_i64).unwrap_or(1).max(0) as usize;
+        if k.is_none() {
+            lines.push(format!("FAIL mount {part} -> {on}: part matches no positioned STL -- Hint: name a positioned STL (file name without .stl) in the mount's \"part\""));
+            mbad += 1;
+        } else if k.unwrap_or(0) < need {
+            let n = k.unwrap_or(0);
+            lines.push(if n==0{format!("FAIL mount {part} -> {on}: no declared fastener goes through it into {on} -- Hint: declare the screw in fasteners.json with this part in its path and \"into\": \"{on}\"")}else{format!("FAIL mount {part} -> {on}: {n} fastener(s), need {need} -- Hint: declare more fasteners through it into {on}, or lower the mount's \"min\"")});
+            mbad += 1;
+        } else {
+            lines.push(format!(
+                "OK   mount {part} -> {on}: {} fastener(s)",
+                k.unwrap_or(0)
+            ));
+        }
+        if k.is_some() {
+            for c in covered_host_holes(m, &meshes) {
+                lines.push(format!("FAIL mount {part} -> {on}: covers host hole at ({:.1}, {:.1}, {:.1}) -- no declared fastener uses it; Hint: add a hole/relief, declare its screw, or list it in covered_ok",c[0],c[1],c[2]));
+                mbad += 1;
+            }
+        }
+    }
+    lines.push(format!(
+        "fasteners: {}/{} OK, {} crossing pair(s){}",
+        fs.len().saturating_sub(nbad),
+        fs.len(),
+        cross.len(),
+        if mounts.is_empty() {
+            String::new()
+        } else {
+            format!(", mounts {}/{} OK", mounts.len().saturating_sub(mbad), mounts.len())
+        }
+    ));
+    Outcome::new(
+        if nbad > 0 || !cross.is_empty() || mbad > 0 {
+            Verdict::Fail
+        } else {
+            Verdict::Pass
+        },
+        lines,
+    )
+}

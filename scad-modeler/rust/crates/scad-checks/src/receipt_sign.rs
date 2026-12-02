@@ -21,10 +21,10 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
 
 fn key_path() -> io::Result<PathBuf> {
     let home = || {
-        env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
+        env::home_dir().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                "cannot locate the receipt key without HOME",
+                "cannot locate the receipt key without a user home directory",
             )
         })
     };

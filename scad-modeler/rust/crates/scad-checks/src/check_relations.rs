@@ -702,7 +702,7 @@ pub fn run(project_dir: &Path, relations_path: &Path) -> Outcome {
             vec!["SKIP relations: relations.json declares no relations".into()],
         );
     }
-    let pos = project_dir.join("build/positioned");
+    let pos = project_dir.join("build").join("positioned");
     let mut cache = HashMap::new();
     let mut lines = Vec::new();
     let mut failures = 0;

@@ -1,4 +1,6 @@
-use crate::{check_assumptions, check_plan, check_service_envelope, intake};
+use crate::{
+    bore_reachability, check_assumptions, check_plan, check_service_envelope, intake, validate,
+};
 use glob::glob;
 use regex::Regex;
 use scad_core::{Outcome, Verdict};
@@ -214,9 +216,41 @@ fn outcome_gate(outcome: Outcome, map: scad_core::ExitMap) -> GateOutput {
 }
 
 fn native_gate(command: &str, project: &Path) -> Option<GateOutput> {
-    if command == "python3 {skill_dir}/scripts/check_intake.py" {
+    if matches!(
+        command,
+        "bash {skill_dir}/scripts/validate_scad.sh --all" | "scad-check validate --all"
+    ) {
+        Some(outcome_gate(
+            validate::run(project, None),
+            validate::EXIT_MAP,
+        ))
+    } else if matches!(
+        command,
+        "python3 {skill_dir}/scripts/check_bore_reachability.py --bores {project_dir}/bores.json {project_dir}/build/*.stl"
+            | "scad-check check-bore-reachability --bores {project_dir}/bores.json {project_dir}/build/*.stl"
+    ) {
+        let mut meshes: Vec<_> = fs::read_dir(project.join("build"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "stl") && path.is_file())
+            .collect();
+        meshes.sort();
+        Some(outcome_gate(
+            bore_reachability::run(&project.join("bores.json"), &meshes),
+            bore_reachability::EXIT_MAP,
+        ))
+    } else if matches!(
+        command,
+        "python3 {skill_dir}/scripts/check_intake.py" | "scad-check check-intake"
+    ) {
         Some(outcome_gate(intake::run(None, project), intake::EXIT_MAP))
-    } else if command == "python3 {skill_dir}/scripts/check_plan.py --plan {project_dir}/plan.md" {
+    } else if matches!(
+        command,
+        "python3 {skill_dir}/scripts/check_plan.py --plan {project_dir}/plan.md"
+            | "scad-check check-plan --plan {project_dir}/plan.md"
+    ) {
         Some(outcome_gate(
             check_plan::run(&project.join("plan.md"), None),
             scad_core::ExitMap {
@@ -227,9 +261,11 @@ fn native_gate(command: &str, project: &Path) -> Option<GateOutput> {
                 extra: &[],
             },
         ))
-    } else if command
-        == "python3 {skill_dir}/scripts/check_assumptions.py --calc {project_dir}/calculations.md"
-    {
+    } else if matches!(
+        command,
+        "python3 {skill_dir}/scripts/check_assumptions.py --calc {project_dir}/calculations.md"
+            | "scad-check check-assumptions --calc {project_dir}/calculations.md"
+    ) {
         Some(outcome_gate(
             check_assumptions::run(&project.join("calculations.md")),
             scad_core::ExitMap {
@@ -240,9 +276,11 @@ fn native_gate(command: &str, project: &Path) -> Option<GateOutput> {
                 extra: &[],
             },
         ))
-    } else if command
-        == "python3 {skill_dir}/scripts/check_service_envelope.py --envelope {project_dir}/service_envelope.md"
-    {
+    } else if matches!(
+        command,
+        "python3 {skill_dir}/scripts/check_service_envelope.py --envelope {project_dir}/service_envelope.md"
+            | "scad-check check-service-envelope --envelope {project_dir}/service_envelope.md"
+    ) {
         Some(outcome_gate(
             check_service_envelope::run(&project.join("service_envelope.md")),
             scad_core::ExitMap {
@@ -273,16 +311,22 @@ fn run_gate(
     let result = if let Some(native) = native_gate(command_template, project) {
         native
     } else {
-        // The manifest also accepts project-defined shell gates. Source the
-        // configured interpreter in the gate's own working directory.
-        match Command::new("/bin/bash")
-            .args([
-                "-c",
-                "resolver=$1; gate=$2; shift 2; . \"$resolver\"; eval \"$gate\"",
-                "scad-check-rule",
-            ])
-            .arg(skill.join("scripts/resolve_python.sh"))
-            .arg(&command)
+        // Project-defined shell gates are explicit extensions to the built-in checks.
+        // Use the PATH entry explicitly so Windows does not pick its WSL shim
+        // from System32 ahead of the Bash configured for the project.
+        let bash = if cfg!(windows) {
+            std::env::var_os("PATH")
+                .and_then(|paths| {
+                    std::env::split_paths(&paths)
+                        .map(|dir| dir.join("bash.exe"))
+                        .find(|candidate| candidate.is_file())
+                })
+                .unwrap_or_else(|| PathBuf::from("bash.exe"))
+        } else {
+            PathBuf::from("/bin/bash")
+        };
+        match Command::new(bash)
+            .args(["-c", &command])
             .current_dir(project)
             .output()
         {
@@ -490,7 +534,7 @@ fn run_rules(rules: Vec<Rule>, project: &Path, manifest: &Path, skill: &Path) ->
         lines.push(String::new());
     }
     let verdict = if any_auto_fail {
-        lines.push("FAIL: at least one automated rule did not pass (INCONC = the check ran and could not determine an answer -- fix the checker or its inputs; FAIL = fix the model). Hint: fix at the source and re-run validate_scad.sh --all from the top, then re-run check_rules.py -- do not hand-edit around a failing gate.".into());
+        lines.push("FAIL: at least one automated rule did not pass (INCONC = the check ran and could not determine an answer; FAIL = fix the model). Run scad-check validate --all, then scad-check check-rules.".into());
         Verdict::Fail
     } else if !never.is_empty() {
         lines.push(format!("OK: every applicable automated rule passed -- but only {} of {} automated rules had their antecedent fire (COVER above). Cite this FULL output (not a paraphrase) in the §8 report, including the manual-rule self-assessment, so the reader sees how much of the rule surface was actually exercised.",exercised.len(),exercised.len()+never.len()));
@@ -580,14 +624,14 @@ mod tests {
         assert!(err.contains("duplicate rule id(s)"));
     }
     #[test]
-    fn python_gate_fails_when_the_script_is_missing() {
+    fn custom_gate_fails_when_the_script_is_missing() {
         let p = Temp::new();
         let rules = vec![super::Rule {
             id: "R-X".into(),
             text: "missing gate script".into(),
             applies: "always".into(),
             kind: "auto".into(),
-            gate: Some("python3 unsupported_checker.py".into()),
+            gate: Some("bash unsupported-checker.sh".into()),
             success: None,
         }];
         let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -600,7 +644,7 @@ mod tests {
         assert!(
             out.lines
                 .iter()
-                .any(|line| line.contains("unsupported_checker.py"))
+                .any(|line| line.contains("unsupported-checker.sh"))
         );
     }
 
@@ -623,7 +667,10 @@ mod tests {
                 text: name.into(),
                 applies: "always".into(),
                 kind: "auto".into(),
-                gate: Some(format!("bash {}", path.display())),
+                gate: Some(format!(
+                    "bash '{}'",
+                    path.to_string_lossy().replace('\'', "'\\''")
+                )),
                 success: Some("CHECK_RESULT sample=PASS".into()),
             });
         }

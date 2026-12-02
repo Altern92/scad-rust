@@ -39,3 +39,7 @@ pub mod check_fits;
 pub mod assembly_sequence;
 pub mod printability;
 pub mod receipt_sign;
+pub mod validate;
+pub mod behavior;
+pub mod fasteners;
+pub mod motion_sweep;

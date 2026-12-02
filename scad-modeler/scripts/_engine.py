@@ -15,11 +15,13 @@ RUST_READY = frozenset({"acceptance", "bore_candidates", "check_assembly_sequenc
 # F0-06 pilot only: this checker is read-only. Keep shadow execution off for
 # commands that may write files, logs, locks, or generated outputs.
 DIFF_SAFE = frozenset({"bore_candidates", "check_assumptions", "check_bore_reachability", "check_dependencies", "check_dimensions", "check_features", "check_intake", "check_joint_graph", "check_margin_provenance", "check_param_context", "check_plan", "check_proportions", "check_relations", "check_scad_lint", "check_sensitivity", "check_service_envelope", "check_silhouette", "check_stackup", "check_strength", "check_topology", "stl_extent"})
+RUST_READY |= {"check_behavior", "check_fasteners", "check_printability", "hook_scad_stop_gate", "motion_sweep"}
 
 
 def _rust_bin():
     configured = os.environ.get("SCAD_CHECK_BIN")
-    return Path(configured) if configured else SKILL_ROOT / "bin" / "scad-check"
+    filename = "scad-check.exe" if os.name == "nt" else "scad-check"
+    return Path(configured) if configured else SKILL_ROOT / "bin" / filename
 
 
 def _rust_args(checker, command=None):
@@ -141,8 +143,7 @@ def dispatch(checker, *, legacy_path=None, source_path=None, rust_command=None):
         print("_engine: SCAD_ENGINE must be py, rust, or diff", file=sys.stderr)
         raise SystemExit(4)
     if not mode:
-        # Mixed mode still has Python checkers and must validate their environment.
-        mode = "rust" if checker in RUST_READY and checker != "env_gate" else "py"
+        mode = "rust" if checker in RUST_READY else "py"
     if mode == "py":
         _python(checker, legacy_path=legacy_path, source_path=source_path)
         return

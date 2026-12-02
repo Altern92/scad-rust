@@ -307,7 +307,7 @@ fn intersection_regions(inter: Option<&Mesh>) -> Option<Vec<Region>> {
     Some(regions)
 }
 
-fn bounded_depth(
+pub(crate) fn bounded_depth(
     depth: Option<f64>,
     inter: Option<&Mesh>,
     mesh_a: &Mesh,

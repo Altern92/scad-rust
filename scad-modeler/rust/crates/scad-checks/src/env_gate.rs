@@ -198,10 +198,13 @@ fn openscad_available(name: &OsStr, search: Option<&OsStr>) -> bool {
     {
         return executable(path);
     }
-    search
-        .into_iter()
-        .flat_map(env::split_paths)
-        .any(|root| executable(&root.join(path)))
+    search.into_iter().flat_map(env::split_paths).any(|root| {
+        let file = root.join(path);
+        executable(&file)
+            || cfg!(windows)
+                && file.extension().is_none()
+                && executable(&file.with_extension("exe"))
+    })
 }
 
 fn evaluate(
@@ -291,9 +294,10 @@ pub fn run(project: &Path, openscad: Option<OsString>, mode: Mode) -> Outcome {
     let openscad = openscad
         .or_else(|| env::var_os("OPENSCAD"))
         .unwrap_or_else(|| "openscad".into());
+    let home = env::home_dir();
     let roots = library_roots(
         env::var_os("OPENSCADPATH").as_deref(),
-        env::var_os("HOME").as_deref(),
+        home.as_deref().map(Path::as_os_str),
     );
     let result = env::current_exe().and_then(|runtime| {
         evaluate(

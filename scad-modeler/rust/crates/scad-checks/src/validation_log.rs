@@ -77,14 +77,7 @@ fn default_log_dir() -> Option<PathBuf> {
     if let Some(root) = env::var_os("SCAD_DEV_ROOT").filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(root).join("cache/state/validation_log"));
     }
-    env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(|home| {
-            PathBuf::from(home)
-                .join(".claude")
-                .join("scad_modeler")
-                .join("validation_log")
-        })
+    env::home_dir().map(|home| home.join(".claude/scad_modeler/validation_log"))
 }
 
 fn normalized_absolute(path: &Path) -> Option<PathBuf> {
@@ -164,7 +157,7 @@ fn append_record(
     let _ = file.write_all(&line);
 }
 
-fn utc_timestamp() -> Option<String> {
+pub(crate) fn utc_timestamp() -> Option<String> {
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
     let days = i64::try_from(seconds / 86_400).ok()?;
     let day_seconds = seconds % 86_400;

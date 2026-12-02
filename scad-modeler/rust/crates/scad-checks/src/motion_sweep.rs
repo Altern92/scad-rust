@@ -1,0 +1,1403 @@
+//! Sampled interference checks across declared assembly motion.
+//!
+//! The implementation intentionally owns no CLI parsing. `scad-check` calls
+//! [`run`] and maps its [`Outcome`] through [`EXIT_MAP`].
+
+use scad_core::{ExitMap, Outcome, Verdict};
+use scad_mesh::{
+    Mesh, boolean,
+    query::{QueryMesh, QueryPose, contact, distance, intersects},
+    sampling::sample_surface_seed_zero,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const EXIT_MAP: ExitMap = ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: Some(2),
+    usage: 4,
+    extra: &[],
+};
+
+struct Part {
+    path: PathBuf,
+    mesh: Mesh,
+}
+
+fn usage(message: impl Into<String>) -> Outcome {
+    let message = message.into();
+    Outcome::new(Verdict::Usage(message.clone()), Vec::new()).with_stderr(vec![message])
+}
+fn fail(lines: Vec<String>) -> Outcome {
+    Outcome::new(Verdict::Fail, lines)
+}
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default()
+        .to_lowercase()
+}
+fn base(path: &Path) -> String {
+    path.file_name()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+fn number(v: Option<&Value>, default: f64) -> f64 {
+    v.and_then(Value::as_f64).unwrap_or(default)
+}
+fn string(v: Option<&Value>, default: &str) -> String {
+    v.and_then(Value::as_str).unwrap_or(default).to_owned()
+}
+fn vec3(v: Option<&Value>, default: [f64; 3]) -> [f64; 3] {
+    v.and_then(Value::as_array)
+        .filter(|a| a.len() == 3)
+        .map(|a| {
+            [
+                number(a.first(), 0.0),
+                number(a.get(1), 0.0),
+                number(a.get(2), 0.0),
+            ]
+        })
+        .unwrap_or(default)
+}
+fn norm(a: [f64; 3]) -> f64 {
+    dot(a, a).sqrt()
+}
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
+    let n = norm(a);
+    (n.is_finite() && n > 0.0).then(|| scale(a, 1.0 / n))
+}
+fn py_num(v: f64) -> String {
+    let mut s = format!("{v}");
+    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+        s.push_str(".0")
+    }
+    s
+}
+
+fn read_joints(path: &Path) -> Result<(Vec<Value>, Vec<Value>, Option<Vec<String>>), String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("ERROR: cannot read joints file {}: {e}", path.display()))?;
+    let value: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("ERROR: cannot read joints file {}: {e}", path.display()))?;
+    if let Some(a) = value.as_array() {
+        return Ok((
+            a.iter()
+                .filter(|v| v.get("pair").is_some())
+                .cloned()
+                .collect(),
+            Vec::new(),
+            None,
+        ));
+    }
+    let obj = value.as_object().ok_or_else(|| {
+        format!(
+            "ERROR: {} must contain a JSON list or object",
+            path.display()
+        )
+    })?;
+    let contacts = obj
+        .get("contacts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let motions = obj
+        .get("motion")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let static_names = obj.get("static").and_then(Value::as_array).map(|a| {
+        a.iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| v.to_string())
+            })
+            .collect()
+    });
+    Ok((contacts, motions, static_names))
+}
+fn expand(motions: &[Value]) -> Vec<Value> {
+    motions
+        .iter()
+        .enumerate()
+        .map(|(mi, m)| {
+            let mut m = m.clone();
+            let Some(ds) = m.get("drivers").and_then(Value::as_array) else {
+                return m;
+            };
+            let mut out = Vec::new();
+            for (di, d) in ds.iter().enumerate() {
+                if d.get("part").is_none() {
+                    if let Some(parts) = d.get("parts").and_then(Value::as_array) {
+                        for p in parts {
+                            let mut x = d.clone();
+                            if let Some(o) = x.as_object_mut() {
+                                o.remove("parts");
+                                o.insert("part".into(), p.clone());
+                                o.insert("_group".into(), json!(format!("{mi}.{di}")));
+                            }
+                            out.push(x)
+                        }
+                        continue;
+                    }
+                }
+                out.push(d.clone());
+            }
+            if let Some(o) = m.as_object_mut() {
+                o.insert("drivers".into(), Value::Array(out));
+            }
+            m
+        })
+        .collect()
+}
+fn match_part(paths: &[PathBuf], name: &str) -> Option<PathBuf> {
+    let n = name.to_lowercase();
+    let hits: Vec<_> = paths.iter().filter(|p| stem(p) == n).cloned().collect();
+    (hits.len() == 1).then(|| hits[0].clone())
+}
+fn declared<'a>(contacts: &'a [Value], a: &Path, b: &Path) -> Option<&'a Value> {
+    let (a, b) = (stem(a), stem(b));
+    contacts.iter().find(|c| {
+        let Some(p) = c.get("pair").and_then(Value::as_array) else {
+            return false;
+        };
+        if p.len() != 2 {
+            return false;
+        }
+        let x = p[0].as_str().unwrap_or("").to_lowercase();
+        let y = p[1].as_str().unwrap_or("").to_lowercase();
+        (x == a && y == b) || (x == b && y == a)
+    })
+}
+fn allowed_depth(c: Option<&Value>) -> f64 {
+    c.and_then(|v| v.get("expected_interference_mm"))
+        .and_then(Value::as_array)
+        .and_then(|v| v.get(1))
+        .and_then(Value::as_f64)
+        .map(|x| x + 0.01)
+        .unwrap_or(0.05)
+}
+
+fn transform(mesh: &Mesh, d: &Value, t: f64) -> Result<Mesh, String> {
+    let mut out = mesh.clone();
+    let axis = unit(vec3(d.get("axis"), [0.0, 0.0, 1.0])).ok_or_else(|| {
+        format!(
+            "driver '{}' has a zero-length axis",
+            string(d.get("part"), "?")
+        )
+    })?;
+    let ratio = number(d.get("ratio"), 1.0);
+    if string(d.get("type"), "revolute") == "prismatic" {
+        let delta = scale(axis, ratio * t);
+        for p in &mut out.vertices {
+            *p = add(*p, delta)
+        }
+        return Ok(out);
+    }
+    let theta = ratio * t.to_radians();
+    let (s, c) = theta.sin_cos();
+    let origin = vec3(d.get("origin"), [0.0; 3]);
+    for p in &mut out.vertices {
+        let q = sub(*p, origin);
+        let rot = add(
+            add(scale(q, c), scale(cross(axis, q), s)),
+            scale(axis, dot(axis, q) * (1.0 - c)),
+        );
+        *p = add(origin, rot)
+    }
+    Ok(out)
+}
+fn query(mesh: &Mesh) -> Result<QueryMesh, String> {
+    QueryMesh::new(mesh).map_err(|e| e.to_string())
+}
+fn aabb(mesh: &Mesh) -> Option<[[f64; 3]; 2]> {
+    mesh.metrics().bounds
+}
+fn overlap(a: [[f64; 3]; 2], b: [[f64; 3]; 2]) -> bool {
+    (0..3).all(|i| a[0][i] <= b[1][i] && b[0][i] <= a[1][i])
+}
+
+fn pair_measure(a: &Mesh, b: &Mesh) -> Result<(f64, bool), String> {
+    let (Some(ba), Some(bb)) = (aabb(a), aabb(b)) else {
+        return Ok((f64::INFINITY, false));
+    };
+    if !overlap(ba, bb) {
+        let qa = query(a)?;
+        let qb = query(b)?;
+        return distance(&qa, &QueryPose::identity(), &qb, &QueryPose::identity())
+            .map(|d| (d, false))
+            .map_err(|e| e.to_string());
+    }
+    let inter = boolean::intersection(a, b).ok();
+    let qa = query(a)?;
+    let qb = query(b)?;
+    let hit = intersects(&qa, &QueryPose::identity(), &qb, &QueryPose::identity())
+        .map_err(|e| e.to_string())?;
+    let solid_intersection = inter
+        .as_ref()
+        .filter(|mesh| !mesh.faces.is_empty() && mesh.metrics().volume.abs() > 1e-8);
+    if hit || solid_intersection.is_some() {
+        let prediction = norm(sub(ba[1], ba[0])).max(norm(sub(bb[1], bb[0]))) * 2.0;
+        let contact_depth = contact(
+            &qa,
+            &QueryPose::identity(),
+            &qb,
+            &QueryPose::identity(),
+            prediction,
+        )
+        .ok()
+        .flatten()
+        .map(|c| (-c.signed_distance).max(0.0))
+        .filter(|depth| *depth > 0.0);
+        let depth =
+            crate::collisions::bounded_depth(contact_depth, inter.as_ref(), a, b).unwrap_or(0.0);
+        return Ok((depth, true));
+    }
+    distance(&qa, &QueryPose::identity(), &qb, &QueryPose::identity())
+        .map(|d| (d, false))
+        .map_err(|e| e.to_string())
+}
+
+fn sign_failures(contacts: &[Value], motions: &[Value]) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in contacts {
+        if string(c.get("joint_type"), "").to_lowercase() != "gear_mesh" {
+            continue;
+        }
+        let Some(p) = c
+            .get("pair")
+            .and_then(Value::as_array)
+            .filter(|p| p.len() == 2)
+        else {
+            continue;
+        };
+        let a = p[0].as_str().unwrap_or("");
+        let b = p[1].as_str().unwrap_or("");
+        for m in motions {
+            let ds = m
+                .get("drivers")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let da = ds
+                .iter()
+                .find(|d| string(d.get("part"), "").eq_ignore_ascii_case(a));
+            let db = ds
+                .iter()
+                .find(|d| string(d.get("part"), "").eq_ignore_ascii_case(b));
+            if let (Some(da), Some(db)) = (da, db) {
+                let ra = number(da.get("ratio"), 1.0);
+                let rb = number(db.get("ratio"), 1.0);
+                let mid = string(m.get("id"), "?");
+                if ra == 0.0 || rb == 0.0 {
+                    out.push(format!("gear_mesh '{a}'<->'{b}' in motion '{mid}': one driver has ratio 0 (not actually driven) -- a gear_mesh pair where one side never moves relative to the other cannot mesh; check the ratio was set intentionally. Hint: give the driver a non-zero ratio in joints.json."))
+                } else if (ra > 0.0) == (rb > 0.0) {
+                    out.push(format!("gear_mesh '{a}'<->'{b}' in motion '{mid}': both drivers have SAME-sign ratio ({ra}, {rb}). External gears mesh in OPPOSITE rotational directions -- a same-sign ratio is almost always the sign gotten backwards, and the sweep below would prove nothing about a real collision between real meshing teeth. If this is a genuine internal/planetary mesh (same-direction by design), declare it with \"joint_type\": \"internal_gear_mesh\" instead of \"gear_mesh\" to opt out of this check. Hint: flip the sign of one driver's ratio in joints.json."))
+                }
+            }
+        }
+    }
+    out
+}
+fn periodicity(m: &Value) -> Option<f64> {
+    let ds = m.get("drivers")?.as_array()?;
+    if ds.is_empty() {
+        return None;
+    }
+    let mut ps = Vec::new();
+    for d in ds {
+        let teeth = number(d.get("teeth"), 0.0);
+        if teeth <= 0.0 || string(d.get("type"), "revolute") != "revolute" {
+            return None;
+        }
+        let den = number(d.get("ratio"), 1.0).abs() * teeth;
+        if den == 0.0 {
+            return None;
+        }
+        ps.push(360.0 / den)
+    }
+    let first = ps[0];
+    (ps.iter().copied().fold(first, f64::max) - ps.iter().copied().fold(first, f64::min)
+        < 1e-6 * first)
+        .then_some(first)
+}
+fn symmetry(mesh: &Mesh, d: &Value, period: f64) -> bool {
+    let points: Vec<_> = mesh
+        .vertices
+        .iter()
+        .copied()
+        .chain(sample_surface_seed_zero(mesh, 3000))
+        .collect();
+    let Ok(q) = query(mesh) else { return false };
+    points.iter().all(|p| {
+        let Ok(r) = transform_point(*p, d, period) else {
+            return false;
+        };
+        q.closest_point(&QueryPose::identity(), r, false, None)
+            .ok()
+            .flatten()
+            .is_some_and(|c| norm(sub(c.point, r)) <= 0.1)
+    })
+}
+fn transform_point(p: [f64; 3], d: &Value, t: f64) -> Result<[f64; 3], String> {
+    let axis = unit(vec3(d.get("axis"), [0.0, 0.0, 1.0])).ok_or_else(|| {
+        format!(
+            "driver '{}' has a zero-length axis",
+            string(d.get("part"), "?")
+        )
+    })?;
+    if string(d.get("type"), "revolute") == "prismatic" {
+        return Ok(add(p, scale(axis, number(d.get("ratio"), 1.0) * t)));
+    }
+    let theta = number(d.get("ratio"), 1.0) * t.to_radians();
+    let (s, c) = theta.sin_cos();
+    let origin = vec3(d.get("origin"), [0.0; 3]);
+    let q = sub(p, origin);
+    Ok(add(
+        origin,
+        add(
+            add(scale(q, c), scale(cross(axis, q), s)),
+            scale(axis, dot(axis, q) * (1.0 - c)),
+        ),
+    ))
+}
+
+static ECHO_ID: AtomicU64 = AtomicU64::new(0);
+fn bosl_echo(expression: &str) -> Result<f64, String> {
+    let id = ECHO_ID.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("scad-motion-{}-{id}", std::process::id()));
+    fs::create_dir(&root).map_err(|e| e.to_string())?;
+    let src = root.join("gear.scad");
+    let out = root.join("gear.echo");
+    let result = (|| {
+        fs::write(&src,format!("include <BOSL2/std.scad>\ninclude <BOSL2/gears.scad>\necho(P29_DIST={expression});\n")).map_err(|e|e.to_string())?;
+        let exe = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+        let mut child = Command::new(exe)
+            .args(["-o"])
+            .arg(&out)
+            .arg(&src)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let started = Instant::now();
+        loop {
+            if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+                break;
+            }
+            if started.elapsed() >= Duration::from_secs(120) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("OpenSCAD timed out".into());
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let text = fs::read_to_string(&out)
+            .map_err(|e| format!("no gear_dist echo (BOSL2 missing?): {e}"))?;
+        for line in text.lines() {
+            if let Some((_, v)) = line.split_once("P29_DIST") {
+                if let Some((_, v)) = v.split_once('=') {
+                    if let Ok(n) = v.trim().trim_end_matches(')').parse::<f64>() {
+                        return Ok(n);
+                    }
+                }
+            }
+        }
+        Err("no gear_dist echo (BOSL2 missing?)".into())
+    })();
+    let _ = fs::remove_dir_all(root);
+    result
+}
+fn tooth_face_span(
+    mesh: &Mesh,
+    point: [f64; 3],
+    radial_axis: [f64; 3],
+    z_axis: [f64; 3],
+    module: f64,
+) -> Option<(f64, f64)> {
+    let radial: Vec<_> = mesh
+        .vertices
+        .iter()
+        .map(|v| {
+            let delta = sub(*v, point);
+            norm(sub(delta, scale(radial_axis, dot(delta, radial_axis))))
+        })
+        .collect();
+    let max_r = radial.iter().copied().fold(0.0, f64::max);
+    let z: Vec<_> = mesh
+        .vertices
+        .iter()
+        .zip(radial)
+        .filter(|(_, r)| *r >= max_r - module)
+        .map(|(v, _)| dot(*v, z_axis))
+        .collect();
+    Some((
+        z.iter().copied().fold(f64::INFINITY, f64::min),
+        z.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    ))
+    .filter(|(lo, hi)| lo.is_finite() && hi.is_finite())
+}
+
+fn principal_axis(mesh: &Mesh, center: [f64; 3]) -> Option<([f64; 3], [[f64; 3]; 3])> {
+    // Exact volume inertia by summing signed tetrahedra (origin, face[0..3]),
+    // matching trimesh's solid-mass principal inertia rather than mesh vertex
+    // density, which changes when an otherwise identical STL is retessellated.
+    let mut volume = 0.0;
+    let mut second = [[0.0; 3]; 3];
+    for face in &mesh.faces {
+        let [p0, p1, p2] = face.map(|i| mesh.vertices[i as usize]);
+        let a = sub(p0, center);
+        let b = sub(p1, center);
+        let c = sub(p2, center);
+        let signed = dot(a, cross(b, c)) / 6.0;
+        volume += signed;
+        let sum = add(add(a, b), c);
+        for i in 0..3 {
+            for j in 0..3 {
+                second[i][j] +=
+                    signed / 20.0 * (sum[i] * sum[j] + a[i] * a[j] + b[i] * b[j] + c[i] * c[j]);
+            }
+        }
+    }
+    if !volume.is_finite() || volume.abs() <= 1e-12 {
+        return None;
+    }
+    let trace = second[0][0] + second[1][1] + second[2][2];
+    let mut a: [[f64; 3]; 3] = std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            if i == j {
+                trace - second[i][j]
+            } else {
+                -second[i][j]
+            }
+        })
+    });
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..64 {
+        let mut p = 0;
+        let mut q = 1;
+        let mut high = a[0][1].abs();
+        for (i, j) in [(0, 2), (1, 2)] {
+            if a[i][j].abs() > high {
+                p = i;
+                q = j;
+                high = a[i][j].abs();
+            }
+        }
+        if high < 1e-12 {
+            break;
+        }
+        let tau = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+        let t = if tau >= 0.0 {
+            1.0 / (tau + (1.0 + tau * tau).sqrt())
+        } else {
+            -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+        };
+        let c = 1.0 / (1.0 + t * t).sqrt();
+        let s = t * c;
+        let app = a[p][p];
+        let aqq = a[q][q];
+        let apq = a[p][q];
+        a[p][p] = app - t * apq;
+        a[q][q] = aqq + t * apq;
+        a[p][q] = 0.0;
+        a[q][p] = 0.0;
+        for r in 0..3 {
+            if r != p && r != q {
+                let arp = a[r][p];
+                let arq = a[r][q];
+                a[r][p] = c * arp - s * arq;
+                a[p][r] = a[r][p];
+                a[r][q] = s * arp + c * arq;
+                a[q][r] = a[r][q];
+            }
+            let vrp = v[r][p];
+            let vrq = v[r][q];
+            v[r][p] = c * vrp - s * vrq;
+            v[r][q] = s * vrp + c * vrq;
+        }
+    }
+    Some((
+        [a[0][0], a[1][1], a[2][2]],
+        [
+            [v[0][0], v[1][0], v[2][0]],
+            [v[0][1], v[1][1], v[2][1]],
+            [v[0][2], v[1][2], v[2][2]],
+        ],
+    ))
+}
+#[derive(Clone, Copy)]
+struct GearAxis {
+    point: [f64; 3],
+    dir: [f64; 3],
+    teeth: f64,
+    measured: bool,
+    part: usize,
+}
+fn gear_axes(
+    contacts: &[Value],
+    motions: &[Value],
+    parts: &[Part],
+    paths: &[PathBuf],
+) -> (Vec<String>, Vec<String>, bool, Vec<String>) {
+    const TOL: f64 = 0.05;
+    let mut fail = Vec::new();
+    let mut notes = Vec::new();
+    let mut usage = Vec::new();
+    let mut degraded = false;
+    let worms: BTreeSet<_> = contacts
+        .iter()
+        .filter(|c| string(c.get("kind"), "").eq_ignore_ascii_case("worm"))
+        .map(|c| {
+            string(
+                c.get("worm").or_else(|| {
+                    c.get("pair")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                }),
+                "",
+            )
+            .to_lowercase()
+        })
+        .collect();
+    let mut axes: BTreeMap<(String, String), GearAxis> = BTreeMap::new();
+    for (mi, m) in motions.iter().enumerate() {
+        let mid = string(m.get("id"), &format!("#{mi}"));
+        for d in m
+            .get("drivers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let teeth = number(d.get("teeth"), 0.0);
+            if teeth <= 0.0 || string(d.get("type"), "revolute") != "revolute" {
+                continue;
+            }
+            let name = string(d.get("part"), "");
+            let key = name.to_lowercase();
+            let dir = unit(vec3(d.get("axis"), [0.0, 0.0, 1.0])).unwrap_or([0.0, 0.0, 1.0]);
+            let origin = vec3(d.get("origin"), [0.0; 3]);
+            let Some(path) = match_part(paths, &name) else {
+                notes.push(format!(
+                    "NOT CHECKED: axis of '{name}' -- no single STL named like it"
+                ));
+                axes.insert(
+                    (mid.clone(), key),
+                    GearAxis {
+                        point: origin,
+                        dir,
+                        teeth,
+                        measured: false,
+                        part: usize::MAX,
+                    },
+                );
+                continue;
+            };
+            let pi = paths.iter().position(|p| p == &path).unwrap_or(usize::MAX);
+            let Some(part) = parts.get(pi) else { continue };
+            let mut point = origin;
+            let mut measured = false;
+            if worms.contains(&key) {
+                if let Some(b) = aabb(&part.mesh) {
+                    let center = scale(add(b[0], b[1]), 0.5);
+                    let delta = sub(center, origin);
+                    let off = norm(sub(delta, scale(dir, dot(delta, dir))));
+                    if off > TOL {
+                        fail.push(format!("axis: worm '{name}' in motion '{mid}': its mesh centre is {off:.3} mm off the declared axis (limit {TOL} mm). The layout and joints.json disagree -- fix the one that is wrong. Hint: move the part onto the declared axis, or correct origin in joints.json."))
+                    }
+                }
+                notes.push(format!("NOT CHECKED: tooth-pitch symmetry of '{name}' -- a worm has none; its axis is the declared one, checked only against its mesh bbox centre"));
+                axes.insert(
+                    (mid.clone(), key),
+                    GearAxis {
+                        point,
+                        dir,
+                        teeth,
+                        measured: false,
+                        part: pi,
+                    },
+                );
+                continue;
+            }
+            if let Some(center) = part.mesh.metrics().center_mass {
+                if let Some((moments, axes3)) = principal_axis(&part.mesh, center) {
+                    let k = (0..3)
+                        .max_by(|i, j| {
+                            dot(axes3[*i], dir)
+                                .abs()
+                                .total_cmp(&dot(axes3[*j], dir).abs())
+                        })
+                        .unwrap_or(0);
+                    let largest = moments[k].abs().max(1e-9);
+                    let distinct = (0..3)
+                        .filter(|i| *i != k)
+                        .map(|i| (moments[k] - moments[i]).abs())
+                        .fold(f64::INFINITY, f64::min)
+                        > 1e-3 * largest;
+                    if distinct {
+                        let tilt = dot(axes3[k], dir).abs().clamp(0.0, 1.0).acos().to_degrees();
+                        let radius = part
+                            .mesh
+                            .vertices
+                            .iter()
+                            .map(|p| norm(cross(sub(*p, center), dir)))
+                            .fold(0.0, f64::max);
+                        let rim = radius * tilt.to_radians().sin();
+                        if rim > TOL {
+                            fail.push(format!("axis: driver '{name}' in motion '{mid}' declares axis {:?}, but the part's symmetry axis is tilted {tilt:.2} deg from it ({rim:.3} mm at its rim). Hint: fix the part's rotation or the driver axis in joints.json.",dir.map(|v|(v*10000.0).round()/10000.0)));
+                            axes.insert(
+                                (mid.clone(), key),
+                                GearAxis {
+                                    point: origin,
+                                    dir,
+                                    teeth,
+                                    measured: false,
+                                    part: pi,
+                                },
+                            );
+                            continue;
+                        }
+                    }
+                }
+                let delta = sub(center, origin);
+                let offset = sub(delta, scale(dir, dot(delta, dir)));
+                let mut probe = d.clone();
+                if let Some(o) = probe.as_object_mut() {
+                    o.insert("origin".into(), json!(add(origin, offset)));
+                    o.insert("ratio".into(), json!(1.0));
+                }
+                if symmetry(&part.mesh, &probe, 360.0 / teeth) {
+                    if norm(offset) > TOL {
+                        fail.push(format!("axis: driver '{name}' in motion '{mid}' turns about {:?}, but the part's real axis is {:.3} mm away (through {:?}). The layout and joints.json disagree -- fix the one that is wrong; the sweep would rotate the part about a point it does not turn on. Hint: correct the driver origin in joints.json to the part's real axis, or move the part.",origin.map(|v|(v*1000.0).round()/1000.0),norm(offset),add(origin,offset).map(|v|(v*1000.0).round()/1000.0)))
+                    }
+                    point = add(origin, offset);
+                    measured = true
+                } else {
+                    notes.push(format!("NOT CHECKED: axis of '{name}' -- not symmetric under one tooth pitch about the declared axis through its centre of mass (keyway, flat, hub feature -- or a wrong axis direction); its centre distance below uses the declared origin"))
+                }
+            }
+            axes.insert(
+                (mid.clone(), key),
+                GearAxis {
+                    point,
+                    dir,
+                    teeth,
+                    measured,
+                    part: pi,
+                },
+            );
+        }
+    }
+    for c in contacts {
+        if !string(c.get("joint_type"), "").eq_ignore_ascii_case("gear_mesh") {
+            continue;
+        }
+        let Some(pair) = c
+            .get("pair")
+            .and_then(Value::as_array)
+            .filter(|a| a.len() == 2)
+        else {
+            continue;
+        };
+        let n1 = pair[0].as_str().unwrap_or("").to_lowercase();
+        let n2 = pair[1].as_str().unwrap_or("").to_lowercase();
+        let candidates: Vec<_> = axes
+            .iter()
+            .filter(|((_, name), _)| name == &n1)
+            .filter_map(|((mid, _), a)| {
+                axes.get(&(mid.clone(), n2.clone()))
+                    .map(|b| (mid.clone(), *a, *b))
+            })
+            .collect();
+        if candidates.is_empty() {
+            notes.push(format!("NOT CHECKED: centre distance {n1}<->{n2} -- both need a revolute driver with \"teeth\" in the same motion block"));
+            continue;
+        }
+        let kind = string(c.get("kind"), "").to_lowercase();
+        if !kind.is_empty() && kind != "bevel" && kind != "worm" {
+            usage.push(format!(
+                "gear_mesh {n1}<->{n2}: \"kind\" must be \"bevel\" or \"worm\", got {kind:?}"
+            ));
+            continue;
+        }
+        let module = number(c.get("module"), f64::NAN);
+        if kind.is_empty() && c.get("module").is_none() {
+            notes.push(format!("NOT CHECKED: centre distance {n1}<->{n2} -- the gear_mesh contact has no \"module\""));
+            continue;
+        }
+        for (_mid, a, b) in candidates {
+            let cross_axis = cross(a.dir, b.dir);
+            let sn = norm(cross_axis);
+            let mut angle = sn.min(1.0).asin().to_degrees();
+            if dot(a.dir, b.dir) < 0.0 {
+                angle = 180.0 - angle
+            }
+            angle = angle.min(180.0 - angle);
+            let delta = sub(b.point, a.point);
+            let distance = if sn > 1e-9 {
+                dot(delta, cross_axis).abs() / sn
+            } else {
+                f64::NAN
+            };
+            let src = if a.measured && b.measured {
+                "measured axes"
+            } else {
+                "declared origin(s)"
+            };
+            if kind == "bevel" {
+                let declared_angle = number(c.get("shaft_angle"), 90.0);
+                let sa = declared_angle.min(180.0 - declared_angle);
+                if !distance.is_finite() {
+                    fail.push(format!("bevel axes {n1}<->{n2}: parallel axes ({src}); shaft angle {} deg declared -- Hint: tilt one gear axis (driver axis + part rotation) to the declared shaft angle", crate::scad_render::general_six(sa)))
+                } else if distance > TOL {
+                    fail.push(format!("bevel axes {n1}<->{n2}: axes do not intersect, {distance:.3} mm apart ({src}), limit {TOL} mm -- both pitch-cone apexes must sit at the axes' intersection -- Hint: move one gear so the axes meet"))
+                } else if (angle - sa).abs() > 0.1 {
+                    fail.push(format!("bevel axes {n1}<->{n2}: shaft angle is {angle:.2} deg ({src}), declared {} deg (+-0.1 deg) -- Hint: rotate one gear's axis to the declared shaft angle, or correct shaft_angle in joints.json", crate::scad_render::general_six(sa)))
+                } else {
+                    notes.push(format!("OK: bevel axes {n1}<->{n2} intersect ({distance:.3} mm) at {angle:.2} deg ({src}), declared {} deg", crate::scad_render::general_six(sa)))
+                }
+                continue;
+            }
+            if kind == "worm" {
+                if (angle - 90.0).abs() > 0.1 {
+                    fail.push(format!("worm axes {n1}<->{n2}: not perpendicular, {angle:.2} deg ({src}); worm and worm gear need 90 deg +-0.1 -- Hint: rotate the worm or worm gear so their axes are perpendicular"))
+                } else {
+                    let (Some(modulus), Some(worm_diam)) = (
+                        c.get("module").and_then(Value::as_f64),
+                        c.get("worm_diam").and_then(Value::as_f64),
+                    ) else {
+                        usage.push(format!("gear_mesh {n1}<->{n2} kind worm: needs numeric \"module\" and \"worm_diam\" (worm pitch diameter, mm); \"pressure_angle\" and a numeric \"profile_shift\" are optional"));
+                        continue;
+                    };
+                    let profile_shift = number(c.get("profile_shift"), 0.0);
+                    let worm_name = string(c.get("worm"), &n1);
+                    let (w, g) = if worm_name.eq_ignore_ascii_case(&n1) {
+                        (a, b)
+                    } else {
+                        (b, a)
+                    };
+                    let expr = format!(
+                        "worm_dist(d={}, starts={}, teeth={}, mod={}, profile_shift={}, pressure_angle={})",
+                        worm_diam,
+                        w.teeth,
+                        g.teeth,
+                        modulus,
+                        profile_shift,
+                        number(c.get("pressure_angle"), 20.0)
+                    );
+                    match bosl_echo(&expr) {
+                        Err(e) => {
+                            notes.push(format!("NOT CHECKED: worm centre distance {n1}<->{n2} -- worm_dist() unavailable ({e})"));
+                            degraded = true;
+                        }
+                        Ok(want) => {
+                            if (distance - want).abs() > TOL {
+                                fail.push(format!("worm centre distance {n1}<->{n2}: common normal is {distance:.3} mm ({src}), BOSL2 worm_dist(d {}, {} start(s), {}T, module {}, profile shift {}) = {want:.3} mm ({:+.3} mm) -- Hint: move the worm to the worm_dist() centre distance in the layout",crate::scad_render::general_six(worm_diam),crate::scad_render::general_six(w.teeth),crate::scad_render::general_six(g.teeth),crate::scad_render::general_six(modulus),crate::scad_render::general_six(profile_shift),distance-want))
+                            } else {
+                                notes.push(format!("OK: worm centre distance {n1}<->{n2} {distance:.3} mm ({src}) = worm_dist() {want:.3} mm, axes 90 deg"))
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if dot(a.dir, b.dir).abs() < 0.999_998_476_9 {
+                notes.push(format!("NOT CHECKED: centre distance {n1}<->{n2} -- the axes are not parallel (bevel/crossed gears are not spur gear_dist())"));
+                continue;
+            }
+            let ps = c.get("profile_shift").unwrap_or(&Value::Null);
+            let ps_text = if ps.as_str() == Some("auto") {
+                None
+            } else if let Some(v) = ps.as_array().filter(|v| v.len() == 2) {
+                Some((number(v.first(), 0.0), number(v.get(1), 0.0)))
+            } else if ps.is_null() {
+                None
+            } else {
+                usage.push(format!("gear_mesh {n1}<->{n2}: \"profile_shift\" must be \"auto\" or [x1, x2], got {ps}"));
+                continue;
+            };
+            if !module.is_finite() {
+                usage.push(format!("gear_mesh {n1}<->{n2}: \"module\", \"pressure_angle\" and \"helical\" must be numbers"));
+                continue;
+            }
+            let mut expr = format!(
+                "gear_dist(mod={}, teeth1={}, teeth2={}, pressure_angle={}, helical={})",
+                module,
+                a.teeth,
+                b.teeth,
+                number(c.get("pressure_angle"), 20.0),
+                number(c.get("helical"), 0.0)
+            );
+            if let Some((x, y)) = ps_text {
+                expr = format!(
+                    "gear_dist(mod={}, teeth1={}, teeth2={}, pressure_angle={}, helical={}, profile_shift1={}, profile_shift2={})",
+                    module,
+                    a.teeth,
+                    b.teeth,
+                    number(c.get("pressure_angle"), 20.0),
+                    number(c.get("helical"), 0.0),
+                    x,
+                    y
+                )
+            }
+            match bosl_echo(&expr) {
+                Ok(want) => {
+                    let have = norm(sub(delta, scale(a.dir, dot(delta, a.dir))));
+                    if (have - want).abs() > TOL {
+                        fail.push(format!("centre distance {n1}<->{n2}: axes are {have:.3} mm apart ({src}), BOSL2 gear_dist(module {module}, {}T/{}T, profile shift {}, helical {}) = {want:.3} mm ({:+.3} mm). Take the distance from gear_dist(), not m*(z1+z2)/2 (BOSL2 shifts small pinions automatically). Hint: move one gear to the gear_dist() centre distance in the layout.",a.teeth,b.teeth,if ps_text.is_some(){ps.to_string()}else{"auto".into()},number(c.get("helical"),0.0),have-want))
+                    } else {
+                        notes.push(format!("OK: centre distance {n1}<->{n2} {have:.3} mm ({src}) = gear_dist() {want:.3} mm"))
+                    }
+                    match (parts.get(a.part), parts.get(b.part)) {
+                        (Some(pa), Some(pb)) => {
+                            if let (Some(s1), Some(s2)) = (
+                                tooth_face_span(&pa.mesh, a.point, a.dir, a.dir, module),
+                                tooth_face_span(&pb.mesh, b.point, b.dir, a.dir, module),
+                            ) {
+                                let overlap = s1.1.min(s2.1) - s1.0.max(s2.0);
+                                let need = number(
+                                    c.get("min_face_overlap_mm"),
+                                    (s1.1 - s1.0).min(s2.1 - s2.0),
+                                );
+                                if overlap < need - TOL {
+                                    fail.push(format!("face overlap {n1}<->{n2}: the teeth share {:.3} mm of face width along the axis (tooth zones {:.2}..{:.2} and {:.2}..{:.2} mm), need {need:.3} mm (the narrower face; set \"min_face_overlap_mm\" for a deliberate partial mesh). Hint: align the gears along their axis in the layout.",overlap.max(0.0),s1.0,s1.1,s2.0,s2.1))
+                                } else {
+                                    notes.push(format!("OK: face overlap {n1}<->{n2} {overlap:.3} mm (need {need:.3})"))
+                                }
+                            }
+                        }
+                        _ => notes.push(format!(
+                            "NOT CHECKED: face overlap {n1}<->{n2} -- a gear has no single STL"
+                        )),
+                    }
+                }
+                Err(e) => {
+                    notes.push(format!(
+                        "NOT CHECKED: centre distance {n1}<->{n2} -- gear_dist() unavailable ({e})"
+                    ));
+                    degraded = true
+                }
+            }
+        }
+    }
+    (fail, notes, degraded, usage)
+}
+
+#[derive(Clone)]
+struct Pair {
+    a: usize,
+    b: usize,
+    allow: Option<f64>,
+    required: f64,
+}
+fn evaluate(
+    parts: &[Part],
+    pairs: &[Pair],
+    transforms: &BTreeMap<usize, Mesh>,
+) -> Result<(f64, Option<usize>, Vec<usize>), String> {
+    let mut worst = f64::INFINITY;
+    let mut wp = None;
+    let mut clashes = Vec::new();
+    let mut margin = f64::INFINITY;
+    for (pi, p) in pairs.iter().enumerate() {
+        let a = transforms.get(&p.a).unwrap_or(&parts[p.a].mesh);
+        let b = transforms.get(&p.b).unwrap_or(&parts[p.b].mesh);
+        let (d, hit) = pair_measure(a, b)?;
+        if hit {
+            if p.allow.is_some_and(|allowed| d <= allowed) {
+                let m = 0.0 - p.required;
+                if m < margin {
+                    margin = m;
+                    worst = 0.0;
+                    wp = Some(pi)
+                }
+            } else {
+                clashes.push(pi);
+                worst = -1.0;
+                wp = Some(pi);
+                margin = f64::NEG_INFINITY
+            }
+        } else {
+            let m = d - p.required;
+            if m < margin {
+                margin = m;
+                worst = d;
+                wp = Some(pi)
+            }
+        }
+    }
+    Ok((worst, wp, clashes))
+}
+
+fn run_one(
+    m: &Value,
+    parts: &[Part],
+    paths: &[PathBuf],
+    contacts: &[Value],
+    override_step: Option<f64>,
+    lines: &mut Vec<String>,
+) -> Result<Value, String> {
+    let id = string(m.get("id"), "motion");
+    let drivers = m
+        .get("drivers")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("ERROR: motion '{id}' has no drivers list"))?;
+    let mut resolved = Vec::new();
+    for d in drivers {
+        let n = string(d.get("part"), "");
+        let ix = match_part(paths, &n)
+            .and_then(|p| paths.iter().position(|x| x == &p))
+            .ok_or_else(|| {
+                format!("ERROR: driver part '{n}' matches no STL (or matches several)")
+            })?;
+        resolved.push((d.clone(), ix));
+    }
+    let moving: BTreeSet<_> = resolved.iter().map(|(_, i)| *i).collect();
+    let groups: BTreeMap<usize, String> = resolved
+        .iter()
+        .filter_map(|(d, i)| {
+            d.get("_group")
+                .and_then(Value::as_str)
+                .map(|g| (*i, g.to_owned()))
+        })
+        .collect();
+    let mut pairs = Vec::new();
+    for a in 0..parts.len() {
+        for b in a + 1..parts.len() {
+            if !(moving.contains(&a) || moving.contains(&b)) {
+                continue;
+            }
+            if groups.get(&a).is_some_and(|g| groups.get(&b) == Some(g)) {
+                continue;
+            }
+            let c = declared(contacts, &parts[a].path, &parts[b].path);
+            pairs.push(Pair {
+                a,
+                b,
+                allow: c.map(|c| allowed_depth(Some(c))),
+                required: c
+                    .map(|c| {
+                        number(
+                            c.get("min_clearance_mm"),
+                            number(m.get("min_clearance_mm"), 0.0),
+                        )
+                    })
+                    .unwrap_or_else(|| number(m.get("min_clearance_mm"), 0.0)),
+            })
+        }
+    }
+    if pairs.is_empty() {
+        lines.push(format!("  '{id}': nothing to check -- every pair involving a moving part is a declared contact."));
+        return Ok(json!({"id":m.get("id"),"pass":true,"samples":0}));
+    }
+    let range = m.get("range_deg").and_then(Value::as_array);
+    let mut lo = range
+        .and_then(|v| v.first())
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let mut hi = range
+        .and_then(|v| v.get(1))
+        .and_then(Value::as_f64)
+        .unwrap_or(360.0);
+    if lo > hi {
+        std::mem::swap(&mut lo, &mut hi)
+    }
+    let original = (lo, hi);
+    let step = override_step.unwrap_or_else(|| number(m.get("step_deg"), 2.0));
+    if !(step > 0.0) {
+        return Err(format!(
+            "ERROR: motion '{id}': step_deg must be > 0 (got {})",
+            py_num(step)
+        ));
+    }
+    let stops = m.get("stops");
+    if let Some(s) = stops {
+        let ends = s.get("ends").and_then(Value::as_array);
+        let within = number(s.get("within_deg"), 0.0);
+        if ends.is_none_or(|e| {
+            e.is_empty()
+                || e.iter()
+                    .any(|x| !matches!(x.as_str(), Some("low" | "high")))
+        }) || within <= 0.0
+        {
+            return Err(format!(
+                "ERROR: motion '{id}': stops needs \"ends\" from [\"low\",\"high\"] and \"within_deg\" > 0 (got {s})"
+            ));
+        }
+    }
+    if let Some(period) = periodicity(m).filter(|p| *p < hi - lo) {
+        if resolved
+            .iter()
+            .all(|(d, i)| symmetry(&parts[*i].mesh, d, period))
+        {
+            let teeth: Vec<_> = resolved
+                .iter()
+                .map(|(d, _)| d.get("teeth").cloned().unwrap_or(Value::Null))
+                .collect();
+            lines.push(format!("  gear periodicity: sweeping {period:.3}deg instead of {:.0}deg (teeth {teeth:?}) -- one tooth pitch repeats",hi-lo));
+            hi = lo + period
+        } else {
+            lines.push(format!("  gear periodicity refused: a driven part does not repeat after {period:.3}deg -- full range swept"))
+        }
+    }
+    let steps = (((hi - lo) / step).ceil() as usize + 1).max(2);
+    let make_transforms = |t: f64| -> Result<BTreeMap<usize, Mesh>, String> {
+        resolved
+            .iter()
+            .map(|(d, i)| transform(&parts[*i].mesh, d, t).map(|mesh| (*i, mesh)))
+            .collect()
+    };
+    let sample = |t: f64| -> Result<(f64, Option<usize>, Vec<usize>), String> {
+        evaluate(parts, &pairs, &make_transforms(t)?)
+    };
+    let mut results = Vec::new();
+    for i in 0..steps {
+        let t = lo + i as f64 * (hi - lo) / (steps - 1) as f64;
+        let (w, p, c) = sample(t)?;
+        results.push((t, w, p, c))
+    }
+    let wi = results
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1.1.total_cmp(&b.1.1))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let span = (hi - lo) / (steps - 1) as f64;
+    let flo = (results[wi].0 - span).max(lo);
+    let fhi = (results[wi].0 + span).min(hi);
+    if fhi > flo {
+        for i in 0..=20 {
+            let t = flo + i as f64 * (fhi - flo) / 20.0;
+            let (w, p, c) = sample(t)?;
+            results.push((t, w, p, c))
+        }
+    }
+    results.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let Some(worst) = results.iter().min_by(|a, b| a.1.total_cmp(&b.1)) else {
+        return Err(format!("ERROR: motion '{id}' produced no sweep samples"));
+    };
+    let clashes: Vec<_> = results.iter().filter(|r| !r.3.is_empty()).collect();
+    let violations: Vec<_> = results
+        .iter()
+        .filter(|r| r.3.is_empty() && r.2.is_some_and(|pi| r.1 < pairs[pi].required - 1e-12))
+        .collect();
+    let mut stop_fail = Vec::new();
+    if let Some(s) = stops {
+        if let Some(ends) = s.get("ends").and_then(Value::as_array) {
+            let within = number(s.get("within_deg"), 0.0);
+            for end in ends {
+                let high = end.as_str() == Some("high");
+                let edge = if high { original.1 } else { original.0 };
+                let sign = if high { 1.0 } else { -1.0 };
+                let n = ((within / step).ceil() as usize).max(2);
+                let mut hit = None;
+                for i in 1..=n {
+                    let t = edge + sign * within * i as f64 / n as f64;
+                    let (w, _, c) = sample(t)?;
+                    if !c.is_empty() || w <= 0.05 {
+                        hit = Some(t);
+                        break;
+                    }
+                }
+                if let Some(t) = hit {
+                    lines.push(format!("  stop at the {} end: parts meet at t={t:.1}deg ({:.1} deg past {edge:.1})",end.as_str().unwrap_or("?"),(t-edge).abs()))
+                } else {
+                    stop_fail.push(format!("nothing stops '{id}' within {within:.1} deg past its {} end ({edge:.1}) -- the range is not enforced by the parts -- Hint: add an end stop that the moving part meets there, or drop that end from \"stops\"",if high{"high"}else{"low"}))
+                }
+            }
+        }
+    }
+    let ok = clashes.is_empty() && violations.is_empty() && stop_fail.is_empty();
+    for f in &stop_fail {
+        lines.push(format!("  FAIL  {f}"))
+    }
+    let worst_pair = worst.2.map(|pi| {
+        vec![
+            base(&parts[pairs[pi].a].path),
+            base(&parts[pairs[pi].b].path),
+        ]
+    });
+    let clearance = if worst.1 < 0.0 || !worst.1.is_finite() {
+        Value::Null
+    } else {
+        json!((worst.1 * 10000.0).round() / 10000.0)
+    };
+    let out = json!({"id":m.get("id"),"pass":ok,"samples":results.len(),"swept_deg":[lo,hi],"step_deg":step,"min_clearance_required_mm":number(m.get("min_clearance_mm"),0.0),"worst":{"t_deg":(worst.0*10000.0).round()/10000.0,"clearance_mm":clearance,"pair":worst_pair,"interfering":worst.1<0.0},"clash_t_deg":clashes.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"violation_t_deg":violations.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"stop_failures":stop_fail});
+    if ok {
+        lines.push(format!(
+            "  PASS  '{id}': {} positions, worst clearance {:.3} mm at t={:.2}deg ({})",
+            results.len(),
+            worst.1,
+            worst.0,
+            worst_pair
+                .as_ref()
+                .map(|p| p.join(" <-> "))
+                .unwrap_or_default()
+        ))
+    } else {
+        lines.push(format!("  FAIL  '{id}': {} positions", results.len()));
+        if !clashes.is_empty() {
+            let first = clashes[0];
+            let pi = first.3[0];
+            if let (Some(start), Some(end)) = (clashes.first(), clashes.last()) {
+                lines.push(format!(
+                    "    interference at t = {}..{}deg ({} positions), e.g. {}",
+                    start.0,
+                    end.0,
+                    clashes.len(),
+                    [
+                        base(&parts[pairs[pi].a].path),
+                        base(&parts[pairs[pi].b].path)
+                    ]
+                    .join(" <-> ")
+                ))
+            }
+        }
+        if !violations.is_empty() {
+            if let (Some(start), Some(end)) = (violations.first(), violations.last()) {
+                lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg",number(m.get("min_clearance_mm"),0.0),start.0,end.0,violations.len(),worst.1,worst.0));
+            }
+        }
+        lines.push("    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion".into())
+    }
+    Ok(out)
+}
+
+/// Run the motion sweep for positioned STL files. Mesh queries use the same
+/// Manifold/parry stack as the other Rust checks.
+pub fn run(
+    joints: &Path,
+    stls: &[PathBuf],
+    step_override: Option<f64>,
+    json_output: Option<&Path>,
+) -> Outcome {
+    if stls.len() < 2 {
+        return usage("Need at least 2 STL files.");
+    }
+    let (contacts, raw_motions, static_names) = match read_joints(joints) {
+        Ok(v) => v,
+        Err(e) => return usage(e),
+    };
+    let motions = expand(&raw_motions);
+    if motions.is_empty() {
+        return Outcome::new(
+            Verdict::Pass,
+            vec![format!(
+                "No 'motion' section in {} -- nothing to sweep. (check_collisions.py covers the static pose.)",
+                joints.display()
+            )],
+        );
+    }
+    let bad: Vec<_> = motions
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| {
+            m.get("drivers")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        })
+        .map(|(i, m)| string(m.get("id"), &format!("#{i}")))
+        .collect();
+    if !bad.is_empty() {
+        return fail(vec![format!(
+            "FAIL: motion entry {} has no \"drivers\" list, so nothing can be swept -- Hint: add a \"drivers\" list to that motion in joints.json.",
+            bad.join(", ")
+        )]);
+    }
+    let sign = sign_failures(&contacts, &motions);
+    if !sign.is_empty() {
+        let mut lines = vec!["FAIL: gear-ratio sign check (before any sweep runs):".into()];
+        lines.extend(sign.into_iter().map(|s| format!("  - {s}")));
+        lines.push(
+            "  Hint: set opposite-sign ratios on the two drivers (or declare internal_gear_mesh)."
+                .into(),
+        );
+        lines.push("Fix the ratio sign at the source -- do not sweep with a sign known to be wrong; the result would not mean anything.".into());
+        return fail(lines);
+    }
+    let mut prefix = Vec::new();
+    if let Some(static_names) = &static_names {
+        let mut assigned: BTreeSet<String> =
+            static_names.iter().map(|s| s.to_lowercase()).collect();
+        for m in &motions {
+            for d in m
+                .get("drivers")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let p = string(d.get("part"), "");
+                if !p.is_empty() {
+                    assigned.insert(p.to_lowercase());
+                }
+            }
+        }
+        let loose: Vec<_> = stls
+            .iter()
+            .filter(|p| !assigned.contains(&stem(p)))
+            .collect();
+        let dead: Vec<_> = static_names
+            .iter()
+            .filter(|n| match_part(stls, n).is_none())
+            .collect();
+        if !loose.is_empty() || !dead.is_empty() {
+            let mut l = Vec::new();
+            for p in loose {
+                l.push(format!("FAIL: unassigned part {} -- not in any driver and not in \"static\" -- Hint: add it to a driver group or to \"static\" in joints.json",base(p)))
+            }
+            for n in dead {
+                l.push(format!("FAIL: static entry {n:?} matches no STL (or matches several) -- Hint: name exactly one positioned STL in \"static\" in joints.json"))
+            }
+            l.push("Name every part in a driver group or in \"static\" -- an unassigned part is exactly the one a sweep would silently treat as static.".into());
+            return fail(l);
+        }
+    } else {
+        prefix.push("NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).".into())
+    }
+    let mut parts = Vec::new();
+    let mut degraded = false;
+    for p in stls {
+        let mesh = match scad_mesh::load(p) {
+            Ok(m) => m,
+            Err(e) => return usage(format!("ERROR: cannot load {}: {e}", p.display())),
+        };
+        if mesh.faces.is_empty() {
+            return usage(format!("ERROR: {} contains no geometry.", p.display()));
+        }
+        if !mesh.topology().is_watertight {
+            prefix.push(format!(
+                "DEGRADED: {} is not watertight -- results unreliable.",
+                p.display()
+            ));
+            degraded = true
+        }
+        parts.push(Part {
+            path: p.clone(),
+            mesh,
+        })
+    }
+    let (axis_fail, axis_notes, axis_degraded, axis_usage) =
+        gear_axes(&contacts, &motions, &parts, stls);
+    prefix.extend(axis_notes);
+    if !axis_usage.is_empty() {
+        let lines: Vec<_> = axis_usage
+            .into_iter()
+            .map(|s| format!("ERROR: {s}"))
+            .collect();
+        return Outcome::new(
+            Verdict::Usage("invalid gear-axis declaration".into()),
+            Vec::new(),
+        )
+        .with_stderr(lines);
+    }
+    if !axis_fail.is_empty() {
+        let mut lines = prefix;
+        lines.push("FAIL: gear axis / centre distance check (before any sweep runs):".into());
+        lines.extend(axis_fail.into_iter().map(|s| format!("  - {s}")));
+        return fail(lines);
+    }
+    degraded |= axis_degraded;
+    let mut lines = prefix;
+    lines.push(format!(
+        "Sweeping {} motion(s) over {} parts:",
+        motions.len(),
+        parts.len()
+    ));
+    let mut outs = Vec::new();
+    for m in &motions {
+        match run_one(m, &parts, stls, &contacts, step_override, &mut lines) {
+            Ok(o) => outs.push(o),
+            Err(e) => return usage(e),
+        }
+    }
+    let all = outs
+        .iter()
+        .all(|o| o.get("pass").and_then(Value::as_bool) == Some(true));
+    if let Some(path) = json_output {
+        let value = json!({"motions":outs,"pass":all});
+        if let Err(e) = fs::write(path, serde_json::to_vec_pretty(&value).unwrap_or_default()) {
+            return usage(format!("ERROR: cannot write {}: {e}", path.display()));
+        }
+    }
+    if !all {
+        lines.push("\nFix at the source -- centre distance, backlash, or a layout position. Do not widen min_clearance_mm to make this pass.".into());
+        lines.push("Sampling caveat: a clash narrower than the step can be missed; lower --step-deg before concluding a design is clear.".into());
+        return fail(lines);
+    }
+    if degraded {
+        lines.push(
+            "\nDEGRADED: no failures, but a mesh was not watertight. Treat as not checked.".into(),
+        );
+        return Outcome::new(Verdict::Degraded("non-watertight-mesh".into()), lines);
+    }
+    lines.push("\nOK: no interference or clearance violation at any sampled position.".into());
+    Outcome::new(Verdict::Pass, lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn driver_transform_rotates_about_declared_origin_and_handles_groups() {
+        let driver =
+            json!({"part":"wheel","type":"revolute","axis":[0,0,1],"origin":[10,0,0],"ratio":1.0});
+        let point = transform_point([11.0, 0.0, 0.0], &driver, 90.0).unwrap_or([0.0; 3]);
+        assert!((point[0] - 10.0).abs() < 1e-10 && (point[1] - 1.0).abs() < 1e-10);
+        let grouped =
+            expand(&[json!({"drivers":[{"parts":["a","b"],"type":"prismatic","axis":[1,0,0]}]})]);
+        assert_eq!(grouped[0]["drivers"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            grouped[0]["drivers"][0]["_group"],
+            grouped[0]["drivers"][1]["_group"]
+        );
+    }
+
+    #[test]
+    fn external_gear_sign_guard_rejects_same_direction_and_accepts_internal_opt_out() {
+        let motion =
+            vec![json!({"id":"g","drivers":[{"part":"a","ratio":1.0},{"part":"b","ratio":0.5}]})];
+        let external = vec![json!({"joint_type":"gear_mesh","pair":["a","b"]})];
+        assert_eq!(sign_failures(&external, &motion).len(), 1);
+        let internal = vec![json!({"joint_type":"internal_gear_mesh","pair":["a","b"]})];
+        assert!(sign_failures(&internal, &motion).is_empty());
+    }
+
+    #[test]
+    fn gear_period_requires_agreeing_tooth_pitch() {
+        let same = json!({"drivers":[{"type":"revolute","teeth":20,"ratio":1.0},{"type":"revolute","teeth":40,"ratio":-0.5}]});
+        assert_eq!(periodicity(&same), Some(18.0));
+        let mismatch = json!({"drivers":[{"type":"revolute","teeth":20,"ratio":1.0},{"type":"revolute","teeth":40,"ratio":-1.0}]});
+        assert_eq!(periodicity(&mismatch), None);
+    }
+}

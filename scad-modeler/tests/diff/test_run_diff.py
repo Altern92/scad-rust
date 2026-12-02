@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from normalize import extent_stdout_matches, json_stdout_matches, tolerances
 from run_diff import compare, rust_command
@@ -24,6 +25,13 @@ class RunnerTests(unittest.TestCase):
                 list(compare(original, mutated, cases, root / "changed")),
                 [("count", "stdout", "R-27: 1 part\n", "R-28: 1 part\n")],
             )
+
+    def test_windows_line_endings_match_on_both_streams(self):
+        with tempfile.TemporaryDirectory() as temp:
+            oracle = [sys.executable, "-c", "import os; os.write(1, b'out\\r\\n'); os.write(2, b'err\\r\\n')"]
+            candidate = [sys.executable, "-c", "import os; os.write(1, b'out\\n'); os.write(2, b'err\\n')"]
+            cases = [("line-endings", (), {}, 0)]
+            self.assertEqual(list(compare(oracle, (candidate, os.environ.copy()), cases, Path(temp))), [])
 
     def test_extent_tolerance_applies_only_to_complete_numeric_rows(self):
         oracle = b"1.000000 0.000000 20.000000\n"
@@ -59,6 +67,21 @@ class RunnerTests(unittest.TestCase):
             wrapper.chmod(0o755)
             with self.assertRaisesRegex(ValueError, "compiled Rust"):
                 rust_command(wrapper, "check-plan")
+
+    def test_windows_pe_is_recognized(self):
+        with tempfile.TemporaryDirectory() as temp:
+            binary = Path(temp) / "scad-check.exe"
+            header = b"MZ" + bytes(58) + (64).to_bytes(4, "little")
+            binary.write_bytes(header)
+            with self.assertRaisesRegex(ValueError, "compiled Rust"):
+                rust_command(binary, "check-plan")
+
+            binary.write_bytes(header + b"PE\0\0")
+            with patch("run_diff.subprocess.check_output", side_effect=["scad-check 0.1.0\n", "check-plan\n"]):
+                self.assertEqual(
+                    rust_command(binary, "check-plan"),
+                    ([str(binary.resolve()), "check-plan"], "scad-check 0.1.0"),
+                )
 
 
 if __name__ == "__main__":

@@ -22,7 +22,9 @@ use scad_checks::assembly_sequence;
 use scad_checks::metal_strength;
 use scad_checks::printability;
 use scad_checks::receipt_sign;
+use scad_checks::{behavior, fasteners, motion_sweep, validate};
 use scad_core::{ExitMap, Outcome};
+mod stop_gate;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -91,6 +93,41 @@ enum Command {
         /// Include all exit-map fields.
         #[arg(long)]
         exit_map: bool,
+    },
+    /// Render and validate an entire project or one SCAD part.
+    Validate {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long, conflicts_with = "part")]
+        all: bool,
+        part: Option<PathBuf>,
+    },
+    /// Check declared supports, clearances and movement across poses.
+    CheckBehavior {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long, default_value = "behavior.json")]
+        behavior: PathBuf,
+        #[arg(short = 'D', value_name = "NAME=VALUE", value_parser = behavior_define)]
+        defines: Vec<(String, String)>,
+    },
+    /// Check fastener paths through positioned meshes.
+    CheckFasteners {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long, default_value = "fasteners.json")]
+        fasteners: PathBuf,
+        stls: Vec<PathBuf>,
+    },
+    /// Sweep the declared moving bodies through their joint ranges.
+    MotionSweep {
+        #[arg(long)]
+        joints: PathBuf,
+        #[arg(long)]
+        step_deg: Option<f64>,
+        #[arg(long = "json")]
+        json_output: Option<PathBuf>,
+        stls: Vec<PathBuf>,
     },
     /// List subtracted cylindrical bore candidates from exported OpenSCAD CSG.
     BoreCandidates {
@@ -399,6 +436,17 @@ enum Command {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Execute installed Claude Code hooks.
+    Hook {
+        #[command(subcommand)]
+        action: HookCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum HookCommand {
+    /// Gate session stop on validation receipts.
+    StopGate,
 }
 
 #[derive(Debug, Subcommand)]
@@ -488,6 +536,12 @@ impl CliOutput {
             exit_code,
         }
     }
+}
+
+fn behavior_define(definition: &str) -> Result<(String, String), String> {
+    definition.split_once('=').filter(|(name, value)| !name.is_empty() && !value.is_empty())
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .ok_or_else(|| "expected NAME=VALUE".into())
 }
 
 fn lines_to_text(lines: Vec<String>) -> String {
@@ -878,14 +932,35 @@ fn validation_log_cli(args: &[OsString]) -> CliOutput {
 
 fn run(cli: Cli) -> CliOutput {
     match cli.command {
+        Command::Validate { project_dir, part, .. } => {
+            CliOutput::from_outcome(validate::run(&project_dir, part.as_deref()), validate::EXIT_MAP)
+        }
+        Command::CheckBehavior { project_dir, behavior, defines } => CliOutput::from_outcome(
+            behavior::run(&project_dir, &behavior, &defines), behavior::EXIT_MAP,
+        ),
+        Command::CheckFasteners { project_dir, fasteners, stls } => CliOutput::from_outcome(
+            fasteners::run(&project_dir, &fasteners, &stls), fasteners::EXIT_MAP,
+        ),
+        Command::MotionSweep { joints, step_deg, json_output, stls } => CliOutput::from_outcome(
+            motion_sweep::run(&joints, &stls, step_deg, json_output.as_deref()), motion_sweep::EXIT_MAP,
+        ),
         Command::Version => CliOutput {
             stdout: format!("scad-check {}\n", env!("CARGO_PKG_VERSION")),
+            stderr: String::new(),
+            exit_code: 0,
+        },
+        Command::Hook { action: HookCommand::StopGate } => CliOutput {
+            stdout: stop_gate::run(),
             stderr: String::new(),
             exit_code: 0,
         },
         Command::List { exit_map } => {
             let mut stdout = String::from("list\nversion\n");
             let commands = [
+                ("validate", validate::EXIT_MAP),
+                ("check-behavior", behavior::EXIT_MAP),
+                ("check-fasteners", fasteners::EXIT_MAP),
+                ("motion-sweep", motion_sweep::EXIT_MAP),
                 ("acceptance", acceptance::EXIT_MAP),
                 ("bore-candidates", bore_candidates::EXIT_MAP),
                 ("check-assumptions", CHECK_ASSUMPTIONS_EXIT),
@@ -936,6 +1011,7 @@ fn run(cli: Cli) -> CliOutput {
                     stdout.push('\n');
                 }
             }
+            stdout.push_str("hook stop-gate\n");
             CliOutput {
                 stdout,
                 stderr: String::new(),

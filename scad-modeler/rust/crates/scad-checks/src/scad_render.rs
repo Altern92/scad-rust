@@ -17,12 +17,14 @@ impl Scratch {
         loop {
             let id = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
             let path = env::temp_dir().join(format!("scad-render-{}-{id}", std::process::id()));
-            let mut builder = fs::DirBuilder::new();
+            let builder = fs::DirBuilder::new();
             #[cfg(unix)]
-            {
+            let builder = {
                 use std::os::unix::fs::DirBuilderExt;
+                let mut builder = builder;
                 builder.mode(0o700);
-            }
+                builder
+            };
             match builder.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -39,9 +41,16 @@ impl Drop for Scratch {
 }
 
 fn openscad() -> PathBuf {
+    if let Some(executable) = env::var_os("OPENSCAD").filter(|exe| !exe.is_empty()) {
+        return PathBuf::from(executable);
+    }
     if let Some(paths) = env::var_os("PATH") {
         for dir in env::split_paths(&paths) {
-            let path = dir.join("openscad");
+            let path = dir.join(if cfg!(windows) {
+                "openscad.exe"
+            } else {
+                "openscad"
+            });
             if !path.is_file() {
                 continue;
             }

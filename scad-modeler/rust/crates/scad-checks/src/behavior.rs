@@ -1,0 +1,1848 @@
+//! Assembly behavior gate: render the declared pose grid and check holding,
+//! clearance, ground support, stops, and joint mobility.
+use scad_core::{Outcome, Verdict};
+use scad_mesh::{
+    Containment, Mesh, Point, boolean, load,
+    query::{self, QueryMesh, QueryPose},
+};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: None,
+    usage: 4,
+    extra: &[],
+};
+const MAX_GAP: f64 = 1.0;
+const VOL_EPS: f64 = 0.01;
+const STOP_TOUCH: f64 = 0.05;
+const PIECE_MIN: f64 = 0.01;
+
+fn usage(message: impl Into<String>) -> Outcome {
+    let message = message.into();
+    Outcome::new(Verdict::Usage(message.clone()), vec![])
+        .with_stderr(vec![format!("ERROR: {message}")])
+}
+fn fail(lines: Vec<String>) -> Outcome {
+    Outcome::new(Verdict::Fail, lines)
+}
+fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+fn arr(v: Option<&Value>) -> &[Value] {
+    v.and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+fn truth(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
+        Value::String(x) => !x.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+fn fmt(v: &Value) -> String {
+    match v {
+        Value::String(x) => format!("\"{x}\""),
+        _ => v.to_string(),
+    }
+}
+fn num(v: Option<&Value>, default: f64) -> f64 {
+    v.and_then(Value::as_f64).unwrap_or(default)
+}
+fn name(v: &Value) -> String {
+    match v {
+        Value::String(x) => x.clone(),
+        Value::Null => "None".into(),
+        _ => v.to_string(),
+    }
+}
+fn err_usage(path: &Path, e: impl std::fmt::Display) -> Outcome {
+    usage(format!("cannot read {}: {e}", path.display()))
+}
+
+fn read_behavior(path: &Path) -> Result<Value, Outcome> {
+    let bytes = fs::read(path).map_err(|e| err_usage(path, e))?;
+    let d: Value = serde_json::from_slice(&bytes).map_err(|e| err_usage(path, e))?;
+    let bodies = d
+        .get("bodies")
+        .filter(|v| truth(v))
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            usage(format!(
+                "{}: \"bodies\" must be a non-empty object",
+                path.display()
+            ))
+        })?;
+    let names: BTreeSet<_> = bodies.keys().cloned().collect();
+    for (n, b) in bodies {
+        if arr(b.get("render")).is_empty() {
+            return Err(usage(format!(
+                "{}: body {n} needs a non-empty \"render\" list",
+                path.display()
+            )));
+        }
+    }
+    for j in arr(d.get("joints")) {
+        for k in ["a", "b"] {
+            let x = j.get(k).and_then(Value::as_str).unwrap_or("");
+            if !names.contains(x) {
+                return Err(usage(format!(
+                    "{}: joint names unknown body {:?}",
+                    path.display(),
+                    j.get(k).unwrap_or(&Value::Null)
+                )));
+            }
+        }
+        if j.get("max_gap").and_then(Value::as_f64).is_none() {
+            return Err(usage(format!(
+                "{}: joint {}-{} has no max_gap",
+                path.display(),
+                s(j, "a"),
+                s(j, "b")
+            )));
+        }
+        let t = j.get("type").and_then(Value::as_str).unwrap_or("fixed");
+        if !["fixed", "ball", "revolute", "slider"].contains(&t) {
+            return Err(usage(format!(
+                "{}: joint {}-{}: type {:?} not in [\"ball\", \"fixed\", \"revolute\", \"slider\"]",
+                path.display(),
+                s(j, "a"),
+                s(j, "b"),
+                t
+            )));
+        }
+        let coord = |x: Option<&Value>| x.and_then(Value::as_array).is_some_and(|a| a.len() == 3);
+        if t != "fixed" && !coord(j.get("at")) {
+            return Err(usage(format!(
+                "{}: {t} joint {}-{} needs \"at\": [x, y, z]",
+                path.display(),
+                s(j, "a"),
+                s(j, "b")
+            )));
+        }
+        if ["revolute", "slider"].contains(&t) && !coord(j.get("axis")) {
+            return Err(usage(format!(
+                "{}: {t} joint {}-{} needs \"axis\"",
+                path.display(),
+                s(j, "a"),
+                s(j, "b")
+            )));
+        }
+        if let Some(an) = j.get("angle").filter(|x| !x.is_null()) {
+            if an.get("max_deg").is_none()
+                || an
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()
+            {
+                return Err(usage(format!(
+                    "{}: joint {}-{}: angle needs echo, max_deg and a non-empty source",
+                    path.display(),
+                    s(j, "a"),
+                    s(j, "b")
+                )));
+            }
+            if an.get("axis").is_some() && !coord(an.get("axis")) {
+                return Err(usage(format!(
+                    "{}: joint {}-{}: angle.axis needs [x, y, z]",
+                    path.display(),
+                    s(j, "a"),
+                    s(j, "b")
+                )));
+            }
+            if !truth(an.get("echo").unwrap_or(&Value::Null))
+                && t != "revolute"
+                && an.get("axis").is_none()
+            {
+                return Err(usage(format!(
+                    "{}: joint {}-{}: angle without echo needs a revolute joint or angle.axis (a ball joint's total turn includes its free spin, so only an axis direction is a tilt)",
+                    path.display(),
+                    s(j, "a"),
+                    s(j, "b")
+                )));
+            }
+        }
+    }
+    for p in arr(d.get("clearance").and_then(|x| x.get("pairs"))) {
+        for k in ["a", "b"] {
+            let x = p.get(k).and_then(Value::as_str).unwrap_or("");
+            if !names.contains(x) {
+                return Err(usage(format!(
+                    "{}: clearance pair names unknown body {:?}",
+                    path.display(),
+                    p.get(k).unwrap_or(&Value::Null)
+                )));
+            }
+        }
+    }
+    for i in arr(d.get("dof").and_then(|x| x.get("idle"))) {
+        let x = s(i, "body");
+        if !names.contains(x) {
+            return Err(usage(format!(
+                "{}: dof.idle names unknown body {:?}",
+                path.display(),
+                i.get("body").unwrap_or(&Value::Null)
+            )));
+        }
+    }
+    if let Some(g) = d.get("ground").filter(|x| !x.is_null()) {
+        let gb = arr(g.get("bodies"));
+        for b in gb {
+            let x = name(b);
+            if !names.contains(&x) {
+                return Err(usage(format!(
+                    "{}: ground names unknown body {:?}",
+                    path.display(),
+                    b
+                )));
+            }
+        }
+        if gb.is_empty() {
+            return Err(usage(format!(
+                "{}: ground needs \"bodies\"",
+                path.display()
+            )));
+        }
+    }
+    Ok(d)
+}
+
+#[derive(Clone)]
+struct Renderer {
+    project: PathBuf,
+    scad: String,
+    extra: Vec<(String, String)>,
+    cache: PathBuf,
+}
+impl Renderer {
+    fn new(project: &Path, scad: String, extra: Vec<(String, String)>) -> Result<Self, String> {
+        let project = if project.is_absolute() {
+            project.to_path_buf()
+        } else {
+            env::current_dir().map_err(|e| e.to_string())?.join(project)
+        };
+        let cache = project.join("build/behavior");
+        fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        Ok(Self {
+            project: project.to_path_buf(),
+            scad,
+            extra,
+            cache,
+        })
+    }
+    fn dependency_hash(&mut self, path: &Path, seen: &mut BTreeSet<PathBuf>, h: &mut Sha256) {
+        let path = fs::canonicalize(path).unwrap_or(path.to_path_buf());
+        if !seen.insert(path.clone()) {
+            return;
+        }
+        let Ok(bytes) = fs::read(&path) else { return };
+        h.update(path.to_string_lossy().as_bytes());
+        h.update(&bytes);
+        let text = String::from_utf8_lossy(&bytes);
+        for line in text.lines() {
+            let t = line.trim_start();
+            for lead in ["use <", "include <"] {
+                if let Some(rest) = t.strip_prefix(lead) {
+                    if let Some(end) = rest.find('>') {
+                        self.dependency_hash(
+                            &path.parent().unwrap_or(Path::new(".")).join(&rest[..end]),
+                            seen,
+                            h,
+                        );
+                    }
+                }
+            }
+            for fun in ["import(", "surface("] {
+                if let Some(i) = t.find(fun) {
+                    let rest = &t[i + fun.len()..];
+                    if let Some(q) = rest.find('"') {
+                        let z = &rest[q + 1..];
+                        if let Some(end) = z.find('"') {
+                            let dp = path.parent().unwrap_or(Path::new(".")).join(&z[..end]);
+                            h.update(dp.to_string_lossy().as_bytes());
+                            if let Ok(data) = fs::read(&dp) {
+                                h.update(Sha256::digest(data));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fn args(&self, defines: &Map<String, Value>) -> Vec<String> {
+        let mut a = Vec::new();
+        for (k, v) in defines {
+            a.push("-D".into());
+            a.push(format!("{k}={}", fmt(v)));
+        }
+        for (k, v) in &self.extra {
+            a.push("-D".into());
+            a.push(format!("{k}={v}"));
+        }
+        a
+    }
+    fn render(
+        &mut self,
+        scad: Option<&str>,
+        defines: &Map<String, Value>,
+        echo: bool,
+    ) -> Result<(Mesh, String), String> {
+        let rel = scad.filter(|x| !x.is_empty()).unwrap_or(&self.scad);
+        let file = if Path::new(rel).is_absolute() {
+            PathBuf::from(rel)
+        } else {
+            self.project.join(rel)
+        };
+        if !file.is_file() {
+            return Err(format!("no such file: {}", file.display()));
+        }
+        let mut hash = Sha256::new();
+        self.dependency_hash(&file, &mut BTreeSet::new(), &mut hash);
+        let args = self.args(defines);
+        let key = format!("{:x}", hash.finalize()) + &file.to_string_lossy() + &args.join(" ");
+        let stem = format!("{:x}", Sha256::digest(key.as_bytes()))[..20].to_string();
+        let target = self.cache.join(format!("{stem}.stl"));
+        let echo_path = self.cache.join(format!("{stem}.echo"));
+        let output = if echo { &echo_path } else { &target };
+        if !output.is_file() {
+            let tmp =
+                output.with_file_name(format!("{stem}.tmp.{}", if echo { "echo" } else { "stl" }));
+            let exe = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+            let mut command = Command::new(exe);
+            if !echo {
+                command.arg("--backend=Manifold");
+            }
+            let run = command
+                .args(&args)
+                .arg("-o")
+                .arg(&tmp)
+                .arg(&file)
+                .current_dir(file.parent().unwrap_or(&self.project))
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !run.status.success() || !tmp.is_file() {
+                return Err(format!(
+                    "{}\n{}",
+                    file.display(),
+                    String::from_utf8_lossy(&run.stderr)
+                        .chars()
+                        .rev()
+                        .take(600)
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect::<String>()
+                ));
+            }
+            fs::rename(tmp, output).map_err(|e| e.to_string())?;
+        }
+        if echo {
+            return Ok((
+                Mesh::default(),
+                fs::read_to_string(echo_path).unwrap_or_default(),
+            ));
+        }
+        let mesh = load(target).map_err(|e| e.to_string())?;
+        if mesh.faces.is_empty() {
+            return Err(format!("empty render: {}", file.display()));
+        }
+        Ok((mesh, String::new()))
+    }
+}
+fn merge(meshes: Vec<Mesh>) -> Mesh {
+    let mut out = Mesh::default();
+    for m in meshes {
+        let offset = out.vertices.len() as u32;
+        out.vertices.extend(m.vertices);
+        out.faces
+            .extend(m.faces.into_iter().map(|f| f.map(|i| i + offset)));
+    }
+    out
+}
+fn point_dist(a: Point, b: Point) -> f64 {
+    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+}
+fn mesh_distance(a: &Mesh, b: &Mesh) -> Result<f64, String> {
+    let qa = QueryMesh::new(a).map_err(|e| e.to_string())?;
+    let qb = QueryMesh::new(b).map_err(|e| e.to_string())?;
+    query::distance(&qa, &QueryPose::IDENTITY, &qb, &QueryPose::IDENTITY).map_err(|e| e.to_string())
+}
+fn render_body(
+    r: &mut Renderer,
+    spec: &Value,
+    pose: &Map<String, Value>,
+    static_body: bool,
+) -> Result<Mesh, String> {
+    let mut pieces = Vec::new();
+    for render in arr(spec.get("render")) {
+        let mut defines = render.as_object().cloned().unwrap_or_default();
+        if !static_body {
+            for (k, v) in pose {
+                defines.insert(k.clone(), v.clone());
+            }
+        }
+        let (m, _) = r.render(spec.get("scad").and_then(Value::as_str), &defines, false)?;
+        pieces.push(m);
+    }
+    Ok(merge(pieces))
+}
+fn combos(keys: &[String], axes: &[Vec<Value>]) -> Vec<Map<String, Value>> {
+    if keys.is_empty() {
+        return vec![Map::new()];
+    }
+    let mut rows = vec![Map::new()];
+    for (key, values) in keys.iter().zip(axes) {
+        let mut next = Vec::new();
+        for row in &rows {
+            for v in values {
+                let mut n = row.clone();
+                n.insert(key.clone(), v.clone());
+                next.push(n);
+            }
+        }
+        rows = next;
+    }
+    if rows.is_empty() {
+        vec![Map::new()]
+    } else {
+        rows
+    }
+}
+fn pose_text(p: &Map<String, Value>) -> String {
+    if p.is_empty() {
+        "nominal".into()
+    } else {
+        p.iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+fn pair_key(a: &str, b: &str) -> String {
+    if a <= b {
+        format!("{a}\0{b}")
+    } else {
+        format!("{b}\0{a}")
+    }
+}
+fn hull_margin(points: &[[f64; 2]], point: [f64; 2]) -> Option<f64> {
+    let mut p = points.to_vec();
+    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    p.dedup_by(|a, b| (a[0] - b[0]).abs() < 0.00005 && (a[1] - b[1]).abs() < 0.00005);
+    if p.len() < 3 {
+        return None;
+    }
+    let cross = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| {
+        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    };
+    let mut h = Vec::new();
+    for x in &p {
+        while h.len() >= 2 && cross(h[h.len() - 2], h[h.len() - 1], *x) <= 1e-10 {
+            h.pop();
+        }
+        h.push(*x);
+    }
+    let lower = h.len();
+    for x in p.iter().rev().skip(1) {
+        while h.len() > lower && cross(h[h.len() - 2], h[h.len() - 1], *x) <= 1e-10 {
+            h.pop();
+        }
+        h.push(*x);
+    }
+    if h.len() < 4 {
+        return None;
+    }
+    h.pop();
+    let mut margin = f64::INFINITY;
+    for i in 0..h.len() {
+        let a = h[i];
+        let b = h[(i + 1) % h.len()];
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1e-10 {
+            return None;
+        }
+        margin = margin.min((dx * (point[1] - a[1]) - dy * (point[0] - a[0])) / len);
+    }
+    Some(margin)
+}
+fn validate_pose_at(poses: &[Map<String, Value>], at: &Value) -> Option<Map<String, Value>> {
+    poses
+        .iter()
+        .find(|p| {
+            at.as_object()
+                .is_some_and(|a| a.iter().all(|(k, v)| p.get(k) == Some(v)))
+        })
+        .cloned()
+}
+fn rank(mut a: Vec<Vec<f64>>, cols: usize) -> usize {
+    if a.is_empty() {
+        return 0;
+    }
+    let scale = a
+        .iter()
+        .flatten()
+        .map(|x| x.abs())
+        .fold(0.0, f64::max)
+        .max(1.0)
+        * 1e-9;
+    let (mut row, mut col) = (0, 0);
+    while row < a.len() && col < cols {
+        let pivot = (row..a.len())
+            .max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))
+            .unwrap_or(row);
+        if a[pivot][col].abs() <= scale {
+            col += 1;
+            continue;
+        }
+        a.swap(row, pivot);
+        let divisor = a[row][col];
+        for j in col..cols {
+            a[row][j] /= divisor;
+        }
+        for i in 0..a.len() {
+            if i != row {
+                let f = a[i][col];
+                for j in col..cols {
+                    a[i][j] -= f * a[row][j];
+                }
+            }
+        }
+        row += 1;
+        col += 1;
+    }
+    row
+}
+fn skew(p: Point) -> [[f64; 3]; 3] {
+    [[0.0, -p[2], p[1]], [p[2], 0.0, -p[0]], [-p[1], p[0], 0.0]]
+}
+fn perp(axis: Point) -> [[f64; 3]; 2] {
+    let l = point_dist(axis, [0.0; 3]).max(1e-12);
+    let u = axis.map(|x| x / l);
+    let mut a = if u[2].abs() < 0.9 {
+        [-u[1], u[0], 0.0]
+    } else {
+        [0.0, -u[2], u[1]]
+    };
+    let al = point_dist(a, [0.0; 3]).max(1e-12);
+    a = a.map(|x| x / al);
+    let b = [
+        u[1] * a[2] - u[2] * a[1],
+        u[2] * a[0] - u[0] * a[2],
+        u[0] * a[1] - u[1] * a[0],
+    ];
+    [a, b]
+}
+fn dof_matrix(joints: &[Value], moving: &[String], scale: f64) -> Vec<Vec<f64>> {
+    let mut rows = Vec::new();
+    for j in joints {
+        let t = j.get("type").and_then(Value::as_str).unwrap_or("fixed");
+        let pt: Point = j
+            .get("at")
+            .and_then(Value::as_array)
+            .map(|a| std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0)))
+            .unwrap_or([0.0; 3]);
+        let sk = skew(pt);
+        let bv: Vec<Vec<f64>> = (0..3)
+            .map(|i| {
+                let mut r = vec![0.0; 6];
+                r[i] = 1.0;
+                for k in 0..3 {
+                    r[k + 3] = -sk[i][k] / scale;
+                }
+                r
+            })
+            .collect();
+        let bw: Vec<Vec<f64>> = (0..3)
+            .map(|i| {
+                let mut r = vec![0.0; 6];
+                r[i + 3] = 1.0 / scale;
+                r
+            })
+            .collect();
+        let mut local = Vec::new();
+        match t {
+            "fixed" => {
+                local.extend(bv);
+                local.extend(bw);
+            }
+            "ball" => local.extend(bv),
+            "revolute" => {
+                local.extend(bv);
+                let axis: Point = j
+                    .get("axis")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0))
+                    })
+                    .unwrap_or([0.0, 0.0, 1.0]);
+                for direction in perp(axis) {
+                    let mut r = vec![0.0; 6];
+                    for i in 0..3 {
+                        for k in 0..3 {
+                            r[k + 3] += direction[i] * bw[i][k + 3];
+                        }
+                    }
+                    local.push(r);
+                }
+            }
+            _ => {
+                let axis: Point = j
+                    .get("axis")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0))
+                    })
+                    .unwrap_or([0.0, 0.0, 1.0]);
+                for direction in perp(axis) {
+                    let mut r = vec![0.0; 6];
+                    for i in 0..3 {
+                        for k in 0..3 {
+                            r[k] += direction[i] * bv[i][k];
+                        }
+                    }
+                    local.push(r);
+                }
+                local.extend(bw);
+            }
+        }
+        for r in local {
+            let mut full = vec![0.0; moving.len() * 6];
+            for (body, sign) in [(s(j, "a"), 1.0), (s(j, "b"), -1.0)] {
+                if let Some(index) = moving.iter().position(|x| x == body) {
+                    for k in 0..6 {
+                        full[index * 6 + k] += sign * r[k];
+                    }
+                }
+            }
+            rows.push(full);
+        }
+    }
+    rows
+}
+fn point_mesh_distance(mesh: &Mesh, point: Point) -> Result<f64, String> {
+    if mesh.topology().is_watertight && Containment::new(mesh).is_some_and(|c| c.contains(point)) {
+        return Ok(0.0);
+    }
+    let query = QueryMesh::new(mesh).map_err(|e| e.to_string())?;
+    let mut best = f64::INFINITY;
+    for p in mesh.vertices.iter().copied() {
+        best = best.min(point_dist(p, point));
+    }
+    if let Some(p) = query
+        .closest_point(&QueryPose::IDENTITY, point, false, None)
+        .map_err(|e| e.to_string())?
+    {
+        best = best.min(point_dist(p.point, point));
+    }
+    Ok(best)
+}
+fn rigid_rotation(reference: &Mesh, current: &Mesh) -> Option<[[f64; 3]; 3]> {
+    if reference.vertices.len() != current.vertices.len() || reference.vertices.len() < 3 {
+        return None;
+    }
+    let n = reference.vertices.len() as f64;
+    let mut ca = [0.0; 3];
+    let mut cb = [0.0; 3];
+    for (a, b) in reference.vertices.iter().zip(&current.vertices) {
+        for i in 0..3 {
+            ca[i] += a[i] / n;
+            cb[i] += b[i] / n;
+        }
+    }
+    let mut s = [[0.0; 3]; 3];
+    for (a, b) in reference.vertices.iter().zip(&current.vertices) {
+        for i in 0..3 {
+            for j in 0..3 {
+                s[i][j] += (a[i] - ca[i]) * (b[j] - cb[j]);
+            }
+        }
+    }
+    let tr = s[0][0] + s[1][1] + s[2][2];
+    let mut m = [[0.0; 4]; 4];
+    m[0][0] = tr;
+    m[0][1] = s[1][2] - s[2][1];
+    m[0][2] = s[2][0] - s[0][2];
+    m[0][3] = s[0][1] - s[1][0];
+    m[1][0] = m[0][1];
+    m[2][0] = m[0][2];
+    m[3][0] = m[0][3];
+    m[1][1] = s[0][0] - s[1][1] - s[2][2];
+    m[1][2] = s[0][1] + s[1][0];
+    m[2][1] = m[1][2];
+    m[1][3] = s[2][0] + s[0][2];
+    m[3][1] = m[1][3];
+    m[2][2] = -s[0][0] + s[1][1] - s[2][2];
+    m[2][3] = s[1][2] + s[2][1];
+    m[3][2] = m[2][3];
+    m[3][3] = -s[0][0] - s[1][1] + s[2][2];
+    let mut v = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    for _ in 0..80 {
+        let mut p = 0;
+        let mut q = 1;
+        for (i, j) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
+            if m[i][j].abs() > m[p][q].abs() {
+                p = i;
+                q = j;
+            }
+        }
+        if m[p][q].abs() < 1e-12 {
+            break;
+        }
+        let angle = 0.5 * (2.0 * m[p][q]).atan2(m[q][q] - m[p][p]);
+        let (c, z) = (angle.cos(), angle.sin());
+        for k in 0..4 {
+            if k != p && k != q {
+                let x = m[k][p];
+                let y = m[k][q];
+                m[k][p] = c * x - z * y;
+                m[p][k] = m[k][p];
+                m[k][q] = z * x + c * y;
+                m[q][k] = m[k][q];
+            }
+        }
+        let app = c * c * m[p][p] - 2.0 * z * c * m[p][q] + z * z * m[q][q];
+        let aqq = z * z * m[p][p] + 2.0 * z * c * m[p][q] + c * c * m[q][q];
+        m[p][p] = app;
+        m[q][q] = aqq;
+        m[p][q] = 0.0;
+        m[q][p] = 0.0;
+        for row in &mut v {
+            let x = row[p];
+            let y = row[q];
+            row[p] = c * x - z * y;
+            row[q] = z * x + c * y;
+        }
+    }
+    let index = (0..4).max_by(|&i, &j| m[i][i].total_cmp(&m[j][j]))?;
+    let [w, x, y, z] = [v[0][index], v[1][index], v[2][index], v[3][index]];
+    let r = [
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - z * w),
+            2.0 * (x * z + y * w),
+        ],
+        [
+            2.0 * (x * y + z * w),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - x * w),
+        ],
+        [
+            2.0 * (x * z - y * w),
+            2.0 * (y * z + x * w),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    ];
+    let mut error = 0.0;
+    for (a, b) in reference.vertices.iter().zip(&current.vertices) {
+        let p: [f64; 3] = std::array::from_fn(|i| {
+            r[i][0] * (a[0] - ca[0]) + r[i][1] * (a[1] - ca[1]) + r[i][2] * (a[2] - ca[2]) + cb[i]
+        });
+        error += point_dist(p, *b).powi(2);
+    }
+    if (error / n).sqrt() < 0.01 {
+        Some(r)
+    } else {
+        None
+    }
+}
+fn rotate(r: [[f64; 3]; 3], p: Point) -> Point {
+    std::array::from_fn(|i| r[i][0] * p[0] + r[i][1] * p[1] + r[i][2] * p[2])
+}
+fn rotation_degrees(r: [[f64; 3]; 3]) -> f64 {
+    ((r[0][0] + r[1][1] + r[2][2] - 1.0) / 2.0)
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees()
+}
+fn parse_echoes(text: &str, names: &BTreeSet<String>) -> BTreeMap<String, f64> {
+    let mut out = BTreeMap::new();
+    for line in text.lines() {
+        for token in line.split(',') {
+            let token = token.trim().trim_start_matches("ECHO: ");
+            if let Some((n, v)) = token.split_once(" = ") {
+                if names.contains(n) {
+                    if let Ok(value) = v.trim().trim_end_matches(';').parse::<f64>() {
+                        if out.get(n).is_none_or(|old: &f64| value.abs() > old.abs()) {
+                            out.insert(n.to_string(), value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+fn loose_pieces(
+    body: &str,
+    meshes: &BTreeMap<String, Mesh>,
+    joints: &[Value],
+) -> Vec<(usize, Mesh, Vec<String>)> {
+    let partners: Vec<(String, f64)> = joints
+        .iter()
+        .filter_map(|j| {
+            if s(j, "a") == body {
+                Some((s(j, "b").into(), num(j.get("max_gap"), 0.0)))
+            } else if s(j, "b") == body {
+                Some((s(j, "a").into(), num(j.get("max_gap"), 0.0)))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if partners.is_empty() {
+        return Vec::new();
+    }
+    let pieces: Vec<Mesh> = meshes[body]
+        .split()
+        .into_iter()
+        .filter(|m| {
+            let Some([lo, hi]) = m.metrics().bounds else {
+                return false;
+            };
+            let ext: Point = std::array::from_fn(|i| hi[i] - lo[i]);
+            ext.into_iter().fold(f64::INFINITY, f64::min) > PIECE_MIN
+                && !(m.topology().is_watertight && m.metrics().volume < 0.0)
+        })
+        .collect();
+    if pieces.len() < 2 {
+        return Vec::new();
+    }
+    let mut held = vec![false; pieces.len()];
+    let touch = partners.iter().map(|x| x.1).fold(0.0, f64::max);
+    for (i, p) in pieces.iter().enumerate() {
+        held[i] = partners
+            .iter()
+            .any(|(n, g)| mesh_distance(p, &meshes[n]).is_ok_and(|d| d <= *g));
+    }
+    let mut adj = vec![Vec::<usize>::new(); pieces.len()];
+    for i in 0..pieces.len() {
+        for j in i + 1..pieces.len() {
+            if mesh_distance(&pieces[i], &pieces[j]).is_ok_and(|d| d <= touch) {
+                adj[i].push(j);
+                adj[j].push(i);
+            }
+        }
+    }
+    let mut q: VecDeque<usize> = held
+        .iter()
+        .enumerate()
+        .filter_map(|(i, h)| h.then_some(i))
+        .collect();
+    while let Some(i) = q.pop_front() {
+        for &j in &adj[i] {
+            if !held[j] {
+                held[j] = true;
+                q.push_back(j);
+            }
+        }
+    }
+    let names: Vec<String> = partners
+        .iter()
+        .map(|x| x.0.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    pieces
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !held[*i])
+        .map(|(i, m)| (i, m, names.clone()))
+        .collect()
+}
+fn run_inner(
+    project: &Path,
+    behavior_file: &Path,
+    extra: &[(String, String)],
+) -> Result<Outcome, Outcome> {
+    let bp = if behavior_file.is_absolute() {
+        behavior_file.to_path_buf()
+    } else {
+        project.join(behavior_file)
+    };
+    let d = read_behavior(&bp)?;
+    let bodies = d
+        .get("bodies")
+        .and_then(Value::as_object)
+        .ok_or_else(|| usage("behavior bodies missing"))?;
+    let joints = arr(d.get("joints"));
+    let names: Vec<String> = bodies.keys().cloned().collect();
+    let ground = d.get("ground").filter(|x| !x.is_null());
+    let clearance = d.get("clearance").unwrap_or(&Value::Null);
+    let default_clear = num(clearance.get("default"), 0.0);
+    let mut pair_clear = BTreeMap::new();
+    for p in arr(clearance.get("pairs")) {
+        pair_clear.insert(pair_key(s(p, "a"), s(p, "b")), num(p.get("min"), 0.0));
+    }
+    let poses_decl = d.get("poses").and_then(Value::as_object);
+    let keys: Vec<String> = poses_decl
+        .map(|p| p.keys().cloned().collect())
+        .unwrap_or_default();
+    let axes: Vec<Vec<Value>> = poses_decl
+        .map(|p| keys.iter().map(|k| arr(p.get(k)).to_vec()).collect())
+        .unwrap_or_default();
+    let poses = combos(&keys, &axes);
+    let pose_count = poses.len();
+    let mut renderer = Renderer::new(
+        project,
+        d.get("scad")
+            .and_then(Value::as_str)
+            .unwrap_or("assembly.scad")
+            .to_string(),
+        extra.to_vec(),
+    )
+    .map_err(|e| {
+        fail(vec![
+            format!("FAIL render: {e}"),
+            "BEHAVIOR: render failure".into(),
+        ])
+    })?;
+    let mut fails: BTreeMap<&str, Vec<String>> = BTreeMap::from([
+        ("holds", Vec::new()),
+        ("moves", Vec::new()),
+        ("stands", Vec::new()),
+        ("kinematics", Vec::new()),
+    ]);
+    let mut per_pose: BTreeMap<(String, String), (f64, String, usize)> = BTreeMap::new();
+    let mut add = |gate: &str, key: String, sev: f64, msg: String| {
+        let e = per_pose.entry((gate.to_string(), key)).or_insert((
+            f64::NEG_INFINITY,
+            String::new(),
+            0,
+        ));
+        e.2 += 1;
+        if sev > e.0 {
+            e.0 = sev;
+            e.1 = msg;
+        }
+    };
+    let mut covered = BTreeSet::new();
+    let mut whole = false;
+    for spec in bodies.values() {
+        for r in arr(spec.get("render")) {
+            let mode = s(r, "MODE").trim_matches('"');
+            let part = s(r, "PART").trim_matches('"');
+            whole |= mode == "assembly";
+            covered.insert(part.to_lowercase());
+        }
+    }
+    let built: BTreeSet<String> = fs::read_dir(project.join("build"))
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "stl"))
+        .filter_map(|p| p.file_stem().map(|x| x.to_string_lossy().to_lowercase()))
+        .collect();
+    if let Ok(entries) = fs::read_dir(project.join("parts")) {
+        let mut files: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "scad"))
+            .collect();
+        files.sort();
+        for path in files {
+            let name = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let src = fs::read_to_string(&path).unwrap_or_default();
+            if whole
+                || src.contains("PREVIEW_FILE")
+                || src.contains("LIBRARY_FILE")
+                || (!built.is_empty() && !built.contains(&name.to_lowercase()))
+            {
+                continue;
+            }
+            if !covered.contains(&name.to_lowercase()) {
+                fails.entry("holds").or_default().push(format!("part {name} is in no body -- add it to behavior.json \"bodies\" (render {{\"MODE\": \"part\", \"PART\": \"{name}\"}}) so the gate sees it -- Hint: add the body to behavior.json"));
+            }
+        }
+    }
+    let joined: BTreeSet<String> = joints
+        .iter()
+        .flat_map(|j| [s(j, "a").to_string(), s(j, "b").to_string()])
+        .collect();
+    for n in &names {
+        if !joined.contains(n) && names.len() > 1 {
+            fails.entry("holds").or_default().push(format!("{n} is not held by anything (in no joint) -- declare what holds it, and model that part if it is purchased -- Hint: add a joint for it in behavior.json \"joints\""));
+        }
+    }
+    for j in joints {
+        let gap = num(j.get("max_gap"), 0.0);
+        if gap > MAX_GAP {
+            fails.entry("holds").or_default().push(format!("{} <-> {}: max_gap {} mm > 1: a gap is not a joint -- model the purchased part that bridges it (rod end, pin, spacer) -- Hint: lower max_gap in behavior.json after modelling that part, do not raise it",s(j,"a"),s(j,"b"),j.get("max_gap").unwrap_or(&Value::Null)));
+        }
+    }
+    let mut adj: BTreeMap<String, BTreeSet<String>> =
+        names.iter().map(|n| (n.clone(), BTreeSet::new())).collect();
+    for j in joints {
+        let (a, b) = (s(j, "a").to_string(), s(j, "b").to_string());
+        adj.entry(a.clone()).or_default().insert(b.clone());
+        adj.entry(b).or_default().insert(a);
+    }
+    let mut groups = Vec::new();
+    let mut seen = BTreeSet::new();
+    for n in &names {
+        if seen.contains(n) {
+            continue;
+        }
+        let mut q = vec![n.clone()];
+        let mut group = BTreeSet::new();
+        while let Some(x) = q.pop() {
+            if group.insert(x.clone()) {
+                seen.insert(x.clone());
+                q.extend(
+                    adj.get(&x)
+                        .into_iter()
+                        .flatten()
+                        .filter(|y| !group.contains(*y))
+                        .cloned(),
+                );
+            }
+        }
+        groups.push(group);
+    }
+    let roots: BTreeSet<String> = ground
+        .map(|g| arr(g.get("bodies")).iter().map(name).collect())
+        .unwrap_or_default();
+    for g in &groups {
+        if g.len() == 1 && g.iter().all(|body| !joined.contains(body)) {
+            continue;
+        }
+        if ground.is_some() && !g.iter().any(|x| roots.contains(x)) {
+            fails.entry("holds").or_default().push(format!("detached group [{}] does not reach a ground body ({}) -- no load path to the ground -- Hint: add a joint in behavior.json from this group to a ground body",g.iter().cloned().collect::<Vec<_>>().join(", "),roots.iter().cloned().collect::<Vec<_>>().join(", ")));
+        } else if ground.is_none() && groups.len() > 1 {
+            fails.entry("holds").or_default().push(format!("detached group [{}] (joint graph has {} groups) -- Hint: add the missing joint in behavior.json so all bodies form one group",g.iter().cloned().collect::<Vec<_>>().join(", "),groups.len()));
+        }
+    }
+    let pose_at = d.get("dof").and_then(|x| x.get("at"));
+    let dof_pose = if let Some(at) = pose_at {
+        validate_pose_at(&poses, at).ok_or_else(|| {
+            usage(format!(
+                "dof.at {} matches no pose of the grid {}",
+                at,
+                poses_decl
+                    .map(|x| Value::Object(x.clone()))
+                    .unwrap_or(json!({}))
+            ))
+        })?
+    } else {
+        poses
+            .iter()
+            .find(|p| p.values().all(|v| v.as_f64() == Some(0.0)))
+            .cloned()
+            .unwrap_or_else(|| poses[0].clone())
+    };
+    let mut static_cache: BTreeMap<String, Mesh> = BTreeMap::new();
+    let mut dof_meshes: BTreeMap<String, Mesh> = BTreeMap::new();
+    let mut worst_joint: BTreeMap<String, (f64, String)> = BTreeMap::new();
+    let mut worst_pair: BTreeMap<String, (f64, String)> = BTreeMap::new();
+    let mut margin_best: Option<(f64, String, Point)> = None;
+    let mut default_density = BTreeSet::new();
+    let joint_pairs: BTreeSet<String> = joints
+        .iter()
+        .map(|j| pair_key(s(j, "a"), s(j, "b")))
+        .collect();
+    for pose in &poses {
+        let ptxt = pose_text(pose);
+        let mut meshes = BTreeMap::new();
+        for n in &names {
+            let spec = &bodies[n];
+            let is_static = spec.get("static").is_some_and(truth);
+            if is_static && static_cache.contains_key(n) {
+                meshes.insert(n.clone(), static_cache[n].clone());
+                continue;
+            }
+            let m=render_body(&mut renderer,spec,pose,is_static).map_err(|e|fail(vec![format!("FAIL render: a body did not render, nothing about it is known -- Hint: fix the OpenSCAD error below in the body's scad / render parameters in behavior.json:\n{e}"),"BEHAVIOR: render failure".into()]))?;
+            if is_static {
+                static_cache.insert(n.clone(), m.clone());
+            }
+            meshes.insert(n.clone(), m);
+        }
+        if *pose == dof_pose {
+            dof_meshes = meshes.clone();
+        }
+        for j in joints {
+            let (a, b) = (s(j, "a"), s(j, "b"));
+            let gap = mesh_distance(&meshes[a], &meshes[b]).unwrap_or(f64::INFINITY);
+            let k = pair_key(a, b);
+            if worst_joint.get(&k).is_none_or(|x| gap > x.0) {
+                worst_joint.insert(k.clone(), (gap, ptxt.clone()));
+            }
+            let max = num(j.get("max_gap"), 0.0);
+            if gap > max {
+                add(
+                    "holds",
+                    k,
+                    gap,
+                    format!(
+                        "{a} <-> {b}: gap {gap:.2} mm > max_gap {} at {ptxt} -- they do not touch; the part that joins them is missing or misplaced -- Hint: move the parts together or add the part that bridges them",
+                        j.get("max_gap").unwrap_or(&Value::Null)
+                    ),
+                );
+            }
+        }
+        for x in &names {
+            for (index, piece, partners) in loose_pieces(x, &meshes, joints) {
+                if let Some([lo, hi]) = piece.metrics().bounds {
+                    add(
+                        "holds",
+                        format!("{x}\0piece\0{index}"),
+                        1.0,
+                        format!(
+                            "{x}: separate piece {} at [{:.0}..{:.0}, {:.0}..{:.0}, {:.0}..{:.0}] reaches none of its joint partners ({}), not even through the body's other pieces, at {ptxt} -- Hint: connect the piece to its joint partner, or split it into its own body in behavior.json",
+                            index + 1,
+                            lo[0],
+                            hi[0],
+                            lo[1],
+                            hi[1],
+                            lo[2],
+                            hi[2],
+                            partners.join(", ")
+                        ),
+                    );
+                }
+            }
+        }
+        for i in 0..names.len() {
+            for k in i + 1..names.len() {
+                let (a, b) = (&names[i], &names[k]);
+                let pair = pair_key(a, b);
+                if joint_pairs.contains(&pair) {
+                    continue;
+                }
+                let limit = *pair_clear.get(&pair).unwrap_or(&default_clear);
+                let dist = mesh_distance(&meshes[a], &meshes[b]).unwrap_or(f64::INFINITY);
+                if dist == 0.0 {
+                    let vol = boolean::intersection(&meshes[a], &meshes[b])
+                        .map(|m| m.metrics().volume)
+                        .unwrap_or(f64::NAN);
+                    if !(vol <= VOL_EPS) {
+                        add(
+                            "moves",
+                            pair.clone(),
+                            if vol.is_finite() { vol } else { 1e9 },
+                            format!(
+                                "{a} <-> {b}: interfere {vol:.2} mm3 at {ptxt} -- Hint: change the geometry or the motion range so they clear, or declare the pair as a joint"
+                            ),
+                        );
+                        worst_pair.insert(pair, (0.0, ptxt.clone()));
+                        continue;
+                    }
+                }
+                if pair_clear.contains_key(&pair)
+                    && worst_pair.get(&pair).is_none_or(|x| dist < x.0)
+                {
+                    worst_pair.insert(pair.clone(), (dist, ptxt.clone()));
+                }
+                if dist < limit {
+                    add(
+                        "moves",
+                        pair,
+                        limit - dist,
+                        format!(
+                            "{a} <-> {b}: {dist:.2} mm < {limit} at {ptxt} -- Hint: open the clearance in the geometry or the motion range"
+                        ),
+                    );
+                }
+            }
+        }
+        if let Some(g) = ground {
+            let at = g.get("at").and_then(Value::as_object);
+            if at.is_none_or(|a| a.iter().all(|(k, v)| pose.get(k) == Some(v))) {
+                let gz = num(g.get("z"), 0.0);
+                let tol = num(g.get("tol"), 0.5);
+                let mut contacts = Vec::new();
+                for body in arr(g.get("bodies")) {
+                    let n = name(body);
+                    let m = &meshes[&n];
+                    let Some([lo, _]) = m.metrics().bounds else {
+                        continue;
+                    };
+                    if (lo[2] - gz).abs() > tol {
+                        add(
+                            "stands",
+                            n.clone(),
+                            (lo[2] - gz).abs(),
+                            format!(
+                                "{n}: lowest point z={:.2}, ground z={gz} (tol {tol}) at {ptxt} -- it does not rest on the ground -- Hint: move the body to the declared ground z or correct ground.z / tol in behavior.json",
+                                lo[2]
+                            ),
+                        );
+                    }
+                    for p in &m.vertices {
+                        if p[2] <= gz + tol {
+                            contacts.push([p[0], p[1]]);
+                        }
+                    }
+                }
+                for n in &names {
+                    if arr(g.get("bodies")).iter().any(|v| name(v) == *n) {
+                        continue;
+                    }
+                    if let Some([lo, _]) = meshes[n].metrics().bounds {
+                        if lo[2] < gz - tol {
+                            add(
+                                "stands",
+                                n.clone(),
+                                gz - lo[2],
+                                format!(
+                                    "{n}: lowest point z={:.2} is {:.2} mm below the ground z={gz} at {ptxt} -- the assembly would rest on it, not on the ground bodies -- Hint: raise the body, or add it to ground.bodies if it really is a foot",
+                                    lo[2],
+                                    gz - lo[2]
+                                ),
+                            );
+                        }
+                    }
+                }
+                let mut total = 0.0;
+                let mut moment = [0.0; 3];
+                for n in &names {
+                    let m = &meshes[n];
+                    let spec = &bodies[n];
+                    let mass = num(
+                        spec.get("mass_g"),
+                        m.metrics().volume.abs() / 1000.0 * num(spec.get("density"), 1.0),
+                    );
+                    if spec.get("mass_g").is_none() && spec.get("density").is_none() {
+                        default_density.insert(n.clone());
+                    }
+                    if let Some(c) = m.metrics().center_mass.or_else(|| {
+                        m.metrics()
+                            .bounds
+                            .map(|[a, b]| std::array::from_fn(|i| (a[i] + b[i]) / 2.0))
+                    }) {
+                        total += mass;
+                        for i in 0..3 {
+                            moment[i] += mass * c[i];
+                        }
+                    }
+                }
+                let com = if total > 0.0 {
+                    moment.map(|x| x / total)
+                } else {
+                    moment
+                };
+                if let Some(margin) = hull_margin(&contacts, [com[0], com[1]]) {
+                    if margin_best.as_ref().is_none_or(|x| margin < x.0) {
+                        margin_best = Some((margin, ptxt.clone(), com));
+                    }
+                    if margin < 0.0 {
+                        add(
+                            "stands",
+                            "com".into(),
+                            -margin,
+                            format!(
+                                "mass centre ({:.1}, {:.1}) lies outside the support polygon by {:.1} mm at {ptxt} -- it tips over -- Hint: widen the base or move the mass inside the support polygon (or correct mass_g / density in behavior.json)",
+                                com[0], com[1], -margin
+                            ),
+                        );
+                    }
+                } else {
+                    add(
+                        "stands",
+                        "hull".into(),
+                        0.0,
+                        format!(
+                            "no support polygon at {ptxt}: ground contact points are fewer than 3 or collinear -- Hint: let at least three ground bodies' points reach the ground plane, or fix ground.bodies"
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    let typed = joints.iter().any(|j| j.get("type").is_some());
+    let dofd = d.get("dof").filter(|x| !x.is_null());
+    let mut lines = Vec::new();
+    if typed && dofd.is_none() {
+        fails.entry("kinematics").or_default().push("joints have a \"type\" but behavior.json has no \"dof\" -- declare the motions the mechanism must have (count, why, idle) -- Hint: add \"dof\" to behavior.json".into());
+    }
+    if typed {
+        if let Some(dof) = dofd {
+            let mut moving: Vec<String> = names
+                .iter()
+                .filter(|n| !bodies[*n].get("static").is_some_and(truth))
+                .cloned()
+                .collect();
+            let note = if moving.len() == names.len() {
+                let fixed = moving.remove(0);
+                format!(" ({fixed} taken as the fixed world: no static body)")
+            } else {
+                String::new()
+            };
+            let scale = joints
+                .iter()
+                .filter_map(|j| j.get("at").and_then(Value::as_array))
+                .map(|a| {
+                    point_dist(
+                        std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0)),
+                        [0.0; 3],
+                    )
+                })
+                .fold(1.0, f64::max);
+            let matrix = dof_matrix(joints, &moving, scale);
+            let ndof = moving.len() * 6 - rank(matrix.clone(), moving.len() * 6);
+            let count = dof.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let idle = arr(dof.get("idle"));
+            let want = count + idle.len();
+            let why = arr(dof.get("why"))
+                .iter()
+                .map(name)
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(format!(
+                "DOF: computed {ndof}, declared {count} + {} idle ({why}) at {}{note}",
+                idle.len(),
+                pose_text(&dof_pose)
+            ));
+            let mut free = BTreeMap::new();
+            for (i, n) in moving.iter().enumerate() {
+                let sub: Vec<Vec<f64>> = matrix
+                    .iter()
+                    .map(|r| r[i * 6..i * 6 + 6].to_vec())
+                    .collect();
+                free.insert(n.clone(), 6 - rank(sub, 6));
+            }
+            let mut idle_count = BTreeMap::<String, usize>::new();
+            for i in idle {
+                *idle_count.entry(s(i, "body").to_string()).or_default() += 1;
+            }
+            for (n, c) in &idle_count {
+                if !free.contains_key(n) {
+                    fails.entry("kinematics").or_default().push(format!("dof.idle names {n}, but {n} is static (or the fixed world) -- it cannot move -- Hint: name the body that really spins idle, or drop the entry"));
+                } else if *c > free[n] {
+                    fails.entry("kinematics").or_default().push(format!("dof.idle: {n} declared {c} idle DOF, but with every other body held it has {} -- the idle list hides a loose body elsewhere -- Hint: name the body that really moves, or constrain the loose one",free[n]));
+                }
+            }
+            if ndof > want {
+                let alone = free
+                    .iter()
+                    .filter(|(_, k)| **k > 0)
+                    .map(|(n, k)| {
+                        format!(
+                            "{n} ({k} DOF{})",
+                            if idle_count.contains_key(n) {
+                                " idle"
+                            } else {
+                                ""
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                fails.entry("kinematics").or_default().push(format!("{ndof} DOF > declared {want}: with every other body held, these still move: {} -- a joint is missing or too free -- Hint: constrain the listed body with a joint type, or declare the extra motion in dof.idle",if alone.is_empty(){"none alone (a chain is loose)"}else{&alone}));
+            } else if ndof < want {
+                fails.entry("kinematics").or_default().push(format!("{ndof} DOF < declared {want}: the mechanism locks -- the declared motion ({why}) is impossible with these joints -- Hint: free a joint (change its type) or lower dof.count"));
+            }
+            for j in joints {
+                let t = j.get("type").and_then(Value::as_str).unwrap_or("fixed");
+                if t == "fixed" {
+                    continue;
+                }
+                for body in [s(j, "a"), s(j, "b")] {
+                    let pieces = dof_meshes[body].split();
+                    let substantial = pieces
+                        .iter()
+                        .filter(|piece| {
+                            piece.metrics().bounds.is_some_and(|[lo, hi]| {
+                                (0..3)
+                                    .map(|axis| hi[axis] - lo[axis])
+                                    .fold(f64::INFINITY, f64::min)
+                                    > PIECE_MIN
+                            })
+                        })
+                        .count();
+                    if substantial > 1 {
+                        fails.entry("kinematics").or_default().push(format!(
+                            "{body}: {} separate pieces in a {t} joint -- one rigid body per piece (studs that move with different parts are different bodies) -- Hint: split the pieces into separate bodies in behavior.json",
+                            pieces.len()
+                        ));
+                    }
+                }
+                let at: Point = j
+                    .get("at")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0))
+                    })
+                    .unwrap_or([0.0; 3]);
+                let da = point_mesh_distance(&dof_meshes[s(j, "a")], at).unwrap_or(f64::INFINITY);
+                let db = point_mesh_distance(&dof_meshes[s(j, "b")], at).unwrap_or(f64::INFINITY);
+                let mut ds = [da, db];
+                ds.sort_by(f64::total_cmp);
+                if ds[0] > num(j.get("max_gap"), 0.0) || ds[1] > 5.0 {
+                    fails.entry("kinematics").or_default().push(format!("{} <-> {}: anchor ({}, {}, {}) is {:.2} mm from {} and {:.2} mm from {} at {} (want <= max_gap {} on one body, <= 5 mm on the other) -- the joint point is not on the parts -- Hint: correct the joint's \"at\" in behavior.json or move the parts to the anchor",s(j,"a"),s(j,"b"),crate::scad_render::general_six(at[0]),crate::scad_render::general_six(at[1]),crate::scad_render::general_six(at[2]),da,s(j,"a"),db,s(j,"b"),pose_text(&dof_pose),j.get("max_gap").unwrap_or(&Value::Null)));
+                }
+            }
+        }
+    }
+    // Pose-local angles that are explicitly driven by OpenSCAD echoes are checked against the declared cap.
+    let angle_names: BTreeSet<String> = joints
+        .iter()
+        .filter_map(|j| {
+            j.get("angle")
+                .and_then(|a| a.get("echo"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    let angle_geo: Vec<&Value> = joints
+        .iter()
+        .filter(|j| {
+            j.get("angle").is_some_and(|a| {
+                j.get("type").and_then(Value::as_str) == Some("revolute") || a.get("axis").is_some()
+            })
+        })
+        .collect();
+    let mut ref_meshes = BTreeMap::<String, Mesh>::new();
+    for j in &angle_geo {
+        for n in [s(j, "a"), s(j, "b")] {
+            if !ref_meshes.contains_key(n) {
+                let spec = &bodies[n];
+                let mesh = render_body(
+                    &mut renderer,
+                    spec,
+                    &dof_pose,
+                    spec.get("static").is_some_and(truth),
+                )
+                .map_err(|e| {
+                    fail(vec![
+                        format!("FAIL render: {e} -- Hint: fix the OpenSCAD error at the dof pose"),
+                        "BEHAVIOR: render failure".into(),
+                    ])
+                })?;
+                ref_meshes.insert(n.to_string(), mesh);
+            }
+        }
+    }
+    let mut ref_echo = BTreeMap::<String, f64>::new();
+    if !angle_names.is_empty() && !angle_geo.is_empty() {
+        let mut sources = BTreeSet::new();
+        sources.insert(
+            d.get("scad")
+                .and_then(Value::as_str)
+                .unwrap_or("assembly.scad")
+                .to_string(),
+        );
+        for j in &angle_geo {
+            for n in [s(j, "a"), s(j, "b")] {
+                if let Some(src) = bodies[n].get("scad").and_then(Value::as_str) {
+                    sources.insert(src.to_string());
+                }
+            }
+        }
+        for source in sources {
+            let (_, text) = renderer
+                .render(Some(&source), &dof_pose, true)
+                .map_err(|e| {
+                    fail(vec![
+                        format!("FAIL render: {e} -- Hint: fix the OpenSCAD error at the dof pose"),
+                        "BEHAVIOR: render failure".into(),
+                    ])
+                })?;
+            for (n, v) in parse_echoes(&text, &angle_names) {
+                if ref_echo.get(&n).is_none_or(|old| v.abs() > old.abs()) {
+                    ref_echo.insert(n, v);
+                }
+            }
+        }
+    }
+    let mut worst_angle = BTreeMap::<String, (f64, String, f64)>::new();
+    for pose in &poses {
+        let ptxt = pose_text(pose);
+        let mut current = BTreeMap::<String, Mesh>::new();
+        for j in &angle_geo {
+            for n in [s(j, "a"), s(j, "b")] {
+                if !current.contains_key(n) {
+                    let spec = &bodies[n];
+                    let mesh = render_body(
+                        &mut renderer,
+                        spec,
+                        pose,
+                        spec.get("static").is_some_and(truth),
+                    )
+                    .map_err(|e| {
+                        fail(vec![
+                            format!("FAIL render: {e} -- Hint: fix the OpenSCAD error at {ptxt}"),
+                            "BEHAVIOR: render failure".into(),
+                        ])
+                    })?;
+                    current.insert(n.to_string(), mesh);
+                }
+            }
+        }
+        let mut geometry = BTreeMap::<String, f64>::new();
+        for j in &angle_geo {
+            let key = pair_key(s(j, "a"), s(j, "b"));
+            let ra = rigid_rotation(&ref_meshes[s(j, "a")], &current[s(j, "a")]);
+            let rb = rigid_rotation(&ref_meshes[s(j, "b")], &current[s(j, "b")]);
+            if let (Some(ra), Some(rb)) = (ra, rb) {
+                let an = j.get("angle").unwrap_or(&Value::Null);
+                let g = if let Some(axis) = an.get("axis").and_then(Value::as_array) {
+                    let v: Point =
+                        std::array::from_fn(|i| axis.get(i).and_then(Value::as_f64).unwrap_or(0.0));
+                    let len = point_dist(v, [0.0; 3]).max(1e-12);
+                    let v = v.map(|x| x / len);
+                    let a = rotate(ra, v);
+                    let b = rotate(rb, v);
+                    ((a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0))
+                        .acos()
+                        .to_degrees()
+                } else {
+                    let rel: [[f64; 3]; 3] = std::array::from_fn(|i| {
+                        std::array::from_fn(|k| (0..3).map(|z| rb[i][z] * ra[k][z]).sum())
+                    });
+                    rotation_degrees(rel)
+                };
+                geometry.insert(key, g);
+            } else if s(j.get("angle").unwrap_or(&Value::Null), "echo").is_empty() {
+                let bad = if ra.is_none() { s(j, "a") } else { s(j, "b") };
+                fails.entry("kinematics").or_default().push(format!("{bad} changes shape between poses ({ptxt}): the angle of {} <-> {} cannot be measured from the parts -- Hint: render a body as one rigid part, or add an angle echo",s(j,"a"),s(j,"b")));
+            }
+        }
+        let mut sources = BTreeSet::new();
+        sources.insert(
+            d.get("scad")
+                .and_then(Value::as_str)
+                .unwrap_or("assembly.scad")
+                .to_string(),
+        );
+        for j in joints {
+            if j.get("angle").is_some() {
+                for n in [s(j, "a"), s(j, "b")] {
+                    if let Some(src) = bodies[n].get("scad").and_then(Value::as_str) {
+                        sources.insert(src.to_string());
+                    }
+                }
+            }
+        }
+        let mut values = BTreeMap::new();
+        if !angle_names.is_empty() {
+            for source in sources {
+                let(_,text)=renderer.render(Some(&source),pose,true).map_err(|e|fail(vec![format!("FAIL render: {e} -- Hint: fix the OpenSCAD error in the joint's or the top-level scad that prints the angle echo"),"BEHAVIOR: render failure".into()]))?;
+                for (n, v) in parse_echoes(&text, &angle_names) {
+                    if values.get(&n).is_none_or(|old: &f64| v.abs() > old.abs()) {
+                        values.insert(n, v);
+                    }
+                }
+            }
+        }
+        for j in joints {
+            let Some(an) = j.get("angle") else { continue };
+            let key = pair_key(s(j, "a"), s(j, "b"));
+            let max = num(an.get("max_deg"), 0.0);
+            let echo = s(an, "echo");
+            let Some(g) = geometry.get(&key).copied() else {
+                continue;
+            };
+            let mut value = g;
+            if !echo.is_empty() {
+                let Some(v) = values.get(echo).copied() else {
+                    continue;
+                };
+                let lb = g - ref_echo.get(echo).copied().unwrap_or(0.0);
+                if v.abs() < lb - 1.0 {
+                    add(
+                        "kinematics",
+                        format!("{key}\0echo"),
+                        lb,
+                        format!(
+                            "{} <-> {}: {echo} = {v:.1} deg, but the parts turn {g:.1} deg from the dof pose at {ptxt} -- the echo understates the angle -- Hint: echo the angle the geometry actually uses (the same variable as the rotate())",
+                            s(j, "a"),
+                            s(j, "b")
+                        ),
+                    );
+                }
+                if lb > v.abs() {
+                    value = lb;
+                } else {
+                    value = v;
+                }
+            }
+            if worst_angle
+                .get(&key)
+                .is_none_or(|x| value.abs() > x.0.abs())
+            {
+                worst_angle.insert(key.clone(), (value, ptxt.clone(), max));
+            }
+            if echo.is_empty() && g > max {
+                add(
+                    "kinematics",
+                    format!("{key}\0angle"),
+                    g,
+                    format!(
+                        "{} <-> {}: angle measured from the parts: {g:.1} deg > {max} at {ptxt} ({}) -- the joint cannot swing that far -- Hint: reduce the swing in the scad or choose a joint with a larger max_deg",
+                        s(j, "a"),
+                        s(j, "b"),
+                        s(an, "source")
+                    ),
+                );
+            }
+            if !echo.is_empty()
+                && value.abs() > max
+                && values.get(echo).is_some_and(|raw: &f64| raw.abs() <= max)
+            {
+                add(
+                    "kinematics",
+                    format!("{key}\0angle"),
+                    value.abs(),
+                    format!(
+                        "{} <-> {}: {echo} = {value:.1} deg > {max} at {ptxt} ({}) -- the purchased joint cannot swing that far -- Hint: reduce the swing in the scad or choose a joint with a larger max_deg",
+                        s(j, "a"),
+                        s(j, "b"),
+                        s(an, "source")
+                    ),
+                );
+            }
+        }
+    }
+    if !angle_names.is_empty() {
+        for pose in &poses {
+            let mut sources = BTreeSet::new();
+            sources.insert(
+                d.get("scad")
+                    .and_then(Value::as_str)
+                    .unwrap_or("assembly.scad")
+                    .to_string(),
+            );
+            for j in joints {
+                if j.get("angle").is_some() {
+                    for n in [s(j, "a"), s(j, "b")] {
+                        if let Some(src) = bodies[n].get("scad").and_then(Value::as_str) {
+                            sources.insert(src.to_string());
+                        }
+                    }
+                }
+            }
+            let mut values = BTreeMap::<String, f64>::new();
+            for source in sources {
+                let(_,text)=renderer.render(Some(&source),pose,true).map_err(|e|fail(vec![format!("FAIL render: {e} -- Hint: fix the OpenSCAD error in the joint's or the top-level \"scad\" that prints the angle echo"),"BEHAVIOR: render failure".into()]))?;
+                for line in text.lines() {
+                    for token in line.split([',', '\n']) {
+                        let token = token.trim().trim_start_matches("ECHO: ");
+                        if let Some((n, v)) = token.split_once(" = ") {
+                            if angle_names.contains(n) {
+                                if let Ok(x) = v.trim().trim_end_matches(';').parse::<f64>() {
+                                    if values.get(n).is_none_or(|old| x.abs() > old.abs()) {
+                                        values.insert(n.to_string(), x);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for j in joints {
+                let Some(an) = j.get("angle") else { continue };
+                let echo = s(an, "echo");
+                if echo.is_empty() {
+                    continue;
+                }
+                let max = num(an.get("max_deg"), 0.0);
+                let key = pair_key(s(j, "a"), s(j, "b"));
+                let ptxt = pose_text(pose);
+                if let Some(v) = values.get(echo) {
+                    if worst_angle.get(&key).is_none_or(|x| v.abs() > x.0.abs()) {
+                        worst_angle.insert(key.clone(), (*v, ptxt.clone(), max));
+                    }
+                    if v.abs() > max {
+                        add(
+                            "kinematics",
+                            format!("{key}\0angle"),
+                            v.abs(),
+                            format!(
+                                "{} <-> {}: {echo} = {v:.1} deg > {max} at {ptxt} ({}) -- the purchased joint cannot swing that far -- Hint: reduce the swing in the scad or choose a joint with a larger max_deg",
+                                s(j, "a"),
+                                s(j, "b"),
+                                s(an, "source")
+                            ),
+                        );
+                    }
+                } else {
+                    fails.entry("kinematics").or_default().push(format!("{} <-> {}: OpenSCAD printed no `ECHO: {echo} = ..` at {ptxt} -- the angle is not checked; add echo({echo}=...) -- Hint: print that echo from the scad named in behavior.json",s(j,"a"),s(j,"b")));
+                }
+            }
+        }
+    }
+    for st in arr(d.get("stops")) {
+        let stop = st.get("pose").and_then(Value::as_object);
+        let Some(stop) = stop else {
+            fails.entry("moves").or_default().push("stops: pose must name grid parameters -- Hint: use a pose that is in the grid, or drop the stop from behavior.json".into());
+            continue;
+        };
+        let bad: Vec<_> = stop.keys().filter(|k| !keys.contains(k)).cloned().collect();
+        if stop.is_empty() || !bad.is_empty() {
+            return Err(usage(format!(
+                "stops: pose {} must name grid parameters ({})",
+                Value::Object(stop.clone()),
+                if keys.is_empty() {
+                    "none".into()
+                } else {
+                    keys.join(", ")
+                }
+            )));
+        }
+        let mut pose = dof_pose.clone();
+        for (k, v) in stop {
+            pose.insert(k.clone(), v.clone());
+        }
+        let mut meshes = BTreeMap::new();
+        for n in &names {
+            let spec = &bodies[n];
+            let m = render_body(
+                &mut renderer,
+                spec,
+                &pose,
+                spec.get("static").is_some_and(truth),
+            )
+            .map_err(|e| {
+                fail(vec![
+                    format!("FAIL render: {e}"),
+                    "BEHAVIOR: render failure".into(),
+                ])
+            })?;
+            meshes.insert(n.clone(), m);
+        }
+        let mut best: Option<(f64, String, String)> = None;
+        for i in 0..names.len() {
+            for j in i + 1..names.len() {
+                let (a, b) = (&names[i], &names[j]);
+                if joint_pairs.contains(&pair_key(a, b)) {
+                    continue;
+                }
+                let dist = mesh_distance(&meshes[a], &meshes[b]).unwrap_or(f64::INFINITY);
+                if best.as_ref().is_none_or(|x| dist < x.0) {
+                    best = Some((dist, a.clone(), b.clone()));
+                }
+            }
+        }
+        let ptxt = stop
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some((dist, a, b)) = best {
+            if dist <= STOP_TOUCH {
+                lines.push(format!("stop at {ptxt}: {a} <-> {b} meet"));
+            } else {
+                fails.entry("moves").or_default().push(format!("nothing stops the motion at {ptxt}: no two non-joint bodies meet (closest {a} <-> {b} {dist:.2} mm; {}) -- Hint: model the end stop, or drop the stop from behavior.json",st.get("why").and_then(Value::as_str).unwrap_or("no why")));
+            }
+        } else {
+            fails.entry("moves").or_default().push(format!("nothing stops the motion at {ptxt}: no two non-joint bodies meet (no non-joint pair; {}) -- Hint: model the end stop, or drop the stop from behavior.json",st.get("why").and_then(Value::as_str).unwrap_or("no why")));
+        }
+    }
+    drop(add);
+    for (k, (v, pt, l)) in &worst_angle {
+        let mut p = k.split('\0');
+        let (a, b) = (p.next().unwrap_or(""), p.next().unwrap_or(""));
+        lines.push(format!(
+            "angle {a:12} <-> {b:12} worst {v:6.1} deg (limit {l:.1}) at {pt}"
+        ));
+    }
+    for (k, (gap, pt)) in &worst_joint {
+        let mut p = k.split('\0');
+        lines.push(format!(
+            "joint {:12} <-> {:12} widest gap {gap:6.2} mm at {pt}",
+            p.next().unwrap_or(""),
+            p.next().unwrap_or("")
+        ));
+    }
+    for (k, (dist, pt)) in &worst_pair {
+        let mut p = k.split('\0');
+        let (a, b) = (p.next().unwrap_or(""), p.next().unwrap_or(""));
+        lines.push(format!(
+            "pair  {:12} <-> {:12} min {dist:6.2} mm (limit {}) at {pt}",
+            a,
+            b,
+            pair_clear.get(k).unwrap_or(&default_clear)
+        ));
+    }
+    if let Some((m, pt, c)) = margin_best {
+        lines.push(format!(
+            "mass centre ({:.1}, {:.1}, {:.1}), smallest support margin {m:.1} mm at {pt}",
+            c[0], c[1], c[2]
+        ));
+    }
+    if !default_density.is_empty() {
+        lines.push(format!(
+            "NOTE: density 1.0 g/cm3 assumed for {} -- set mass_g or density",
+            default_density
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if let Some(g) = ground {
+        let at = g.get("at").and_then(Value::as_object);
+        if at.is_some_and(|a| {
+            !poses
+                .iter()
+                .any(|p| a.iter().all(|(k, v)| p.get(k) == Some(v)))
+        }) {
+            fails.entry("stands").or_default().push(format!("ground.at {} matches no pose of the grid -- nothing was checked -- Hint: use a pose that is in the grid, or drop ground.at",g.get("at").unwrap_or(&Value::Null)));
+        }
+    }
+    let mut total = 0;
+    for gate in ["holds", "moves", "stands", "kinematics"] {
+        let list = fails.entry(gate).or_default();
+        for (_, (_, msg, count)) in per_pose.iter().filter(|((g, _), _)| g == gate) {
+            list.push(if pose_count > 1 {
+                format!("{msg} (worst of {count}/{pose_count} failing poses)")
+            } else {
+                msg.clone()
+            });
+        }
+        let mut seen = BTreeSet::new();
+        for f in list.iter() {
+            if seen.insert(f.clone()) {
+                lines.push(format!("FAIL {gate}: {f}"));
+                total += 1;
+            }
+        }
+        let state = if gate == "stands" && ground.is_none() {
+            "SKIP (no ground declared)"
+        } else if gate == "kinematics" && !typed && angle_names.is_empty() {
+            "SKIP (no joint \"type\", no \"angle\")"
+        } else if list.is_empty() {
+            "PASS"
+        } else {
+            "FAIL"
+        };
+        lines.push(format!("{}: {state}", gate.to_uppercase()));
+    }
+    lines.push(format!("BEHAVIOR: {pose_count} pose(s), {} bodies, {} joints, {} declared clearance pair(s), {total} failure(s)",names.len(),joints.len(),pair_clear.len()));
+    Ok(if total > 0 {
+        fail(lines)
+    } else {
+        Outcome::new(Verdict::Pass, lines)
+    })
+}
+pub fn run(
+    project_dir: &Path,
+    behavior_file: &Path,
+    extra_defines: &[(String, String)],
+) -> Outcome {
+    run_inner(project_dir, behavior_file, extra_defines).unwrap_or_else(|e| e)
+}

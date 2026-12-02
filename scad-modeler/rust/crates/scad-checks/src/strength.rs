@@ -381,9 +381,8 @@ fn section_stress(
         return None;
     }
     let (a, b) = if sxy == 0.0 {
-        // The principal axes decouple. Avoid multiplying by the second
-        // moment only to divide by it again in the determinant formula.
-        (-my * sxx.recip(), mx * syy.recip())
+        // The uncoupled solve divides each bending moment by its section moment.
+        (-my / sxx, mx / syy)
     } else {
         (
             (mx * sxy + my * syy) / determinant,

@@ -3,33 +3,35 @@
 A Rust migration of the OpenSCAD assembly validation skill. The skill is in
 `scad-modeler/SKILL.md` and registers as `scad-rust`.
 
-## Development status
+## Validation workflow
 
-This is a development snapshot. The mixed dispatcher uses Rust for the admitted
-checks and Python for the remaining checks. Fasteners, motion sweep, behavior,
-and release printability still use the pinned Python implementation in mixed
-mode. Keep the companion OpenSCAD CAD skill installed for the shared modeling
-workflow.
-
-The repository includes native mesh and geometry checks, assembly sequencing,
-strength calculations, and HMAC receipts. The Stop hook migration and final
-shadow acceptance remain open.
+`scad-check` runs the validation pipeline in Rust and invokes the OpenSCAD CLI
+for geometry rendering. The pipeline emits individual `CHECK_RESULT` lines,
+a coverage summary, and a signed `build/.validation_state.json` receipt.
+Register `scad-check hook stop-gate` as the Claude Code Stop hook to enforce
+receipt freshness and provenance. Keep the companion OpenSCAD CAD skill for
+the shared modeling workflow.
 
 ## Build and validate
 
 Build the release binary with the Rust toolchain defined in the workspace.
-Use an OpenSCAD CLI with the Manifold backend and configure the Python
-environment for the remaining checks.
+Use an OpenSCAD CLI with the Manifold backend. Set `OPENSCAD` to its executable
+path if OpenSCAD is outside `PATH`. The validation commands require no Python
+interpreter.
 
 ```sh
 cd scad-modeler
 bash scripts/setup_rust.sh
 ./bin/scad-check list --exit-map
-# Run from a CAD project directory.
-bash /path/to/scad-rust/scad-modeler/scripts/validate_scad.sh --all
+# Run from a CAD project directory, with the installed binary on PATH.
+scad-check validate --all
+scad-check check-rules --project-dir .
+scad-check validate parts/example.scad
 ```
 
-Set `SCAD_PYTHON` to an existing environment with the pinned packages listed in
+## Compare against the reference implementation
+
+For developer tests, set `SCAD_PYTHON` to an environment with the pinned packages listed in
 `contract/upstream/d9bb7cc/oracle_env.txt`. For differential comparisons set
 `SCAD_ORACLE_REPO` to a local mirror of
 [Altern92/openscad-cad-skills](https://github.com/Altern92/openscad-cad-skills).
