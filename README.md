@@ -49,8 +49,7 @@ brew install cmake
 ```
 
 Use an OpenSCAD CLI with the Manifold backend. Set `OPENSCAD` to its executable
-path if OpenSCAD is outside `PATH`. The validation commands require no Python
-interpreter.
+path if OpenSCAD is outside `PATH`. Validation runs through the native Rust CLI.
 
 ```sh
 cd scad-modeler
@@ -153,17 +152,15 @@ includes the STEP source hash.
 Set `SCAD_GEOMETRY_STATS=1` to print the validation process's STL load count,
 source and decoded bytes, and number of spatial indexes built.
 
-## Compare against the reference implementation
+## Developer checks
 
-For developer tests, set `SCAD_PYTHON` to an environment with the pinned packages listed in
-`contract/upstream/d9bb7cc/oracle_env.txt`. For differential comparisons set
-`SCAD_ORACLE_REPO` to a local mirror of
-[Altern92/openscad-cad-skills](https://github.com/Altern92/openscad-cad-skills).
-The original implementations are identified by the historical `e42df09` and
-release `d9bb7cc` contracts.
+Build and test the Rust CLI with Cargo. `scad-modeler/tests/run_all.sh` is the
+shell fixture entry point; set `SCAD_CHECK_BIN` to the release binary when
+running it directly. The historical comparison corpus is archived and is not
+part of the supported workflow.
 
 ```sh
-bash tests/diff/run_diff.sh --phase F3
-bash tests/diff/run_diff.sh --phase F4
-bash tests/diff/test_receipt_sign.sh
+cargo build --release --offline --locked -p scad-check --manifest-path scad-modeler/rust/Cargo.toml
+cargo test --release --offline --locked --manifest-path scad-modeler/rust/Cargo.toml
+SCAD_CHECK_BIN="$CARGO_TARGET_DIR/release/scad-check" bash scad-modeler/tests/run_all.sh
 ```

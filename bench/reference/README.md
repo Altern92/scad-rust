@@ -7,9 +7,8 @@ are recorded under `scad-modeler/contract/upstream/`.
 The upstream reference is commit `3fa5f1f6f010a9949786707249f591432f7f4062`
 of `openscad-cad-skills` (local read-only clone used for this port). The native
 CLI contract is pinned to package version 0.2.0. CI runs the locked Rust
-workspace tests and a release CLI build, validates the distribution manifest,
-and renders the organic examples with OpenSCAD 2026.06.04, Manifold, and Python
-`trimesh`.
+workspace tests, builds the release CLI, and runs the shell fixture suite with
+`SCAD_CHECK_BIN`. Geometry checks use OpenSCAD 2026.06.04 and Manifold.
 
 The CSWA Tool Block test uses the upstream `bench/cswa/tool_block.scad` model
 from the pinned commit, derived from the published practice exam. It renders
@@ -27,5 +26,5 @@ Run the deterministic Rust checks from the repository root:
 
 ```sh
 cargo test --workspace --locked --manifest-path scad-modeler/rust/Cargo.toml
-python3 scripts/check_distribution.py
+SCAD_CHECK_BIN="$PWD/scad-modeler/rust/target/release/scad-check" bash scad-modeler/tests/run_all.sh
 ```

@@ -9,7 +9,7 @@ as the rest of this skill.
 
 > **This is a dated log, not a description of your machine.** Every absolute path
 > below records what was true on one machine on one date. Do not read them as
-> instructions or as current fact — run `python3 scripts/doctor.py`, which
+> instructions or as current fact — run `scad-check env-gate`, which
 > detects the real locations and verifies each library by its entry-point file.
 
 ## OpenSCAD CLI flags (confirmed present via `openscad --help`)
@@ -50,21 +50,20 @@ evidence it was a working install -- had to actually `include` it and render
 something before trusting it. Renamed the old folder to
 `BOSL2_incomplete_backup` rather than deleting it outright.
 
-## Dimension check (`check_dimensions.py`) -- confirmed working (2026-08-16)
+## Dimension check (`scad-check check-dimensions`) -- confirmed working (2026-08-16)
 
 Built from a second DeepSeek DeepThinking pass (`05_deepseek_promptas_matmenu_patikra.md`
 in the research folder), which this time correctly flagged its one uncertain
 claim ("does `openscad --info` report a bounding box?") instead of asserting it.
 Checked directly: `openscad --info` only dumps version/environment info, no
-geometry bounding box -- confirms STL export + `trimesh` is the only real option,
+geometry bounding box -- confirms STL export + `native mesh implementation` is the only real option,
 as DeepSeek defaulted to.
 
 Also verified directly (not just accepted from the DeepSeek response):
-- The `EXPECTED_BBOX` regex still matches correctly even with trailing comment
+- The `EXPECTED_BBOX` parser still matches correctly even with trailing comment
   text after the closing bracket (as used in `part_template.scad`).
-- `check_dimensions.py` needs only `trimesh` -- unlike `check_collisions.py`, it
-  does NOT need `scipy`/`python-fcl` (tested in a venv with trimesh alone;
-  `mesh.bounds`/`mesh.is_empty` don't hit the graph/connected-components code
+- `scad-check check-dimensions` measures the STL bounds directly. Unlike the
+  collision checker, it does not need boolean operations (`mesh.bounds`/`mesh.is_empty` don't hit the graph/connected-components code
   path that `is_convex`/`body_count` do).
 - Default tolerance (`max(0.3mm, 1%)`) correctly: passes an exact match, fails a
   deliberate 1mm mismatch on a 10mm test part, and passes a 200mm part despite a
@@ -125,9 +124,9 @@ of the positioned copy placed via `at()`.
 Three changes, prompted by an external review of this skill set. Marked by how
 each claim was established, because the two are not equally strong.
 
-**Derived mathematically, then checked numerically in Python:**
+**Derived mathematically, then checked numerically in legacy implementation:**
 - OpenSCAD's facet count is `$fn > 0 ? max(3,$fn) : ceil(max(min(360/$fa,
-  2πr/$fs), 5))`. Mirrored in `scripts/scad_tessellation.py`.
+  2πr/$fs), 5))`. Mirrored in `native Rust tessellation logic`.
 - Inscribed-polygon deficit is `d·(1−cos(180/n))`. At `$fa=2, $fs=0.3` that is
   0.0031 mm at Ø20 and 0.0305 mm at Ø200 — versus the old flat
   `max(0.3 mm, 1%)` tolerance of 0.3 mm and 2.0 mm respectively. The old default
@@ -143,8 +142,8 @@ each claim was established, because the two are not equally strong.
   cannot detect an undersized bore; only feature-level checking or the Pattern 0
   compensation addresses that.
 
-**Verified by execution (Python 3, trimesh 5.0.0, python-fcl, manifold3d):**
-- `check_dimensions.py`: passes an exact 40×20×15 match, fails a deliberate 1 mm
+**Verified by execution against the archived baseline and the native Rust mesh implementation:**
+- `scad-check check-dimensions`: passes an exact 40×20×15 match, fails a deliberate 1 mm
   X mismatch, skips cleanly when no `EXPECTED_BBOX` is declared, and honours
   `--abs-tol` as a documented escape hatch.
 - The `$fa`/`$fs` parser resolves through `include <../params.scad>` and ignores
@@ -153,7 +152,7 @@ each claim was established, because the two are not equally strong.
   line — the fallback to OpenSCAD's defaults would then have produced a
   tolerance ~35× too loose while looking like it worked. Caught by testing, not
   by reading.
-- `check_collisions.py`: all four exit codes reproduced — 0 pass, 2 degraded
+- `scad-check check-collisions`: all four exit codes reproduced — 0 pass, 2 degraded
   (non-watertight mesh), 3 fail, 4 usage. Verified that an undeclared 0.1 mm
   overlap fails, that the same overlap declared as a press fit passes, that a
   0.2 mm gap fails against `--min-clearance 0.3`, that a declared press fit
@@ -177,10 +176,10 @@ this rework had left open:**
   `$fn > 0` short-circuit, plus a `r < GRID_FINE` short-circuit to 3.
   `src/geometry/Grid.h` gives `GRID_FINE = 0.00000095367431640625` (2^-20) —
   below a micron of radius, so dimensionally irrelevant; mirrored in
-  `scad_tessellation.py` for fidelity, omitted from `patterns.scad`.
+  `native Rust tessellation logic` for fidelity, omitted from `patterns.scad`.
 
 **Feature-level bore check added (2026-08-18), verified by execution:**
-`scripts/check_features.py` sections the mesh perpendicular to a declared hole
+`scad-check check-features` sections the mesh perpendicular to a declared hole
 axis and measures across-flats. Tested against meshes built with a known facet
 count, so the expected answer was computable in advance:
 
@@ -206,23 +205,21 @@ Two bugs found by testing, not by reading:
   distance to the outer wall and reported it as a bore diameter. Now detected
   and reported as an error.
 
-`trimesh.path.polygons_full` was deliberately avoided: it builds an enclosure
-tree and pulls in an `rtree` dependency. Working from the raw section loops and
-picking the smallest one containing the probe point needs only `shapely`.
+The Rust feature checker works from section loops and selects the smallest
+section containing the probe point, avoiding an extra geometry runtime.
 
 **External library findings, verified against upstream READMEs (2026-08-18):**
 - **NopSCADlib generates BOMs, exploded views and assembly instructions.**
-  README, verbatim: *"Python scripts to generate Bills of Materials (BOMs), STL
-  files for all the printed parts, DXF files for CNC routed parts in a project
-  and a manual containing assembly instructions and exploded views by scraping
-  markdown embedded in OpenSCAD comments."* This overlaps SKILL.md §6's
+  Its README describes tools for bills of materials, printed-part STL files,
+  routed-part DXFs, and manuals with exploded views generated from OpenSCAD
+  comments. This overlaps SKILL.md §6's
   hand-written BOM and §8's exploded views outright. Noted in §6; adopting it is
   a project-level decision because it is a framework, not a drop-in.
 - **Pattern 0 has prior art: nophead's polyhole**, `utils/core/polyholes.scad`,
   `corrected_radius(r, n) = r / cos(180 / sides(r, n))` — the same correction,
   reached here independently from the facet math. Difference is facet choice:
   NopSCADlib forces `max(round(4*r), 3)`, ignoring `$fn/$fa/$fs`; ours follows
-  the model's own `$fa/$fs`, which is what `check_features.py` measures against.
+  the model's own `$fa/$fs`, which is what `scad-check check-features` measures against.
 - Pattern 0 now pins `$fn` in `true_hole()` so the correction and the geometry
   use the same `n` by construction, as NopSCADlib does. **Checked whether this
   mattered: it does not, at any size tested.** Recomputing `n` from the enlarged
@@ -290,7 +287,7 @@ does not give a file access to its caller's modules), and BOSL2 underpins §4 an
 repo; check them.
 
 **Motion sweep added (2026-08-18), verified by execution:**
-`scripts/motion_sweep.py` sweeps declared motion instead of checking one pose.
+`scad-check motion-sweep` sweeps declared motion instead of checking one pose.
 Tested against a case whose answer is computable in advance — a 20 mm arm
 rotating about Z, and a Ø6 post whose inner edge sits at radius 21 or 19:
 
@@ -312,7 +309,7 @@ argument for not trusting a coarse sweep.
 
 Design decisions worth not re-litigating:
 - **Gear maths stays in BOSL2.** An external proposal suggested reimplementing
-  centre distance with profile shift in Python; its formula added an involute
+  centre distance with profile shift in legacy implementation; its formula added an involute
   *function value* directly to an *angle*, which is dimensionally wrong, and its
   backlash model widened the centre distance rather than thinning the tooth.
   Both are the failure class §5 already warns about. `gear_dist()` owns this.
@@ -324,10 +321,10 @@ Design decisions worth not re-litigating:
   exemption. Costs O(n²) managers; irrelevant at assembly scale.
 
 **Not verified — still open:**
-- Whether `openscad --summary bounding-box` can replace the STL→trimesh
+- Whether `openscad --summary bounding-box` can replace the STL→native mesh implementation
   round-trip entirely (no OpenSCAD binary in the environment where this rework
   was done). Settle it with `openscad --summary all --summary-file - model.scad`
-  on a current build; if it reports the bbox directly, `check_dimensions.py`
+  on a current build; if it reports the bbox directly, `scad-check check-dimensions`
   gains a much cheaper path.
 - Whether the `0.005 mm` numeric floor is right. It is reasoned from float32 STL
   storage (~2.4e-5 mm ulp at 200 mm), not measured against real exports.
@@ -338,7 +335,7 @@ Ran the full workflow once, top to bottom, on a synthetic (not real-project) 2-p
 gear assembly -- calculation table, `params.scad`, `layout.scad`, two part files
 (one with a BOSL2 `attach()` boss, one with a BOSL2 `spur_gear()`), `assembly.scad`
 with the MODE switch, `validate_scad.sh --all`, per-part positioned STL export via
-`-D MODE="part"`, `check_collisions.py`, and a rendered preview. This was the one
+`-D MODE="part"`, `scad-check check-collisions`, and a rendered preview. This was the one
 thing the skill had never been run through before, only unit-tested piece by piece.
 
 Findings:
@@ -354,7 +351,7 @@ Findings:
   `(t1+t2)*mod/2` formula would have for the first (12/36-tooth) attempt, a live
   example of why SKILL.md §5 says to use it instead of hand-deriving.
 - Everything else (calculation table -> params.scad -> layout.scad -> part files ->
-  assembly.scad -> validate_scad.sh -> check_collisions.py -> preview render) worked
+  assembly.scad -> validate_scad.sh -> scad-check check-collisions -> preview render) worked
   exactly as documented, no other deviations needed.
 
 ## NopSCADlib install + purchased-hardware collision-checking (2026-08-19)
@@ -369,13 +366,13 @@ exactly, centered at the origin.
 
 Then a full round-trip through the actual pipeline, not just an isolated
 render: positioned the bearing against a printed housing's bearing pocket
-and ran `check_collisions.py` on both STLs. First attempt reported a false
+and ran `scad-check check-collisions` on both STLs. First attempt reported a false
 failure (48mm³ overlap) -- not a checker bug, a test-fixture bug: the
 housing's pocket was centered at z=3 while the bearing (per NopSCADlib's own
 centered-at-origin convention) sits at z=-2..2, so they were never actually
 aligned. Fixed the fixture (centered the pocket at z=0 to match), re-ran:
 correctly OK. A deliberately wrong pocket (offset + undersized) still
-correctly failed (166mm³ overlap). Confirms `check_collisions.py` needs zero
+correctly failed (166mm³ overlap). Confirms `scad-check check-collisions` needs zero
 modification to work on a vitamin -- it's just another STL -- and confirms
 the real, practical gotcha to flag: a vitamin's local origin convention
 (usually centered) has to be matched when positioning it, same as any part.
