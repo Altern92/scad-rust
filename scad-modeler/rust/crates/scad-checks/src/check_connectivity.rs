@@ -186,7 +186,12 @@ fn run_impl(stl: &Path, scad: &Path, supplied_mesh: Option<&Mesh>) -> Outcome {
         loaded_mesh = match scad_mesh::load(stl) {
             Ok(mesh) if !mesh.faces.is_empty() => mesh,
             Ok(_) => return usage(format!("ERROR: STL is empty or invalid: {}", stl.display())),
-            Err(error) => return usage(format!("ERROR: cannot load mesh {}: {error}", stl.display())),
+            Err(error) => {
+                return usage(format!(
+                    "ERROR: cannot load mesh {}: {error}",
+                    stl.display()
+                ));
+            }
         };
         &loaded_mesh
     };
@@ -201,7 +206,6 @@ fn run_impl(stl: &Path, scad: &Path, supplied_mesh: Option<&Mesh>) -> Outcome {
         declared(&text, &EXPECTED_CAVITIES, "0"),
     )
 }
-
 
 #[cfg(test)]
 mod tests {

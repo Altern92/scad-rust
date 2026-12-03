@@ -17,7 +17,7 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-extra: &[("none", 0)],
+    extra: &[("none", 0)],
 };
 const GRID: usize = 128;
 static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {

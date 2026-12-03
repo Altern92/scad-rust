@@ -4,8 +4,8 @@ use crate::{
     check_connectivity, check_features, check_fits, check_joint_graph, check_limits,
     check_param_context, check_plan, check_proportions, check_relations, check_sensitivity,
     check_service_envelope, check_silhouette, check_stackup, check_topology, collisions,
-    dimensions, env_gate, intake, margin_provenance, metal_dfm, metal_strength,
-    receipt_sign, scad_lint, scad_render::Scratch, strength, subfeature_overlap, validation_log,
+    dimensions, env_gate, intake, margin_provenance, metal_dfm, metal_strength, receipt_sign,
+    scad_lint, scad_render::Scratch, strength, subfeature_overlap, validation_log,
 };
 use regex::Regex;
 use scad_core::{ExitMap, Outcome, Verdict};
@@ -145,8 +145,9 @@ impl Validation<'_> {
         let native_defines;
         let defines = if let Some(directory) = &self.step_directory {
             let path = directory.to_string_lossy().replace('\\', "/");
-            let literal =
-                serde_json::to_string(&path).expect("a path string is always serializable");
+            let Ok(literal) = serde_json::to_string(&path) else {
+                return Rendered::Failure;
+            };
             native_defines = defines
                 .iter()
                 .cloned()

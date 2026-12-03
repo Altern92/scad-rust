@@ -107,7 +107,6 @@ impl ProjectAlias {
     pub(crate) fn scratch_source(&mut self, _text: &str) -> io::Result<Option<PathBuf>> {
         Ok(None)
     }
-
 }
 
 impl Drop for ProjectAlias {

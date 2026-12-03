@@ -104,7 +104,9 @@ fn py_num(v: f64) -> String {
     s
 }
 
-fn read_joints(path: &Path) -> Result<(Vec<Value>, Vec<Value>, Option<Vec<String>>), String> {
+type JointData = (Vec<Value>, Vec<Value>, Option<Vec<String>>);
+
+fn read_joints(path: &Path) -> Result<JointData, String> {
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("ERROR: cannot read joints file {}: {e}", path.display()))?;
     let value: Value = serde_json::from_str(&raw)
@@ -157,19 +159,19 @@ fn expand(motions: &[Value]) -> Vec<Value> {
             };
             let mut out = Vec::new();
             for (di, d) in ds.iter().enumerate() {
-                if d.get("part").is_none() {
-                    if let Some(parts) = d.get("parts").and_then(Value::as_array) {
-                        for p in parts {
-                            let mut x = d.clone();
-                            if let Some(o) = x.as_object_mut() {
-                                o.remove("parts");
-                                o.insert("part".into(), p.clone());
-                                o.insert("_group".into(), json!(format!("{mi}.{di}")));
-                            }
-                            out.push(x)
+                if d.get("part").is_none()
+                    && let Some(parts) = d.get("parts").and_then(Value::as_array)
+                {
+                    for p in parts {
+                        let mut x = d.clone();
+                        if let Some(o) = x.as_object_mut() {
+                            o.remove("parts");
+                            o.insert("part".into(), p.clone());
+                            o.insert("_group".into(), json!(format!("{mi}.{di}")));
                         }
-                        continue;
+                        out.push(x)
                     }
+                    continue;
                 }
                 out.push(d.clone());
             }
@@ -461,12 +463,11 @@ fn bosl_echo(expression: &str) -> Result<f64, String> {
         let text = fs::read_to_string(&out)
             .map_err(|e| format!("no gear_dist echo (BOSL2 missing?): {e}"))?;
         for line in text.lines() {
-            if let Some((_, v)) = line.split_once("P29_DIST") {
-                if let Some((_, v)) = v.split_once('=') {
-                    if let Ok(n) = v.trim().trim_end_matches(')').parse::<f64>() {
-                        return Ok(n);
-                    }
-                }
+            if let Some((_, v)) = line.split_once("P29_DIST")
+                && let Some((_, v)) = v.split_once('=')
+                && let Ok(n) = v.trim().trim_end_matches(')').parse::<f64>()
+            {
+                return Ok(n);
             }
         }
         Err("no gear_dist echo (BOSL2 missing?)".into())
@@ -1095,7 +1096,7 @@ fn run_one(
     }
     let original = (lo, hi);
     let step = override_step.unwrap_or_else(|| number(m.get("step_deg"), 2.0));
-    if !(step > 0.0) {
+    if step.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return Err(format!(
             "ERROR: motion '{id}': step_deg must be > 0 (got {})",
             py_num(step)
@@ -1178,28 +1179,32 @@ fn run_one(
         .filter(|r| r.3.is_empty() && r.2.is_some_and(|pi| r.1 < pairs[pi].required - 1e-12))
         .collect();
     let mut stop_fail = Vec::new();
-    if let Some(s) = stops {
-        if let Some(ends) = s.get("ends").and_then(Value::as_array) {
-            let within = number(s.get("within_deg"), 0.0);
-            for end in ends {
-                let high = end.as_str() == Some("high");
-                let edge = if high { original.1 } else { original.0 };
-                let sign = if high { 1.0 } else { -1.0 };
-                let n = ((within / step).ceil() as usize).max(2);
-                let mut hit = None;
-                for i in 1..=n {
-                    let t = edge + sign * within * i as f64 / n as f64;
-                    let (w, _, c) = sample(t)?;
-                    if !c.is_empty() || w <= 0.05 {
-                        hit = Some(t);
-                        break;
-                    }
+    if let Some(s) = stops
+        && let Some(ends) = s.get("ends").and_then(Value::as_array)
+    {
+        let within = number(s.get("within_deg"), 0.0);
+        for end in ends {
+            let high = end.as_str() == Some("high");
+            let edge = if high { original.1 } else { original.0 };
+            let sign = if high { 1.0 } else { -1.0 };
+            let n = ((within / step).ceil() as usize).max(2);
+            let mut hit = None;
+            for i in 1..=n {
+                let t = edge + sign * within * i as f64 / n as f64;
+                let (w, _, c) = sample(t)?;
+                if !c.is_empty() || w <= 0.05 {
+                    hit = Some(t);
+                    break;
                 }
-                if let Some(t) = hit {
-                    lines.push(format!("  stop at the {} end: parts meet at t={t:.1}deg ({:.1} deg past {edge:.1})",end.as_str().unwrap_or("?"),(t-edge).abs()))
-                } else {
-                    stop_fail.push(format!("nothing stops '{id}' within {within:.1} deg past its {} end ({edge:.1}) -- the range is not enforced by the parts -- Hint: add an end stop that the moving part meets there, or drop that end from \"stops\"",if high{"high"}else{"low"}))
-                }
+            }
+            if let Some(t) = hit {
+                lines.push(format!(
+                    "  stop at the {} end: parts meet at t={t:.1}deg ({:.1} deg past {edge:.1})",
+                    end.as_str().unwrap_or("?"),
+                    (t - edge).abs()
+                ))
+            } else {
+                stop_fail.push(format!("nothing stops '{id}' within {within:.1} deg past its {} end ({edge:.1}) -- the range is not enforced by the parts -- Hint: add an end stop that the moving part meets there, or drop that end from \"stops\"",if high{"high"}else{"low"}))
             }
         }
     }
@@ -1249,10 +1254,10 @@ fn run_one(
                 ))
             }
         }
-        if !violations.is_empty() {
-            if let (Some(start), Some(end)) = (violations.first(), violations.last()) {
-                lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg",number(m.get("min_clearance_mm"),0.0),start.0,end.0,violations.len(),worst.1,worst.0));
-            }
+        if !violations.is_empty()
+            && let (Some(start), Some(end)) = (violations.first(), violations.last())
+        {
+            lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg",number(m.get("min_clearance_mm"),0.0),start.0,end.0,violations.len(),worst.1,worst.0));
         }
         lines.push("    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion".into())
     }

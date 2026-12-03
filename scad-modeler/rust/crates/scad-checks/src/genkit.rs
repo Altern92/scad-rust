@@ -206,7 +206,7 @@ fn hole_table(kit: Option<&Path>) -> Result<BTreeMap<String, f64>, String> {
     let re =
         regex::Regex::new(r#"hole\s*==\s*"(M\d)"\s*\?\s*([0-9.]+)"#).map_err(|e| e.to_string())?;
     Ok(re
-        .captures_iter(&text)
+        .captures_iter(text)
         .filter_map(|c| {
             Some((
                 c.get(1)?.as_str().to_owned(),
@@ -481,7 +481,7 @@ fn composite_files(
         ));
     }
     let box_call = spec("box")
-        .unwrap()
+        .ok_or_else(|| "missing box generator spec".to_owned())?
         .order
         .iter()
         .filter_map(|k| box_p.get(*k).map(|v| (*k, v)))
@@ -492,7 +492,7 @@ fn composite_files(
         .collect::<Vec<_>>()
         .join(", ");
     let lid_call = spec("lid")
-        .unwrap()
+        .ok_or_else(|| "missing lid generator spec".to_owned())?
         .order
         .iter()
         .filter_map(|k| lid_p.get(*k).map(|v| (*k, v)))
@@ -598,8 +598,8 @@ pub fn run(requirements: &Path, output: Option<&Path>, kit_root: Option<&Path>) 
             )
         })
         .collect::<Vec<_>>();
-    if let Some(kind) = doc.get("kind").and_then(Value::as_str) {
-        if !matches!(
+    if let Some(kind) = doc.get("kind").and_then(Value::as_str)
+        && !matches!(
             kind,
             "plate"
                 | "plate_with_holes"
@@ -610,9 +610,9 @@ pub fn run(requirements: &Path, output: Option<&Path>, kit_root: Option<&Path>) 
                 | "boss"
                 | "hole_pattern"
                 | "snap_hook"
-        ) {
-            issues.push(format!("unsupported standalone kind '{kind}'"));
-        }
+        )
+    {
+        issues.push(format!("unsupported standalone kind '{kind}'"));
     }
     if !issues.is_empty() {
         return err(format!(
@@ -714,10 +714,10 @@ pub fn run(requirements: &Path, output: Option<&Path>, kit_root: Option<&Path>) 
                     dest.display()
                 ));
             }
-            if let Some(parent) = dest.parent() {
-                if let Err(e) = fs::create_dir_all(parent) {
-                    return err(format!("cannot create {}: {e}", parent.display()));
-                }
+            if let Some(parent) = dest.parent()
+                && let Err(e) = fs::create_dir_all(parent)
+            {
+                return err(format!("cannot create {}: {e}", parent.display()));
             }
             if let Err(e) = fs::write(&dest, bytes) {
                 return err(format!("cannot write {}: {e}", dest.display()));

@@ -10,7 +10,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-extra: &[("skip", 2)],
+    extra: &[("skip", 2)],
 };
 
 const EPS: f64 = 1e-9;

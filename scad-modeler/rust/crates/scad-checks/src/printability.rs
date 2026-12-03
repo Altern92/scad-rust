@@ -1,7 +1,7 @@
 use scad_core::{ExitMap, Outcome, Verdict};
 use scad_mesh::{
-    query::{QueryMesh, QueryPose},
     Containment, Mesh, Point,
+    query::{QueryMesh, QueryPose},
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -364,26 +364,41 @@ fn report_bed_contact(mesh: &Mesh, faces: &[Face], up: Point, eps: f64, lines: &
             }
         }
     }
-    let base = if up[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let base = if up[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     let u = cross(up, base);
     let wide = [u, cross(up, u)].into_iter().any(|axis| {
-        let (lo, hi) = angles.keys().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &index| {
-            let coordinate = dot(mesh.vertices[index as usize], axis);
-            (lo.min(coordinate), hi.max(coordinate))
-        });
+        let (lo, hi) =
+            angles
+                .keys()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &index| {
+                    let coordinate = dot(mesh.vertices[index as usize], axis);
+                    (lo.min(coordinate), hi.max(coordinate))
+                });
         hi - lo >= 50.0
     });
     if !wide {
         return;
     }
-    let corners = angles.into_iter().filter(|&(_, angle)| angle > 0.0 && angle <= 100.0).collect::<Vec<_>>();
+    let corners = angles
+        .into_iter()
+        .filter(|&(_, angle)| angle > 0.0 && angle <= 100.0)
+        .collect::<Vec<_>>();
     if corners.is_empty() {
         return;
     }
-    let examples = corners.iter().take(4).map(|&(index, _)| {
-        let [x, y, _] = mesh.vertices[index as usize];
-        format!("({x:.1}, {y:.1})")
-    }).collect::<Vec<_>>().join(", ");
+    let examples = corners
+        .iter()
+        .take(4)
+        .map(|&(index, _)| {
+            let [x, y, _] = mesh.vertices[index as usize];
+            format!("({x:.1}, {y:.1})")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     lines.push(format!(
         "WARN: BED CONTACT: {} sharp corner(s) (<= 100 deg) on the plate-contact face, e.g. {examples} -- sharp first-layer corners lift/warp; add a 45 deg chamfer or radius (threshold unverified: our own value; advice: Hubs).",
         corners.len()
@@ -835,6 +850,10 @@ pub fn run(
     )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "These independent contract and solver inputs mirror the call-site data model."
+)]
 pub fn run_with_options(
     stl: &Path,
     axis: Point,
@@ -858,6 +877,10 @@ pub fn run_with_options(
     )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "These independent contract and solver inputs mirror the call-site data model."
+)]
 pub(crate) fn run_with_assets(
     stl: &Path,
     axis: Point,
@@ -932,7 +955,9 @@ pub(crate) fn run_with_assets(
             }
             Ok(None) => {}
             Err(error) => {
-                lines.push(format!("DEGRADED: layer support could not be measured ({error})."));
+                lines.push(format!(
+                    "DEGRADED: layer support could not be measured ({error})."
+                ));
                 degraded = true;
             }
         }
@@ -951,7 +976,9 @@ pub(crate) fn run_with_assets(
         let volume = shared_query
             .as_deref()
             .ok_or_else(|| "mesh ray query unavailable".to_owned())
-            .and_then(|query| p38_advisories::support_volume(mesh, &fs, &overhang.kept_faces, up, query));
+            .and_then(|query| {
+                p38_advisories::support_volume(mesh, &fs, &overhang.kept_faces, up, query)
+            });
         match volume {
             Ok(volume) => lines.push(format!(
                 "INFO: SUPPORT VOLUME: about {volume:.0} mm^3 of support under the flagged overhang region(s), down to the plate or the part below (estimate: centroid columns; informational only)."
@@ -994,7 +1021,7 @@ pub(crate) fn run_with_assets(
     }
 
     if watertight {
-        let (solids, cavities) = print_bodies(&mesh);
+        let (solids, cavities) = print_bodies(mesh);
         if !cavities.is_empty() {
             let total = cavities.iter().map(|(_, volume)| volume).sum::<f64>();
             let largest = cavities
@@ -1002,10 +1029,10 @@ pub(crate) fn run_with_assets(
                 .map(|(_, volume)| *volume)
                 .fold(0.0, f64::max);
             let mut center = [0.0; 3];
-            if let Some((cavity, _)) = cavities.first() {
-                if let Some([lo, hi]) = bounds(cavity) {
-                    center = scale(add(lo, hi), 0.5);
-                }
+            if let Some((cavity, _)) = cavities.first()
+                && let Some([lo, hi]) = bounds(cavity)
+            {
+                center = scale(add(lo, hi), 0.5);
             }
             let noun = if cavities.len() == 1 {
                 "cavity"
@@ -1038,10 +1065,17 @@ pub(crate) fn run_with_assets(
                     }
                 }
                 if let Some((count, volume, point, pitch)) = restricted {
-                    let message = format!("TRAPPED VOLUME: {count} cavity core(s), {volume:.1} mm^3 (one near ({:.1}, {:.1}, {:.1})), without a path for a {DRAIN_HOLE_MM} mm drain (voxel pitch {pitch:.2} mm)", point[0], point[1], point[2]);
-                    let hint = format!("Hint: widen a drain path to at least {DRAIN_HOLE_MM} mm or remove the cavity.");
+                    let message = format!(
+                        "TRAPPED VOLUME: {count} cavity core(s), {volume:.1} mm^3 (one near ({:.1}, {:.1}, {:.1})), without a path for a {DRAIN_HOLE_MM} mm drain (voxel pitch {pitch:.2} mm)",
+                        point[0], point[1], point[2]
+                    );
+                    let hint = format!(
+                        "Hint: widen a drain path to at least {DRAIN_HOLE_MM} mm or remove the cavity."
+                    );
                     if options.process == PrintProcess::Fdm {
-                        lines.push(format!("WARN: {message} -- internal support can be difficult to remove. {hint}"));
+                        lines.push(format!(
+                            "WARN: {message} -- internal support can be difficult to remove. {hint}"
+                        ));
                     } else {
                         failures.push(format!(
                             "{message} -- trapped resin or powder ({}). {hint}",
@@ -1076,7 +1110,7 @@ pub(crate) fn run_with_assets(
             }
         }
         if let Some(max_thick) = options.max_thick {
-            match thickest_section(&mesh, max_thick) {
+            match thickest_section(mesh, max_thick) {
                 Some((thick, point, pitch)) => {
                     lines.push(format!("Thick section: max {thick:.2} mm (inscribed ball, voxel {pitch:.2} mm) vs limit {} mm.", max_thick));
                     if thick > max_thick {
@@ -1115,7 +1149,7 @@ pub(crate) fn run_with_assets(
 mod tests {
     use super::Face;
     use super::samples;
-    use super::{inplace_gaps, print_bodies, thickest_section, PrintProcess};
+    use super::{PrintProcess, inplace_gaps, print_bodies, thickest_section};
     use scad_core::Verdict;
     use scad_mesh::Mesh;
     use std::path::Path;
@@ -1156,7 +1190,8 @@ mod tests {
             normal: [0.0, 0.0, -1.0],
             area: 1.0,
         }];
-        let overhang = super::p38_overhang::analyze(&Mesh::default(), &fs, [0.0, 0.0, 1.0], 45.0, 0.05);
+        let overhang =
+            super::p38_overhang::analyze(&Mesh::default(), &fs, [0.0, 0.0, 1.0], 45.0, 0.05);
         assert!(overhang.regions.is_empty());
         assert_eq!(overhang.total_down_area, 0.0);
         assert_eq!(overhang.worst_angle, None);

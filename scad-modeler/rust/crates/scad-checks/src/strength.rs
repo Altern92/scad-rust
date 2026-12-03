@@ -16,7 +16,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-extra: &[("none", 2)],
+    extra: &[("none", 2)],
 };
 
 fn minus(a: Point, b: Point) -> Point {
@@ -905,7 +905,12 @@ fn measure(
 }
 
 pub fn run(project: &Path, fasteners: &Path, loads: &Path, paths: &[PathBuf]) -> Outcome {
-    run_positioned(project, fasteners, loads, (!paths.is_empty()).then_some(paths))
+    run_positioned(
+        project,
+        fasteners,
+        loads,
+        (!paths.is_empty()).then_some(paths),
+    )
 }
 
 pub(crate) fn run_positioned(

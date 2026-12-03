@@ -255,14 +255,13 @@ pub(super) fn analyze(
             && worst
                 .as_ref()
                 .is_none_or(|current| free_area > current.area)
+            && let Some(center) = center
         {
-            if let Some(center) = center {
-                worst = Some(LayerFailure {
-                    area: free_area,
-                    height,
-                    center,
-                });
-            }
+            worst = Some(LayerFailure {
+                area: free_area,
+                height,
+                center,
+            });
         }
         // The next layer buffers this outline again. Remove sub-resolution
         // corners so repeated buffers cannot keep subdividing the same arcs.

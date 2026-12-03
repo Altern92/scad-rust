@@ -281,6 +281,10 @@ pub fn run(
     )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "These independent contract and solver inputs mirror the call-site data model."
+)]
 pub fn run_with_options(
     project: &Path,
     declaration: &Path,
@@ -326,6 +330,10 @@ pub(crate) fn run_with_artifacts(
     )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "These independent contract and solver inputs mirror the call-site data model."
+)]
 fn run_internal(
     project: &Path,
     declaration: &Path,
@@ -513,10 +521,10 @@ fn run_internal(
         let rendered_dims = rendered_dimensions(spec, &drawing_dims, &hole_decls);
         let mut rendered_labels = labels.clone();
         for (key, _) in &rendered_dims {
-            if !rendered_labels.contains_key(key) {
-                if let Some(alias) = key.split('+').next().and_then(|k| labels.get(k)) {
-                    rendered_labels.insert(key.clone(), alias.clone());
-                }
+            if !rendered_labels.contains_key(key)
+                && let Some(alias) = key.split('+').next().and_then(|k| labels.get(k))
+            {
+                rendered_labels.insert(key.clone(), alias.clone());
             }
         }
         let outdir = build.join("drawings");
@@ -1597,8 +1605,7 @@ fn read_svg_dims(path: &Path) -> Result<BTreeMap<String, String>, String> {
 
 fn read_dxf_dims(path: &Path) -> Result<BTreeMap<String, String>, String> {
     let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let text = decode_dxf_text(&bytes)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = decode_dxf_text(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let mut out = BTreeMap::new();
     let mut i = 0;
@@ -1641,19 +1648,30 @@ fn decode_dxf_text(bytes: &[u8]) -> Result<String, String> {
 
     // DXF group codes and the $DWGCODEPAGE header value are ASCII, even when
     // text entities use a legacy single-byte encoding.
-    let lines = bytes.split(|&b| b == b'\n').map(|line| {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        let start = line.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(line.len());
-        let end = line.iter().rposition(|b| !b.is_ascii_whitespace()).map_or(start, |i| i + 1);
-        &line[start..end]
-    }).collect::<Vec<_>>();
+    let lines = bytes
+        .split(|&b| b == b'\n')
+        .map(|line| {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let start = line
+                .iter()
+                .position(|b| !b.is_ascii_whitespace())
+                .unwrap_or(line.len());
+            let end = line
+                .iter()
+                .rposition(|b| !b.is_ascii_whitespace())
+                .map_or(start, |i| i + 1);
+            &line[start..end]
+        })
+        .collect::<Vec<_>>();
     let codepage = lines.windows(4).find_map(|window| {
         (window[0] == b"9" && window[1] == b"$DWGCODEPAGE" && window[2] == b"3")
             .then(|| std::str::from_utf8(window[3]).ok())
             .flatten()
     });
     match codepage.map(str::to_ascii_uppercase).as_deref() {
-        Some("UTF-8") | None => Err("DXF text is not valid UTF-8 and has no supported $DWGCODEPAGE".into()),
+        Some("UTF-8") | None => {
+            Err("DXF text is not valid UTF-8 and has no supported $DWGCODEPAGE".into())
+        }
         Some("ANSI_1252") => Ok(decode_windows_1252(bytes)),
         Some(other) => Err(format!("unsupported DXF $DWGCODEPAGE {other:?}")),
     }
@@ -1662,15 +1680,18 @@ fn decode_dxf_text(bytes: &[u8]) -> Result<String, String> {
 fn decode_windows_1252(bytes: &[u8]) -> String {
     const C1: [char; 32] = [
         '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}',
-        '\u{2021}', '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}',
-        '\u{17d}', '\u{8f}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}',
-        '\u{2022}', '\u{2013}', '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}',
-        '\u{153}', '\u{9d}', '\u{17e}', '\u{178}',
+        '\u{2021}', '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}',
+        '\u{8f}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}',
+        '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}', '\u{17e}',
+        '\u{178}',
     ];
-    bytes.iter().map(|&byte| match byte {
-        0x80..=0x9f => C1[(byte - 0x80) as usize],
-        _ => char::from(byte),
-    }).collect()
+    bytes
+        .iter()
+        .map(|&byte| match byte {
+            0x80..=0x9f => C1[(byte - 0x80) as usize],
+            _ => char::from(byte),
+        })
+        .collect()
 }
 
 fn projected(mesh: &scad_mesh::Mesh, h: usize, v: usize) -> MultiPolygon<f64> {
@@ -1889,6 +1910,10 @@ fn append_dxf_polyline(dxf: &mut String, layer: &str, points: &[(f64, f64)]) {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "These independent contract and solver inputs mirror the call-site data model."
+)]
 fn make_orthographic(
     part: &str,
     mesh: &scad_mesh::Mesh,
@@ -2022,11 +2047,7 @@ fn make_orthographic(
             let r = hole.diameter / 2.0;
             let top = hi[2] - 0.1;
             for (layer, hcenter, xbase) in [("FRONT", probe[0], 40.0), ("SIDE", probe[1], 360.0)] {
-                let (x0, x1) = if layer == "FRONT" {
-                    (xbase + hcenter - r, xbase + hcenter + r)
-                } else {
-                    (xbase + hcenter - r, xbase + hcenter + r)
-                };
+                let (x0, x1) = (xbase + hcenter - r, xbase + hcenter + r);
                 let y0 = 420.0 - front_y + bottom;
                 let y1 = 420.0 - front_y + top;
                 for x in [x0, x1] {
@@ -2341,9 +2362,9 @@ fn make_orthographic(
                 .filter(|r| r.len() >= 4)
                 .collect::<Vec<_>>();
             if !rings.is_empty() {
-                svg.push_str(&format!(
-                    "<g fill=\"#ddd\" fill-rule=\"evenodd\" stroke=\"black\" stroke-width=\"1.2\">"
-                ));
+                svg.push_str(
+                    "<g fill=\"#ddd\" fill-rule=\"evenodd\" stroke=\"black\" stroke-width=\"1.2\">",
+                );
                 let mut section_path = String::new();
                 for ring in rings.iter() {
                     let mut path = String::new();
@@ -2385,7 +2406,7 @@ fn make_orthographic(
                         }
                     }
                     xs.sort_by(f64::total_cmp);
-                    for pair in xs.chunks_exact(2) {
+                    for pair in xs.as_chunks::<2>().0 {
                         let x0 = pair[0];
                         let x1 = pair[1];
                         let y0 = c - x0;
@@ -2653,7 +2674,11 @@ fn section_runs(
         }
     }
     hits.sort_by(f64::total_cmp);
-    hits.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+    hits.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| (p[0], p[1]))
+        .collect()
 }
 
 #[cfg(test)]
@@ -2687,10 +2712,7 @@ mod tests {
         assert!(decode_dxf_text(b"AutoCAD Binary DXF\r\n\x1a\0payload").is_err());
     }
     use scad_core::Verdict;
-    use std::{
-        fs,
-        path::PathBuf,
-    };
+    use std::{fs, path::PathBuf};
 
     #[test]
     fn linked_stackup_nominal_must_match_verified_drawing_dimension() {

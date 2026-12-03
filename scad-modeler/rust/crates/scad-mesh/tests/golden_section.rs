@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::{env, fs, io, path::PathBuf, process::Command};
 
 use scad_mesh::{Point, load};

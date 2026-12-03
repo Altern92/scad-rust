@@ -52,6 +52,10 @@ jobs:
           ref: 8bf2408c2a5f5e10abfac93f9fb00d01739618ca
           path: .ci-openscad-libraries/BOSL2
           persist-credentials: false
+      - name: Check Rust formatting
+        run: cargo fmt --all --check --manifest-path scad-modeler/rust/Cargo.toml
+      - name: Run Clippy gates
+        run: cargo clippy --workspace --all-targets --release --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
       - name: Run locked workspace tests
         run: xvfb-run -a cargo test --workspace --locked --manifest-path scad-modeler/rust/Cargo.toml
       - name: Check CLI release build

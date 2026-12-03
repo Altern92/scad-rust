@@ -16,13 +16,14 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 use truck_meshalgo::tessellation::{MeshedShape, RobustMeshableShape};
-use truck_modeling::{builder, Edge, Point3, Solid, Vector3, Vertex, Wire};
+use truck_modeling::{Edge, Point3, Solid, Vector3, Vertex, Wire, builder};
 use truck_stepio::{
-    out::{CompleteStepDisplay, StepHeaderDescriptor, StepModels},
     r#in::{
+        Table,
         alias::{Conic2D, Conic3D, Curve2D, Curve3D, ElementarySurface, Surface as StepSurface},
-        ruststep, Table,
+        ruststep,
     },
+    out::{CompleteStepDisplay, StepHeaderDescriptor, StepModels},
 };
 use truck_topology::compress::CompressedShell;
 
@@ -347,20 +348,22 @@ fn load_step_solids(source: &str) -> Result<(bool, Vec<ImportedSolid>), String> 
                     .iter()
                     .copied()
                     .find(|candidate| candidate != child_id && references.contains(candidate));
-                if records
-                    .iter()
-                    .any(|record| record.name == "REPRESENTATION_RELATIONSHIP")
-                    && references.contains(child_id)
-                    && parent_id.is_some()
-                {
-                    assembly_roots.insert(parent_id.unwrap());
+                if let Some(parent_id) = parent_id.filter(|_| {
+                    records
+                        .iter()
+                        .any(|record| record.name == "REPRESENTATION_RELATIONSHIP")
+                        && references.contains(child_id)
+                }) {
+                    assembly_roots.insert(parent_id);
                     let transform_id = records.iter()
                         .filter(|record| record.name == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
                         .flat_map(|record| referenced_entities(&record.parameter))
                         .next()
                         .ok_or_else(|| format!("STEP assembly relationship for child #{child_id} has no explicit transform"))?;
                     if relationship.replace(transform_id).is_some() {
-                        return Err(format!("STEP child representation #{child_id} has duplicate root relationships"));
+                        return Err(format!(
+                            "STEP child representation #{child_id} has duplicate root relationships"
+                        ));
                     }
                 }
             }
@@ -382,7 +385,10 @@ fn load_step_solids(source: &str) -> Result<(bool, Vec<ImportedSolid>), String> 
                 .filter(|id| root_shells.contains_key(id))
                 .collect::<Vec<_>>();
             if child_roots.len() != 1 {
-                return Err(format!("STEP assembly child #{child_id} must reference exactly one manifold solid; found {}", child_roots.len()));
+                return Err(format!(
+                    "STEP assembly child #{child_id} must reference exactly one manifold solid; found {}",
+                    child_roots.len()
+                ));
             }
             components.push((child_roots[0], transform));
         }
@@ -951,7 +957,9 @@ pub fn import_step_stl(input: &Path, output: &Path) -> io::Result<()> {
         )
     })?;
     let result = (|| {
-        let mut file = staging_file.expect("reserved staging file");
+        let Some(mut file) = staging_file.take() else {
+            return Err(io::Error::other("reserved STL staging file disappeared"));
+        };
         scad_mesh::write_stl(&mut file, &mesh)?;
         file.flush()?;
         file.sync_all()?;
@@ -1123,8 +1131,7 @@ mod tests {
         let vertex = builder::vertex(Point3::new(origin[0], origin[1], origin[2]));
         let edge = builder::tsweep(&vertex, Vector3::unit_x() * size[0]);
         let face = builder::tsweep(&edge, Vector3::unit_y() * size[1]);
-        let solid = builder::tsweep(&face, Vector3::unit_z() * size[2]);
-        solid
+        builder::tsweep(&face, Vector3::unit_z() * size[2])
     }
 
     #[test]

@@ -352,7 +352,7 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
                     difference < -tolerance && difference + delta >= -tolerance;
                 let crosses_from_inside =
                     difference.abs() <= tolerance && difference.abs() + delta > tolerance;
-                (crosses_from_below || crosses_from_inside).then(|| (delta, difference + delta))
+                (crosses_from_below || crosses_from_inside).then_some((delta, difference + delta))
             })
         } else {
             None
