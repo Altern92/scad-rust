@@ -32,23 +32,26 @@ fn material_section(mesh: &Mesh, z: f64) -> Result<MultiPolygon, String> {
 }
 
 fn near_rect(a: Rect, b: Rect) -> bool {
-    [a.min(), a.max()].iter().zip([b.min(), b.max()]).all(|(a, b)| {
-        (a.x - b.x).abs() <= 1e-5 && (a.y - b.y).abs() <= 1e-5
-    })
+    [a.min(), a.max()]
+        .iter()
+        .zip([b.min(), b.max()])
+        .all(|(a, b)| (a.x - b.x).abs() <= 1e-5 && (a.y - b.y).abs() <= 1e-5)
 }
 
 fn circular(section: &Polygon, center: PlanePoint, radius: f64) -> bool {
-    radius > 0.0 && section.interiors().is_empty()
-        && section.exterior().points().all(|point| {
-            (Euclidean.distance(point, center) - radius).abs() < ROUNDNESS * radius
-        })
+    radius > 0.0
+        && section.interiors().is_empty()
+        && section
+            .exterior()
+            .points()
+            .all(|point| (Euclidean.distance(point, center) - radius).abs() < ROUNDNESS * radius)
 }
 
 fn buffer(region: &MultiPolygon, radius: f64) -> MultiPolygon {
     use geo::algorithm::buffer::{BufferStyle, LineJoin};
-    region.buffer_with_style(BufferStyle::new(radius).line_join(LineJoin::Round(
-        std::f64::consts::FRAC_PI_2 / 64.0,
-    )))
+    region.buffer_with_style(
+        BufferStyle::new(radius).line_join(LineJoin::Round(std::f64::consts::FRAC_PI_2 / 64.0)),
+    )
 }
 
 pub(super) fn measure(
@@ -58,19 +61,27 @@ pub(super) fn measure(
     reach: f64,
     hole_ratio: f64,
 ) -> Result<(Vec<String>, Vec<String>, bool), String> {
-    let reference = if axis[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let reference = if axis[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     let x = super::cnc::cross(axis, reference);
     let x_length = super::cnc::norm(x);
     let x = x.map(|component| component / x_length);
     let y = super::cnc::cross(axis, x);
     let mesh = Mesh {
-        vertices: mesh.vertices.iter().map(|point| {
-            [x, y, axis].map(|basis| super::cnc::dot(*point, basis))
-        }).collect(),
+        vertices: mesh
+            .vertices
+            .iter()
+            .map(|point| [x, y, axis].map(|basis| super::cnc::dot(*point, basis)))
+            .collect(),
         faces: mesh.faces.clone(),
     };
     let [minimum, maximum] = mesh.metrics().bounds.ok_or("mesh has no bounds")?;
-    let mut levels: Vec<_> = mesh.vertices.iter()
+    let mut levels: Vec<_> = mesh
+        .vertices
+        .iter()
         .map(|point| (point[2] * 10000.0).round_ties_even() / 10000.0)
         .collect();
     levels.sort_by(f64::total_cmp);
@@ -89,7 +100,10 @@ pub(super) fn measure(
             .collect();
     }
     let pad = 4.0 * radius + 1.0;
-    let border = Rect::new((minimum[0] - pad, minimum[1] - pad), (maximum[0] + pad, maximum[1] + pad));
+    let border = Rect::new(
+        (minimum[0] - pad, minimum[1] - pad),
+        (maximum[0] + pad, maximum[1] + pad),
+    );
     let mut accessible = MultiPolygon::new(vec![border.to_polygon()]);
     let mut holes: Vec<Hole> = Vec::new();
     let mut pockets = None::<(f64, PlanePoint)>;
@@ -102,10 +116,15 @@ pub(super) fn measure(
         let mut holes_in_slice = Vec::new();
 
         for region in &accessible.0 {
-            if region.bounding_rect().is_some_and(|bounds| near_rect(bounds, border)) {
+            if region
+                .bounding_rect()
+                .is_some_and(|bounds| near_rect(bounds, border))
+            {
                 continue;
             }
-            let Some(center) = region.centroid() else { continue };
+            let Some(center) = region.centroid() else {
+                continue;
+            };
             let r = (region.unsigned_area() / std::f64::consts::PI).sqrt();
             if circular(region, center, r) {
                 holes_in_slice.push(region.clone());
@@ -115,7 +134,12 @@ pub(super) fn measure(
                 }) {
                     hole.bottom = lo;
                 } else {
-                    holes.push(Hole { center, diameter: 2.0 * r, entry: hi, bottom: lo });
+                    holes.push(Hole {
+                        center,
+                        diameter: 2.0 * r,
+                        entry: hi,
+                        bottom: lo,
+                    });
                 }
             } else if pockets.as_ref().is_none_or(|(depth, _)| top - lo > *depth) {
                 pockets = Some((top - lo, center));
@@ -125,7 +149,9 @@ pub(super) fn measure(
         let needed = accessible.difference(&MultiPolygon::new(holes_in_slice));
         let swept = buffer(&buffer(&needed, -radius), radius);
         if swept.0.is_empty() && !needed.0.is_empty() {
-            return Err(format!("tool-center offset produced no valid region at z {lo:.4}"));
+            return Err(format!(
+                "tool-center offset produced no valid region at z {lo:.4}"
+            ));
         }
         if material.0.is_empty() || swept.0.is_empty() {
             continue;
@@ -134,11 +160,15 @@ pub(super) fn measure(
             if Euclidean.distance(&remnant, &material) > 1e-5 {
                 continue;
             }
-            let distance = remnant.exterior().points()
+            let distance = remnant
+                .exterior()
+                .points()
                 .map(|point| Euclidean.distance(&point, &swept))
                 .fold(0.0, f64::max);
             if distance > CORNER_NOISE_MM
-                && corner.as_ref().is_none_or(|(maximum, ..)| distance > *maximum)
+                && corner
+                    .as_ref()
+                    .is_none_or(|(maximum, ..)| distance > *maximum)
                 && let Some(point) = remnant.interior_point()
             {
                 corner = Some((distance, point, lo, hi));
@@ -146,7 +176,10 @@ pub(super) fn measure(
         }
     }
 
-    let mut info = vec![format!("pocket depth {:.2}", pockets.map_or(0.0, |(depth, _)| depth))];
+    let mut info = vec![format!(
+        "pocket depth {:.2}",
+        pockets.map_or(0.0, |(depth, _)| depth)
+    )];
     let mut findings = Vec::new();
     if let Some((distance, at, lo, hi)) = corner {
         findings.push(format!(
@@ -154,7 +187,9 @@ pub(super) fn measure(
             at.x(), at.y(),
         ));
     }
-    if let Some((depth, at)) = pockets && depth > reach + 1e-9 {
+    if let Some((depth, at)) = pockets
+        && depth > reach + 1e-9
+    {
         findings.push(format!(
             "pocket depth {depth:.2} > tool reach {reach} at ({:.1}, {:.1}) -- Hint: make the pocket shallower, machine it from the other side, or declare a longer tool",
             at.x(), at.y(),
@@ -164,7 +199,9 @@ pub(super) fn measure(
         let depth = hole.entry - hole.bottom;
         let diameter = hole.diameter;
         let ratio = depth / diameter;
-        info.push(format!("hole d {diameter:.2} depth {depth:.2} ({ratio:.2} x d)"));
+        info.push(format!(
+            "hole d {diameter:.2} depth {depth:.2} ({ratio:.2} x d)"
+        ));
         if depth > hole_ratio * diameter + 1e-9 {
             findings.push(format!(
                 "hole d {diameter:.2} depth {depth:.2} = {ratio:.2} x d > {hole_ratio} at ({:.1}, {:.1}) -- Hint: shorten the hole, enlarge it, drill from both sides, or use the verified shop limit",
@@ -173,7 +210,10 @@ pub(super) fn measure(
         }
     }
     if sampled {
-        info.push("curved profile exceeds the exact section budget; some axial levels were sampled".into());
+        info.push(
+            "curved profile exceeds the exact section budget; some axial levels were sampled"
+                .into(),
+        );
     }
     Ok((info, findings, !sampled))
 }

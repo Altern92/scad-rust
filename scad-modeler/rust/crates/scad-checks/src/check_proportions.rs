@@ -8,7 +8,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-extra: &[("input", 1), ("none", 0)],
+    extra: &[("input", 1), ("none", 0)],
 };
 
 const TERM: &str = r"(x|y|z|w_[xy]@(?:0?\.[0-9]+|1(?:\.0*)?))";

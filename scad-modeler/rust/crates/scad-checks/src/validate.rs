@@ -4,8 +4,8 @@ use crate::{
     check_connectivity, check_features, check_fits, check_joint_graph, check_limits,
     check_param_context, check_plan, check_proportions, check_relations, check_sensitivity,
     check_service_envelope, check_silhouette, check_stackup, check_topology, collisions,
-    dimensions, env_gate, intake, margin_provenance, metal_dfm, metal_strength,
-    receipt_sign, scad_lint, scad_render::Scratch, strength, subfeature_overlap, validation_log,
+    dimensions, env_gate, intake, margin_provenance, metal_dfm, metal_strength, receipt_sign,
+    scad_lint, scad_render::Scratch, strength, subfeature_overlap, validation_log,
 };
 use regex::Regex;
 use scad_core::{ExitMap, Outcome, Verdict};
@@ -237,13 +237,12 @@ impl Validation<'_> {
         let project = self.project;
         let params = project.join("params.scad");
         if params.is_file() {
-            let result =
-                Scratch::new().and_then(|scratch| {
-                    let wrapper = scratch.join("preflight.scad");
-                    let include = params.to_string_lossy().replace('\\', "/");
-                    fs::write(&wrapper, format!("include <{include}>\ncube(1);\n"))?;
-                    Ok(self.render(&wrapper, &self.build.join(".analytic_check.stl"), &[]))
-                });
+            let result = Scratch::new().and_then(|scratch| {
+                let wrapper = scratch.join("preflight.scad");
+                let include = params.to_string_lossy().replace('\\', "/");
+                fs::write(&wrapper, format!("include <{include}>\ncube(1);\n"))?;
+                Ok(self.render(&wrapper, &self.build.join(".analytic_check.stl"), &[]))
+            });
             let status = if matches!(result, Ok(Rendered::Geometry)) {
                 Status::Pass
             } else {

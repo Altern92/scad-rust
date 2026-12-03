@@ -1,6 +1,6 @@
 //! Positioned fastener path, engagement, mounting, and host-hole checks.
 use scad_core::{ExitMap, Outcome, Verdict};
-use scad_mesh::{sampling, Containment, Mesh, Point};
+use scad_mesh::{Containment, Mesh, Point, sampling};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -533,9 +533,11 @@ mod tests {
             "d": 6, "pitch": 1, "length": 14, "nut_at": 8, "nut_h": 5
         });
         let (errors, _) = check_one(&bolt, &[], &Value::Null);
-        assert!(errors
-            .iter()
-            .any(|error| error.contains("1.0 mm past the nut < 2P")));
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("1.0 mm past the nut < 2P"))
+        );
         bolt["length"] = json!(15);
         let (errors, _) = check_one(&bolt, &[], &Value::Null);
         assert!(!errors.iter().any(|error| error.contains("past the nut")));

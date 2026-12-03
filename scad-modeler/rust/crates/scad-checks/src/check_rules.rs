@@ -1,4 +1,6 @@
-use crate::{bore_reachability, check_assumptions, check_plan, check_service_envelope, intake, validate};
+use crate::{
+    bore_reachability, check_assumptions, check_plan, check_service_envelope, intake, validate,
+};
 use glob::glob;
 use regex::Regex;
 use scad_core::{Outcome, Verdict};
@@ -664,12 +666,16 @@ mod tests {
         }
         let out = run_rules(rules, p.path(), Path::new("manifest"), p.path());
         assert_eq!(out.verdict, scad_core::Verdict::Fail);
-        assert!(out.lines.iter().any(|line| {
-            line.trim_start() == "| CHECK_RESULT sample=INCONCLUSIVE"
-        }));
-        assert!(!out.lines.iter().any(|line| {
-            super::is_gate_verdict_line(line.trim_start())
-        }));
+        assert!(
+            out.lines
+                .iter()
+                .any(|line| { line.trim_start() == "| CHECK_RESULT sample=INCONCLUSIVE" })
+        );
+        assert!(
+            !out.lines
+                .iter()
+                .any(|line| { super::is_gate_verdict_line(line.trim_start()) })
+        );
         for (name, _, status) in cases {
             assert!(
                 out.lines

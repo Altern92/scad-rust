@@ -16,13 +16,14 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 use truck_meshalgo::tessellation::{MeshedShape, RobustMeshableShape};
-use truck_modeling::{builder, Edge, Point3, Solid, Vector3, Vertex, Wire};
+use truck_modeling::{Edge, Point3, Solid, Vector3, Vertex, Wire, builder};
 use truck_stepio::{
-    out::{CompleteStepDisplay, StepHeaderDescriptor, StepModels},
     r#in::{
+        Table,
         alias::{Conic2D, Conic3D, Curve2D, Curve3D, ElementarySurface, Surface as StepSurface},
-        ruststep, Table,
+        ruststep,
     },
+    out::{CompleteStepDisplay, StepHeaderDescriptor, StepModels},
 };
 use truck_topology::compress::CompressedShell;
 
@@ -360,7 +361,9 @@ fn load_step_solids(source: &str) -> Result<(bool, Vec<ImportedSolid>), String> 
                         .next()
                         .ok_or_else(|| format!("STEP assembly relationship for child #{child_id} has no explicit transform"))?;
                     if relationship.replace(transform_id).is_some() {
-                        return Err(format!("STEP child representation #{child_id} has duplicate root relationships"));
+                        return Err(format!(
+                            "STEP child representation #{child_id} has duplicate root relationships"
+                        ));
                     }
                 }
             }
@@ -382,7 +385,10 @@ fn load_step_solids(source: &str) -> Result<(bool, Vec<ImportedSolid>), String> 
                 .filter(|id| root_shells.contains_key(id))
                 .collect::<Vec<_>>();
             if child_roots.len() != 1 {
-                return Err(format!("STEP assembly child #{child_id} must reference exactly one manifold solid; found {}", child_roots.len()));
+                return Err(format!(
+                    "STEP assembly child #{child_id} must reference exactly one manifold solid; found {}",
+                    child_roots.len()
+                ));
             }
             components.push((child_roots[0], transform));
         }

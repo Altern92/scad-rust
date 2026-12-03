@@ -2109,11 +2109,7 @@ mod behavior_declaration_tests {
     use scad_core::Verdict;
     use scad_mesh::{Mesh, boolean};
     use sha2::{Digest, Sha256};
-    use std::{
-        collections::BTreeSet,
-        env, fs,
-        path::PathBuf,
-    };
+    use std::{collections::BTreeSet, env, fs, path::PathBuf};
 
     fn temp_file(json: &str) -> PathBuf {
         let stamp = scad_core::unique_suffix();

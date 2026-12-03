@@ -330,7 +330,10 @@ pub(crate) fn run_with_assets(
             failures.push(format!("  - {} ({name}): material at {point} is too thin (ring only {solid} solid samples) -- likely a sliver, not a usable boss.", entry.name));
             "FAIL"
         } else if bare.is_some() || no_feature {
-            failures.push(format!("  - {} ({name}): material at {point} but no attachment feature there (see above).", entry.name));
+            failures.push(format!(
+                "  - {} ({name}): material at {point} but no attachment feature there (see above).",
+                entry.name
+            ));
             "FAIL"
         } else {
             "PASS"

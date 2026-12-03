@@ -16,7 +16,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-extra: &[("none", 2)],
+    extra: &[("none", 2)],
 };
 const SEL_DEG: f64 = 15.0;
 const TIE_MM: f64 = 0.01;
@@ -127,7 +127,10 @@ fn mesh(
     let path = match paths {
         Some(paths) => paths
             .iter()
-            .find(|path| path.file_name().is_some_and(|file| file == filename.as_str()))
+            .find(|path| {
+                path.file_name()
+                    .is_some_and(|file| file == filename.as_str())
+            })
             .cloned()
             .ok_or_else(|| format!("no positioned part '{name}' produced by this run"))?,
         None => pos.join(filename),

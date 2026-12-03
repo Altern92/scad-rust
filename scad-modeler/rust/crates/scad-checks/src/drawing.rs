@@ -1597,8 +1597,7 @@ fn read_svg_dims(path: &Path) -> Result<BTreeMap<String, String>, String> {
 
 fn read_dxf_dims(path: &Path) -> Result<BTreeMap<String, String>, String> {
     let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let text = decode_dxf_text(&bytes)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = decode_dxf_text(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let mut out = BTreeMap::new();
     let mut i = 0;
@@ -1641,19 +1640,30 @@ fn decode_dxf_text(bytes: &[u8]) -> Result<String, String> {
 
     // DXF group codes and the $DWGCODEPAGE header value are ASCII, even when
     // text entities use a legacy single-byte encoding.
-    let lines = bytes.split(|&b| b == b'\n').map(|line| {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        let start = line.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(line.len());
-        let end = line.iter().rposition(|b| !b.is_ascii_whitespace()).map_or(start, |i| i + 1);
-        &line[start..end]
-    }).collect::<Vec<_>>();
+    let lines = bytes
+        .split(|&b| b == b'\n')
+        .map(|line| {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let start = line
+                .iter()
+                .position(|b| !b.is_ascii_whitespace())
+                .unwrap_or(line.len());
+            let end = line
+                .iter()
+                .rposition(|b| !b.is_ascii_whitespace())
+                .map_or(start, |i| i + 1);
+            &line[start..end]
+        })
+        .collect::<Vec<_>>();
     let codepage = lines.windows(4).find_map(|window| {
         (window[0] == b"9" && window[1] == b"$DWGCODEPAGE" && window[2] == b"3")
             .then(|| std::str::from_utf8(window[3]).ok())
             .flatten()
     });
     match codepage.map(str::to_ascii_uppercase).as_deref() {
-        Some("UTF-8") | None => Err("DXF text is not valid UTF-8 and has no supported $DWGCODEPAGE".into()),
+        Some("UTF-8") | None => {
+            Err("DXF text is not valid UTF-8 and has no supported $DWGCODEPAGE".into())
+        }
         Some("ANSI_1252") => Ok(decode_windows_1252(bytes)),
         Some(other) => Err(format!("unsupported DXF $DWGCODEPAGE {other:?}")),
     }
@@ -1662,15 +1672,18 @@ fn decode_dxf_text(bytes: &[u8]) -> Result<String, String> {
 fn decode_windows_1252(bytes: &[u8]) -> String {
     const C1: [char; 32] = [
         '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}',
-        '\u{2021}', '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}',
-        '\u{17d}', '\u{8f}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}',
-        '\u{2022}', '\u{2013}', '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}',
-        '\u{153}', '\u{9d}', '\u{17e}', '\u{178}',
+        '\u{2021}', '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}',
+        '\u{8f}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}',
+        '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}', '\u{17e}',
+        '\u{178}',
     ];
-    bytes.iter().map(|&byte| match byte {
-        0x80..=0x9f => C1[(byte - 0x80) as usize],
-        _ => char::from(byte),
-    }).collect()
+    bytes
+        .iter()
+        .map(|&byte| match byte {
+            0x80..=0x9f => C1[(byte - 0x80) as usize],
+            _ => char::from(byte),
+        })
+        .collect()
 }
 
 fn projected(mesh: &scad_mesh::Mesh, h: usize, v: usize) -> MultiPolygon<f64> {
@@ -2687,10 +2700,7 @@ mod tests {
         assert!(decode_dxf_text(b"AutoCAD Binary DXF\r\n\x1a\0payload").is_err());
     }
     use scad_core::Verdict;
-    use std::{
-        fs,
-        path::PathBuf,
-    };
+    use std::{fs, path::PathBuf};
 
     #[test]
     fn linked_stackup_nominal_must_match_verified_drawing_dimension() {
