@@ -91,7 +91,7 @@ pub(crate) fn containing_contour(
     Ok((polygon, depth))
 }
 
-fn measure(mesh: &Mesh, hole: &Hole) -> Result<[f64; 4], &'static str> {
+fn measure(mesh: &Mesh, hole: &Hole) -> Result<[f64; 3], &'static str> {
     let mut normal = [0.0; 3];
     normal[hole.axis] = 1.0;
     let axis = match hole.axis {
@@ -126,12 +126,10 @@ fn measure(mesh: &Mesh, hole: &Hole) -> Result<[f64; 4], &'static str> {
     }
     let center = polygon.centroid();
     let offset = (center[0] - probe[0]).hypot(center[1] - probe[1]);
-    let facets = regular_section_facets(mesh, hole.xyz, hole.axis);
     Ok([
         2.0 * polygon.edge_distance(center),
         2.0 * polygon.farthest_vertex_distance(center),
         offset,
-        facets as f64,
     ])
 }
 
@@ -328,7 +326,7 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
     let mut inconclusive = Vec::new();
     for hole in &holes {
         let label = hole.label(scad);
-        let [flats, corners, offset, facet_count] = match measure(mesh, hole) {
+        let [flats, corners, offset] = match measure(mesh, hole) {
             Ok(values) => values,
             Err(reason) => {
                 unmeasured.push(format!("  - {label}: {reason}"));
@@ -345,30 +343,7 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
             ));
             continue;
         }
-        let delta = (facet_count >= 8.0).then(|| facet_delta(flats, facet_count as usize));
-        let facet_ambiguous = if offset <= tolerance {
-            delta.and_then(|delta| {
-                let crosses_from_below =
-                    difference < -tolerance && difference + delta >= -tolerance;
-                let crosses_from_inside =
-                    difference.abs() <= tolerance && difference.abs() + delta > tolerance;
-                (crosses_from_below || crosses_from_inside).then_some((delta, difference + delta))
-            })
-        } else {
-            None
-        };
-        let is_ambiguous = facet_ambiguous.is_some();
-        if let Some((delta, opposite_error)) = facet_ambiguous {
-            let target = (tolerance * 0.05).max(f64::EPSILON);
-            let needed_fn = required_fn(flats, target);
-            let low = difference.abs().min(opposite_error.abs());
-            let high = difference.abs().max(opposite_error.abs());
-            inconclusive.push(format!(
-                "INCONCLUSIVE: {label}: facet error interval {low:.4}..{high:.4} mm straddles tolerance {:.4} mm (ΔD={delta:.4}); render with $fn >= {needed_fn} and recheck",
-                tolerance
-            ));
-        }
-        if (difference.abs() > tolerance && !is_ambiguous) || offset > tolerance {
+        if difference.abs() > tolerance || offset > tolerance {
             let off_note = if offset > tolerance {
                 format!("; axis offset {offset:.3} mm > tol {tolerance:.3} mm")
             } else {
@@ -447,8 +422,7 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
                         line: hole.line,
                     };
                     sample.xyz[hole.axis] += offset;
-                    let Ok([sample_flats, sample_corners, sample_offset, _]) =
-                        measure(mesh, &sample)
+                    let Ok([sample_flats, sample_corners, sample_offset]) = measure(mesh, &sample)
                     else {
                         failures.push(format!("  - {label}: depth section at offset {offset:.3} mm could not be measured"));
                         break;
@@ -465,13 +439,11 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
                     continue;
                 }
             }
-            if !is_ambiguous {
-                stdout.push(format!(
-                    "  OK: {label} -- across-flats {flats:.3} mm (across corners {corners:.3} mm{})",
-                    hole.depth
-                        .map_or(String::new(), |depth| format!(", depth {depth} mm"))
-                ));
-            }
+            stdout.push(format!(
+                "  OK: {label} -- across-flats {flats:.3} mm (across corners {corners:.3} mm{})",
+                hole.depth
+                    .map_or(String::new(), |depth| format!(", depth {depth} mm"))
+            ));
         }
     }
     if !unmeasured.is_empty() {
@@ -504,16 +476,74 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    fn polygon_hole_mesh(inner_diameter: f64, facets: usize) -> Mesh {
+        let mut vertices = Vec::new();
+        for z in [0.0, 10.0] {
+            for radius in [10.0, inner_diameter / 2.0] {
+                for index in 0..facets {
+                    let angle = std::f64::consts::TAU * index as f64 / facets as f64;
+                    vertices.push([radius * angle.cos(), radius * angle.sin(), z]);
+                }
+            }
+        }
+        let mut faces = Vec::new();
+        for ring in 0..2 {
+            for index in 0..facets {
+                let next = (index + 1) % facets;
+                let a = (ring * facets + index) as u32;
+                let b = (ring * facets + next) as u32;
+                let c = ((2 + ring) * facets + index) as u32;
+                let d = ((2 + ring) * facets + next) as u32;
+                faces.extend([[a, b, d], [a, d, c]]);
+            }
+        }
+        Mesh { vertices, faces }
+    }
+
+    fn check_hole(inner_diameter: f64, facets: usize, expected: f64) -> Outcome {
+        let path = std::env::temp_dir().join(format!(
+            "scad-features-polygon-{}-{facets}-{}.scad",
+            std::process::id(),
+            inner_diameter.to_bits()
+        ));
+        let stl = std::env::temp_dir().join(format!(
+            "scad-features-polygon-{}-{facets}-{}.stl",
+            std::process::id(),
+            inner_diameter.to_bits()
+        ));
+        fs::write(&stl, "").unwrap();
+        fs::write(
+            &path,
+            format!("// EXPECTED_HOLE: [0, 0, 5, Z, {expected}]\n"),
+        )
+        .unwrap();
+        let result = run_with_mesh(
+            &stl,
+            &path,
+            0.05,
+            &polygon_hole_mesh(inner_diameter, facets),
+        );
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(stl);
+        result
+    }
+
     #[test]
-    fn facet_interval_reports_analytic_circle_error_and_resolution() {
-        let d = 10.0;
-        let n = 32;
-        let delta = facet_delta(d, n);
-        assert!((delta - 10.0 * (1.0 - (std::f64::consts::PI / 32.0).cos())).abs() < 1e-12);
-        let needed = required_fn(d, 0.02);
-        assert!(facet_delta(d, needed) <= 0.02);
-        assert!(facet_delta(d, needed - 1) > 0.02);
-        assert_eq!(required_fn(d, 0.0), 512);
+    fn coarse_fn8_hole_fails_with_inscribed_polygon_hint() {
+        let result = check_hole(8.0, 8, 8.0);
+        assert!(matches!(result.verdict, Verdict::Fail), "{result:?}");
+        assert!(
+            result.lines.iter().any(|line| line.contains("across-flats")
+                && line.contains("inscribed-polygon undersizing")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn fine_polygon_hole_within_tolerance_passes() {
+        let diameter = 10.0 / (std::f64::consts::PI / 128.0).cos();
+        let result = check_hole(diameter, 128, 10.0);
+        assert!(matches!(result.verdict, Verdict::Pass), "{result:?}");
     }
 
     #[test]
