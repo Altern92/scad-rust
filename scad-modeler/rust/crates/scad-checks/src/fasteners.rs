@@ -1193,8 +1193,10 @@ pub fn run(project: &Path, fasteners_path: &Path, stls: &[PathBuf]) -> Outcome {
             ));
         }
     }
-    let refpath =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../references/inserts.json");
+    let Some(skill_root) = crate::strength::skill_root() else {
+        return usage("cannot locate the skill's references/inserts.json");
+    };
+    let refpath = skill_root.join("references/inserts.json");
     let inserts = match read_json(&refpath) {
         Ok(v) => v,
         Err(e) => return usage(e),

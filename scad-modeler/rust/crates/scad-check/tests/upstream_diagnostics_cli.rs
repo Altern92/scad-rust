@@ -258,6 +258,36 @@ fn relations_coplanar_failure_names_the_part_to_move_and_measured_offset() {
 }
 
 #[test]
+fn fasteners_load_the_catalog_next_to_the_installed_binary() {
+    let scratch = Scratch::new("packaged-fasteners");
+    let bin = scratch.0.join("bin");
+    let references = scratch.0.join("references");
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir(&references).unwrap();
+    fs::write(references.join("materials.json"), "{}").unwrap();
+    fs::write(references.join("inserts.json"), r#"{"test-insert":{}}"#).unwrap();
+    let original = PathBuf::from(env!("CARGO_BIN_EXE_scad-check"));
+    let binary = bin.join(original.file_name().unwrap());
+    fs::copy(original, &binary).unwrap();
+    let declarations = scratch.0.join("fasteners.json");
+    fs::write(
+        &declarations,
+        r#"[{"name":"bolt","start":[0,0,0],"axis":[0,0,1],"d":3,"length":10,"insert":"M3"}]"#,
+    )
+    .unwrap();
+    let output = Command::new(binary)
+        .env_remove("SCAD_MODELER_SKILL_ROOT")
+        .current_dir(&scratch.0)
+        .args(["check-fasteners", "--fasteners"])
+        .arg(declarations)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(4), "{stderr}");
+    assert!(stderr.contains("test-insert"), "{stderr}");
+}
+
+#[test]
 fn fasteners_nut_protrusion_diagnostic_is_tied_to_subject_measurements_and_hint() {
     let Some(openscad) = env::var_os("OPENSCAD") else {
         return;
