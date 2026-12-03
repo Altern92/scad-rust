@@ -18,7 +18,7 @@ glob.workspace = true
 geo = { version = "=0.32.0", default-features = false }
 serde_json.workspace = true
 jsonschema.workspace = true
-image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tiff", "webp"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tiff", "webp", "pnm"] }
 truck-stepio = "=0.3.0"
 truck-meshalgo = "=0.4.0"
 truck-modeling = "=0.6.0"

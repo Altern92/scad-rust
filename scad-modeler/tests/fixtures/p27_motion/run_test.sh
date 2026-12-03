@@ -19,7 +19,7 @@ run c0.json arm2.stl pin.stl far.stl; [ $r -eq 0 ] || { echo "baseline: hinge at
 run c3.json arm2.stl pin.stl far.stl; [ $r -ne 0 ] || { echo "AC-4b: declared hinge silently exempt from 0.3 mm: $o" >&2; fail=1; }
 sed 's/"min_clearance_mm": 0.3/"min_clearance_mm": 0.0/' c3.json > c3own.json
 run c3own.json arm2.stl pin.stl far.stl; [ $r -eq 0 ] || { echo "AC-4: hinge with its own min_clearance 0 failed (rc $r): $o" >&2; fail=1; }
-sed 's/"min_clearance_mm": 0.3/"min_clearance_mm": 500/' c3own.json > c500.json
+printf '%s\n' '{"static":["pin","far"],"contacts":[{"pair":["pin","arm"],"joint_type":"hinge","expected_interference_mm":[0,0.1],"derivation":"line-to-line pin","min_clearance_mm":0.0}],"motion":[{"id":"swing","range_deg":[0,90],"step_deg":5,"min_clearance_mm":500,"drivers":[{"part":"arm2","type":"revolute","axis":[0,0,1],"origin":[0,0,0],"ratio":1}]}]}' > c500.json
 run c500.json arm2.stl pin.stl far.stl; [ $r -ne 0 ] || { echo "AC-4: undeclared pair escaped min_clearance: $o" >&2; fail=1; }
 cp m3_gear.stl gear.stl; cp m3_post.stl post3.stl; sed 's/"post"/"post3"/' m3_t.json > t.json
 run t.json gear.stl post3.stl; [ $r -ne 0 ] || { echo "AC-5: teeth shortcut on an asymmetric part passed: $o" >&2; fail=1; }

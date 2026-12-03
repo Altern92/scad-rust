@@ -28,6 +28,6 @@ never silently omit one. `TBD` on something safety-relevant should also be a
 | Mounting / boundary conditions (how it's constrained, preload, lubrication) | |
 | Assumed lifetime (hours/cycles/years before expected replacement) | |
 
-`scripts/check_service_envelope.py` only checks that this file exists and no
+`scad-check check-service-envelope --envelope service_envelope.md` only checks that this file exists and no
 field was left blank (a filled-in `TBD` still counts, silence doesn't) — it
 cannot and does not check whether the declared conditions are correct.

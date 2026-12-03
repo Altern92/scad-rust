@@ -7,7 +7,7 @@ src="$out/relations.scad"
 cat > "$src" <<'SCAD'
 $fn=64;
 part=is_undef(part)?"":part;
-arm() { translate([10,0,0]) union() { translate([10,5,2.5]) cube([20,10,5],center=true); translate([2.5,5,10]) cube([5,10,20],center=true); } }
+module arm() { translate([10,0,0]) union() { translate([10,5,2.5]) cube([20,10,5],center=true); translate([2.5,5,10]) cube([5,10,20],center=true); } }
 if(part=="base") difference(){translate([-20,-20,0]) cube([40,40,20]); translate([-15,-15,17]) cube([30,30,4]);}
 if(part=="lid_ok") translate([-14.8,-14.8,17]) cube([29.6,29.6,3]);
 if(part=="lid_proud") translate([-14.8,-14.8,17.3]) cube([29.6,29.6,3]);

@@ -45,7 +45,7 @@ bad() {
         notol) printf '%s\n' '{"chains":[{"name":"bad","links":[{"name":"a","nominal_mm":10,"sign":1}]}]}' ;;
         sign) printf '%s\n' '{"chains":[{"name":"bad","links":[{"name":"a","nominal_mm":10,"sign":2,"tol_mm":0.1}]}]}' ;;
         iso) printf '%s\n' '{"chains":[{"name":"bad","links":[{"name":"a","nominal_mm":10,"sign":1,"iso":"Z9"}]}]}' ;;
-        two) printf '%s\n' '{"chains":[{"name":"bad","links":[{"name":"a","nominal_mm":10,"sign":1,"dev_mm":[0,1]}]}]}' ;;
+        two) printf '%s\n' '{"chains":[{"name":"bad","links":[{"name":"a","nominal_mm":10,"sign":1,"tol_mm":0.1,"dev_mm":[0,1]}]}]}' ;;
     esac > "$t/stackup.json.bad"
     "$SCAD_CHECK_BIN" "$C" --project-dir "$t" --stackup stackup.json.bad >/dev/null 2>&1; echo $?
 }

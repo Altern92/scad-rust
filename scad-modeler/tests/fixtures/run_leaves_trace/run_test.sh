@@ -46,7 +46,7 @@ grep -Eq "\"verdict\"[[:space:]]*:[[:space:]]*\"$want\"" "$state" || {
     echo "state verdict disagrees with exit code $code" >&2; rm -rf "$proj"; exit 1; }
 grep -Eq '"[^" ]+"[[:space:]]*:[[:space:]]*"[0-9a-f]{64}"' "$state" || {
     echo "no 64-character source digest recorded" >&2; rm -rf "$proj"; exit 1; }
-awk '/"coverage"[[:space:]]*:/ { in_cov=1; next } in_cov && /}/ { in_cov=0 } in_cov { for (i=1;i<=NF;i++) if ($i ~ /[1-9][0-9]*/) found=1 } END { exit !found }' "$state" || {
+grep -Eq '"(passed|failed|not_applicable|inconclusive|advisory)"[[:space:]]*:[[:space:]]*[1-9][0-9]*' "$state" || {
     echo "coverage is all zeros" >&2; rm -rf "$proj"; exit 1; }
 
 rm -rf "$proj"

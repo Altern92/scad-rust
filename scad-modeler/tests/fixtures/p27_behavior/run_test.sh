@@ -7,7 +7,7 @@ B="check-behavior"
 OPENSCAD=${OPENSCAD:-openscad}
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; cd "$tmp"
 fail=0
-mk() { printf 'translate([10,10,%s]) cube([20,20,10]);\n' "$((15 + $1))" > servo.scad; "$OPENSCAD" --backend=Manifold -o servo.stl servo.scad >/dev/null 2>&1; }
+mk() { printf 'translate([0,0,%s]) cube([20,20,10]);\n' "$((10 + $1))" > servo.scad; "$OPENSCAD" --backend=Manifold -o servo.stl servo.scad >/dev/null 2>&1; }
 cat > assembly.scad <<'S'
 MODE = is_undef(MODE) ? "assembly" : MODE;
 PART = is_undef(PART) ? "" : PART;

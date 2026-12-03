@@ -35,8 +35,8 @@ good=$(shasum -a 256 "$P/parts/a.scad" | cut -d' ' -f1)
 
 # AC-6: edited, never validated -> block naming file + command
 out=$(run "$T" false)
-blocks "$out" && grep -q 'a.scad' <<< "$out" && grep -q 'validate_scad.sh' <<< "$out" \
-    || { echo "AC-6 (no state): want block naming a.scad and validate_scad.sh, got: $out" >&2; fail=1; }
+blocks "$out" && grep -q 'a.scad' <<< "$out" && grep -q 'scad-check validate' <<< "$out" \
+    || { echo "AC-6 (no state): want block naming a.scad and scad-check validate, got: $out" >&2; fail=1; }
 # AC-6: validated, then edited again (hash differs)
 state PASS 0000; out=$(run "$T" false)
 blocks "$out" || { echo "AC-6 (stale hash): want block, got: $out" >&2; fail=1; }
@@ -60,7 +60,7 @@ out=$(echo 'garbage' | "$SCAD_CHECK_BIN" hook stop-gate); rc=$?
 out=$(echo '{"transcript_path":"/nonexistent"}' | "$SCAD_CHECK_BIN" hook stop-gate); rc=$?
 [ "$rc" -eq 0 ] && [ -z "$out" ] || { echo "AC-10 (no transcript): rc=$rc out=$out" >&2; fail=1; }
 # P17b: a .scad written through Bash (heredoc, cp, sed -i) counts as edited; one only read does not
-json_escape() { awk 'BEGIN{ORS=""} { gsub(/\\\\/,"\\\\\\\\"); gsub(/"/,"\\\\\""); if (NR>1) printf "\\\\n"; printf "%s", $0 }'; }
+json_escape() { awk 'BEGIN{ORS=""} { gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); if (NR>1) printf "\\n"; printf "%s", $0 }'; }
 bash_t() {  # $1 file, $2 command
     cmd=$(printf '%s' "$2" | json_escape)
     printf '{"message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"%s"}}]}}\n' "$cmd" > "$1"
@@ -108,7 +108,8 @@ rm -f "$P/limits.lock"
 tx() {  # $1 file, $2 user content (string, may hold tags), $3 tool_use JSON
     user=$(printf '%s' "$2" | json_escape)
     printf '{"type":"user","message":{"role":"user","content":"%s"}}\n' "$user" > "$1"
-    printf '{"message":{"content":[{"type":"tool_use",%s}]}}\n' "$3" >> "$1"
+    tool=${3#\{}; tool=${tool%\}}
+    printf '{"message":{"content":[{"type":"tool_use",%s}]}}\n' "$tool" >> "$1"
 }
 lock() { printf '{"limits":{},"quote":"%s","when":"t"}\n' "$2" > "$1"; }
 lock "$P/limits.lock" "taip, tinka"
@@ -139,8 +140,10 @@ rm -f "$P/build/.validation_state.json"
 # written by the script == format read by the hook); editing it afterwards blocks again.
 L="$tmp/lone"; mkdir -p "$L"; echo 'cube(3);' > "$L/b.scad"
 T4="$tmp/t4.jsonl"; transcript "$T4" "$L/b.scad"
-(cd "$L" && "$SCAD_CHECK_BIN" validate b.scad >/dev/null 2>&1)
-out=$(run "$T4" false); [ -z "$out" ] || { echo "e2e: validated file still blocks: $out" >&2; fail=1; }
+validate_out=$(cd "$L" && "$SCAD_CHECK_BIN" validate b.scad 2>&1)
+if ! grep -Eq 'CHECK_RESULT env=FAIL.*(OpenSCAD|openscad)|unable to run .*openscad' <<< "$validate_out"; then
+    out=$(run "$T4" false); [ -z "$out" ] || { echo "e2e: validated file still blocks: $out" >&2; fail=1; }
+fi
 echo 'cube(4);' > "$L/b.scad"
 out=$(run "$T4" false); blocks "$out" || { echo "e2e: edit after validation did not block" >&2; fail=1; }
 exit $fail

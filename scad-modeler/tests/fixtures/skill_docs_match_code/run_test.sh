@@ -3,8 +3,10 @@
 # AC-13 proves the check can fail: a temp copy with a fake script, then a fake flag.
 set -uo pipefail
 SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-/Users/gytismiliauskas/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
-R="$(cd "$SCAD_MODELER_SCRIPTS/../.." && pwd)"
-C="$(pwd)/docs_match_code.sh"
+export SCAD_CHECK_BIN
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+R="$(cd "$here/../../../.." && pwd)"
+C="$here/docs_match_code.sh"
 sh "$C" "$R" || exit 1
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 copy() { mkdir -p "$1"; for s in openscad-cad scad-modeler openscad-organic insert-from-photo; do

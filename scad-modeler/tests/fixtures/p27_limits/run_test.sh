@@ -25,7 +25,7 @@ t() {
         range) sed 's/"range_deg": \[0, 90\]/"range_deg": [0, 1]/' "$file" > "$file.tmp" ;;
         teeth) sed 's/"ratio": -1.0/"ratio": -1.0, "teeth": 20/' "$file" > "$file.tmp" ;;
         ratio) sed 's/"ratio": -1.0/"ratio": -0.001/' "$file" > "$file.tmp" ;;
-        driver) sed 's/}, {"part": "b", "ratio": 1.0}//' "$file" > "$file.tmp" ;;
+        driver) printf '%s\n' '{"contacts":[{"pair":["a","b"],"joint_type":"touching"}],"motion":[{"id":"m","range_deg":[0,90],"step_deg":2,"drivers":[{"part":"a","axis":[0,0,1],"origin":[0,0,0],"ratio":-1.0}]}]}' > "$file.tmp" ;;
         axis) sed 's/"axis": \[0, 0, 1\]/"axis": [1, 0, 0]/' "$file" > "$file.tmp" ;;
         contact) sed 's/"pair": \["a", "b"\], "joint_type": "touching"/"pair": ["a", "b"], "joint_type": "touching"}, {"pair": ["a", "c"]/' "$file" > "$file.tmp" ;;
     esac

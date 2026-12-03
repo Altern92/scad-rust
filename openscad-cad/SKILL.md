@@ -103,7 +103,7 @@ reliable — warn the user about load-bearing threads at M3 or below.
 One validation path, from the part's directory (scripts live in the `scad-modeler` skill):
 
 ```bash
-scad-check validate PROJECT_DIR --part part.scad
+scad-check validate --project-dir PROJECT_DIR part.scad
 ```
 
 - Read the CLI's validation result. Report the part done only after a run on

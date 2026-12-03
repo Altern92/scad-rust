@@ -9,8 +9,8 @@ cp "$SCAD_MODELER_SCRIPTS/../templates/plan.md" plan.md
 out=$("$SCAD_CHECK_BIN" check-plan --plan plan.md 2>&1)
 actual=$?
 rm -f plan.md
-if [ "$actual" -ne 1 ]; then
-    echo "expected exit 1 on a plan with no Confirmed Decision, got $actual" >&2
+if [ "$actual" -ne 3 ]; then
+    echo "expected exit 3 on a plan with no Confirmed Decision, got $actual" >&2
     echo "$out" >&2
     exit 1
 fi

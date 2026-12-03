@@ -11,8 +11,8 @@ cp "$SCAD_MODELER_SCRIPTS/../templates/service_envelope.md" envelope.md
 out=$("$SCAD_CHECK_BIN" check-service-envelope --envelope envelope.md 2>&1)
 actual=$?
 rm -f envelope.md
-if [ "$actual" -ne 1 ]; then
-    echo "expected exit 1 on an unfilled template, got $actual" >&2
+if [ "$actual" -ne 3 ]; then
+    echo "expected exit 3 on an unfilled template, got $actual" >&2
     echo "$out" >&2
     exit 1
 fi

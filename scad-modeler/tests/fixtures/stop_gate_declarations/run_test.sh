@@ -60,7 +60,7 @@ printf '// EXPECTED_BBOX: [10, 10, 10]\n// EXPECTED_THROUGH_HOLES: 0\n// NO_JOIN
 echo '{"cases": []}' > "$Q/loads.json"
 (cd "$Q" && "$SCAD_CHECK_BIN" validate --all >/dev/null 2>&1)
 want=$(shasum -a 256 "$Q/loads.json" | awk '{print $1}')
-grep -qF "\"loads.json\": \"$want\"" "$Q/build/.validation_state.json" || {
+grep -Eq "\"loads\\.json\"[[:space:]]*:[[:space:]]*\"$want\"" "$Q/build/.validation_state.json" || {
     echo "AC-1: declarations missing or wrong" >&2; fail=1; }
 grep -q '"skill"[[:space:]]*:' "$Q/build/.validation_state.json" || {
     echo "AC-1: no skill version in validation state" >&2; fail=1; }

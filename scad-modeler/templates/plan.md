@@ -2,7 +2,7 @@
 # Plan — <project name>
 
 Fill in every section for real before touching the calculation table (§1).
-An unfilled template is supposed to fail `check_plan.py` — that's the point,
+An unfilled template is supposed to fail `scad-check check-plan --plan plan.md` — that's the point,
 see the script's own docstring.
 
 ## Task
@@ -18,7 +18,7 @@ assumption wearing a table. If there is genuinely only one sane architecture
 gate explicitly by filling in the line below -- delete the whole block
 otherwise, don't leave it as an inactive example.
 
-**Keep the comment markers.** `check_plan.py` reads the form
+**Keep the comment markers.** `scad-check check-plan` reads the form
 `<!-- PLAN_EXEMPT: reason -->` and does not accept a bare `PLAN_EXEMPT: ...` line. An
 earlier version of this template said "uncomment", which produces a plan the
 gate rejects with "fewer than 2 architecture options listed (found 1), and no
@@ -56,7 +56,7 @@ architecture option was actually chosen and why.
 ## Parts and dependency order
 
 Every part that will appear in `layout.scad` must be listed here first —
-`check_plan.py` fails if `layout.scad` names a part this table doesn't.
+`scad-check check-plan` fails if `layout.scad` names a part this table doesn't.
 
 | Part | Depends on | Notes |
 |---|---|---|
