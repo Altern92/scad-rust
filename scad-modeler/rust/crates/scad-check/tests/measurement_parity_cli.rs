@@ -2,7 +2,6 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    time::SystemTime,
 };
 
 struct Scratch(PathBuf);
@@ -13,10 +12,7 @@ impl Drop for Scratch {
 }
 
 fn scratch(label: &str) -> Scratch {
-    let stamp = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let stamp = scad_core::unique_suffix();
     let path = env::temp_dir().join(format!(
         "scad-measure-{label}-{}-{stamp}",
         std::process::id()

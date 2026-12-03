@@ -383,12 +383,9 @@ mod tests {
     use super::run;
     use scad_core::Verdict;
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn fresh_dir(label: &str) -> std::path::PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
+        let nonce = scad_core::unique_suffix();
         let dir = std::env::temp_dir().join(format!(
             "scad-acceptance-{label}-{}-{nonce}",
             std::process::id()

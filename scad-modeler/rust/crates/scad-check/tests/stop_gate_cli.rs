@@ -3,13 +3,9 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn sandbox() -> std::path::PathBuf {
-    let id = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let id = scad_core::unique_suffix();
     let p = std::env::temp_dir().join(format!("scad-stop-gate-{}-{id}", std::process::id()));
     fs::create_dir_all(p.join("parts")).unwrap();
     fs::create_dir_all(p.join("build")).unwrap();

@@ -2,12 +2,9 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn sandbox(label: &str) -> PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
+    let nonce = scad_core::unique_suffix();
     let path = std::env::temp_dir().join(format!(
         "scad-check-validation-log-{label}-{}-{nonce}",
         std::process::id()

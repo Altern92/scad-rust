@@ -2671,9 +2671,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "scad-drawing-codepage-{}-{}",
             std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
+            scad_core::unique_suffix()
         ));
         assert!(fs::create_dir_all(&root).is_ok());
         let path = root.join("part.dxf");
@@ -2692,14 +2690,11 @@ mod tests {
     use std::{
         fs,
         path::PathBuf,
-        time::{SystemTime, UNIX_EPOCH},
     };
 
     #[test]
     fn linked_stackup_nominal_must_match_verified_drawing_dimension() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
+        let nonce = scad_core::unique_suffix();
         let root = std::env::temp_dir().join(format!(
             "scad-drawing-stackup-nominal-{}-{nonce}",
             std::process::id()
@@ -2757,9 +2752,7 @@ mod tests {
                 .get("H1_D")
                 .is_some_and(|s| s.ends_with("0.3150 H7 +0.0006/+0.0000"))
         );
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
+        let nonce = scad_core::unique_suffix();
         let root = std::env::temp_dir().join(format!(
             "scad-drawing-inches-{}-{nonce}",
             std::process::id()
@@ -2795,9 +2788,7 @@ mod tests {
 
     #[test]
     fn drawing_tolerance_readback_detects_a_hand_edited_svg_or_dxf_label() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
+        let nonce = scad_core::unique_suffix();
         let root =
             std::env::temp_dir().join(format!("scad-drawing-tol-{}-{nonce}", std::process::id()));
         let svg = root.join("p.svg");
@@ -3006,9 +2997,7 @@ mod tests {
 
     #[test]
     fn bom_counts_instances_and_keeps_purchased_mass_declared() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
+        let nonce = scad_core::unique_suffix();
         let root =
             std::env::temp_dir().join(format!("scad-drawing-bom-{}-{nonce}", std::process::id()));
         let project = root.join("project");

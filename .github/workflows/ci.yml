@@ -100,3 +100,40 @@ jobs:
           "OPENSCAD=$($openscad.FullName)" >> $env:GITHUB_ENV
       - name: Validate the reference gear assembly and receipt
         run: cargo test --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check --test validate_cli example_gear_reduction_validates_in_a_path_with_spaces
+
+  macos:
+    # macOS clocks tick in microseconds; this job keeps parallel tests' scratch paths honest there.
+    runs-on: macos-latest
+    env:
+      OPENSCADPATH: ${{ github.workspace }}/.ci-openscad-libraries
+      SCAD_TEST_BOSL2: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - uses: actions/checkout@v4
+        with:
+          repository: BelfrySCAD/BOSL2
+          ref: 8bf2408c2a5f5e10abfac93f9fb00d01739618ca
+          path: .ci-openscad-libraries/BOSL2
+          persist-credentials: false
+      - name: Install verified OpenSCAD snapshot
+        run: |
+          set -euo pipefail
+          ASSET=OpenSCAD-2026.06.04.dmg
+          BASE=https://files.openscad.org/snapshots
+          curl -fsSL -o "$RUNNER_TEMP/$ASSET" "$BASE/$ASSET"
+          curl -fsSL -o "$RUNNER_TEMP/$ASSET.sha256" "$BASE/$ASSET.sha256"
+          EXPECTED=$(awk '{print $1}' "$RUNNER_TEMP/$ASSET.sha256")
+          ACTUAL=$(shasum -a 256 "$RUNNER_TEMP/$ASSET" | awk '{print $1}')
+          test -n "$EXPECTED" && test "$EXPECTED" = "$ACTUAL"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/osc" "$RUNNER_TEMP/$ASSET"
+          cp -R "$RUNNER_TEMP"/osc/*.app "$RUNNER_TEMP/OpenSCAD.app"
+          hdiutil detach "$RUNNER_TEMP/osc"
+          BIN="$RUNNER_TEMP/OpenSCAD.app/Contents/MacOS/OpenSCAD"
+          "$BIN" --version
+          echo "OPENSCAD=$BIN" >> "$GITHUB_ENV"
+      - name: Run locked workspace tests
+        run: cargo test --workspace --release --locked --no-fail-fast --manifest-path scad-modeler/rust/Cargo.toml

@@ -3,7 +3,6 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 struct Project(PathBuf);
@@ -14,10 +13,7 @@ impl Project {
     }
 
     fn named(prefix: &str) -> Self {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let stamp = scad_core::unique_suffix();
         let project = env::temp_dir().join(format!("{prefix}-{}-{stamp}", std::process::id()));
         fs::create_dir_all(project.join("parts")).unwrap();
         Self(project)

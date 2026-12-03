@@ -1,13 +1,10 @@
-use std::{env, fs, path::PathBuf, process::Command, time::SystemTime};
+use std::{env, fs, path::PathBuf, process::Command};
 
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(label: &str) -> Self {
-        let stamp = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let stamp = scad_core::unique_suffix();
         let path = env::temp_dir().join(format!("scad-{label}-{}-{stamp}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         Self(path)

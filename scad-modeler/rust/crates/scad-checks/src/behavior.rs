@@ -2113,14 +2113,10 @@ mod behavior_declaration_tests {
         collections::BTreeSet,
         env, fs,
         path::PathBuf,
-        time::{SystemTime, UNIX_EPOCH},
     };
 
     fn temp_file(json: &str) -> PathBuf {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
+        let stamp = scad_core::unique_suffix();
         let path = env::temp_dir().join(format!(
             "scad-behavior-declaration-{}-{stamp}.json",
             std::process::id()
@@ -2180,10 +2176,7 @@ mod behavior_declaration_tests {
 
     #[test]
     fn behavior_cache_dependency_key_tracks_include_and_rejects_missing_include() {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
+        let stamp = scad_core::unique_suffix();
         let dir = env::temp_dir().join(format!("scad-behavior-cache-{stamp}"));
         assert!(fs::create_dir_all(&dir).is_ok());
         let source = dir.join("assembly.scad");

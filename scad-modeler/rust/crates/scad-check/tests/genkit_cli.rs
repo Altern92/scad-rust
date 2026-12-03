@@ -1,4 +1,4 @@
-use std::{env, fs, path::PathBuf, process::Command, time::SystemTime};
+use std::{env, fs, path::PathBuf, process::Command};
 
 struct Scratch(PathBuf);
 
@@ -10,10 +10,7 @@ impl Drop for Scratch {
 
 #[test]
 fn genkit_emits_a_portable_part_and_check_does_not_write_output() {
-    let stamp = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let stamp = scad_core::unique_suffix();
     let scratch =
         Scratch(env::temp_dir().join(format!("scad-genkit-{}-{stamp}", std::process::id())));
     fs::create_dir(&scratch.0).unwrap();
@@ -72,10 +69,7 @@ fn genkit_emits_a_portable_part_and_check_does_not_write_output() {
 
 #[test]
 fn genkit_emits_a_portable_box_with_lid_composite_and_bundles_nested_kit_files() {
-    let stamp = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let stamp = scad_core::unique_suffix();
     let scratch = Scratch(env::temp_dir().join(format!(
         "scad-genkit-composite-{}-{stamp}",
         std::process::id()

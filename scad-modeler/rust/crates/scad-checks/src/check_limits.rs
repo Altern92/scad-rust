@@ -890,9 +890,7 @@ mod tests {
     struct TempProject(PathBuf);
     impl TempProject {
         fn new(label: &str) -> Self {
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
+            let stamp = scad_core::unique_suffix();
             let path = std::env::temp_dir().join(format!(
                 "scad-check-limits-{label}-{}-{stamp}",
                 std::process::id()
