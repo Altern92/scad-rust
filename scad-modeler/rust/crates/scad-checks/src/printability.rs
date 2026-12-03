@@ -3,7 +3,14 @@ use scad_mesh::{
     query::{QueryMesh, QueryPose},
     Containment, Mesh, Point,
 };
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
+
+mod p38_advisories;
+mod p38_layers;
+mod p38_overhang;
+
+const BRIDGE_MAX_MM: f64 = 5.0;
+const MIN_REGION_MM2: f64 = 1.0;
 
 pub const EXIT_MAP: ExitMap = ExitMap {
     pass: 0,
@@ -64,41 +71,6 @@ fn faces(mesh: &Mesh) -> Vec<Face> {
             }
         })
         .collect()
-}
-
-fn check_overhang(faces: &[Face], axis: Point, angle: f64, eps: f64) -> (f64, f64, Option<f64>) {
-    let length = norm(axis);
-    let up = scale(axis, 1.0 / length);
-    let min = faces
-        .iter()
-        .map(|f| dot(f.center, up))
-        .fold(f64::INFINITY, f64::min);
-    let down: Vec<_> = faces
-        .iter()
-        .filter_map(|f| {
-            let c = dot(f.normal, scale(up, -1.0));
-            (c > 0.0 && dot(f.center, up) > min + eps).then_some((f, c))
-        })
-        .collect();
-    let total = down.iter().map(|(f, _)| f.area).sum::<f64>();
-    if total == 0.0 {
-        return (0.0, 0.0, None);
-    }
-    let angles: Vec<_> = down
-        .iter()
-        .map(|(_, c)| c.clamp(-1.0, 1.0).acos().to_degrees())
-        .collect();
-    let mut bad = down
-        .iter()
-        .zip(&angles)
-        .filter(|(_, a)| **a < 90.0 - angle)
-        .map(|((f, _), _)| f.area)
-        .sum::<f64>();
-    if bad == 0.0 {
-        bad = 0.0;
-    }
-    let worst = angles.into_iter().min_by(f64::total_cmp);
-    (bad, total, worst)
 }
 
 fn samples(n: usize, cap: usize) -> Vec<usize> {
@@ -185,6 +157,7 @@ impl PrintProcess {
 pub struct PrintabilityOptions {
     pub process: PrintProcess,
     pub bed: Option<Point>,
+    pub layer: Option<f64>,
     pub inplace_gap: Option<f64>,
     pub max_thick: Option<f64>,
 }
@@ -268,6 +241,153 @@ fn report_build_volume(
             "WARN: {message} (default bed 256^3 unverified; pass --bed X Y Z)"
         ));
     }
+}
+
+fn report_overhang(
+    overhang: &p38_overhang::Overhang,
+    axis: Point,
+    angle: f64,
+    lines: &mut Vec<String>,
+    failures: &mut Vec<String>,
+) {
+    let total = overhang.total_down_area;
+    if total == 0.0 {
+        lines.push("Overhang: no downward-facing area at all -- nothing to flag.".into());
+        return;
+    }
+    let bad: f64 = overhang.regions.iter().map(|(area, _)| area).sum();
+    let percent = 100.0 * bad / total;
+    let worst = 90.0 - overhang.worst_angle.unwrap_or(90.0);
+    lines.push(format!(
+        "Overhang: {bad:.1} mm^2 of {total:.1} mm^2 downward-facing area ({percent:.1}%) exceeds {angle:.0} deg from vertical (worst face {worst:.1} deg from vertical)."
+    ));
+    for (index, (area, [x, y, z])) in overhang.regions.iter().enumerate() {
+        lines.push(format!(
+            "  overhang region {}: {area:.1} mm^2, centre ({x:.1}, {y:.1}, {z:.1})",
+            index + 1
+        ));
+    }
+    if overhang.small > 0 {
+        lines.push(format!(
+            "  {} region(s) under {MIN_REGION_MM2} mm^2 ignored (floor unverified: text-to-cad's own value).",
+            overhang.small
+        ));
+    }
+    for &(area, span, [x, y, z]) in &overhang.bridges {
+        let status = if span <= BRIDGE_MAX_MM {
+            format!("ok (<= {BRIDGE_MAX_MM} mm)")
+        } else {
+            failures.push(format!(
+                "BRIDGE SPAN: flat ceiling {area:.1} mm^2 at ({x:.1}, {y:.1}, {z:.1}) spans {span:.1} mm > {BRIDGE_MAX_MM} mm between its supports -- will sag. Hint: add a support under the span, split it, or change the print orientation."
+            ));
+            "TOO LONG".to_owned()
+        };
+        lines.push(format!(
+            "  bridge: {area:.1} mm^2 flat ceiling carried both sides, span {span:.1} mm at ({x:.1}, {y:.1}, {z:.1}) -- {status}"
+        ));
+    }
+    if bad > 0.0 {
+        let [x, y, z] = axis;
+        let mut message = format!(
+            "UNSUPPORTED OVERHANG: {bad:.1} mm^2 in {} region(s) steeper than {angle:.0} deg from vertical (build axis ({x:?}, {y:?}, {z:?})) -- will need support material or a different print orientation. Hint: change the print orientation, or add a chamfer/45 deg slope on the overhanging faces.",
+            overhang.regions.len()
+        );
+        if overhang.arcs > 0 {
+            message.push_str(&format!(
+                " {} region(s) curve round a horizontal axis (a horizontal hole or arch roof): give it a 45 deg teardrop or diamond top (patterns.scad has no helper yet; a hull of the circle and a point r*sqrt(2) above its centre).",
+                overhang.arcs
+            ));
+        }
+        failures.push(message);
+    }
+}
+
+fn report_knife_edges(mesh: &Mesh, faces: &[Face], lines: &mut Vec<String>) {
+    let mut edges = BTreeMap::<_, Vec<_>>::new();
+    for (face_index, &[a, b, c]) in mesh.faces.iter().enumerate() {
+        for (start, end, opposite) in [(a, b, c), (b, c, a), (c, a, b)] {
+            edges
+                .entry((start.min(end), start.max(end)))
+                .or_default()
+                .push((face_index, opposite));
+        }
+    }
+    let mut sharp = Vec::new();
+    for ((a, b), faces_at_edge) in edges {
+        let [(first, _), (second, other)] = faces_at_edge.as_slice() else {
+            continue;
+        };
+        let [a, b, other] = [a, b, *other].map(|index| mesh.vertices[index as usize]);
+        let normal = faces[*first].normal;
+        let turn = dot(normal, faces[*second].normal).clamp(-1.0, 1.0);
+        let angle = 180.0 - turn.acos().to_degrees();
+        if angle < 45.0 && dot(normal, sub(other, a)) < 0.0 {
+            sharp.push((angle, norm(sub(a, b)), scale(add(a, b), 0.5)));
+        }
+    }
+    if sharp.is_empty() {
+        return;
+    }
+    sharp.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let examples = sharp
+        .iter()
+        .take(4)
+        .map(|(angle, length, [x, y, z])| {
+            format!("{angle:.0} deg at ({x:.1}, {y:.1}, {z:.1}) len {length:.1}")
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    lines.push(format!(
+        "WARN: KNIFE EDGE: {} convex edge piece(s) sharper than 45 deg, e.g. {examples} -- thin sharp edges print poorly and break; add a chamfer or radius (threshold unverified: text-to-cad's own value).",
+        sharp.len()
+    ));
+}
+
+fn report_bed_contact(mesh: &Mesh, faces: &[Face], up: Point, eps: f64, lines: &mut Vec<String>) {
+    let min_height = faces
+        .iter()
+        .map(|face| dot(face.center, up))
+        .fold(f64::INFINITY, f64::min);
+    let mut angles = BTreeMap::<u32, f64>::new();
+    for (face, &[a, b, c]) in faces.iter().zip(&mesh.faces) {
+        if dot(face.center, up) > min_height + eps || dot(face.normal, up) >= -0.99 {
+            continue;
+        }
+        for (corner, left, right) in [(a, b, c), (b, c, a), (c, a, b)] {
+            let [p, a, b] = [corner, left, right].map(|index| mesh.vertices[index as usize]);
+            let a = sub(a, p);
+            let b = sub(b, p);
+            let length = norm(a) * norm(b);
+            if length > 0.0 {
+                *angles.entry(corner).or_default() +=
+                    (dot(a, b) / length).clamp(-1.0, 1.0).acos().to_degrees();
+            }
+        }
+    }
+    let base = if up[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let u = cross(up, base);
+    let wide = [u, cross(up, u)].into_iter().any(|axis| {
+        let (lo, hi) = angles.keys().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &index| {
+            let coordinate = dot(mesh.vertices[index as usize], axis);
+            (lo.min(coordinate), hi.max(coordinate))
+        });
+        hi - lo >= 50.0
+    });
+    if !wide {
+        return;
+    }
+    let corners = angles.into_iter().filter(|&(_, angle)| angle > 0.0 && angle <= 100.0).collect::<Vec<_>>();
+    if corners.is_empty() {
+        return;
+    }
+    let examples = corners.iter().take(4).map(|&(index, _)| {
+        let [x, y, _] = mesh.vertices[index as usize];
+        format!("({x:.1}, {y:.1})")
+    }).collect::<Vec<_>>().join(", ");
+    lines.push(format!(
+        "WARN: BED CONTACT: {} sharp corner(s) (<= 100 deg) on the plate-contact face, e.g. {examples} -- sharp first-layer corners lift/warp; add a 45 deg chamfer or radius (threshold unverified: our own value; advice: Hubs).",
+        corners.len()
+    ));
 }
 
 fn print_bodies(mesh: &Mesh) -> (Vec<Mesh>, Vec<(Mesh, f64)>) {
@@ -761,8 +881,13 @@ pub(crate) fn run_with_assets(
     {
         return usage("error: --inplace-gap must be finite and nonnegative; --max-thick must be finite and positive".into());
     }
-    if !axis.iter().all(|v| v.is_finite()) || norm(axis) == 0.0 {
+    let axis_length = norm(axis);
+    if !axis_length.is_finite() || axis_length == 0.0 {
         return usage("error: --build-axis must be a nonzero finite vector".into());
+    }
+    let layer = options.layer.unwrap_or(0.2);
+    if !layer.is_finite() || layer <= 0.0 {
+        return usage("error: --layer must be finite and positive".into());
     }
     let decoded;
     let mesh = if let Some(mesh) = assets.and_then(|assets| assets.get(stl)) {
@@ -793,17 +918,26 @@ pub(crate) fn run_with_assets(
         &mut lines,
         &mut failures,
     );
-    let (bad, total, worst) = check_overhang(&fs, axis, overhang_deg, baseplate_eps);
-    if total == 0.0 {
-        lines.push("Overhang: no downward-facing area at all -- nothing to flag.".into());
-    } else {
-        let pct = 100.0 * bad / total;
-        lines.push(format!("Overhang: {bad:.1} mm^2 of {total:.1} mm^2 downward-facing area ({pct:.1}%) exceeds {overhang_deg:.0} deg from vertical (worst face {:.1} deg from vertical).",90.0-worst.unwrap_or(90.0)));
-        if bad > 0.0 {
-            failures.push(format!("UNSUPPORTED OVERHANG: {bad:.1} mm^2 steeper than {overhang_deg:.0} deg from vertical (build axis ({:?}, {:?}, {:?})) -- will need support material or a different print orientation.",axis[0],axis[1],axis[2]));
+    let up = scale(axis, 1.0 / axis_length);
+    let overhang = p38_overhang::analyze(mesh, &fs, up, overhang_deg, baseplate_eps);
+    report_overhang(&overhang, axis, overhang_deg, &mut lines, &mut failures);
+    if overhang_deg < 90.0 && overhang.regions.is_empty() {
+        match p38_layers::analyze(mesh, up, overhang_deg, layer) {
+            Ok(Some(failure)) => {
+                let [x, y] = failure.center;
+                failures.push(format!(
+                    "UNSUPPORTED LAYER: {:.1} mm^2 of the layer at height {:.2} (near {x:.1}, {y:.1} in build coordinates) is neither on the plate nor within {overhang_deg:.0} deg / a {BRIDGE_MAX_MM} mm bridge carried on two sides -- it starts printing in air (face normals missed it). Hint: add support, a 45 deg slope from the part below, or reorient.",
+                    failure.area, failure.height
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                lines.push(format!("DEGRADED: layer support could not be measured ({error})."));
+                degraded = true;
+            }
         }
     }
-    let shared_query = if watertight {
+    let shared_query = if watertight || !overhang.kept_faces.is_empty() {
         assets
             .map_or_else(
                 || QueryMesh::new(mesh).map(std::rc::Rc::new),
@@ -813,13 +947,39 @@ pub(crate) fn run_with_assets(
     } else {
         None
     };
+    if !overhang.kept_faces.is_empty() {
+        let volume = shared_query
+            .as_deref()
+            .ok_or_else(|| "mesh ray query unavailable".to_owned())
+            .and_then(|query| p38_advisories::support_volume(mesh, &fs, &overhang.kept_faces, up, query));
+        match volume {
+            Ok(volume) => lines.push(format!(
+                "INFO: SUPPORT VOLUME: about {volume:.0} mm^3 of support under the flagged overhang region(s), down to the plate or the part below (estimate: centroid columns; informational only)."
+            )),
+            Err(error) => {
+                lines.push(format!("DEGRADED: support volume could not be measured ({error})."));
+                degraded = true;
+            }
+        }
+    }
+    report_knife_edges(mesh, &fs, &mut lines);
+    let stairs = p38_advisories::stair_steps(mesh, &fs, up, layer);
+    if let Some(stair) = stairs.first() {
+        let [x, y, z] = stair.center;
+        let layer = crate::scad_render::significant(layer, 6);
+        lines.push(format!(
+            "INFO: STAIR STEPPING: {} up-facing slope region(s) under 20 deg from horizontal at layer {layer} mm; largest {:.1} mm^2 at ({x:.1}, {y:.1}, {z:.1}), {:.1} deg, step width {:.1} mm, cusp {:.2} mm (threshold unverified; informational only).",
+            stairs.len(), stair.area, stair.angle, stair.step, stair.cusp
+        ));
+    }
+    report_bed_contact(mesh, &fs, up, baseplate_eps, &mut lines);
     if watertight {
         let (min_t, n, below, misses) =
             thickness(shared_query.as_deref(), &fs, min_wall, wall_samples);
         if let Some(t) = min_t {
             lines.push(format!("Wall thickness: min {t:.3} mm found across {n} sample(s) ({below} below {min_wall:.2} mm threshold, {misses} ray miss(es))."));
             if below > 0 {
-                failures.push(format!("THIN WALL: minimum measured thickness {t:.3} mm < required {min_wall:.2} mm ({below}/{n} sample(s) below threshold) -- likely to fail or warp during printing."));
+                failures.push(format!("THIN WALL: minimum measured thickness {t:.3} mm < required {min_wall:.2} mm ({below}/{n} sample(s) below threshold) -- likely to fail or warp during printing. Hint: thicken the wall in the part's .scad to at least {min_wall:.2} mm, or lower the wall limit only if the printer can hold it."));
             }
             if misses as f64 > n as f64 * 0.1 {
                 lines.push(format!("DEGRADED: {misses}/{n} wall-thickness rays missed entirely -- results may be incomplete."));
@@ -954,7 +1114,7 @@ pub(crate) fn run_with_assets(
 #[cfg(test)]
 mod tests {
     use super::Face;
-    use super::{check_overhang, samples};
+    use super::samples;
     use super::{inplace_gaps, print_bodies, thickest_section, PrintProcess};
     use scad_core::Verdict;
     use scad_mesh::Mesh;
@@ -971,15 +1131,35 @@ mod tests {
     }
 
     #[test]
+    fn bridges_fail_only_when_the_span_exceeds_the_limit() {
+        let overhang = super::p38_overhang::Overhang {
+            total_down_area: 40.0,
+            worst_angle: Some(0.0),
+            regions: Vec::new(),
+            bridges: vec![(20.0, 5.0, [0.0; 3]), (20.0, 5.5, [0.0; 3])],
+            small: 0,
+            arcs: 0,
+            kept_faces: Vec::new(),
+        };
+        let mut lines = Vec::new();
+        let mut failures = Vec::new();
+        super::report_overhang(&overhang, [0.0, 0.0, 1.0], 45.0, &mut lines, &mut failures);
+        assert!(lines.iter().any(|line| line.ends_with("ok (<= 5 mm)")));
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].contains("spans 5.5 mm > 5 mm"));
+    }
+
+    #[test]
     fn printability_degraded_and_usage_paths_are_covered() {
         let fs = [Face {
             center: [0.0, 0.0, 1.0],
             normal: [0.0, 0.0, -1.0],
             area: 1.0,
         }];
-        let (bad, total, worst) = check_overhang(&fs, [0.0, 0.0, 1.0], 45.0, 0.05);
-        assert_eq!((bad, total), (0.0, 0.0));
-        assert_eq!(worst, None);
+        let overhang = super::p38_overhang::analyze(&Mesh::default(), &fs, [0.0, 0.0, 1.0], 45.0, 0.05);
+        assert!(overhang.regions.is_empty());
+        assert_eq!(overhang.total_down_area, 0.0);
+        assert_eq!(overhang.worst_angle, None);
         let result = super::run(
             Path::new("missing-printability.stl"),
             [0.0, 0.0, 1.0],

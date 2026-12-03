@@ -75,6 +75,65 @@ fn printability_uses_the_last_declared_bed() {
 }
 
 #[test]
+fn printability_measures_bridges_layers_and_support_volume() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let scratch = Scratch::new("p38-printability");
+    let cases = [
+        (
+            "short-bridge",
+            "difference() { cube([30,20,10]); translate([13,-1,-1]) cube([4,22,6]); }",
+            0,
+            "span 4.0 mm",
+        ),
+        (
+            "long-bridge",
+            "difference() { cube([30,20,10]); translate([11,-1,-1]) cube([8,22,6]); }",
+            3,
+            "BRIDGE SPAN:",
+        ),
+        (
+            "stair-step",
+            "rotate([90,0,0]) linear_extrude(20) polygon([[0,0],[40,0],[40,2+40*tan(10)],[0,2]]);",
+            0,
+            "step width 2.3 mm",
+        ),
+        (
+            "support-volume",
+            "$fn=96; cylinder(h=10, r=5); translate([0,0,10]) cylinder(h=2, r=15);",
+            3,
+            "SUPPORT VOLUME: about 6278 mm^3",
+        ),
+        (
+            "unbacked-layer",
+            "cube([10,40,20]); translate([10,0,16]) cube([7,40,4]); translate([15,40,16]) rotate([90,0,0]) linear_extrude(40) polygon([[0,0],[2,0],[1,-1.732]]);",
+            3,
+            "UNSUPPORTED LAYER:",
+        ),
+    ];
+    for (name, source, code, message) in cases {
+        let stl = scratch.0.join(format!("{name}.stl"));
+        render(
+            &openscad,
+            &scratch.0.join(format!("{name}.scad")),
+            &stl,
+            source,
+        );
+        let mut command = Command::new(env!("CARGO_BIN_EXE_scad-check"));
+        command.args(["check-printability", "--min-wall", "0", "--stl"]);
+        command.arg(&stl);
+        if name == "stair-step" {
+            command.args(["--layer", "0.4"]);
+        }
+        let output = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(code), "{name}\n{stdout}");
+        assert!(stdout.contains(message), "{name}\n{stdout}");
+    }
+}
+
+#[test]
 fn printability_narrow_drain_process_controls_match_upstream_p80() {
     let Some(openscad) = env::var_os("OPENSCAD") else {
         return;

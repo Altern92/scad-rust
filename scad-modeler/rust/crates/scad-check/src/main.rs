@@ -385,6 +385,8 @@ enum Command {
         build_axis: String,
         #[arg(long, num_args = 3, value_names = ["X", "Y", "Z"], allow_negative_numbers = true)]
         bed: Vec<f64>,
+        #[arg(long)]
+        layer: Option<f64>,
         #[arg(long, default_value_t = 45.0)]
         overhang_deg: f64,
         #[arg(long, default_value_t = 0.4)]
@@ -1347,6 +1349,7 @@ fn run(cli: Cli) -> CliOutput {
             stl,
             build_axis,
             bed,
+            layer,
             overhang_deg,
             nozzle_d,
             min_wall,
@@ -1370,6 +1373,7 @@ fn run(cli: Cli) -> CliOutput {
                         printability::PrintabilityOptions {
                             process: printability::PrintProcess::parse(&process).unwrap_or_default(),
                             bed: bed.last_chunk().copied(),
+                            layer,
                             inplace_gap,
                             max_thick,
                         },
