@@ -19,7 +19,7 @@ table -- a part invented later, during detailing, that skipped planning
 entirely. This is the most valuable check here: the other two catch a plan
 that's incomplete, this one catches a plan that was silently bypassed
 altogether for a specific part. Requires: nothing beyond the standard library.
-Usage: python3 check_plan.py --plan plan.md --layout layout.scad Exit codes: 0
+Usage: scad-check check-plan --plan plan.md --layout layout.scad Exit codes: 0
 pass (no plan.md -- not opted in -- or all three checks pass) 1 at least one
 check failed 4 usage error
 

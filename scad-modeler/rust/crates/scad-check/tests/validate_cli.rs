@@ -63,6 +63,8 @@ fn validate_output_is_identical_for_one_and_four_render_workers() {
             .binary()
             .env("OPENSCAD", &openscad)
             .env("SCAD_RENDER_JOBS", jobs)
+            // both runs must render; a cache hit on the second run would change its output
+            .env("SCAD_NO_CACHE", "1")
             .args(["validate", "--all"])
             .output()
             .unwrap()

@@ -138,22 +138,48 @@ fn uses_offset_delta(path: &Path, seen: &mut Vec<PathBuf>) -> bool {
     })
 }
 
+/// Scalar assignments visible in `path`: its `include <...>` files first (recursively; `use` imports no
+/// variables), then its own; an assignment may be an arithmetic expression of earlier scalars.
+fn scalar_assignments(
+    path: &Path,
+    seen: &mut std::collections::HashSet<PathBuf>,
+    scalars: &mut std::collections::HashMap<String, f64>,
+) {
+    if !seen.insert(path.to_path_buf()) {
+        return;
+    }
+    let Ok(raw) = read_text(path) else { return };
+    let Ok(comments) = Regex::new(r"(?s)/\*.*?\*/|//[^\n]*") else {
+        return;
+    };
+    let txt = comments.replace_all(&raw, "").into_owned();
+    let (Ok(include), Ok(assign)) = (
+        Regex::new(r"^\s*include\s*<([^>]+)>"),
+        Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;=]+);"),
+    ) else {
+        return;
+    };
+    for line in txt.lines() {
+        if let Some(c) = include.captures(line) {
+            let child = path.parent().unwrap_or(Path::new(".")).join(&c[1]);
+            scalar_assignments(&child, seen, scalars);
+        } else {
+            for c in assign.captures_iter(line) {
+                if let Some(v) = eval_expr(&c[2], scalars) {
+                    scalars.insert(c[1].to_owned(), v);
+                }
+            }
+        }
+    }
+}
+
 fn eval_scalar(expr: &str, path: &Path) -> Option<f64> {
-    let raw = read_text(path).ok()?;
-    let txt = Regex::new(r"(?s)/\*.*?\*/|//[^\n]*")
-        .ok()?
-        .replace_all(&raw, "")
-        .into_owned();
-    let assign = Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([-0-9.eE+]+)\s*;").ok()?;
-    let scalars: std::collections::HashMap<String, f64> = assign
-        .captures_iter(&txt)
-        .filter_map(|c| {
-            Some((
-                c.get(1)?.as_str().to_owned(),
-                c.get(2)?.as_str().parse().ok()?,
-            ))
-        })
-        .collect();
+    let mut scalars = std::collections::HashMap::new();
+    scalar_assignments(path, &mut std::collections::HashSet::new(), &mut scalars);
+    eval_expr(expr, &scalars)
+}
+
+fn eval_expr(expr: &str, scalars: &std::collections::HashMap<String, f64>) -> Option<f64> {
     let token = Regex::new(
         r"[A-Za-z_][A-Za-z0-9_]*|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+\-]?[0-9]+)?|[()+*/\-]",
     )

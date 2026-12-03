@@ -76,6 +76,11 @@ The Rust port pins `openscad-cad-skills` `3fa5f1f` (`bench/reference/README.md`)
   of the CI compile time is Manifold (R10); switch only if all tests pass, `scad-mesh/tests/data/mesh_boolean.tsv`
   matches, and CI or install gets measurably simpler (R4). Risk: young project (2026-03), one maintainer.
 
+- **Measurement instruments without Python (2026-12-04).** The Python A/B tooling and mutation
+  testers (`tests/tools/*.py`, `tests/diff/`) were removed with the rest of the Python code. Replace them with
+  Rust-native instruments: `cargo mutants` for mutation coverage, and an A/B run of two `scad-check` binaries
+  over real projects comparing CHECK_RESULT lines.
+
 ## Done
 
 - [x] macOS test temp-dir collisions: `scad_core::unique_suffix()` (`e0dbf4e`); macOS CI job added; 219/219 three runs

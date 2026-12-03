@@ -241,22 +241,17 @@ fn native_gate(command: &str, project: &Path) -> Option<GateOutput> {
         ))
     } else if matches!(
         command,
-        "python3 {skill_dir}/scripts/check_bore_reachability.py --bores {project_dir}/bores.json {project_dir}/build/*.stl"
-            | "scad-check check-bore-reachability --bores {project_dir}/bores.json {project_dir}/build/*.stl"
+        "scad-check check-bore-reachability --bores {project_dir}/bores.json {project_dir}/build/*.stl"
     ) {
         Some(outcome_gate(
             validate::check_bores_from_receipt(project),
             bore_reachability::EXIT_MAP,
         ))
-    } else if matches!(
-        command,
-        "python3 {skill_dir}/scripts/check_intake.py" | "scad-check check-intake"
-    ) {
+    } else if matches!(command, "scad-check check-intake") {
         Some(outcome_gate(intake::run(None, project), intake::EXIT_MAP))
     } else if matches!(
         command,
-        "python3 {skill_dir}/scripts/check_plan.py --plan {project_dir}/plan.md"
-            | "scad-check check-plan --plan {project_dir}/plan.md"
+        "scad-check check-plan --plan {project_dir}/plan.md"
     ) {
         Some(outcome_gate(
             check_plan::run(&project.join("plan.md"), None),
@@ -264,8 +259,7 @@ fn native_gate(command: &str, project: &Path) -> Option<GateOutput> {
         ))
     } else if matches!(
         command,
-        "python3 {skill_dir}/scripts/check_assumptions.py --calc {project_dir}/calculations.md"
-            | "scad-check check-assumptions --calc {project_dir}/calculations.md"
+        "scad-check check-assumptions --calc {project_dir}/calculations.md"
     ) {
         Some(outcome_gate(
             check_assumptions::run(&project.join("calculations.md")),
@@ -273,8 +267,7 @@ fn native_gate(command: &str, project: &Path) -> Option<GateOutput> {
         ))
     } else if matches!(
         command,
-        "python3 {skill_dir}/scripts/check_service_envelope.py --envelope {project_dir}/service_envelope.md"
-            | "scad-check check-service-envelope --envelope {project_dir}/service_envelope.md"
+        "scad-check check-service-envelope --envelope {project_dir}/service_envelope.md"
     ) {
         Some(outcome_gate(
             check_service_envelope::run(&project.join("service_envelope.md")),

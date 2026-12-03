@@ -32,13 +32,9 @@ Logging here is best-effort and must never affect a validation run's own
 exit code: any failure to write (missing permissions, disk full, whatever)
 is silently swallowed.
 
-Usage (from bash, e.g. validate_scad.sh):
-    python3 validation_log.py --checker connectivity --exit 0 \
+Usage (from shell, e.g. validate_scad.sh):
+    scad-check validation-log --checker connectivity --exit 0 \
         --command "validate_scad.sh --all" --summary "PASS"
-
-Usage (from Python, e.g. check_collisions.py):
-    from validation_log import log_run
-    log_run("collisions", exit_code, "check_collisions.py " + " ".join(sys.argv[1:]), summary)
 
 optional arguments:
   -h, --help         show this help message and exit
