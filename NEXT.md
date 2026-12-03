@@ -51,7 +51,7 @@ The Rust port pins `openscad-cad-skills` `3fa5f1f` (`bench/reference/README.md`)
 | **P78** Seat obstruction, rotated slab | obstruction shrinks the inferred width into a PASS; rotated slab read as a feature | both FAIL / not a feature |
 | **P79** Bevel undercut | — | WARN when z/cosγ < 2/sin²α (17.1 at 20°); fixture with a 12-tooth bevel |
 | **P80** Vents under 3.5 mm | a cavity vented only by a 2 mm hole passes | WARN (fdm) / FAIL (sla, sls), like a sealed cavity |
-| **P81** Nut against the parts | nut inside part material or without a seat passes | FAIL |
+| **P81** Nut against the parts | nut inside part material or without a seat passes | FAIL (branch agent/perf-p81) |
 | **P82** Examples vs joint-overlap rule | solid pins need `max_overlap_mm3` with a derivation | every example validates; values derived or real fixes |
 | **P83** Hint wording | fixtures only check that a hint exists | FAIL hints checked for part name and numbers; format per hint: what happened, measured vs required value, how to fix (idea from [SimpleCADAPI](https://github.com/PhySpace/SimpleCADAPI) error messages, no code taken) |
 | **P84** Safe render caching | Rust has no render cache yet | cache with invalidation for every reachable input (includes, BOSL2, fonts, unseeded `rands()`) |
