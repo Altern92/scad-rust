@@ -53,7 +53,7 @@ The Rust port pins `openscad-cad-skills` `3fa5f1f` (`bench/reference/README.md`)
 | **P80** Vents under 3.5 mm | a cavity vented only by a 2 mm hole passes | WARN (fdm) / FAIL (sla, sls), like a sealed cavity |
 | **P81** Nut against the parts | nut inside part material or without a seat passes | FAIL |
 | **P82** Examples vs joint-overlap rule | solid pins need `max_overlap_mm3` with a derivation | every example validates; values derived or real fixes |
-| **P83** Hint wording | fixtures only check that a hint exists | FAIL hints checked for part name and numbers |
+| **P83** Hint wording | fixtures only check that a hint exists | FAIL hints checked for part name and numbers; format per hint: what happened, measured vs required value, how to fix (idea from [SimpleCADAPI](https://github.com/PhySpace/SimpleCADAPI) error messages, no code taken) |
 | **P84** Safe render caching | Rust has no render cache yet | cache with invalidation for every reachable input (includes, BOSL2, fonts, unseeded `rands()`) |
 | **P68** Short path for one part | skill runs took a median 37 commands / 17 min | measured four-mode experiment on Linux/macOS, then the routing change |
 | **P57** Drawings rest | drawing checker is a first native version | parity with the Python drawing fixtures |
@@ -70,6 +70,12 @@ The Rust port pins `openscad-cad-skills` `3fa5f1f` (`bench/reference/README.md`)
   second run; if not, fix the cache key.
 - [ ] **R11 Docs.** `HANDOFF.md` and `parity/RUST_STATUS.md` still describe Windows and the parity corpus. Rewrite
   them for Linux + macOS and the R1 gate.
+- [ ] **R12 Spike: pure-Rust Manifold.** Try [`manifold-rust`](https://github.com/larsbrubaker/manifold-rust)
+  (Apache-2.0, port of Manifold 3.5.4 plus an exact-arithmetic "robust" boolean engine) in place of
+  `manifold3d =0.4.2` (C++ via FFI, needs `cmake`). Call sites: `scad-mesh/src/boolean.rs`,
+  `scad-checks/src/collisions.rs`, `scad-checks/src/subfeature_overlap.rs`. On its own branch: first measure how much
+  of the CI compile time is Manifold (R10); switch only if all tests pass, `scad-mesh/tests/data/mesh_boolean.tsv`
+  matches, and CI or install gets measurably simpler (R4). Risk: young project (2026-03), one maintainer.
 
 ## Done
 
