@@ -36,7 +36,7 @@ gear pair doesn't mesh, not just "the pocket is 2mm too small."
 ```
 S=~/.claude/skills/scad-modeler/scripts       # the skill's scripts, not the project's
 bash $S/validate_scad.sh --all                # from the project root
-$(bash $S/resolve_python.sh --print) $S/check_rules.py --project-dir .
+$(bash $S/); $S/scad-check check-rules --project-dir .
 ```
 
 Exit 0 = every executed check passed (the last line counts the not-applicable ones);
@@ -44,11 +44,11 @@ Exit 0 = every executed check passed (the last line counts the not-applicable on
 is never a pass; 5 = environment.
 
 If `validate_scad.sh` prints `CHECK_RESULT env=FAIL` (exit 5), the machine is missing
-a Python module, OpenSCAD, or a library the project includes -- or the installed
+a legacy implementation module, OpenSCAD, or a library the project includes -- or the installed
 library is not the version in the project's `libs.lock` -- and nothing it could
 report would be about the geometry. Stop there: show the user the `ENV_FAIL:` lines
 and their fix (usually `bash scripts/setup_env.sh`), and report no PASS/FAIL.
-Once a project validates, pin its libraries: `python3 scripts/env_gate.py --project-dir . --write-lock`.
+Once a project validates, pin its libraries: `scad-check env-gate --project-dir . --write-lock`.
 A newer BOSL2 dropped `worm_gear_thickness()` and silently moved a gear's bore; the lock
 turns that into env=FAIL instead of a wrong STL.
 
@@ -57,10 +57,10 @@ this box is the *what*, and it is first because it is the one thing that must no
 skipped.
 
 **Measured, 2026-09-12.** An agent was given a precise part spec. It declared its
-dimensions correctly, then ran ONE checker by hand (`check_bore_reachability.py`, twice),
-and delivered a part that `check_connectivity.py` would have failed instantly as *3
+dimensions correctly, then ran ONE checker by hand (`scad-check check-bore-reachability`, twice),
+and delivered a part that `scad-check check-connectivity` would have failed instantly as *3
 disconnected bodies*. It never ran `validate_scad.sh --all` and never ran
-`check_rules.py`. Both were already marked mandatory — at lines 466 and 600 of an
+`scad-check check-rules`. Both were already marked mandatory — at lines 466 and 600 of an
 830-line document, which is where a mandatory step goes to be skipped.
 
 A part is not finished because you believe it is right. It is finished when the
@@ -76,7 +76,7 @@ user to repeat facts that are already written down. If a needed fact is missing,
 once rather than guessing — a wrong bearing bore or shaft diameter is not something a
 render will catch; it only shows up when the part doesn't fit.
 
-**Query `../INCIDENTS.json` now — `python3 scripts/incidents.py list` first, then `python3 scripts/incidents.py search <term>` for entries that match
+**Query `../INCIDENTS.json` now — `scad-check incidents list` first, then `scad-check incidents search <term>` for entries that match
 what you are about to build.** Not after something breaks. A bug logged there
 and never re-read before writing similar geometry is a bug that will recur —
 confirmed: the same "margin measured to a tower's center instead of its edge"
@@ -86,9 +86,9 @@ a session later even though an earlier instance of it was already logged. Loggin
 a root cause is not the same as having fixed the reasoning that produced it; only
 actually reading the log before writing the next similar feature closes that gap.
 
-**Query via `scripts/incidents.py`, do not read the whole JSON file.** `python3 scripts/incidents.py list`
-prints a compact ~110-line index (`ID | date | title`), and `python3 scripts/incidents.py search <term>`
-or `python3 scripts/incidents.py show <ID>` returns only the matching structured records.
+**Query via `scad-check incidents`, do not read the whole JSON file.** `scad-check incidents list`
+prints a compact ~110-line index (`ID | date | title`), and `scad-check incidents search <term>`
+or `scad-check incidents show <ID>` returns only the matching structured records.
 Opening the whole log to find the three entries that matter pays 20k tokens for 200 tokens of value,
 and measured on 2026-09-12 that cost is real (see `golden_scad/KOSTAI`; context files
 run +20% with no correctness gain, arXiv 2602.11988). Because entries live in structured JSON
@@ -96,7 +96,7 @@ run +20% with no correctness gain, arXiv 2602.11988). Because entries live in st
 
 **New designs only** — before §0.5, run the intake/analysis stage: turn the
 user's brief (plus info gathered from other AIs) into
-`requirements.json`/`design_manifest.json` (gated by `check_intake.py`),
+`requirements.json`/`design_manifest.json` (gated by `scad-check check-intake`),
 classify every component **printed vs purchased** (bearings, shafts,
 fasteners are vitamins — never printed), and retrieve **2–3 similar past
 variants** to adapt instead of starting from zero. Details:
@@ -116,7 +116,7 @@ step only for a 1-2 part assembly with an already-obvious architecture.
 
 Write it into `templates/plan.md` — copied to the project as `plan.md` —
 because prose here is advice a model can skip under pressure; a script that
-fails §7 isn't. `scripts/check_plan.py` fails if fewer than 2 architecture
+fails §7 isn't. `scad-check check-plan` fails if fewer than 2 architecture
 options are listed with no declared exemption, if no `Decision` row is
 confirmed, or if `layout.scad` names a part the plan never mentions — that
 last one catches a part invented later, during detailing, that skipped
@@ -175,7 +175,7 @@ sentences in `calculations.md` or the plan, not a formal document):
 
 On the **Purchased-part fit** bullet specifically: if the fit is
 load-bearing or precision-sensitive (a bearing press fit, a structural
-pin — not a generous loose-clearance hole) and `doctor.py` finds no
+pin — not a generous loose-clearance hole) and `scad-check env-gate` finds no
 calibration profile, PROPOSE printing a `calibration_coupon()` (R-14,
 `openscad-cad` SKILL.md §4.5, `references/patterns.scad` Pattern 5)
 before committing to the final dimension, on your own initiative — don't
@@ -187,13 +187,13 @@ that stays prose is checked by nothing:
 
 | The narrative answer | Becomes | Read by |
 |---|---|---|
-| Insertion path | `bores.json` — start/end axis segment per bore; `bore_candidates.py --scad parts/X.scad` writes it from the CSG tree (every subtracted cylinder), you delete what is not a bore | `check_bore_reachability.py` |
-| Shared-part neighbors | `fusions.json`, and `// EXPECTED_BODIES: N` for a part that is meant to be one body | `check_subfeature_overlap.py`, `check_connectivity.py` |
-| Retention | `attachments.json` — where material must exist for the fastener; `"to": "<part>"` names what it fastens to. Every part needs at least one joint (contact, attachment, or `// NO_JOINT: <reason>`) | `check_attachment.py`, `check_joint_graph.py` |
-| Purchased-part fit | `joints.json` — declared contact, `expected_interference_mm`, `derivation` | `check_collisions.py`, `motion_sweep.py` |
+| Insertion path | `bores.json` — start/end axis segment per bore; `scad-check bore-candidates --scad parts/X.scad` writes it from the CSG tree (every subtracted cylinder), you delete what is not a bore | `scad-check check-bore-reachability` |
+| Shared-part neighbors | `fusions.json`, and `// EXPECTED_BODIES: N` for a part that is meant to be one body | `scad-check check-subfeature-overlap`, `scad-check check-connectivity` |
+| Retention | `attachments.json` — where material must exist for the fastener; `"to": "<part>"` names what it fastens to. Every part needs at least one joint (contact, attachment, or `// NO_JOINT: <reason>`) | `scad-check check-attachment`, `scad-check check-joint-graph` |
+| Purchased-part fit | `joints.json` — declared contact, `expected_interference_mm`, `derivation` | `scad-check check-collisions`, `scad-check motion-sweep` |
 
 Copy the templates from `templates/` into the project root and fill them in;
-`check_collisions.py` prints a paste-ready `joints.json` stub when it finds a
+`scad-check check-collisions` prints a paste-ready `joints.json` stub when it finds a
 candidate intentional touch, and it now runs even without a declaration, so the first
 one is cheap to produce.
 
@@ -212,7 +212,7 @@ assembly steps nobody had described in words before writing the code that
 was supposed to enable them. Skipping this because "the geometry checks
 will catch it" is exactly the mistake that produced all three incidents
 above — and §7 now closes two of the three with a real automated check
-(`check_bore_reachability.py`, `check_subfeature_overlap.py`), not just
+(`scad-check check-bore-reachability`, `scad-check check-subfeature-overlap`), not just
 this narrative step; the belt/pulley case stays a judgment call no script
 can make.
 
@@ -268,7 +268,7 @@ failure mode (INCIDENTS.json, 2026-08-18): an assert computed a wall
 thickness from nominal pitch/OD alone and reported a "safe" ~1.6mm margin,
 while the geometry-cutting code separately added two clearance terms
 (spin clearance, press-fit allowance) the assert never saw — the real,
-clearance-inflated wall was ~1.2mm. `check_margin_provenance.py`
+clearance-inflated wall was ~1.2mm. `scad-check check-margin-provenance`
 (auto-run via `validate_scad.sh --all`, R-15) catches this: it flags an
 assert whose formula omits a `_clearance`/`_fit`/`_bias`/`_offset`/
 `_backlash`-suffixed variable that a part file applies directly to one of
@@ -282,7 +282,7 @@ more-specific local variable (`_deck_socket_depth`) was introduced for
 geometry, but the assert meant to guard it kept referencing the older,
 same-family global (`_socket_depth`/`post_socket_depth`) instead — a
 "passing" assert that proved nothing about the value actually cut.
-`check_margin_provenance.py`'s second detection mode (also 2026-09-04)
+`scad-check check-margin-provenance`'s second detection mode (also 2026-09-04)
 flags this: any geometry-consumed, dimensionally-named local variable
 with no assert of its own, where a same-family sibling variable *does*
 have one. Same `// MARGIN_EXCLUDES_OK: <var>` opt-out applies.
@@ -300,7 +300,7 @@ once, as a no-op, in `params.scad` itself):
 ```openscad
 // params.scad
 module use_param(name, context, constraint) {} // no-op; a marker for
-                                                 // check_param_context.py
+                                                 // scad-check check-param-context
 
 axle_d = 5;
 ```
@@ -311,7 +311,7 @@ use_param("axle_d", "wheel_hub_bearing_end", "press_fit_MR105_bore5mm");
 assert(axle_d <= 5, "axle_d must fit through the MR105 bearing's 5mm ID");
 ```
 
-`check_param_context.py` (auto-run via `validate_scad.sh --all`, R-16)
+`scad-check check-param-context` (auto-run via `validate_scad.sh --all`, R-16)
 finds every parameter name declared via `use_param()` in two or more
 distinct contexts and fails any context whose own file has no matching
 `assert()` — one verified context proves nothing about the others.
@@ -366,8 +366,7 @@ origin and intended print orientation in a comment at the top.
 **For features *within* a part** (a boss on a face, a hole on a corner, ribs), prefer
 BOSL2's attachment system over hand-computed `translate()` offsets.
 
-Confirm BOSL2 is actually installed before relying on it — `python3
-scripts/doctor.py` reports it, searching the platform's real library locations
+Confirm BOSL2 is actually installed before relying on it — `scad-check env-gate` reports it, searching the platform's real library locations
 and `$OPENSCADPATH`. It checks for `std.scad`, not just a folder named `BOSL2`,
 because a directory with the right name is not evidence of a working install: on
 one machine that folder once held a single stray `gears.scad`, `include
@@ -386,7 +385,7 @@ fit-critical round features, were *specified* rather than chosen here:
 // EXPECTED_THROUGH_HOLES: 4                   // bores that must go all the way through
 ```
 
-Then `check_dimensions.py` and `check_features.py` verify the RENDERED part against
+Then `scad-check check-dimensions` and `scad-check check-features` verify the RENDERED part against
 them on every run, and a deviation is caught by code instead of by eye.
 
 Why this is not optional: those two checks run ONLY when a part declares them, and
@@ -408,7 +407,7 @@ only ever looks at `parts/*.scad`. Use
 accurate solid models ("vitamins": `ball_bearing()`, `screw()`, `NEMA()`,
 `BLDC()`, ...) instead of skipping this or hand-drawing a placeholder —
 confirmed working end-to-end (2026-08-19): a positioned `ball_bearing()`
-correctly passed `check_collisions.py` against a correctly-sized housing
+correctly passed `scad-check check-collisions` against a correctly-sized housing
 pocket and correctly failed against a wrong one, no changes needed to the
 checker itself. See `references/hardware.md` for setup, the vitamin file
 naming convention, and the §8 BOM split (Printed vs. Purchased).
@@ -477,7 +476,7 @@ directly building `scad-modeler/examples/gear_reduction/`, `INCIDENTS.json`
 2026-08-19).
 
 If BOSL2 truly isn't available, MCAD's `involute_gears.scad` is another tested
-option -- but check it's a complete install first (`doctor.py` reports it; a
+option -- but check it's a complete install first (`scad-check env-gate` reports it; a
 partial MCAD drop-in has been found in the wild more than once). Either way: a
 tested library beats a fresh implementation, every time, for gear math.
 
@@ -545,12 +544,10 @@ Measured on `server_rack_modular_v4`: 17 positioned STLs of ~12.5MB each and
 `validate_scad.sh` now detects this and refuses to run the collision checks, but the
 fix belongs here, in the file.
 
-If a project already uses **NopSCADlib**, don't hand-roll this: its README states
-it has "Python scripts to generate Bills of Materials (BOMs), STL files for all
-the printed parts, DXF files for CNC routed parts in a project and a manual
-containing assembly instructions and exploded views by scraping markdown
-embedded in OpenSCAD comments" (verified against the README, 2026-08-18). That
-covers this section and §8's exploded views outright. Adopting it is a whole
+If a project already uses **NopSCADlib**, don't hand-roll this: it provides
+tools for BOMs, printed-part STLs, routed-part DXFs, and assembly manuals with
+exploded views derived from OpenSCAD comments (verified against its README,
+2026-08-18). That covers this section and §8's exploded views outright. Adopting it is a whole
 framework, not a drop-in, so it's a project-level decision — but for a
 multi-part assembly that needs real build documentation it is the cheaper path.
 
@@ -572,17 +569,17 @@ In execution order, with the failure each one exists to catch:
 | Gate | Catches |
 |---|---|
 | Analytic pre-flight | `assert()` failures in `params.scad`, evaluated at near-zero cost before any render. **Write an `assert()` for every relationship boundable in closed form** (two circles: `r1+r2 > center_distance`; two boxes: interval separation on one axis; coaxial: axial clearance) *before* writing the geometry that depends on it — cheapest check in the chain, runs first. |
-| `check_assumptions.py` | An unresolved `Criticality: Critical` row in `calculations.md`. |
-| `check_service_envelope.py` | A `service_envelope.md` with a blank field. |
-| `check_connectivity.py` | A printed part that renders as more than one disconnected solid — a fix to one collision silently breaking contact elsewhere. Default on, no declaration needed; `// EXPECTED_BODIES: N` only for a part genuinely meant to be N shells. |
-| `check_dimensions.py` | A part that renders and *looks* right but is the wrong size. Required: `// EXPECTED_BBOX: [40, 20, 15]` (or `// NO_BBOX: <why>`). Tolerance is derived from the part's own facet resolution, not fixed. |
-| `check_features.py` | A round fit-critical feature being undersized **across flats** (the dimension a shaft binds on) — invisible to the bbox. Opt-in via `// EXPECTED_HOLE: [0, 0, 5, "Z", 8.0]`. |
-| `check_topology.py` | A bore that is blind or sealed by a thin skin (B class, 16/95 incidents) — bbox, connectivity and `EXPECTED_HOLE` slices all miss it. Counts through-holes as mesh genus = (2·components − χ)/2. Required: `// EXPECTED_THROUGH_HOLES: N` (or `// NO_THROUGH_HOLES_CHECK: <why>`). Genus counts *handles*: a through-slot or ring counts 1, two crossing bores can count more — declare the topological number. |
-| `check_scad_lint.py` | Static, always on. (1) A module argument with a numeric default that one call computes while another call omits it (beam `len = 211` vs computed 216.5) — make it `undef` + `assert`. (2) A rounded standard in a variable named for it: 1U 44.45, inch 25.4, 19" panel 482.6, EIA hole pitch 15.875. |
-| `check_collisions.py` | Unintended interference / insufficient clearance between separately-exported parts. Reports three verdicts: unintended interference (fail), candidate intentional touch (fail + paste-ready `joints.json` stub), near miss (non-fatal note), declared contact (range-checked). |
-| `motion_sweep.py` | A static pose that is clear at 0° and clashes at 37°. Needs a `motion` block in `joints.json` — axis, origin, `ratio` per driver. **Meshing external gears need opposite, nonzero ratio signs.** Sampling, not proof. |
-| `check_bore_reachability.py` | A bore that is a fully enclosed internal cavity — `body_count==1` and `is_watertight==True` both stay clean while the part is unassemblable. Needs a project-root `bores.json`; picked up automatically once that file exists. |
-| `check_attachment.py` | A part that has nothing on it to attach *with* — a bare platform with no bosses, flanges or holes. Passes every other gate here (one solid, right size) while being impossible to fasten to anything. Opt-in via a project-root `attachments.json` declaring each fastener's point. |
+| `scad-check check-assumptions` | An unresolved `Criticality: Critical` row in `calculations.md`. |
+| `scad-check check-service-envelope` | A `service_envelope.md` with a blank field. |
+| `scad-check check-connectivity` | A printed part that renders as more than one disconnected solid — a fix to one collision silently breaking contact elsewhere. Default on, no declaration needed; `// EXPECTED_BODIES: N` only for a part genuinely meant to be N shells. |
+| `scad-check check-dimensions` | A part that renders and *looks* right but is the wrong size. Required: `// EXPECTED_BBOX: [40, 20, 15]` (or `// NO_BBOX: <why>`). Tolerance is derived from the part's own facet resolution, not fixed. |
+| `scad-check check-features` | A round fit-critical feature being undersized **across flats** (the dimension a shaft binds on) — invisible to the bbox. Opt-in via `// EXPECTED_HOLE: [0, 0, 5, "Z", 8.0]`. |
+| `scad-check check-topology` | A bore that is blind or sealed by a thin skin (B class, 16/95 incidents) — bbox, connectivity and `EXPECTED_HOLE` slices all miss it. Counts through-holes as mesh genus = (2·components − χ)/2. Required: `// EXPECTED_THROUGH_HOLES: N` (or `// NO_THROUGH_HOLES_CHECK: <why>`). Genus counts *handles*: a through-slot or ring counts 1, two crossing bores can count more — declare the topological number. |
+| `scad-check check-scad-lint` | Static, always on. (1) A module argument with a numeric default that one call computes while another call omits it (beam `len = 211` vs computed 216.5) — make it `undef` + `assert`. (2) A rounded standard in a variable named for it: 1U 44.45, inch 25.4, 19" panel 482.6, EIA hole pitch 15.875. |
+| `scad-check check-collisions` | Unintended interference / insufficient clearance between separately-exported parts. Reports three verdicts: unintended interference (fail), candidate intentional touch (fail + paste-ready `joints.json` stub), near miss (non-fatal note), declared contact (range-checked). |
+| `scad-check motion-sweep` | A static pose that is clear at 0° and clashes at 37°. Needs a `motion` block in `joints.json` — axis, origin, `ratio` per driver. **Meshing external gears need opposite, nonzero ratio signs.** Sampling, not proof. |
+| `scad-check check-bore-reachability` | A bore that is a fully enclosed internal cavity — `body_count==1` and `is_watertight==True` both stay clean while the part is unassemblable. Needs a project-root `bores.json`; picked up automatically once that file exists. |
+| `scad-check check-attachment` | A part that has nothing on it to attach *with* — a bare platform with no bosses, flanges or holes. Passes every other gate here (one solid, right size) while being impossible to fasten to anything. Opt-in via a project-root `attachments.json` declaring each fastener's point. |
 
 Then render a preview and actually look at it:
 
@@ -595,12 +592,12 @@ openscad --backend=Manifold --render -o build/preview.png --imgsize=1200,900 --a
 Run these when their trigger applies — they need inputs the normal per-part render
 does not produce:
 
-- **`check_printability.py`** — FDM overhang and wall thickness. **Not a gate**:
+- **`scad-check check-printability`** — FDM overhang and wall thickness. **Not a gate**:
   measured 2026-09-12 it FAILED 4 of 4 real parts, for two different reasons. Any
   FDM part with a fillet or a hole has *some* face past 45°, so overhang area alone
   does not separate good from bad; and the thin-wall reading is corrupted on a mesh
   with sub-micron edges (a real part reported a "0.014 mm wall" -- see
-  `check_connectivity.py`'s DEGENERATE GEOMETRY note, which is where to look first).
+  `scad-check check-connectivity`'s DEGENERATE GEOMETRY note, which is where to look first).
   Run it by hand with `--stl` once the mesh is clean.
 - **Load / strength** — not checked at all; needs a datasheet and material properties
   this chain cannot derive from geometry.
@@ -616,8 +613,8 @@ Declare expectations in the `.scad` file next to the part's own dimension variab
 **Approved numbers (P5).** Before writing geometry for a multi-part project, put the size
 and through-hole count the user agreed to in `acceptance.json` at the project root:
 `{"parts": {"plate": {"bbox": [40, 20, 5], "through_holes": 2}}}`. Show it to the user;
-after their yes run `$S/acceptance.py approve --quote "<their exact words>"` (writes
-`acceptance.lock`), then `$S/acceptance.py emit` prints the declaration lines to paste.
+after their yes run `$S/scad-check acceptance approve --quote "<their exact words>"` (writes
+`acceptance.lock`), then `$S/scad-check acceptance emit` prints the declaration lines to paste.
 `CHECK_RESULT acceptance` fails when the spec changed after approval or a part declares
 other numbers, so a failing part is fixed in the geometry, never in its comment. The stop
 gate blocks if the quote is not in one of the user's messages: you cannot approve your own
@@ -627,8 +624,8 @@ numbers. If the user wants different numbers, they change acceptance.json and ap
 // EXPECTED_BBOX: [40, 20, 15]
 // EXPECTED_HOLE: [0, 0, 5, "Z", 8.0]   // axis point, axis, target across-flats Ø
 // EXPECTED_BODIES: 2                    // only if genuinely multi-shell
-// EXPECTED_THROUGH_HOLES: 2             // topological through-holes (check_topology.py)
-// SENSITIVE_TO: wall                    // re-render with wall x1.5; unchanged = hard-coded (check_sensitivity.py)
+// EXPECTED_THROUGH_HOLES: 2             // topological through-holes (scad-check check-topology)
+// SENSITIVE_TO: wall                    // re-render with wall x1.5; unchanged = hard-coded (scad-check check-sensitivity)
 // PREVIEW_FILE: renders the 2U and the 1U post 12mm apart for comparison
 ```
 
@@ -648,7 +645,7 @@ stub.
 Exit codes differ per script, so check the one you are calling: the individual
 checkers use `0` pass · `2` **degraded — treat as not checked, not as pass** · `3`
 fail · `4` usage error (see the table in `references/validation.md`, and
-`check_intake.py` is the odd one: `2` means no manifest at all). **`validate_scad.sh` itself
+`scad-check check-intake` is the odd one: `2` means no manifest at all). **`validate_scad.sh` itself
 returns `0` (all executed checks passed), `1` (a check failed), `2` (`NOT VERIFIED`: a check was inconclusive) or `5` (the env gate failed)** (`CHECK_RESULT env=FAIL`, nothing
 else ran) — it is a bundle, so read its `CHECK_RESULT` and `COVERAGE` lines rather than
 its exit code.
@@ -677,7 +674,7 @@ exist yet.
 2. **After any geometry fix, re-run the whole cycle, not just the check you were
    fixing.** A fix for one failure can silently break something that was previously
    fine and that nothing was watching — that is exactly how the connectivity bug was
-   born: a leg radius was widened until `check_collisions.py` said OK, and the session
+   born: a leg radius was widened until `scad-check check-collisions` said OK, and the session
    stopped there instead of re-running `validate_scad.sh --all`, which would have
    caught the new disconnection immediately. Stopping at the first green result for the
    thing you were looking at is not the same as the part being right.
@@ -688,7 +685,7 @@ fails or when declaring anything beyond the three comment forms above.
 
 ## 8. Final report
 
-**Before writing it, run `python3 scripts/check_rules.py --project-dir .`
+**Before writing it, run `scad-check check-rules --project-dir .`
 and cite its FULL output** (not a paraphrase) in the report, including its
 list of MANUAL rules and your own explicit done/skipped/not-applicable
 self-assessment for each one. This is the L3/L4 self-check loop from
@@ -713,7 +710,7 @@ After every check passes, report:
 If a check failed during this session and you fixed it — not a routine
 addition, an actual bug (a wrong test, a hang, a false pass, an inaccurate
 claim caught by cross-checking) — register an entry in `../INCIDENTS.json` before
-finishing via `python3 scripts/incidents.py add --title ... --where ... --symptom ... --root-cause ... --fix ...`.
+finishing via `scad-check incidents add --title ... --where ... --symptom ... --root-cause ... --fix ...`.
 This is raw data for a later pattern-review pass, not something to analyze now; just log it accurately.
 
 ## Reference files
@@ -742,7 +739,7 @@ This is raw data for a later pattern-review pass, not something to analyze now; 
 - `references/mechanics_and_motion_planning.md` — motion taxonomy
   (rotation/translation/rolling/flexure), FDM fit-clearance tables,
   `design_manifest.json` motion block that auto-triggers the mechanics checks.
-- `references/change_propagation.md` + `scripts/check_dependencies.py` — the
+- `references/change_propagation.md` + `scad-check check-dependencies` — the
   "choice tree": param→part dependency DAG; on any edit, dirty-root from the
   changed variable and recompute only the affected chain in topological order,
   escalating to the full `--all` re-run on any parse uncertainty. Since
@@ -761,7 +758,7 @@ This is raw data for a later pattern-review pass, not something to analyze now; 
   cross-reference above — no automated skip mechanism, and the full
   `--all` re-run remains the safe default whenever the classification
   itself might be incomplete (e.g. an unparsed construct).
-- `scripts/check_margin_provenance.py` — added 2026-08-22 (§2, R-15,
+- `scad-check check-margin-provenance` — added 2026-08-22 (§2, R-15,
   INCIDENTS.json Phase-2 Pattern 1): flags a params.scad assert() whose
   formula omits a clearance term the real geometry applies to one of the
   assert's own dependencies. Heuristic (textual adjacency, not real
@@ -777,19 +774,19 @@ This is raw data for a later pattern-review pass, not something to analyze now; 
   real `INCIDENTS.json` incident, committed instead of built-and-discarded
   in a scratch directory each time. See `tests/README.md` for the
   convention when adding a new one.
-- `scripts/check_printability.py` — added 2026-08-22 (§7, R-17): FDM
+- `scad-check check-printability` — added 2026-08-22 (§7, R-17): FDM
   overhang (face-normal vs. build axis) and wall-thickness (ray-cast)
   checks, grounded in independently-researched precedent, not this
   project's own design. Standalone, not auto-wired — see its docstring
   for a confirmed wall-thickness edge-case limitation near sharp features.
-- `scripts/check_param_context.py` — added 2026-08-22 (§2, R-16,
+- `scad-check check-param-context` — added 2026-08-22 (§2, R-16,
   INCIDENTS.json Phase-2 Pattern 3): opt-in via `use_param()` declarations;
   finds a params.scad value shared across ≥2 hardware-fit contexts where
   one context's constraint was never verified by its own file's assert().
-- `scripts/validation_log.py` — added 2026-08-21: every `validate_scad.sh`
-  CHECK_RESULT and every standalone run of `check_collisions.py`,
-  `motion_sweep.py`, `check_bore_reachability.py`,
-  `check_subfeature_overlap.py`, `check_dependencies.py`, `check_rules.py`
+- `scad-check validation-log` — added 2026-08-21: every `validate_scad.sh`
+  CHECK_RESULT and every standalone run of `scad-check check-collisions`,
+  `scad-check motion-sweep`, `scad-check check-bore-reachability`,
+  `scad-check check-subfeature-overlap`, `scad-check check-dependencies`, `scad-check check-rules`
   appends one JSON line (timestamp, project, checker, exit code, command,
   short summary) to `$SCAD_MODELER_LOG_DIR/validation_log.jsonl` (default
   `~/.claude/scad_modeler/validation_log/` if that env var is unset).
@@ -808,7 +805,7 @@ This is raw data for a later pattern-review pass, not something to analyze now; 
   fixes: a check/reference that correctly REPORTS a fact but never
   PROPOSES the action that fact implies — apply this lens when designing
   any new check, not just when auditing past ones.
-- `rules_manifest.yaml` + `scripts/check_rules.py` — L4: the single list of
+- `rules_manifest.yaml` + `scad-check check-rules` — L4: the single list of
   every rule in this skill, with a detector for whether it applies to the
   current project and, for rules with an automated gate, the exact command
   that proves it (not a description a model could paraphrase incorrectly).
@@ -816,7 +813,7 @@ This is raw data for a later pattern-review pass, not something to analyze now; 
   written, for example) print as MANUAL rather than being silently skipped —
   §8 requires citing this script's full output, including a stated verdict
   for every MANUAL rule. Needs `pyyaml`.
-- `scripts/check_intake.py` — Stage 0 gate: validates
+- `scad-check check-intake` — Stage 0 gate: validates
   `design_manifest.json`/`requirements.json` against the OpenSCADDesignSpec
   schema in `intake_and_analysis.md`, and fails on any parameter still
   `status: "unknown"` (an `estimated` value is fine and only reported —
@@ -829,29 +826,29 @@ This is raw data for a later pattern-review pass, not something to analyze now; 
 - `references/hardware.md` — §4.5: positioning purchased hardware
   (NopSCADlib "vitamins" -- bearings, motors, screws) as real, checkable
   geometry instead of an invisible cavity-only assumption. Confirmed
-  end-to-end against `check_collisions.py` with no changes to the checker.
+  end-to-end against `scad-check check-collisions` with no changes to the checker.
 - `references/planning.md` — §0.5's full workflow: a 6-field decisions log
-  (including the `Criticality` column `check_assumptions.py` enforces), a
+  (including the `Criticality` column `scad-check check-assumptions` enforces), a
   lightweight Pugh comparison for competing architectures, and a minimal
   dependency matrix for part ordering. Grounded in real design-process
   literature (Pahl & Beitz, DSM, Pugh) with citation caveats spelled out.
 - `templates/plan.md` — copy to `plan.md` per project; the artifact
-  `check_plan.py` enforces. Ships deliberately unfillable-by-accident (the
+  `scad-check check-plan` enforces. Ships deliberately unfillable-by-accident (the
   raw template fails the check) — tested against 5 synthetic cases plus a
   real `validate_scad.sh` integration run before being wired in.
-- `scripts/check_plan.py` — fails if §0.5 Planning didn't actually happen:
+- `scad-check check-plan` — fails if §0.5 Planning didn't actually happen:
   fewer than 2 architecture options with no declared exemption, no
   confirmed `Decision` row, or a `layout.scad` part missing from the plan's
   parts table (a part invented later, during detailing, that skipped
   planning entirely — the most valuable of the three, and the exact gap
   that let the rear_axle incident happen). Opt-in: skips if no `plan.md`.
-- `scripts/check_assumptions.py` — fails validation if a `Critical` row in
+- `scad-check check-assumptions` — fails validation if a `Critical` row in
   the decisions log is still unresolved. Targets the single most
   evidence-backed root cause of real mechanical failures found in a
   2026-08-19 research pass (wrong/unverified design assumptions), which no
   geometry check can see. Opt-in: skips silently if `calculations.md` has no
   decisions-log table.
-- `scripts/check_service_envelope.py` — fails if a `service_envelope.md`
+- `scad-check check-service-envelope` — fails if a `service_envelope.md`
   (`templates/service_envelope.md`) exists with a blank field. Targets the
   second most evidence-backed root cause (service-load/environment
   mismatch — vibration, thermal, wear, duty cycle). Opt-in: skips if the
@@ -859,63 +856,62 @@ This is raw data for a later pattern-review pass, not something to analyze now; 
 - `scripts/validate_scad.sh` — render/validate every part + assembly, auto-discovers
   files under `parts/` (no manual list to keep in sync); also runs the bounding-box
   check below for any part that opts in.
-- `scripts/check_connectivity.py` — confirms a part's rendered STL is a single
-  connected body (default, no declaration needed) via `trimesh`'s connected-
+- `scad-check check-connectivity` — confirms a part's rendered STL is a single
+  connected body (default, no declaration needed) via the Rust mesh engine's connected-
   body count; a bbox and a between-STL collision check both miss a part that
   silently split into two disconnected islands. `// EXPECTED_BODIES: N` opts
-  out for the rare genuinely-multi-body part. Needs only `trimesh`.
-- `scripts/check_dimensions.py` — compares a rendered STL's bounding box against
+  out for the rare genuinely-multi-body part. No separate runtime setup is needed.
+- `scad-check check-dimensions` — compares a rendered STL's bounding box against
   a part's declared `// EXPECTED_BBOX: [x, y, z]`, with the tolerance derived
-  from `$fn`/`$fa`/`$fs`. Needs only `trimesh` (confirmed lighter than
-  check_collisions.py — no scipy/python-fcl needed for this one).
-- `scripts/check_plan.py` — the planning gate: refuses detail work while the
+  from `$fn`/`$fa`/`$fs`. It measures bounds directly and does not require the
+  boolean operations used by `scad-check check-collisions`.
+- `scad-check check-plan` — the planning gate: refuses detail work while the
   architecture is unchosen, a blocking assumption stands, or a layout part never
   went through the plan. Exit 0/1/4.
-- `scripts/motion_sweep.py` — interference and clearance through a declared
+- `scad-check motion-sweep` — interference and clearance through a declared
   motion cycle, with gear-tooth periodicity and adaptive refinement around the
   tightest position. Exit 0/2/3/4 like the others; `--json` for a machine-readable
   result.
-- `scripts/selftest.py` — end-to-end acceptance test: builds a part whose
+- `cargo test --workspace --locked` — end-to-end acceptance test: builds a part whose
   answers are known in advance, runs the whole chain, and checks each tool
   reaches the right verdict — including that the bore check *fails* on an
   uncompensated bore. Run it once per machine before trusting the toolchain.
-- `scripts/doctor.py` — detects OpenSCAD, libraries (by entry-point file, not by
-  folder name), Python dependencies and any calibration profile; reports the
+- `scad-check env-gate` — detects OpenSCAD, libraries (by entry-point file, not by
+  folder name), legacy implementation dependencies and any calibration profile; reports the
   highest confidence tier the environment supports. Run it before trusting
   anything environmental. Exit 0 ok / 2 degraded / 3 no OpenSCAD.
-- `scripts/check_features.py` — measures declared bores flat-to-flat by
-  sectioning the mesh, catching the undersizing a bbox check cannot see. Needs
-  `trimesh`, `shapely`, `scipy`, `networkx`.
-- `scripts/scad_tessellation.py` — OpenSCAD's facet-count formula plus the
+- `scad-check check-features` — measures declared bores flat-to-flat by
+  sectioning the mesh, catching the undersizing a bbox check cannot see. The
+  required mesh operations are included in the Rust CLI.
+- `native Rust tessellation logic` — OpenSCAD's facet-count formula plus the
   inscribed-polygon error bounds, and the `$fn`/`$fa`/`$fs` parser that follows
-  one level of `include`. Imported by `check_dimensions.py`; read its header for
+  one level of `include`. Imported by `scad-check check-dimensions`; read its header for
   why across-flats deficit and bbox deviation are different quantities.
-- `scripts/check_collisions.py` — trimesh/FCL interference **and clearance**
+- `scad-check check-collisions` — Rust mesh interference **and clearance**
   check between already-positioned part STLs, with declared intentional
-  contacts. `manifold3d` is an optional extra: without a boolean engine a
-  declared press fit can't be measured against its range and the run reports
-  degraded rather than passing.
-- `templates/plan.md` — the four planning gates, in the shape `check_plan.py`
+  contacts. The Rust build includes the boolean engine used to measure a
+  declared press fit against its range.
+- `templates/plan.md` — the four planning gates, in the shape `scad-check check-plan`
   reads.
 - `references/planning.md` — why concept precedes detail, minimal Pugh and
   dependency-matrix formats, and what the literature actually supports.
 - `templates/joints.json` — starting point for declaring intentional contact
   pairs.
-- `scripts/check_bore_reachability.py` — §0.6/§7: point-containment scan along
+- `scad-check check-bore-reachability` — §0.6/§7: point-containment scan along
   a declared bore axis, catching a bore that's the right diameter at its seat
   but sealed behind unbored material somewhere between the seat and the
-  outside — the exact failure `is_watertight`/`check_connectivity.py`/
-  `check_features.py` all report clean on, since a sealed cavity is still one
+  outside — the exact failure `is_watertight`/`scad-check check-connectivity`/
+  `scad-check check-features` all report clean on, since a sealed cavity is still one
   valid watertight shell. Opt-in via a project-root `bores.json`; auto-runs in
-  `validate_scad.sh --all` once that file exists. Needs `trimesh`, `numpy`,
-  `rtree`.
-- `scripts/check_subfeature_overlap.py` — §0.6/§7: boolean-intersection
+  `validate_scad.sh --all` once that file exists. The required mesh operations
+  are included in the Rust CLI.
+- `scad-check check-subfeature-overlap` — §0.6/§7: boolean-intersection
   overlap check between named sub-modules of the *same* part, exported solo
-  before `union()` — the gap `check_collisions.py` structurally can't close,
+  before `union()` — the gap `scad-check check-collisions` structurally can't close,
   since two overlapping solids `union()`-ed into one part are still one
   valid, watertight, single-body shell with no trace of the overlap. Declared
   exemptions via `--exempt fusions.json`. Wired into `validate_scad.sh` (the solo sub-feature export is an extra step the part
-  author adds). Needs `trimesh`; `manifold3d` for volume measurement.
+  author adds). Uses the boolean engine included in the Rust build for volume measurement.
 - `../openscad-cad/references/confidence-tiers.md` — what may be claimed at each
   tier, the gates each requires, and the default table that keeps the spec a
   contract rather than an interrogation. State the tier reached in the final

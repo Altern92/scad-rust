@@ -4,11 +4,11 @@ Vietinių kelių prefiksai ir paskyrų duomenys anonimizuoti. Išsaugoti origina
 
 Matavimai atlikti 2026-12-03 tame pačiame Windows kompiuteryje naudojant vienodus STL failus. Rust vykdomasis failas veikė natyviai. WSL naudota tik jam sukompiliuoti.
 
-- Įdiegtas skill pažymėtas `84c2bd5`. Matmenų, skylių, praeinamumo ir judesio skriptų baitai sutampa su tos Git versijos failais. Viso pipeline ir dinamikos bandymams naudojami faktiškai įdiegti vietiniai skriptai.
-- Antras etalonas – izoliuota `3fa5f1f` kopija su ta pačia Windows Python aplinka.
+- Įdiegtas skill pažymėtas `84c2bd5`. Matmenų, skylių, praeinamumo ir judesio checker implementation bytes sutampa su tos Git versijos failais. Viso pipeline ir dinamikos bandymams naudojami faktiškai įdiegti vietiniai skriptai.
+- Antras etalonas – izoliuota `3fa5f1f` kopija su ta pačia Windows legacy runtime.
 - Rust – vietinis kodas ant `161259c` su judesio, gylio ir brėžinių pataisomis. Dvejetainio SHA‑256 `74be69a46bfcda770650ed1aed564ce36a457b628832d5fade1ba42e2f8c1780`. Šaltinio pakeitimų archyvo SHA‑256 `2caa7c81213c7851fbf0c9187cf667452ab73423d1de642559c29ecd5fbfa6e0`.
-- OpenSCAD `2026.06.04` su Manifold, Python `3.12.14`, trimesh `5.2.2`, NumPy `2.5.5`.
-- Atskiros patikros matuotos nuo proceso paleidimo iki išėjimo, penkiais poriniais kartojimais kiekvienai įvesčiai, kaitaliojant vykdymo eilę. Laikas apima interpretatoriaus ir bibliotekų paleidimą.
+- OpenSCAD `2026.06.04` su Manifold, the recorded Rust mesh-engine build and geometry backend versions.
+- Atskiros patikros matuotos nuo proceso paleidimo iki išėjimo, penkiais poriniais kartojimais kiekvienai įvesčiai, kaitaliojant vykdymo eilę. Laikas apima įrankių grandinės ir bibliotekų paleidimą.
 
 ## Įdiegto skill atskiros patikros
 

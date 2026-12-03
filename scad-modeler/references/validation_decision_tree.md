@@ -31,33 +31,33 @@ cd <project> && bash <skill>/scripts/validate_scad.sh --all \
 Compare that list against the diagram. If they differ, the diagram is wrong.
 
 v2 changes (this revision): added **Stage 0 intake** (brief → requirements
-spec, `check_intake.py` gate, built+tested 2026-08-19) and **Stage 0.5
+spec, `scad-check check-intake` gate, built+tested 2026-08-19) and **Stage 0.5
 analysis** (printed-vs-purchased classification + similar-variant retrieval
 via direct README read-through, not an embedding index — the archive is too
 small to need one), added the **change-propagation step** (dependency DAG —
-`check_dependencies.py`, built+tested, see `change_propagation.md`), added
-the **rules-enforcement gate** (`rules_manifest.yaml` + `check_rules.py`,
+`scad-check check-dependencies`, built+tested, see `change_propagation.md`), added
+the **rules-enforcement gate** (`rules_manifest.yaml` + `scad-check check-rules`,
 built+tested, mandatory before the final report, see `rules_enforcement.md`),
 and wired the **mechanics stage** to trigger automatically from a non-empty
 `joints.json#motion` array — NOT `design_manifest.json.motion`, which two
 earlier drafts of this reference set proposed independently and
-inconsistently with each other and with `motion_sweep.py`'s own real
+inconsistently with each other and with `scad-check motion-sweep`'s own real
 interface (see `mechanics_and_motion_planning.md` §3, corrected 2026-08-19).
 The validated v1 core (env check, planning, narrative, `validate_scad.sh
 --all`, check ordering) is unchanged.
 
 ```mermaid
 flowchart TD
-    Start(["Brief: user's detailed description\n+ info from other AIs"]) --> Intake["Stage 0 INTAKE\nwrite requirements.json /\ndesign_manifest.json\n-- check_intake.py gate"]
+    Start(["Brief: user's detailed description\n+ info from other AIs"]) --> Intake["Stage 0 INTAKE\nwrite requirements.json /\ndesign_manifest.json\n-- scad-check check-intake gate"]
     Intake --> Analysis["Stage 0.5 ANALYSIS\n1. classify each component:\nPRINTED vs PURCHASED\n2. retrieve 2-3 SIMILAR\npast variants to adapt --\nread past READMEs + templates,\nno embedding index at this archive size"]
     Analysis --> EnvNew{"Toolchain/environment possibly\nchanged -- new machine, updated\nOpenSCAD, updated libraries,\nor never run here before?"}
-    EnvNew -- yes --> Doctor["doctor.py once\nreports confidence tier"]
-    Doctor --> Selftest["selftest.py once\nverifies the toolchain itself"]
+    EnvNew -- yes --> Doctor["scad-check env-gate once\nreports confidence tier"]
+    Doctor --> Selftest["cargo test --workspace --locked once\nverifies the toolchain itself"]
     Selftest --> Design
     EnvNew -- no --> Design{"Starting a NEW\nassembly design?"}
 
     Design -- yes --> Arch{"3+ parts, or\narchitecture genuinely\nuncertain?"}
-    Arch -- yes --> Plan["Section 0.5 Planning\nwrite plan.md -- check_plan.py"]
+    Arch -- yes --> Plan["Section 0.5 Planning\nwrite plan.md -- scad-check check-plan"]
     Arch -- no --> Calc["Section 1 calculation table"]
     Plan --> Calc
 
@@ -69,22 +69,22 @@ flowchart TD
     Geometry --> Validate["bash validate_scad.sh --all --\nalways run after ANY change,\nnot just the thing you touched"]
 
     Validate --> Auto["Runs automatically, no\ndeclaration needed"]
-    Auto --> Connectivity["check_connectivity.py\non every part"]
+    Auto --> Connectivity["scad-check check-connectivity\non every part"]
 
     Validate --> OptIn{"Opt-in gates -- run\nONLY IF the file/comment\nexists"}
-    OptIn -->|"calculations.md has\na decisions-log table"| Assumptions["check_assumptions.py"]
-    OptIn -->|"service_envelope.md\nexists"| Envelope["check_service_envelope.py"]
-    OptIn -->|"part has\n// EXPECTED_BBOX"| Dimensions["check_dimensions.py"]
-    OptIn -->|"part has\n// EXPECTED_HOLE"| Features["check_features.py"]
-    OptIn -->|"project has\nbores.json"| BoreCheck["check_bore_reachability.py"]
-    OptIn -->|"project has\nattachments.json"| AttachCheck["check_attachment.py"]
-    OptIn -->|"part declares\n// SUBFEATURES"| SubfeatAuto["check_subfeature_overlap.py --\nAUTOMATIC since 2026-09-12"]
-    OptIn -->|"assembly.scad\nrenders 2+ positioned parts"| CollAuto["check_collisions.py --\nAUTOMATIC since 2026-09-12"]
+    OptIn -->|"calculations.md has\na decisions-log table"| Assumptions["scad-check check-assumptions"]
+    OptIn -->|"service_envelope.md\nexists"| Envelope["scad-check check-service-envelope"]
+    OptIn -->|"part has\n// EXPECTED_BBOX"| Dimensions["scad-check check-dimensions"]
+    OptIn -->|"part has\n// EXPECTED_HOLE"| Features["scad-check check-features"]
+    OptIn -->|"project has\nbores.json"| BoreCheck["scad-check check-bore-reachability"]
+    OptIn -->|"project has\nattachments.json"| AttachCheck["scad-check check-attachment"]
+    OptIn -->|"part declares\n// SUBFEATURES"| SubfeatAuto["scad-check check-subfeature-overlap --\nAUTOMATIC since 2026-09-12"]
+    OptIn -->|"assembly.scad\nrenders 2+ positioned parts"| CollAuto["scad-check check-collisions --\nAUTOMATIC since 2026-09-12"]
 
     Validate --> AlsoAlways["Also runs unconditionally, no declaration:\nplan · analytic_bounds · margin_provenance ·\nparam_context · render · printability (ADVISORY) ·\nintake · dependencies · service_envelope · assumptions"]
 
-    Validate --> Motion{"joints.json has a\nnon-empty #quot;motion#quot; array? --\nsomething moves, see\nmotion_sweep.py's own\ndocstring for the schema"}
-    Motion -- yes --> Mechanics["MECHANICS -- built + tested 2026-08-19:\nrenders each part positioned via\nassembly.scad MODE=#quot;part#quot;, then\ncheck_collisions.py (static precondition),\nthen motion_sweep.py (sweep) --\nboth AUTOMATIC, not situational"]
+    Validate --> Motion{"joints.json has a\nnon-empty #quot;motion#quot; array? --\nsomething moves, see\nscad-check motion-sweep's own\ndocstring for the schema"}
+    Motion -- yes --> Mechanics["MECHANICS -- built + tested 2026-08-19:\nrenders each part positioned via\nassembly.scad MODE=#quot;part#quot;, then\nscad-check check-collisions (static precondition),\nthen scad-check motion-sweep (sweep) --\nboth AUTOMATIC, not situational"]
     Mechanics --> AllPass
     Motion -- no --> AllPass
 
@@ -92,16 +92,16 @@ flowchart TD
     AllPass -- no --> FixSource["Fix at the source,\nre-run validate_scad.sh --all\nfrom the top -- not just\nthe one check that failed"]
     FixSource -. "retry: whole chain, not\njust the failed check" .-> Validate
 
-    AllPass -- yes --> Situational["CORRECTED 2026-09-12: this node used to list check_subfeature_overlap.py and check_collisions.py as MANUAL. That was FALSE -- both now emit CHECK_RESULT from the bundle itself. What remains manual is the MODEL work: reading the verdicts and fixing at the source"]
-    Situational -->|"1. part has 2+ named\nsub-modules sharing\none union?"| Subfeature["check_subfeature_overlap.py --\nexport sub-modules solo first,\ndeclare fusions with --exempt"]
-    Situational -->|"2. assembly has 3+ positioned\nparts and does NOT move --\nif it moves, already covered above"| Collisions["check_collisions.py --\ndeclare press fits etc.\nin joints.json"]
+    AllPass -- yes --> Situational["CORRECTED 2026-09-12: this node used to list scad-check check-subfeature-overlap and scad-check check-collisions as MANUAL. That was FALSE -- both now emit CHECK_RESULT from the bundle itself. What remains manual is the MODEL work: reading the verdicts and fixing at the source"]
+    Situational -->|"1. part has 2+ named\nsub-modules sharing\none union?"| Subfeature["scad-check check-subfeature-overlap --\nexport sub-modules solo first,\ndeclare fusions with --exempt"]
+    Situational -->|"2. assembly has 3+ positioned\nparts and does NOT move --\nif it moves, already covered above"| Collisions["scad-check check-collisions --\ndeclare press fits etc.\nin joints.json"]
 
     Subfeature --> ChangeTree
     Collisions --> ChangeTree
     Situational -- "none apply" --> ChangeTree
 
-    ChangeTree["CHANGE-PROPAGATION:\ncheck_dependencies.py records the\nparam-to-part dependency DAG;\non ANY edit, dirty-root from the\nchanged variable, recompute only\nthe affected chain in topo order --\nsee change_propagation.md --\nfallback: full --all re-run"]
-    ChangeTree --> RulesGate["Rules-enforcement gate:\ncheck_rules.py -- the model MUST\nrun the rules manifest and cite\nits output before reporting --\nsee rules_enforcement.md"]
+    ChangeTree["CHANGE-PROPAGATION:\nscad-check check-dependencies records the\nparam-to-part dependency DAG;\non ANY edit, dirty-root from the\nchanged variable, recompute only\nthe affected chain in topo order --\nsee change_propagation.md --\nfallback: full --all re-run"]
+    ChangeTree --> RulesGate["Rules-enforcement gate:\nscad-check check-rules -- the model MUST\nrun the rules manifest and cite\nits output before reporting --\nsee rules_enforcement.md"]
     RulesGate --> Report(["Section 8 Final report:\ncheck results + confidence tier +\nwhat is still estimated"])
 ```
 
@@ -124,7 +124,7 @@ a different next action, which is why the distinction is load-bearing:
 | `advisory` | ran, reports, does not gate | read it and judge |
 
 Each run ends with `COVERAGE: N passed, N failed, N not-applicable, N inconclusive, N advisory`.
-`check_rules.py` adds a **COVER** report naming rules whose antecedent never fired
+`scad-check check-rules` adds a **COVER** report naming rules whose antecedent never fired
 (and **PERVASIVE** when those are the majority). Before 2026-09-12, ten of the eighteen
 checks emitted nothing at all on a real project, so a reader could not tell „did not run“
 from „passed“ from „does not exist“. Measured on 11 projects: 89 `CHECK_RESULT`
@@ -134,7 +134,7 @@ lines became 198, and 0 of 11 runs carried a coverage count versus 11 of 11.
 
 - **Stage 0 / 0.5 are model work, not script work**: the requirement spec and
   the printed-vs-purchased classification are produced by the model, but they
-  are *gated* — `check_intake.py` verifies the spec file exists and matches the
+  are *gated* — `scad-check check-intake` verifies the spec file exists and matches the
   JSON schema before modeling may start. Detail:
   `scad-modeler/references/intake_and_analysis.md`.
 - **Mechanics triggers automatically** from a non-empty `joints.json#motion`
@@ -147,7 +147,7 @@ lines became 198, and 0 of 11 runs carried a coverage count versus 11 of 11.
   full `validate_scad.sh --all` on any parse uncertainty or when a file `mtime`
   changed. Param-only edits skip rendering entirely.
 - **The rules gate is the last thing before the report**: no report without a
-  `check_rules.py` run cited in it. This is the enforcement loop that makes
+  `scad-check check-rules` run cited in it. This is the enforcement loop that makes
   rule-following independent of model memory.
 
 ## Reference files

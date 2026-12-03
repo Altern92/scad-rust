@@ -20,9 +20,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
       - name: Install OpenSCAD snapshot and headless rendering dependencies
         run: |
           set -euo pipefail
@@ -43,8 +40,6 @@ jobs:
           ./openscad.AppImage --appimage-extract
           chmod +x scripts/openscad-ci.sh
           xvfb-run -a scripts/openscad-ci.sh --version
-      - name: Install organic example test dependencies
-        run: python3 -m pip install --user trimesh scipy
       - name: Install the pinned BOSL2 fixture library
         uses: actions/checkout@v4
         with:
@@ -57,13 +52,11 @@ jobs:
       - name: Run Clippy gates
         run: cargo clippy --workspace --all-targets --release --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
       - name: Run locked workspace tests
-        run: xvfb-run -a cargo test --workspace --locked --manifest-path scad-modeler/rust/Cargo.toml
+        run: cargo test --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml
       - name: Check CLI release build
         run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check
-      - name: Check distribution metadata and fixtures
-        run: python3 scripts/check_distribution.py
-      - name: Render organic examples and negative controls
-        run: xvfb-run -a python3 openscad-organic/tests/check_examples.py
+      - name: Run shell fixture suite
+        run: bash scad-modeler/tests/run_all.sh
 
   macos:
     # macOS clocks tick in microseconds; this job keeps parallel tests' scratch paths honest there.
@@ -71,6 +64,7 @@ jobs:
     env:
       OPENSCADPATH: ${{ github.workspace }}/.ci-openscad-libraries
       SCAD_TEST_BOSL2: "1"
+      SCAD_CHECK_BIN: ${{ github.workspace }}/scad-modeler/rust/target/release/scad-check
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -101,3 +95,13 @@ jobs:
           echo "OPENSCAD=$BIN" >> "$GITHUB_ENV"
       - name: Run locked workspace tests
         run: cargo test --workspace --release --locked --no-fail-fast --manifest-path scad-modeler/rust/Cargo.toml
+      - name: Check Rust formatting
+        run: cargo fmt --all --check --manifest-path scad-modeler/rust/Cargo.toml
+      - name: Run Clippy gates
+        run: cargo clippy --workspace --all-targets --release --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
+      - name: Check CLI release build
+        run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check
+      - name: Run shell fixture suite
+        env:
+          SCAD_CHECK_BIN: ${{ github.workspace }}/scad-modeler/rust/target/release/scad-check
+        run: bash scad-modeler/tests/run_all.sh

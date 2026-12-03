@@ -6,7 +6,7 @@ point is not ceremony: it is that "here is your model" means something very
 different at Tier 1 than at Tier 4, and saying which one applies is the
 difference between a useful deliverable and an overclaim.
 
-`scad-modeler/scripts/doctor.py` reports the highest tier the *environment* can
+`scad-check env-gate` reports the highest tier the *environment* can
 support. That is a ceiling, not a grade — a part only reaches a tier when its
 gates have actually been run and passed.
 
@@ -44,7 +44,7 @@ than a gate. Nothing numeric has been verified at this tier.
 
 **Input:** Tier 1 plus stated key dimensions.
 **Gates:** Tier 1, plus `assert()`s in the model for the design invariants, plus
-`check_dimensions.py` against a declared `EXPECTED_BBOX`.
+`scad-check check-dimensions` against a declared `EXPECTED_BBOX`.
 **May be said:** "the outer envelope matches what you specified."
 **May NOT be said:** that any hole, bore, or mating feature will fit.
 
@@ -56,7 +56,7 @@ storage insert with generous clearances.
 
 **Input:** Tier 2, plus fit intent per feature, print orientation, **and a
 calibration profile for this printer and material**.
-**Gates:** Tier 2, plus `check_features.py` on every fit-critical bore, plus
+**Gates:** Tier 2, plus `scad-check check-features` on every fit-critical bore, plus
 tessellation compensation applied (`true_hole_d()`, Pattern 0), plus the
 measured process offset applied from the calibration profile.
 **May be said:** "on the calibrated machine and material, this fit is expected
@@ -76,7 +76,7 @@ Source and caveats: `references/tolerances.md`.
 
 **Input:** Tier 3 for each part, plus a shared coordinate system, plus declared
 intentional contacts.
-**Gates:** Tier 3 per part, plus `check_collisions.py` with a real
+**Gates:** Tier 3 per part, plus `scad-check check-collisions` with a real
 `--min-clearance` and an `--expected-contacts` file, on parts exported
 positioned in assembly coordinates.
 **May be said:** "in the assembled pose, nothing interferes and nothing is
@@ -91,7 +91,7 @@ interfere at 37°.
 **Input:** Tier 4, plus a `motion` block in `joints.json` declaring each moving
 part's axis, origin and ratio, and the clearance the mechanism needs while
 running.
-**Gates:** Tier 4, plus `motion_sweep.py` passing across the declared range.
+**Gates:** Tier 4, plus `scad-check motion-sweep` passing across the declared range.
 **May be said:** "at every sampled position of the declared motion, nothing
 interferes and nothing is closer than the stated clearance."
 **May NOT be said:** that the mechanism is proven clear.

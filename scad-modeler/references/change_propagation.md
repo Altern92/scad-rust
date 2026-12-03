@@ -3,7 +3,7 @@
 
 **Status note (2026-08-21):** most of this file describes the aspirational
 full design (the JSON schema in §2, the boxed tree output in §4) -- what's
-actually built and tested is simpler: `scripts/check_dependencies.py`'s
+actually built and tested is simpler: `scad-check check-dependencies`'s
 regex-based `name→names` parameter DAG (§1's recommended approach, real),
 plus, as of 2026-08-21, a **requirement-influence cross-reference**: given
 `--change VAR` and (optionally) `--joints joints.json`/`--bores bores.json`,
@@ -26,11 +26,11 @@ traverses the dependency DAG in topological order and only marks dependents dirt
 
 ## 1. Building the DAG: which parser
 
-- **tree-sitter-openscad** (npm: [`tree-sitter-openscad`](https://www.npmjs.com/package/tree-sitter-openscad) v0.5.1; taip pat `@holistic-stack/tree-sitter-openscad` v0.1.0; GitHub [`nymann/tree-sitter-openscad`](https://github.com/nymann/tree-sitter-openscad)) — real grammar giving `variable_definition`, `identifier`, and `call_expression` nodes, so extractor code never hand-parses and survives syntax edits. But in a Python skill repo it drags in a wasm/FFI runtime.
+- **tree-sitter-openscad** (npm: [`tree-sitter-openscad`](https://www.npmjs.com/package/tree-sitter-openscad) v0.5.1; taip pat `@holistic-stack/tree-sitter-openscad` v0.1.0; GitHub [`nymann/tree-sitter-openscad`](https://github.com/nymann/tree-sitter-openscad)) — real grammar giving `variable_definition`, `identifier`, and `call_expression` nodes, so extractor code never hand-parses and survives syntax edits. But in a legacy implementation skill repo it drags in a wasm/FFI runtime.
 - **openscad-language-server** ([dzhu](https://lib.rs/crates/openscad-language-server)) is a full LSP — too heavy for a passive dependency extractor; its value is IDE hover/autocomplete, not a static graph.
-- **Lightweight Python regex/tokenizer** matches the skill's existing pure-Python scripts.
+- **Lightweight legacy implementation regex/tokenizer** matches the skill's existing pure-legacy implementation scripts.
 
-**Recommendation:** the lightweight Python tokenizer, but only as the *skeleton* — paired with a **ground-truth check** that re-derives a few derived values via OpenSCAD `-D`/`echo` and asserts they match the tokenizer's computation. The tokenizer gives you top-level `name = <expr>` assignments and `use/include` statements (both are single-line-first in this skill's convention: `%l` vs `%w`); a one-pass shunting-yard over the RHS collects referenced identifiers. Exact arithmetic isn't needed — only the **name→names dependency edge**. Keep `validate_scad.sh --all` as the not trusted, always-run safety net so a tokenizer miss is contained. Chose this over tree-sitter (runtime cost with zero extra correctness) and over the LSP (out of scope).
+**Recommendation:** the lightweight legacy implementation tokenizer, but only as the *skeleton* — paired with a **ground-truth check** that re-derives a few derived values via OpenSCAD `-D`/`echo` and asserts they match the tokenizer's computation. The tokenizer gives you top-level `name = <expr>` assignments and `use/include` statements (both are single-line-first in this skill's convention: `%l` vs `%w`); a one-pass shunting-yard over the RHS collects referenced identifiers. Exact arithmetic isn't needed — only the **name→names dependency edge**. Keep `validate_scad.sh --all` as the not trusted, always-run safety net so a tokenizer miss is contained. Chose this over tree-sitter (runtime cost with zero extra correctness) and over the LSP (out of scope).
 
 ## 2. JSON schema (ordered edges, as-built DAG)
 

@@ -8,7 +8,7 @@ detailed gear-ratio and center-distance numbers calculated and locked into
 `params.scad` before the actual mechanical architecture (which reduction
 scheme, which parts mesh with which) was genuinely settled — prior documents
 disagreed on the architecture and on a key gear module value. The calculation
-work proceeded anyway. Later, `check_collisions.py` found real, undocumented
+work proceeded anyway. Later, `scad-check check-collisions` found real, undocumented
 interference across nearly every part pair, traceable back to a center
 distance that had been fixed before checking whether it left room for two
 housings' full wall thickness. The fix cost more than it would have if the
@@ -86,7 +86,7 @@ accident study involved a design error; design error outranked component
 failure as a root cause, 35% vs 18%, in a nuclear-industry dataset) — an
 *Ordinary* unresolved assumption is a normal, acceptable work-in-progress
 state; a *Critical* one left unresolved is exactly the failure mode those
-studies describe. `scripts/check_assumptions.py` enforces this: a `Critical`
+studies describe. `scad-check check-assumptions` enforces this: a `Critical`
 row whose `Status` isn't `Confirmed`/`Verified`/`Resolved` fails validation
 (§7) once this table exists — it's the same idea as DFMEA "critical/special
 characteristics" and a project assumptions register, adapted to a solo

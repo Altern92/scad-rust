@@ -2,12 +2,12 @@
 
 ## 0. Ground rules
 
-- **Python is frozen.** `openscad-cad-skills` at `01c0132` is the functional reference only: read it to learn the
-  intended behaviour, do not develop it further. New features and fixes land here, in Rust.
+- **Python removal is in progress.** The frozen reference is read-only. New features, fixes, docs,
+  tests, CI and install paths in this repository must use Rust and POSIX shell only.
 - **Platforms: Linux and macOS only.** Linux in CI, macOS on the Mac mini and in the CI `macos` job. No Windows work
   (the Windows CI job was removed in `aca99de`).
-- **No Python parity corpus.** The 2.5 h record/replay run was dropped. Correctness evidence is the Rust tests plus the
-  Python fixture suite run against the Rust engine (§1).
+- **No legacy parity corpus.** Correctness evidence is Rust tests and the shell fixture suite run against
+  `SCAD_CHECK_BIN` (§1).
 - Every fix: a test that fails on the old code and passes on the new, plus a negative case or mutant the test kills.
   Exit codes: 0 PASS, 2 not checked, 3 FAIL, 4 usage, 5 inconclusive, 1 crash only.
 - Run before a PR: `cargo test --workspace --release --locked --no-fail-fast --manifest-path scad-modeler/rust/Cargo.toml`
@@ -15,31 +15,30 @@
 
 ## 1. Make Rust the default engine (replaces the parity gate)
 
-- [ ] **R1 Fixture suite on Rust.** Run `scad-modeler/tests/run_all.sh` with `SCAD_ENGINE=rust` on Linux and macOS;
-  every fixture that passes on Python `01c0132` must pass. List each difference as a Rust bug or a documented,
+- [ ] **R1 Fixture suite on Rust.** Run `scad-modeler/tests/run_all.sh` with `SCAD_CHECK_BIN` on Linux and macOS;
+  every fixture that passes on the frozen reference `01c0132` must pass. List each difference as a Rust bug or a documented,
   intended change. Add this run to CI.
 - [ ] **R2 Semantic mutants on Rust.** Port `tests/semantic_mutants.tsv` to Rust source mutations (or a cargo-mutants
   run on the checker crates); every listed mutant must be KILLED.
-- [ ] **R3 Remaining Python helpers.** `_engine.py` still runs these in Python: `doctor`, `markers`, `mesh_python`,
-  `scad_tessellation`, `selftest`, `volume_formula`. Rust already has `markers.rs`, `tessellation.rs` and
-  `volume_formula.rs`; switch them, or delete the helper if nothing calls it.
+- [ ] **R3 Remaining helper fallbacks.** Remove remaining fallbacks for `doctor`, `markers`,
+  mesh processing, tessellation, selftest and volume formulas; route supported behavior through `scad-check`.
 - [ ] **R4 Install path.** The skill installed from `openscad-cad-skills` (`install.sh` / `deploy_to_canon.sh`) must
   ship the `scad-check` binary built here (`scripts/setup_rust.sh`) for macOS arm64 and Linux x64, with a version check.
-- [ ] **R5 Delete Python fallbacks** once R1 and R2 are green: `scripts/legacy/`, the `py` and `diff` modes in
-  `_engine.py`, and the Windows-only code (`windows_project_alias.rs`, `.exe` branches) if no longer needed.
+- [ ] **R5 Delete legacy fallbacks** once R1 and R2 are green: `scripts/legacy/`, the `py` and `diff` modes in
+  the engine dispatcher, and the Windows-only code (`windows_project_alias.rs`, `.exe` branches) if no longer needed.
 
-## 2. Port Python changes made after the Rust reference
+## 2. Port frozen-reference changes made after the Rust reference
 
-The Rust port pins `openscad-cad-skills` `3fa5f1f` (`bench/reference/README.md`). Python changed after that:
+The Rust port pins `openscad-cad-skills` `3fa5f1f` (`bench/reference/README.md`). The reference changed after that:
 
-- [x] **R6 P60 bore gauge through the full depth** (Python `5072adc`, PR #23, `check_bore_reachability.py`). A
-  faceted Ø5 `$fn=32` hole must PASS (Python had a 0.0196 mm³ false FAIL), and the `fits_seat_unchecked` mutant must
+- [x] **R6 P60 bore gauge through the full depth** (reference revision `5072adc`, PR #23, `scad-check check-bore-reachability`). A
+  faceted Ø5 `$fn=32` hole must PASS (the reference had a 0.0196 mm³ false FAIL), and the `fits_seat_unchecked` mutant must
   be KILLED, not NOT_APPLICABLE.
 - [ ] **R7 Confirm PRs #1–#11 are in Rust.** They are inside `3fa5f1f`, but this has not been checked: P61
   (uncacheable inputs), P63 (period-shortcut tolerance), P67 (GenKit input contract), P72, P74, P75 (drawing open
   ends). One test per item that would fail without it.
 
-## 3. Open items moved from the Python NEXT.md
+## 3. Open items moved from the frozen reference work queue
 
 | Item | What | Done when |
 |---|---|---|
@@ -56,14 +55,14 @@ The Rust port pins `openscad-cad-skills` `3fa5f1f` (`bench/reference/README.md`)
 | **P83** Hint wording | fixtures only check that a hint exists | FAIL hints checked for part name and numbers; format per hint: what happened, measured vs required value, how to fix (idea from [SimpleCADAPI](https://github.com/PhySpace/SimpleCADAPI) error messages, no code taken) |
 | **P84** Safe render caching | Rust has no render cache yet | cache with invalidation for every reachable input (includes, BOSL2, fonts, unseeded `rands()`) |
 | **P68** Short path for one part | skill runs took a median 37 commands / 17 min | measured four-mode experiment on Linux/macOS, then the routing change |
-| **P57** Drawings rest | drawing checker is a first native version | parity with the Python drawing fixtures |
+| **P57** Drawings rest | drawing checker is a first native version | parity with the frozen reference fixtures |
 | **P31** Creep / relaxation | no per-material creep data | data source with citation, then a gate |
 
 ## 4. Rust-specific open ends
 
-- [ ] **R8 Exit codes that differ from Python** (from `parity/RUST_STATUS.md`): FEA with a missing solver venv exits 5
-  in Rust, 2 in Python; decide one contract and test it. Same for the `NaN` threshold diagnostic and the rules records
-  that expect exit 1.
+- [ ] **R8 Exit-code differences from the frozen reference** (from `parity/RUST_STATUS.md`): FEA with a missing solver
+  exits 5 in Rust and 2 in the reference; decide one contract and test it. Do the same for the `NaN` threshold diagnostic
+  and rules records that currently expect exit 1.
 - [ ] **R9 `cargo fmt --check` fails on the current branch** (it already did before `e0dbf4e`). Format once in its own
   commit, then add a fmt and clippy step to CI.
 - [ ] **R10 CI time.** Each job takes ~8–10 min, almost all of it compiling. Check that `rust-cache` hits on the

@@ -3,12 +3,12 @@
 
 ## Why this exists
 
-Every check in this skill's validation chain (`check_collisions.py`,
-`check_connectivity.py`, `motion_sweep.py`) only ever sees `parts/*.scad` --
+Every check in this skill's validation chain (`scad-check check-collisions`,
+`scad-check check-connectivity`, `scad-check motion-sweep`) only ever sees `parts/*.scad` --
 things this skill designs and prints. A real assembly also contains
 purchased components with their own real physical envelope: bearings,
 motors, screws, off-the-shelf gears. Cavities sized for them get checked
-(`EXPECTED_HOLE`, `check_features.py`), but the purchased part's own BODY
+(`EXPECTED_HOLE`, `scad-check check-features`), but the purchased part's own BODY
 has never been positioned as a real, checkable solid anywhere in this
 pipeline -- so a motor body colliding with a nearby printed bracket, or a
 bearing's actual OD interfering with something, is invisible to every check
@@ -25,7 +25,7 @@ rendering one (2026-08-19): `ball_bearing(BBMR105)` (a custom MR105 constant
 whose bounding box is exactly `[10, 10, 4]` mm, matching the real MR105
 spec (OD10 × W4mm), centered on the bearing axis at the origin. Then
 round-tripped through the actual pipeline: positioned it against a printed
-housing's bearing pocket and ran `check_collisions.py` on both STLs --
+housing's bearing pocket and ran `scad-check check-collisions` on both STLs --
 correctly OK when the pocket was sized/centered right, correctly FAILED
 (overlap ~166mm³) on a deliberately wrong pocket. The whole existing
 toolchain works on a vitamin with zero modification; it's just another STL.
@@ -64,7 +64,7 @@ entirely -- an approximate envelope check beats no check.
 ## Using vitamins in the workflow
 
 Position purchased hardware in `layout.scad`'s `LAYOUT` array exactly like a
-printed part -- `check_plan.py`'s "every layout part must be in the plan"
+printed part -- `scad-check check-plan`'s "every layout part must be in the plan"
 check already works on any `LAYOUT` entry regardless of whether it maps to
 a printed part or a vitamin, no changes needed there. In `assembly.scad`,
 `use` the vitamin's file instead of a `parts/*.scad` file for that entry.
@@ -72,10 +72,10 @@ a printed part or a vitamin, no changes needed there. In `assembly.scad`,
 For collision-checking (§7): export the vitamin positioned the same way a
 printed part is (`-D 'MODE="part"' -D 'PART="bearing_1"'` if you route it
 through the same dispatch, or export it directly at its `at()` position) and
-include it in the `check_collisions.py` file list alongside the printed
+include it in the `scad-check check-collisions` file list alongside the printed
 parts' STLs.
 
-`check_connectivity.py` does **not** apply to vitamins (`validate_scad.sh`
+`scad-check check-connectivity` does **not** apply to vitamins (`validate_scad.sh`
 only runs it for `parts/*.scad`) -- a purchased part isn't something this
 skill is printing, single-body-ness isn't a meaningful question for it.
 
