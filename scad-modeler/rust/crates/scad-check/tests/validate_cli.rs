@@ -73,6 +73,88 @@ fn validate_output_is_identical_for_one_and_four_render_workers() {
     assert_eq!(sequential.stdout, parallel.stdout);
 }
 
+#[test]
+#[cfg(unix)]
+fn validate_uses_positioned_stls_for_fasteners_without_assembly() {
+    let project = Project::new();
+    fs::create_dir_all(project.0.join("build/positioned")).unwrap();
+    fs::write(
+        project.0.join("parts/blk.scad"),
+        "// NO_BBOX: test block\n// NO_THROUGH_HOLES_CHECK: test block\n// NO_JOINT: test block\n// NO_RETENTION: test block\ncube(4);\n",
+    )
+    .unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/fixtures/fasteners_mount_unfastened_fail/fasteners.json");
+    fs::copy(fixture, project.0.join("fasteners.json")).unwrap();
+    // Both meshes are valid but sit well away from the declared screw path.
+    let vertices = [
+        [100., 100., 100.],
+        [101., 100., 100.],
+        [101., 101., 100.],
+        [100., 101., 100.],
+        [100., 100., 101.],
+        [101., 100., 101.],
+        [101., 101., 101.],
+        [100., 101., 101.],
+    ];
+    let faces = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let mut stl = String::from("solid block\n");
+    for face in faces {
+        stl.push_str(" facet normal 0 0 1\n  outer loop\n");
+        for index in face {
+            let [x, y, z] = vertices[index];
+            stl.push_str(&format!("   vertex {x} {y} {z}\n"));
+        }
+        stl.push_str("  endloop\n endfacet\n");
+    }
+    stl.push_str("endsolid block\n");
+    fs::write(project.0.join("build/positioned/leg.stl"), &stl).unwrap();
+    fs::write(project.0.join("build/positioned/plate.stl"), &stl).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let fake = project.0.join("openscad");
+        fs::write(
+            &fake,
+            "#!/bin/sh\n[ \"$1\" = \"--version\" ] && { echo 'OpenSCAD version 2021.01'; exit 0; }\nexit 1\n",
+        )
+        .unwrap();
+        let mut permissions = fs::metadata(&fake).unwrap().permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(&fake, permissions).unwrap();
+    }
+
+    let mut command = project.binary();
+    command.args(["validate", "--all"]);
+    #[cfg(unix)]
+    command.env("OPENSCAD", project.0.join("openscad"));
+    let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("CHECK_RESULT fasteners=FAIL")
+            && stdout.contains(
+                "FAIL mount leg -> plate: no declared fastener goes through it into plate"
+            ),
+        "{stdout}\n{stderr}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn validate_reports_cli_render_timeout_and_non_pass_exit() {

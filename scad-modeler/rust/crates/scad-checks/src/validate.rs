@@ -77,6 +77,9 @@ struct Validation<'a> {
     pre_rendered: BTreeMap<PathBuf, Result<(Rendered, String), String>>,
 }
 
+/// Positioned meshes this validate run rendered from assembly.scad (one file name per line).
+const RENDERED_MANIFEST: &str = ".rendered-by-validate";
+
 impl Validation<'_> {
     fn announce(&mut self, check: &str, status: Status, detail: &str) {
         let label = status.label();
@@ -542,7 +545,17 @@ impl Validation<'_> {
                     "no motion declared"
                 },
             );
-            return Vec::new();
+            // Parts exported straight to build/positioned (no assembly.scad) are the fastener input,
+            // as in Python; meshes an earlier validate run rendered from a now-removed assembly are not.
+            let rendered =
+                fs::read_to_string(directory.join(RENDERED_MANIFEST)).unwrap_or_default();
+            return files(&directory, "stl")
+                .into_iter()
+                .filter(|mesh| {
+                    let name = mesh.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    !rendered.lines().any(|line| line == name)
+                })
+                .collect();
         }
 
         // Never feed an earlier run's positioned parts into this run's checks.
@@ -623,6 +636,19 @@ impl Validation<'_> {
             } else if !optional.contains(&name) {
                 missing.push(name);
             }
+        }
+        let manifest = paths
+            .iter()
+            .filter_map(|mesh| mesh.file_name().and_then(|n| n.to_str()))
+            .map(|name| format!("{name}\n"))
+            .collect::<String>();
+        if let Err(error) = fs::create_dir_all(&directory)
+            .and_then(|()| fs::write(directory.join(RENDERED_MANIFEST), manifest))
+        {
+            self.output.stderr_lines.push(format!(
+                "ERROR: could not record positioned meshes in {}: {error}",
+                directory.display()
+            ));
         }
         if !missing.is_empty() {
             let detail = format!(
