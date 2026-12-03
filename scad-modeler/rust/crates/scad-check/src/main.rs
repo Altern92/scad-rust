@@ -383,6 +383,8 @@ enum Command {
         stl: PathBuf,
         #[arg(long, default_value = "0,0,1")]
         build_axis: String,
+        #[arg(long, num_args = 3, value_names = ["X", "Y", "Z"], allow_negative_numbers = true)]
+        bed: Vec<f64>,
         #[arg(long, default_value_t = 45.0)]
         overhang_deg: f64,
         #[arg(long, default_value_t = 0.4)]
@@ -1344,6 +1346,7 @@ fn run(cli: Cli) -> CliOutput {
         Command::CheckPrintability {
             stl,
             build_axis,
+            bed,
             overhang_deg,
             nozzle_d,
             min_wall,
@@ -1366,6 +1369,7 @@ fn run(cli: Cli) -> CliOutput {
                         baseplate_eps,
                         printability::PrintabilityOptions {
                             process: printability::PrintProcess::parse(&process).unwrap_or_default(),
+                            bed: bed.last_chunk().copied(),
                             inplace_gap,
                             max_thick,
                         },

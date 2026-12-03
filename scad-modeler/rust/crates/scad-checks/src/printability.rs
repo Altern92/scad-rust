@@ -184,12 +184,90 @@ impl PrintProcess {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PrintabilityOptions {
     pub process: PrintProcess,
+    pub bed: Option<Point>,
     pub inplace_gap: Option<f64>,
     pub max_thick: Option<f64>,
 }
 
 fn bounds(mesh: &Mesh) -> Option<[Point; 2]> {
     mesh.metrics().bounds
+}
+
+fn build_extents(mesh: &Mesh, axis: Point) -> Point {
+    const X: Point = [1.0, 0.0, 0.0];
+    const Y: Point = [0.0, 1.0, 0.0];
+    const Z: Point = [0.0, 0.0, 1.0];
+    let up = scale(axis, 1.0 / norm(axis));
+    let basis = match up.iter().position(|v| v.abs() > 0.999) {
+        Some(0) => [Y, Z, X],
+        Some(1) => [X, Z, Y],
+        Some(2) => [X, Y, Z],
+        _ => {
+            let across = cross(up, if up[0].abs() < 0.9 { X } else { Y });
+            let across = scale(across, 1.0 / norm(across));
+            [cross(up, across), across, up]
+        }
+    };
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for &vertex in &mesh.vertices {
+        for (i, &direction) in basis.iter().enumerate() {
+            let coordinate = dot(vertex, direction);
+            lo[i] = lo[i].min(coordinate);
+            hi[i] = hi[i].max(coordinate);
+        }
+    }
+    sub(hi, lo)
+}
+
+fn report_build_volume(
+    extents: Point,
+    bed: Option<Point>,
+    lines: &mut Vec<String>,
+    failures: &mut Vec<String>,
+) {
+    const TURNS: [[usize; 3]; 5] = [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    let limits = bed.unwrap_or([256.0; 3]);
+    let fits = |extents: Point| extents.into_iter().zip(limits).all(|(e, b)| e <= b + 1e-6);
+    let extents_text = |[x, y, z]: Point| format!("{x:.1} x {y:.1} x {z:.1}");
+    let part = extents_text(extents);
+    let [x, y, z] = limits.map(|v| crate::scad_render::significant(v, 6));
+    let limits = format!("{x} x {y} x {z}");
+    let default = if bed.is_some() {
+        ""
+    } else {
+        " (default bed, unverified: set --bed)"
+    };
+    let fits_as_built = fits(extents);
+    let status = if fits_as_built {
+        "fits"
+    } else {
+        "DOES NOT FIT"
+    };
+    lines.push(format!(
+        "Build volume: part {part} mm (build axis last) vs bed {limits} mm{default} -- {status}."
+    ));
+    if fits_as_built {
+        return;
+    }
+    let turned = TURNS
+        .into_iter()
+        .map(|turn| turn.map(|i| extents[i]))
+        .find(|&e| fits(e));
+    let hint = turned.map_or_else(
+        || " No 90 deg turn fits either.".to_owned(),
+        |extents| format!(" It would fit after a 90 deg turn (extents {}); that changes the build direction, re-check overhang.", extents_text(extents)),
+    );
+    let message = format!("BUILD VOLUME: part {part} mm exceeds bed {limits} mm.{hint}");
+    if bed.is_some() {
+        failures.push(format!(
+            "{message} Hint: shrink the part, split it, or pass the real --bed X Y Z."
+        ));
+    } else {
+        lines.push(format!(
+            "WARN: {message} (default bed 256^3 unverified; pass --bed X Y Z)"
+        ));
+    }
 }
 
 fn print_bodies(mesh: &Mesh) -> (Vec<Mesh>, Vec<(Mesh, f64)>) {
@@ -709,6 +787,12 @@ pub(crate) fn run_with_assets(
         lines.push(format!("DEGRADED: {} is not watertight -- overhang area is still measured (face-normal based, doesn't need watertightness), but wall-thickness ray-casting on it is unreliable.",stl.display()));
         degraded = true;
     }
+    report_build_volume(
+        build_extents(mesh, axis),
+        options.bed,
+        &mut lines,
+        &mut failures,
+    );
     let (bad, total, worst) = check_overhang(&fs, axis, overhang_deg, baseplate_eps);
     if total == 0.0 {
         lines.push("Overhang: no downward-facing area at all -- nothing to flag.".into());
@@ -1026,6 +1110,31 @@ mod tests {
         );
         assert!(super::is_cardinal_extrusion(&extruded_square_frame()));
         assert!(!super::is_cardinal_extrusion(&hollow));
+    }
+
+    #[test]
+    fn build_volume_uses_declared_bed_and_build_axis() {
+        let part = cube([0.0; 3], [300.0, 40.0, 15.0], false);
+        let default_extents = super::build_extents(&part, [0.0, 0.0, 1.0]);
+        let turned_extents = super::build_extents(&part, [1.0, 0.0, 0.0]);
+        assert_eq!(default_extents, [300.0, 40.0, 15.0]);
+        assert_eq!(turned_extents, [40.0, 15.0, 300.0]);
+
+        let mut lines = Vec::new();
+        let mut failures = Vec::new();
+        super::report_build_volume(default_extents, None, &mut lines, &mut failures);
+        assert!(lines[1].starts_with("WARN: BUILD VOLUME"));
+        assert!(failures.is_empty());
+
+        let bed = Some([100.0, 50.0, 350.0]);
+        super::report_build_volume(default_extents, bed, &mut lines, &mut failures);
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].contains("fit after a 90 deg turn (extents 40.0 x 15.0 x 300.0)"));
+
+        failures.clear();
+        super::report_build_volume(turned_extents, bed, &mut lines, &mut failures);
+        assert!(failures.is_empty());
+        assert!(lines.last().unwrap().ends_with("-- fits."));
     }
 
     #[test]

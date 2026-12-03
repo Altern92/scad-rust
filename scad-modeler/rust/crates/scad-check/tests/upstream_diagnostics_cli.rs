@@ -54,6 +54,27 @@ fn octahedral_cavity_with_drain(diameter: u32) -> String {
 }
 
 #[test]
+fn printability_uses_the_last_declared_bed() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let scratch = Scratch::new("printability-bed");
+    let stl = scratch.0.join("part.stl");
+    render(&openscad, &scratch.0.join("part.scad"), &stl, "cube(20);\n");
+    let result = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args([
+            "check-printability", "--min-wall", "0", "--bed", "100", "100", "100", "--bed", "10",
+            "10", "10", "--stl",
+        ])
+        .arg(stl)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert_eq!(result.status.code(), Some(3), "{stdout}");
+    assert!(stdout.contains("vs bed 10 x 10 x 10 mm"), "{stdout}");
+}
+
+#[test]
 fn printability_narrow_drain_process_controls_match_upstream_p80() {
     let Some(openscad) = env::var_os("OPENSCAD") else {
         return;
