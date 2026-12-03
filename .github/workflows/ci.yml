@@ -43,8 +43,8 @@ jobs:
           ./openscad.AppImage --appimage-extract
           chmod +x scripts/openscad-ci.sh
           xvfb-run -a scripts/openscad-ci.sh --version
-      - name: Install organic example test dependency
-        run: python3 -m pip install --user trimesh
+      - name: Install organic example test dependencies
+        run: python3 -m pip install --user trimesh scipy
       - name: Install the pinned BOSL2 fixture library
         uses: actions/checkout@v4
         with:
