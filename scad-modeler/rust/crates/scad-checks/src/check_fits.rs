@@ -3,9 +3,9 @@ use crate::{check_features::containing_contour, fit_limits};
 use scad_core::{ExitMap, Outcome, Verdict};
 use scad_geom2d::Ring;
 use scad_mesh::{
+    Mesh, Point,
     query::{QueryMesh, QueryPose},
     sampling::sample_surface_seed_zero,
-    Mesh, Point,
 };
 use serde_json::Value;
 use std::{
@@ -19,7 +19,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("no-positioned", 0), ("none", 0)],
+    extra: &[("no-positioned", 0), ("none", 0), ("gauge", 5)],
 };
 const RAYS: usize = 24;
 const SEAT_STEP: f64 = 0.1;
@@ -165,7 +165,9 @@ fn require_cavity(rings: &[Ring], probe: [f64; 2]) -> Result<(), &'static str> {
     }
     let (_, depth) = containing_contour(rings, probe)?;
     if depth % 2 == 0 {
-        return Err("the contour around that point is material (a pin or boss outline), not a cavity -- no hole there");
+        return Err(
+            "the contour around that point is material (a pin or boss outline), not a cavity -- no hole there",
+        );
     }
     Ok(())
 }
@@ -261,9 +263,9 @@ fn iso_range(class: &str, nominal: f64) -> Result<(f64, f64), String> {
     let (low, high) = fit_limits::deviations(class, nominal)?;
     Ok((nominal + low, nominal + high))
 }
-fn seat_length(hole: &Part, cen: Point, axis: Point, diameter: f64) -> Result<f64, String> {
-    let mut length = 0.0;
-    for sign in [1.0, -1.0] {
+fn seat_extent(hole: &Part, cen: Point, axis: Point, diameter: f64) -> Result<(f64, f64), String> {
+    let mut ends = [0.0; 2];
+    for (index, sign) in [-1.0, 1.0].into_iter().enumerate() {
         let mut t = SEAT_STEP;
         while t < SEAT_LIMIT {
             let at = add(cen, scale(axis, sign * t));
@@ -279,9 +281,9 @@ fn seat_length(hole: &Part, cen: Point, axis: Point, diameter: f64) -> Result<f6
             }
             t += SEAT_STEP;
         }
-        length += t - SEAT_STEP;
+        ends[index] = sign * (t - SEAT_STEP);
     }
-    Ok(length)
+    Ok((ends[0], ends[1]))
 }
 fn display_value(v: &Value) -> String {
     v.as_str()
@@ -386,11 +388,38 @@ fn measure_fit(
                 joints.display()
             )
         })?;
-        let seat = seat_length(hole, cen.unwrap_or(at), ax, hd)
+        if want <= 0.0 {
+            return Err(format!(
+                "{}: fit {pn}/{hn}: seat_depth_mm must be positive and finite",
+                joints.display()
+            ));
+        }
+        let (lo, hi) = seat_extent(hole, cen.unwrap_or(at), ax, hd)
             .map_err(|e| format!("fits, cannot measure: {e}"))?;
+        let seat = hi - lo;
         if seat < want - 0.15 {
             fails.push(format!("{tag}: seat {seat:.1} mm < seat_depth_mm {want} (bore Ø{hd:.3} along {}) -- Hint: deepen the bore to the part's width, or move the shoulder",fmt_axis(ax)));
         } else {
+            let depth = seat.min(want);
+            let gauge_offset = (-depth / 2.0).max(lo).min(hi - depth);
+            let gauge_start = add(cen.unwrap_or(at), scale(ax, gauge_offset));
+            if !hole.mesh.topology().is_watertight {
+                return Err(format!(
+                    "INCONCLUSIVE: {tag}: cannot measure seat gauge on a non-watertight mesh"
+                ));
+            }
+            let gauge_blocked = crate::bore_reachability::wall_intrudes(
+                &hole.mesh,
+                gauge_start,
+                ax,
+                depth,
+                (hd - 0.1) / 2.0,
+            )
+            .map_err(|error| format!("INCONCLUSIVE: {tag}: cannot measure seat gauge: {error}"))?;
+            if gauge_blocked {
+                fails.push(format!("{tag}: seat gauge intersects material within {hn} over {depth} mm -- Hint: remove the obstruction inside the bearing seat"));
+                return Ok((fails, oks));
+            }
             oks.push(format!("{tag}: seat {seat:.1} mm >= seat_depth_mm {want}"));
         }
     }
@@ -428,6 +457,30 @@ fn measure_fit(
             )
         })?;
         let tol = options.tolerance;
+        {
+            let normal_axis = ax.iter().position(|value| value.abs() > 0.999);
+            if let Some(normal_axis) = normal_axis {
+                let hole_facets =
+                    crate::check_features::regular_section_facets(&hole.mesh, at, normal_axis);
+                let peg_facets =
+                    crate::check_features::regular_section_facets(&peg.mesh, at, normal_axis);
+                if hole_facets >= 8 && peg_facets >= 8 {
+                    let uncertainty = crate::check_features::facet_delta(hd, hole_facets)
+                        + crate::check_features::facet_delta(pd, peg_facets);
+                    let error = (c - want).abs();
+                    if error - uncertainty <= tol && error + uncertainty > tol {
+                        // Even at an exact nominal boundary, recommend a finite
+                        // refinement target equal to 5% of the declared budget.
+                        let each = (tol * 0.05 / 2.0).max(f64::EPSILON);
+                        let fn_hole = crate::check_features::required_fn(hd, each);
+                        let fn_peg = crate::check_features::required_fn(pd, each);
+                        return Err(format!(
+                            "INCONCLUSIVE: {tag}: facet error interval straddles clearance tolerance {tol:.4} mm; render hole with $fn >= {fn_hole} and peg with $fn >= {fn_peg}, then recheck"
+                        ));
+                    }
+                }
+            }
+        }
         if (c - want).abs() > tol {
             fails.push(format!("hole {hn} vs peg {pn} at ({:.1}, {:.1}, {:.1}): clearance {c:.2} (hole Ø{hd:.3}, peg Ø{pd:.3}) is outside {want:.2} +- {tol:.2} -- Hint: resize the hole or the peg, or correct clearance_mm in the fit in joints.json",at[0],at[1],at[2]));
         } else {
@@ -458,10 +511,13 @@ pub fn run(
     };
     stls.sort();
     if stls.is_empty() {
-        return Outcome::new(Verdict::Inconclusive("no-positioned".into()), vec![format!(
-            "SKIP: fits, no positioned STLs in {} (run validate_scad.sh --all) -- not checked",
-            positioned.display()
-        )]);
+        return Outcome::new(
+            Verdict::Inconclusive("no-positioned".into()),
+            vec![format!(
+                "SKIP: fits, no positioned STLs in {} (run validate_scad.sh --all) -- not checked",
+                positioned.display()
+            )],
+        );
     }
     if !options.tolerance.is_finite()
         || !options.measurement_tolerance.is_finite()
@@ -582,12 +638,16 @@ pub fn run(
     let mut fails = Vec::new();
     let mut warns = Vec::new();
     let mut oks = Vec::new();
+    let mut inconclusive = Vec::new();
     for (pn, hn, f) in &fits {
         let result = measure_fit(f, &parts[pn], &parts[hn], pn, hn, &options, &joints);
         match result {
             Ok((bad, good)) => {
                 fails.extend(bad);
                 oks.extend(good)
+            }
+            Err(message) if message.starts_with("INCONCLUSIVE:") => {
+                inconclusive.push(message);
             }
             Err(message) => return usage(message),
         }
@@ -648,6 +708,10 @@ pub fn run(
     if options.strict && !warns.is_empty() {
         return Outcome::new(Verdict::Fail, lines);
     }
+    if !inconclusive.is_empty() {
+        lines.extend(inconclusive);
+        return Outcome::new(Verdict::Inconclusive("gauge".into()), lines);
+    }
     if fits.is_empty() && warns.is_empty() {
         return skip("SKIP: fits, no fit declared in joints.json and no undeclared near-contact -- nothing to check".into());
     }
@@ -670,7 +734,11 @@ mod tests {
         assert_eq!(EXIT_MAP.usage, 4);
         assert_eq!(EXIT_MAP.degraded, None);
         assert_eq!(EXIT_MAP.code_for(&Verdict::NotApplicable("none".into())), 0);
-        assert_eq!(EXIT_MAP.code_for(&Verdict::Inconclusive("no-positioned".into())), 0);
+        assert_eq!(
+            EXIT_MAP.code_for(&Verdict::Inconclusive("no-positioned".into())),
+            0
+        );
+        assert_eq!(EXIT_MAP.code_for(&Verdict::Inconclusive("gauge".into())), 5);
         let h7 = iso_range("H7", 10.0).unwrap_or_default();
         let g6 = iso_range("g6", 10.0).unwrap_or_default();
         assert!((h7.0 - 10.0).abs() < 1e-12);

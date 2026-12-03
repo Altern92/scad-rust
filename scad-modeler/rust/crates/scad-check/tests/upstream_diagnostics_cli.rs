@@ -1,0 +1,224 @@
+use std::{env, fs, path::PathBuf, process::Command, time::SystemTime};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(label: &str) -> Self {
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = env::temp_dir().join(format!("scad-{label}-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn render(openscad: &std::ffi::OsStr, scad: &PathBuf, stl: &PathBuf, source: &str) {
+    fs::write(scad, source).unwrap();
+    let result = Command::new(openscad)
+        .arg("--backend=Manifold")
+        .arg("-o")
+        .arg(stl)
+        .arg(scad)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "OpenSCAD failed for {}:\n{}",
+        scad.display(),
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+fn octahedral_cavity_with_drain(diameter: u32) -> String {
+    format!(
+        r#"difference() {{
+    cube(20, center=true);
+    union() {{
+        hull() {{
+            for (p = [[5,0,0],[-5,0,0],[0,5,0],[0,-5,0],[0,0,5],[0,0,-5]])
+                translate(p) cube(0.01, center=true);
+        }}
+        cylinder(d={diameter}, h=12, center=false, $fn=64);
+    }}
+}}
+"#
+    )
+}
+
+#[test]
+fn printability_narrow_drain_process_controls_match_upstream_p80() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let scratch = Scratch::new("p80-drain");
+    for diameter in [2, 4] {
+        let scad = scratch.0.join(format!("drain-{diameter}.scad"));
+        let stl = scratch.0.join(format!("drain-{diameter}.stl"));
+        render(
+            &openscad,
+            &scad,
+            &stl,
+            &octahedral_cavity_with_drain(diameter),
+        );
+    }
+
+    let check = |diameter: u32, process: &str| {
+        Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args(["check-printability", "--process", process])
+            .arg("--stl")
+            .arg(scratch.0.join(format!("drain-{diameter}.stl")))
+            .output()
+            .unwrap()
+    };
+    let narrow_fdm = check(2, "fdm");
+    let narrow_fdm_out = String::from_utf8_lossy(&narrow_fdm.stdout);
+    assert_eq!(narrow_fdm.status.code(), Some(0), "{narrow_fdm_out}");
+    assert!(
+        narrow_fdm_out.contains("WARN: TRAPPED VOLUME"),
+        "{narrow_fdm_out}"
+    );
+    assert!(narrow_fdm_out.contains("3.5 mm drain"), "{narrow_fdm_out}");
+
+    for process in ["sla", "sls"] {
+        let narrow = check(2, process);
+        let output = String::from_utf8_lossy(&narrow.stdout);
+        assert_eq!(narrow.status.code(), Some(3), "{process}: {output}");
+        assert!(output.contains("TRAPPED VOLUME"), "{process}: {output}");
+    }
+    for process in ["fdm", "sla", "sls"] {
+        let wide = check(4, process);
+        let output = String::from_utf8_lossy(&wide.stdout);
+        assert_eq!(wide.status.code(), Some(0), "{process}: {output}");
+        assert!(!output.contains("TRAPPED VOLUME"), "{process}: {output}");
+    }
+}
+
+#[test]
+fn relations_coplanar_failure_names_the_part_to_move_and_measured_offset() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let scratch = Scratch::new("p83-relations");
+    let positioned = scratch.0.join("build/positioned");
+    fs::create_dir_all(&positioned).unwrap();
+    let base_scad = positioned.join("base.scad");
+    let base_stl = positioned.join("base.stl");
+    let lid_scad = positioned.join("lid_proud.scad");
+    let lid_stl = positioned.join("lid_proud.stl");
+    render(&openscad, &base_scad, &base_stl, "cube([20,20,10]);\n");
+    render(
+        &openscad,
+        &lid_scad,
+        &lid_stl,
+        "translate([0,0,10.3]) cube([20,20,10]);\n",
+    );
+    fs::write(
+        scratch.0.join("relations.json"),
+        r#"{"relations":[{"type":"coplanar","parts":["base","lid_proud"],"normals":[[0,0,1],[0,0,-1]],"tol_mm":0.05}]}"#,
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["check-relations", "--project-dir"])
+        .arg(&scratch.0)
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert_eq!(result.status.code(), Some(3), "{output}");
+    assert!(
+        output.contains("FAIL coplanar base ~ lid_proud"),
+        "{output}"
+    );
+    assert!(output.contains("offset 0.300 > 0.05 mm"), "{output}");
+    assert!(output.contains("Hint: move lid_proud 0.300 mm"), "{output}");
+    assert!(
+        !output.contains("Hint: move base"),
+        "wrong part in hint: {output}"
+    );
+}
+
+#[test]
+fn fasteners_nut_protrusion_diagnostic_is_tied_to_subject_measurements_and_hint() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let scratch = Scratch::new("p83-fastener");
+    let parts = scratch.0.join("positioned");
+    fs::create_dir_all(&parts).unwrap();
+    let scad = parts.join("plate.scad");
+    let stl = parts.join("plate.stl");
+    render(
+        &openscad,
+        &scad,
+        &stl,
+        "difference() { cube([40,40,20], center=true); cylinder(d=10.2,h=22,center=true,$fn=96); }\n",
+    );
+    let spec_path = scratch.0.join("fasteners.json");
+    let bolt = |length: u32, name: &str| {
+        format!(
+            r#"[{{"name":"{name}","start":[0,0,10],"axis":[0,0,-1],"d":10,"pitch":1.5,"length":{length},"head_d":16,"nut_at":20,"nut_h":8}}]"#
+        )
+    };
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args(["check-fasteners", "--project-dir"])
+            .arg(&scratch.0)
+            .arg("--fasteners")
+            .arg("fasteners.json")
+            .arg(&stl)
+            .output()
+            .unwrap()
+    };
+
+    fs::write(&spec_path, bolt(30, "M10x30 bolt")).unwrap();
+    let short = check();
+    let output = String::from_utf8_lossy(&short.stdout);
+    assert_eq!(short.status.code(), Some(3), "{output}");
+    let block = output
+        .split("FAIL M10x30 bolt")
+        .nth(1)
+        .and_then(|tail| tail.split("\nFAIL ").next())
+        .expect("named failed fastener block");
+    assert!(
+        block.contains("bolt sticks out 2.0 mm past the nut < 2P = 3.0 mm"),
+        "{output}"
+    );
+    assert!(
+        block.contains("Hint: use a bolt at least 31 mm long"),
+        "{output}"
+    );
+
+    fs::write(&spec_path, bolt(35, "M10x35 bolt")).unwrap();
+    let long = check();
+    let output = String::from_utf8_lossy(&long.stdout);
+    assert_eq!(long.status.code(), Some(0), "{output}");
+    assert!(output.contains("OK   M10x35 bolt"), "{output}");
+    assert!(!output.contains("past the nut"), "{output}");
+
+    fs::write(
+        &spec_path,
+        r#"[{"name":"M10 missing nut height","start":[0,0,10],"axis":[0,0,-1],"d":10,"pitch":1.5,"length":30,"head_d":16,"nut_at":20}]"#,
+    )
+    .unwrap();
+    let invalid = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["check-fasteners", "--project-dir"])
+        .arg(&scratch.0)
+        .arg("--fasteners")
+        .arg("fasteners.json")
+        .output()
+        .unwrap();
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&invalid.stdout),
+        String::from_utf8_lossy(&invalid.stderr)
+    );
+    assert_eq!(invalid.status.code(), Some(4), "{output}");
+    assert!(output.contains("nut_at needs nut_h > 0"), "{output}");
+}

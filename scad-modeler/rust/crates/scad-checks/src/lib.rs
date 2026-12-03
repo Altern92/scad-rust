@@ -20,6 +20,7 @@ pub mod drawing;
 pub mod dynamics;
 pub mod env_gate;
 pub mod fea;
+pub mod genkit;
 mod fit_limits;
 pub mod incidents;
 pub mod intake;

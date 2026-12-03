@@ -368,7 +368,9 @@ fn extents(bounds: [[f64; 3]; 2]) -> [f64; 3] {
 fn bounds_gap(a: &Part, b: &Part) -> Option<f64> {
     let (a, b) = (a.bounds?, b.bounds?);
     let [x, y, z] = std::array::from_fn(|axis| {
-        (b[0][axis] - a[1][axis]).max(a[0][axis] - b[1][axis]).max(0.0)
+        (b[0][axis] - a[1][axis])
+            .max(a[0][axis] - b[1][axis])
+            .max(0.0)
     });
     Some(x.hypot(y).hypot(z))
 }
@@ -752,6 +754,74 @@ pub fn run(
     ));
     lines.push("Note: this is one static configuration only -- it says nothing about interference through motion or assembly feasibility.".to_owned());
     Outcome::new(Verdict::Pass, lines)
+}
+
+#[cfg(test)]
+mod containment_tests {
+    use super::*;
+
+    fn cube(min: f64, max: f64) -> Mesh {
+        Mesh {
+            vertices: vec![
+                [min, min, min],
+                [max, min, min],
+                [max, max, min],
+                [min, max, min],
+                [min, min, max],
+                [max, min, max],
+                [max, max, max],
+                [min, max, max],
+            ],
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        }
+    }
+
+    #[test]
+    fn static_check_reports_contained_cube_as_eight_cubic_mm_overlap() {
+        let inner = cube(4.0, 6.0);
+        let housing = cube(0.0, 10.0);
+        let parts = [
+            Part {
+                path: PathBuf::from("cube.stl"),
+                query: QueryMesh::new(&inner).unwrap(),
+                bounds: inner.metrics().bounds,
+                watertight: inner.topology().is_watertight,
+                mesh: inner,
+            },
+            Part {
+                path: PathBuf::from("housing.stl"),
+                query: QueryMesh::new(&housing).unwrap(),
+                bounds: housing.metrics().bounds,
+                watertight: housing.topology().is_watertight,
+                mesh: housing,
+            },
+        ];
+        let (failures, _, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.0);
+        assert!(
+            failures
+                .iter()
+                .any(|line| line.contains("UNINTENDED INTERFERENCE")),
+            "{failures:?}"
+        );
+        let overlap = boolean::intersection(&parts[0].mesh, &parts[1].mesh)
+            .unwrap()
+            .metrics()
+            .volume;
+        assert!((overlap - 8.0).abs() < 1e-6, "overlap={overlap}");
+    }
 }
 
 #[cfg(test)]

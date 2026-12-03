@@ -54,6 +54,55 @@ fn holes_re() -> Regex {
         .unwrap_or_else(|_| Regex::new("a^").unwrap_or_else(|_| unreachable!()))
 }
 
+fn approval_quote(lock: &Value) -> Option<&str> {
+    lock.get("quote")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|quote| !quote.is_empty())
+}
+
+fn status(dir: &Path) -> Outcome {
+    let report = |verdict, checksum, approval| {
+        Outcome::new(
+            verdict,
+            vec![
+                format!("SPEC_CHECKSUM {checksum}"),
+                format!("HUMAN_APPROVAL {approval}"),
+            ],
+        )
+    };
+    let hash = match sha256(&dir.join(SPEC)) {
+        Ok(hash) => hash,
+        Err(_) if !dir.join(SPEC).exists() => {
+            return report(
+                Verdict::NotApplicable("no-spec".into()),
+                "MISSING",
+                "NOT_APPLICABLE",
+            );
+        }
+        Err(_) => return report(Verdict::Fail, "UNREADABLE", "UNVERIFIED"),
+    };
+    let lock = match fs::read(dir.join(LOCK)) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return report(Verdict::Pass, "UNRECORDED", "WAITING");
+        }
+        Err(_) => None,
+    };
+    let Some(lock) = lock else {
+        return report(Verdict::Fail, "UNVERIFIED", "UNVERIFIED");
+    };
+    if lock["sha256"].as_str() != Some(&hash) {
+        return report(Verdict::Pass, "CHANGED", "WAITING");
+    }
+    let approval = if approval_quote(&lock).is_some() {
+        "APPROVED"
+    } else {
+        "WAITING"
+    };
+    report(Verdict::Pass, "MATCH", approval)
+}
+
 fn check(dir: &Path) -> Outcome {
     let spec_path = dir.join(SPEC);
     let lock_path = dir.join(LOCK);
@@ -107,7 +156,7 @@ fn check(dir: &Path) -> Outcome {
             );
         }
     };
-    let quote = lock.get("quote").and_then(Value::as_str).unwrap_or("");
+    let quote = approval_quote(&lock).unwrap_or("");
     if lock.get("sha256").and_then(Value::as_str) != Some(&hash) {
         return Outcome::new(
             Verdict::Fail,
@@ -115,6 +164,14 @@ fn check(dir: &Path) -> Outcome {
                 "FAIL: acceptance, {SPEC} changed after approval ({}, \"{}\"). Show the user the change and re-approve -- never edit the spec to match a part.",
                 lock.get("when").and_then(Value::as_str).unwrap_or("?"),
                 quote
+            )],
+        );
+    }
+    if quote.is_empty() {
+        return Outcome::new(
+            Verdict::Fail,
+            vec![format!(
+                "FAIL: acceptance, {SPEC} checksum matches but human approval is still waiting. Run acceptance approve --quote with the user's own words after they approve."
             )],
         );
     }
@@ -313,6 +370,7 @@ pub fn approve(dir: &Path, quote: Option<&str>) -> Outcome {
 pub fn run(command: &str, dir: &Path, quote: Option<&str>) -> Outcome {
     match command {
         "check" => check(dir),
+        "status" => status(dir),
         "emit" => emit(dir),
         "approve" => approve(dir, quote),
         _ => Outcome::new(Verdict::Usage("command".into()), vec![])
@@ -368,6 +426,39 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("part rewrite: {e}"));
         assert_eq!(run("check", &dir, None).verdict, Verdict::Fail);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn matching_checksum_alone_does_not_confer_approval() {
+        let dir = fresh_dir("status");
+        let spec = dir.join("acceptance.json");
+        let body = r#"{"parts":{"plate":{"bbox":[20,10,5],"through_holes":0}}}"#;
+        fs::write(&spec, body).unwrap();
+        let lock = dir.join("acceptance.lock");
+        fs::write(
+            &lock,
+            serde_json::json!({"sha256": super::sha256(&spec).unwrap()}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            run("status", &dir, None).lines,
+            ["SPEC_CHECKSUM MATCH", "HUMAN_APPROVAL WAITING"]
+        );
+        assert_eq!(run("check", &dir, None).verdict, Verdict::Fail);
+        assert_eq!(
+            run("approve", &dir, Some("approved by user")).verdict,
+            Verdict::Pass
+        );
+        assert_eq!(
+            run("status", &dir, None).lines,
+            ["SPEC_CHECKSUM MATCH", "HUMAN_APPROVAL APPROVED"]
+        );
+        fs::write(&spec, format!("{body}\n")).unwrap();
+        assert_eq!(
+            run("status", &dir, None).lines,
+            ["SPEC_CHECKSUM CHANGED", "HUMAN_APPROVAL WAITING"]
+        );
         let _ = fs::remove_dir_all(dir);
     }
 

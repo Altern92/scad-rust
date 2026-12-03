@@ -1,6 +1,6 @@
 //! Positioned fastener path, engagement, mounting, and host-hole checks.
 use scad_core::{ExitMap, Outcome, Verdict};
-use scad_mesh::{Containment, Mesh, Point, sampling};
+use scad_mesh::{sampling, Containment, Mesh, Point};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -351,6 +351,7 @@ fn check_one(
         }
     }
     if let Some((nut_at, nut_height)) = nut_dimensions(f).ok().flatten() {
+        errs.extend(check_nut(f, meshes, s, ax, d, hd, nut_at, nut_height));
         let protrusion = l - nut_at - nut_height;
         if protrusion < p2 - 0.01 {
             let minimum_length = nut_at + nut_height + p2;
@@ -363,6 +364,95 @@ fn check_one(
     errs.retain(|e| seen.insert(e.split(" at ").next().unwrap_or(e).to_string()));
     (errs, warns)
 }
+
+fn check_nut(
+    f: &Value,
+    meshes: &[(String, Mesh, Containment)],
+    start: Point,
+    axis: Point,
+    d: f64,
+    head_d: f64,
+    nut_at: f64,
+    nut_height: f64,
+) -> Vec<String> {
+    let nut_d = val(f, "nut_d", head_d).unwrap_or(head_d);
+    let radius = nut_d / 2.0;
+    let bore = d / 2.0;
+    let nut_name = text(f, "nut_part");
+    let matches: Vec<_> = meshes
+        .iter()
+        .filter(|(name, _, _)| nut_name.is_some_and(|want| name.eq_ignore_ascii_case(want)))
+        .collect();
+    let mut errors = Vec::new();
+    if nut_name.is_some() && matches.len() != 1 {
+        errors.push(format!(
+            "nut_part {:?} matches no positioned STL or is ambiguous -- Hint: give the exact nut part name",
+            nut_name.unwrap_or_default()
+        ));
+        return errors;
+    }
+    let others: Vec<_> = meshes
+        .iter()
+        .filter(|candidate| matches.first().is_none_or(|nut| nut.0 != candidate.0))
+        .collect();
+    let face = add(start, scale(axis, nut_at));
+    // Sample the modeled mesh surface, or a deterministic cylindrical envelope for an
+    // unmodeled nut. This catches embedded nuts while tolerating a seated face contact.
+    let mut blocked = BTreeSet::new();
+    if let Some((name, mesh, _)) = matches.first() {
+        let mut points = mesh.vertices.clone();
+        points.extend(mesh.faces.iter().filter_map(|tri| {
+            let [a, b, c] = tri.map(|i| mesh.vertices.get(i as usize).copied().unwrap_or([0.; 3]));
+            Some(scale(add(add(a, b), c), 1.0 / 3.0))
+        }));
+        if others
+            .iter()
+            .any(|(_, _, q)| points.iter().any(|p| q.contains(*p)))
+        {
+            blocked.insert((*name).clone());
+        }
+    } else {
+        for t in (1..=8).map(|i| nut_height * i as f64 / 9.0) {
+            for r in [
+                bore + (radius - bore) * 0.25,
+                bore + (radius - bore) * 0.5,
+                bore + (radius - bore) * 0.75,
+                bore + (radius - bore) * 0.9,
+            ] {
+                for p in ring(add(face, scale(axis, t)), axis, r) {
+                    for (name, _, q) in &others {
+                        if q.contains(p) {
+                            blocked.insert((*name).clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !blocked.is_empty() {
+        errors.push(format!(
+            "nut blocked by {} at nut_at {nut_at:.1} mm -- Hint: move the nut onto the bearing face or provide a nut pocket",
+            blocked.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    let bearing_samples = [0.25, 0.5, 0.75, 0.9].into_iter().flat_map(|fraction| {
+        ring(
+            add(face, scale(axis, -0.05)),
+            axis,
+            bore + fraction * (radius - bore),
+        )
+    });
+    if !others
+        .iter()
+        .any(|(_, _, q)| bearing_samples.clone().any(|p| q.contains(p)))
+    {
+        errors.push(format!(
+            "nut seats on nothing at nut_at {nut_at:.1} mm: no part within 0.05 mm under the bearing face -- Hint: move the nut onto the clamped part or add a positioned washer"
+        ));
+    }
+    errors
+}
+
 fn nut_dimensions(f: &Value) -> Result<Option<(f64, f64)>, String> {
     if f.get("nut_at").is_none_or(Value::is_null) {
         return Ok(None);
@@ -375,6 +465,23 @@ fn nut_dimensions(f: &Value) -> Result<Option<(f64, f64)>, String> {
             text(f, "name").unwrap_or("?")
         ));
     }
+    let d = val(f, "d", 0.0)?;
+    let head_d = val(f, "head_d", 1.8 * d)?;
+    let nut_d = val(f, "nut_d", head_d)?;
+    if !nut_d.is_finite() || !d.is_finite() || d <= 0.0 || nut_d <= d {
+        return Err(format!(
+            "fastener {:?}: nut_d (or head_d) must be finite and larger than d",
+            text(f, "name").unwrap_or("?")
+        ));
+    }
+    if f.get("nut_part")
+        .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(str::is_empty))
+    {
+        return Err(format!(
+            "fastener {:?}: nut_part must be a non-empty positioned STL name",
+            text(f, "name").unwrap_or("?")
+        ));
+    }
     Ok(Some((nut_at, nut_height)))
 }
 
@@ -383,6 +490,39 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn cube(lo: Point, hi: Point) -> Mesh {
+        let vertices = vec![
+            [lo[0], lo[1], lo[2]],
+            [hi[0], lo[1], lo[2]],
+            [hi[0], hi[1], lo[2]],
+            [lo[0], hi[1], lo[2]],
+            [lo[0], lo[1], hi[2]],
+            [hi[0], lo[1], hi[2]],
+            [hi[0], hi[1], hi[2]],
+            [lo[0], hi[1], hi[2]],
+        ];
+        let faces = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        Mesh { vertices, faces }
+    }
+
+    fn positioned(name: &str, mesh: Mesh) -> (String, Mesh, Containment) {
+        let containment = Containment::new(&mesh).expect("closed fixture mesh");
+        (name.into(), mesh, containment)
+    }
+
     #[test]
     fn bolt_needs_two_pitches_past_the_nut() {
         let mut bolt = json!({
@@ -390,12 +530,96 @@ mod tests {
             "d": 6, "pitch": 1, "length": 14, "nut_at": 8, "nut_h": 5
         });
         let (errors, _) = check_one(&bolt, &[], &Value::Null);
-        assert!(errors.iter().any(|error| error.contains("1.0 mm past the nut < 2P")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("1.0 mm past the nut < 2P")));
         bolt["length"] = json!(15);
         let (errors, _) = check_one(&bolt, &[], &Value::Null);
         assert!(!errors.iter().any(|error| error.contains("past the nut")));
         bolt["nut_h"] = Value::Null;
         assert!(nut_dimensions(&bolt).is_err());
+    }
+
+    #[test]
+    fn nut_envelope_checks_blockage_seating_and_modeled_nut_self_exclusion() {
+        let fastener = json!({
+            "name": "M10 seat", "start": [0,0,10], "axis": [0,0,-1],
+            "d": 10, "length": 40, "head_d": 16, "nut_at": 20, "nut_h": 8
+        });
+        let seat = positioned("seat", cube([-12., -12., -9.97], [12., 12., -9.93]));
+        let embedded = positioned("block", cube([5., -2., -14.], [7., 2., -13.]));
+        let errors = check_nut(
+            &fastener,
+            &[seat, embedded],
+            [0., 0., 10.],
+            [0., 0., -1.],
+            10.,
+            16.,
+            20.,
+            8.,
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("nut blocked by block")),
+            "{errors:?}"
+        );
+        assert!(
+            !errors.iter().any(|e| e.contains("seats on nothing")),
+            "{errors:?}"
+        );
+
+        let floating = positioned("seat", cube([-12., -12., -8.], [12., 12., -7.]));
+        let errors = check_nut(
+            &fastener,
+            &[floating],
+            [0., 0., 10.],
+            [0., 0., -1.],
+            10.,
+            16.,
+            20.,
+            8.,
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("nut seats on nothing")),
+            "{errors:?}"
+        );
+
+        let modeled = positioned("hex_nut", cube([-7., -7., -18.], [7., 7., -10.]));
+        let missing_ref_seat = positioned("seat", cube([-12., -12., -9.97], [12., 12., -9.93]));
+        let errors = check_nut(
+            &json!({"nut_part":"absent"}),
+            &[missing_ref_seat],
+            [0., 0., 10.],
+            [0., 0., -1.],
+            10.,
+            16.,
+            20.,
+            8.,
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("matches no positioned STL")),
+            "{errors:?}"
+        );
+        let modeled_seat = positioned("seat", cube([-12., -12., -9.97], [12., 12., -9.93]));
+        let errors = check_nut(
+            &json!({"nut_part":"HEX_NUT"}),
+            &[modeled_seat, modeled],
+            [0., 0., 10.],
+            [0., 0., -1.],
+            10.,
+            16.,
+            20.,
+            8.,
+        );
+        assert!(
+            !errors.iter().any(|e| e.contains("nut blocked")),
+            "modeled nut must not collide with itself: {errors:?}"
+        );
+        assert!(
+            !errors.iter().any(|e| e.contains("seats on nothing")),
+            "seat part must be detected with modeled nut excluded: {errors:?}"
+        );
     }
 }
 
@@ -1136,7 +1360,11 @@ pub fn run(project: &Path, fasteners_path: &Path, stls: &[PathBuf]) -> Outcome {
         if mounts.is_empty() {
             String::new()
         } else {
-            format!(", mounts {}/{} OK", mounts.len().saturating_sub(mbad), mounts.len())
+            format!(
+                ", mounts {}/{} OK",
+                mounts.len().saturating_sub(mbad),
+                mounts.len()
+            )
         }
     ));
     Outcome::new(

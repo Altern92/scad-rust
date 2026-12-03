@@ -20,11 +20,11 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("none", 0)],
+    extra: &[("none", 0), ("gauge", 5)],
 };
 
 static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^\s*//\s*EXPECTED_HOLE\s*:\s*\[\s*([0-9.eE+\-]+)\s*,\s*([0-9.eE+\-]+)\s*,\s*([0-9.eE+\-]+)\s*,\s*["']?([XYZxyz])["']?\s*,\s*([0-9.eE+\-]+)\s*\]"#)
+    Regex::new(r#"^\s*//\s*EXPECTED_HOLE\s*:\s*\[\s*([0-9.eE+\-]+)\s*,\s*([0-9.eE+\-]+)\s*,\s*([0-9.eE+\-]+)\s*,\s*["']?([XYZxyz])["']?\s*,\s*([0-9.eE+\-]+)(?:\s*,\s*([0-9.eE+\-]+))?\s*\]"#)
         .unwrap_or_else(|error| panic!("invalid EXPECTED_HOLE pattern: {error}"))
 });
 
@@ -32,12 +32,13 @@ struct Hole {
     xyz: [f64; 3],
     axis: usize,
     diameter: f64,
+    depth: Option<f64>,
     line: usize,
 }
 
 impl Hole {
     fn parse(capture: regex::Captures<'_>, line: usize) -> Option<Self> {
-        let (_, [x, y, z, axis, d]) = capture.extract();
+        let [x, y, z, axis, d] = [1, 2, 3, 4, 5].map(|index| &capture[index]);
         let axis = match axis {
             "X" | "x" => 0,
             "Y" | "y" => 1,
@@ -47,6 +48,11 @@ impl Hole {
             xyz: [x.parse().ok()?, y.parse().ok()?, z.parse().ok()?],
             axis,
             diameter: d.parse().ok()?,
+            depth: capture
+                .get(6)
+                .map(|value| value.as_str().parse())
+                .transpose()
+                .ok()?,
             line,
         })
     }
@@ -85,7 +91,7 @@ pub(crate) fn containing_contour(
     Ok((polygon, depth))
 }
 
-fn measure(mesh: &Mesh, hole: &Hole) -> Result<[f64; 3], &'static str> {
+fn measure(mesh: &Mesh, hole: &Hole) -> Result<[f64; 4], &'static str> {
     let mut normal = [0.0; 3];
     normal[hole.axis] = 1.0;
     let axis = match hole.axis {
@@ -120,11 +126,119 @@ fn measure(mesh: &Mesh, hole: &Hole) -> Result<[f64; 3], &'static str> {
     }
     let center = polygon.centroid();
     let offset = (center[0] - probe[0]).hypot(center[1] - probe[1]);
+    let facets = regular_section_facets(mesh, hole.xyz, hole.axis);
     Ok([
         2.0 * polygon.edge_distance(center),
         2.0 * polygon.farthest_vertex_distance(center),
         offset,
+        facets as f64,
     ])
+}
+
+// Only report a resolution interval for a regular circular section. Polygonal
+// or irregular declarations have no defensible single facet count.
+pub(crate) fn regular_section_facets(mesh: &Mesh, xyz: [f64; 3], normal_axis: usize) -> usize {
+    let mut normal = [0.0; 3];
+    normal[normal_axis] = 1.0;
+    let Some(section) = mesh.section(xyz, normal) else {
+        return 0;
+    };
+    let axis = match normal_axis {
+        0 => [1, 2],
+        1 => [0, 2],
+        _ => [0, 1],
+    };
+    let probe = [xyz[axis[0]], xyz[axis[1]]];
+    let Some(points) = section.closed.into_iter().min_by(|a, b| {
+        let mean_radius = |points: &Vec<[f64; 3]>| {
+            points
+                .iter()
+                .map(|p| (p[axis[0]] - probe[0]).hypot(p[axis[1]] - probe[1]))
+                .sum::<f64>()
+                / points.len().max(1) as f64
+        };
+        mean_radius(a).total_cmp(&mean_radius(b))
+    }) else {
+        return 0;
+    };
+    let points: Vec<_> = points
+        .into_iter()
+        .map(|p| [p[axis[0]] - probe[0], p[axis[1]] - probe[1]])
+        .collect();
+    let points = simplify_section_loop(points);
+    if points.len() < 8 {
+        return 0;
+    }
+    let radii: Vec<_> = points.iter().map(|p| p[0].hypot(p[1])).collect();
+    let mean = radii.iter().sum::<f64>() / radii.len() as f64;
+    if mean <= 0.0 || radii.iter().any(|r| (r - mean).abs() > mean * 0.02) {
+        return 0;
+    }
+    let lengths: Vec<_> = points
+        .iter()
+        .copied()
+        .zip(points.iter().copied().cycle().skip(1))
+        .take(points.len())
+        .map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]))
+        .collect();
+    let mean_edge = lengths.iter().sum::<f64>() / lengths.len() as f64;
+    if lengths
+        .iter()
+        .any(|e| (e - mean_edge).abs() > mean_edge * 0.02)
+    {
+        0
+    } else {
+        points.len()
+    }
+}
+
+fn simplify_section_loop(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    if points.len() > 3 {
+        let first = points[0];
+        let last = *points.last().unwrap_or(&first);
+        if (first[0] - last[0]).hypot(first[1] - last[1]) <= 1.0e-10 {
+            points.pop();
+        }
+    }
+    let scale = points
+        .iter()
+        .map(|point| point[0].abs().max(point[1].abs()))
+        .fold(1.0_f64, f64::max);
+    let tolerance = scale * scale * 1.0e-9;
+    loop {
+        if points.len() <= 3 {
+            break;
+        }
+        let remove = (0..points.len()).find(|&index| {
+            let a = points[(index + points.len() - 1) % points.len()];
+            let b = points[index];
+            let c = points[(index + 1) % points.len()];
+            let ab = [b[0] - a[0], b[1] - a[1]];
+            let bc = [c[0] - b[0], c[1] - b[1]];
+            let cross = ab[0] * bc[1] - ab[1] * bc[0];
+            let forward = ab[0] * bc[0] + ab[1] * bc[1] >= 0.0;
+            cross.abs() <= tolerance && forward
+        });
+        let Some(index) = remove else {
+            break;
+        };
+        points.remove(index);
+    }
+    points
+}
+
+pub(crate) fn facet_delta(diameter: f64, facets: usize) -> f64 {
+    diameter * (1.0 - (std::f64::consts::PI / facets as f64).cos())
+}
+
+pub(crate) fn required_fn(diameter: f64, remaining_tolerance: f64) -> usize {
+    if !diameter.is_finite() || diameter <= 0.0 {
+        return 512;
+    }
+    let minimum = diameter * 1.0e-8;
+    let maximum = (diameter * 0.05).max(minimum);
+    let budget = remaining_tolerance.clamp(minimum.min(maximum), maximum);
+    ((std::f64::consts::PI / (1.0 - budget / diameter).acos()).ceil() as usize).clamp(3, 512)
 }
 
 fn usage(message: String) -> Outcome {
@@ -199,16 +313,22 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
         loaded_mesh = match scad_mesh::load(stl) {
             Ok(mesh) if !mesh.faces.is_empty() => mesh,
             Ok(_) => return usage(format!("ERROR: STL is empty or invalid: {}", stl.display())),
-            Err(error) => return usage(format!("ERROR: cannot load mesh {}: {error}", stl.display())),
+            Err(error) => {
+                return usage(format!(
+                    "ERROR: cannot load mesh {}: {error}",
+                    stl.display()
+                ));
+            }
         };
         &loaded_mesh
     };
     let mut stdout = Vec::new();
     let mut failures = Vec::new();
     let mut unmeasured = Vec::new();
+    let mut inconclusive = Vec::new();
     for hole in &holes {
         let label = hole.label(scad);
-        let [flats, corners, offset] = match measure(mesh, hole) {
+        let [flats, corners, offset, facet_count] = match measure(mesh, hole) {
             Ok(values) => values,
             Err(reason) => {
                 unmeasured.push(format!("  - {label}: {reason}"));
@@ -225,7 +345,30 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
             ));
             continue;
         }
-        if difference.abs() > tolerance || offset > tolerance {
+        let delta = (facet_count >= 8.0).then(|| facet_delta(flats, facet_count as usize));
+        let facet_ambiguous = if offset <= tolerance {
+            delta.and_then(|delta| {
+                let crosses_from_below =
+                    difference < -tolerance && difference + delta >= -tolerance;
+                let crosses_from_inside =
+                    difference.abs() <= tolerance && difference.abs() + delta > tolerance;
+                (crosses_from_below || crosses_from_inside).then(|| (delta, difference + delta))
+            })
+        } else {
+            None
+        };
+        let is_ambiguous = facet_ambiguous.is_some();
+        if let Some((delta, opposite_error)) = facet_ambiguous {
+            let target = (tolerance * 0.05).max(f64::EPSILON);
+            let needed_fn = required_fn(flats, target);
+            let low = difference.abs().min(opposite_error.abs());
+            let high = difference.abs().max(opposite_error.abs());
+            inconclusive.push(format!(
+                "INCONCLUSIVE: {label}: facet error interval {low:.4}..{high:.4} mm straddles tolerance {:.4} mm (ΔD={delta:.4}); render with $fn >= {needed_fn} and recheck",
+                tolerance
+            ));
+        }
+        if (difference.abs() > tolerance && !is_ambiguous) || offset > tolerance {
             let off_note = if offset > tolerance {
                 format!("; axis offset {offset:.3} mm > tol {tolerance:.3} mm")
             } else {
@@ -244,9 +387,91 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
             };
             failures.push(format!("  - {label}: across-flats {flats:.3} mm, expected {expected:.3} mm (off by {difference:+.3} mm, tol {tolerance:.3} mm){off_note}{hint}"));
         } else {
-            stdout.push(format!(
-                "  OK: {label} -- across-flats {flats:.3} mm (across corners {corners:.3} mm)"
-            ));
+            if let Some(depth) = hole.depth {
+                let failure_count = failures.len();
+                if !depth.is_finite() || depth <= 0.0 || tolerance < 0.0 || tolerance >= expected {
+                    return usage(format!(
+                        "ERROR: {}: depth requires a positive finite length and tolerance below the declared diameter",
+                        label
+                    ));
+                }
+                let mut direction = [0.0; 3];
+                direction[hole.axis] = 1.0;
+                let start = std::array::from_fn(|i| hole.xyz[i] - direction[i] * depth / 2.0);
+                if !mesh.topology().is_watertight {
+                    inconclusive.push(format!(
+                        "INCONCLUSIVE: {label}: cannot measure depth gauge on a non-watertight mesh"
+                    ));
+                    continue;
+                }
+                if let Some([lo, hi]) = mesh.metrics().bounds {
+                    let axis = hole.axis;
+                    if start[axis] < lo[axis] - 1.0e-6 || start[axis] + depth > hi[axis] + 1.0e-6 {
+                        failures.push(format!(
+                            "  - {label}: depth {depth} mm extends outside the mesh along {}",
+                            ['X', 'Y', 'Z'][axis]
+                        ));
+                        continue;
+                    }
+                }
+                let gauge_blocked = match crate::bore_reachability::wall_intrudes(
+                    mesh,
+                    start,
+                    direction,
+                    depth,
+                    (expected - tolerance) / 2.0,
+                ) {
+                    Ok(blocked) => blocked,
+                    Err(error) => {
+                        inconclusive.push(format!(
+                            "INCONCLUSIVE: could not measure depth gauge for {label}: {error}"
+                        ));
+                        continue;
+                    }
+                };
+                if gauge_blocked {
+                    failures.push(format!("  - {label}: depth gauge intersects material over {depth} mm -- Hint: clear the bore along the declared depth"));
+                    continue;
+                }
+                let inset = 1.0e-4_f64.min(depth / 4.0);
+                let count = (((depth.min(50.0) / 0.5).ceil() as usize) + 1).clamp(3, 101);
+                for step in 0..count {
+                    let offset = -depth / 2.0
+                        + inset
+                        + (depth - 2.0 * inset) * step as f64 / (count - 1) as f64;
+                    let mut sample = Hole {
+                        xyz: hole.xyz,
+                        axis: hole.axis,
+                        diameter: hole.diameter,
+                        depth: None,
+                        line: hole.line,
+                    };
+                    sample.xyz[hole.axis] += offset;
+                    let Ok([sample_flats, sample_corners, sample_offset, _]) =
+                        measure(mesh, &sample)
+                    else {
+                        failures.push(format!("  - {label}: depth section at offset {offset:.3} mm could not be measured"));
+                        break;
+                    };
+                    if (sample_flats - expected).abs() > tolerance
+                        || sample_offset > tolerance
+                        || sample_corners > sample_flats / 30.0_f64.to_radians().cos() + tolerance
+                    {
+                        failures.push(format!("  - {label}: depth section at offset {offset:.3} mm: across-flats {sample_flats:.3} mm, across-corners {sample_corners:.3} mm, axis offset {sample_offset:.3} mm"));
+                        break;
+                    }
+                }
+                if failures.len() > failure_count {
+                    continue;
+                }
+            }
+            if !is_ambiguous {
+                stdout.push(format!(
+                    "  OK: {label} -- across-flats {flats:.3} mm (across corners {corners:.3} mm{})",
+                    hole.depth
+                        .map_or(String::new(), |depth| format!(", depth {depth} mm"))
+                ));
+            }
         }
     }
     if !unmeasured.is_empty() {
@@ -263,6 +488,10 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
         stdout.extend(failures);
         return Outcome::new(Verdict::Fail, stdout);
     }
+    if !inconclusive.is_empty() {
+        stdout.extend(inconclusive);
+        return Outcome::new(Verdict::Inconclusive("gauge".into()), stdout);
+    }
     stdout.push(format!(
         "OK: {} declared hole(s) within {tolerance:?} mm across-flats.",
         holes.len()
@@ -274,6 +503,49 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn facet_interval_reports_analytic_circle_error_and_resolution() {
+        let d = 10.0;
+        let n = 32;
+        let delta = facet_delta(d, n);
+        assert!((delta - 10.0 * (1.0 - (std::f64::consts::PI / 32.0).cos())).abs() < 1e-12);
+        let needed = required_fn(d, 0.02);
+        assert!(facet_delta(d, needed) <= 0.02);
+        assert!(facet_delta(d, needed - 1) > 0.02);
+        assert_eq!(required_fn(d, 0.0), 512);
+    }
+
+    #[test]
+    fn section_loop_simplification_removes_closure_and_collinear_triangle_vertices() {
+        let circle: Vec<_> = (0..12)
+            .map(|index| {
+                let angle = std::f64::consts::TAU * index as f64 / 12.0;
+                [5.0 * angle.cos(), 5.0 * angle.sin()]
+            })
+            .collect();
+        let mut section = Vec::new();
+        for index in 0..circle.len() {
+            let a = circle[index];
+            let b = circle[(index + 1) % circle.len()];
+            section.push(a);
+            section.push([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]);
+        }
+        section.push(circle[0]);
+        assert_eq!(simplify_section_loop(section).len(), 12);
+    }
+
+    #[test]
+    fn expected_hole_accepts_legacy_and_depth_forms() {
+        let legacy = DECLARATION
+            .captures("// EXPECTED_HOLE: [1, 2, 3, \"Z\", 4]")
+            .unwrap();
+        let depth = DECLARATION
+            .captures("// EXPECTED_HOLE: [1, 2, 3, \"Z\", 4, 8.5]")
+            .unwrap();
+        assert_eq!(Hole::parse(legacy, 1).unwrap().depth, None);
+        assert_eq!(Hole::parse(depth, 1).unwrap().depth, Some(8.5));
+    }
 
     #[test]
     fn features_missing_stl_returns_usage() {

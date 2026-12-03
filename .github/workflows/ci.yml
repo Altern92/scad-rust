@@ -1,0 +1,102 @@
+name: Rust and package checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  MANIFOLD_CSG_NO_SCCACHE: "1"
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    env:
+      OPENSCAD: ${{ github.workspace }}/scripts/openscad-ci.sh
+      OPENSCADPATH: ${{ github.workspace }}/.ci-openscad-libraries
+      SCAD_TEST_BOSL2: "1"
+      SCAD_CHECK_BIN: ${{ github.workspace }}/scad-modeler/rust/target/release/scad-check
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install OpenSCAD snapshot and headless rendering dependencies
+        run: |
+          set -euo pipefail
+          ASSET=OpenSCAD-2026.06.04-x86_64.AppImage
+          BASE=https://files.openscad.org/snapshots
+          curl -fsSL -o openscad.AppImage "$BASE/$ASSET"
+          curl -fsSL -o openscad.AppImage.sha256 "$BASE/$ASSET.sha256"
+          EXPECTED=$(awk '{print $1}' openscad.AppImage.sha256)
+          ACTUAL=$(sha256sum openscad.AppImage | awk '{print $1}')
+          test -n "$EXPECTED" && test "$EXPECTED" = "$ACTUAL"
+          chmod +x openscad.AppImage
+          sudo apt-get update
+          sudo apt-get install -y libfuse2t64 libegl1 libgl1 libglx-mesa0 \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xfixes0 libxcb-xinerama0 libopengl0 libglvnd0 \
+            libgl1-mesa-dri xvfb
+          ./openscad.AppImage --appimage-extract
+          chmod +x scripts/openscad-ci.sh
+          xvfb-run -a scripts/openscad-ci.sh --version
+      - name: Install organic example test dependency
+        run: python3 -m pip install --user trimesh
+      - name: Install the pinned BOSL2 fixture library
+        uses: actions/checkout@v4
+        with:
+          repository: BelfrySCAD/BOSL2
+          ref: 8bf2408c2a5f5e10abfac93f9fb00d01739618ca
+          path: .ci-openscad-libraries/BOSL2
+          persist-credentials: false
+      - name: Run locked workspace tests
+        run: xvfb-run -a cargo test --workspace --locked --manifest-path scad-modeler/rust/Cargo.toml
+      - name: Check CLI release build
+        run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check
+      - name: Check distribution metadata and fixtures
+        run: python3 scripts/check_distribution.py
+      - name: Render organic examples and negative controls
+        run: xvfb-run -a python3 openscad-organic/tests/check_examples.py
+
+  windows-smoke:
+    runs-on: windows-latest
+    env:
+      OPENSCADPATH: ${{ github.workspace }}/.ci-openscad-libraries
+      SCAD_TEST_BOSL2: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - uses: actions/checkout@v4
+        with:
+          repository: BelfrySCAD/BOSL2
+          ref: 8bf2408c2a5f5e10abfac93f9fb00d01739618ca
+          path: .ci-openscad-libraries/BOSL2
+          persist-credentials: false
+      - name: Install verified OpenSCAD snapshot
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $asset = 'OpenSCAD-2026.06.04-x86-64.zip'
+          $base = 'https://files.openscad.org/snapshots'
+          $archive = Join-Path $env:RUNNER_TEMP $asset
+          Invoke-WebRequest "$base/$asset" -OutFile $archive
+          Invoke-WebRequest "$base/$asset.sha256" -OutFile "$archive.sha256"
+          $expected = ((Get-Content "$archive.sha256" -Raw).Trim() -split '\s+')[0]
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'OpenSCAD snapshot SHA-256 mismatch'
+          }
+          $directory = Join-Path $env:RUNNER_TEMP 'openscad'
+          Expand-Archive $archive -DestinationPath $directory
+          $openscad = Get-ChildItem $directory -Recurse -Filter openscad.com | Select-Object -First 1
+          if (!$openscad) { throw 'No OpenSCAD CLI in the snapshot' }
+          & $openscad.FullName --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "OPENSCAD=$($openscad.FullName)" >> $env:GITHUB_ENV
+      - name: Validate the reference gear assembly and receipt
+        run: cargo test --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check --test validate_cli example_gear_reduction_validates_in_a_path_with_spaces

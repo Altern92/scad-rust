@@ -1,5 +1,5 @@
 ---
-name: scad-rust
+name: scad-modeler
 description: 'Use for complex, multi-part parametric OpenSCAD mechanical assemblies — things with gears, bearings, reductions, multiple interacting printed parts, or where getting a dimension wrong means two parts collide or don''t mesh. Triggers on "gear ratio", "reduction", "bearing", "shaft", "assembly", "BOM", "center distance", "mechanical design", "RC car", "gearbox", "multi-part", "design a mechanism", "which architecture", "gearbox layout", or a brief vague enough that more than one mechanism would satisfy it — or requests to design several parts that must fit together and be validated. For a single simple part, use openscad-cad instead. Adds: gated planning before numbers, calculations before geometry, centralized positions, and dimensional/collision/motion validation. ALWAYS load openscad-cad alongside. ALWAYS query ../INCIDENTS.json (via scripts/incidents.py) before writing geometry.'
 ---
 
@@ -19,6 +19,10 @@ open a section there when a rule here is unclear or a gate fails.
 scad-check validate --all                    # from the project root
 scad-check check-rules --project-dir .
 ```
+
+Use `scad-check acceptance status --project-dir .` to see the specification
+checksum and the human approval status. A changed specification needs the
+user's approval for the new contents.
 
 Exit 0 = every executed check passed (the last line counts the not-applicable ones);
 1 = a check failed; 2 = `NOT VERIFIED`, a check could not determine its answer, which
@@ -254,9 +258,9 @@ boss, hole_pattern, snap_hook) or the composite `box_with_lid` (2-part enclosure
 optional corner screws), do not hand-write the `.scad`. Write `requirements.json` and
 run:
 
-    python3 gen/emit_part.py requirements.json -o parts/<part>.scad
+    scad-check emit-part requirements.json --output parts/<part>.scad
 
-For `kind: "box_with_lid"`, pass `-o assembly.scad` — it emits `parts/box.scad`,
+For `kind: "box_with_lid"`, pass `--output assembly.scad`. It emits `parts/box.scad`,
 `parts/lid.scad`, `assembly.scad` and `joints.json`. The generator writes `// EXPECTED_*`
 declarations from the same parameters. Schema: `gen/schema.json`. If `kind` does not fit,
 use `custom` (hand-written, declarations required).

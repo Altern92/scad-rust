@@ -290,6 +290,36 @@ fn pair_measure(a: &Mesh, b: &Mesh) -> Result<(f64, bool), String> {
         .map_err(|e| e.to_string())
 }
 
+fn bevel_undercut_warnings(
+    teeth_a: f64,
+    teeth_b: f64,
+    shaft_angle_deg: f64,
+    pressure_angle_deg: f64,
+) -> Vec<String> {
+    if !(teeth_a.is_finite()
+        && teeth_b.is_finite()
+        && teeth_a > 0.0
+        && teeth_b > 0.0
+        && shaft_angle_deg.is_finite()
+        && pressure_angle_deg.is_finite()
+        && shaft_angle_deg > 0.0
+        && shaft_angle_deg < 180.0
+        && pressure_angle_deg > 0.0
+        && pressure_angle_deg < 90.0)
+    {
+        return Vec::new();
+    }
+    let shaft = shaft_angle_deg.to_radians();
+    let cone_a = (shaft.sin() / (teeth_b / teeth_a + shaft.cos())).atan();
+    let cone_b = shaft - cone_a;
+    let threshold = 2.0 / pressure_angle_deg.to_radians().sin().powi(2);
+    [("first", teeth_a / cone_a.cos()), ("second", teeth_b / cone_b.cos())]
+        .into_iter()
+        .filter(|(_, virtual_teeth)| *virtual_teeth < threshold)
+        .map(|(side, virtual_teeth)| format!("bevel gear {side} has {:.1} virtual teeth (< {:.1} at {:.1}° pressure angle); undercut is likely -- increase tooth count or pressure angle, or use profile correction", virtual_teeth, threshold, pressure_angle_deg))
+        .collect()
+}
+
 fn sign_failures(contacts: &[Value], motions: &[Value]) -> Vec<String> {
     let mut out = Vec::new();
     for c in contacts {
@@ -352,6 +382,10 @@ fn periodicity(m: &Value) -> Option<f64> {
     (ps.iter().copied().fold(first, f64::max) - ps.iter().copied().fold(first, f64::min)
         < 1e-6 * first)
         .then_some(first)
+}
+
+fn clearance_requires_full_range(m: &Value, pairs: &[Pair]) -> bool {
+    number(m.get("min_clearance_mm"), 0.0) > 0.0 || pairs.iter().any(|pair| pair.required > 0.0)
 }
 fn symmetry(mesh: &Mesh, d: &Value, period: f64) -> bool {
     let points: Vec<_> = mesh
@@ -786,7 +820,15 @@ fn gear_axes(
                 } else if (angle - sa).abs() > 0.1 {
                     fail.push(format!("bevel axes {n1}<->{n2}: shaft angle is {angle:.2} deg ({src}), declared {} deg (+-0.1 deg) -- Hint: rotate one gear's axis to the declared shaft angle, or correct shaft_angle in joints.json", crate::scad_render::general_six(sa)))
                 } else {
-                    notes.push(format!("OK: bevel axes {n1}<->{n2} intersect ({distance:.3} mm) at {angle:.2} deg ({src}), declared {} deg", crate::scad_render::general_six(sa)))
+                    notes.push(format!("OK: bevel axes {n1}<->{n2} intersect ({distance:.3} mm) at {angle:.2} deg ({src}), declared {} deg", crate::scad_render::general_six(sa)));
+                    for warning in bevel_undercut_warnings(
+                        a.teeth,
+                        b.teeth,
+                        sa,
+                        number(c.get("pressure_angle"), 20.0),
+                    ) {
+                        notes.push(format!("WARNING: bevel gear_mesh {n1}<->{n2}: {warning}"));
+                    }
                 }
                 continue;
             }
@@ -935,7 +977,11 @@ fn evaluate(
         let a = transforms.get(&p.a).unwrap_or(&parts[p.a].mesh);
         let b = transforms.get(&p.b).unwrap_or(&parts[p.b].mesh);
         let (d, hit) = pair_measure(a, b).map_err(|error| {
-            format!("{} <-> {}: {error}", base(&parts[p.a].path), base(&parts[p.b].path))
+            format!(
+                "{} <-> {}: {error}",
+                base(&parts[p.a].path),
+                base(&parts[p.b].path)
+            )
         })?;
         if hit {
             if p.allow.is_some_and(|allowed| d <= allowed) {
@@ -1072,7 +1118,9 @@ fn run_one(
             .into());
         }
     }
-    if let Some(period) = periodicity(m).filter(|p| *p < hi - lo) {
+    if let Some(period) =
+        periodicity(m).filter(|p| *p < hi - lo && !clearance_requires_full_range(m, &pairs))
+    {
         if resolved
             .iter()
             .all(|(d, i)| symmetry(&parts[*i].mesh, d, period))
@@ -1398,6 +1446,74 @@ pub fn run(
 mod tests {
     use super::*;
 
+    fn cube(min: [f64; 3], max: [f64; 3]) -> Mesh {
+        let vertices = vec![
+            [min[0], min[1], min[2]],
+            [max[0], min[1], min[2]],
+            [max[0], max[1], min[2]],
+            [min[0], max[1], min[2]],
+            [min[0], min[1], max[2]],
+            [max[0], min[1], max[2]],
+            [max[0], max[1], max[2]],
+            [min[0], max[1], max[2]],
+        ];
+        let faces = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        Mesh { vertices, faces }
+    }
+
+    fn hollow_box(
+        min: [f64; 3],
+        max: [f64; 3],
+        cavity_min: [f64; 3],
+        cavity_max: [f64; 3],
+    ) -> Mesh {
+        let outer = cube(min, max);
+        let inner = cube(cavity_min, cavity_max);
+        let mut vertices = outer.vertices;
+        let offset = vertices.len() as u32;
+        vertices.extend(inner.vertices);
+        let mut faces = outer.faces;
+        faces.extend(
+            inner
+                .faces
+                .into_iter()
+                .map(|[a, b, c]| [a + offset, c + offset, b + offset]),
+        );
+        Mesh { vertices, faces }
+    }
+
+    #[test]
+    fn containment_detects_full_cube_overlap_but_preserves_cavity_clearance() {
+        let cube_2mm = cube([4.0, 4.0, 4.0], [6.0, 6.0, 6.0]);
+        let solid = cube([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+        let (depth, collides) = pair_measure(&cube_2mm, &solid).expect("Manifold containment");
+        assert!(collides);
+        assert!(depth > 0.0, "depth={depth}");
+        let shell = hollow_box([0.0; 3], [10.0; 3], [2.0; 3], [8.0; 3]);
+        let (clearance, collides) = pair_measure(&cube_2mm, &shell).expect("Manifold cavity query");
+        assert!(!collides, "cube sits entirely in the hollow cavity");
+        assert!((clearance - 2.0).abs() < 1e-6, "clearance={clearance}");
+        assert!(
+            bevel_undercut_warnings(8.0, 40.0, 90.0, 20.0)
+                .iter()
+                .any(|w| w.contains("virtual teeth"))
+        );
+        assert!(bevel_undercut_warnings(24.0, 24.0, 90.0, 20.0).is_empty());
+    }
+
     #[test]
     fn driver_transform_rotates_about_declared_origin_and_handles_groups() {
         let driver =
@@ -1429,5 +1545,27 @@ mod tests {
         assert_eq!(periodicity(&same), Some(18.0));
         let mismatch = json!({"drivers":[{"type":"revolute","teeth":20,"ratio":1.0},{"type":"revolute","teeth":40,"ratio":-1.0}]});
         assert_eq!(periodicity(&mismatch), None);
+    }
+
+    #[test]
+    fn positive_clearance_requirement_disables_period_shortcut_only_when_needed() {
+        let pair = |required| Pair {
+            a: 0,
+            b: 1,
+            allow: None,
+            required,
+        };
+        assert!(clearance_requires_full_range(
+            &json!({"min_clearance_mm":0.03}),
+            &[pair(0.0)]
+        ));
+        assert!(clearance_requires_full_range(
+            &json!({"min_clearance_mm":0.0}),
+            &[pair(0.03)]
+        ));
+        assert!(!clearance_requires_full_range(
+            &json!({"min_clearance_mm":0.0}),
+            &[pair(0.0)]
+        ));
     }
 }

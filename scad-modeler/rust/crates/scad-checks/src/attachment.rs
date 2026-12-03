@@ -1,5 +1,5 @@
 use scad_core::{ExitMap, Outcome, Verdict};
-use scad_mesh::{Containment, Point};
+use scad_mesh::{Containment, Mesh, Point};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -132,6 +132,38 @@ fn solid_ring(mesh: &Containment, [x, y, z]: Point, radius: f64) -> usize {
         .count()
 }
 
+// A plain cuboid remains a plain cuboid after rotation, even though its axis
+// aligned bounding box is larger than its volume. Identify the six planar
+// faces by their three unoriented normal directions.
+fn is_plain_box(mesh: &Mesh) -> bool {
+    let mut directions: Vec<Point> = Vec::new();
+    for face in &mesh.faces {
+        let [a, b, c] = face.map(|index| mesh.vertices[index as usize]);
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let mut n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let length = n.iter().map(|value| value * value).sum::<f64>().sqrt();
+        if !length.is_finite() || length <= 1.0e-12 {
+            continue;
+        }
+        n = n.map(|value| value / length);
+        if !directions
+            .iter()
+            .any(|old| old.iter().zip(n).map(|(a, b)| a * b).sum::<f64>().abs() > 1.0 - 1.0e-6)
+        {
+            directions.push(n);
+            if directions.len() > 3 {
+                return false;
+            }
+        }
+    }
+    directions.len() == 3 && mesh.topology().is_watertight
+}
+
 fn usage(message: String, lines: Vec<String>) -> Outcome {
     Outcome::new(Verdict::Usage(message.clone()), lines).with_stderr(vec![message])
 }
@@ -140,7 +172,11 @@ pub fn run(attachments: &Path, stls: &[PathBuf]) -> Outcome {
     run_with_assets(attachments, stls, None)
 }
 
-pub(crate) fn run_with_assets(attachments: &Path, stls: &[PathBuf], assets: Option<&crate::mesh_assets::MeshAssets>) -> Outcome {
+pub(crate) fn run_with_assets(
+    attachments: &Path,
+    stls: &[PathBuf],
+    assets: Option<&crate::mesh_assets::MeshAssets>,
+) -> Outcome {
     let entries = match read_attachments(attachments) {
         Ok(entries) => entries,
         Err(error) => return usage(error, vec![]),
@@ -157,7 +193,12 @@ pub(crate) fn run_with_assets(attachments: &Path, stls: &[PathBuf], assets: Opti
         } else {
             decoded = match scad_mesh::load(path) {
                 Ok(mesh) => mesh,
-                Err(error) => return usage(format!("ERROR: cannot load mesh {}: {error}", path.display()), vec![]),
+                Err(error) => {
+                    return usage(
+                        format!("ERROR: cannot load mesh {}: {error}", path.display()),
+                        vec![],
+                    );
+                }
             };
             &decoded
         };
@@ -178,7 +219,7 @@ pub(crate) fn run_with_assets(attachments: &Path, stls: &[PathBuf], assets: Opti
         let metrics = mesh.metrics();
         let bare = metrics.bounds.and_then(|[low, high]| {
             let bbox: f64 = low.into_iter().zip(high).map(|(a, b)| b - a).product();
-            (mesh.topology().is_volume && metrics.volume >= 0.995 * bbox)
+            (mesh.topology().is_volume && (metrics.volume >= 0.995 * bbox || is_plain_box(mesh)))
                 .then_some((metrics.volume, bbox))
         });
         meshes.insert(name, (index, bare));
@@ -283,7 +324,8 @@ pub(crate) fn run_with_assets(attachments: &Path, stls: &[PathBuf], assets: Opti
 
 #[cfg(test)]
 mod tests {
-    use super::{EXIT_MAP, run};
+    use super::{EXIT_MAP, is_plain_box, run};
+    use scad_mesh::Mesh;
     use std::path::Path;
 
     #[test]
@@ -291,5 +333,41 @@ mod tests {
         let output = run(Path::new("unavailable/attachments.json"), &[]);
         assert_eq!(EXIT_MAP.code_for(&output.verdict), 4);
         assert!(output.stderr_lines[0].contains("cannot read attachments file"));
+    }
+
+    #[test]
+    fn rotated_plain_slab_is_still_classified_as_a_plain_box() {
+        let corners = [
+            [-2.0, -1.0, -0.5],
+            [2.0, -1.0, -0.5],
+            [2.0, 1.0, -0.5],
+            [-2.0, 1.0, -0.5],
+            [-2.0, -1.0, 0.5],
+            [2.0, -1.0, 0.5],
+            [2.0, 1.0, 0.5],
+            [-2.0, 1.0, 0.5],
+        ];
+        let vertices = corners
+            .into_iter()
+            .map(|[x, y, z]| {
+                let a = std::f64::consts::FRAC_PI_4;
+                [x * a.cos() - y * a.sin(), x * a.sin() + y * a.cos(), z]
+            })
+            .collect();
+        let faces = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        assert!(is_plain_box(&Mesh { vertices, faces }));
     }
 }

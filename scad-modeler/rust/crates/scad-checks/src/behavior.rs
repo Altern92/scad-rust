@@ -8,12 +8,13 @@ use scad_mesh::{
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
     cell::OnceCell,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     env, fs,
     path::{Path, PathBuf},
     process::Command,
     rc::Rc,
+    sync::LazyLock,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -28,6 +29,53 @@ const MAX_GAP: f64 = 1.0;
 const VOL_EPS: f64 = 0.01;
 const STOP_TOUCH: f64 = 0.05;
 const PIECE_MIN: f64 = 0.01;
+
+static SOURCE_TOKEN: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r#"\b(?:include|use)\b(?:\s|/\*[\s\S]*?\*/|//[^\r\n]*\r?\n)*<(?P<path>[^>]*)>|(?P<comment>//[^\r\n]*|/\*[\s\S]*?\*/)|"(?:\\[\s\S]|[^"\\])*""#,
+    )
+    .expect("valid SCAD token pattern")
+});
+static EXTERNAL_CALL: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"\b(rands|text|textmetrics|import|surface)\s*\(")
+        .expect("valid SCAD call pattern")
+});
+
+fn seeded_rands(arguments: &str) -> bool {
+    let mut args = Vec::new();
+    let mut closers = Vec::new();
+    let mut start = 0;
+    for (index, token) in arguments.char_indices() {
+        match token {
+            '(' => closers.push(')'),
+            '[' => closers.push(']'),
+            '{' => closers.push('}'),
+            ')' if closers.is_empty() => {
+                args.push(arguments[start..index].trim());
+                if args.iter().any(|arg| arg.is_empty()) {
+                    return false;
+                }
+                let numeric = |value: &str| value.trim().parse::<f64>().is_ok_and(f64::is_finite);
+                // A variable or expression can evaluate to undef, which leaves rands unseeded.
+                return args.len() == 4
+                    && numeric(args[3].rsplit_once('=').map_or(args[3], |(_, value)| value));
+            }
+            ')' | ']' | '}' if closers.pop() != Some(token) => return false,
+            ',' if closers.is_empty() => {
+                args.push(arguments[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn cacheable_calls(source: &str) -> bool {
+    EXTERNAL_CALL.captures_iter(source).all(|call| {
+        &call[1] == "rands" && seeded_rands(&source[call.get(0).expect("matched call").end()..])
+    })
+}
 
 fn usage(message: impl Into<String>) -> Outcome {
     let message = message.into();
@@ -87,6 +135,20 @@ fn read_behavior(path: &Path) -> Result<Value, Outcome> {
             ))
         })?;
     let names: BTreeSet<_> = bodies.keys().cloned().collect();
+    if let Some(spares) = d.get("spares")
+        && !spares.as_array().is_some_and(|entries| {
+            entries.iter().all(|entry| {
+                entry.as_str().is_some_and(|name| {
+                    !name.is_empty() && !name.contains(['/', '\\']) && name != "." && name != ".."
+                })
+            })
+        })
+    {
+        return Err(usage(format!(
+            "{}: spares must be a list of part names",
+            path.display()
+        )));
+    }
     for (n, b) in bodies {
         if arr(b.get("render")).is_empty() {
             return Err(usage(format!(
@@ -319,37 +381,23 @@ impl Renderer {
         h.update(path.to_string_lossy().as_bytes());
         h.update(&bytes);
         let text = String::from_utf8_lossy(&bytes);
-        let includes = regex::Regex::new(r"\b(?:include|use)\s*<([^>]*)>").unwrap();
-        for capture in includes.captures_iter(&text) {
-            let rel = capture.get(1).map(|m| m.as_str().trim()).unwrap_or("");
-            if let Some(dep) = self.resolve_library(path.parent().unwrap_or(Path::new(".")), rel) {
-                cacheable &= self.dependency_hash(&dep, seen, h);
-            } else {
-                cacheable = false;
-            }
-        }
-        for line in text.lines() {
-            let t = line.trim_start();
-            if t.contains("import(") || t.contains("surface(") {
-                cacheable = false;
-            }
-            for fun in ["import(", "surface("] {
-                if let Some(i) = t.find(fun) {
-                    let rest = &t[i + fun.len()..];
-                    if let Some(q) = rest.find('"') {
-                        let z = &rest[q + 1..];
-                        if let Some(end) = z.find('"') {
-                            let dp = path.parent().unwrap_or(Path::new(".")).join(&z[..end]);
-                            h.update(dp.to_string_lossy().as_bytes());
-                            if let Ok(data) = fs::read(&dp) {
-                                h.update(Sha256::digest(data));
-                            }
-                        }
-                    }
+        let masked = SOURCE_TOKEN.replace_all(&text, |token: &regex::Captures<'_>| {
+            if let Some(rel) = token.name("path") {
+                if let Some(dep) = self
+                    .resolve_library(path.parent().unwrap_or(Path::new(".")), rel.as_str().trim())
+                {
+                    cacheable &= self.dependency_hash(&dep, seen, h);
+                } else {
+                    cacheable = false;
                 }
             }
-        }
-        cacheable
+            if token.name("path").is_some() || token.name("comment").is_some() {
+                " "
+            } else {
+                "\"\""
+            }
+        });
+        cacheable && cacheable_calls(&masked)
     }
     fn args(&self, defines: &Map<String, Value>) -> Vec<String> {
         let mut a = Vec::new();
@@ -379,6 +427,7 @@ impl Renderer {
             return Err(format!("no such file: {}", file.display()));
         }
         let mut hash = Sha256::new();
+        hash.update(b"render-key-v2\0");
         let mut cacheable = self.dependency_hash(&file, &mut BTreeSet::new(), &mut hash);
         cacheable &= env::var_os("SCAD_NO_CACHE").is_none_or(|v| v.is_empty());
         let version = env::var("OPENSCAD_VERSION")
@@ -408,6 +457,10 @@ impl Renderer {
             hash.update(paths.to_string_lossy().as_bytes());
         }
         let args = self.args(defines);
+        cacheable &= args.iter().all(|arg| {
+            let masked = SOURCE_TOKEN.replace_all(arg, "\"\"");
+            cacheable_calls(&masked)
+        });
         let key = format!("{:x}", hash.finalize()) + &file.to_string_lossy() + &args.join(" ");
         let stem = format!("{:x}", Sha256::digest(key.as_bytes()))[..20].to_string();
         let cache_dir = if cacheable {
@@ -500,8 +553,13 @@ impl BodyMesh {
 }
 
 fn mesh_distance(a: &BodyMesh, b: &BodyMesh) -> Result<f64, String> {
-    query::distance(a.query()?, &QueryPose::IDENTITY, b.query()?, &QueryPose::IDENTITY)
-        .map_err(|error| error.to_string())
+    query::distance(
+        a.query()?,
+        &QueryPose::IDENTITY,
+        b.query()?,
+        &QueryPose::IDENTITY,
+    )
+    .map_err(|error| error.to_string())
 }
 fn checked_measurement(
     result: Result<f64, impl std::fmt::Display>,
@@ -1267,15 +1325,23 @@ fn run_inner(
                     || format!("moves: joint overlap for {a} <-> {b} at {ptxt}"),
                 )?;
                 if overlap > limit {
-                    add("moves", k, overlap, format!(
+                    add(
+                        "moves",
+                        k,
+                        overlap,
+                        format!(
                             "{a} <-> {b} (joint): interpenetrate {overlap:.2} mm3 > max_overlap_mm3 {limit} at {ptxt} -- Hint: change the geometry or motion so the joint bodies do not interpenetrate, or declare a derived max_overlap_mm3 for the modelled fit"
-                        ));
+                        ),
+                    );
                 }
             }
         }
         for x in &names {
             let loose = loose_pieces(x, &meshes, joints).map_err(|error| {
-                geometry_unavailable(format!("holds: component distances for {x} at {ptxt}"), error)
+                geometry_unavailable(
+                    format!("holds: component distances for {x} at {ptxt}"),
+                    error,
+                )
             })?;
             for (index, piece, partners) in loose {
                 if let Some([lo, hi]) = piece.metrics.bounds {
@@ -1566,10 +1632,16 @@ fn run_inner(
                     .unwrap_or([0.0; 3]);
                 let (a, b) = (s(j, "a"), s(j, "b"));
                 let da = checked_measurement(point_mesh_distance(&dof_meshes[a], at), || {
-                    format!("kinematics: anchor distance for {a} at {}", pose_text(&dof_pose))
+                    format!(
+                        "kinematics: anchor distance for {a} at {}",
+                        pose_text(&dof_pose)
+                    )
                 })?;
                 let db = checked_measurement(point_mesh_distance(&dof_meshes[b], at), || {
-                    format!("kinematics: anchor distance for {b} at {}", pose_text(&dof_pose))
+                    format!(
+                        "kinematics: anchor distance for {b} at {}",
+                        pose_text(&dof_pose)
+                    )
                 })?;
                 let mut ds = [da, db];
                 ds.sort_by(f64::total_cmp);
@@ -2061,12 +2133,14 @@ mod behavior_declaration_tests {
     fn invalid_distance_is_inconclusive() {
         let empty = BodyMesh::new(Mesh::default());
         for result in [mesh_distance(&empty, &empty), Ok(f64::INFINITY)] {
-            let outcome = checked_measurement(result, || {
-                "moves: clearance for a <-> b at nominal".into()
-            })
-            .unwrap_err();
+            let outcome =
+                checked_measurement(result, || "moves: clearance for a <-> b at nominal".into())
+                    .unwrap_err();
             assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 5);
-            assert!(outcome.lines[0].starts_with("INCONCLUSIVE moves: clearance for a <-> b at nominal"));
+            assert!(
+                outcome.lines[0]
+                    .starts_with("INCONCLUSIVE moves: clearance for a <-> b at nominal")
+            );
         }
     }
 
@@ -2077,10 +2151,10 @@ mod behavior_declaration_tests {
             faces: vec![[0, 1, 2]],
         });
         assert_eq!(mesh_distance(&surface, &surface), Ok(0.0));
-        let result = boolean::intersection(&surface.mesh, &surface.mesh)
-            .map(|mesh| mesh.metrics().volume);
-        let outcome = checked_measurement(result, || "moves: overlap at nominal".into())
-            .unwrap_err();
+        let result =
+            boolean::intersection(&surface.mesh, &surface.mesh).map(|mesh| mesh.metrics().volume);
+        let outcome =
+            checked_measurement(result, || "moves: overlap at nominal".into()).unwrap_err();
         assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 5);
         assert!(outcome.lines[0].starts_with("INCONCLUSIVE moves: overlap at nominal"));
     }
@@ -2123,6 +2197,26 @@ mod behavior_declaration_tests {
         let mut second = Sha256::new();
         assert!(renderer.dependency_hash(&source, &mut BTreeSet::new(), &mut second));
         assert_ne!(first.finalize(), second.finalize());
+        assert!(fs::write(&source, "include /* text(\"ignored\") */ <lib.scad>\n").is_ok());
+        for (contents, expected) in [
+            ("cube(rands(min(9,10),20,1,42)[0]);", true),
+            ("cube(rands(min(9,10),20,1)[0]);", false),
+            ("cube(rands(10,20,1,seed_variable)[0]);", false),
+            ("/* import(\"hidden.stl\"); */ cube(1);", true),
+            (
+                "echo(\"text(\\\"literal\\\"); include <unknown.scad>\");",
+                true,
+            ),
+            ("textmetrics(\"live font\");", false),
+            ("import /* external asset */ (\"mutable.stl\");", false),
+        ] {
+            fs::write(&library, contents).unwrap();
+            assert_eq!(
+                renderer.dependency_hash(&source, &mut BTreeSet::new(), &mut Sha256::new()),
+                expected,
+                "{contents}"
+            );
+        }
         assert!(fs::write(&source, "include <not-found.scad>\ncube(1);\n").is_ok());
         let mut missing = Sha256::new();
         assert!(!renderer.dependency_hash(&source, &mut BTreeSet::new(), &mut missing));

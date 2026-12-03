@@ -1,7 +1,7 @@
 use scad_core::{ExitMap, Outcome, Verdict};
 use scad_mesh::{
-    Containment, Mesh, Point,
     query::{QueryMesh, QueryPose},
+    Containment, Mesh, Point,
 };
 use std::path::Path;
 
@@ -340,6 +340,282 @@ fn thickest_section(mesh: &Mesh, max_thick: f64) -> Option<(f64, Point, f64)> {
     Some((thickest.0, thickest.1, pitch))
 }
 
+const MAX_DRAIN_SAMPLES: usize = 2_000_000;
+
+fn is_convex(mesh: &Mesh) -> bool {
+    let volume = mesh.metrics().volume;
+    if volume == 0.0 || mesh.vertices.len().saturating_mul(mesh.faces.len()) > 20_000_000 {
+        return false;
+    }
+    let Some([lo, hi]) = bounds(mesh) else {
+        return false;
+    };
+    let tolerance = norm(sub(hi, lo)) * 1e-8;
+    for face in &mesh.faces {
+        let [a, b, c] = face.map(|i| mesh.vertices[i as usize]);
+        let normal = cross(sub(b, a), sub(c, a));
+        let length = norm(normal);
+        if length == 0.0 {
+            continue;
+        }
+        for &vertex in &mesh.vertices {
+            let distance = dot(sub(vertex, a), normal) / length;
+            if (volume > 0.0 && distance > tolerance) || (volume < 0.0 && distance < -tolerance) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// A watertight solid extruded without taper along a cardinal axis has a
+/// constant section, so any void path continues to both end caps. Prove this
+/// from vertices and face normals before building the drain voxel grid.
+fn is_cardinal_extrusion(mesh: &Mesh) -> bool {
+    let Some([lo, hi]) = bounds(mesh) else {
+        return false;
+    };
+    let spans = sub(hi, lo);
+    let scale = norm(spans).max(1.0);
+    let coordinate_scale = lo.into_iter().chain(hi).map(f64::abs).fold(1.0, f64::max);
+    let tolerance = scale * 1e-8 + coordinate_scale * 64.0 * f64::EPSILON;
+    for axis in 0..3 {
+        if spans[axis] <= tolerance {
+            continue;
+        }
+        if mesh.vertices.iter().any(|point| {
+            (point[axis] - lo[axis]).abs() > tolerance && (point[axis] - hi[axis]).abs() > tolerance
+        }) {
+            continue;
+        }
+        let mut lower_cap = false;
+        let mut upper_cap = false;
+        let mut has_side = false;
+        let mut valid = true;
+        for face in &mesh.faces {
+            let [a, b, c] = face.map(|index| mesh.vertices[index as usize]);
+            let cap_low = [a, b, c]
+                .iter()
+                .all(|point| (point[axis] - lo[axis]).abs() <= tolerance);
+            let cap_high = [a, b, c]
+                .iter()
+                .all(|point| (point[axis] - hi[axis]).abs() <= tolerance);
+            if cap_low {
+                lower_cap = true;
+                continue;
+            }
+            if cap_high {
+                upper_cap = true;
+                continue;
+            }
+            let normal = cross(sub(b, a), sub(c, a));
+            let length = norm(normal);
+            if length == 0.0 || normal[axis].abs() > 1e-8 * length {
+                valid = false;
+                break;
+            }
+            has_side = true;
+        }
+        if valid && lower_cap && upper_cap && has_side {
+            return true;
+        }
+    }
+    false
+}
+
+/// Approximate whether a cavity core can be reached by a spherical drain of `diameter`.
+/// Grid uncertainty is handled conservatively: routes use the smaller clearance radius,
+/// while a reported trapped core must exceed the larger one.
+fn restricted_drain(
+    mesh: &Mesh,
+    diameter: f64,
+    shared_query: Option<&QueryMesh>,
+) -> (Option<(usize, f64, Point, f64)>, bool) {
+    let Some([lo, hi]) = bounds(mesh) else {
+        return (None, true);
+    };
+    let extents = sub(hi, lo);
+    if extents.into_iter().fold(f64::INFINITY, f64::min) < diameter {
+        return (None, false);
+    }
+    if is_cardinal_extrusion(mesh) || is_convex(mesh) {
+        return (None, false);
+    }
+    let radius = diameter / 2.0;
+    let start_pitch = diameter / 14.0;
+    let padded = extents.map(|span| span + diameter + 4.0 * start_pitch);
+    let pitch = start_pitch
+        .max((padded.into_iter().product::<f64>() / MAX_DRAIN_SAMPLES as f64).cbrt() * 1.01);
+    if pitch > diameter / 8.0 {
+        return (None, true);
+    }
+    let pad = radius + 2.0 * pitch;
+    let dims = extents.map(|span| ((span + 2.0 * pad) / pitch).ceil() as usize);
+    let Some(count) = dims.into_iter().try_fold(1usize, usize::checked_mul) else {
+        return (None, true);
+    };
+    if count > MAX_DRAIN_SAMPLES {
+        return (None, true);
+    }
+    let Some(contains) = Containment::new(mesh) else {
+        return (None, true);
+    };
+    let owned_query;
+    let query = if let Some(query) = shared_query {
+        query
+    } else {
+        let Ok(built) = QueryMesh::new(mesh) else {
+            return (None, true);
+        };
+        owned_query = built;
+        &owned_query
+    };
+    let mut eligible = vec![false; count];
+    let mut trapped = vec![false; count];
+    let index = |x: usize, y: usize, z: usize| (x * dims[1] + y) * dims[2] + z;
+    let point = |x: usize, y: usize, z: usize| {
+        [
+            lo[0] - pad + (x as f64 + 0.5) * pitch,
+            lo[1] - pad + (y as f64 + 0.5) * pitch,
+            lo[2] - pad + (z as f64 + 0.5) * pitch,
+        ]
+    };
+    let margin = 3.0_f64.sqrt() * pitch;
+    for x in 0..dims[0] {
+        for y in 0..dims[1] {
+            for z in 0..dims[2] {
+                let p = point(x, y, z);
+                if contains.contains(p) {
+                    continue;
+                }
+                let i = index(x, y, z);
+                match query.closest_point(&QueryPose::IDENTITY, p, false, Some(radius + margin)) {
+                    Ok(Some(hit)) => {
+                        let distance = norm(sub(hit.point, p));
+                        eligible[i] = distance >= radius - margin;
+                        trapped[i] = distance >= radius + margin;
+                    }
+                    // A bounded query has ample-clearance evidence when it finds no
+                    // surface within the limit; this is not missing coverage.
+                    Ok(None) => {
+                        eligible[i] = true;
+                        trapped[i] = true;
+                    }
+                    Err(_) => return (None, true),
+                }
+            }
+        }
+    }
+    let mut reached = vec![false; count];
+    let mut queue = std::collections::VecDeque::new();
+    for x in 0..dims[0] {
+        for y in 0..dims[1] {
+            for z in 0..dims[2] {
+                if (x == 0
+                    || y == 0
+                    || z == 0
+                    || x + 1 == dims[0]
+                    || y + 1 == dims[1]
+                    || z + 1 == dims[2])
+                    && eligible[index(x, y, z)]
+                {
+                    let i = index(x, y, z);
+                    reached[i] = true;
+                    queue.push_back((x, y, z));
+                }
+            }
+        }
+    }
+    while let Some((x, y, z)) = queue.pop_front() {
+        for dx in -1isize..=1 {
+            for dy in -1isize..=1 {
+                for dz in -1isize..=1 {
+                    let (nx, ny, nz) = (x as isize + dx, y as isize + dy, z as isize + dz);
+                    if nx < 0
+                        || ny < 0
+                        || nz < 0
+                        || nx >= dims[0] as isize
+                        || ny >= dims[1] as isize
+                        || nz >= dims[2] as isize
+                    {
+                        continue;
+                    }
+                    let i = index(nx as usize, ny as usize, nz as usize);
+                    if eligible[i] && !reached[i] {
+                        reached[i] = true;
+                        queue.push_back((nx as usize, ny as usize, nz as usize));
+                    }
+                }
+            }
+        }
+    }
+    let mut seen_core = vec![false; count];
+    let mut core_count = 0usize;
+    let mut total_voxels = 0usize;
+    let mut largest_size = 0usize;
+    let mut centre = [0.0; 3];
+    for x in 0..dims[0] {
+        for y in 0..dims[1] {
+            for z in 0..dims[2] {
+                let seed = index(x, y, z);
+                if !trapped[seed] || reached[seed] || seen_core[seed] {
+                    continue;
+                }
+                core_count += 1;
+                let mut component = std::collections::VecDeque::from([(x, y, z)]);
+                seen_core[seed] = true;
+                let mut component_size = 0usize;
+                let mut component_centre = [0.0; 3];
+                while let Some((cx, cy, cz)) = component.pop_front() {
+                    component_size += 1;
+                    component_centre = add(component_centre, point(cx, cy, cz));
+                    for dx in -1isize..=1 {
+                        for dy in -1isize..=1 {
+                            for dz in -1isize..=1 {
+                                let (nx, ny, nz) =
+                                    (cx as isize + dx, cy as isize + dy, cz as isize + dz);
+                                if nx < 0
+                                    || ny < 0
+                                    || nz < 0
+                                    || nx >= dims[0] as isize
+                                    || ny >= dims[1] as isize
+                                    || nz >= dims[2] as isize
+                                {
+                                    continue;
+                                }
+                                let (nx, ny, nz) = (nx as usize, ny as usize, nz as usize);
+                                let i = index(nx, ny, nz);
+                                if trapped[i] && !reached[i] && !seen_core[i] {
+                                    seen_core[i] = true;
+                                    component.push_back((nx, ny, nz));
+                                }
+                            }
+                        }
+                    }
+                }
+                total_voxels += component_size;
+                if component_size > largest_size {
+                    largest_size = component_size;
+                    centre = scale(component_centre, 1.0 / component_size as f64);
+                }
+            }
+        }
+    }
+    if core_count == 0 {
+        (None, false)
+    } else {
+        (
+            Some((
+                core_count,
+                total_voxels as f64 * pitch.powi(3),
+                centre,
+                pitch,
+            )),
+            false,
+        )
+    }
+}
+
 pub fn run(
     stl: &Path,
     axis: Point,
@@ -443,14 +719,19 @@ pub(crate) fn run_with_assets(
             failures.push(format!("UNSUPPORTED OVERHANG: {bad:.1} mm^2 steeper than {overhang_deg:.0} deg from vertical (build axis ({:?}, {:?}, {:?})) -- will need support material or a different print orientation.",axis[0],axis[1],axis[2]));
         }
     }
-    if watertight {
-        let query = assets
+    let shared_query = if watertight {
+        assets
             .map_or_else(
                 || QueryMesh::new(mesh).map(std::rc::Rc::new),
                 |assets| assets.query(stl, mesh),
             )
-            .ok();
-        let (min_t, n, below, misses) = thickness(query.as_deref(), &fs, min_wall, wall_samples);
+            .ok()
+    } else {
+        None
+    };
+    if watertight {
+        let (min_t, n, below, misses) =
+            thickness(shared_query.as_deref(), &fs, min_wall, wall_samples);
         if let Some(t) = min_t {
             lines.push(format!("Wall thickness: min {t:.3} mm found across {n} sample(s) ({below} below {min_wall:.2} mm threshold, {misses} ray miss(es))."));
             if below > 0 {
@@ -498,6 +779,32 @@ pub(crate) fn run_with_assets(
                 lines.push(format!("WARN: {message} -- FDM prints it closed, but support inside it can never be removed."));
             } else {
                 failures.push(format!("{message} -- uncured resin/unsintered powder stays inside ({}). Hint: add at least one drain hole of >= {} mm per cavity (two help it vent and rinse), or make the part solid.", options.process.name(), DRAIN_HOLE_MM));
+            }
+        }
+        if cavities.is_empty() {
+            for solid in &solids {
+                let reusable = (solids.len() == 1)
+                    .then_some(shared_query.as_deref())
+                    .flatten();
+                let (restricted, unresolved) = restricted_drain(solid, DRAIN_HOLE_MM, reusable);
+                if unresolved {
+                    lines.push("Drain paths: SKIPPED (model exceeds the voxel budget at useful drain resolution).".into());
+                    if options.process != PrintProcess::Fdm {
+                        degraded = true;
+                    }
+                }
+                if let Some((count, volume, point, pitch)) = restricted {
+                    let message = format!("TRAPPED VOLUME: {count} cavity core(s), {volume:.1} mm^3 (one near ({:.1}, {:.1}, {:.1})), without a path for a {DRAIN_HOLE_MM} mm drain (voxel pitch {pitch:.2} mm)", point[0], point[1], point[2]);
+                    let hint = format!("Hint: widen a drain path to at least {DRAIN_HOLE_MM} mm or remove the cavity.");
+                    if options.process == PrintProcess::Fdm {
+                        lines.push(format!("WARN: {message} -- internal support can be difficult to remove. {hint}"));
+                    } else {
+                        failures.push(format!(
+                            "{message} -- trapped resin or powder ({}). {hint}",
+                            options.process.name()
+                        ));
+                    }
+                }
             }
         }
         let gap = options
@@ -563,8 +870,8 @@ pub(crate) fn run_with_assets(
 #[cfg(test)]
 mod tests {
     use super::Face;
-    use super::{PrintProcess, inplace_gaps, print_bodies, thickest_section};
     use super::{check_overhang, samples};
+    use super::{inplace_gaps, print_bodies, thickest_section, PrintProcess};
     use scad_core::Verdict;
     use scad_mesh::Mesh;
     use std::path::Path;
@@ -649,6 +956,36 @@ mod tests {
         Mesh { vertices, faces }
     }
 
+    fn extruded_square_frame() -> Mesh {
+        let outline = [
+            [-10.0, -10.0],
+            [10.0, -10.0],
+            [10.0, 10.0],
+            [-10.0, 10.0],
+            [-3.0, -3.0],
+            [3.0, -3.0],
+            [3.0, 3.0],
+            [-3.0, 3.0],
+        ];
+        let vertices = [-10.0, 10.0]
+            .into_iter()
+            .flat_map(|z| outline.map(|[x, y]| [x, y, z]))
+            .collect::<Vec<_>>();
+        let mut faces = Vec::new();
+        let mut quad = |a: u32, b: u32, c: u32, d: u32| {
+            faces.push([a, b, c]);
+            faces.push([a, c, d]);
+        };
+        for i in 0..4u32 {
+            let j = (i + 1) % 4;
+            quad(i, j, j + 8, i + 8);
+            quad(4 + j, 4 + i, 4 + i + 8, 4 + j + 8);
+            quad(8 + i, 8 + j, 12 + j, 12 + i);
+            quad(j, i, 4 + i, 4 + j);
+        }
+        Mesh { vertices, faces }
+    }
+
     #[test]
     fn process_defaults_and_trapped_cavity_detection() {
         assert_eq!(PrintProcess::Fdm.default_gap(), 0.5);
@@ -665,6 +1002,30 @@ mod tests {
         let (solids, cavities) = print_bodies(&nested);
         assert_eq!(cavities.len(), 1);
         assert_eq!(solids[0].faces.len(), nested.faces.len());
+    }
+
+    #[test]
+    fn restricted_drain_detects_unreachable_core_and_accepts_open_convex_volume() {
+        let outer = cube([0.0; 3], [20.0; 3], false);
+        let mut hollow = outer.clone();
+        let inner = cube([5.0; 3], [15.0; 3], true);
+        let offset = hollow.vertices.len() as u32;
+        hollow.vertices.extend(inner.vertices);
+        hollow
+            .faces
+            .extend(inner.faces.into_iter().map(|face| face.map(|i| i + offset)));
+
+        let (restricted, unresolved) = super::restricted_drain(&hollow, 3.5, None);
+        assert!(!unresolved, "small fixture should fit the bounded grid");
+        assert!(restricted.is_some(), "sealed cavity has no 3.5 mm route");
+        let (clear, unresolved) = super::restricted_drain(&outer, 3.5, None);
+        assert!(!unresolved);
+        assert!(
+            clear.is_none(),
+            "solid convex positive control has no trapped core"
+        );
+        assert!(super::is_cardinal_extrusion(&extruded_square_frame()));
+        assert!(!super::is_cardinal_extrusion(&hollow));
     }
 
     #[test]

@@ -15,7 +15,7 @@ RUST_READY = frozenset({"acceptance", "bore_candidates", "check_assembly_sequenc
 # F0-06 pilot only: this checker is read-only. Keep shadow execution off for
 # commands that may write files, logs, locks, or generated outputs.
 DIFF_SAFE = frozenset({"bore_candidates", "check_assumptions", "check_bore_reachability", "check_dependencies", "check_dimensions", "check_features", "check_intake", "check_joint_graph", "check_margin_provenance", "check_param_context", "check_plan", "check_proportions", "check_relations", "check_scad_lint", "check_sensitivity", "check_service_envelope", "check_silhouette", "check_stackup", "check_strength", "check_topology", "stl_extent"})
-RUST_READY |= {"check_behavior", "check_fasteners", "check_printability", "hook_scad_stop_gate", "motion_sweep"}
+RUST_READY |= {"check_behavior", "check_fasteners", "check_printability", "gen_emit_part", "hook_scad_stop_gate", "motion_sweep"}
 
 
 def _rust_bin():
@@ -155,7 +155,11 @@ def dispatch(checker, *, legacy_path=None, source_path=None, rust_command=None):
         binary = str(_rust_bin())
         if checker in {"check_rules", "incidents"}:
             os.environ["SCAD_MODELER_SKILL_ROOT"] = str(SKILL_ROOT)
-        os.execv(binary, [binary, *_rust_args(checker, rust_command), *sys.argv[1:]])
+        argv = [binary, *_rust_args(checker, rust_command), *sys.argv[1:]]
+        if os.name == "nt":
+            # subprocess quotes Windows command-line arguments and waits for the exit status.
+            raise SystemExit(subprocess.run(argv, check=False).returncode)
+        os.execv(binary, argv)
     if checker not in DIFF_SAFE:
         print(f"_engine: diff shadow skipped for {checker}; using Python until outputs are isolated",
               file=sys.stderr)

@@ -69,6 +69,7 @@ struct Validation<'a> {
     mode: String,
     output: Outcome,
     coverage: [usize; 5],
+    checks: Map<String, Value>,
     declaration_errors: Vec<String>,
     meshes: MeshAssets,
     step_directory: Option<PathBuf>,
@@ -79,6 +80,10 @@ impl Validation<'_> {
     fn announce(&mut self, check: &str, status: Status, detail: &str) {
         let label = status.label();
         self.coverage[status as usize] += 1;
+        self.checks.insert(
+            check.into(),
+            json!({"status": label, "version": env!("CARGO_PKG_VERSION")}),
+        );
         self.output
             .lines
             .push(format!("CHECK_RESULT {check}={label}"));
@@ -103,6 +108,7 @@ impl Validation<'_> {
         let status = match outcome.verdict {
             Verdict::Pass => Status::Pass,
             Verdict::NotApplicable(_) => Status::Skip,
+            Verdict::Inconclusive(reason) if reason == "gauge" => Status::Inconclusive,
             Verdict::Degraded(_) | Verdict::Inconclusive(_) => degraded,
             Verdict::Fail | Verdict::Usage(_) => Status::Fail,
         };
@@ -242,17 +248,18 @@ impl Validation<'_> {
         let project = self.project;
         let params = project.join("params.scad");
         if params.is_file() {
-            let result = Scratch::new().and_then(|scratch| {
-                let wrapper = scratch.join("preflight.scad");
-                let include = params.to_string_lossy().replace('\\', "/");
-                fs::write(&wrapper, format!("include <{include}>\ncube(1);\n"))?;
-                Ok(self.render_source(
-                    &wrapper,
-                    &self.build.join(".analytic_check.stl"),
-                    &[],
-                    true,
-                ))
-            });
+            let result =
+                Scratch::new().and_then(|scratch| {
+                    let wrapper = scratch.join("preflight.scad");
+                    let include = params.to_string_lossy().replace('\\', "/");
+                    fs::write(&wrapper, format!("include <{include}>\ncube(1);\n"))?;
+                    Ok(self.render_source(
+                        &wrapper,
+                        &self.build.join(".analytic_check.stl"),
+                        &[],
+                        true,
+                    ))
+                });
             let status = if matches!(result, Ok(Rendered::Geometry)) {
                 Status::Pass
             } else {
@@ -576,6 +583,24 @@ impl Validation<'_> {
                     .map(|capture| capture[1].to_owned()),
             );
         }
+        if let Ok(bytes) = fs::read(project.join("behavior.json"))
+            && let Ok(behavior) = serde_json::from_slice::<Value>(&bytes)
+        {
+            if let Some(bodies) = behavior["bodies"].as_object() {
+                for body in bodies.values() {
+                    if let Some(renders) = body["render"].as_array() {
+                        names.extend(renders.iter().filter_map(|render| {
+                            (render["MODE"].as_str() == Some("part"))
+                                .then(|| render["PART"].as_str().map(str::to_owned))
+                                .flatten()
+                        }));
+                    }
+                }
+            }
+            if let Some(spares) = behavior["spares"].as_array() {
+                optional.extend(spares.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
+        }
         let mut missing = Vec::new();
         for name in names {
             let mesh = directory.join(format!("{name}.stl"));
@@ -614,19 +639,19 @@ impl Validation<'_> {
         } else if paths.len() < 2 && !only_one {
             Some("fewer than two positioned parts rendered via MODE=part")
         } else if paths.len() > 1 && assembly_stl.is_file() {
-            match same_assembly_extent(&assembly_stl, &paths) {
+            match same_assembly_geometry(&mut self.meshes, &assembly_stl, &paths) {
                 Ok(false) => None,
                 Ok(true) => Some(
-                    "a positioned part has the assembly's bounding box; check the MODE/PART switch",
+                    "a positioned part has the assembly's geometry; check the MODE/PART switch",
                 ),
-                Err(_) => Some("could not measure positioned mesh extents"),
+                Err(_) => Some("could not verify positioned mesh geometry"),
             }
         } else {
             None
         };
         if let Some(detail) = problem {
             self.announce("collisions", Status::Inconclusive, detail);
-            let bad_switch = detail.contains("bounding box") || detail.contains("extents");
+            let bad_switch = detail.contains("geometry");
             self.announce(
                 "mechanics",
                 if motion || bad_switch {
@@ -655,17 +680,9 @@ impl Validation<'_> {
                 check_joint_graph::run(project, Some(&directory)),
                 Status::Fail,
             );
-            if status == Status::Skip {
-                self.output
-                    .lines
-                    .push("CHECK_RESULT contact_geometry=SKIP".into());
-            } else {
-                self.announce("contact_geometry", status, "");
-            }
+            self.announce("contact_geometry", status, "");
         } else {
-            self.output
-                .lines
-                .push("CHECK_RESULT contact_geometry=SKIP".into());
+            self.announce("contact_geometry", Status::Skip, "");
         }
         self.check(
             "assembly_sequence",
@@ -903,17 +920,26 @@ impl Validation<'_> {
             })
             .unwrap_or_else(|| json!({}));
         let mut record = json!({
-            "when": validation_log::utc_timestamp(), "mode": mode, "verdict": verdict,
+            "schema": 2, "when": validation_log::utc_timestamp(), "mode": mode, "verdict": verdict,
             "coverage": {"passed": pass, "failed": fail, "not_applicable": skip, "inconclusive": inconclusive, "advisory": advisory},
-            "sources": sources, "libs": libraries,
+            "sources": sources, "libs": libraries, "checks": self.checks,
         });
         let prior_locked = previous.get("limits_locked").and_then(Value::as_bool) == Some(true);
         if mode == "--all" {
             record["declarations"] = Value::Object(declarations);
             if let Some(paths) = rendered {
-                let artifacts = snapshot(self.project, paths.iter().cloned());
-                if artifacts.len() == paths.len() {
-                    record["rendered_stls"] = Value::Object(artifacts);
+                match snapshot(self.project, paths.iter().cloned()) {
+                    Ok(artifacts) => record["rendered_stls"] = Value::Object(artifacts),
+                    Err(error) => {
+                        self.announce("receipt", Status::Inconclusive, &error);
+                        if self.output.verdict == Verdict::Pass {
+                            self.output.verdict = Verdict::Degraded("receipt".into());
+                            record["verdict"] = json!("INCONCLUSIVE");
+                        }
+                        record["checks"] = json!(self.checks);
+                        record["coverage"]["inconclusive"] =
+                            json!(self.coverage[Status::Inconclusive as usize]);
+                    }
                 }
             }
             record["skill"] = json!(concat!("scad-rust-", env!("CARGO_PKG_VERSION")));
@@ -1143,31 +1169,39 @@ fn env_string(name: &str, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.into())
 }
 
-fn same_assembly_extent(assembly: &Path, positioned: &[PathBuf]) -> io::Result<bool> {
-    fn extent(mesh: &Path) -> io::Result<[f64; 3]> {
-        let mesh = scad_mesh::load(mesh)?;
-        let mut min = [f64::INFINITY; 3];
-        let mut max = [f64::NEG_INFINITY; 3];
-        for point in mesh.vertices {
-            for axis in 0..3 {
-                min[axis] = min[axis].min(point[axis]);
-                max[axis] = max[axis].max(point[axis]);
-            }
-        }
-        let size = std::array::from_fn(|axis| max[axis] - min[axis]);
-        if size.iter().any(|value: &f64| !value.is_finite()) {
-            return Err(io::Error::other("empty mesh"));
-        }
-        Ok(size)
-    }
-    let expected = extent(assembly)?;
+fn same_assembly_geometry(
+    assets: &mut MeshAssets,
+    assembly: &Path,
+    positioned: &[PathBuf],
+) -> io::Result<bool> {
+    let full = assets.load(assembly)?;
+    let expected = full.metrics();
+    let expected_bounds = expected
+        .bounds
+        .ok_or_else(|| io::Error::other("empty assembly mesh"))?;
     for path in positioned {
-        let measured = extent(path)?;
-        if expected
+        let part = assets.load(path)?;
+        let measured = part.metrics();
+        let bounds = measured
+            .bounds
+            .ok_or_else(|| io::Error::other("empty positioned mesh"))?;
+        if !bounds
             .iter()
-            .zip(measured)
+            .flatten()
+            .zip(expected_bounds.iter().flatten())
             .all(|(a, b)| (a - b).abs() < 0.01)
         {
+            continue;
+        }
+        let full_volume = expected.volume.abs();
+        let part_volume = measured.volume.abs();
+        let tolerance = 1e-6 * full_volume.max(part_volume).max(1.0);
+        if (full_volume - part_volume).abs() > tolerance {
+            continue;
+        }
+        let common = scad_mesh::boolean::intersection(&full, &part)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        if (full_volume + part_volume - 2.0 * common.metrics().volume.abs()).abs() <= tolerance {
             return Ok(true);
         }
     }
@@ -1194,10 +1228,17 @@ fn key(project: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
-fn snapshot(project: &Path, paths: impl IntoIterator<Item = PathBuf>) -> Map<String, Value> {
+fn snapshot(
+    project: &Path,
+    paths: impl IntoIterator<Item = PathBuf>,
+) -> Result<Map<String, Value>, String> {
     paths
         .into_iter()
-        .filter_map(|path| Some((key(project, &path), Value::String(hash(&path)?))))
+        .map(|path| {
+            let name = key(project, &path);
+            let digest = hash(&path).ok_or_else(|| format!("could not hash {name}"))?;
+            Ok((name, Value::String(digest)))
+        })
         .collect()
 }
 
@@ -1246,7 +1287,10 @@ fn full_render_sources(project: &Path, parts: &[PathBuf]) -> Vec<PathBuf> {
     sources
 }
 
-fn full_source_snapshot(project: &Path, rendered_sources: &[PathBuf]) -> Map<String, Value> {
+fn full_source_snapshot(
+    project: &Path,
+    rendered_sources: &[PathBuf],
+) -> Result<Map<String, Value>, String> {
     let mut candidates = rendered_sources.to_vec();
     candidates.extend(
         [project.join("params.scad"), project.join("layout.scad")]
@@ -1266,11 +1310,13 @@ fn trusted_rendered_stls(project: &Path, build: &Path) -> Result<Vec<PathBuf>, &
         return Err("a fresh full validation receipt is required");
     }
     let parts = files(&project.join("parts"), "scad");
-    let sources = full_source_snapshot(project, &full_render_sources(project, &parts));
+    let sources = full_source_snapshot(project, &full_render_sources(project, &parts))
+        .map_err(|_| "a SCAD source is unreadable")?;
     if record["sources"].as_object() != Some(&sources) {
         return Err("SCAD sources changed after full validation");
     }
-    let declarations = snapshot(project, files(project, "json"));
+    let declarations = snapshot(project, files(project, "json"))
+        .map_err(|_| "a project declaration is unreadable")?;
     if record["declarations"].as_object() != Some(&declarations) {
         return Err("project declarations changed after full validation");
     }
@@ -1453,6 +1499,12 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         mode,
         output: gate,
         coverage: [0; 5],
+        checks: Map::from_iter([(
+            "env".into(),
+            json!({
+                "status": "PASS", "version": env!("CARGO_PKG_VERSION")
+            }),
+        )]),
         declaration_errors: Vec::new(),
         meshes: MeshAssets::default(),
         step_directory: None,
@@ -1470,15 +1522,31 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
     } else {
         full_render_sources(&project, &parts)
     };
-    let mut sources = if all {
+    let sources = if all {
         full_source_snapshot(&project, &chosen)
     } else {
-        snapshot(&project, input_sources(&project, &chosen))
+        let mut candidates = chosen.clone();
+        let params = project.join("params.scad");
+        if params.is_file() {
+            candidates.push(params);
+        }
+        snapshot(&project, input_sources(&project, &candidates))
     };
-    let mut declarations = if all {
-        snapshot(&project, files(&project, "json"))
-    } else {
-        Map::new()
+    let declarations = snapshot(
+        &project,
+        if all {
+            files(&project, "json")
+        } else {
+            Vec::new()
+        },
+    );
+    let (sources, declarations) = match (sources, declarations) {
+        (Ok(sources), Ok(declarations)) => (sources, declarations),
+        (Err(error), _) | (_, Err(error)) => {
+            run.announce("input_snapshot", Status::Fail, &error);
+            run.output.verdict = Verdict::Fail;
+            return run.output;
+        }
     };
     let wrappers = sources
         .keys()
@@ -1574,15 +1642,16 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
     };
     run.output.stderr_lines.append(&mut run.declaration_errors);
     run.announce("declarations", declaration_status, "");
-    let prior_count = sources.len() + declarations.len();
     let new_inputs = all
         && (files(&project.join("parts"), "scad") != parts
             || files(&project, "json")
                 .iter()
                 .any(|file| !declarations.contains_key(&key(&project, file))));
-    sources.retain(|file, expected| expected.as_str() == hash(&project.join(file)).as_deref());
-    declarations.retain(|file, expected| expected.as_str() == hash(&project.join(file)).as_deref());
-    let inputs_changed = new_inputs || sources.len() + declarations.len() != prior_count;
+    let inputs_changed = new_inputs
+        || sources
+            .iter()
+            .chain(&declarations)
+            .any(|(file, expected)| expected.as_str() != hash(&project.join(file)).as_deref());
     if inputs_changed {
         run.announce(
             "input_snapshot",

@@ -1,0 +1,279 @@
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    time::SystemTime,
+};
+
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(label: &str) -> Scratch {
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = env::temp_dir().join(format!(
+        "scad-measure-{label}-{}-{stamp}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&path).unwrap();
+    Scratch(path)
+}
+
+fn render(scad: &Path) -> PathBuf {
+    let stl = scad.with_extension("stl");
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        panic!("OPENSCAD must be set for measurement parity integration tests");
+    };
+    let output = Command::new(openscad)
+        .arg("--backend=Manifold")
+        .arg("--render")
+        .arg("-o")
+        .arg(&stl)
+        .arg(scad)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "OpenSCAD render failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stl
+}
+
+fn cli(args: &[&Path]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn coarse_and_fine_regular_holes_report_resolution_interval() {
+    if env::var_os("OPENSCAD").is_none() {
+        eprintln!("skipping: OPENSCAD is not set");
+        return;
+    }
+    let dir = scratch("feature");
+    for (fn_value, expected_code) in [(12, 5), (128, 0)] {
+        let scad = dir.0.join(format!("hole-{fn_value}.scad"));
+        fs::write(&scad, format!("difference() {{ cube([20,20,5], center=true); cylinder(d=10, h=6, center=true, $fn={fn_value}); }}\n// EXPECTED_HOLE: [0, 0, 0, \"Z\", 10]\n")).unwrap();
+        let stl = render(&scad);
+        let output = cli(&[
+            Path::new("check-features"),
+            Path::new("--stl"),
+            &stl,
+            Path::new("--scad"),
+            &scad,
+            Path::new("--tol"),
+            Path::new("0.2"),
+        ]);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(expected_code),
+            "$fn={fn_value}: {text}"
+        );
+        if fn_value == 12 {
+            assert!(
+                text.contains("INCONCLUSIVE:") && text.contains("$fn >="),
+                "{text}"
+            );
+
+            let mixed_scad = dir.0.join("coarse-plus-definite-failure.scad");
+            fs::write(
+                &mixed_scad,
+                concat!(
+                    "// EXPECTED_HOLE: [0, 0, 0, \"Z\", 10]\n",
+                    "// EXPECTED_HOLE: [0, 0, 0, \"Z\", 9]\n",
+                ),
+            )
+            .unwrap();
+            let mixed = cli(&[
+                Path::new("check-features"),
+                Path::new("--stl"),
+                &stl,
+                Path::new("--scad"),
+                &mixed_scad,
+                Path::new("--tol"),
+                Path::new("0.2"),
+            ]);
+            let mixed_text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&mixed.stdout),
+                String::from_utf8_lossy(&mixed.stderr)
+            );
+            assert_eq!(mixed.status.code(), Some(3), "{mixed_text}");
+            assert!(
+                mixed_text.contains("FAIL:") && !mixed_text.contains("INCONCLUSIVE:"),
+                "{mixed_text}"
+            );
+
+            let offset_scad = dir.0.join("coarse-offset.scad");
+            fs::write(&offset_scad, "// EXPECTED_HOLE: [1, 0, 0, \"Z\", 10]\n").unwrap();
+            let offset = cli(&[
+                Path::new("check-features"),
+                Path::new("--stl"),
+                &stl,
+                Path::new("--scad"),
+                &offset_scad,
+                Path::new("--tol"),
+                Path::new("0.2"),
+            ]);
+            let offset_text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&offset.stdout),
+                String::from_utf8_lossy(&offset.stderr)
+            );
+            assert_eq!(offset.status.code(), Some(3), "{offset_text}");
+            assert!(
+                offset_text.contains("axis offset") && !offset_text.contains("INCONCLUSIVE:"),
+                "{offset_text}"
+            );
+        } else {
+            assert!(
+                text.contains("OK: ") && text.contains("across-flats"),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn localized_seat_obstruction_fails_and_clean_or_stepped_bores_pass() {
+    if env::var_os("OPENSCAD").is_none() {
+        eprintln!("skipping: OPENSCAD is not set");
+        return;
+    }
+    let dir = scratch("bore");
+    let obstructed = dir.0.join("obstructed.scad");
+    fs::write(
+        &obstructed,
+        r#"union() {
+      difference() {
+      cylinder(d=20, h=20, center=true, $fn=96);
+      cylinder(d=8, h=20, center=true, $fn=96);
+      }
+      // Local terminal rib narrows only one angular sector; the axis remains open.
+      translate([3,-0.5,8.5]) cube([1.5,1,1]);
+    }
+    "#,
+    )
+    .unwrap();
+    let blocked_stl = render(&obstructed);
+    let bores = dir.0.join("bores.json");
+    fs::write(
+        &bores,
+        r#"[{"name":"seat","part":"obstructed","start":[0,0,-9.5],"end":[0,0,9.5]}]"#,
+    )
+    .unwrap();
+    let blocked = cli(&[
+        Path::new("check-bore-reachability"),
+        Path::new("--bores"),
+        &bores,
+        &blocked_stl,
+    ]);
+    let blocked_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&blocked.stdout),
+        String::from_utf8_lossy(&blocked.stderr)
+    );
+    assert_eq!(blocked.status.code(), Some(3), "{blocked_text}");
+    assert!(
+        blocked_text.contains("BLOCKED:")
+            && (blocked_text.contains("seat (inferred) diameter")
+                || blocked_text.contains("inferred seat diameter")
+                    && blocked_text.contains("3D gauge")),
+        "{blocked_text}"
+    );
+
+    let smooth = dir.0.join("smooth.scad");
+    fs::write(&smooth, "difference() { cylinder(d=20,h=20,center=true,$fn=96); cylinder(d=8,h=20,center=true,$fn=96); }\n").unwrap();
+    let smooth_stl = render(&smooth);
+    fs::write(&bores, r#"[{"name":"smooth-seat","part":"smooth","start":[0,0,-9.5],"end":[0,0,9.5],"step_mm":0.25}]"#).unwrap();
+    let inferred_clear = cli(&[
+        Path::new("check-bore-reachability"),
+        Path::new("--bores"),
+        &bores,
+        &smooth_stl,
+    ]);
+    let inferred_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&inferred_clear.stdout),
+        String::from_utf8_lossy(&inferred_clear.stderr)
+    );
+    assert_eq!(inferred_clear.status.code(), Some(0), "{inferred_text}");
+    assert!(
+        inferred_text.contains("inferred") && inferred_text.contains("OK:"),
+        "{inferred_text}"
+    );
+
+    let stepped = dir.0.join("stepped.scad");
+    fs::write(
+        &stepped,
+        r#"difference() {
+      cylinder(d=20, h=20, center=true, $fn=96);
+      translate([0,0,-5]) cylinder(d=6, h=10, center=true, $fn=96);
+      translate([0,0,5]) cylinder(d=8, h=10, center=true, $fn=96);
+    }
+    "#,
+    )
+    .unwrap();
+    let stepped_stl = render(&stepped);
+    fs::write(&bores, r#"[{"name":"stepped-seat","part":"stepped","start":[0,0,-10],"end":[0,0,10],"diameter":6,"step_mm":0.25}]"#).unwrap();
+    let clear = cli(&[
+        Path::new("check-bore-reachability"),
+        Path::new("--bores"),
+        &bores,
+        &stepped_stl,
+    ]);
+    let clear_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&clear.stdout),
+        String::from_utf8_lossy(&clear.stderr)
+    );
+    assert_eq!(clear.status.code(), Some(0), "{clear_text}");
+    assert!(
+        clear_text.contains("OK:") && clear_text.contains("full path"),
+        "{clear_text}"
+    );
+}
+
+#[test]
+fn rotated_plain_slab_is_not_accepted_as_attachment_feature() {
+    if env::var_os("OPENSCAD").is_none() {
+        eprintln!("skipping: OPENSCAD is not set");
+        return;
+    }
+    let dir = scratch("attachment");
+    let scad = dir.0.join("rotated_slab.scad");
+    fs::write(&scad, "rotate([0,0,35]) cube([20,12,2], center=true);\n").unwrap();
+    let stl = render(&scad);
+    let declaration = dir.0.join("attachments.json");
+    fs::write(&declaration, r#"[{"name":"mount","part":"rotated_slab","at":[0,0,0],"feature":"boss","min_material_mm":2}]"#).unwrap();
+    let output = cli(&[
+        Path::new("check-attachment"),
+        Path::new("--attachments"),
+        &declaration,
+        &stl,
+    ]);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(3), "{text}");
+    assert!(
+        text.contains("bare block") && text.contains("FAIL:"),
+        "{text}"
+    );
+}

@@ -21,7 +21,7 @@ use scad_checks::check_fits;
 use scad_checks::assembly_sequence;
 use scad_checks::metal_strength;
 use scad_checks::metal_dfm;
-use scad_checks::{drawing, dynamics, fea, step};
+use scad_checks::{drawing, dynamics, fea, genkit, step};
 use scad_checks::printability;
 use scad_checks::receipt_sign;
 use scad_checks::{behavior, fasteners, motion_sweep, validate};
@@ -326,6 +326,16 @@ enum Command {
         #[arg(long, default_value_t = 0.05)]
         tol: f64,
     },
+    /// Generate a portable OpenSCAD part from a GenKit requirements JSON file.
+    EmitPart {
+        requirements: PathBuf,
+        #[arg(short, long, required_unless_present = "check")]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        check: bool,
+        #[arg(long)]
+        kit_root: Option<PathBuf>,
+    },
     /// Check rigid-body actuator loads and declared vibration modes.
     CheckDynamics {
         #[arg(long, default_value = ".")]
@@ -434,9 +444,9 @@ enum Command {
         #[arg(long, default_value = "parts")]
         parts_dir: PathBuf,
     },
-    /// Approve, emit, or check the user-approved acceptance specification.
+    /// Approve, emit, check, or report the approval status of the acceptance specification.
     Acceptance {
-        #[arg(value_parser = ["approve", "emit", "check"])]
+        #[arg(value_parser = ["approve", "emit", "check", "status"])]
         action: String,
         #[arg(long)]
         quote: Option<String>,
@@ -1055,6 +1065,7 @@ fn run(cli: Cli) -> CliOutput {
                 ("check-metal-strength", metal_strength::EXIT_MAP),
                 ("check-metal-dfm", metal_dfm::EXIT_MAP),
                 ("check-drawing", drawing::EXIT_MAP),
+                ("emit-part", genkit::EXIT_MAP),
                 ("check-dynamics", dynamics::EXIT_MAP),
                 ("check-fea", fea::EXIT_MAP),
                 ("check-step", step::EXIT_MAP),
@@ -1287,6 +1298,15 @@ fn run(cli: Cli) -> CliOutput {
             CliOutput::from_outcome(
                 drawing::run_with_options(&project_dir, &drawing, &build_dir, part.as_deref(), bom, third_angle, check_only, tol),
                 drawing::EXIT_MAP,
+            ),
+        Command::EmitPart { requirements, output, check, kit_root } =>
+            CliOutput::from_outcome(
+                genkit::run(
+                    &requirements,
+                    if check { None } else { output.as_deref() },
+                    kit_root.as_deref(),
+                ),
+                genkit::EXIT_MAP,
             ),
         Command::CheckDynamics { project_dir, build_dir, dynamics } => CliOutput::from_outcome(
             dynamics::run(&project_dir, &build_dir, &dynamics), dynamics::EXIT_MAP,
