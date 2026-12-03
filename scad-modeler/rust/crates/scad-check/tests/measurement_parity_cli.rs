@@ -52,13 +52,13 @@ fn cli(args: &[&Path]) -> Output {
 }
 
 #[test]
-fn coarse_and_fine_regular_holes_report_resolution_interval() {
+fn coarse_hole_fails_as_inscribed_polygon_and_fine_hole_passes() {
     if env::var_os("OPENSCAD").is_none() {
         eprintln!("skipping: OPENSCAD is not set");
         return;
     }
     let dir = scratch("feature");
-    for (fn_value, expected_code) in [(12, 5), (128, 0)] {
+    for (fn_value, expected_code) in [(12, 3), (128, 0)] {
         let scad = dir.0.join(format!("hole-{fn_value}.scad"));
         fs::write(&scad, format!("difference() {{ cube([20,20,5], center=true); cylinder(d=10, h=6, center=true, $fn={fn_value}); }}\n// EXPECTED_HOLE: [0, 0, 0, \"Z\", 10]\n")).unwrap();
         let stl = render(&scad);
@@ -83,7 +83,7 @@ fn coarse_and_fine_regular_holes_report_resolution_interval() {
         );
         if fn_value == 12 {
             assert!(
-                text.contains("INCONCLUSIVE:") && text.contains("$fn >="),
+                text.contains("FAIL:") && text.contains("inscribed-polygon undersizing"),
                 "{text}"
             );
 
