@@ -46,11 +46,11 @@ import sys
 
 DEFAULT_LOG_DIR = os.path.join(os.path.expanduser("~"), ".claude", "scad_modeler", "validation_log")
 
-# The exit-code convention shared by check_collisions.py, motion_sweep.py,
-# check_bore_reachability.py, check_subfeature_overlap.py, check_rules.py:
-# 0=OK, 2=DEGRADED (checked but not trustworthy, e.g. non-watertight mesh),
-# 3=FAIL, 4=USAGE_ERROR (bad arguments, not a verdict on the geometry).
-EXIT_LABELS = {0: "OK", 2: "DEGRADED", 3: "FAIL", 4: "USAGE_ERROR"}
+# The exit-code contract every check_*.py, acceptance.py and motion_sweep.py follows
+# (references/validation.md "Exit codes"): 0=OK, 2=DEGRADED / not checked, 3=FAIL,
+# 4=USAGE_ERROR (bad arguments or declaration, not a verdict on the geometry),
+# 5=INCONCLUSIVE; 1 is only Python's uncaught exception, i.e. a checker crash.
+EXIT_LABELS = {0: "OK", 1: "CRASH", 2: "DEGRADED", 3: "FAIL", 4: "USAGE_ERROR", 5: "INCONCLUSIVE"}
 
 
 def label_for_exit(code):

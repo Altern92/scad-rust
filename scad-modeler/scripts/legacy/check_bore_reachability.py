@@ -20,7 +20,9 @@ true exterior surface").
 
 This does a point-containment scan along each declared bore's own axis,
 from a point outside the part to the bore's seat position, and fails if any
-sampled point along that path is inside the solid mesh.
+sampled point along that path is inside the solid mesh. A declared
+"diameter" also checks a 3D gauge over that entire segment, catching features
+that lie between the centreline and perimeter rays.
 
 Declare each bore to check in a JSON file passed with --bores:
 
@@ -55,6 +57,7 @@ Exit codes:
     0  pass -- every declared bore's path is clear along its whole segment.
     3  fail -- at least one declared bore is blocked by solid material.
     4  usage/runtime error (missing file, no matching part, bad declaration).
+    5  inconclusive (the specified 3D gauge could not be measured).
 """
 import argparse
 import json
@@ -65,6 +68,7 @@ import sys
 EXIT_OK = 0
 EXIT_FAIL = 3
 EXIT_USAGE = 4
+EXIT_INCONCLUSIVE = 5
 
 try:
     import numpy as np
@@ -137,6 +141,69 @@ def ring(start, d, radius, n=16):
     return np.array([start + radius * (math.cos(t) * a + math.sin(t) * b) for t in np.linspace(0, 2 * math.pi, n, endpoint=False)])
 
 
+def seat_diameter(m, axis_pts, d, n=72):
+    """Audit A6: the bore's across-flats at the seat, from radial rays to the hole wall, for an entry without
+    "diameter". Walks back from `end` to the first axis point fully enclosed by material (a through bore's `end`
+    may sit outside the part). shortcut: an obstruction AT the seat shrinks the inferred size; declare
+    "diameter" when that matters."""
+    dirs = ring(np.zeros(3), d, 1.0, n)
+    for p in axis_pts[::-1]:
+        locs, idx, _ = m.ray.intersects_location(np.tile(p, (n, 1)), dirs, multiple_hits=False)
+        if len(set(idx.tolist())) == n:
+            # x cos(pi/n): a ray between two wall facets' normals overshoots the inradius by at most 1/cos(pi/n)
+            return 2.0 * float(np.linalg.norm(locs - p, axis=1).min()) * math.cos(math.pi / n)
+    return None
+
+
+def faceted_bore_profile(mesh, start, end, diameter):
+    """Recognize a centered, nominal regular facet loop for the full-depth gauge."""
+    try:
+        from shapely.geometry import Point, Polygon
+    except ImportError:
+        return None
+
+    direction = end - start
+    direction /= np.linalg.norm(direction)
+    basis = ring(np.zeros(3), direction, 1.0, n=4)[:2]
+    radius = diameter / 2
+    # STL coordinates can round at an edge; the 0.01 mm gauge allowance
+    # remains separate from this regular-polygon recognition tolerance.
+    tolerance = max(1e-5, radius * 1e-5)
+    origin = Point(0, 0)
+    for fraction in (0.5, 0.25, 0.75):
+        centre = start + fraction * (end - start)
+        section = mesh.section(plane_origin=centre, plane_normal=direction)
+        if section is None:
+            continue
+        loops = [Polygon((loop - centre) @ basis.T) for loop in section.discrete if len(loop) >= 4]
+        enclosing = sorted((loop for loop in loops if loop.is_valid and loop.contains(origin)),
+                           key=lambda loop: loop.area)
+        if len(enclosing) % 2:
+            continue  # the axis is in material or outside a closed cavity
+        if not enclosing:
+            continue
+        vertices = np.asarray(enclosing[0].simplify(tolerance, preserve_topology=True).exterior.coords)[:-1]
+        if len(vertices) < 16 or not np.allclose(np.linalg.norm(vertices, axis=1), radius, rtol=0, atol=tolerance):
+            continue
+        angles = np.sort(np.arctan2(vertices[:, 1], vertices[:, 0]))
+        gaps = np.diff(np.r_[angles, angles[0] + 2 * math.pi])
+        if np.allclose(gaps, 2 * math.pi / len(vertices), rtol=0, atol=tolerance / radius):
+            return vertices @ basis
+    return None
+
+
+def gauge_overlap(mesh, start, end, diameter, radial_allowance=0.01, profile=None):
+    """Volume of material within the nominal gauge or a verified matching facet profile."""
+    if profile is None:
+        gauge = trimesh.creation.cylinder(radius=diameter / 2 - radial_allowance,
+                                          segment=np.array([start, end]), sections=96)
+    else:
+        inset = profile * (1 - 2 * radial_allowance / diameter)
+        gauge = trimesh.convex.convex_hull(np.vstack([inset + start, inset + end]))
+    overlap = trimesh.boolean.intersection([mesh, gauge], engine="manifold")
+    return 0.0 if overlap.is_empty else abs(float(overlap.volume))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                       formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -189,12 +256,47 @@ def main():
                 hit = m.ray.intersects_location(s0[None, :], dvec[None, :], multiple_hits=False)[0][0]
                 blocked = hit[None, :]
             dia = entry.get("diameter")
-            if dia is None:
-                print(f"NOTE: '{entry['name']}' has no \"diameter\" -- only its centreline is checked; a pinhole would pass")
-            elif not len(blocked) and length and ray_hits(m, ring(s0, dvec, float(dia) / 2 - 0.01), dvec, length):
-                failures.append(f"BLOCKED: '{entry['name']}' in {os.path.basename(stl_path)} -- narrower than the declared "
-                                f"diameter {dia:g}: a ray at radius {float(dia) / 2:g} mm from the axis hits material before the seat")
-                continue
+            declared_diameter = dia is not None
+            if declared_diameter:
+                if isinstance(dia, bool) or not isinstance(dia, (int, float)) or not math.isfinite(dia) or dia <= 0.02 or not length:
+                    print(f"ERROR: bore '{entry['name']}' needs a finite diameter above 0.02 mm and different endpoints",
+                          file=sys.stderr)
+                    return EXIT_USAGE
+            if dia is None and not len(blocked) and length:
+                dia = seat_diameter(m, axis_pts, dvec)
+                if dia is None:
+                    failures.append(f"UNDECLARED: '{entry['name']}' in {os.path.basename(stl_path)} has no \"diameter\" and "
+                                    f"no closed hole wall was found near its seat to infer one -- only a centreline "
+                                    f"would be checked, and a pinhole passes that")
+                    continue
+                print(f"NOTE: '{entry['name']}' has no \"diameter\" -- inferred {dia:.2f} mm from the hole wall at the seat "
+                      f"and checked that width along the path; declare \"diameter\" for the size the part really needs")
+            profile = None
+            if dia is not None and not len(blocked) and length and ray_hits(m, ring(s0, dvec, float(dia) / 2 - 0.01), dvec, length):
+                if declared_diameter:
+                    profile = faceted_bore_profile(m, s0, e0, float(dia))
+                if profile is None:
+                    kind = "declared" if declared_diameter else "seat (inferred)"
+                    failures.append(f"BLOCKED: '{entry['name']}' in {os.path.basename(stl_path)} -- narrower than the {kind} "
+                                    f"diameter {dia:g}: a ray at radius {float(dia) / 2:g} mm from the axis hits material before the seat")
+                    continue
+            if declared_diameter and not len(blocked):
+                try:
+                    volume = gauge_overlap(m, s0, e0, float(dia), profile=profile)
+                    if volume > 1e-6 and profile is None:
+                        profile = faceted_bore_profile(m, s0, e0, float(dia))
+                        if profile is not None:
+                            volume = gauge_overlap(m, s0, e0, float(dia), profile=profile)
+                except (ImportError, ValueError, RuntimeError) as exc:
+                    print(f"INCONCLUSIVE: could not measure the 3D gauge for '{entry['name']}': {exc}", file=sys.stderr)
+                    return EXIT_INCONCLUSIVE
+                if not math.isfinite(volume):
+                    print(f"INCONCLUSIVE: non-finite 3D gauge volume for '{entry['name']}'", file=sys.stderr)
+                    return EXIT_INCONCLUSIVE
+                if volume > 1e-6:
+                    failures.append(f"BLOCKED: '{entry['name']}' in {os.path.basename(stl_path)} -- "
+                                    f"3D gauge of diameter {dia:g} mm intersects {volume:.6g} mm? of material")
+                    continue
             if len(blocked) > 0:
                 first = blocked[0]
                 failures.append(
@@ -212,8 +314,9 @@ def main():
     if failures:
         print("FAIL:")
         for f in failures:
-            print(f"  - {f} -- Hint: extend the bore/pocket geometry in the part's .scad so material is removed "
-                  f"along the whole declared path (or correct the bore's start/end in bores.json)")
+            print(f"  - {f} -- Hint: " + ("add \"diameter\" (the size of what goes in) to this entry in bores.json"
+                  if f.startswith("UNDECLARED") else "extend the bore/pocket geometry in the part's .scad so material "
+                  "is removed along the whole declared path (or correct the bore's start/end in bores.json)"))
         print("Fix at the source -- extend the bore/pocket geometry so material "
               "is actually removed along the whole declared path. Do not shorten "
               "the declared 'end' just to make this pass; 'end' is the real seat "

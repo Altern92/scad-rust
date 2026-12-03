@@ -33,7 +33,7 @@ Usage:
 
 Exit codes:
     0  pass (no plan.md -- not opted in -- or all three checks pass)
-    1  at least one check failed
+    3  at least one check failed
     4  usage error
 """
 import argparse
@@ -42,7 +42,7 @@ import re
 import sys
 
 EXIT_OK = 0
-EXIT_MISMATCH = 1
+EXIT_MISMATCH = 3  # exit-code contract: 1 is reserved for an uncaught exception
 EXIT_USAGE = 4
 
 ROW_RE = re.compile(r'^\s*\|(.+)\|\s*$')

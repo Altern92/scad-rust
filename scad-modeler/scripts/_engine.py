@@ -15,6 +15,7 @@ RUST_READY = frozenset({"acceptance", "bore_candidates", "check_assembly_sequenc
 # F0-06 pilot only: this checker is read-only. Keep shadow execution off for
 # commands that may write files, logs, locks, or generated outputs.
 DIFF_SAFE = frozenset({"bore_candidates", "check_assumptions", "check_bore_reachability", "check_dependencies", "check_dimensions", "check_features", "check_intake", "check_joint_graph", "check_margin_provenance", "check_param_context", "check_plan", "check_proportions", "check_relations", "check_scad_lint", "check_sensitivity", "check_service_envelope", "check_silhouette", "check_stackup", "check_strength", "check_topology", "stl_extent"})
+RUST_READY |= {"check_drawing", "check_dynamics", "check_fea", "check_metal_dfm", "check_step"}
 RUST_READY |= {"check_behavior", "check_fasteners", "check_printability", "gen_emit_part", "hook_scad_stop_gate", "motion_sweep"}
 
 

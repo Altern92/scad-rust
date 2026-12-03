@@ -36,7 +36,7 @@ Usage:
 
 Exit codes:
     0  pass (no table found, or every Critical row is resolved)
-    1  at least one Critical row is still unresolved
+    3  at least one Critical row is still unresolved
     4  usage error (file not found)
 """
 import argparse
@@ -45,7 +45,7 @@ import re
 import sys
 
 EXIT_OK = 0
-EXIT_MISMATCH = 1
+EXIT_MISMATCH = 3  # exit-code contract: 1 is reserved for an uncaught exception
 EXIT_USAGE = 4
 
 RESOLVED_STATUSES = {"confirmed", "verified", "resolved", "closed"}

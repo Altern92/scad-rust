@@ -28,7 +28,7 @@ import json
 import os
 import sys
 
-EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 3, 4
+EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_INCONCLUSIVE = 0, 3, 4, 5
 
 try:
     import numpy as np
@@ -37,6 +37,9 @@ except ImportError:
     __import__("mesh_python").reexec()
     print("ERROR: trimesh not installed. Run: bash scripts/setup_env.sh", file=sys.stderr)
     sys.exit(EXIT_USAGE)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # also when loaded by path (book_table.py)
+from check_bore_reachability import gauge_overlap
+from check_features import cavity_contour
 
 # ISO 286-2:2010 limit deviations in micrometres (lower, upper), nominal size ranges over 3 up to 6,
 # 10, 18, 30, 50 mm. Source (checked 2026-11-27): RoyMech "ISO 286-2 Hole/Shaft Tolerance Limits - 3 to
@@ -91,19 +94,18 @@ def section_dia(mesh, c, ax, n=24):
     return 2 * float(np.median(np.linalg.norm(loc - c, axis=1)))
 
 
-def seat_length(hole, cen, ax, hd, step=0.1, limit=200.0):
-    """P32 (2026-11-28): length of the bore around cen whose Ø stays within 0.1 mm of hd (a shoulder, a step to a
-    smaller hole or an open end stops it). shortcut: 0.1 mm steps, so the result is good to ~0.1 mm."""
-    n = 0
-    for sgn in (1, -1):
-        t = step
-        while t < limit:
-            d = section_dia(hole, cen + sgn * t * ax, ax)
-            if d is None or abs(d - hd) > 0.1:
+def seat_extent(hole, cen, ax, hd, step=0.1, limit=200.0):
+    """Signed endpoints of the seat around cen whose sampled diameter stays within 0.1 mm of hd."""
+    ends = []
+    for sign in (-1, 1):
+        distance = step
+        while distance < limit:
+            measured = section_dia(hole, cen + sign * distance * ax, ax)
+            if measured is None or abs(measured - hd) > 0.1:
                 break
-            t += step
-        n += t - step
-    return n
+            distance += step
+        ends.append(sign * (distance - step))
+    return ends
 
 
 def section_centre(mesh, at, ax):
@@ -194,6 +196,12 @@ def main():
             else:
                 ax = np.eye(3)[int(np.argmax(peg.extents))]
             cen = section_centre(peg, at, ax)
+            # A13: rays from inside a SOLID part hit its outer wall, so a solid Ø10.2 pin measured as a Ø10.2 hole
+            why = cavity_contour(hole, cen, ax)[3] if cen is not None else None
+            if why:
+                fails.append(f"fit {pn} in {hn} at ({at[0]:.1f}, {at[1]:.1f}, {at[2]:.1f}): {hn} at the peg's axis: {why} "
+                             f"-- Hint: cut the hole into {hn} (difference()), or fix \"hole\"/\"at\" in the fit in joints.json")
+                continue
             pd = section_dia(peg, cen, ax) if cen is not None else None
             hd = section_dia(hole, cen, ax) if cen is not None else None
             tag = f"fit {pn} in {hn} at ({at[0]:.1f}, {at[1]:.1f}, {at[2]:.1f})"
@@ -207,12 +215,31 @@ def main():
                 except (TypeError, ValueError):
                     print(f"ERROR: {jp}: fit {pn}/{hn}: seat_depth_mm must be a number", file=sys.stderr)
                     return EXIT_USAGE
-                seat = seat_length(hole, cen, ax, hd)
-                if seat < want_seat - 0.15:
+                if not np.isfinite(want_seat) or want_seat <= 0:
+                    print(f"ERROR: {jp}: fit {pn}/{hn}: seat_depth_mm must be positive and finite", file=sys.stderr)
+                    return EXIT_USAGE
+                lo, hi = seat_extent(hole, cen, ax, hd)
+                seat = hi - lo
+                if seat < want_seat - 0.15 or seat <= 0:
                     fails.append(f"{tag}: seat {seat:.1f} mm < seat_depth_mm {want_seat:g} (bore Ø{hd:.3f} along "
                                  f"{np.round(ax, 2).tolist()}) -- Hint: deepen the bore to the part's width, or move the shoulder")
                 else:
-                    oks.append(f"{tag}: seat {seat:.1f} mm >= seat_depth_mm {want_seat:g}")
+                    # Centre the required interval where possible and keep it inside the measured seat.
+                    depth = min(seat, want_seat)
+                    start = min(max(-depth / 2, lo), hi - depth)
+                    end = start + depth
+                    try:
+                        overlap = gauge_overlap(hole, cen + start * ax, cen + end * ax, hd - 0.1)
+                        if not np.isfinite(overlap):
+                            raise ValueError("non-finite intersection volume")
+                    except Exception as exc:
+                        print(f"INCONCLUSIVE: {tag}: cannot measure the seat gauge: {exc}", file=sys.stderr)
+                        return EXIT_INCONCLUSIVE
+                    if overlap > 1e-6:
+                        fails.append(f"{tag}: seat gauge intersects {overlap:.6g} mm^3 of material in {hn} "
+                                     f"over {depth:g} mm -- Hint: remove the obstruction inside the bearing seat")
+                    else:
+                        oks.append(f"{tag}: seat {seat:.1f} mm >= seat_depth_mm {want_seat:g}")
             if "iso286" in f:
                 try:
                     hc, pc = f["iso286"].split("/")

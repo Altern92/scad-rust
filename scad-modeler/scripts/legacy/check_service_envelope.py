@@ -24,7 +24,7 @@ Usage:
 
 Exit codes:
     0  pass (file doesn't exist -- not opted in -- or every field is filled)
-    1  file exists but has a blank field
+    3  file exists but has a blank field
     4  usage error
 """
 import argparse
@@ -33,7 +33,7 @@ import re
 import sys
 
 EXIT_OK = 0
-EXIT_MISMATCH = 1
+EXIT_MISMATCH = 3  # exit-code contract: 1 is reserved for an uncaught exception
 EXIT_USAGE = 4
 
 ROW_RE = re.compile(r'^\s*\|(.+)\|\s*$')

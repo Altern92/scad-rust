@@ -31,6 +31,9 @@ fasteners.json (project root, assembly coordinates, checked against build/positi
                                    # clearance hole is under F + T (through-bolt) or F + 2T (into/insert), Bethune 8-43/8-46;
                                    # into/insert needs thread_from; a through-bolt checks 0..thread_from
                                    # (set it to the stack thickness when a nut/washer is a part), else 0..length
+   "nut_at": 20, "nut_h": 8}       # optional (P41): shank distance of the nut's bearing face and the nut height (both
+                                   # needed); FAIL when the bolt sticks out less than 2 pitches past the nut, i.e.
+                                   # length - nut_at - nut_h < 2P (Bethune sec 6-11; Engineers Edge, NAVEDTRA 14014)
 ]
 Instanced parts (one part file placed several times, e.g. 4 identical corner posts): validate_scad.sh
 renders one positioned STL per part FILE, so wrap the list as
@@ -55,7 +58,8 @@ that render each one positioned, and they count as material in every test below 
 They are rendered to build/purchased/<name>.stl, outside build/positioned, so collision gates never see them.
 Contact faces (P20b, AC-H2): every flat patch of the part (>= 1 mm2) within 0.3 mm of host material is checked.
 H1 also FAILs "screw bottoms out" when the axis is open then solid before the tip (blind pilot too shallow).
-P41 WARNs when a blind hole of an `into` screw ends less than 2 pitches past the tip (Bethune sec 6-13).
+P41 WARNs when a blind hole of an `into` screw ends less than 2 pitches past the tip (Bethune sec 6-13), and FAILs a
+bolt with `nut_at` that sticks out less than 2 pitches past its nut (2P sources at the protrusion check).
 
 Checks per fastener (rings of 12 points, every 0.5 mm):
   head    : cylinder head_d/2 x head_h behind `start` empty in all parts       -> "head blocked"
@@ -64,7 +68,7 @@ Checks per fastener (rings of 12 points, every 0.5 mm):
   pilot   : thread_from..length, ring r = 0.35 d empty in all parts (pilot)     -> "no pilot"
   bite    : bite_from..length, ring r = d/2 solid in `into`                   -> "no thread material"
 Pairwise: head and shank cylinders of two fasteners closer than r1 + r2 + 0.5 mm -> "fasteners cross".
-Exit 0 all OK, 3 any failure, 2 bad input, 4 unknown "insert" / "into_material" value.
+Exit 0 all OK, 3 any failure, 2 nothing checked (no positioned STLs, a render failed), 4 bad input (bad JSON, unknown "insert" / "into_material" value, missing venv).
 shortcut: rings sample 12 points; a feature narrower than ~30 deg of arc can slip between them.
 """
 import argparse, glob, itertools, json, math, os, re, subprocess, sys
@@ -78,7 +82,7 @@ except ImportError:
     import mesh_python
     mesh_python.reexec()
     print("check_fasteners.py needs numpy + trimesh (scad-modeler venv)", file=sys.stderr)
-    sys.exit(2)
+    sys.exit(4)
 
 STEP, N, CROSS_MARGIN = 0.5, 12, 0.5
 # ISO 261 coarse pitch by nominal d (mm); a fine thread sets "pitch" on the fastener
@@ -234,6 +238,15 @@ def check_one(f, meshes):
             errs.append(f"thread engagement {eng:.1f} mm < 2 d = {2 * d:.1f} mm (aluminium, Tameson chart 2.0-2.5 d) -- Hint: lengthen the screw or deepen the tapped hole to at least 2 d")
         elif mat == "plastic" and eng < 1.5 * d - 0.05:
             warns.append(f"WARN thread engagement {eng:.1f} mm < 1.5 d = {1.5 * d:.1f} mm (plastic, ◇ unverified floor)")
+    # P41 rest (2026-11-30): "two full threads should protrude above the face of the nut" (Engineers Edge
+    # engineersedge.com/hardware/minimum_threads_protruding_beyond_nut_13155.htm, read 2026-11-30); NAVEDTRA 14014 ch. 5
+    # "at least two full threads" (navyaviation.tpub.com/14014/css/Correct-And-Incorrect-Grip-Lengths-102.htm); Bethune 6-11.
+    if f.get("nut_at") is not None:
+        prot = L - float(f["nut_at"]) - float(f["nut_h"])
+        if prot < 2 * pitch_of(f) - 0.01:
+            errs.append(f"bolt sticks out {prot:.1f} mm past the nut < 2P = {2 * pitch_of(f):.1f} mm (nut_at {float(f['nut_at']):g} + "
+                        f"nut_h {float(f['nut_h']):g}, Bethune sec 6-11) -- Hint: use a bolt at least "
+                        f"{float(f['nut_at']) + float(f['nut_h']) + 2 * pitch_of(f):g} mm long, or a thinner nut/stack")
     if deep is not None:
         warns.append(f"WARN tapped hole ends {max(0.0, deep - L):.1f} mm past the tip < 2P = {p2:.1f} mm (Bethune sec 6-13)")
     # one message per kind keeps the report readable
@@ -427,13 +440,15 @@ def main():
             for k in ("name", "axis", "d", "length"):
                 f[k]
             T = float(f.get("position_tol") or 0)
+            if f.get("nut_at") is not None and not (float(f["nut_at"]) >= 0 and float(f.get("nut_h") or 0) > 0):
+                raise ValueError(f"fastener {f['name']!r}: nut_at needs nut_h > 0 (nut height, mm) and nut_at >= 0")
             if not math.isfinite(T) or T < 0:
                 raise ValueError(f"fastener {f['name']!r}: position_tol must be a number >= 0 mm")
             if T and (f.get("into") or f.get("insert")) and float(f.get("thread_from", 0)) <= 0:
                 raise ValueError(f"fastener {f['name']!r}: position_tol on a screw into a part needs thread_from "
                                  "(where the clearance hole ends and the thread starts)")
     except (OSError, ValueError, KeyError, TypeError) as e:
-        print(f"bad {a.fasteners}: {e}", file=sys.stderr); return 2
+        print(f"bad {a.fasteners}: {e}", file=sys.stderr); return 4
     ins = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "references", "inserts.json")))
     ok_ins = sorted(k for k in ins if not k.startswith("_"))
     for f in fs:   # wave2 review: an unknown key used to be skipped silently, i.e. the check never ran
