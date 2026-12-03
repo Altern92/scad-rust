@@ -7,7 +7,7 @@ usage() {
   cat <<'EOF'
 Usage: install.sh --bin PATH [--target DIR] [--replace]
 
---bin PATH    Release scad-check executable (scad-check, or Git Bash scad-check.exe)
+--bin PATH    Release scad-check executable (named scad-check)
 --target DIR  Skill root (default: ~/.claude/skills)
 --replace     Replace existing skill directories after staging a complete package
 EOF
@@ -67,9 +67,8 @@ for name in "${SKILLS[@]}"; do
 done
 mkdir -p "$STAGE/scad-modeler/bin"
 case "$(basename -- "$BIN")" in
-  scad-check.exe) install -m 755 "$BIN" "$STAGE/scad-modeler/bin/scad-check.exe" ;;
   scad-check) install -m 755 "$BIN" "$STAGE/scad-modeler/bin/scad-check" ;;
-  *) echo "ERROR: binary basename must be scad-check or scad-check.exe" >&2; exit 1 ;;
+  *) echo "ERROR: binary basename must be scad-check" >&2; exit 1 ;;
 esac
 mkdir -p "$STAGE/references"
 if [ -f "$ROOT/references/retrieval.md" ]; then cp "$ROOT/references/retrieval.md" "$STAGE/references/retrieval.md"; fi

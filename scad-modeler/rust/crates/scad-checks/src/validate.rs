@@ -132,16 +132,6 @@ impl Validation<'_> {
     }
 
     fn render(&mut self, source: &Path, destination: &Path, defines: &[String]) -> Rendered {
-        self.render_source(source, destination, defines, false)
-    }
-
-    fn render_source(
-        &mut self,
-        source: &Path,
-        destination: &Path,
-        defines: &[String],
-        rewrite_preflight: bool,
-    ) -> Rendered {
         let native_defines;
         let defines = if let Some(directory) = &self.step_directory {
             let path = directory.to_string_lossy().replace('\\', "/");
@@ -163,7 +153,6 @@ impl Validation<'_> {
             source,
             destination,
             defines,
-            rewrite_preflight,
         );
         match result {
             Ok((rendered, log)) => {
@@ -253,12 +242,7 @@ impl Validation<'_> {
                     let wrapper = scratch.join("preflight.scad");
                     let include = params.to_string_lossy().replace('\\', "/");
                     fs::write(&wrapper, format!("include <{include}>\ncube(1);\n"))?;
-                    Ok(self.render_source(
-                        &wrapper,
-                        &self.build.join(".analytic_check.stl"),
-                        &[],
-                        true,
-                    ))
+                    Ok(self.render(&wrapper, &self.build.join(".analytic_check.stl"), &[]))
                 });
             let status = if matches!(result, Ok(Rendered::Geometry)) {
                 Status::Pass
@@ -1087,24 +1071,14 @@ fn render(
     source: &Path,
     dest: &Path,
     defines: &[String],
-    rewrite_preflight: bool,
 ) -> io::Result<(Rendered, String)> {
-    let mut alias = crate::windows_project_alias::ProjectAlias::new(project)?;
-    let mapped_source = alias.map(source);
-    let rewritten_source = if rewrite_preflight && alias.active() {
-        let contents = fs::read_to_string(source)?;
-        alias.scratch_source(&contents)?
-    } else {
-        None
-    };
-    let source = rewritten_source.as_deref().unwrap_or(&mapped_source);
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
     let staged = staging_path(dest);
     let mut command = Command::new(openscad);
     command
-        .current_dir(alias.project())
+        .current_dir(project)
         .arg(format!("--backend={backend}"))
         .args([
             "--hardwarnings",
@@ -1112,12 +1086,7 @@ fn render(
             "--check-parameter-ranges=true",
         ]);
     for define in defines {
-        command.arg("-D");
-        if alias.active() {
-            command.arg(alias.rewrite_project_reference(define));
-        } else {
-            command.arg(define);
-        }
+        command.arg("-D").arg(define);
     }
     let output = command.arg("-o").arg(&staged).arg(source).output()?;
     let log = format!(
@@ -1353,17 +1322,7 @@ pub(crate) fn check_bores_from_receipt(project: &Path) -> Outcome {
 }
 
 fn canonical(path: &Path) -> io::Result<PathBuf> {
-    let path = path.canonicalize()?;
-    if cfg!(windows) {
-        let value = path.to_string_lossy();
-        if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
-            return Ok(PathBuf::from(format!(r"\\{unc}")));
-        }
-        if let Some(disk) = value.strip_prefix(r"\\?\") {
-            return Ok(PathBuf::from(disk));
-        }
-    }
-    Ok(path)
+    path.canonicalize()
 }
 
 fn lock_build(build: &Path) -> io::Result<File> {

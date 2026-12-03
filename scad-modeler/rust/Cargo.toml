@@ -24,3 +24,6 @@ glob = "0.3"
 scad-core = { path = "crates/scad-core" }
 scad-mesh = { path = "crates/scad-mesh" }
 scad-checks = { path = "crates/scad-checks" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

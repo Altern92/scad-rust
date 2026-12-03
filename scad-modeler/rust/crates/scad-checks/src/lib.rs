@@ -37,7 +37,6 @@ pub mod check_topology;
 pub mod check_connectivity;
 pub mod check_sensitivity;
 mod scad_render;
-mod windows_project_alias;
 pub mod check_features;
 pub mod check_silhouette;
 mod volume_formula;

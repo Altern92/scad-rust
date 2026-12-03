@@ -20,8 +20,7 @@ RUST_READY |= {"check_behavior", "check_fasteners", "check_printability", "gen_e
 
 def _rust_bin():
     configured = os.environ.get("SCAD_CHECK_BIN")
-    filename = "scad-check.exe" if os.name == "nt" else "scad-check"
-    return Path(configured) if configured else SKILL_ROOT / "bin" / filename
+    return Path(configured) if configured else SKILL_ROOT / "bin" / "scad-check"
 
 
 def _rust_args(checker, command=None):
@@ -156,9 +155,6 @@ def dispatch(checker, *, legacy_path=None, source_path=None, rust_command=None):
         if checker in {"check_rules", "incidents"}:
             os.environ["SCAD_MODELER_SKILL_ROOT"] = str(SKILL_ROOT)
         argv = [binary, *_rust_args(checker, rust_command), *sys.argv[1:]]
-        if os.name == "nt":
-            # subprocess quotes Windows command-line arguments and waits for the exit status.
-            raise SystemExit(subprocess.run(argv, check=False).returncode)
         os.execv(binary, argv)
     if checker not in DIFF_SAFE:
         print(f"_engine: diff shadow skipped for {checker}; using Python until outputs are isolated",

@@ -299,20 +299,7 @@ fn run_gate(
         native
     } else {
         // Project-defined shell gates are explicit extensions to the built-in checks.
-        // Use the PATH entry explicitly so Windows does not pick its WSL shim
-        // from System32 ahead of the Bash configured for the project.
-        let bash = if cfg!(windows) {
-            std::env::var_os("PATH")
-                .and_then(|paths| {
-                    std::env::split_paths(&paths)
-                        .map(|dir| dir.join("bash.exe"))
-                        .find(|candidate| candidate.is_file())
-                })
-                .unwrap_or_else(|| PathBuf::from("bash.exe"))
-        } else {
-            PathBuf::from("/bin/bash")
-        };
-        match Command::new(bash)
+        match Command::new("/bin/bash")
             .args(["-c", &command])
             .current_dir(project)
             .output()

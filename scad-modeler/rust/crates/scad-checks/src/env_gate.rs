@@ -47,14 +47,14 @@ fn library_roots(search: Option<&OsStr>, user: Option<&OsStr>) -> Vec<PathBuf> {
     let mut roots: Vec<_> = search.into_iter().flat_map(env::split_paths).collect();
     roots.retain(|path| !path.as_os_str().is_empty());
     if let Some(user) = user {
-        let standard = if cfg!(any(target_os = "macos", windows)) {
+        let standard = if cfg!(target_os = "macos") {
             "Documents/OpenSCAD/libraries"
         } else {
             ".local/share/OpenSCAD/libraries"
         };
         roots.push(Path::new(user).join(standard));
     }
-    if !cfg!(any(target_os = "macos", windows)) {
+    if !cfg!(target_os = "macos") {
         roots.push(PathBuf::from("/usr/share/openscad/libraries"));
     }
     roots.retain(|path| path.is_dir());
@@ -201,9 +201,6 @@ fn openscad_available(name: &OsStr, search: Option<&OsStr>) -> bool {
     search.into_iter().flat_map(env::split_paths).any(|root| {
         let file = root.join(path);
         executable(&file)
-            || cfg!(windows)
-                && file.extension().is_none()
-                && executable(&file.with_extension("exe"))
     })
 }
 
