@@ -45,6 +45,9 @@ happens to cross one point. Omit it and only the centre point is tested.
 "part" is matched case-insensitively against each input STL's basename without
 the extension (exact, audit A8 2026-11-28: a substring let "lid" check lid_hinge).
 A part that fills its own bounding box (a bare slab) FAILs: it has no feature to attach with.
+The feature must also be AT the point (audit A8 rest, 2026-11-30): when everything within "tol_mm"
+(default max(5, min_material_mm)) of "at" is one plain axis-aligned block -- a slab face, while the
+boss sits elsewhere on the part -- it FAILs. Raise "tol_mm" for a feature wider than that.
 
 A declared point with no material fails closed: the declaration says a fastener
 goes here, and a fastener cannot go through air. Getting the point wrong
@@ -142,6 +145,19 @@ def ring_points(centre, radius, samples=6):
     return pts
 
 
+def plain_at(mesh, point, tol, n=11):
+    """Audit A8 rest: is the material within tol of the point one plain axis-aligned block (a slab, no feature)?
+    Grid-samples the cube of half-size tol; plain when every grid point inside the solid points' own extents is
+    solid -- a boss's round wall, a hole or a step leaves empty points there. shortcut: a plain slab rotated off
+    the axes reads as a feature (passes); upgrade if a real part needs that."""
+    g = np.linspace(-tol, tol, n) + 0.0137  # off-grid: no sample lands exactly on a modelled face
+    pts = point + np.stack(np.meshgrid(g, g, g, indexing="ij"), axis=-1).reshape(-1, 3)
+    solid = mesh.contains(pts)
+    lo, hi = pts[solid].min(axis=0), pts[solid].max(axis=0)
+    box = np.all((pts >= lo - 1e-9) & (pts <= hi + 1e-9), axis=1)
+    return bool(solid[box].all())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--attachments", required=True,
@@ -208,20 +224,26 @@ def main():
         # a real boss, which is worth failing on but is not certain -- the
         # message says "likely", not "definitely".
         too_thin = ring_ok is not None and ring_ok < ring_total / 2
-        failed = (not has_material) or too_thin or bare
+        tol = float(entry.get("tol_mm") or max(5.0, float(min_material or 0)))
+        no_feature = has_material and not bare and plain_at(mesh, point, tol)
+        failed = (not has_material) or too_thin or bare or no_feature
         if bare:
             detail += (f"; but {bn} is a bare block ({mesh.volume:.0f} of {float(np.prod(mesh.extents)):.0f} mm3 bounding box): "
                        "no boss, hole or flange anywhere -- Hint: model the attachment feature the fastener goes through")
 
+        if no_feature:
+            detail += (f"; but only plain block material within {tol:g} mm of the point: no boss, hole or flange "
+                       "there (the part's feature is elsewhere) -- Hint: move the declared point onto the feature, "
+                       "model the feature at the point, or raise tol_mm if the feature is larger than that")
         feature = entry.get("feature", "attachment")
         status = "FAIL" if failed else "PASS"
         hint = ("" if not failed else " -- Hint: model the missing feature in the part, or correct the declared "
                 "point in attachments.json (wrong coordinate system?)" if not has_material else
                 " -- Hint: thicken the boss around the point, or lower min_material in attachments.json if the "
-                "smaller ring is really enough")
+                "smaller ring is really enough" if too_thin else "")  # bare / no_feature carry their Hint in detail
         print(f"{status}: {name} [{feature}] on {bn} at {point.tolist()} -- {detail}{hint}")
         if failed:
-            failures.append((name, bn, point.tolist(), has_material, ring_ok))
+            failures.append((name, bn, point.tolist(), has_material, ring_ok if too_thin else None))
 
     print()
     if failures:
@@ -232,6 +254,8 @@ def main():
                 print(f"  - {name} ({bn}): no material at {pt} -- the attachment "
                       f"feature is missing, was removed, or has drifted. A "
                       f"fastener cannot go through air.")
+            elif ring_ok is None:
+                print(f"  - {name} ({bn}): material at {pt} but no attachment feature there (see above).")
             else:
                 print(f"  - {name} ({bn}): material at {pt} is too thin "
                       f"(ring only {ring_ok} solid samples) -- likely a sliver, "

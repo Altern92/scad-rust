@@ -32,7 +32,7 @@ SCHEMA = 2   # 2 = P27b inventory (implicit defaults, motion, drivers, contacts,
 OPT_OUT = re.compile(r"^\s*//\s*(NO_JOINT|NO_RETENTION|NO_BBOX|NO_THROUGH_HOLES_CHECK|PREVIEW_FILE|LIBRARY_FILE"
                      r"|MARGIN_EXCLUDES_OK)\b(?:[ \t]*:[ \t]*(\S*))?", re.M)
 COUNTS = re.compile(r"^\s*//\s*(EXPECTED_BODIES|EXPECTED_CAVITIES)\s*:\s*([0-9]+)", re.M)
-VOLUME_TOL = re.compile(r"^\s*//\s*EXPECTED_VOLUME_TOL\s*:\s*([0-9.]+)\s*%", re.M)   # P42
+VOLUME_TOL = re.compile(r"^\s*//\s*EXPECTED_(VOLUME|MASS)_TOL\s*:\s*([0-9.]+)\s*%", re.M)   # P42, P37 mass
 BBOX_TOL = re.compile(r"^\s*//\s*EXPECTED_BBOX_TOL\s*:\s*(\[[^\]]*\]|[-0-9.eE]+)", re.M)
 # P28 (2026-11-28): top-level tessellation. Coarser facets shrink holes, pins and overlaps, so they can turn a FAIL
 # green: a smaller $fn, a larger $fa or $fs is looser. shortcut: unindented top-level lines only (not module-local).
@@ -83,6 +83,7 @@ def inventory(d):
     for j in rows(b, "joints"):
         k = f"behavior.json joints[{j.get('a')}|{j.get('b')}]"
         put(k + ".max_gap", j.get("max_gap"), "max", j.get("why", ""))
+        put(k + ".max_overlap_mm3", j.get("max_overlap_mm3"), "max", j.get("derivation", ""))
         an = j.get("angle") or {}
         put(k + ".angle.max_deg", an.get("max_deg"), "max", an.get("source", ""))
     # P27 / AC-12 (Fable calculation audit): implicit defaults are inventoried (check_behavior.py's values),
@@ -156,7 +157,7 @@ def inventory(d):
             for axis, v in zip("xyz", vals):
                 put(f"{rel} EXPECTED_BBOX_TOL.{axis}", v, "max")
         for m in VOLUME_TOL.finditer(text):
-            put(f"{rel} EXPECTED_VOLUME_TOL %", float(m.group(1)), "max")
+            put(f"{rel} EXPECTED_{m.group(1)}_TOL %", float(m.group(2)), "max")
         for m in RESOLUTION.finditer(text):
             try:
                 put(f"{rel} ${m.group(1)}", float(m.group(2)), "min" if m.group(1) == "fn" else "max")
@@ -175,9 +176,11 @@ def default_for(k, locked):
     (a new joint, load case or motion adds a test). A new contact's interference range overrides [0, 0]."""
     if re.match(r"behavior\.json clearance\[.*\]\.min$", k) and "behavior.json clearance.default" in locked:
         return float(locked["behavior.json clearance.default"][0])
+    if re.match(r"behavior\.json joints\[.*\]\.max_overlap_mm3$", k):   # check_behavior.py VOL_EPS
+        return 0.01
     if re.match(r"joints\.json contacts\[.*\]\.expected_interference_mm\[(lo|hi)\]$", k):
         return 0.0
-    if k.endswith(" EXPECTED_VOLUME_TOL %"):   # P42: without it the volume gate is exact (float noise only)
+    if re.search(r" EXPECTED_(VOLUME|MASS)_TOL %$", k):   # P42/P37: without it the gate is exact / declared decimals
         return 0.0
     m = re.match(r".*\.scad \$(fn|fa|fs)$", k)
     if m:   # a $fn/$fa/$fs written after approval overrides OpenSCAD's own default

@@ -164,7 +164,7 @@ def main():
                   "--stl", stl, "--scad", os.path.join(d, "plate_badbore.scad")])
         n = fragments_for_r(BORE_D / 2, 0, FA, FS)
         expect = BORE_D * (1 - __import__("math").cos(__import__("math").pi / n))
-        record("UNcompensated bore fails, as it must", cb.returncode == 1,
+        record("UNcompensated bore fails, as it must", cb.returncode == 3,  # EXIT_MISMATCH
                f"(theory: short by {expect:.4f} mm at n={n})")
         if cb.stdout:
             for line in cb.stdout.strip().splitlines():

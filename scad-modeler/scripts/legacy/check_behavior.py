@@ -14,7 +14,8 @@ behavior.json (project root):
                       "scad": "../other/assembly.scad",   # optional: a sub-assembly's own file
                       "static": true,          # rendered once, without pose params
                       "mass_g": 120 | "density": 1.27}}                 # g, or g/cm3 (default 1.0)
-  "joints": [{"a": .., "b": .., "max_gap": 0.3, "why": ".."}]   # max_gap <= 1.0 mm, always
+  "joints": [{"a": .., "b": .., "max_gap": 0.3, "why": "..",   # max_gap <= 1.0 mm, always
+              "max_overlap_mm3": 0.01, "derivation": ".."}]     # optional; derivation needed above 0.01
   "clearance": {"default": 0.0, "pairs": [{"a": .., "b": .., "min": 1.5}]}
   "stops": [{"pose": {"A": 45}, "why": ".."}]   # optional: past the range end, two non-joint bodies must meet
   "ground": {"z": 0, "bodies": [..], "tol": 0.5,               # optional -> STANDS
@@ -24,7 +25,8 @@ HOLDS  every body is in a joint; every joint's gap <= max_gap at every pose; max
        (a bigger gap is a missing part, not a joint); the joint graph is one group that
        reaches a ground body.
 MOVES  at every pose: non-joint bodies do not interpenetrate (> 0.01 mm3) and keep the
-       declared/default clearance. Joint pairs may overlap (a ball in its cup).
+       declared/default clearance. Joint pairs may touch but not overlap by more than the joint's
+       "max_overlap_mm3" (default 0.01; a larger value, for a press fit or insert, needs "derivation").
 STANDS at every pose: each ground body's lowest point is within tol of ground z, and the
        mass centre lies inside the convex hull of the ground-contact points.
 
@@ -51,6 +53,7 @@ Usage: python3 check_behavior.py --project-dir . [--behavior behavior.json] [-D 
 Exit: 0 pass, 3 fail (incl. a body that does not render), 4 usage (bad JSON, unknown body).
 """
 import argparse
+import atexit
 import glob
 import hashlib
 import itertools
@@ -58,12 +61,15 @@ import json
 import weakref
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 
+import render_key
 from markers import LIBRARY_RE, PREVIEW_RE
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 3, 4
@@ -107,6 +113,12 @@ def load(path):
                 usage(f"{path}: joint names unknown body {j.get(k)!r}")
         if "max_gap" not in j:
             usage(f"{path}: joint {j['a']}-{j['b']} has no max_gap")
+        mo = j.get("max_overlap_mm3", VOL_EPS)
+        if isinstance(mo, bool) or not isinstance(mo, (int, float)) or mo < 0:
+            usage(f"{path}: joint {j['a']}-{j['b']}: max_overlap_mm3 must be a number >= 0")
+        if mo > VOL_EPS and not str(j.get("derivation", "")).strip():   # same rule as joints.json interference
+            usage(f"{path}: joint {j['a']}-{j['b']}: max_overlap_mm3 {mo} needs a non-empty \"derivation\" "
+                  "(the press fit / insert size it comes from)")
         t = j.get("type", "fixed")
         if t not in JOINT_ROWS:
             usage(f"{path}: joint {j['a']}-{j['b']}: type {t!r} not in {sorted(JOINT_ROWS)}")
@@ -143,48 +155,29 @@ def fmt(v):
     return f'"{v}"' if isinstance(v, str) else json.dumps(v)
 
 
-INC_RE = re.compile(r"^\s*(?:use|include)\s*<([^>]+)>", re.M)
-# P27 / AC-13: import()/surface() data files are part of the render -- a moved import("servo.stl") kept
-# its stale cached mesh. shortcut: literal file names only; a computed path (str(...)) is not followed.
-DATA_RE = re.compile(r"\b(?:import|surface)\s*\([^)\"]*?\"([^\"]+)\"")   # P27b: also import(convexity=4, file="x")
-
-
-def deps_hash(scad):
-    """sha256 over the file and every use/include it reaches by a relative path (other projects
-    included); library files found only on the OpenSCAD library path are not followed."""
-    h, todo, seen = hashlib.sha256(), [os.path.abspath(scad)], set()
-    while todo:
-        f = todo.pop()
-        if f in seen or not os.path.isfile(f):
-            continue
-        seen.add(f)
-        with open(f, "rb") as fh:
-            data = fh.read()
-        h.update(f.encode()); h.update(data)
-        txt = data.decode("utf-8", "replace")
-        for inc in INC_RE.findall(txt):
-            todo.append(os.path.normpath(os.path.join(os.path.dirname(f), inc)))
-        for dat in DATA_RE.findall(txt):
-            dp = os.path.normpath(os.path.join(os.path.dirname(f), dat))
-            h.update(dp.encode())
-            if os.path.isfile(dp):
-                with open(dp, "rb") as dh:
-                    h.update(hashlib.sha256(dh.read()).digest())
-    return h.hexdigest()
-
-
 class Renderer:
     def __init__(self, project, scad, extra, cache):
         self.project, self.scad, self.extra, self.cache = project, scad, extra, cache
         self.salts, self.lock = {}, threading.Lock()
         self.openscad = os.environ.get("OPENSCAD", "openscad")
         os.makedirs(cache, exist_ok=True)
+        # audit A10: renders render_key cannot vouch for (SCAD_NO_CACHE, unresolvable include, import()) go
+        # to a per-run dir, so each job still renders once per run but never reuses an earlier run's mesh
+        self.run_dir = tempfile.mkdtemp(prefix="run-", dir=cache)
+        atexit.register(shutil.rmtree, self.run_dir, True)
 
     def salt(self, scad):
+        """render_key.key over the file and everything it includes (OPENSCADPATH, library dirs, OpenSCAD
+        version, the same key the main render cache uses); None = do not reuse a cached render."""
         with self.lock:
             if scad not in self.salts:
-                self.salts[scad] = deps_hash(scad)
+                self.salts[scad] = None if os.environ.get("SCAD_NO_CACHE") else render_key.key(scad, [])
             return self.salts[scad]
+
+    def cached(self, scad, args, ext):
+        salt = self.salt(scad)
+        k = hashlib.sha256(((salt or "") + scad + " ".join(args)).encode()).hexdigest()[:20] + ext
+        return os.path.join(self.cache if salt else self.run_dir, k)
 
     def path(self, job):
         scad, defines = job
@@ -197,8 +190,7 @@ class Renderer:
             args += ["-D", f"{k}={fmt(v)}"]
         for k, v in self.extra:   # command-line defines: verbatim, like openscad -D
             args += ["-D", f"{k}={v}"]
-        key = hashlib.sha256((self.salt(scad) + scad + " ".join(args)).encode()).hexdigest()[:20]
-        out = os.path.join(self.cache, key + ".stl")
+        out = self.cached(scad, args, ".stl")
         if not os.path.exists(out):
             tmp = f"{out}.{os.getpid()}.{threading.get_ident()}.stl"
             cmd = [self.openscad, "--backend=Manifold", "-o", tmp] + args + [scad]
@@ -347,7 +339,7 @@ def echo_values(rnd, scad, defines, names):
     scad = os.path.normpath(os.path.join(rnd.project, scad or rnd.scad))
     args = sum((["-D", f"{k}={fmt(v)}"] for k, v in defines.items()), [])
     args += sum((["-D", f"{k}={v}"] for k, v in rnd.extra), [])   # same command-line defines as the meshes
-    out = os.path.join(rnd.cache, hashlib.sha256((rnd.salt(scad) + scad + " ".join(args)).encode()).hexdigest()[:20] + ".echo")
+    out = rnd.cached(scad, args, ".echo")
     if not os.path.exists(out):
         r = subprocess.run([rnd.openscad, "-o", out] + args + [scad], cwd=os.path.dirname(scad), capture_output=True, text=True)
         if r.returncode or not os.path.exists(out):
@@ -599,9 +591,22 @@ def main():
             c = CollisionManager(); c.add_object(x, meshes[x])
             return max(0.0, float(c.min_distance_single(meshes[y])))
 
+        def overlap(x, y):
+            try:
+                return float(trimesh.boolean.intersection([meshes[x], meshes[y]], engine="manifold").volume)
+            except Exception:
+                return float("nan")
+
         for j in joints:
             gap = dist(j["a"], j["b"])
             k = (j["a"], j["b"])
+            # audit A14: gap 0 also means "inside each other"; a joint licenses touching, not interpenetration
+            lim = float(j.get("max_overlap_mm3", VOL_EPS))
+            vol = overlap(*k) if frozenset(k) in hits else 0.0
+            if not vol <= lim:   # NaN counts as interference
+                add("moves", (k, "overlap"), vol if vol == vol else 1e9, f"{j['a']} <-> {j['b']} (joint): interpenetrate "
+                    f"{vol:.2f} mm3 > max_overlap_mm3 {lim:g} at {ptxt} -- Hint: change the geometry or the motion range so "
+                    "the joint parts only touch, or declare an intended press fit with max_overlap_mm3 + derivation")
             if k not in worst_joint or gap > worst_joint[k][0]:
                 worst_joint[k] = (gap, ptxt)
             if gap > float(j["max_gap"]):
@@ -624,10 +629,7 @@ def main():
                 continue
             lim = pair_min.get(fk, default_min)
             if fk in hits:
-                try:
-                    vol = float(trimesh.boolean.intersection([meshes[x], meshes[y]], engine="manifold").volume)
-                except Exception:
-                    vol = float("nan")
+                vol = overlap(x, y)
                 if not vol <= VOL_EPS:   # NaN counts as interference: never a silent pass
                     add("moves", (x, y), vol if vol == vol else 1e9, f"{x} <-> {y}: interfere {vol:.2f} mm3 at {ptxt} -- Hint: change the "
                                                        "geometry or the motion range so they clear, or declare the pair as a joint")

@@ -57,7 +57,7 @@ Usage:
 
 Exit codes:
     0  pass (or skipped -- no EXPECTED_BBOX declared)
-    1  bbox mismatch
+    3  bbox mismatch
     4  usage/runtime error (missing file, unreadable mesh, trimesh absent)
 """
 import argparse
@@ -78,7 +78,7 @@ from scad_tessellation import (  # noqa: E402
 )
 
 EXIT_OK = 0
-EXIT_MISMATCH = 1
+EXIT_MISMATCH = 3  # exit-code contract: 1 is reserved for an uncaught exception
 EXIT_USAGE = 4
 
 try:

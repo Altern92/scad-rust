@@ -69,12 +69,14 @@ Usage:
     python3 check_printability.py --stl build/part.stl
     python3 check_printability.py --stl build/part.stl --overhang-deg 50 \\
         --nozzle-d 0.4 --min-wall 0.8 --bed 220 220 250
+    python3 check_printability.py --stl build/part.stl --process sla --max-thick 8 --inplace-gap 0.4
 
 Exit codes:
     0  pass
     2  degraded (mesh not watertight, or ray-casting failed for some
        samples -- treat as not fully checked)
-    3  fail -- overhang, bridge span, build volume or thin-wall violation found
+    3  fail -- overhang, bridge span, build volume, thin-wall, in-place gap, thick section (--max-thick) or,
+       under --process sla/sls, trapped volume violation found
        (the bed-contact corner WARN never changes the exit code)
     4  usage error
 """
@@ -127,6 +129,17 @@ STAIR_DEG = 20.0
 STAIR_FLAT_DEG = 0.5
 # 0.2 mm layer height: common FDM default, our own; unverified (set --layer).
 DEFAULT_LAYER_MM = 0.2
+# P38 rest (2026-11-30), sources read that day:
+# 3.5 mm drain/escape hole per hollow section (resin, powder): Hubs SLA "Drain holes should be at least 3.5mm in
+#   diameter" -- https://www.hubs.com/knowledge-base/how-design-parts-sla-3d-printing/ ; Hubs SLS "escape holes, which
+#   must be a minimum of 3.5mm" -- https://www.hubs.com/knowledge-base/how-design-parts-sls-3d-printing/
+DRAIN_HOLE_MM = 3.5
+# Clearance between parts printed together (print-in-place), by process: FDM 0.5 and SLS/MJF 0.6 -- JLC3DP
+#   https://jlc3dp.com/blog/print-in-place-hinge ; SLA 0.5 -- Hubs SLA "Use 0.5mm clearance between moving parts"
+#   (page above). Hubs SLS gives 0.3 mm for hinge gaps; we keep JLC3DP's larger 0.6 (fewer false passes).
+INPLACE_GAP_MM = {"fdm": 0.5, "sla": 0.5, "sls": 0.6}
+# Thick sections: no guide gives a number (Xometry FDM tips only warn "walls that are too thin or too thick"), so
+# there is no default: the check runs only with the user's --max-thick.
 
 
 def _regions(mesh, mask):
@@ -483,6 +496,69 @@ def check_wall_thickness(mesh, min_wall, sample_cap=1500, seed=0):
     return min_t, n_samples, n_below, n_misses
 
 
+def _bodies(mesh):
+    """(solids, cavities) of a watertight mesh. A sealed internal void is its own shell with negative signed volume
+    (normals face into the void); each cavity is merged into the smallest solid around it, so a solid is closed."""
+    import trimesh
+    parts = mesh.split(only_watertight=False)
+    solids = [p for p in parts if p.volume > 0]
+    cav = [p for p in parts if p.volume < 0]
+    own = [[s] for s in solids]
+    for c in cav:
+        k = [i for i, s in enumerate(solids) if s.contains(c.vertices[:1])[0]]
+        if k:
+            own[min(k, key=lambda i: solids[i].volume)].append(c)
+    return [trimesh.util.concatenate(o) if len(o) > 1 else o[0] for o in own], cav
+
+
+def check_thick_section(mesh, max_thick, cap=2e6):
+    """Thickest section as the largest inscribed-ball diameter (mm), its centre and the voxel pitch: slices rasterised
+    on a voxel grid (section polygons keep sealed voids as holes), then a Euclidean distance transform.
+    Error about one pitch (max_thick/20); a ball diameter, not a ray length, so a large thin plate stays thin."""
+    import numpy as np
+    import shapely
+    from scipy import ndimage
+    from shapely.ops import unary_union
+    lo, hi = mesh.bounds
+    pitch = max(max_thick / 20.0, float(np.prod(hi - lo) / cap) ** (1 / 3))
+    xs, ys, zs = (np.arange(a + pitch / 2, b, pitch) for a, b in zip(lo, hi))
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    vox = np.zeros((len(xs), len(ys), len(zs)), bool)
+    for k, sec in enumerate(mesh.section_multiplane(plane_origin=[0, 0, 0], plane_normal=[0, 0, 1], heights=list(zs))):
+        if sec is not None and len(sec.polygons_full):
+            vox[:, :, k] = shapely.contains_xy(unary_union(sec.polygons_full), X, Y)
+    dist = ndimage.distance_transform_edt(np.pad(vox, 1))
+    i = np.unravel_index(dist.argmax(), dist.shape)
+    return float((2 * dist[i] - 1) * pitch), (xs[i[0] - 1], ys[i[1] - 1], zs[i[2] - 1]), pitch
+
+
+def check_inplace_gap(solids, near, n=4000):
+    """Smallest gap (mm) between two bodies printed in one STL: [(gap, i, j, point)] for pairs whose bounding boxes
+    are within `near`; 0 when one body pokes into the other (fused). Vertices + surface samples of each body against
+    the other's closest point. shortcut: sampled, so a gap is exact at vertices/flat faces and an upper bound within
+    the sample spacing elsewhere; upgrade to exact triangle distances (python-fcl) if a curved joint false-passes."""
+    import itertools
+    import numpy as np
+    import trimesh
+    out = []
+    for i, j in itertools.combinations(range(len(solids)), 2):
+        a, b = solids[i], solids[j]
+        if np.maximum(a.bounds[0] - b.bounds[1], b.bounds[0] - a.bounds[1]).max() > near:
+            continue
+        best = None
+        for p, q in ((a, b), (b, a)):
+            pts = np.vstack([p.vertices, trimesh.sample.sample_surface(p, n, seed=0)[0]])
+            if q.contains(pts).any():
+                best = (0.0, pts[q.contains(pts)][0])
+                break
+            cp, dist, _ = trimesh.proximity.closest_point(q, pts)
+            k = int(dist.argmin())
+            if best is None or dist[k] < best[0]:
+                best = (float(dist[k]), (pts[k] + cp[k]) / 2)
+        out.append((best[0], i, j, best[1]))
+    return sorted(out, key=lambda r: r[0])
+
+
 def trimesh_ray_intersector(mesh):
     import trimesh
     return trimesh.ray.ray_triangle.RayMeshIntersector(mesh)
@@ -516,6 +592,15 @@ def main():
     ap.add_argument("--bed", type=float, nargs=3, metavar=("X", "Y", "Z"), default=None,
                      help="printer build volume in mm (default 256 256 256, unverified "
                           "Bambu-class size); the part bbox in the STL's own axes must fit")
+    ap.add_argument("--process", choices=sorted(INPLACE_GAP_MM), default="fdm",
+                     help="print process (default fdm): sla/sls FAIL a sealed cavity (trapped resin/powder), fdm only "
+                          "WARNs; also picks the default --inplace-gap")
+    ap.add_argument("--inplace-gap", type=float, default=None,
+                     help="mm: smallest gap between bodies printed together in one STL (default by --process: "
+                          "fdm 0.5, sla 0.5, sls 0.6)")
+    ap.add_argument("--max-thick", type=float, default=None,
+                     help="mm: FAIL a solid section thicker than this (largest inscribed ball); no default, no guide "
+                          "gives one -- off unless set")
     ap.add_argument("--layer", type=float, default=DEFAULT_LAYER_MM,
                      help="layer height in mm for the stair-stepping INFO (default 0.2, unverified)")
     args = ap.parse_args()
@@ -672,6 +757,42 @@ def main():
                 degraded = True
     else:
         print("Wall thickness: SKIPPED (mesh not watertight).")
+
+    # P38 rest (2026-11-30): sealed cavities, gaps between bodies printed together, thick sections
+    if mesh.is_watertight:
+        solids, cav = _bodies(mesh)
+        if cav:
+            vols = sorted((-c.volume for c in cav), reverse=True)
+            c0 = cav[0].bounds.mean(axis=0)
+            msg = (f"TRAPPED VOLUME: {len(cav)} closed cavit{'y' if len(cav) == 1 else 'ies'}, {sum(vols):.1f} mm^3 "
+                   f"(largest {vols[0]:.1f} mm^3; one near ({c0[0]:.1f}, {c0[1]:.1f}, {c0[2]:.1f})) with no path out")
+            if args.process == "fdm":
+                print(f"WARN: {msg} -- FDM prints it closed, but support inside it can never be removed.")
+            else:
+                failures.append(f"{msg} -- uncured resin/unsintered powder stays inside ({args.process}). Hint: add at "
+                                f"least one drain hole of >= {DRAIN_HOLE_MM:g} mm per cavity (two help it vent and "
+                                f"rinse; Hubs SLA/SLS guides), or make the part solid.")
+        gap_min = args.inplace_gap if args.inplace_gap is not None else INPLACE_GAP_MM[args.process]
+        if len(solids) > 1:
+            gaps = check_inplace_gap(solids, gap_min + 1.0)
+            print(f"In-place gap: {len(solids)} bodies, " + (f"min {gaps[0][0]:.2f} mm" if gaps else
+                  f"all > {gap_min + 1:g} mm apart") + f" (limit {gap_min:g} mm, {args.process}"
+                  f"{'' if args.inplace_gap is not None else ' default'}).")
+            for g, i, j, pt in gaps:
+                if g < gap_min:
+                    failures.append(f"IN-PLACE GAP: bodies {i + 1} and {j + 1} printed together are {g:.2f} mm < "
+                                    f"{gap_min:g} mm apart near ({pt[0]:.1f}, {pt[1]:.1f}, {pt[2]:.1f}) -- they fuse "
+                                    f"into one. Hint: widen the clearance to at least {gap_min:g} mm in the .scad, or "
+                                    f"pass the gap your printer holds (--inplace-gap) after a test print.")
+        if args.max_thick:
+            thick, (x, y, z), pitch = check_thick_section(mesh, args.max_thick)
+            print(f"Thick section: max {thick:.2f} mm (inscribed ball, voxel {pitch:.2f} mm) vs limit {args.max_thick:g} mm.")
+            if thick > args.max_thick:
+                failures.append(f"THICK SECTION: solid {thick:.1f} mm thick near ({x:.1f}, {y:.1f}, {z:.1f}) > "
+                                f"--max-thick {args.max_thick:g} mm (largest inscribed ball, +-{pitch:.2f} mm). Hint: "
+                                f"hollow or core it out (ribs, a shell with drain holes), or split the section.")
+    elif args.max_thick:
+        print("Thick section / trapped volume / in-place gap: SKIPPED (mesh not watertight).")
 
     if failures:
         print("FAIL:")

@@ -45,7 +45,7 @@ file declares their count: `// EXPECTED_CAVITIES: N` (P23, 2026-11-18).
 
 Exit codes:
     0  pass (single connected body, or matches a declared EXPECTED_BODIES)
-    1  body count mismatch
+    3  body count mismatch
     4  usage/runtime error
 """
 import argparse
@@ -54,7 +54,7 @@ import re
 import sys
 
 EXIT_OK = 0
-EXIT_MISMATCH = 1
+EXIT_MISMATCH = 3  # exit-code contract: 1 is reserved for an uncaught exception
 EXIT_USAGE = 4
 
 try:

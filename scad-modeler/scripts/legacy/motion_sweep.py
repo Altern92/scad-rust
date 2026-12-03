@@ -108,6 +108,7 @@ import itertools
 import json
 import math
 import os
+import re
 import sys
 
 EXIT_OK, EXIT_DEGRADED, EXIT_FAIL, EXIT_USAGE = 0, 2, 3, 4
@@ -359,6 +360,125 @@ def _axis_geometry(e1, e2):
     return dist, angle
 
 
+APEX_TOL_MM = 0.1   # P32 rest: the same BOSL2 render fits its own apex to 1e-5 mm; a 1 mm slide must FAIL
+_BEVEL_REFS = {}
+
+
+def _bosl2_bevel_ref(call):
+    """Render a declared `bevel_gear(...)` call with anchor="apex" (apex at the origin, axis +z). Returns (mesh, error)."""
+    if call in _BEVEL_REFS:
+        return _BEVEL_REFS[call]
+    import shutil, subprocess, tempfile
+    import trimesh
+    exe = os.environ.get("OPENSCAD") or shutil.which("openscad") or "/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD"
+    inner = call[call.index("(") + 1:call.rindex(")")].strip()
+    res = None, "no STL (BOSL2 missing?)"
+    with tempfile.TemporaryDirectory() as d:
+        src, out = os.path.join(d, "g.scad"), os.path.join(d, "g.stl")
+        with open(src, "w") as f:
+            f.write("include <BOSL2/std.scad>\ninclude <BOSL2/gears.scad>\n"
+                    f"bevel_gear({inner + ', ' if inner else ''}anchor=\"apex\");\n")
+        try:
+            r = subprocess.run([exe, "--backend=Manifold", "-o", out, src], capture_output=True, text=True, timeout=300)
+            if os.path.isfile(out):
+                res = trimesh.load(out, force="mesh"), None
+            else:
+                res = None, (r.stderr.strip().splitlines() or ["no STL"])[-1]
+        except Exception as e:
+            res = None, str(e)
+    _BEVEL_REFS[call] = res
+    return res
+
+
+def _tip_lines(mesh, point, d):
+    """The two straight runs of the (axial, radial) convex hull that meet at the outermost tooth tip: one is the
+    tooth-tip cone line, the other the back cone. Each as (length, slope dr/dt, t where the line reaches r = 0)."""
+    from scipy.spatial import ConvexHull
+    v = mesh.vertices - point
+    t = v @ d
+    r = np.linalg.norm(v - np.outer(t, d), axis=1)
+    pts = np.unique(np.round(np.c_[t, r], 6), axis=0)
+    ring = pts[ConvexHull(pts).vertices]
+    n, k = len(ring), int(np.argmax(ring[:, 1]))
+    out = []
+    for step in (1, -1):
+        a, j = ring[k], (k + step) % n
+        while np.linalg.norm(ring[j] - a) < 1e-3 and j != k:   # float32 twins of the tip corner
+            j = (j + step) % n
+        u = (ring[j] - a) / max(np.linalg.norm(ring[j] - a), 1e-12)
+        while True:   # tessellation splits the tip line into nearly collinear hull edges: merge them
+            nj = (j + step) % n
+            w = ring[nj] - ring[j]
+            if nj == k or (np.linalg.norm(w) >= 1e-3 and abs(math.degrees(math.atan2(u[0] * w[1] - u[1] * w[0], u @ w))) > 0.5):
+                break
+            j = nj
+        b = ring[j]
+        sl = (b[1] - a[1]) / (b[0] - a[0]) if abs(b[0] - a[0]) > 1e-9 else float("inf")
+        out.append((float(np.linalg.norm(b - a)), sl, float(a[0] - a[1] / sl) if 0 < abs(sl) < float("inf") else float("nan")))
+    return out
+
+
+def _bevel_apex(e, ref):
+    """Pitch-cone apex of a positioned bevel gear: its tooth-tip line registered against the BOSL2 reference whose
+    apex is known (z = 0). The tip line is matched by length (invariant under moving and flipping the part), so a
+    tip cone that misses the pitch apex (BOSL2: ~0.1 mm) cancels out. Returns (point, None) or (None, why)."""
+    rl = [x for x in _tip_lines(ref, np.zeros(3), np.array([0.0, 0.0, 1.0])) if x[2] == x[2]]
+    if not rl:
+        return None, "no tooth-tip line on the reference render"
+    L0, s0, z0 = min(rl, key=lambda x: abs(x[2]))
+    L, sl, t0 = min(_tip_lines(e["mesh"], e["point"], e["dir"]), key=lambda x: abs(x[0] - L0))
+    if abs(L - L0) > 0.02 * L0 + 0.01 or not t0 == t0:
+        return None, f"its tooth-tip line is {L:.3f} mm long, bevel_ref's {L0:.3f} mm (not the same gear parameters)"
+    sig = 1.0 if sl * s0 > 0 else -1.0
+    return e["point"] + (t0 - sig * z0) * e["dir"], None
+
+
+def _check_bevel_apex(c, n1, n2, e1, e2, failures, notes, usage):
+    """P32 rest: both pitch-cone apexes must coincide (the cones roll on each other). Returns True if degraded."""
+    refs = c.get("bevel_ref")
+    if refs is None:
+        notes.append(f"NOT CHECKED: pitch-cone apex {n1}<->{n2} -- declare \"bevel_ref\": {{part: \"bevel_gear(...)\"}} "
+                     f"with every gear parameter the part was made with")
+        return False
+    refs = {str(k).lower(): v for k, v in refs.items()} if isinstance(refs, dict) else {}
+    calls = [refs.get(n1), refs.get(n2)]
+    if not all(isinstance(x, str) and re.fullmatch(r"\s*bevel_gear\s*\([^;]*\)\s*", x)
+               and not re.search(r"\b(anchor|orient)\s*=", x) for x in calls):
+        usage.append(f"gear_mesh {n1}<->{n2}: \"bevel_ref\" must map both parts to a bevel_gear(...) call string without "
+                     f"anchor/orient (the check adds anchor=\"apex\")")
+        return False
+    if "mesh" not in e1 or "mesh" not in e2:
+        notes.append(f"NOT CHECKED: pitch-cone apex {n1}<->{n2} -- a gear's axis was not measured from a single STL")
+        return False
+    apexes = []
+    for n, e, call in ((n1, e1, calls[0]), (n2, e2, calls[1])):
+        ref, err = _bosl2_bevel_ref(call)
+        if ref is None:
+            notes.append(f"NOT CHECKED: pitch-cone apex {n1}<->{n2} -- {call} did not render ({err})")
+            return True
+        a, why = _bevel_apex(e, ref)
+        if a is None:
+            notes.append(f"NOT CHECKED: pitch-cone apex of '{n}' -- {why}")
+            return False
+        apexes.append(a)
+    gap = float(np.linalg.norm(apexes[0] - apexes[1]))
+    # where along its own axis each apex sits, from the axes' closest point
+    w = e1["point"] - e2["point"]
+    b = float(e1["dir"] @ e2["dir"])
+    den = 1.0 - b * b
+    s1, s2 = (b * float(e2["dir"] @ w) - float(e1["dir"] @ w)) / den, (float(e2["dir"] @ w) - b * float(e1["dir"] @ w)) / den
+    x = (e1["point"] + s1 * e1["dir"] + e2["point"] + s2 * e2["dir"]) / 2
+    offs = ", ".join(f"'{n}' {float((a - x) @ e['dir']):+.3f} mm along its axis" for n, a, e in ((n1, apexes[0], e1), (n2, apexes[1], e2)))
+    if gap > APEX_TOL_MM:
+        failures.append(f"bevel apex {n1}<->{n2}: the pitch-cone apexes are {gap:.3f} mm apart (limit {APEX_TOL_MM} mm; "
+                        f"from the axes' intersection: {offs}) -- the cones do not roll on each other -- Hint: slide the "
+                        f"gear that is off along its axis until its apex sits at the axes' intersection (BOSL2: place both "
+                        f"with anchor=\"apex\" there)")
+    else:
+        notes.append(f"OK: bevel apex {n1}<->{n2} apexes {gap:.3f} mm apart ({offs})")
+    return False
+
+
 def _check_kind_pair(c, kind, n1, n2, e1, e2, failures, notes, usage):
     """P32 AC-G1/G2: bevel (axes intersect, shaft angle) and worm (perpendicular, worm_dist()) contacts."""
     dist, ang = _axis_geometry(e1, e2)
@@ -381,6 +501,7 @@ def _check_kind_pair(c, kind, n1, n2, e1, e2, failures, notes, usage):
                             f"(+-0.1 deg) -- Hint: rotate one gear's axis to the declared shaft angle, or correct shaft_angle in joints.json")
         else:
             notes.append(f"OK: bevel axes {n1}<->{n2} intersect ({dist:.3f} mm) at {ang:.2f} deg ({src}), declared {sa:g} deg")
+            return _check_bevel_apex(c, n1, n2, e1, e2, failures, notes, usage)
         return
     # worm: the worm is the "worm" part named in the contact, default first of the pair; its "teeth" = starts
     try:
@@ -667,6 +788,11 @@ def run_motion(motion, meshes, paths, contacts, step_override, verbose=True):
     lo0, hi0 = lo, hi
 
     period = sweep_period(motion)
+    if period and (min_clear > 0.0 or any(value > 0.0 for value in req.values())):
+        # Sampled approximate symmetry cannot certify a specified minimum gap.
+        if verbose:
+            print("  gear periodicity refused: minimum clearance requires the full range")
+        period = None
     if period and period < (hi - lo) and not all(symmetric_under(meshes[d["_path"]], d, period) for d in drivers):
         # P27 / AC-5: `teeth` is a claim; a part that does not repeat every pitch gets the full sweep
         if verbose:

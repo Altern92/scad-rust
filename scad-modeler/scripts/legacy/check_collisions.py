@@ -523,6 +523,11 @@ def main():
 
     failures = []
     notes = []
+    # P58 broad phase: a pair whose bounding boxes are farther apart than the widest band any verdict below
+    # looks at cannot produce a line (mesh distance >= box distance), so it skips the exact distance query,
+    # which rebuilt both BVHs per pair (95% of the time at 50 parts). 1e-6: float slack on that bound.
+    reach = max(args.touch_tolerance, args.near_miss_tolerance, args.min_clearance) + 1e-6
+    exact_pairs = far_pairs = 0
 
     for a, b in itertools.combinations(paths, 2):
         decl = match_contact(contacts, a, b)
@@ -762,6 +767,11 @@ def main():
         # --min-clearance was passed -- previously this whole block, and
         # any visibility into a near-zero gap, was skipped entirely unless
         # the caller opted in with --min-clearance > 0.
+        (a0, a1), (b0, b1) = meshes[a].bounds, meshes[b].bounds
+        if np.linalg.norm(np.maximum(0.0, np.maximum(b0 - a1, a0 - b1))) > reach:
+            far_pairs += 1
+            continue
+        exact_pairs += 1
         dist = pair_distance(meshes[a], meshes[b], a, b)
         if dist is None:
             notes.append(f"UNVERIFIED clearance: {label} (distance query failed)")
@@ -788,6 +798,8 @@ def main():
 
     for n in notes:
         print(f"  {n}")
+    print(f"  pairs: {exact_pairs} of {exact_pairs + far_pairs} clear pairs distance-tested exactly "
+          f"(the rest have bounding boxes more than {reach:.3f} mm apart)")
 
     if failures:
         print("FAIL:")

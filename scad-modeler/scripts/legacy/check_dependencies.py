@@ -42,8 +42,7 @@ Usage:
 
 Exit codes:
     0  pass
-    2  changed variable not found in the file
-    4  usage error
+    4  usage error (incl. a --change variable not found in the file)
 """
 import argparse
 import json
@@ -243,7 +242,7 @@ def main():
         ap.error("provide --all or --change")
     if args.change not in assignments:
         print(f"error: variable '{args.change}' not found in {args.scad}", file=sys.stderr)
-        return 2
+        return 4
 
     dirty = forward_closure(edges, [args.change])
     ordered = sorted(dirty, key=lambda v: (v in {args.change}, v))

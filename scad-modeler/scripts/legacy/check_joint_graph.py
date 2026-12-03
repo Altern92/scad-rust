@@ -12,7 +12,7 @@ A part is joined when it appears in
   - attachments.json: {"part": "c", "to": "a", ...} (as part or as "to"),
 or it says why not: `// NO_JOINT: <reason>` (a loose tray, a spare).
 Names match the part name exactly (case-insensitive; P26 / AC-3 -- substrings let a
-label like "s" match every part). Parts are parts/*.scad minus PREVIEW_FILE; when build/ holds rendered
+label like "s" match every part). Parts are parts/*.scad and parts/*.py minus PREVIEW_FILE; when build/ holds rendered
 STLs, only parts that rendered count (a shared module library renders nothing).
 
 Retention (INC-2026-11-07-01): a joints.json contact only says two parts TOUCH,
@@ -139,13 +139,16 @@ def main():
     d = args.project_dir
 
     built = {os.path.splitext(os.path.basename(p))[0] for p in glob.glob(os.path.join(d, "build", "*.stl"))}
-    parts, excused, ret_excused = [], set(), set()
-    for scad in sorted(glob.glob(os.path.join(d, "parts", "*.scad"))):
+    parts, excused, ret_excused, files = [], set(), set(), {}
+    for scad in sorted(glob.glob(os.path.join(d, "parts", "*.scad")) + glob.glob(os.path.join(d, "parts", "*.py"))):
         name = os.path.splitext(os.path.basename(scad))[0]
         src = open(scad, encoding="utf-8", errors="replace").read()
+        if scad.endswith(".py"):  # P50: a build123d part writes its markers as `# NAME:` comments
+            src = re.sub(r"(?m)^([ \t]*)#", r"\1//", src)
         if PREVIEW_RE.search(src) or LIBRARY_RE.search(src) or (built and name not in built):
             continue
         parts.append(name)
+        files[name] = os.path.basename(scad)
         if NO_JOINT_RE.search(src):
             excused.add(name)
         if NO_JOINT_RE.search(src) or NO_RETENTION_RE.search(src):
@@ -212,10 +215,10 @@ def main():
     if len(comps) > 1:
         print(f"INFO: joint graph has {len(comps)} separate groups: " + " | ".join(", ".join(c) for c in comps))
     for p in missing:
-        print(f"FAIL: joints, parts/{p}.scad is joined to nothing -- add a joints.json contact or an "
+        print(f"FAIL: joints, parts/{files[p]} is joined to nothing -- add a joints.json contact or an "
               f"attachments.json entry (\"part\"/\"to\"), or `// NO_JOINT: <reason>` -- Hint: declare it in joints.json")
     for p in unretained:
-        print(f"FAIL: retention, parts/{p}.scad: nothing declares what holds it -- a joints.json contact only says it "
+        print(f"FAIL: retention, parts/{files[p]}: nothing declares what holds it -- a joints.json contact only says it "
               f"touches. Add an attachments.json entry with \"part\": \"{p}\" (a material point check_attachment.py "
               f"verifies) or `// NO_RETENTION: <reason>` -- Hint: declare it in attachments.json")
     if missing or unretained:
