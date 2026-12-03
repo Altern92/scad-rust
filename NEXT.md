@@ -34,7 +34,7 @@ exit-code contract; then release v0.3.0 with JSON output. Everything else waits.
 
 ### M0. Honest baseline (2026-12-04 … 12-08)
 
-- [ ] **N2 CI hygiene** (merges R9, R10), one PR, `cargo fmt` in its own commit:
+- [x] **N2 CI hygiene** (`c1fdbc7`, `688f03c`, `3dcaa00`; branch `agent/n2-ci-hygiene`) (merges R9, R10), one PR, `cargo fmt` in its own commit:
   - workspace `[lints]` + `clippy.toml` (`allow-unwrap-in-tests` etc.), drop the three `#![deny(...)]` attributes
     (audit §5.1); fix the 11 lib `unwrap`/`expect` sites; static regexes through one `static_regex` helper.
   - CI: `lint` job (fmt + clippy `-D warnings`), `msrv` job (1.98, `cargo check`), Linux `rust-cache` with
@@ -44,9 +44,9 @@ exit-code contract; then release v0.3.0 with JSON output. Everything else waits.
     (`scad-check/tests/measurement_parity_cli.rs:55,150,250`).
   - Done when: fmt and clippy exit 0; `env -u OPENSCAD SCAD_TEST_REQUIRE_TOOLS=1 cargo test …` fails; second CI run
     with no changes restores the cache.
-- [ ] **N5 Panic hook:** panic → `CRASH: <location>` on stderr, exit 1 (today 101). Test via a hidden
+- [x] **N5 Panic hook** (`1c75a76`, branch `agent/n5-panic-hook`): panic → `CRASH: <location>` on stderr, exit 1 (today 101). Test via a hidden
   `SCAD_TEST_PANIC=1` branch.
-- [ ] **N6 Delete Windows code:** `windows_project_alias.rs` (all 7 `unsafe` blocks), `install-windows.ps1`,
+- [x] **N6 Delete Windows code** (`a17ee76`, branch `claude/m0-n6-windows-3e7e34`): `windows_project_alias.rs` (all 7 `unsafe` blocks), `install-windows.ps1`,
   `package-release.ps1`, `.exe` branches, the `manifold3d` windows-gnu block, Windows README sections; then
   `unsafe_code = "forbid"`. Done when `rg -c '\bunsafe\b' scad-modeler/rust/crates` finds nothing.
 - [ ] **R6 P60 bore gauge through the full depth** (another agent, branch `agent/r6-p60-bore-depth`): faceted Ø5
