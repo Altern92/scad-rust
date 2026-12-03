@@ -444,7 +444,7 @@ impl Validation<'_> {
         file: &str,
         stls: &[PathBuf],
         unavailable: Status,
-        check: impl FnOnce(&Path, &[PathBuf], &MeshAssets) -> Outcome,
+        check: impl FnOnce(&Path, &[PathBuf], &mut MeshAssets) -> Outcome,
     ) {
         let path = self.project.join(file);
         if !path.is_file() {
@@ -456,7 +456,8 @@ impl Validation<'_> {
                 &format!("{file} declared, but no usable meshes were available"),
             );
         } else {
-            self.check(name, check(&path, stls, &self.meshes), Status::Fail);
+            let outcome = check(&path, stls, &mut self.meshes);
+            self.check(name, outcome, Status::Fail);
         }
     }
 
@@ -674,41 +675,50 @@ impl Validation<'_> {
             return paths;
         }
         let declared_contacts = joints.is_file().then_some(joints.as_path());
-        self.check(
-            "collisions",
-            collisions::run(&paths, 0.0, declared_contacts, false, 0.05, 0.2),
-            Status::Inconclusive,
+        let collision_outcome = collisions::run_with_assets(
+            &paths,
+            0.0,
+            declared_contacts,
+            false,
+            0.05,
+            0.2,
+            Some(&mut self.meshes),
         );
+        self.check("collisions", collision_outcome, Status::Inconclusive);
         if joints.is_file() || project.join("attachments.json").is_file() {
-            let status = self.absorb(
-                check_joint_graph::run(project, Some(&directory)),
-                Status::Fail,
+            let outcome = check_joint_graph::run_with_assets(
+                project,
+                Some(&directory),
+                Some(&mut self.meshes),
             );
+            let status = self.absorb(outcome, Status::Fail);
             self.announce("contact_geometry", status, "");
         } else {
             self.announce("contact_geometry", Status::Skip, "");
         }
-        self.check(
-            "assembly_sequence",
-            assembly_sequence::run(project, Some(&directory), None, 0.05, 60.0),
-            Status::Inconclusive,
+        let sequence_outcome = assembly_sequence::run_with_assets(
+            project,
+            Some(&directory),
+            None,
+            0.05,
+            60.0,
+            Some(&mut self.meshes),
         );
-        self.check(
-            "fits",
-            check_fits::run(
-                project,
-                Some(&directory),
-                None,
-                check_fits::FitOptions {
-                    tolerance: 0.05,
-                    measurement_tolerance: 0.01,
-                    near_distance: 0.3,
-                    minimum_area: 1.0,
-                    strict: false,
-                },
-            ),
-            Status::Inconclusive,
+        self.check("assembly_sequence", sequence_outcome, Status::Inconclusive);
+        let fits_outcome = check_fits::run_with_assets(
+            project,
+            Some(&directory),
+            None,
+            check_fits::FitOptions {
+                tolerance: 0.05,
+                measurement_tolerance: 0.01,
+                near_distance: 0.3,
+                minimum_area: 1.0,
+                strict: false,
+            },
+            Some(&mut self.meshes),
         );
+        self.check("fits", fits_outcome, Status::Inconclusive);
         if motion {
             self.check(
                 "mechanics",
@@ -723,11 +733,9 @@ impl Validation<'_> {
 
     fn combined(&mut self, parts: &[PathBuf], stls: &[PathBuf], printable: usize) {
         let project = self.project;
-        self.check(
-            "joints",
-            check_joint_graph::run(project, None),
-            Status::Fail,
-        );
+        let joints_outcome =
+            check_joint_graph::run_with_assets(project, None, Some(&mut self.meshes));
+        self.check("joints", joints_outcome, Status::Fail);
         let behavior = project.join("behavior.json");
         if behavior.is_file() {
             self.check(
@@ -765,7 +773,9 @@ impl Validation<'_> {
             "fasteners.json",
             &positioned,
             Status::Inconclusive,
-            |file, paths, _| crate::fasteners::run(project, file, paths),
+            |file, paths, assets| {
+                crate::fasteners::run_with_assets(project, file, paths, Some(assets))
+            },
         );
         let fasteners = project.join("fasteners.json");
         let loads = project.join("loads.json");
@@ -1228,6 +1238,7 @@ fn same_assembly_geometry(
     positioned: &[PathBuf],
 ) -> io::Result<bool> {
     let full = assets.load(assembly)?;
+    let full_prepared = assets.prepared(assembly, &full).map_err(io::Error::other)?;
     let expected = full.metrics();
     let expected_bounds = expected
         .bounds
@@ -1252,7 +1263,8 @@ fn same_assembly_geometry(
         if (full_volume - part_volume).abs() > tolerance {
             continue;
         }
-        let common = scad_mesh::boolean::intersection(&full, &part)
+        let part_prepared = assets.prepared(path, &part).map_err(io::Error::other)?;
+        let common = scad_mesh::boolean::intersection_prepared(&full_prepared, &part_prepared)
             .map_err(|error| io::Error::other(error.to_string()))?;
         if (full_volume + part_volume - 2.0 * common.metrics().volume.abs()).abs() <= tolerance {
             return Ok(true);

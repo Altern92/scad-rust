@@ -630,6 +630,18 @@ fn gauge_intrusion_volume_with_profile(
     radius: f64,
     profile: Option<&[Point]>,
 ) -> Result<Option<f64>, String> {
+    gauge_intrusion_volume_prepared(mesh, None, start, direction, length, radius, profile)
+}
+
+fn gauge_intrusion_volume_prepared(
+    mesh: &Mesh,
+    prepared: Option<&scad_mesh::boolean::PreparedSolid>,
+    start: Point,
+    direction: Point,
+    length: f64,
+    radius: f64,
+    profile: Option<&[Point]>,
+) -> Result<Option<f64>, String> {
     if !length.is_finite()
         || length <= 0.0
         || !radius.is_finite()
@@ -643,7 +655,16 @@ fn gauge_intrusion_volume_with_profile(
         || cylinder_gauge(start, direction, length, radius),
         |profile| faceted_gauge(start, direction, length, profile, 0.01),
     );
-    let overlap = boolean::intersection(mesh, &gauge).map_err(|error| error.to_string())?;
+    let own_prepared;
+    let prepared = if let Some(prepared) = prepared {
+        prepared
+    } else {
+        own_prepared = boolean::PreparedSolid::new(mesh).map_err(|error| error.to_string())?;
+        &own_prepared
+    };
+    let gauge_prepared = boolean::PreparedSolid::new(&gauge).map_err(|error| error.to_string())?;
+    let overlap = boolean::intersection_prepared(prepared, &gauge_prepared)
+        .map_err(|error| error.to_string())?;
     let volume = overlap.metrics().volume.abs();
     if !volume.is_finite() {
         return Err("non-finite 3D gauge overlap volume".into());
@@ -781,6 +802,9 @@ pub(crate) fn run_with_assets(
                 ));
             }
         };
+        let prepared = assets
+            .and_then(|assets| assets.prepared(stl_path, mesh).ok())
+            .or_else(|| boolean::PreparedSolid::new(mesh).ok().map(std::rc::Rc::new));
         for bore in entries {
             let name = python_string(&bore.name);
             matched_names.insert(name.clone());
@@ -867,8 +891,9 @@ pub(crate) fn run_with_assets(
                             continue;
                         }
                         Ok(_) => {
-                            let mut intrusion = match gauge_intrusion_volume_with_profile(
+                            let mut intrusion = match gauge_intrusion_volume_prepared(
                                 mesh,
+                                prepared.as_deref(),
                                 bore.start,
                                 direction,
                                 length,
@@ -889,8 +914,9 @@ pub(crate) fn run_with_assets(
                                 let matching_profile =
                                     faceted_bore_profile(mesh, bore.start, bore.end, diameter);
                                 if let Some(profile) = matching_profile {
-                                    intrusion = match gauge_intrusion_volume_with_profile(
+                                    intrusion = match gauge_intrusion_volume_prepared(
                                         mesh,
+                                        prepared.as_deref(),
                                         bore.start,
                                         direction,
                                         length,

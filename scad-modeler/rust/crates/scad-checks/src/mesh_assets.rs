@@ -1,5 +1,6 @@
 use scad_mesh::{
     Mesh, Point,
+    boolean::PreparedSolid,
     query::{QueryError, QueryMesh},
 };
 use std::{
@@ -22,6 +23,7 @@ pub(crate) struct MeshAssets {
 struct MeshAsset {
     mesh: Rc<Mesh>,
     query: OnceCell<Rc<QueryMesh>>,
+    prepared: OnceCell<Result<Rc<PreparedSolid>, String>>,
 }
 
 fn bytes(mesh: &Mesh) -> usize {
@@ -50,6 +52,7 @@ impl MeshAssets {
                 MeshAsset {
                     mesh: Rc::clone(&mesh),
                     query: OnceCell::new(),
+                    prepared: OnceCell::new(),
                 },
             );
             self.bytes.set(used);
@@ -75,6 +78,24 @@ impl MeshAssets {
             self.bytes.set(used);
         }
         Ok(query)
+    }
+
+    pub(crate) fn prepared(&self, path: &Path, mesh: &Mesh) -> Result<Rc<PreparedSolid>, String> {
+        let Some(asset) = self.meshes.get(path) else {
+            return PreparedSolid::new(mesh)
+                .map(Rc::new)
+                .map_err(|error| error.to_string());
+        };
+        asset
+            .prepared
+            .get_or_init(|| {
+                PreparedSolid::new(mesh)
+                    .map(Rc::new)
+                    .map_err(|error| error.to_string())
+            })
+            .as_ref()
+            .map(Rc::clone)
+            .map_err(String::clone)
     }
 
     pub(crate) fn invalidate(&mut self, path: &Path) {

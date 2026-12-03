@@ -30,6 +30,10 @@ pub const EXIT_MAP: ExitMap = ExitMap {
 struct Part {
     path: PathBuf,
     mesh: Mesh,
+    query: QueryMesh,
+    bounds: Option<[[f64; 3]; 2]>,
+    volume: f64,
+    prepared: Result<boolean::PreparedSolid, String>,
 }
 
 fn usage(message: impl Into<String>) -> Outcome {
@@ -209,8 +213,7 @@ fn allowed_depth(c: Option<&Value>) -> f64 {
         .unwrap_or(0.05)
 }
 
-fn transform(mesh: &Mesh, d: &Value, t: f64) -> Result<Mesh, String> {
-    let mut out = mesh.clone();
+fn driver_pose(d: &Value, t: f64) -> Result<QueryPose, String> {
     let axis = unit(vec3(d.get("axis"), [0.0, 0.0, 1.0])).ok_or_else(|| {
         format!(
             "driver '{}' has a zero-length axis",
@@ -220,26 +223,22 @@ fn transform(mesh: &Mesh, d: &Value, t: f64) -> Result<Mesh, String> {
     let ratio = number(d.get("ratio"), 1.0);
     if string(d.get("type"), "revolute") == "prismatic" {
         let delta = scale(axis, ratio * t);
-        for p in &mut out.vertices {
-            *p = add(*p, delta)
-        }
-        return Ok(out);
+        return Ok(QueryPose::translation(delta[0], delta[1], delta[2]));
     }
     let theta = ratio * t.to_radians();
-    let (s, c) = theta.sin_cos();
     let origin = vec3(d.get("origin"), [0.0; 3]);
-    for p in &mut out.vertices {
-        let q = sub(*p, origin);
-        let rot = add(
-            add(scale(q, c), scale(cross(axis, q), s)),
-            scale(axis, dot(axis, q) * (1.0 - c)),
-        );
-        *p = add(origin, rot)
-    }
-    Ok(out)
-}
-fn query(mesh: &Mesh) -> Result<QueryMesh, String> {
-    QueryMesh::new(mesh).map_err(|e| e.to_string())
+    let rotation = scad_mesh::query::QueryRotation::from_axis_angle(
+        scad_mesh::query::QueryVector::new(axis[0], axis[1], axis[2]),
+        theta,
+    );
+    let rotated_origin =
+        rotation * scad_mesh::query::QueryVector::new(origin[0], origin[1], origin[2]);
+    let translation = scad_mesh::query::QueryVector::new(
+        origin[0] - rotated_origin.x,
+        origin[1] - rotated_origin.y,
+        origin[2] - rotated_origin.z,
+    );
+    Ok(QueryPose::from_parts(translation, rotation))
 }
 fn aabb(mesh: &Mesh) -> Option<[[f64; 3]; 2]> {
     mesh.metrics().bounds
@@ -248,45 +247,98 @@ fn overlap(a: [[f64; 3]; 2], b: [[f64; 3]; 2]) -> bool {
     (0..3).all(|i| a[0][i] <= b[1][i] && b[0][i] <= a[1][i])
 }
 
-fn pair_measure(a: &Mesh, b: &Mesh) -> Result<(f64, bool), String> {
-    let (Some(ba), Some(bb)) = (aabb(a), aabb(b)) else {
+fn pose_bounds(bounds: [[f64; 3]; 2], pose: &QueryPose) -> [[f64; 3]; 2] {
+    let mut out = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    for mask in 0..8 {
+        let point: [f64; 3] = std::array::from_fn(|axis| bounds[(mask >> axis) & 1][axis]);
+        let p = pose.transform_point(scad_mesh::query::QueryVector::new(
+            point[0], point[1], point[2],
+        ));
+        for axis in 0..3 {
+            out[0][axis] = out[0][axis].min(p[axis]);
+            out[1][axis] = out[1][axis].max(p[axis]);
+        }
+    }
+    out
+}
+
+fn pose_matrix(pose: &QueryPose) -> [f64; 12] {
+    let x = pose.rotation * scad_mesh::query::QueryVector::X;
+    let y = pose.rotation * scad_mesh::query::QueryVector::Y;
+    let z = pose.rotation * scad_mesh::query::QueryVector::Z;
+    [
+        x.x,
+        x.y,
+        x.z,
+        y.x,
+        y.y,
+        y.z,
+        z.x,
+        z.y,
+        z.z,
+        pose.translation.x,
+        pose.translation.y,
+        pose.translation.z,
+    ]
+}
+
+fn query(mesh: &Mesh) -> Result<QueryMesh, String> {
+    QueryMesh::new(mesh).map_err(|error| error.to_string())
+}
+
+fn pair_measure(
+    a: &Part,
+    pose_a: &QueryPose,
+    b: &Part,
+    pose_b: &QueryPose,
+) -> Result<(f64, bool), String> {
+    let (Some(ba), Some(bb)) = (
+        a.bounds.map(|b| pose_bounds(b, pose_a)),
+        b.bounds.map(|b| pose_bounds(b, pose_b)),
+    ) else {
         return Err("cannot measure bounds for an empty mesh".into());
     };
     if !overlap(ba, bb) {
-        let qa = query(a)?;
-        let qb = query(b)?;
-        return distance(&qa, &QueryPose::identity(), &qb, &QueryPose::identity())
+        return distance(&a.query, pose_a, &b.query, pose_b)
             .map(|d| (d, false))
             .map_err(|e| e.to_string());
     }
-    let inter =
-        boolean::intersection(a, b).map_err(|error| format!("cannot measure overlap: {error}"))?;
-    let qa = query(a)?;
-    let qb = query(b)?;
-    let hit = intersects(&qa, &QueryPose::identity(), &qb, &QueryPose::identity())
-        .map_err(|e| e.to_string())?;
+    let ma = a
+        .prepared
+        .as_ref()
+        .map_err(Clone::clone)?
+        .transformed(&pose_matrix(pose_a));
+    let mb = b
+        .prepared
+        .as_ref()
+        .map_err(Clone::clone)?
+        .transformed(&pose_matrix(pose_b));
+    let inter = boolean::intersection_prepared(&ma, &mb)
+        .map_err(|error| format!("cannot measure overlap: {error}"))?;
+    let hit = intersects(&a.query, pose_a, &b.query, pose_b).map_err(|e| e.to_string())?;
     let volume = inter.metrics().volume.abs();
     if !volume.is_finite() {
         return Err("intersection volume is not finite".into());
     }
     if hit || volume > 1e-8 {
         // Only penetration contributes here. A positive prediction also visits separated faces.
-        let contact_depth = contact(
-            &qa,
-            &QueryPose::identity(),
-            &qb,
-            &QueryPose::identity(),
-            0.0,
+        let contact_depth = contact(&a.query, pose_a, &b.query, pose_b, 0.0)
+            .map_err(|error| error.to_string())?
+            .map(|c| (-c.signed_distance).max(0.0))
+            .filter(|depth| *depth > 0.0);
+        let depth = crate::collisions::bounded_depth_geometry(
+            contact_depth,
+            Some(&inter),
+            a.volume,
+            Some(ba),
+            b.volume,
+            Some(bb),
         )
-        .map_err(|error| error.to_string())?
-        .map(|c| (-c.signed_distance).max(0.0))
-        .filter(|depth| *depth > 0.0);
-        let depth = crate::collisions::bounded_depth(contact_depth, Some(&inter), a, b)
-            .filter(|depth| depth.is_finite())
-            .ok_or("cannot measure penetration depth")?;
+        .filter(|depth| depth.is_finite())
+        .ok_or("cannot measure penetration depth")?;
         return Ok((depth, true));
     }
-    distance(&qa, &QueryPose::identity(), &qb, &QueryPose::identity())
+    distance(&a.query, pose_a, &b.query, pose_b)
         .map(|d| (d, false))
         .map_err(|e| e.to_string())
 }
@@ -958,16 +1010,16 @@ struct Pair {
 fn evaluate(
     parts: &[Part],
     pairs: &[Pair],
-    transforms: &BTreeMap<usize, Mesh>,
+    transforms: &BTreeMap<usize, QueryPose>,
 ) -> Result<(f64, Option<usize>, Vec<usize>), String> {
     let mut worst = f64::INFINITY;
     let mut wp = None;
     let mut clashes = Vec::new();
     let mut margin = f64::INFINITY;
     for (pi, p) in pairs.iter().enumerate() {
-        let a = transforms.get(&p.a).unwrap_or(&parts[p.a].mesh);
-        let b = transforms.get(&p.b).unwrap_or(&parts[p.b].mesh);
-        let (d, hit) = pair_measure(a, b).map_err(|error| {
+        let pose_a = transforms.get(&p.a).unwrap_or(&QueryPose::IDENTITY);
+        let pose_b = transforms.get(&p.b).unwrap_or(&QueryPose::IDENTITY);
+        let (d, hit) = pair_measure(&parts[p.a], pose_a, &parts[p.b], pose_b).map_err(|error| {
             format!(
                 "{} <-> {}: {error}",
                 base(&parts[p.a].path),
@@ -1127,10 +1179,10 @@ fn run_one(
         }
     }
     let steps = (((hi - lo) / step).ceil() as usize + 1).max(2);
-    let make_transforms = |t: f64| -> Result<BTreeMap<usize, Mesh>, String> {
+    let make_transforms = |t: f64| -> Result<BTreeMap<usize, QueryPose>, String> {
         resolved
             .iter()
-            .map(|(d, i)| transform(&parts[*i].mesh, d, t).map(|mesh| (*i, mesh)))
+            .map(|(d, i)| driver_pose(d, t).map(|pose| (*i, pose)))
             .collect()
     };
     let sample = |t: f64| -> Result<_, SweepError> {
@@ -1355,7 +1407,21 @@ pub fn run(
         if mesh.faces.is_empty() {
             return usage(format!("ERROR: {} contains no geometry.", p.display()));
         }
-        if !mesh.topology().is_watertight {
+        let topology = mesh.topology();
+        let query = match QueryMesh::new(&mesh) {
+            Ok(query) => query,
+            Err(error) => {
+                return usage(format!(
+                    "ERROR: cannot build mesh query {}: {error}",
+                    p.display()
+                ));
+            }
+        };
+        let bounds = aabb(&mesh);
+        let volume = mesh.metrics().volume.abs();
+        let prepared = boolean::PreparedSolid::with_volume(&mesh, topology.is_volume)
+            .map_err(|e| e.to_string());
+        if !topology.is_watertight {
             prefix.push(format!(
                 "DEGRADED: {} is not watertight -- results unreliable.",
                 p.display()
@@ -1365,6 +1431,10 @@ pub fn run(
         parts.push(Part {
             path: p.clone(),
             mesh,
+            query,
+            bounds,
+            volume,
+            prepared,
         })
     }
     let (axis_fail, axis_notes, axis_degraded, axis_usage) =
@@ -1490,15 +1560,35 @@ mod tests {
         Mesh { vertices, faces }
     }
 
+    fn prepared_part(name: &str, mesh: Mesh) -> Part {
+        let topology = mesh.topology();
+        Part {
+            path: PathBuf::from(name),
+            query: QueryMesh::new(&mesh).unwrap(),
+            bounds: aabb(&mesh),
+            volume: mesh.metrics().volume.abs(),
+            prepared: boolean::PreparedSolid::with_volume(&mesh, topology.is_volume)
+                .map_err(|error| error.to_string()),
+            mesh,
+        }
+    }
+
     #[test]
     fn containment_detects_full_cube_overlap_but_preserves_cavity_clearance() {
         let cube_2mm = cube([4.0, 4.0, 4.0], [6.0, 6.0, 6.0]);
         let solid = cube([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
-        let (depth, collides) = pair_measure(&cube_2mm, &solid).expect("Manifold containment");
+        let part_a = prepared_part("a.stl", cube_2mm.clone());
+        let part_b = prepared_part("b.stl", solid);
+        let (depth, collides) =
+            pair_measure(&part_a, &QueryPose::IDENTITY, &part_b, &QueryPose::IDENTITY)
+                .expect("Manifold containment");
         assert!(collides);
         assert!(depth > 0.0, "depth={depth}");
         let shell = hollow_box([0.0; 3], [10.0; 3], [2.0; 3], [8.0; 3]);
-        let (clearance, collides) = pair_measure(&cube_2mm, &shell).expect("Manifold cavity query");
+        let shell = prepared_part("shell.stl", shell);
+        let (clearance, collides) =
+            pair_measure(&part_a, &QueryPose::IDENTITY, &shell, &QueryPose::IDENTITY)
+                .expect("Manifold cavity query");
         assert!(!collides, "cube sits entirely in the hollow cavity");
         assert!((clearance - 2.0).abs() < 1e-6, "clearance={clearance}");
         assert!(
@@ -1507,6 +1597,20 @@ mod tests {
                 .any(|w| w.contains("virtual teeth"))
         );
         assert!(bevel_undercut_warnings(24.0, 24.0, 90.0, 20.0).is_empty());
+    }
+
+    #[test]
+    fn pair_measure_uses_the_supplied_pose_for_queries_bounds_and_manifold() {
+        let moving = prepared_part("moving.stl", cube([0.0; 3], [1.0; 3]));
+        let fixed = prepared_part("fixed.stl", cube([1.5, 0.0, 0.0], [2.5, 1.0, 1.0]));
+        let (identity_distance, identity_hit) =
+            pair_measure(&moving, &QueryPose::IDENTITY, &fixed, &QueryPose::IDENTITY).unwrap();
+        assert!(!identity_hit);
+        assert!((identity_distance - 0.5).abs() < 1e-8);
+
+        let moved = QueryPose::translation(0.75, 0.0, 0.0);
+        let (_, moved_hit) = pair_measure(&moving, &moved, &fixed, &QueryPose::IDENTITY).unwrap();
+        assert!(moved_hit, "the translated part overlaps the fixed part");
     }
 
     #[test]

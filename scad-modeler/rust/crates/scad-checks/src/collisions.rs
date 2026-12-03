@@ -20,8 +20,9 @@ const NOISE_FLOOR: f64 = 0.5;
 
 struct Part {
     path: PathBuf,
-    mesh: Mesh,
-    query: QueryMesh,
+    mesh: std::rc::Rc<Mesh>,
+    query: std::rc::Rc<QueryMesh>,
+    prepared: Option<std::rc::Rc<boolean::PreparedSolid>>,
     watertight: bool,
     bounds: Option<[[f64; 3]; 2]>,
 }
@@ -313,6 +314,24 @@ pub(crate) fn bounded_depth(
     mesh_a: &Mesh,
     mesh_b: &Mesh,
 ) -> Option<f64> {
+    bounded_depth_geometry(
+        depth,
+        inter,
+        mesh_a.metrics().volume.abs(),
+        mesh_a.metrics().bounds,
+        mesh_b.metrics().volume.abs(),
+        mesh_b.metrics().bounds,
+    )
+}
+
+pub(crate) fn bounded_depth_geometry(
+    depth: Option<f64>,
+    inter: Option<&Mesh>,
+    volume_a: f64,
+    bounds_a: Option<[[f64; 3]; 2]>,
+    volume_b: f64,
+    bounds_b: Option<[[f64; 3]; 2]>,
+) -> Option<f64> {
     let Some(inter) = inter else {
         return depth;
     };
@@ -339,15 +358,11 @@ pub(crate) fn bounded_depth(
         .filter(|depth| *depth > 1e-8)
         .unwrap_or(geometric)
         .min(geometric.max(depth.unwrap_or(0.0)));
-    let metrics_a = mesh_a.metrics();
-    let metrics_b = mesh_b.metrics();
-    let volume_a = metrics_a.volume.abs();
-    let volume_b = metrics_b.volume.abs();
     let intersection_volume = inter.metrics().volume.abs();
     let (small, big, small_volume) = if volume_a <= volume_b {
-        (metrics_a.bounds, metrics_b.bounds, volume_a)
+        (bounds_a, bounds_b, volume_a)
     } else {
-        (metrics_b.bounds, metrics_a.bounds, volume_b)
+        (bounds_b, bounds_a, volume_b)
     };
     if intersection_volume >= 0.99 * small_volume
         && small_volume > 0.0
@@ -455,7 +470,10 @@ fn evaluate_pairs(
             let identity = QueryPose::IDENTITY;
             let hit = contact(&a.query, &identity, &b.query, &identity, 0.0);
             let inter = (gap == Some(0.0))
-                .then(|| boolean::intersection(&a.mesh, &b.mesh))
+                .then(|| match (&a.prepared, &b.prepared) {
+                    (Some(a), Some(b)) => boolean::intersection_prepared(a, b),
+                    _ => boolean::intersection(&a.mesh, &b.mesh),
+                })
                 .transpose();
             let mut unverified = false;
             if let Err(error) = &hit {
@@ -680,6 +698,26 @@ pub fn run(
     touch_tolerance: f64,
     near_miss_tolerance: f64,
 ) -> Outcome {
+    run_with_assets(
+        paths,
+        min_clearance,
+        expected_contacts,
+        strict,
+        touch_tolerance,
+        near_miss_tolerance,
+        None,
+    )
+}
+
+pub(crate) fn run_with_assets(
+    paths: &[PathBuf],
+    min_clearance: f64,
+    expected_contacts: Option<&Path>,
+    strict: bool,
+    touch_tolerance: f64,
+    near_miss_tolerance: f64,
+    mut assets: Option<&mut crate::mesh_assets::MeshAssets>,
+) -> Outcome {
     if paths.len() < 2 {
         let message = "Need at least 2 STL files to check for collisions.".to_owned();
         return Outcome::new(Verdict::Usage(message.clone()), Vec::new())
@@ -696,7 +734,11 @@ pub fn run(
     let mut prefix = Vec::new();
     let mut degraded = false;
     for path in paths {
-        let mesh = match scad_mesh::load(path) {
+        let mesh = match if let Some(assets) = assets.as_deref_mut() {
+            assets.load(path)
+        } else {
+            scad_mesh::load(path).map(std::rc::Rc::new)
+        } {
             Ok(mesh) => mesh,
             Err(error) => return usage(format!("ERROR: cannot load {}: {error}", path.display())),
         };
@@ -715,7 +757,11 @@ pub fn run(
             }
             degraded = true;
         }
-        let query = match QueryMesh::new(&mesh) {
+        let query = match if let Some(assets) = assets.as_deref() {
+            assets.query(path, &mesh)
+        } else {
+            QueryMesh::new(&mesh).map(std::rc::Rc::new)
+        } {
             Ok(query) => query,
             Err(error) => {
                 return usage(format!(
@@ -724,11 +770,18 @@ pub fn run(
                 ));
             }
         };
+        let prepared = match assets.as_deref() {
+            Some(assets) => assets.prepared(path, &mesh).ok(),
+            None => boolean::PreparedSolid::new(&mesh)
+                .ok()
+                .map(std::rc::Rc::new),
+        };
         let bounds = mesh.metrics().bounds;
         parts.push(Part {
             path: path.clone(),
             mesh,
             query,
+            prepared,
             watertight,
             bounds,
         });
@@ -804,17 +857,23 @@ mod containment_tests {
         let parts = [
             Part {
                 path: PathBuf::from("cube.stl"),
-                query: QueryMesh::new(&inner).unwrap(),
+                query: std::rc::Rc::new(QueryMesh::new(&inner).unwrap()),
+                prepared: boolean::PreparedSolid::new(&inner)
+                    .ok()
+                    .map(std::rc::Rc::new),
                 bounds: inner.metrics().bounds,
                 watertight: inner.topology().is_watertight,
-                mesh: inner,
+                mesh: std::rc::Rc::new(inner),
             },
             Part {
                 path: PathBuf::from("housing.stl"),
-                query: QueryMesh::new(&housing).unwrap(),
+                query: std::rc::Rc::new(QueryMesh::new(&housing).unwrap()),
+                prepared: boolean::PreparedSolid::new(&housing)
+                    .ok()
+                    .map(std::rc::Rc::new),
                 bounds: housing.metrics().bounds,
                 watertight: housing.topology().is_watertight,
-                mesh: housing,
+                mesh: std::rc::Rc::new(housing),
             },
         ];
         let (failures, _, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.0);
