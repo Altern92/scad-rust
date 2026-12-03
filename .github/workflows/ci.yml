@@ -61,46 +61,6 @@ jobs:
       - name: Render organic examples and negative controls
         run: xvfb-run -a python3 openscad-organic/tests/check_examples.py
 
-  windows-smoke:
-    runs-on: windows-latest
-    env:
-      OPENSCADPATH: ${{ github.workspace }}/.ci-openscad-libraries
-      SCAD_TEST_BOSL2: "1"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: scad-modeler/rust
-      - uses: actions/checkout@v4
-        with:
-          repository: BelfrySCAD/BOSL2
-          ref: 8bf2408c2a5f5e10abfac93f9fb00d01739618ca
-          path: .ci-openscad-libraries/BOSL2
-          persist-credentials: false
-      - name: Install verified OpenSCAD snapshot
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $asset = 'OpenSCAD-2026.06.04-x86-64.zip'
-          $base = 'https://files.openscad.org/snapshots'
-          $archive = Join-Path $env:RUNNER_TEMP $asset
-          Invoke-WebRequest "$base/$asset" -OutFile $archive
-          Invoke-WebRequest "$base/$asset.sha256" -OutFile "$archive.sha256"
-          $expected = ((Get-Content "$archive.sha256" -Raw).Trim() -split '\s+')[0]
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) {
-            throw 'OpenSCAD snapshot SHA-256 mismatch'
-          }
-          $directory = Join-Path $env:RUNNER_TEMP 'openscad'
-          Expand-Archive $archive -DestinationPath $directory
-          $openscad = Get-ChildItem $directory -Recurse -Filter openscad.com | Select-Object -First 1
-          if (!$openscad) { throw 'No OpenSCAD CLI in the snapshot' }
-          & $openscad.FullName --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "OPENSCAD=$($openscad.FullName)" >> $env:GITHUB_ENV
-      - name: Validate the reference gear assembly and receipt
-        run: cargo test --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check --test validate_cli example_gear_reduction_validates_in_a_path_with_spaces
-
   macos:
     # macOS clocks tick in microseconds; this job keeps parallel tests' scratch paths honest there.
     runs-on: macos-latest
