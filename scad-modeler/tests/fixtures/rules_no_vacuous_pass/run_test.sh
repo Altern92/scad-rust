@@ -7,12 +7,14 @@
 #        success_pattern accepted SKIP scored [PASS] on an EMPTY project.
 #
 #   R-09 (this fixture): joints.json DECLARES motion, there is no assembly.scad,
-#        so validate_scad.sh can never render positioned parts and motion_sweep.py
+#        so validate_scad.sh can never render positioned parts and motion_sweep
 #        never runs -- it printed 'mechanics=SKIP' with the summary "no joints.json
 #        motion declared", which is false, and R-09's pattern accepted SKIP.
-#        check_rules.py therefore returned exit 0 and "every applicable automated
+#        check_rules therefore returned exit 0 and "every applicable automated
 #        rule passed" while the sweep had never executed even once.
 set -uo pipefail
+
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-$HOME/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
 
 proj=$(mktemp -d)
 mkdir -p "$proj/parts"
@@ -46,11 +48,11 @@ if grep -q <<< "$vout" "^CHECK_RESULT mechanics=SKIP"; then
 fi
 
 # 3. the rules gate must not call it a pass either.
-( cd "$proj" && python3 "$SCAD_MODELER_SCRIPTS/check_rules.py" --project-dir . > rout 2>&1 )
+( cd "$proj" && "$SCAD_CHECK_BIN" check-rules --project-dir . > rout 2>&1 )
 rcode=$?
 rout=$(cat "$proj/rout")
 if [ "$rcode" -eq 0 ]; then
-    echo "check_rules returned 0 while motion_sweep.py never ran:" >&2
+    echo "check_rules returned 0 while motion_sweep never ran:" >&2
     echo "$rout" | grep "R-09" >&2
     rm -rf "$proj"; exit 1
 fi

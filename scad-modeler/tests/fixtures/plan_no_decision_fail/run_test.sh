@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# check_plan.py's core claim is that comparing options without choosing one is
+# check_plan's core claim is that comparing options without choosing one is
 # not planning. An unfilled copy of the template has two architecture options
 # and no Confirmed Decision row -- exactly that state.
 set -uo pipefail
+
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-$HOME/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
 cp "$SCAD_MODELER_SCRIPTS/../templates/plan.md" plan.md
-out=$(python3 "$SCAD_MODELER_SCRIPTS/check_plan.py" --plan plan.md 2>&1)
+out=$("$SCAD_CHECK_BIN" check-plan --plan plan.md 2>&1)
 actual=$?
 rm -f plan.md
 if [ "$actual" -ne 1 ]; then

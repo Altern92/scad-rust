@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # P27 (Fable calculation audit): AC-3 descending range (bad input = rc 4 here), AC-4 declared contact vs min_clearance, AC-5 teeth shortcut
 set -uo pipefail
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; M="$SCAD_MODELER_SCRIPTS/motion_sweep.py"
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-/Users/gytismiliauskas/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; M=motion-sweep
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; cd "$tmp"; cp "$here"/*.stl "$here"/*.json .
 fail=0
-run() { o=$(python3 "$M" --joints "$1" "${@:2}" 2>&1); r=$?; }
+run() { o=$("$SCAD_CHECK_BIN" "$M" --joints "$1" "${@:2}" 2>&1); r=$?; }
 run asc.json arm.stl post.stl;  [ $r -ne 0 ] || { echo "baseline: ascending swing should FAIL: $o" >&2; fail=1; }
 run desc.json arm.stl post.stl; [ $r -ne 0 ] && grep -q "interference" <<< "$o" \
     || { echo "AC-3: descending range_deg passed (rc $r): $o" >&2; fail=1; }
@@ -16,7 +17,7 @@ run c0.json arm2.stl pin.stl far.stl; [ $r -eq 0 ] || { echo "baseline: hinge at
 # P27b: a declared contact keeps the motion's min_clearance unless it states its own (exempting every declared
 # pair hid near-misses elsewhere on the same two bodies -- Fable review of P27)
 run c3.json arm2.stl pin.stl far.stl; [ $r -ne 0 ] || { echo "AC-4b: declared hinge silently exempt from 0.3 mm: $o" >&2; fail=1; }
-python3 -c "import json; d=json.load(open('c3.json')); d['contacts'][0]['min_clearance_mm']=0.0; json.dump(d, open('c3own.json','w'))"
+sed 's/"min_clearance_mm": 0.3/"min_clearance_mm": 0.0/' c3.json > c3own.json
 run c3own.json arm2.stl pin.stl far.stl; [ $r -eq 0 ] || { echo "AC-4: hinge with its own min_clearance 0 failed (rc $r): $o" >&2; fail=1; }
 sed 's/"min_clearance_mm": 0.3/"min_clearance_mm": 500/' c3own.json > c500.json
 run c500.json arm2.stl pin.stl far.stl; [ $r -ne 0 ] || { echo "AC-4: undeclared pair escaped min_clearance: $o" >&2; fail=1; }

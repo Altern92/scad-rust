@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check_rules.py is the last gate before the final report, so its verdicts have
+# check_rules is the last gate before the final report, so its verdicts have
 # to mean what they say. Two invariants, both of which were false on
 # 2026-09-12:
 #
@@ -17,9 +17,11 @@
 # contain.
 set -uo pipefail
 
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-$HOME/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
+
 # --- case 1: nothing to check -> N/A, not PASS, and exit 0 ----------------
 empty=$(mktemp -d)
-( cd "$empty" && python3 "$SCAD_MODELER_SCRIPTS/check_rules.py" --project-dir . > out 2>&1 )
+( cd "$empty" && "$SCAD_CHECK_BIN" check-rules --project-dir . > out 2>&1 )
 empty_code=$?
 empty_out=$(cat "$empty/out")
 rm -rf "$empty"
@@ -48,7 +50,7 @@ cat > "$proj/parts/two_islands.scad" <<'SCAD'
 cube([10, 10, 10], center = true);
 translate([40, 0, 0]) cube([10, 10, 10], center = true);
 SCAD
-( cd "$proj" && python3 "$SCAD_MODELER_SCRIPTS/check_rules.py" --project-dir . > out 2>&1 )
+( cd "$proj" && "$SCAD_CHECK_BIN" check-rules --project-dir . > out 2>&1 )
 proj_code=$?
 proj_out=$(cat "$proj/out")
 rm -rf "$proj"

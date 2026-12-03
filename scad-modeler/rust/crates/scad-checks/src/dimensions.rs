@@ -782,4 +782,53 @@ mod tests {
         let _ = fs::remove_dir_all(d);
         Ok(())
     }
+
+    #[test]
+    fn minkowski_radius_forms_and_unsafe_scopes_are_covered() {
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/minkowski_radius_forms");
+        let cases = [
+            ("literal_arith.scad", 0.75, 16.0),
+            ("diameter.scad", 1.25, 24.0),
+            ("positional.scad", 1.5, 48.0),
+            ("scalar_arith.scad", 0.95, 20.0),
+            ("include_expr.scad", 0.75, 12.0),
+            ("global_fafs.scad", 1.0, 13.0),
+        ];
+        for (file, radius, facets) in cases {
+            let path = fixtures.join(file);
+            let got = minkowski_sphere_term(&path, facets, 12.0, 0.5);
+            let expected = 2.0 * radius * (1.0 - (std::f64::consts::PI / facets).cos());
+            assert!((got - expected).abs() < 1e-6, "{file}: {got} != {expected}");
+        }
+        for file in [
+            "skip_module_param.scad",
+            "skip_module_no_fn.scad",
+            "skip_function.scad",
+            "skip_use.scad",
+        ] {
+            assert_eq!(
+                minkowski_sphere_term(&fixtures.join(file), 0.0, 12.0, 0.5),
+                0.0,
+                "{file}"
+            );
+        }
+        let tessellation_cases =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tessellation_minkowski_sphere");
+        let expected = 2.0 * 1.25 * (1.0 - (std::f64::consts::PI / 24.0).cos());
+        let got = minkowski_sphere_term(
+            &tessellation_cases.join("case_minkowski.scad"),
+            0.0,
+            2.0,
+            0.3,
+        );
+        assert!((got - expected).abs() < 1e-4, "{got} != {expected}");
+        for file in ["case_plain.scad", "case_unresolvable.scad"] {
+            assert_eq!(
+                minkowski_sphere_term(&tessellation_cases.join(file), 0.0, 2.0, 0.3),
+                0.0,
+                "{file}"
+            );
+        }
+    }
 }

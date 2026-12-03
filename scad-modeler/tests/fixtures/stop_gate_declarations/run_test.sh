@@ -4,7 +4,8 @@
 # still ended "validated". validate --all now records a sha256 per root *.json ("declarations")
 # and the gate blocks when a declaration of a touched project differs from that record.
 set -uo pipefail
-H="$SCAD_MODELER_SCRIPTS/../hooks/scad_stop_gate.py"
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-/Users/gytismiliauskas/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
+H=hook-stop-gate
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 export SCAD_RECEIPT_KEY="$tmp/receipt.key"
 P="$tmp/proj"; mkdir -p "$P/parts" "$P/build"
@@ -12,9 +13,9 @@ echo 'cube(10);' > "$P/parts/a.scad"
 echo '{"joints": [{"a": "x", "b": "y", "max_gap": 0.3}]}' > "$P/behavior.json"
 fail=0
 edit() { printf '{"message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"%s"}}]}}\n' "$1" > "$2"; }
-run() { printf '{"transcript_path":"%s","stop_hook_active":false,"cwd":"%s"}' "$1" "$P" | python3 "$H"; }
+run() { printf '{"transcript_path":"%s","stop_hook_active":false,"cwd":"%s"}' "$1" "$P" | "$SCAD_CHECK_BIN" hook stop-gate; }
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
-sign_state() { python3 "$SCAD_MODELER_SCRIPTS/receipt_sign.py" sign "$P/build/.validation_state.json" || exit 1; }
+sign_state() { "$SCAD_CHECK_BIN" receipt-sign sign "$P/build/.validation_state.json" || exit 1; }
 state() {  # $1 = declarations json object
     printf '{"mode":"--all","verdict":"PASS","sources":{"parts/a.scad":"%s"},"declarations":%s}\n' "$(sha "$P/parts/a.scad")" "$1" \
         > "$P/build/.validation_state.json"
@@ -29,12 +30,12 @@ out=$(run "$T"); [ -z "$out" ] || { echo "AC-2: unchanged declaration blocked: $
 # AC-2: limit loosened after validate -> block naming the file and validate --all
 echo '{"joints": [{"a": "x", "b": "y", "max_gap": 0.8}]}' > "$P/behavior.json"
 out=$(run "$T")
-blocks "$out" && grep -q <<< "$out" 'behavior.json' && grep -Eq <<< "$out" '(scad-check validate|validate_scad.sh).*--all' \
+blocks "$out" && grep -q 'behavior.json' <<< "$out" && grep -Eq '(scad-check validate|validate_scad.sh).*--all' <<< "$out" \
     || { echo "AC-2: changed declaration not blocked: $out" >&2; fail=1; }
 # AC-2: a new declaration file the last run never saw, in a project touched via its .scad
 T2="$tmp/t2.jsonl"; edit "$P/parts/a.scad" "$T2"
 state "{\"behavior.json\":\"$(sha "$P/behavior.json")\"}"; echo '{"cases": []}' > "$P/loads.json"
-out=$(run "$T2"); blocks "$out" && grep -q <<< "$out" 'loads.json' \
+out=$(run "$T2"); blocks "$out" && grep -q 'loads.json' <<< "$out" \
     || { echo "AC-2: new declaration not blocked: $out" >&2; fail=1; }
 rm "$P/loads.json"
 # AC-2: state from before P25 (no "declarations") + an edited declaration -> block (re-run --all)
@@ -57,20 +58,18 @@ out=$(run "$tmp/t3.jsonl"); [ -z "$out" ] || { echo "AC-2: non-project json bloc
 Q="$tmp/q"; mkdir -p "$Q/parts"
 printf '// EXPECTED_BBOX: [10, 10, 10]\n// EXPECTED_THROUGH_HOLES: 0\n// NO_JOINT: single part\ncube(10);\n' > "$Q/parts/a.scad"
 echo '{"cases": []}' > "$Q/loads.json"
-(cd "$Q" && bash "$SCAD_MODELER_SCRIPTS/validate_scad.sh" --all >/dev/null 2>&1)
-python3 - "$Q" <<'PY' || fail=1
-import hashlib, json, sys
-q = sys.argv[1]; s = json.load(open(q + "/build/.validation_state.json"))
-d = s.get("declarations")
-want = hashlib.sha256(open(q + "/loads.json", "rb").read()).hexdigest()
-assert d and d.get("loads.json") == want, f"AC-1: declarations missing/wrong: {d}"
-assert s.get("skill"), f"AC-1: no skill version in {sorted(s)}"
-PY
+(cd "$Q" && "$SCAD_CHECK_BIN" validate --all >/dev/null 2>&1)
+want=$(shasum -a 256 "$Q/loads.json" | awk '{print $1}')
+grep -qF "\"loads.json\": \"$want\"" "$Q/build/.validation_state.json" || {
+    echo "AC-1: declarations missing or wrong" >&2; fail=1; }
+grep -q '"skill"[[:space:]]*:' "$Q/build/.validation_state.json" || {
+    echo "AC-1: no skill version in validation state" >&2; fail=1; }
 # P26 / AC-10 (Fable audit e1): --all, then a declaration edit, then a single-part run -> still blocked
 echo '{"cases": [{"name": "x"}]}' > "$Q/loads.json"
-(cd "$Q" && bash "$SCAD_MODELER_SCRIPTS/validate_scad.sh" parts/a.scad >/dev/null 2>&1)
+(cd "$Q" && "$SCAD_CHECK_BIN" validate parts/a.scad >/dev/null 2>&1)
 edit "$Q/loads.json" "$tmp/tq.jsonl"
-out=$(printf '{"transcript_path":"%s","stop_hook_active":false,"cwd":"%s"}' "$tmp/tq.jsonl" "$Q" | python3 "$H")
-blocks "$out" && grep -q <<< "$out" 'loads.json' \
-    || { echo "AC-10: single-part run erased the declaration guard: $out $(cat "$Q/build/.validation_state.json")" >&2; fail=1; }
+out=$(printf '{"transcript_path":"%s","stop_hook_active":false,"cwd":"%s"}' "$tmp/tq.jsonl" "$Q" | "$SCAD_CHECK_BIN" hook stop-gate)
+state_now=$(cat "$Q/build/.validation_state.json")
+blocks "$out" && grep -q 'loads.json' <<< "$out" \
+    || { echo "AC-10: single-part run erased the declaration guard: $out $state_now" >&2; fail=1; }
 exit $fail

@@ -9,11 +9,13 @@
 #     delta .12 -> hoop 19.766 (allow X-Y 43/2 = 21.5 OK; Z 36/2 = 18.0 FAIL when the axis is horizontal); delta .2 -> 32.94 FAIL.
 #  E3 stub 20 x 20 x 4, V = F: tau = 1.5 V / A = 1.5 F / 400: 2000 N 7.5 MPa (allow 20/2 = 10 OK), 3000 N 11.25 FAIL; bending stays under 21.5.
 set -uo pipefail
+
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-$HOME/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
-python3 "$here/make_stls.py" "$t/build/positioned" || exit 1
+sh "$here/make_stls.sh" "$t/build/positioned" || exit 1
 cp "$here/loads.json" "$t/"
-o=$(python3 "$SCAD_MODELER_SCRIPTS/check_strength.py" --project-dir "$t" 2>&1); r=$?
+o=$("$SCAD_CHECK_BIN" check-strength --project-dir "$t" 2>&1); r=$?
 [ "$r" -eq 3 ] || { echo "expected exit 3, got $r"; echo "$o"; exit 1; }
 want=("OK   screw_pullout pull_ok: tau 2.02 MPa (allow 5.0" "FAIL screw_pullout pull_fail: tau 6.06 MPa (allow 5.0"
       "WARN screw_pullout pull_warn: tau 12.13 MPa (allow 10.8" "not a datasheet value"
@@ -25,15 +27,15 @@ want=("OK   screw_pullout pull_ok: tau 2.02 MPa (allow 5.0" "FAIL screw_pullout 
 for w in "${want[@]}"; do grep -qF <<< "$o" "$w" || { echo "missing: $w"; echo "$o"; exit 1; }; done
 # a press fit without the hub modulus is a usage error, never a pass
 sed 's/"hub_E_mpa": 2000, //' "$here/loads.json" > "$t/loads.json"
-python3 "$SCAD_MODELER_SCRIPTS/check_strength.py" --project-dir "$t" >/dev/null 2>&1; r=$?
+"$SCAD_CHECK_BIN" check-strength --project-dir "$t" >/dev/null 2>&1; r=$?
 [ "$r" -eq 4 ] || { echo "missing hub_E_mpa: expected exit 4, got $r"; exit 1; }
 # only analytic cases: no positioned STL needed
-python3 - "$t" "$here/loads.json" <<'P'
-import json, sys
-d = sys.argv[1]; c = json.load(open(sys.argv[2]))
-json.dump({"cases": [x for x in c["cases"] if x.get("type")]}, open(d + "/loads.json", "w"))
-P
+{
+    printf '{"cases": [\n'
+    grep '"type"' "$here/loads.json" | sed 's/},$/}/' | sed '$!s/$/,/'
+    printf ']}\n'
+} > "$t/loads.json"
 rm -r "$t/build"
-o=$(python3 "$SCAD_MODELER_SCRIPTS/check_strength.py" --project-dir "$t" 2>&1); r=$?
+o=$("$SCAD_CHECK_BIN" check-strength --project-dir "$t" 2>&1); r=$?
 [ "$r" -eq 3 ] && grep -qF <<< "$o" "STRENGTH: 0 insert(s), 7 load case(s), 3 failure(s)" || { echo "analytic-only: got $r"; echo "$o"; exit 1; }
 exit 0

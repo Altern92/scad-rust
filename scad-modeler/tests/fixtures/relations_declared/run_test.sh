@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# P49b (2026-11-29): check_relations.py -- declared relations between positioned parts (relations.json).
-# Hand references (make_meshes.py): lid top z 20 vs base rim z 20 -> offset 0.000; proud lid 20.3 -> 0.300 FAIL.
+# P49b (2026-11-29): check_relations -- declared relations between positioned parts (relations.json).
+# Hand references (make_meshes): lid top z 20 vs base rim z 20 -> offset 0.000; proud lid 20.3 -> 0.300 FAIL.
 #  peg on the d10 bore axis -> 0; peg 0.3 mm off in x -> offset 0.300 FAIL; peg tilted 2 deg -> angle 2.00 FAIL.
 #  wall normal x vs bracket normal z -> 90 deg; bracket tilted 3 deg about y -> 87.00 (perpendicular FAIL) and
 #  3.00 against the base bottom (parallel FAIL). arm_l = arm_r mirrored about x = 0 -> PASS; arm_bad = arm_r moved
 #  -40 in x (same bbox and volume as the mirror, not mirrored) -> FAIL.
 set -uo pipefail
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-/Users/gytismiliauskas/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-C="$SCAD_MODELER_SCRIPTS/check_relations.py"
+C="check-relations"
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
-mkdir -p "$t/build/positioned"; python3 "$here/make_meshes.py" "$t/build/positioned" || exit 1
+mkdir -p "$t/build/positioned"; sh "$here/make_meshes.sh" "$t/build/positioned" || exit 1
 Z='"normals": [[0, 0, 1], [0, 0, 1]]'; P='"plane": {"point": [0, 0, 0], "normal": [1, 0, 0]}'
 cat > "$t/relations.json" <<J
 {"relations": [
@@ -27,7 +28,7 @@ cat > "$t/relations.json" <<J
  {"type": "symmetric", "parts": ["arm_r", "arm_bad"], $P}
 ]}
 J
-o=$(python3 "$C" --project-dir "$t" 2>&1); r=$?
+o=$("$SCAD_CHECK_BIN" "$C" --project-dir "$t" 2>&1); r=$?
 [ "$r" -eq 3 ] || { echo "expected exit 3, got $r"; echo "$o"; exit 1; }
 want=("OK   coplanar base ~ lid_ok: angle 0.00 deg, offset 0.000 mm"
       "FAIL coplanar base ~ lid_proud: angle 0.00 deg, offset 0.300 mm"
@@ -45,10 +46,10 @@ want=("OK   coplanar base ~ lid_ok: angle 0.00 deg, offset 0.000 mm"
 for w in "${want[@]}"; do grep -qF <<< "$o" "$w" || { echo "missing: $w"; echo "$o"; exit 1; }; done
 [ "$(grep -c 'Hint:' <<< "$o")" -ge 6 ] || { echo "expected a Hint: for every FAIL"; echo "$o"; exit 1; }
 # no relations.json: nothing to check (exit 2, SKIP)
-mkdir "$t/none"; o=$(python3 "$C" --project-dir "$t/none" 2>&1); r=$?
+mkdir "$t/none"; o=$("$SCAD_CHECK_BIN" "$C" --project-dir "$t/none" 2>&1); r=$?
 [ "$r" -eq 2 ] && grep -q '^SKIP' <<< "$o" || { echo "no file: expected exit 2 + SKIP, got $r: $o"; exit 1; }
 # usage errors and ambiguous selections: exit 4, never a guess
-bad() { echo "{\"relations\": [$2]}" > "$t/bad.json"; o=$(python3 "$C" --project-dir "$t" --relations bad.json 2>&1); r=$?
+bad() { echo "{\"relations\": [$2]}" > "$t/bad.json"; o=$("$SCAD_CHECK_BIN" "$C" --project-dir "$t" --relations bad.json 2>&1); r=$?
     [ "$r" -eq 4 ] || { echo "$1: expected exit 4, got $r: $o"; exit 1; }; }
 bad unknown_part '{"type": "parallel", "parts": ["base", "nosuch"]}'
 bad unknown_type '{"type": "tangent", "parts": ["base", "cube"]}'

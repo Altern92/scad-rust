@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# P53 fatigue, P54 bolted joint, P55 weld (2026-11-29), check_metal_strength.py. AC:
+# P53 fatigue, P54 bolted joint, P55 weld (2026-11-29), check_metal_strength. AC:
 # docs/superpowers/specs/2026-11-29-p53-p55-metal-strength-ac.md. Hand-computed references (Shigley 10th ed.):
 #  FATIGUE steel, Sut 690, Sy 580, machined, rotating bending, d 32, reliability 50 %, Kt 1.7, q 0.8:
 #    ka = 4.51 * 690^-0.265 = 4.51 * exp(-0.265 * 6.536692) = 4.51 * 0.176891 = 0.79778
@@ -31,8 +31,9 @@
 #    weld_bend h 6: Fz 5000 at (25, 50): 5000 / 424.2 + 5000 * 50 * 25 / (4.242 * 2 * 50 * 25^2) = 11.79 + 23.57 = 35.4
 #  BUTT one 100 mm line, plate 6 (throat = 6, no 0.707), Fx 30000 at its centre: 30000 / 600 = 50.0 <= allow 100
 set -uo pipefail
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-/Users/gytismiliauskas/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
-C="$SCAD_MODELER_SCRIPTS/check_metal_strength.py"
+C="check-metal-strength"
 ST='"material": "steel", "Sut_mpa": 690, "Sy_mpa": 580, "surface": "machined", "loading": "bending", "d_mm": 32, "reliability": 50, "kt": 1.7, "q": 0.8, "safety": 2'
 B='"type": "bolted_joint", "d_mm": 12, "pitch_mm": 1.75, "property_class": "10.9", "Se_mpa": 162, "grip_mm": 40, "threaded_in_grip_mm": 10, "bolt_E_mpa": 207000, "member_E_mpa": 207000, "preload": "reusable", "safety": 2'
 W='"type": "weld", "lines": [[[0, 25], [50, 25]], [[0, -25], [50, -25]]], "electrode": "E70"'
@@ -51,7 +52,7 @@ cat > "$t/metal_loads.json" <<J
  {"name": "butt", "type": "weld", "joint": "butt", "h_mm": 6, "lines": [[[0, 0], [100, 0]]], "force_N": [30000, 0, 0], "at": [50, 0], "allow_mpa": 100}
 ]}
 J
-o=$(python3 "$C" --project-dir "$t" 2>&1); r=$?
+o=$("$SCAD_CHECK_BIN" "$C" --project-dir "$t" 2>&1); r=$?
 [ "$r" -eq 3 ] || { echo "expected exit 3, got $r"; echo "$o"; exit 1; }
 want=("OK   fatigue shaft_ok (steel, goodman): Se 235.5 MPa (Se' 345.0, ka 0.798, kb 0.856, kc 1, kd 1, ke 1), Kf 1.560, sigma_a 93.6, sigma_m 62.4 MPa; n goodman 2.05, gerber 2.40, asme 2.43, yield 3.72 (safety 2)"
       "FAIL fatigue shaft_fail (steel, goodman): Se 235.5 MPa" "n goodman 1.80, gerber 2.08, asme 2.10, yield 3.38"
@@ -67,24 +68,32 @@ want=("OK   fatigue shaft_ok (steel, goodman): Se 235.5 MPa (Se' 345.0, ka 0.798
       "METAL: 10 case(s), 3 failure(s)")
 for w in "${want[@]}"; do grep -qF -- "$w" <<< "$o" || { echo "missing: $w"; echo "$o"; exit 1; }; done
 # no metal_loads.json: nothing to check (exit 2, SKIP)
-o=$(python3 "$C" --project-dir "$t/none" 2>&1); r=$?
+o=$("$SCAD_CHECK_BIN" "$C" --project-dir "$t/none" 2>&1); r=$?
 [ "$r" -eq 2 ] && grep -q '^SKIP' <<< "$o" || { echo "no file: expected exit 2 + SKIP, got $r: $o"; exit 1; }
 # usage errors (exit 4): missing material value, aluminium without Sf at N cycles, unknown or out-of-range bolt class,
 # bolt without Se, weld without allowable, notch without q
-bad() { python3 - "$t/metal_loads.json" "$1" <<'P'
-import json, sys; p, k = sys.argv[1], sys.argv[2]; d = json.load(open(p)); c = {x["name"]: x for x in d["cases"]}
-pick, edit = {"nosut": ("shaft_ok", lambda c: c.pop("Sut_mpa")), "alnosf": ("al_bracket", lambda c: c.pop("Sf_mpa")),
-  "alnocycles": ("al_bracket", lambda c: c.pop("cycles")), "class": ("bolt_ok", lambda c: c.update(property_class="7.7")),
-  "range": ("bolt_ok", lambda c: c.update(d_mm=24, pitch_mm=3)), "nose": ("bolt_ok", lambda c: c.pop("Se_mpa")),
-  "noallow": ("weld_ok", lambda c: c.pop("electrode")), "noq": ("shaft_ok", lambda c: c.pop("q"))}[k]
-edit(c[pick]); d["cases"] = [c[pick]]; json.dump(d, open(p + ".bad", "w"))
-P
-python3 "$C" --project-dir "$t" --loads metal_loads.json.bad >/dev/null 2>&1; echo $?; }
+extract_case() {
+    awk -v needle="\"name\": \"$1\"" 'index($0, needle) { keep=1 } keep { print; if ($0 ~ /}/) exit }' "$t/metal_loads.json"
+}
+bad() {
+    case "$1" in
+        nosut) pick=shaft_ok; edit='s/, "Sut_mpa": [^,}]*//' ;;
+        alnosf) pick=al_bracket; edit='s/, "Sf_mpa": [^,}]*//' ;;
+        alnocycles) pick=al_bracket; edit='s/, "cycles": [^,}]*//' ;;
+        class) pick=bolt_ok; edit='s/"property_class": "10.9"/"property_class": "7.7"/' ;;
+        range) pick=bolt_ok; edit='s/"d_mm": 12, "pitch_mm": 1.75/"d_mm": 24, "pitch_mm": 3/' ;;
+        nose) pick=bolt_ok; edit='s/, "Se_mpa": [^,}]*//' ;;
+        noallow) pick=weld_ok; edit='s/, "electrode": "E70"//' ;;
+        noq) pick=shaft_ok; edit='s/, "q": [^,}]*//' ;;
+    esac
+    { printf '{"cases": [\n'; extract_case "$pick" | sed "$edit" | sed 's/},$/}/'; printf '\n]}\n'; } > "$t/metal_loads.json.bad"
+    "$SCAD_CHECK_BIN" "$C" --project-dir "$t" --loads metal_loads.json.bad >/dev/null 2>&1; echo $?
+}
 for k in nosut alnosf alnocycles class range nose noallow noq; do r=$(bad $k); [ "$r" -eq 4 ] || { echo "$k: expected exit 4, got $r"; exit 1; }; done
 [ -n "${SCAD_MUTANT_INNER:-}" ] && exit 0
 # wired: validate_scad.sh --all runs it and says FAIL for an overloaded weld
 mkdir -p "$t/v/parts"; printf '%s\n' '$fa = 2; $fs = 0.3;' > "$t/v/params.scad"; printf 'cube([10, 10, 10]);\n' > "$t/v/parts/box.scad"
-python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['cases']=[c for c in d['cases'] if c['name']=='weld_fail']; json.dump(d, open(sys.argv[2],'w'))" "$t/metal_loads.json" "$t/v/metal_loads.json"
+{ printf '{"cases": [\n'; extract_case weld_fail | sed 's/},$/}/'; printf '\n]}\n'; } > "$t/v/metal_loads.json"
 o=$(cd "$t/v" && bash "$SCAD_MODELER_SCRIPTS/validate_scad.sh" --all 2>&1)
 grep -q 'CHECK_RESULT metal=FAIL' <<< "$o" || { echo "validate: metal_loads.json not checked:"; grep -E 'CHECK_RESULT|METAL' <<< "$o"; exit 1; }
 exit 0
