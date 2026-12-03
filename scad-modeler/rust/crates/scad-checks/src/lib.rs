@@ -44,6 +44,7 @@ mod process;
 pub mod receipt_sign;
 pub mod scad_lint;
 mod scad_render;
+pub mod slicer_oracle;
 pub mod step;
 pub mod stl_extent;
 pub mod strength;

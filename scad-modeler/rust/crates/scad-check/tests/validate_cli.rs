@@ -75,6 +75,103 @@ fn validate_output_is_identical_for_one_and_four_render_workers() {
 
 #[test]
 #[cfg(unix)]
+fn validate_reuses_render_and_per_checker_verdict_caches() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = Project::new();
+    let mesh = project.0.join("mesh.stl");
+    let vertices = [
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [1., 1., 0.],
+        [0., 1., 0.],
+        [0., 0., 1.],
+        [1., 0., 1.],
+        [1., 1., 1.],
+        [0., 1., 1.],
+    ];
+    let faces = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let mut stl = String::from("solid cube\n");
+    for face in faces {
+        stl.push_str("facet normal 0 0 1\nouter loop\n");
+        for index in face {
+            let [x, y, z] = vertices[index];
+            stl.push_str(&format!("vertex {x} {y} {z}\n"));
+        }
+        stl.push_str("endloop\nendfacet\n");
+    }
+    stl.push_str("endsolid cube\n");
+    fs::write(&mesh, stl).unwrap();
+    let fake = project.0.join("openscad-stub");
+    fs::write(&fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version cache-test'; exit 0; fi\nout=\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=$2; shift 2; else shift; fi; done\ncp \"$FAKE_MESH\" \"$out\"\n") .unwrap();
+    let mut permissions = fs::metadata(&fake).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&fake, permissions).unwrap();
+    fs::write(
+        project.0.join("parts/cache_part.scad"),
+        "// EXPECTED_BBOX: [1, 1, 1]\n// EXPECTED_THROUGH_HOLES: 0\ninclude <../dims.scad>\ncube(1);\n",
+    )
+    .unwrap();
+    fs::write(project.0.join("dims.scad"), "W=1;\n").unwrap();
+    let run = || {
+        project
+            .binary()
+            .env("OPENSCAD", &fake)
+            .env("FAKE_MESH", &mesh)
+            .args(["validate", "--all"])
+            .output()
+            .unwrap()
+    };
+    let first = run();
+    let first_out = String::from_utf8_lossy(&first.stdout);
+    assert!(!first_out.contains("CACHED:"), "{first_out}");
+    let second = run();
+    let second_out = String::from_utf8_lossy(&second.stdout);
+    assert_eq!(first.status.code(), second.status.code(), "{second_out}");
+    assert!(
+        second_out
+            .contains("CACHED: build/cache_part.stl (inputs unchanged since its last render)"),
+        "{second_out}"
+    );
+    assert!(
+        second_out.contains("VERDICT CACHED: check_connectivity.py on build/cache_part.stl"),
+        "{second_out}"
+    );
+    assert!(
+        second_out.contains("render: 1 of 1 renders reused from cache"),
+        "{second_out}"
+    );
+    fs::write(project.0.join("dims.scad"), "W=2;\n").unwrap();
+    let include_edit = run();
+    let include_out = String::from_utf8_lossy(&include_edit.stdout);
+    assert!(!include_out.contains("CACHED:"), "{include_out}");
+    assert!(
+        include_out.contains("render: 0 of 1 renders reused from cache"),
+        "{include_out}"
+    );
+    fs::remove_file(project.0.join("build/cache_part.stl")).unwrap();
+    let deleted_stl = run();
+    let deleted_out = String::from_utf8_lossy(&deleted_stl.stdout);
+    assert!(
+        !deleted_out.contains("CACHED: build/cache_part.stl"),
+        "{deleted_out}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn validate_uses_positioned_stls_for_fasteners_without_assembly() {
     let project = Project::new();
     fs::create_dir_all(project.0.join("build/positioned")).unwrap();
