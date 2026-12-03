@@ -441,10 +441,11 @@ impl Renderer {
             .ok()
             .filter(|v| !v.trim().is_empty())
             .or_else(|| {
-                let v = Command::new(env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into()))
-                    .arg("--version")
-                    .output()
-                    .ok()?;
+                let v = crate::process::run_with_timeout(
+                    Command::new(crate::process::openscad()).arg("--version"),
+                    crate::process::render_timeout(),
+                )
+                .ok()?;
                 v.status.success().then(|| {
                     format!(
                         "{}{}",
@@ -481,19 +482,23 @@ impl Renderer {
         if !output.is_file() {
             let tmp =
                 output.with_file_name(format!("{stem}.tmp.{}", if echo { "echo" } else { "stl" }));
-            let exe = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
-            let mut command = Command::new(exe);
+            let mut command = Command::new(crate::process::openscad());
             if !echo {
                 command.arg("--backend=Manifold");
             }
-            let run = command
-                .args(&args)
-                .arg("-o")
-                .arg(&tmp)
-                .arg(&file)
-                .current_dir(file.parent().unwrap_or(&self.project))
-                .output()
-                .map_err(|e| e.to_string())?;
+            let run = crate::process::run_with_timeout(
+                command
+                    .args(&args)
+                    .arg("-o")
+                    .arg(&tmp)
+                    .arg(&file)
+                    .current_dir(file.parent().unwrap_or(&self.project)),
+                crate::process::render_timeout(),
+            )
+            .map_err(|error| match error {
+                crate::process::RunError::Io(e) => e.to_string(),
+                crate::process::RunError::TimedOut => crate::process::timeout_message(),
+            })?;
             if !run.status.success() || !tmp.is_file() {
                 return Err(format!(
                     "{}\n{}",
@@ -614,6 +619,70 @@ fn render_body(
         pieces.push(m);
     }
     Ok(merge(pieces))
+}
+
+type PoseBodyRender = (String, Result<Mesh, String>);
+
+fn render_pose_bodies(
+    renderer: &Renderer,
+    jobs: Vec<(String, Value, Map<String, Value>, bool)>,
+) -> Result<Vec<PoseBodyRender>, String> {
+    if jobs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workers = crate::process::render_jobs().max(1).min(jobs.len());
+    let mut batches = (0..workers).map(|_| Vec::new()).collect::<Vec<_>>();
+    for (index, job) in jobs.into_iter().enumerate() {
+        batches[index % workers].push((index, job));
+    }
+    let mut indexed_results = Vec::with_capacity(batches.len());
+    std::thread::scope(|scope| {
+        let handles = batches
+            .into_iter()
+            .map(|batch| {
+                let project = renderer.project.clone();
+                let scad = renderer.scad.clone();
+                let extra = renderer.extra.clone();
+                scope.spawn(move || {
+                    let mut worker = Renderer::new(&project, scad, extra)?;
+                    Ok::<_, String>(
+                        batch
+                            .into_iter()
+                            .map(|(index, (name, spec, pose, is_static))| {
+                                (
+                                    index,
+                                    name.clone(),
+                                    render_body(&mut worker, &spec, &pose, is_static),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(batch)) => indexed_results.extend(batch),
+                Ok(Err(error)) => indexed_results.push((usize::MAX, String::new(), Err(error))),
+                Err(_) => indexed_results.push((
+                    usize::MAX,
+                    String::new(),
+                    Err("behavior render worker panicked".into()),
+                )),
+            }
+        }
+    });
+    indexed_results.sort_by_key(|(index, _, _)| *index);
+    if let Some((_, _, Err(error))) = indexed_results
+        .iter()
+        .find(|(_, _, result)| result.is_err())
+    {
+        return Err(error.clone());
+    }
+    Ok(indexed_results
+        .into_iter()
+        .map(|(_, name, result)| (name, result))
+        .collect())
 }
 fn combos(keys: &[String], axes: &[Vec<Value>]) -> Vec<Map<String, Value>> {
     if keys.is_empty() {
@@ -1292,19 +1361,32 @@ fn run_inner(
     for pose in &poses {
         let ptxt = pose_text(pose);
         let mut meshes = BTreeMap::new();
-        for n in &names {
-            let spec = &bodies[n];
-            let is_static = spec.get("static").is_some_and(truth);
-            if let Some(body) = static_cache.get(n) {
-                meshes.insert(n.clone(), Rc::clone(body));
-                continue;
-            }
-            let m=render_body(&mut renderer,spec,pose,is_static).map_err(|e|fail(vec![format!("FAIL render: a body did not render, nothing about it is known -- Hint: fix the OpenSCAD error below in the body's scad / render parameters in behavior.json:\n{e}"),"BEHAVIOR: render failure".into()]))?;
+        let jobs = names
+            .iter()
+            .filter_map(|name| {
+                let spec = &bodies[name];
+                let is_static = spec.get("static").is_some_and(truth);
+                (!is_static || !static_cache.contains_key(name))
+                    .then(|| (name.clone(), spec.clone(), pose.clone(), is_static))
+            })
+            .collect::<Vec<_>>();
+        for (name, result) in render_pose_bodies(&renderer, jobs).map_err(|error| {
+            fail(vec![format!("FAIL render: a body did not render, nothing about it is known -- Hint: fix the OpenSCAD error below in the body's scad / render parameters in behavior.json:\n{error}"), "BEHAVIOR: render failure".into()])
+        })? {
+            let m = result.map_err(|error| {
+                fail(vec![format!("FAIL render: a body did not render, nothing about it is known -- Hint: fix the OpenSCAD error below in the body's scad / render parameters in behavior.json:\n{error}"), "BEHAVIOR: render failure".into()])
+            })?;
+            let is_static = bodies[&name].get("static").is_some_and(truth);
             let body = Rc::new(BodyMesh::new(m));
             if is_static {
-                static_cache.insert(n.clone(), Rc::clone(&body));
+                static_cache.insert(name.clone(), Rc::clone(&body));
             }
-            meshes.insert(n.clone(), body);
+            meshes.insert(name, body);
+        }
+        for n in &names {
+            if let Some(body) = static_cache.get(n) {
+                meshes.entry(n.clone()).or_insert_with(|| Rc::clone(body));
+            }
         }
         if *pose == dof_pose {
             dof_meshes = meshes.clone();

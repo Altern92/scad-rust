@@ -46,6 +46,71 @@ impl Drop for Project {
     }
 }
 
+#[test]
+fn validate_output_is_identical_for_one_and_four_render_workers() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let project = Project::new();
+    fs::write(project.0.join("parts/alpha.scad"), "cube(10);\n").unwrap();
+    fs::write(
+        project.0.join("parts/beta.scad"),
+        "translate([12,0,0]) cube(8);\n",
+    )
+    .unwrap();
+    let run = |jobs: &str| {
+        project
+            .binary()
+            .env("OPENSCAD", &openscad)
+            .env("SCAD_RENDER_JOBS", jobs)
+            .args(["validate", "--all"])
+            .output()
+            .unwrap()
+    };
+    let sequential = run("1");
+    let parallel = run("4");
+    assert_eq!(sequential.status.code(), parallel.status.code());
+    assert_eq!(sequential.stdout, parallel.stdout);
+}
+
+#[cfg(unix)]
+#[test]
+fn validate_reports_cli_render_timeout_and_non_pass_exit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = Project::new();
+    let fake = project.0.join("slow-openscad");
+    fs::write(
+        &fake,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version 2021.01'; exit 0; fi\nexec sleep 30\n",
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&fake).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&fake, permissions).unwrap();
+    fs::write(project.0.join("parts/slow.scad"), "cube(10);\n").unwrap();
+
+    let output = project
+        .binary()
+        .env("OPENSCAD", &fake)
+        .env("SCAD_RENDER_TIMEOUT_S", "1")
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.contains("timed out after 1 seconds")
+            || stderr.contains("timed out after 1 seconds"),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        output.status.code() == Some(1),
+        "exit code: {:?}\n{stdout}\n{stderr}",
+        output.status.code()
+    );
+}
+
 fn verify_success(output: &Output) -> String {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(

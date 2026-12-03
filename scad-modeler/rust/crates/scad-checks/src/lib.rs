@@ -40,6 +40,7 @@ pub mod metal_dfm;
 pub mod metal_strength;
 pub mod motion_sweep;
 pub mod printability;
+mod process;
 pub mod receipt_sign;
 pub mod scad_lint;
 mod scad_render;
