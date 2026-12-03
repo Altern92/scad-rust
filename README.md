@@ -29,7 +29,25 @@ the shared modeling workflow.
 
 ## Build and validate
 
-Build the release binary with the Rust toolchain defined in the workspace.
+Install Rust 1.98 or newer with Cargo and a native C/C++ toolchain.
+`manifold-csg-sys` uses Git and CMake to build Manifold from source. Keep
+`git`, `cmake`, and the compiler on `PATH`. The initial build needs network
+access to fetch Rust dependencies and the Manifold source.
+
+On Ubuntu or Debian, install the compiler and Make with `build-essential`.
+
+```sh
+sudo apt-get update
+sudo apt-get install build-essential cmake git
+```
+
+On macOS, install the Xcode Command Line Tools and use Homebrew for CMake.
+
+```sh
+xcode-select --install
+brew install cmake
+```
+
 Use an OpenSCAD CLI with the Manifold backend. Set `OPENSCAD` to its executable
 path if OpenSCAD is outside `PATH`. The validation commands require no Python
 interpreter.
