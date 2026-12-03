@@ -135,8 +135,7 @@ impl Validation<'_> {
         let native_defines;
         let defines = if let Some(directory) = &self.step_directory {
             let path = directory.to_string_lossy().replace('\\', "/");
-            let literal =
-                serde_json::to_string(&path).expect("a path string is always serializable");
+            let literal = json!(path).to_string();
             native_defines = defines
                 .iter()
                 .cloned()

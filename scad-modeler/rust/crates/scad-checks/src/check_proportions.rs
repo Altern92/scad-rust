@@ -12,15 +12,13 @@ pub const EXIT_MAP: ExitMap = ExitMap {
 };
 
 const TERM: &str = r"(x|y|z|w_[xy]@(?:0?\.[0-9]+|1(?:\.0*)?))";
-static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
+pub(crate) static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+    crate::static_regex(&format!(
         r"(?m)^[ \t]*//[ \t]*PROPORTION[ \t]*:[ \t]*{TERM}\s*/\s*{TERM}\s*=\s*([0-9.]+)\s*(?:\+-|±)\s*([0-9.]+)"
-    )).unwrap_or_else(|error| panic!("invalid proportion expression: {error}"))
+    ))
 });
-static ANY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^[ \t]*//[ \t]*PROPORTION[ \t]*:(.*)$")
-        .unwrap_or_else(|error| panic!("invalid proportion prefix: {error}"))
-});
+pub(crate) static ANY: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"(?m)^[ \t]*//[ \t]*PROPORTION[ \t]*:(.*)$"));
 
 fn apply_section(mesh: &Mesh, term: &str, bounds: [Point; 2]) -> Option<f64> {
     let [low, high] = bounds;

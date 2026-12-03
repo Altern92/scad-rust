@@ -148,6 +148,7 @@ fn ok(message: String) -> Outcome {
 fn num(p: &Value, k: &str) -> f64 {
     p.get(k).and_then(Value::as_f64).unwrap_or(0.0)
 }
+#[allow(clippy::float_cmp)]
 fn fmt(n: f64) -> String {
     let rounded = (n * 10_000.0).round() / 10_000.0;
     if rounded == rounded.trunc() {
@@ -206,7 +207,7 @@ fn hole_table(kit: Option<&Path>) -> Result<BTreeMap<String, f64>, String> {
     let re =
         regex::Regex::new(r#"hole\s*==\s*"(M\d)"\s*\?\s*([0-9.]+)"#).map_err(|e| e.to_string())?;
     Ok(re
-        .captures_iter(&text)
+        .captures_iter(text)
         .filter_map(|c| {
             Some((
                 c.get(1)?.as_str().to_owned(),
@@ -225,6 +226,7 @@ fn hole_d(v: &Value, holes: &BTreeMap<String, f64>) -> Result<f64, String> {
         .copied()
         .ok_or_else(|| format!("hole designation {s:?} not found in kit/lib.scad"))
 }
+#[allow(clippy::cast_possible_truncation)]
 fn generate(doc: &Value, label: &str, kit: Option<&Path>, include: &str) -> Result<String, String> {
     let kind = doc["kind"].as_str().ok_or("kind must be a string")?;
     let s =
@@ -481,7 +483,7 @@ fn composite_files(
         ));
     }
     let box_call = spec("box")
-        .unwrap()
+        .ok_or("missing box spec")?
         .order
         .iter()
         .filter_map(|k| box_p.get(*k).map(|v| (*k, v)))
@@ -492,7 +494,7 @@ fn composite_files(
         .collect::<Vec<_>>()
         .join(", ");
     let lid_call = spec("lid")
-        .unwrap()
+        .ok_or("missing lid spec")?
         .order
         .iter()
         .filter_map(|k| lid_p.get(*k).map(|v| (*k, v)))
@@ -598,8 +600,8 @@ pub fn run(requirements: &Path, output: Option<&Path>, kit_root: Option<&Path>) 
             )
         })
         .collect::<Vec<_>>();
-    if let Some(kind) = doc.get("kind").and_then(Value::as_str) {
-        if !matches!(
+    if let Some(kind) = doc.get("kind").and_then(Value::as_str)
+        && !matches!(
             kind,
             "plate"
                 | "plate_with_holes"
@@ -610,9 +612,9 @@ pub fn run(requirements: &Path, output: Option<&Path>, kit_root: Option<&Path>) 
                 | "boss"
                 | "hole_pattern"
                 | "snap_hook"
-        ) {
-            issues.push(format!("unsupported standalone kind '{kind}'"));
-        }
+        )
+    {
+        issues.push(format!("unsupported standalone kind '{kind}'"));
     }
     if !issues.is_empty() {
         return err(format!(
@@ -714,10 +716,10 @@ pub fn run(requirements: &Path, output: Option<&Path>, kit_root: Option<&Path>) 
                     dest.display()
                 ));
             }
-            if let Some(parent) = dest.parent() {
-                if let Err(e) = fs::create_dir_all(parent) {
-                    return err(format!("cannot create {}: {e}", parent.display()));
-                }
+            if let Some(parent) = dest.parent()
+                && let Err(e) = fs::create_dir_all(parent)
+            {
+                return err(format!("cannot create {}: {e}", parent.display()));
             }
             if let Err(e) = fs::write(&dest, bytes) {
                 return err(format!("cannot write {}: {e}", dest.display()));

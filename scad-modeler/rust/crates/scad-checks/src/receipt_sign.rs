@@ -158,6 +158,7 @@ fn json_string(value: &str, output: &mut String) {
     output.push('"');
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn json_number(number: &serde_json::Number, output: &mut String) {
     let spelling = number.to_string();
     if !spelling.contains(['.', 'e', 'E']) {

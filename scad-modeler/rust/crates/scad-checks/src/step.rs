@@ -352,9 +352,9 @@ fn load_step_solids(source: &str) -> Result<(bool, Vec<ImportedSolid>), String> 
                     .iter()
                     .any(|record| record.name == "REPRESENTATION_RELATIONSHIP")
                     && references.contains(child_id)
-                    && parent_id.is_some()
+                    && let Some(parent) = parent_id
                 {
-                    assembly_roots.insert(parent_id.unwrap());
+                    assembly_roots.insert(parent);
                     let transform_id = records.iter()
                         .filter(|record| record.name == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
                         .flat_map(|record| referenced_entities(&record.parameter))
@@ -588,6 +588,7 @@ fn compressed_shell_is_closed(shell: &CompressedShell<Point3, Curve3D, StepSurfa
     seen.into_iter().all(|value| value)
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn shell_mesh(
     shell: &CompressedShell<Point3, Curve3D, StepSurface>,
     tolerance_mm: f64,
@@ -957,7 +958,7 @@ pub fn import_step_stl(input: &Path, output: &Path) -> io::Result<()> {
         )
     })?;
     let result = (|| {
-        let mut file = staging_file.expect("reserved staging file");
+        let mut file = staging_file.ok_or_else(|| io::Error::other("no reserved staging file"))?;
         scad_mesh::write_stl(&mut file, &mesh)?;
         file.flush()?;
         file.sync_all()?;
@@ -1129,8 +1130,8 @@ mod tests {
         let vertex = builder::vertex(Point3::new(origin[0], origin[1], origin[2]));
         let edge = builder::tsweep(&vertex, Vector3::unit_x() * size[0]);
         let face = builder::tsweep(&edge, Vector3::unit_y() * size[1]);
-        let solid = builder::tsweep(&face, Vector3::unit_z() * size[2]);
-        solid
+
+        builder::tsweep(&face, Vector3::unit_z() * size[2])
     }
 
     #[test]

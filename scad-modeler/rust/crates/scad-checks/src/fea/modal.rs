@@ -162,6 +162,7 @@ fn rotate(vectors: &[Vec<Point>], rotation: &[Vec<f64>]) -> Vec<Vec<Point>> {
         })
         .collect()
 }
+#[allow(clippy::needless_range_loop)]
 fn jacobi(mut a: Vec<Vec<f64>>) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
     let n = a.len();
     let mut vectors = vec![vec![0.0; n]; n];
@@ -218,6 +219,7 @@ fn jacobi(mut a: Vec<Vec<f64>>) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
     }
     Err("modal Rayleigh-Ritz eigensolve did not converge".into())
 }
+#[allow(clippy::approx_constant)]
 fn solve_matrix(
     mesh: &QuadraticMesh,
     young: f64,
@@ -330,6 +332,7 @@ fn solve_matrix(
 }
 
 /// Mesh and solve one modal level. A capped mesh returns `frequencies_hz: None`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_level(
     stl: &std::path::Path,
     step: f64,

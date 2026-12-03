@@ -3,6 +3,7 @@
 use crate::Mesh;
 use manifold3d::{CsgError, Manifold, OpType};
 
+#[allow(clippy::cast_possible_truncation)]
 fn as_manifold(mesh: &Mesh) -> Result<Manifold, CsgError> {
     if mesh
         .faces

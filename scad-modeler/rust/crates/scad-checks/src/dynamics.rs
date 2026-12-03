@@ -213,17 +213,16 @@ fn modal_validate(c: &Value) -> Result<String, String> {
             "modal {name}: h_mm needs >= 3 positive mesh levels (coarse to fine)"
         ));
     }
-    if let Some(refine) = c.get("refine") {
-        if refine
+    if let Some(refine) = c.get("refine")
+        && refine
             .get("h_mm")
             .and_then(Value::as_array)
-            .map_or(true, |v| v.len() != hs.len())
-        {
-            return Err(format!(
-                "modal {name}: refine.h_mm needs one size per level ({})",
-                hs.len()
-            ));
-        }
+            .is_none_or(|v| v.len() != hs.len())
+    {
+        return Err(format!(
+            "modal {name}: refine.h_mm needs one size per level ({})",
+            hs.len()
+        ));
     }
     let fixed = c
         .get("fixed")
@@ -248,10 +247,10 @@ fn modal_validate(c: &Value) -> Result<String, String> {
             ));
         }
     }
-    if let Some(cap) = c.get("max_dofs") {
-        if cap.as_u64().is_none_or(|v| v == 0) {
-            return Err(format!("modal {name}: max_dofs must be a positive integer"));
-        }
+    if let Some(cap) = c.get("max_dofs")
+        && cap.as_u64().is_none_or(|v| v == 0)
+    {
+        return Err(format!("modal {name}: max_dofs must be a positive integer"));
     }
     Ok(part.to_owned())
 }

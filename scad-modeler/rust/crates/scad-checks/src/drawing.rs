@@ -281,6 +281,7 @@ pub fn run(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_with_options(
     project: &Path,
     declaration: &Path,
@@ -326,6 +327,7 @@ pub(crate) fn run_with_artifacts(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_internal(
     project: &Path,
     declaration: &Path,
@@ -513,10 +515,10 @@ fn run_internal(
         let rendered_dims = rendered_dimensions(spec, &drawing_dims, &hole_decls);
         let mut rendered_labels = labels.clone();
         for (key, _) in &rendered_dims {
-            if !rendered_labels.contains_key(key) {
-                if let Some(alias) = key.split('+').next().and_then(|k| labels.get(k)) {
-                    rendered_labels.insert(key.clone(), alias.clone());
-                }
+            if !rendered_labels.contains_key(key)
+                && let Some(alias) = key.split('+').next().and_then(|k| labels.get(k))
+            {
+                rendered_labels.insert(key.clone(), alias.clone());
             }
         }
         let outdir = build.join("drawings");
@@ -839,6 +841,7 @@ fn check_drawing_stackup(
     Ok(fails)
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn rendered_dimensions(
     spec: Option<&Value>,
     measured: &[(String, f64)],
@@ -1716,6 +1719,7 @@ fn projected(mesh: &scad_mesh::Mesh, h: usize, v: usize) -> MultiPolygon<f64> {
 /// Project the solid retained on the negative side of an axis aligned cut.
 /// Clipping each triangle before projection keeps geometry behind the cut
 /// available for section-view outlines without requiring a mesh boolean.
+#[allow(clippy::cast_possible_truncation)]
 fn retained_mesh(
     mesh: &scad_mesh::Mesh,
     axis: usize,
@@ -1902,6 +1906,7 @@ fn append_dxf_polyline(dxf: &mut String, layer: &str, points: &[(f64, f64)]) {
     }
 }
 
+#[allow(clippy::if_same_then_else, clippy::too_many_arguments)]
 fn make_orthographic(
     part: &str,
     mesh: &scad_mesh::Mesh,
@@ -2354,9 +2359,9 @@ fn make_orthographic(
                 .filter(|r| r.len() >= 4)
                 .collect::<Vec<_>>();
             if !rings.is_empty() {
-                svg.push_str(&format!(
-                    "<g fill=\"#ddd\" fill-rule=\"evenodd\" stroke=\"black\" stroke-width=\"1.2\">"
-                ));
+                svg.push_str(
+                    "<g fill=\"#ddd\" fill-rule=\"evenodd\" stroke=\"black\" stroke-width=\"1.2\">",
+                );
                 let mut section_path = String::new();
                 for ring in rings.iter() {
                     let mut path = String::new();
@@ -2398,7 +2403,7 @@ fn make_orthographic(
                         }
                     }
                     xs.sort_by(f64::total_cmp);
-                    for pair in xs.chunks_exact(2) {
+                    for pair in xs.as_chunks::<2>().0 {
                         let x0 = pair[0];
                         let x1 = pair[1];
                         let y0 = c - x0;
@@ -2666,7 +2671,11 @@ fn section_runs(
         }
     }
     hits.sort_by(f64::total_cmp);
-    hits.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+    hits.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| (p[0], p[1]))
+        .collect()
 }
 
 #[cfg(test)]
@@ -2965,6 +2974,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cast_possible_truncation)]
     fn circular_hole_dimensions_are_measured_from_mesh_section() {
         let mut mesh = scad_mesh::Mesh::default();
         let n = 64usize;

@@ -14,24 +14,23 @@ const MAX_PARSE_DEPTH: usize = 64;
 const MAX_EXPLICIT_FRAGMENTS: f64 = 100_000.0;
 const ALLOWED_FUNCTIONS: &str = "circle, cone, cos, cyl, sin, sphere, sqrt, tan";
 
-static VOL_RE: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"^\s*//\s*EXPECTED_VOLUME\s*:\s*(\S.*?)\s*$"));
-static TOL_RE: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"^\s*//\s*EXPECTED_(VOLUME|MASS)_TOL\s*:\s*([0-9.]+)\s*%\s*$"));
-static MASS_RE: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(
+pub(crate) static VOL_RE: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"^\s*//\s*EXPECTED_VOLUME\s*:\s*(\S.*?)\s*$"));
+pub(crate) static TOL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    crate::static_regex(r"^\s*//\s*EXPECTED_(VOLUME|MASS)_TOL\s*:\s*([0-9.]+)\s*%\s*$")
+});
+pub(crate) static MASS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    crate::static_regex(
         r"^\s*//\s*EXPECTED_MASS\s*:\s*([0-9]+(?:\.([0-9]+))?)\s*g?\s*@\s*([0-9.]+)\s*(?:g/cm\^?3)?\s*$",
     )
 });
-static TOL_MARKER: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"^//\s*EXPECTED_(VOLUME|MASS)_TOL\b"));
-static VOL_MARKER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^//\s*EXPECTED_VOLUME\b"));
-static MASS_MARKER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^//\s*EXPECTED_MASS\b"));
-static PI_MARKER: LazyLock<Regex> = LazyLock::new(|| pattern(r"\bPI\b"));
-
-fn pattern(source: &str) -> Regex {
-    Regex::new(source).unwrap_or_else(|error| panic!("invalid volume declaration pattern: {error}"))
-}
+pub(crate) static TOL_MARKER: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"^//\s*EXPECTED_(VOLUME|MASS)_TOL\b"));
+pub(crate) static VOL_MARKER: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"^//\s*EXPECTED_VOLUME\b"));
+pub(crate) static MASS_MARKER: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"^//\s*EXPECTED_MASS\b"));
+pub(crate) static PI_MARKER: LazyLock<Regex> = LazyLock::new(|| crate::static_regex(r"\bPI\b"));
 
 fn not_number(segment: &str) -> String {
     format!("'{segment}' is not a number, + - * / ^ ( ), PI or one of {ALLOWED_FUNCTIONS}")
@@ -221,6 +220,7 @@ impl Parser<'_> {
         Ok(lhs)
     }
 
+    #[allow(clippy::cast_possible_truncation)]
     fn call(&self, name: &str, args: &[f64]) -> Result<f64, String> {
         let arity = |valid: &[usize]| {
             valid.contains(&args.len()).then_some(()).ok_or_else(|| {
@@ -344,6 +344,7 @@ fn captured(re: &Regex, line: &str, group: usize) -> Option<String> {
     re.captures(line)?.get(group).map(|m| m.as_str().to_owned())
 }
 
+#[allow(clippy::cast_possible_truncation)]
 pub(super) fn check(source: &str, volume: f64, fn_: f64, fa: f64, fs: f64) -> (Vec<String>, bool) {
     let mut volumes = Vec::new();
     let mut masses = Vec::new();

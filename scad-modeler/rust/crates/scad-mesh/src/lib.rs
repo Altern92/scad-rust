@@ -30,6 +30,7 @@ pub struct Mesh {
 }
 
 /// Write an indexed triangle mesh as binary STL.
+#[allow(clippy::cast_possible_truncation)]
 pub fn write_stl(writer: &mut impl Write, mesh: &Mesh) -> io::Result<()> {
     if u32::try_from(mesh.faces.len()).is_err() {
         return Err(invalid("the mesh exceeds the STL triangle count limit"));
@@ -139,6 +140,7 @@ fn attach_solid(
     Ok(())
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn quantize(value: f64) -> i64 {
     let rounded = (value * 100_000_000.0).round_ties_even();
     // NumPy casts values outside the int64 range to INT64_MIN.

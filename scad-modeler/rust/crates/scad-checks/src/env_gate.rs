@@ -27,13 +27,10 @@ const LIBRARIES: &[(&str, &str)] = &[
 const INSTALL_OPENSCAD: &str =
     "  fix: install OpenSCAD and put it on PATH, or set OPENSCAD=/path/to/openscad";
 
-static LIB_INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^\s*(?:include|use)\s*<\s*([^/>]+)/")
-        .unwrap_or_else(|error| panic!("invalid library include expression: {error}"))
-});
-static BOSL_VERSION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"BOSL_VERSION\s*=\s*\[\s*([0-9]+)\s*,\s*([0-9]+)\s*,\s*([0-9]+)\s*\]")
-        .unwrap_or_else(|error| panic!("invalid BOSL version expression: {error}"))
+pub(crate) static LIB_INCLUDE: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"(?m)^\s*(?:include|use)\s*<\s*([^/>]+)/"));
+pub(crate) static BOSL_VERSION: LazyLock<Regex> = LazyLock::new(|| {
+    crate::static_regex(r"BOSL_VERSION\s*=\s*\[\s*([0-9]+)\s*,\s*([0-9]+)\s*,\s*([0-9]+)\s*\]")
 });
 
 #[derive(Clone, Copy)]

@@ -592,18 +592,9 @@ mod tests {
         assert!(fs::create_dir_all(p.path().join("parts")).is_ok());
         assert!(fs::write(p.path().join("parts/a.scad"), "cube(1);").is_ok());
         assert!(fs::write(p.path().join("joints.json"), r#"{"motion":[1]}"#).is_ok());
-        assert_eq!(
-            evaluate_applies("file_exists:missing,joints.json", p.path()).unwrap_or(false),
-            true
-        );
-        assert_eq!(
-            evaluate_applies("glob_min:1:parts/*.scad", p.path()).unwrap_or(false),
-            true
-        );
-        assert_eq!(
-            evaluate_applies("json_true:joints.json#motion", p.path()).unwrap_or(false),
-            true
-        );
+        assert!(evaluate_applies("file_exists:missing,joints.json", p.path()).unwrap_or(false));
+        assert!(evaluate_applies("glob_min:1:parts/*.scad", p.path()).unwrap_or(false));
+        assert!(evaluate_applies("json_true:joints.json#motion", p.path()).unwrap_or(false));
     }
     #[test]
     fn duplicate_ids_are_usage_manifest_error() {

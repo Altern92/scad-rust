@@ -410,6 +410,7 @@ struct LoadCase {
     explicit_shear: Option<f64>,
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
     let span = minus(case.at, case.support);
     let length = norm(span);
@@ -482,6 +483,7 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
     Ok(report)
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn column(entry: &Value, material: &Value, mesh: &Mesh) -> Result<CaseReport, String> {
     let start = read_vec(entry, "from")?;
     let end = read_vec(entry, "to")?;

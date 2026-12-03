@@ -405,6 +405,7 @@ fn report_bed_contact(mesh: &Mesh, faces: &[Face], up: Point, eps: f64, lines: &
     ));
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn print_bodies(mesh: &Mesh) -> (Vec<Mesh>, Vec<(Mesh, f64)>) {
     let (mut solids, cavities): (Vec<_>, Vec<_>) = mesh
         .split()
@@ -514,6 +515,7 @@ fn inplace_gaps(solids: &[Mesh], near: f64) -> Vec<(f64, usize, usize, Point)> {
     gaps
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn thickest_section(mesh: &Mesh, max_thick: f64) -> Option<(f64, Point, f64)> {
     let [lo, hi] = bounds(mesh)?;
     let extents = sub(hi, lo);
@@ -639,6 +641,7 @@ fn is_cardinal_extrusion(mesh: &Mesh) -> bool {
 /// Approximate whether a cavity core can be reached by a spherical drain of `diameter`.
 /// Grid uncertainty is handled conservatively: routes use the smaller clearance radius,
 /// while a reported trapped core must exceed the larger one.
+#[allow(clippy::cast_possible_truncation)]
 fn restricted_drain(
     mesh: &Mesh,
     diameter: f64,
@@ -850,6 +853,7 @@ pub fn run(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_with_options(
     stl: &Path,
     axis: Point,
@@ -873,6 +877,7 @@ pub fn run_with_options(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_with_assets(
     stl: &Path,
     axis: Point,
@@ -1013,7 +1018,7 @@ pub(crate) fn run_with_assets(
     }
 
     if watertight {
-        let (solids, cavities) = print_bodies(&mesh);
+        let (solids, cavities) = print_bodies(mesh);
         if !cavities.is_empty() {
             let total = cavities.iter().map(|(_, volume)| volume).sum::<f64>();
             let largest = cavities
@@ -1021,10 +1026,10 @@ pub(crate) fn run_with_assets(
                 .map(|(_, volume)| *volume)
                 .fold(0.0, f64::max);
             let mut center = [0.0; 3];
-            if let Some((cavity, _)) = cavities.first() {
-                if let Some([lo, hi]) = bounds(cavity) {
-                    center = scale(add(lo, hi), 0.5);
-                }
+            if let Some((cavity, _)) = cavities.first()
+                && let Some([lo, hi]) = bounds(cavity)
+            {
+                center = scale(add(lo, hi), 0.5);
             }
             let noun = if cavities.len() == 1 {
                 "cavity"
@@ -1102,7 +1107,7 @@ pub(crate) fn run_with_assets(
             }
         }
         if let Some(max_thick) = options.max_thick {
-            match thickest_section(&mesh, max_thick) {
+            match thickest_section(mesh, max_thick) {
                 Some((thick, point, pitch)) => {
                     lines.push(format!("Thick section: max {thick:.2} mm (inscribed ball, voxel {pitch:.2} mm) vs limit {} mm.", max_thick));
                     if thick > max_thick {
@@ -1278,6 +1283,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cast_possible_truncation)]
     fn process_defaults_and_trapped_cavity_detection() {
         assert_eq!(PrintProcess::Fdm.default_gap(), 0.5);
         assert_eq!(PrintProcess::Sla.default_gap(), 0.5);
@@ -1296,6 +1302,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cast_possible_truncation)]
     fn restricted_drain_detects_unreachable_core_and_accepts_open_convex_volume() {
         let outer = cube([0.0; 3], [20.0; 3], false);
         let mut hollow = outer.clone();
