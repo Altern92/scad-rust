@@ -92,7 +92,8 @@ exit-code contract; then release v0.3.0 with JSON output. Everything else waits.
 - [ ] **P85 Motion sweep between samples:** `motion_sweep.rs` checks only sampled angles (`step_deg`, default 2.0).
   Decided fix: conservative step bound with bisection. A rotating vertex moves at most `r_max·Δθ` between samples; if
   the clearance at both samples exceeds the summed bound, no clash is possible in between; otherwise bisect down to a
-  minimum step, then exit 5 with the step needed. No new dependency (not `parry3d` nonlinear casting). Fixtures: a blade
+  minimum step, then exit 5 with the step needed. No new dependency (not `parry3d` nonlinear casting, which does not
+  support every shape pair; an unsupported query must never become PASS). Fixtures: a blade
   thinner than one step → exit 3; bisection reaching the minimum → exit 5.
 - [ ] **P81 Nut against the parts:** nut inside part material or without a seat passes → FAIL.
 - [ ] **P78 Seat obstruction, rotated slab:** obstruction shrinks the inferred width into a PASS; rotated slab read as a
@@ -115,7 +116,8 @@ exit-code contract; then release v0.3.0 with JSON output. Everything else waits.
   checked for part name and numbers (format idea from SimpleCADAPI error messages, no code taken).
 - [ ] **P66 + P76 Validation record v2 and approval status** (one PR with R14's schema): missing hash = error; checker
   version per result; checksum state and human approval shown apart; no human action = "waiting"; changed spec voids
-  approval.
+  approval. Model the record on the in-toto attestation statement (subjects = artefacts with sha256, predicate =
+  checks); the signature proves origin and integrity, not that a check is correct.
 - [ ] **P82 Examples vs joint-overlap rule:** solid pins need `max_overlap_mm3` with a derivation; every example
   validates. Release smoke test.
 - [ ] **N12 One workspace version** `0.3.0`; `install.sh` reads the version from the binary, not the hard-coded
@@ -136,7 +138,7 @@ exit-code contract; then release v0.3.0 with JSON output. Everything else waits.
 | M5 (Feb–Mar) | Accuracy at limits | **N10** `scad_core::tol` + `judge(measured, err, limit)` → PASS/FAIL/INCONCLUSIVE; **P64** mesh-resolution interval (ΔD = D(1 − cos(π/n)) already in `dimensions.rs:351,566`; exit 5 with the `$fn` needed); **P80** vents under 3.5 mm (WARN fdm / FAIL sla, sls); **N9** one `read_input(path, max)` + one `write_atomic`; R13 STEP target | `judge()` used by all dimension gates; `1e-N` literals outside `tol.rs` < 50 (142 today) |
 | M6 (Mar) | Structure by measurement | **R12** `manifold-rust` 1-day spike (Manifold is called only in `scad-mesh/src/boolean.rs`; also compare `boolmesh`); **P84** render cache: unify the existing `behavior.rs:367–430` cache with the `validate` path, take includes from OpenSCAD `-d deps_file`; crate split if gated | `cargo build --timings` before/after attached |
 | M7 (Apr) | Reference enclosure project | parametric electronics enclosure as a GenKit template + `examples/`; one FDM profile as a data file instead of constants in `printability.rs` | the three practical tests of the proposal (§17) implemented as fixtures |
-| M8 (Apr–May) | FEA trust | **N11** FEA check set: cantilever deflection, bar tension, first beam eigenfrequency, mesh convergence | analytical references ≤ 2 % error with convergence evidence |
+| M8 (Apr–May) | FEA trust | **N11** FEA check set: cantilever deflection, bar tension, plate with a hole (stress concentration), thick cylinder under internal pressure (Lamé), first beam eigenfrequency, mesh convergence; method after NASA-STD-7009B (verification, sensitivity, uncertainty) | analytical references ≤ 2 % error with convergence evidence |
 | M9 (May–Jun) | Read-only viewer | `egui` + `wgpu` app that reads JSON + STL and colours FAIL locations; computes nothing | opens a project, shows failures |
 
 ## 4. Gates for anything bigger
@@ -203,6 +205,11 @@ exit-code contract; then release v0.3.0 with JSON output. Everything else waits.
 
 - **P57** Drawings rest: parity with the Python drawing fixtures (the 5 drawing fixtures arrive with N1).
 - **P79** Bevel undercut: WARN when z/cosγ < 2/sin²α (17.1 at 20°); fixture with a 12-tooth bevel.
+- **3MF input:** STL carries no units; 3MF does (the installed OpenSCAD exports 3MF). Consider after R14, with a
+  fixture showing a unit mismatch caught.
+- **Public Mechanical Verification Benchmark:** a set of reference projects (bearing housing, gearbox, four-bar,
+  bolted enclosure, 100-part assembly) for comparing agents, alongside CADGenBench (`huggingface/cadgenbench`,
+  Apache-2.0); ties into the P68 measurement.
 - **P31** Creep / relaxation: dropped from the queue until a cited per-material data source exists (kept in the vision
   note).
 
