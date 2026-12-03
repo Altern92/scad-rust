@@ -269,13 +269,13 @@ fn pair_measure(a: &Mesh, b: &Mesh) -> Result<(f64, bool), String> {
         return Err("intersection volume is not finite".into());
     }
     if hit || volume > 1e-8 {
-        let prediction = norm(sub(ba[1], ba[0])).max(norm(sub(bb[1], bb[0]))) * 2.0;
+        // Only penetration contributes here. A positive prediction also visits separated faces.
         let contact_depth = contact(
             &qa,
             &QueryPose::identity(),
             &qb,
             &QueryPose::identity(),
-            prediction,
+            0.0,
         )
         .map_err(|error| error.to_string())?
         .map(|c| (-c.signed_distance).max(0.0))
