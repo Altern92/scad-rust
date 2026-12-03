@@ -75,12 +75,60 @@ struct Validation<'a> {
     step_directory: Option<PathBuf>,
     step_unavailable: bool,
     pre_rendered: BTreeMap<PathBuf, Result<(Rendered, String), String>>,
+    render_total: usize,
+    render_reused: usize,
+    checker_total: usize,
+    checker_reused: usize,
 }
 
 /// Positioned meshes this validate run rendered from assembly.scad (one file name per line).
 const RENDERED_MANIFEST: &str = ".rendered-by-validate";
 
 impl Validation<'_> {
+    fn cached_checker(
+        &mut self,
+        name: &str,
+        stl: &Path,
+        source: &Path,
+        check: impl FnOnce() -> Outcome,
+    ) -> Outcome {
+        self.checker_total += 1;
+        if env::var("SCAD_NO_CACHE").as_deref() != Ok("1")
+            && let Some(key) = verdict_cache_key(name, stl, source)
+        {
+            let artifact_id = format!("{:x}", Sha256::digest(stl.to_string_lossy().as_bytes()));
+            let cache = self
+                .build
+                .join(".cache")
+                .join("verdict")
+                .join(format!("{name}_{artifact_id}.json"));
+            if let Ok(bytes) = fs::read(&cache)
+                && let Ok(record) = serde_json::from_slice::<Value>(&bytes)
+                && record.get("key").and_then(Value::as_str) == Some(&key)
+                && let Some(outcome) = outcome_from_json(record.get("outcome"))
+            {
+                self.checker_reused += 1;
+                let display = stl.strip_prefix(self.project).unwrap_or(stl);
+                self.output.lines.push(format!(
+                    "VERDICT CACHED: {name}.py on {}",
+                    display.display()
+                ));
+                return outcome;
+            }
+            let outcome = check();
+            if let Ok(value) =
+                serde_json::to_vec(&json!({"key": key, "outcome": outcome_to_json(&outcome)}))
+            {
+                if let Some(parent) = cache.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(cache, value);
+            }
+            return outcome;
+        }
+        check()
+    }
+
     fn announce(&mut self, check: &str, status: Status, detail: &str) {
         let label = status.label();
         self.coverage[status as usize] += 1;
@@ -146,6 +194,7 @@ impl Validation<'_> {
         defines: &[String],
         rewrite_preflight: bool,
     ) -> Rendered {
+        self.render_total += 1;
         let native_defines;
         let defines = if let Some(directory) = &self.step_directory {
             let path = directory.to_string_lossy().replace('\\', "/");
@@ -174,6 +223,18 @@ impl Validation<'_> {
         });
         match result {
             Ok((rendered, log)) => {
+                let cached = log.starts_with("\u{0}CACHE_HIT\n");
+                let log = log.strip_prefix("\u{0}CACHE_HIT\n").unwrap_or(&log);
+                if cached {
+                    self.render_reused += 1;
+                    let display = destination
+                        .strip_prefix(self.project)
+                        .unwrap_or(destination);
+                    self.output.lines.push(format!(
+                        "CACHED: {} (inputs unchanged since its last render)",
+                        display.display()
+                    ));
+                }
                 self.output.lines.extend(
                     log.lines()
                         .filter(|line| show_render_line(line))
@@ -397,10 +458,12 @@ impl Validation<'_> {
             .flatten();
         let shared = mesh.as_deref();
         if !assembly {
-            let connectivity = shared.map_or_else(
-                || check_connectivity::run(&stl, source),
-                |mesh| check_connectivity::run_with_mesh(&stl, source, mesh),
-            );
+            let connectivity = self.cached_checker("check_connectivity", &stl, source, || {
+                shared.map_or_else(
+                    || check_connectivity::run(&stl, source),
+                    |mesh| check_connectivity::run_with_mesh(&stl, source, mesh),
+                )
+            });
             checks[0] = checks[0].max(self.absorb(connectivity, Status::Fail));
             for (required, exemption) in [
                 ("EXPECTED_BBOX", "NO_BBOX"),
@@ -418,30 +481,48 @@ impl Validation<'_> {
         }
         let checks_for_source: [Option<Outcome>; 6] = [
             has_dimensions.then(|| {
-                shared.map_or_else(
-                    || dimensions::run(&stl, source, None, None, None, None, None, 0.005),
-                    |mesh| {
-                        dimensions::run_with_mesh(
-                            &stl, source, None, None, None, None, None, 0.005, mesh,
-                        )
-                    },
-                )
+                self.cached_checker("check_dimensions", &stl, source, || {
+                    shared.map_or_else(
+                        || dimensions::run(&stl, source, None, None, None, None, None, 0.005),
+                        |mesh| {
+                            dimensions::run_with_mesh(
+                                &stl, source, None, None, None, None, None, 0.005, mesh,
+                            )
+                        },
+                    )
+                })
             }),
             has_features.then(|| {
-                shared.map_or_else(
-                    || check_features::run(&stl, source, 0.05),
-                    |mesh| check_features::run_with_mesh(&stl, source, 0.05, mesh),
-                )
+                self.cached_checker("check_features", &stl, source, || {
+                    shared.map_or_else(
+                        || check_features::run(&stl, source, 0.05),
+                        |mesh| check_features::run_with_mesh(&stl, source, 0.05, mesh),
+                    )
+                })
             }),
             has_topology.then(|| {
-                shared.map_or_else(
-                    || check_topology::run(&stl, source),
-                    |mesh| check_topology::run_with_mesh(&stl, source, mesh),
-                )
+                self.cached_checker("check_topology", &stl, source, || {
+                    shared.map_or_else(
+                        || check_topology::run(&stl, source),
+                        |mesh| check_topology::run_with_mesh(&stl, source, mesh),
+                    )
+                })
             }),
-            marker(&text, "SENSITIVE_TO").then(|| check_sensitivity::run(source, &stl)),
-            marker(&text, "PROPORTION").then(|| check_proportions::run(source, &stl)),
-            marker(&text, "SILHOUETTE").then(|| check_silhouette::run(source, &stl)),
+            marker(&text, "SENSITIVE_TO").then(|| {
+                self.cached_checker("check_sensitivity", &stl, source, || {
+                    check_sensitivity::run(source, &stl)
+                })
+            }),
+            marker(&text, "PROPORTION").then(|| {
+                self.cached_checker("check_proportions", &stl, source, || {
+                    check_proportions::run(source, &stl)
+                })
+            }),
+            marker(&text, "SILHOUETTE").then(|| {
+                self.cached_checker("check_silhouette", &stl, source, || {
+                    check_silhouette::run(source, &stl)
+                })
+            }),
         ];
         for (index, outcome) in checks_for_source.into_iter().enumerate() {
             if let Some(outcome) = outcome {
@@ -1023,6 +1104,14 @@ impl Validation<'_> {
         }
         let [skip, pass, advisory, inconclusive, fail] = self.coverage;
         self.output.lines.push(format!("COVERAGE: {pass} passed, {fail} failed, {skip} not-applicable, {inconclusive} inconclusive, {advisory} advisory ({} checks reported{suffix}).", pass + fail + skip + inconclusive + advisory));
+        self.output.lines.push(format!(
+            "render: {} of {} renders reused from cache (SCAD_NO_CACHE=1 renders all)",
+            self.render_reused, self.render_total
+        ));
+        self.output.lines.push(format!(
+            "checks: {} of {} per-part verdicts reused from cache (SCAD_NO_CACHE=1 reruns all)",
+            self.checker_reused, self.checker_total
+        ));
         self.output
             .lines
             .push("NEXT: scad-check check-rules --project-dir .".into());
@@ -1203,6 +1292,31 @@ fn render(
     defines: &[String],
     rewrite_preflight: bool,
 ) -> io::Result<(Rendered, String)> {
+    let cache_enabled = env::var("SCAD_NO_CACHE").as_deref() != Ok("1");
+    let cache_file = dest
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(".cache")
+        .join(dest.file_name().unwrap_or_default());
+    let cache_key = render_cache_key(project, source, backend, defines);
+    if cache_enabled
+        && let Some(key) = cache_key.as_deref()
+        && let Ok(saved) = fs::read_to_string(&cache_file)
+    {
+        let mut lines = saved.lines();
+        if lines.next() == Some(key)
+            && fs::read(dest).ok().is_some_and(|bytes| {
+                let digest = format!("{:x}", Sha256::digest(bytes));
+                lines.next() == Some(digest.as_str())
+            })
+        {
+            let saved_log =
+                fs::read_to_string(cache_file.with_extension("log")).unwrap_or_default();
+            if fs::metadata(dest).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
+                return Ok((Rendered::Geometry, format!("\u{0}CACHE_HIT\n{saved_log}")));
+            }
+        }
+    }
     let mut alias = crate::windows_project_alias::ProjectAlias::new(project)?;
     let mapped_source = alias.map(source);
     let rewritten_source = if rewrite_preflight && alias.active() {
@@ -1259,6 +1373,17 @@ fn render(
             let _ = fs::remove_file(&staged);
             return Err(error);
         }
+        if cache_enabled && let Some(key) = cache_key {
+            if let Some(parent) = cache_file.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Ok(bytes) = fs::read(dest) {
+                let record = format!("{key}\n{:x}\n", Sha256::digest(bytes));
+                if fs::write(&cache_file, record).is_ok() {
+                    let _ = fs::write(cache_file.with_extension("log"), &log);
+                }
+            }
+        }
         return Ok((Rendered::Geometry, log));
     }
     let _ = fs::remove_file(&staged);
@@ -1269,6 +1394,292 @@ fn render(
         Rendered::Failure
     };
     Ok((status, log))
+}
+
+fn render_cache_key(
+    project: &Path,
+    source: &Path,
+    backend: &str,
+    defines: &[String],
+) -> Option<String> {
+    let version = Command::new(crate::process::openscad())
+        .arg("--version")
+        .output()
+        .ok()?;
+    render_cache_key_for_version(
+        project,
+        source,
+        backend,
+        defines,
+        &[version.stdout, version.stderr].concat(),
+    )
+}
+
+fn render_cache_key_for_version(
+    project: &Path,
+    source: &Path,
+    backend: &str,
+    defines: &[String],
+    version: &[u8],
+) -> Option<String> {
+    fn walk(path: &Path, seen: &mut BTreeSet<PathBuf>, hash: &mut Sha256) -> Option<()> {
+        let path = fs::canonicalize(path).ok()?;
+        if !seen.insert(path.clone()) {
+            return Some(());
+        }
+        let bytes = fs::read(&path).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        if has_dynamic_render_input(&text) {
+            return None;
+        }
+        hash.update(path.to_string_lossy().as_bytes());
+        hash.update(&bytes);
+        let include = Regex::new(r"(?m)^\s*(?:include|use)\s*<([^>]+)>").ok()?;
+        for capture in include.captures_iter(&text) {
+            let child = path.parent()?.join(capture.get(1)?.as_str());
+            walk(&child, seen, hash)?;
+        }
+        Some(())
+    }
+    let mut hash = Sha256::new();
+    walk(source, &mut BTreeSet::new(), &mut hash)?;
+    hash.update(backend.as_bytes());
+    for define in defines {
+        hash.update(define.as_bytes());
+    }
+    for name in [
+        "OPENSCAD_VERSION",
+        "OPENSCAD",
+        "OPENSCADPATH",
+        "OPENSCAD_FONT_PATH",
+    ] {
+        hash.update(name.as_bytes());
+        hash.update(env::var(name).unwrap_or_default().as_bytes());
+    }
+    hash.update(version);
+    let _ = project;
+    Some(format!("{:x}", hash.finalize()))
+}
+
+fn verdict_cache_key(name: &str, stl: &Path, source: &Path) -> Option<String> {
+    let mut hash = Sha256::new();
+    hash.update(name.as_bytes());
+    hash.update(fs::read(stl).ok()?);
+    fn source_hash(path: &Path, seen: &mut BTreeSet<PathBuf>, hash: &mut Sha256) -> Option<()> {
+        let canonical = fs::canonicalize(path).ok()?;
+        if !seen.insert(canonical.clone()) {
+            return Some(());
+        }
+        let bytes = fs::read(&canonical).ok()?;
+        hash.update(canonical.to_string_lossy().as_bytes());
+        hash.update(&bytes);
+        let text = String::from_utf8_lossy(&bytes);
+        let re = Regex::new(r"(?m)^\s*(?:include|use)\s*<([^>]+)>").ok()?;
+        for capture in re.captures_iter(&text) {
+            source_hash(
+                &canonical.parent()?.join(capture.get(1)?.as_str()),
+                seen,
+                hash,
+            )?;
+        }
+        Some(())
+    }
+    source_hash(source, &mut BTreeSet::new(), &mut hash)?;
+    hash.update(env!("CARGO_PKG_VERSION").as_bytes());
+    fn hash_code(path: &Path, hash: &mut Sha256) -> Option<()> {
+        for entry in fs::read_dir(path).ok()? {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            if path.is_dir() {
+                hash_code(&path, hash)?;
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                hash.update(
+                    path.strip_prefix(env!("CARGO_MANIFEST_DIR"))
+                        .ok()?
+                        .to_string_lossy()
+                        .as_bytes(),
+                );
+                hash.update(fs::read(path).ok()?);
+            }
+        }
+        Some(())
+    }
+    hash_code(
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
+        &mut hash,
+    )?;
+    Some(format!("{:x}", hash.finalize()))
+}
+
+fn outcome_to_json(outcome: &Outcome) -> Value {
+    let verdict = match &outcome.verdict {
+        Verdict::Pass => json!(["pass", ""]),
+        Verdict::Fail => json!(["fail", ""]),
+        Verdict::Degraded(v) => json!(["degraded", v]),
+        Verdict::Inconclusive(v) => json!(["inconclusive", v]),
+        Verdict::NotApplicable(v) => json!(["not_applicable", v]),
+        Verdict::Usage(v) => json!(["usage", v]),
+    };
+    json!({"verdict": verdict, "lines": outcome.lines, "stderr": outcome.stderr_lines, "json": outcome.json})
+}
+
+fn outcome_from_json(value: Option<&Value>) -> Option<Outcome> {
+    let value = value?;
+    let parts = value.get("verdict")?.as_array()?;
+    let kind = parts.first()?.as_str()?;
+    let detail = parts.get(1)?.as_str()?.to_owned();
+    let verdict = match kind {
+        "pass" => Verdict::Pass,
+        "fail" => Verdict::Fail,
+        "degraded" => Verdict::Degraded(detail),
+        "inconclusive" => Verdict::Inconclusive(detail),
+        "not_applicable" => Verdict::NotApplicable(detail),
+        "usage" => Verdict::Usage(detail),
+        _ => return None,
+    };
+    Some(Outcome {
+        verdict,
+        lines: value
+            .get("lines")?
+            .as_array()?
+            .iter()
+            .map(|line| line.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?,
+        stderr_lines: value
+            .get("stderr")?
+            .as_array()?
+            .iter()
+            .map(|line| line.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?,
+        json: match value.get("json")? {
+            Value::Null => None,
+            other => Some(other.clone()),
+        },
+    })
+}
+
+fn has_dynamic_render_input(text: &str) -> bool {
+    ["rands", "text", "textmetrics", "import", "surface"]
+        .iter()
+        .any(|name| Regex::new(&format!(r"\b{name}\s*\(")).is_ok_and(|regex| regex.is_match(text)))
+}
+
+#[cfg(test)]
+#[allow(clippy::items_after_test_module)]
+mod render_cache_tests {
+    use super::{
+        has_dynamic_render_input, outcome_from_json, outcome_to_json, render_cache_key_for_version,
+        verdict_cache_key,
+    };
+    use scad_core::{Outcome, Verdict};
+    use std::fs;
+
+    #[test]
+    fn dynamic_openscad_inputs_disable_render_caching() {
+        for expression in [
+            "rands(1, 2, 3)",
+            "text(\"X\")",
+            "textmetrics(\"X\")",
+            "import(\"mesh.stl\")",
+            "surface(\"heightmap.dat\")",
+        ] {
+            assert!(has_dynamic_render_input(expression), "{expression}");
+        }
+        assert!(!has_dynamic_render_input("cube(10);"));
+    }
+
+    #[test]
+    fn cached_checker_outcome_round_trips_all_output_fields() {
+        let expected = Outcome::new(Verdict::Inconclusive("gauge".into()), vec!["line".into()])
+            .with_stderr(vec!["detail".into()]);
+        let encoded = outcome_to_json(&expected);
+        assert_eq!(outcome_from_json(Some(&encoded)), Some(expected));
+    }
+
+    #[test]
+    fn render_key_tracks_defines_dependencies_and_version() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = std::env::temp_dir().join(format!("render-key-{}", std::process::id()));
+        fs::create_dir_all(&root)?;
+        let source = root.join("model.scad");
+        let include = root.join("dims.scad");
+        fs::write(&source, "include <dims.scad>\ncube(W);\n")?;
+        fs::write(&include, "W=10;\n")?;
+        let key = render_cache_key_for_version(
+            &root,
+            &source,
+            "Manifold",
+            &["W=10".into()],
+            b"OpenSCAD test",
+        )
+        .ok_or("key was unexpectedly unavailable")?;
+        let define_change = render_cache_key_for_version(
+            &root,
+            &source,
+            "Manifold",
+            &["W=11".into()],
+            b"OpenSCAD test",
+        )
+        .ok_or("key was unexpectedly unavailable")?;
+        let version_change = render_cache_key_for_version(
+            &root,
+            &source,
+            "Manifold",
+            &["W=10".into()],
+            b"OpenSCAD next",
+        )
+        .ok_or("key was unexpectedly unavailable")?;
+        assert_ne!(key, define_change);
+        assert_ne!(key, version_change);
+        fs::write(&include, "W=12;\n")?;
+        let dependency_change = render_cache_key_for_version(
+            &root,
+            &source,
+            "Manifold",
+            &["W=10".into()],
+            b"OpenSCAD test",
+        )
+        .ok_or("key was unexpectedly unavailable")?;
+        assert_ne!(key, dependency_change);
+        fs::write(&include, "W=rands(1,2,3)[0];\n")?;
+        assert!(
+            render_cache_key_for_version(
+                &root,
+                &source,
+                "Manifold",
+                &["W=10".into()],
+                b"OpenSCAD test",
+            )
+            .is_none()
+        );
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn verdict_key_tracks_mesh_and_scad_dependencies() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("verdict-key-{}", std::process::id()));
+        fs::create_dir_all(&root)?;
+        let source = root.join("part.scad");
+        let include = root.join("dims.scad");
+        let stl = root.join("part.stl");
+        fs::write(&source, "include <dims.scad>\ncube(W);\n")?;
+        fs::write(&include, "W=10;\n")?;
+        fs::write(&stl, b"mesh one")?;
+        let first =
+            verdict_cache_key("check_dimensions", &stl, &source).ok_or("missing initial key")?;
+        fs::write(&include, "W=11;\n")?;
+        let second =
+            verdict_cache_key("check_dimensions", &stl, &source).ok_or("missing dependency key")?;
+        assert_ne!(first, second);
+        fs::write(&include, "W=10;\n")?;
+        fs::write(&stl, b"mesh two")?;
+        let third =
+            verdict_cache_key("check_dimensions", &stl, &source).ok_or("missing mesh key")?;
+        assert_ne!(first, third);
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
 }
 
 fn env_string(name: &str, fallback: &str) -> String {
@@ -1622,6 +2033,10 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         step_directory: None,
         step_unavailable: false,
         pre_rendered: BTreeMap::new(),
+        render_total: 0,
+        render_reused: 0,
+        checker_total: 0,
+        checker_reused: 0,
     };
     let parts = files(&project.join("parts"), "scad");
     let chosen = if let Some(target) = target {
