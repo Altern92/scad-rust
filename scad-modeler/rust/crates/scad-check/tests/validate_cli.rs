@@ -83,6 +83,7 @@ fn single_receipt_records_only_the_target_and_its_includes() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("CHECK_RESULT dimensions=PASS"), "{stdout}");
+    assert!(stdout.contains("CHECK_RESULT step=SKIP"), "{stdout}");
     let receipt = project.read_receipt();
     let mut keys: Vec<_> = receipt["sources"]
         .as_object()
@@ -839,7 +840,8 @@ fn bore_diameter_rejects_an_obstruction_between_probe_rays() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(3), "{stdout}");
     assert!(
-        stdout.contains("material intrudes into the declared diameter 10 between the probe rays"),
+        stdout.contains("3D gauge of declared diameter 10 mm intersects")
+            && stdout.contains("mm^3 of material between the probe rays"),
         "{stdout}"
     );
 }

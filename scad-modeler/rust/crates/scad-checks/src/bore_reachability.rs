@@ -472,6 +472,16 @@ pub(crate) fn wall_intrudes(
     length: f64,
     radius: f64,
 ) -> Result<bool, String> {
+    gauge_intrusion_volume(mesh, start, direction, length, radius).map(|volume| volume.is_some())
+}
+
+pub(crate) fn gauge_intrusion_volume(
+    mesh: &Mesh,
+    start: Point,
+    direction: Point,
+    length: f64,
+    radius: f64,
+) -> Result<Option<f64>, String> {
     if !length.is_finite()
         || length <= 0.0
         || !radius.is_finite()
@@ -487,7 +497,7 @@ pub(crate) fn wall_intrudes(
     if !volume.is_finite() {
         return Err("non-finite 3D gauge overlap volume".into());
     }
-    Ok(volume > GAUGE_OVERLAP_THRESHOLD_MM3)
+    Ok((volume > GAUGE_OVERLAP_THRESHOLD_MM3).then_some(volume))
 }
 
 fn infer_seat_diameter(
@@ -703,14 +713,14 @@ pub(crate) fn run_with_assets(
                             continue;
                         }
                         Ok(false) => {
-                            let intrudes = match wall_intrudes(
+                            let intrusion = match gauge_intrusion_volume(
                                 mesh,
                                 bore.start,
                                 direction,
                                 length,
                                 radius - 0.01,
                             ) {
-                                Ok(intrudes) => intrudes,
+                                Ok(volume) => volume,
                                 Err(error) => {
                                     return Outcome::new(
                                         Verdict::Inconclusive("gauge".into()),
@@ -720,12 +730,13 @@ pub(crate) fn run_with_assets(
                                     );
                                 }
                             };
-                            if intrudes {
+                            if let Some(volume) = intrusion {
                                 failures.push(format!(
-                                "BLOCKED: '{name}' in {} -- material intrudes into the {} diameter {} between the probe rays (3D gauge)",
+                                "BLOCKED: '{name}' in {} -- 3D gauge of {} diameter {} mm intersects {} mm^3 of material between the probe rays",
                                 stl_path.file_name().and_then(|value| value.to_str()).unwrap_or_default(),
                                 if bore.diameter.is_some() { "declared" } else { "inferred seat" },
-                                python_g(diameter)
+                                python_g(diameter),
+                                crate::scad_render::significant(volume, 6)
                             ));
                                 continue;
                             }

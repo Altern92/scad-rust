@@ -438,6 +438,8 @@ fn evaluate_pairs(
     let mut failures = Vec::new();
     let mut notes = Vec::new();
     let mut degraded = false;
+    let mut exact_pairs = 0;
+    let mut far_pairs = 0;
     let reach = min_clearance.max(touch_tolerance).max(near_miss_tolerance) + 1e-6;
     for left in 0..parts.len() {
         for right in (left + 1)..parts.len() {
@@ -446,6 +448,7 @@ fn evaluate_pairs(
             let declaration = match_contact(contacts, &a.path, &b.path);
             let gap = bounds_gap(a, b);
             if declaration.is_none() && gap.is_some_and(|gap| gap > reach) {
+                far_pairs += 1;
                 continue;
             }
             let label = make_label(&a.path, &b.path);
@@ -638,6 +641,7 @@ fn evaluate_pairs(
                 }
                 continue;
             }
+            exact_pairs += 1;
             match distance(&a.query, &identity, &b.query, &identity) {
                 Ok(distance) if distance <= touch_tolerance => {
                     let distance = if distance == 0.0 && hit.is_some() { -0.0 } else { distance };
@@ -660,6 +664,10 @@ fn evaluate_pairs(
             }
         }
     }
+    notes.push(format!(
+        "pairs: {exact_pairs} of {} clear pairs distance-tested exactly (the rest have bounding boxes more than {reach:.3} mm apart)",
+        exact_pairs + far_pairs
+    ));
     (failures, notes, degraded)
 }
 

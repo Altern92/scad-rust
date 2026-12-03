@@ -1137,6 +1137,10 @@ mod tests {
         assert_eq!(faces, 6);
         assert!(proven);
         let source = fs::read_to_string(&path)?;
+        let filename = path.file_name().unwrap().to_str().unwrap();
+        let header = source.split_once("ENDSEC;").unwrap().0;
+        assert!(header.contains(&format!("'{filename}'")), "{header}");
+        assert!(header.contains("'scad-check step export'"), "{header}");
         let exchange = ruststep::parser::parse(&source)
             .map_err(|error| io::Error::other(error.to_string()))?;
         let data = exchange.data.first().ok_or_else(|| {

@@ -408,7 +408,7 @@ fn measure_fit(
                     "INCONCLUSIVE: {tag}: cannot measure seat gauge on a non-watertight mesh"
                 ));
             }
-            let gauge_blocked = crate::bore_reachability::wall_intrudes(
+            let intrusion = crate::bore_reachability::gauge_intrusion_volume(
                 &hole.mesh,
                 gauge_start,
                 ax,
@@ -416,8 +416,9 @@ fn measure_fit(
                 (hd - 0.1) / 2.0,
             )
             .map_err(|error| format!("INCONCLUSIVE: {tag}: cannot measure seat gauge: {error}"))?;
-            if gauge_blocked {
-                fails.push(format!("{tag}: seat gauge intersects material within {hn} over {depth} mm -- Hint: remove the obstruction inside the bearing seat"));
+            if let Some(volume) = intrusion {
+                let volume = crate::scad_render::significant(volume, 6);
+                fails.push(format!("{tag}: seat gauge intersects {volume} mm^3 of material in {hn} over {depth} mm -- Hint: remove the obstruction inside the bearing seat"));
                 return Ok((fails, oks));
             }
             oks.push(format!("{tag}: seat {seat:.1} mm >= seat_depth_mm {want}"));

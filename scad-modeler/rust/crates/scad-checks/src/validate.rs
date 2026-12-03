@@ -1598,9 +1598,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
             stls.extend(mesh);
         }
     }
-    if step_status != Status::Skip {
-        run.announce("step", step_status, "");
-    }
+    run.announce("step", step_status, "");
     run.step_unavailable = step_status > Status::Pass;
     render_failed |= run.step_unavailable;
     if all {
