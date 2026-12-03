@@ -12,4 +12,8 @@ else:
     pd, hd = float(sys.argv[2]), float(sys.argv[3])
     peg = trimesh.creation.cylinder(radius=pd / 2, height=20, sections=192); peg.apply_translation([0, 0, 10])
     bore = trimesh.creation.cylinder(radius=hd / 2, height=12, sections=192); bore.apply_translation([0, 0, 10])
-    put("peg", peg); put("plate", trimesh.boolean.difference([box([30, 30, 10], [0, 0, 10]), bore], engine="manifold"))
+    put("peg", peg)
+    if sys.argv[4:] == ["solid"]:
+        put("plate", bore.apply_scale([1, 1, 10 / 12]))
+    else:
+        put("plate", trimesh.boolean.difference([box([30, 30, 10], [0, 0, 10]), bore], engine="manifold"))

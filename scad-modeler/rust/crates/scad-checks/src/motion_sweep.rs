@@ -249,7 +249,7 @@ fn overlap(a: [[f64; 3]; 2], b: [[f64; 3]; 2]) -> bool {
 
 fn pair_measure(a: &Mesh, b: &Mesh) -> Result<(f64, bool), String> {
     let (Some(ba), Some(bb)) = (aabb(a), aabb(b)) else {
-        return Ok((f64::INFINITY, false));
+        return Err("cannot measure bounds for an empty mesh".into());
     };
     if !overlap(ba, bb) {
         let qa = query(a)?;
@@ -258,15 +258,17 @@ fn pair_measure(a: &Mesh, b: &Mesh) -> Result<(f64, bool), String> {
             .map(|d| (d, false))
             .map_err(|e| e.to_string());
     }
-    let inter = boolean::intersection(a, b).ok();
+    let inter =
+        boolean::intersection(a, b).map_err(|error| format!("cannot measure overlap: {error}"))?;
     let qa = query(a)?;
     let qb = query(b)?;
     let hit = intersects(&qa, &QueryPose::identity(), &qb, &QueryPose::identity())
         .map_err(|e| e.to_string())?;
-    let solid_intersection = inter
-        .as_ref()
-        .filter(|mesh| !mesh.faces.is_empty() && mesh.metrics().volume.abs() > 1e-8);
-    if hit || solid_intersection.is_some() {
+    let volume = inter.metrics().volume.abs();
+    if !volume.is_finite() {
+        return Err("intersection volume is not finite".into());
+    }
+    if hit || volume > 1e-8 {
         let prediction = norm(sub(ba[1], ba[0])).max(norm(sub(bb[1], bb[0]))) * 2.0;
         let contact_depth = contact(
             &qa,
@@ -275,12 +277,12 @@ fn pair_measure(a: &Mesh, b: &Mesh) -> Result<(f64, bool), String> {
             &QueryPose::identity(),
             prediction,
         )
-        .ok()
-        .flatten()
+        .map_err(|error| error.to_string())?
         .map(|c| (-c.signed_distance).max(0.0))
         .filter(|depth| *depth > 0.0);
-        let depth =
-            crate::collisions::bounded_depth(contact_depth, inter.as_ref(), a, b).unwrap_or(0.0);
+        let depth = crate::collisions::bounded_depth(contact_depth, Some(&inter), a, b)
+            .filter(|depth| depth.is_finite())
+            .ok_or("cannot measure penetration depth")?;
         return Ok((depth, true));
     }
     distance(&qa, &QueryPose::identity(), &qb, &QueryPose::identity())
@@ -932,7 +934,9 @@ fn evaluate(
     for (pi, p) in pairs.iter().enumerate() {
         let a = transforms.get(&p.a).unwrap_or(&parts[p.a].mesh);
         let b = transforms.get(&p.b).unwrap_or(&parts[p.b].mesh);
-        let (d, hit) = pair_measure(a, b)?;
+        let (d, hit) = pair_measure(a, b).map_err(|error| {
+            format!("{} <-> {}: {error}", base(&parts[p.a].path), base(&parts[p.b].path))
+        })?;
         if hit {
             if p.allow.is_some_and(|allowed| d <= allowed) {
                 let m = 0.0 - p.required;
@@ -959,6 +963,17 @@ fn evaluate(
     Ok((worst, wp, clashes))
 }
 
+enum SweepError {
+    Usage(String),
+    Geometry(String),
+}
+
+impl From<String> for SweepError {
+    fn from(error: String) -> Self {
+        Self::Usage(error)
+    }
+}
+
 fn run_one(
     m: &Value,
     parts: &[Part],
@@ -966,7 +981,7 @@ fn run_one(
     contacts: &[Value],
     override_step: Option<f64>,
     lines: &mut Vec<String>,
-) -> Result<Value, String> {
+) -> Result<Value, SweepError> {
     let id = string(m.get("id"), "motion");
     let drivers = m
         .get("drivers")
@@ -1038,7 +1053,8 @@ fn run_one(
         return Err(format!(
             "ERROR: motion '{id}': step_deg must be > 0 (got {})",
             py_num(step)
-        ));
+        )
+        .into());
     }
     let stops = m.get("stops");
     if let Some(s) = stops {
@@ -1052,7 +1068,8 @@ fn run_one(
         {
             return Err(format!(
                 "ERROR: motion '{id}': stops needs \"ends\" from [\"low\",\"high\"] and \"within_deg\" > 0 (got {s})"
-            ));
+            )
+            .into());
         }
     }
     if let Some(period) = periodicity(m).filter(|p| *p < hi - lo) {
@@ -1077,8 +1094,9 @@ fn run_one(
             .map(|(d, i)| transform(&parts[*i].mesh, d, t).map(|mesh| (*i, mesh)))
             .collect()
     };
-    let sample = |t: f64| -> Result<(f64, Option<usize>, Vec<usize>), String> {
+    let sample = |t: f64| -> Result<_, SweepError> {
         evaluate(parts, &pairs, &make_transforms(t)?)
+            .map_err(|error| SweepError::Geometry(format!("motion '{id}' at t={t:.2}: {error}")))
     };
     let mut results = Vec::new();
     for i in 0..steps {
@@ -1104,7 +1122,7 @@ fn run_one(
     }
     results.sort_by(|a, b| a.0.total_cmp(&b.0));
     let Some(worst) = results.iter().min_by(|a, b| a.1.total_cmp(&b.1)) else {
-        return Err(format!("ERROR: motion '{id}' produced no sweep samples"));
+        return Err(format!("ERROR: motion '{id}' produced no sweep samples").into());
     };
     let clashes: Vec<_> = results.iter().filter(|r| !r.3.is_empty()).collect();
     let violations: Vec<_> = results
@@ -1334,25 +1352,37 @@ pub fn run(
         parts.len()
     ));
     let mut outs = Vec::new();
+    let mut failed = false;
+    let mut unverified = false;
     for m in &motions {
         match run_one(m, &parts, stls, &contacts, step_override, &mut lines) {
-            Ok(o) => outs.push(o),
-            Err(e) => return usage(e),
+            Ok(out) => {
+                failed |= out["pass"] == false;
+                outs.push(out);
+            }
+            Err(SweepError::Usage(error)) => return usage(error),
+            Err(SweepError::Geometry(error)) => {
+                unverified = true;
+                lines.push(format!("  INCONCLUSIVE: {error}"));
+                outs.push(json!({
+                    "id": m.get("id"), "pass": false, "status": "INCONCLUSIVE", "reason": error,
+                }));
+            }
         }
     }
-    let all = outs
-        .iter()
-        .all(|o| o.get("pass").and_then(Value::as_bool) == Some(true));
     if let Some(path) = json_output {
-        let value = json!({"motions":outs,"pass":all});
+        let value = json!({"motions":outs,"pass":!failed && !unverified && !degraded});
         if let Err(e) = fs::write(path, serde_json::to_vec_pretty(&value).unwrap_or_default()) {
             return usage(format!("ERROR: cannot write {}: {e}", path.display()));
         }
     }
-    if !all {
+    if failed {
         lines.push("\nFix at the source -- centre distance, backlash, or a layout position. Do not widen min_clearance_mm to make this pass.".into());
         lines.push("Sampling caveat: a clash narrower than the step can be missed; lower --step-deg before concluding a design is clear.".into());
         return fail(lines);
+    }
+    if unverified {
+        return Outcome::new(Verdict::Degraded("mesh-query-unreliable".into()), lines);
     }
     if degraded {
         lines.push(

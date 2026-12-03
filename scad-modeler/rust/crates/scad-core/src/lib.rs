@@ -10,6 +10,8 @@ pub enum Verdict {
     Fail,
     Degraded(String),
     Inconclusive(String),
+    /// The check's subject is absent or not declared, so no assessment applies.
+    NotApplicable(String),
     Usage(String),
 }
 
@@ -62,7 +64,30 @@ impl ExitMap {
                 .iter()
                 .find_map(|(name, code)| (*name == reason).then_some(*code))
                 .unwrap_or(self.fail),
+            Verdict::NotApplicable(reason) => self
+                .extra
+                .iter()
+                .find_map(|(name, code)| (*name == reason).then_some(*code))
+                .unwrap_or(self.fail),
             Verdict::Usage(_) => self.usage,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExitMap, Verdict};
+
+    #[test]
+    fn not_applicable_uses_the_command_specific_extra_code() {
+        let map = ExitMap {
+            pass: 0,
+            fail: 3,
+            degraded: None,
+            usage: 4,
+            extra: &[("none", 0)],
+        };
+        assert_eq!(map.code_for(&Verdict::NotApplicable("none".into())), 0);
+        assert_eq!(map.code_for(&Verdict::NotApplicable("unknown".into())), 3);
     }
 }

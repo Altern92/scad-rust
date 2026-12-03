@@ -19,6 +19,13 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     extra: &[],
 };
 
+/// Old single-part runs could replace source hashes in a full validation receipt.
+pub fn assembly_refresh_required(record: &Value) -> bool {
+    record["mode"] == "--all"
+        && (record["assembly_refresh_required"] == true
+            || (record["last_single"].is_object() && !record["last_single"]["sources"].is_object()))
+}
+
 fn key_path() -> io::Result<PathBuf> {
     let home = || {
         env::home_dir().ok_or_else(|| {

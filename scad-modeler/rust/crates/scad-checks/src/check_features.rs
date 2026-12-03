@@ -17,10 +17,10 @@ fn general_six(value: f64) -> String {
 
 pub const EXIT_MAP: ExitMap = ExitMap {
     pass: 0,
-    fail: 1,
+    fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[],
+    extra: &[("none", 0)],
 };
 
 static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
@@ -66,6 +66,25 @@ impl Hole {
     }
 }
 
+pub(crate) fn containing_contour(
+    loops: &[Ring],
+    probe: [f64; 2],
+) -> Result<(&Ring, usize), &'static str> {
+    let polygon = loops
+        .iter()
+        .filter(|ring| ring.contains(probe))
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .ok_or("no closed contour encloses that point -- check the coordinates and that the axis is right")?;
+    let representative = polygon
+        .interior_point()
+        .ok_or("the section produced no closed contours")?;
+    let depth = loops
+        .iter()
+        .filter(|ring| ring.area() > polygon.area() && ring.contains(representative))
+        .count();
+    Ok((polygon, depth))
+}
+
 fn measure(mesh: &Mesh, hole: &Hole) -> Result<[f64; 3], &'static str> {
     let mut normal = [0.0; 3];
     normal[hole.axis] = 1.0;
@@ -93,15 +112,7 @@ fn measure(mesh: &Mesh, hole: &Hole) -> Result<[f64; 3], &'static str> {
         return Err("the section produced no closed contours");
     }
     let probe = [hole.xyz[axis[0]], hole.xyz[axis[1]]];
-    let polygon = loops.iter().filter(|ring| ring.contains(probe)).min_by(|a,b| a.area().total_cmp(&b.area()))
-        .ok_or("no closed contour encloses that point -- check the coordinates and that the axis is right")?;
-    let representative = polygon
-        .interior_point()
-        .ok_or("the section produced no closed contours")?;
-    let depth = loops
-        .iter()
-        .filter(|ring| ring.area() > polygon.area() && ring.contains(representative))
-        .count();
+    let (polygon, depth) = containing_contour(&loops, probe)?;
     if depth % 2 == 0 {
         return Err(
             "the contour around that point is material (a pin or boss outline), not a cavity -- no hole there",
@@ -121,6 +132,15 @@ fn usage(message: String) -> Outcome {
 }
 
 pub fn run(stl: &Path, scad: &Path, tolerance: f64) -> Outcome {
+    run_impl(stl, scad, tolerance, None)
+}
+
+/// Evaluate declared holes using a mesh already loaded by the caller.
+pub(crate) fn run_with_mesh(stl: &Path, scad: &Path, tolerance: f64, mesh: &Mesh) -> Outcome {
+    run_impl(stl, scad, tolerance, Some(mesh))
+}
+
+fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh>) -> Outcome {
     for path in [stl, scad] {
         if !path.is_file() {
             return usage(format!("ERROR: file not found: {}", path.display()));
@@ -165,29 +185,30 @@ pub fn run(stl: &Path, scad: &Path, tolerance: f64) -> Outcome {
     }
     if holes.is_empty() {
         return Outcome::new(
-            Verdict::Pass,
+            Verdict::NotApplicable("none".into()),
             vec![format!(
                 "WARNING: no '// EXPECTED_HOLE: [x, y, z, \"Z\", d]' line in {}; skipping.",
                 scad.display()
             )],
         );
     }
-    let mesh = match scad_mesh::load(stl) {
-        Ok(mesh) if !mesh.faces.is_empty() => mesh,
-        Ok(_) => return usage(format!("ERROR: STL is empty or invalid: {}", stl.display())),
-        Err(error) => {
-            return usage(format!(
-                "ERROR: cannot load mesh {}: {error}",
-                stl.display()
-            ));
-        }
+    let loaded_mesh;
+    let mesh = if let Some(mesh) = supplied_mesh {
+        mesh
+    } else {
+        loaded_mesh = match scad_mesh::load(stl) {
+            Ok(mesh) if !mesh.faces.is_empty() => mesh,
+            Ok(_) => return usage(format!("ERROR: STL is empty or invalid: {}", stl.display())),
+            Err(error) => return usage(format!("ERROR: cannot load mesh {}: {error}", stl.display())),
+        };
+        &loaded_mesh
     };
     let mut stdout = Vec::new();
     let mut failures = Vec::new();
     let mut unmeasured = Vec::new();
     for hole in &holes {
         let label = hole.label(scad);
-        let [flats, corners, offset] = match measure(&mesh, hole) {
+        let [flats, corners, offset] = match measure(mesh, hole) {
             Ok(values) => values,
             Err(reason) => {
                 unmeasured.push(format!("  - {label}: {reason}"));

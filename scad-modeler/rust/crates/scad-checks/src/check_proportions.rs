@@ -8,7 +8,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("input", 1)],
+extra: &[("input", 1), ("none", 0)],
 };
 
 const TERM: &str = r"(x|y|z|w_[xy]@(?:0?\.[0-9]+|1(?:\.0*)?))";
@@ -116,7 +116,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     }
     if declarations.is_empty() {
         return Outcome::new(
-            Verdict::Pass,
+            Verdict::NotApplicable("none".into()),
             vec![format!(
                 "SKIP: proportions, {} declares no // PROPORTION:",
                 scad.display()

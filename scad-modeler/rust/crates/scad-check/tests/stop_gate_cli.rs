@@ -102,6 +102,127 @@ fn stale_scad_blocks_and_matching_receipt_allows_with_zero_exit() {
 }
 
 #[test]
+fn changed_or_removed_step_part_requires_a_new_assembly_receipt() {
+    let project = sandbox();
+    let source = project.join("parts/stock.STEP");
+    let original = b"original STEP bytes";
+    fs::write(&source, original).unwrap();
+    let hash = format!("{:x}", Sha256::digest(original));
+    let receipt = project.join("build/.validation_state.json");
+    fs::write(
+        &receipt,
+        serde_json::json!({
+            "mode": "--all",
+            "verdict": "PASS",
+            "sources": {"parts/stock.STEP": hash}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let key = key_file(&project);
+    sign_receipt(&receipt, &key);
+    let transcript = edit_record(&source);
+    let (_, current) = invoke_with_key(&project, &transcript, Some(&key));
+    assert!(current.is_empty(), "{current}");
+
+    fs::write(&source, b"changed STEP bytes").unwrap();
+    let (_, changed) = invoke_with_key(&project, &transcript, Some(&key));
+    assert!(
+        changed.contains("stock.STEP") && changed.contains("--all"),
+        "{changed}"
+    );
+    fs::remove_file(&source).unwrap();
+    let (_, removed) = invoke_with_key(&project, &transcript, Some(&key));
+    assert!(
+        removed.contains("stock.STEP") && removed.contains("--all"),
+        "{removed}"
+    );
+    let _ = fs::remove_dir_all(project);
+}
+
+#[test]
+fn single_part_evidence_does_not_refresh_assembly_evidence() {
+    let project = sandbox();
+    let source = project.join("params.scad");
+    let receipt = project.join("build/.validation_state.json");
+    let key = key_file(&project);
+    let transcript = edit_record(&source);
+    let old = b"size = 1;\n";
+    let current = b"size = 2;\n";
+    fs::write(&source, current).unwrap();
+    let old_hash = format!("{:x}", Sha256::digest(old));
+    let hash = format!("{:x}", Sha256::digest(current));
+    for (assembly_hash, single) in [
+        (
+            &old_hash,
+            serde_json::json!({"sources":{"params.scad":hash}}),
+        ),
+        (&hash, serde_json::json!({"mode":"params","verdict":"PASS"})),
+    ] {
+        fs::write(
+            &receipt,
+            serde_json::json!({
+                "mode":"--all", "verdict":"PASS", "sources":{"params.scad":assembly_hash},
+                "last_single":single
+            })
+            .to_string(),
+        )
+        .unwrap();
+        sign_receipt(&receipt, &key);
+        let (code, out) = invoke_with_key(&project, &transcript, Some(&key));
+        assert_eq!(code, 0);
+        let block: Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(block["decision"], "block");
+        assert!(block["reason"].as_str().unwrap().contains("--all"));
+    }
+
+    fs::write(
+        &receipt,
+        serde_json::json!({"mode":"--all", "verdict":"PASS", "sources":{"params.scad":hash}})
+            .to_string(),
+    )
+    .unwrap();
+    sign_receipt(&receipt, &key);
+    let (code, out) = invoke_with_key(&project, &transcript, Some(&key));
+    assert_eq!(code, 0);
+    assert!(out.is_empty(), "{out}");
+    let _ = fs::remove_dir_all(project);
+}
+
+#[test]
+fn independent_model_can_be_checked_but_removing_an_assembly_source_needs_full_validation() {
+    let project = sandbox();
+    let standalone = project.join("coupon.scad");
+    let assembly = project.join("assembly.scad");
+    let source = b"cube(1);\n";
+    fs::write(&standalone, source).unwrap();
+    fs::write(&assembly, source).unwrap();
+    let hash = format!("{:x}", Sha256::digest(source));
+    let receipt = project.join("build/.validation_state.json");
+    fs::write(
+        &receipt,
+        serde_json::json!({
+            "mode":"--all", "verdict":"PASS", "sources":{"assembly.scad":hash},
+            "last_single":{"mode":"coupon.scad","sources":{"coupon.scad":hash}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let key = key_file(&project);
+    sign_receipt(&receipt, &key);
+
+    let (_, out) = invoke_with_key(&project, &edit_record(&standalone), Some(&key));
+    assert!(out.is_empty(), "{out}");
+
+    fs::remove_file(&assembly).unwrap();
+    let (_, out) = invoke_with_key(&project, &edit_record(&assembly), Some(&key));
+    let block: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(block["decision"], "block");
+    assert!(block["reason"].as_str().unwrap().contains("--all"));
+    let _ = fs::remove_dir_all(project);
+}
+
+#[test]
 fn stop_loop_guard_and_forged_receipt_contract() {
     let p = sandbox();
     let receipt = p.join("build/.validation_state.json");

@@ -15,6 +15,7 @@ pub enum QueryError {
     EmptyMesh,
     InvalidMesh(String),
     InvalidInput(&'static str),
+    InvalidResult(&'static str),
     Unsupported(String),
 }
 
@@ -24,6 +25,7 @@ impl fmt::Display for QueryError {
             Self::EmptyMesh => write!(f, "mesh has no triangles"),
             Self::InvalidMesh(message) => write!(f, "invalid mesh: {message}"),
             Self::InvalidInput(message) => write!(f, "invalid query input: {message}"),
+            Self::InvalidResult(message) => write!(f, "invalid query result: {message}"),
             Self::Unsupported(message) => write!(f, "unsupported mesh query: {message}"),
         }
     }
@@ -67,6 +69,7 @@ impl QueryMesh {
             .collect();
         let shape = TriMesh::new(vertices, mesh.faces.clone())
             .map_err(|error| QueryError::InvalidMesh(error.to_string()))?;
+        crate::geometry_stats::record_bvh();
         Ok(Self { shape })
     }
 
@@ -168,9 +171,12 @@ pub fn distance(
     b: &QueryMesh,
     pose_b: &Pose,
 ) -> Result<f64, QueryError> {
-    query::distance(pose_a, &a.shape, pose_b, &b.shape)
-        .map(|distance| distance.distance.max(0.0))
-        .map_err(|error| QueryError::Unsupported(error.to_string()))
+    let result = query::distance(pose_a, &a.shape, pose_b, &b.shape)
+        .map_err(|error| QueryError::Unsupported(error.to_string()))?;
+    if !result.distance.is_finite() {
+        return Err(QueryError::InvalidResult("distance must be finite"));
+    }
+    Ok(result.distance.max(0.0))
 }
 
 /// Test whether the two positioned triangle surfaces intersect.
@@ -198,9 +204,14 @@ pub fn contact(
             "contact prediction must be finite and nonnegative",
         ));
     }
-    query::contact(pose_a, &a.shape, pose_b, &b.shape, prediction)
-        .map(|contact| {
-            contact.map(|value| Contact {
+    let result = query::contact(pose_a, &a.shape, pose_b, &b.shape, prediction)
+        .map_err(|error| QueryError::Unsupported(error.to_string()))?;
+    result
+        .map(|value| {
+            if !value.dist.is_finite() {
+                return Err(QueryError::InvalidResult("contact distance must be finite"));
+            }
+            Ok(Contact {
                 point1: array(value.point1),
                 point2: array(value.point2),
                 normal1: array(value.normal1),
@@ -208,7 +219,7 @@ pub fn contact(
                 signed_distance: value.dist,
             })
         })
-        .map_err(|error| QueryError::Unsupported(error.to_string()))
+        .transpose()
 }
 
 fn vector(point: Point) -> Vector {

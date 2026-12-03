@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     pass: 0,
-    fail: 1,
+    fail: 3,
     degraded: None,
     usage: 4,
     extra: &[],
@@ -365,6 +365,37 @@ pub fn run(
     rel_tol: Option<f64>,
     floor: f64,
 ) -> Outcome {
+    run_impl(stl, scad, fn_override, fa_override, fs_override, abs_tol, rel_tol, floor, None)
+}
+
+/// Compare declarations against a mesh already loaded by the caller.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_with_mesh(
+    stl: &Path,
+    scad: &Path,
+    fn_override: Option<f64>,
+    fa_override: Option<f64>,
+    fs_override: Option<f64>,
+    abs_tol: Option<f64>,
+    rel_tol: Option<f64>,
+    floor: f64,
+    mesh: &scad_mesh::Mesh,
+) -> Outcome {
+    run_impl(stl, scad, fn_override, fa_override, fs_override, abs_tol, rel_tol, floor, Some(mesh))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_impl(
+    stl: &Path,
+    scad: &Path,
+    fn_override: Option<f64>,
+    fa_override: Option<f64>,
+    fs_override: Option<f64>,
+    abs_tol: Option<f64>,
+    rel_tol: Option<f64>,
+    floor: f64,
+    supplied_mesh: Option<&scad_mesh::Mesh>,
+) -> Outcome {
     if !stl.is_file() {
         return usage(format!("STL file not found: {}", stl.display()));
     }
@@ -423,9 +454,15 @@ pub fn run(
             )],
         );
     }
-    let mesh = match scad_mesh::load(stl) {
-        Ok(m) => m,
-        Err(e) => return usage(format!("cannot load mesh {}: {e}", stl.display())),
+    let loaded_mesh;
+    let mesh = if let Some(mesh) = supplied_mesh {
+        mesh
+    } else {
+        loaded_mesh = match scad_mesh::load(stl) {
+            Ok(mesh) => mesh,
+            Err(error) => return usage(format!("cannot load mesh {}: {error}", stl.display())),
+        };
+        &loaded_mesh
     };
     let metrics = mesh.metrics();
     let Some([min, max]) = metrics.bounds else {

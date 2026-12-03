@@ -13,7 +13,7 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[],
+    extra: &[("no-spec", 2)],
 };
 
 fn sha256(path: &Path) -> Result<String, String> {
@@ -59,7 +59,7 @@ fn check(dir: &Path) -> Outcome {
     let lock_path = dir.join(LOCK);
     if !spec_path.is_file() {
         return Outcome::new(
-            Verdict::Degraded("no-spec".into()),
+            Verdict::NotApplicable("no-spec".into()),
             vec![format!("SKIP: acceptance, no {SPEC}")],
         );
     }
@@ -344,7 +344,7 @@ mod tests {
         let dir = fresh_dir("check");
         assert_eq!(
             run("check", &dir, None).verdict,
-            Verdict::Degraded("no-spec".into())
+            Verdict::NotApplicable("no-spec".into())
         );
         fs::write(
             dir.join("acceptance.json"),

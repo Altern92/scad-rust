@@ -1,8 +1,16 @@
 use regex::Regex;
-use scad_core::{Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+
+pub const EXIT_MAP: ExitMap = ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: None,
+    usage: 4,
+    extra: &[("read", 1)],
+};
 
 fn section_map(lines: &[&str]) -> BTreeMap<String, Vec<String>> {
     let mut sections = BTreeMap::new();
@@ -189,9 +197,8 @@ pub fn run(plan_path: &Path, layout_path: Option<&Path>) -> Outcome {
     let plan_text = match fs::read_to_string(plan_path) {
         Ok(text) => text,
         Err(error) => {
-            return Outcome::new(Verdict::Fail, Vec::new()).with_stderr(vec![format!(
-                "check_plan.py: error: could not read plan file: {error}"
-            )]);
+            return Outcome::new(Verdict::Inconclusive("read".into()), Vec::new())
+                .with_stderr(vec![format!("check_plan.py: error: could not read plan file: {error}")]);
         }
     };
     let lines: Vec<&str> = plan_text.lines().collect();
@@ -215,7 +222,10 @@ pub fn run(plan_path: &Path, layout_path: Option<&Path>) -> Outcome {
 
     let (failure, note) = match parts_check(&sections, layout_path) {
         Ok(result) => result,
-        Err(error) => return Outcome::new(Verdict::Fail, Vec::new()).with_stderr(vec![error]),
+        Err(error) => {
+            return Outcome::new(Verdict::Inconclusive("read".into()), Vec::new())
+                .with_stderr(vec![error]);
+        }
     };
     if let Some(message) = failure {
         failures.push(message);

@@ -921,7 +921,7 @@ def release_subfeature_cases():
     ]
 
 
-def fits_cases():
+def fits_cases(*, reject_solid=False):
     fixture = SKILL / "tests/fixtures/fits/make_stls.py"
     seat_fixture = SKILL / "tests/fixtures/fits_seat_depth/make.py"
     args = ("--project-dir", ".", "--positioned", "build/positioned")
@@ -963,7 +963,7 @@ def fits_cases():
         "peg": "bearing", "hole": "housing", "clearance_mm": 0.02,
         "axis": [0, 0, 1], "at": [0, 0, 9.5], "seat_depth_mm": 7,
     }}]})
-    return [
+    cases = [
         pair_fit((10.0, 10.2), {"clearance_mm": 0.2}, 0, "fits_clearance_pass"),
         pair_fit((10.0, 9.9), {"clearance_mm": 0.2}, 3, "fits_clearance_fail"),
         pair_fit((9.99, 10.01), {"iso286": "H7/g6", "nominal_mm": 10}, 0, "fits_iso_pass"),
@@ -977,6 +977,9 @@ def fits_cases():
         ("fits_seat_depth_fail", args, seat, 3),
         ("fits_unreachable_section", args, unreachable, 3),
     ]
+    if reject_solid:
+        cases.append(pair_fit((10.0, 10.2, "solid"), {"clearance_mm": 0.2}, 3, "fits_solid_hole_fail"))
+    return cases
 
 
 def assembly_sequence_cases():
@@ -1363,7 +1366,12 @@ def main():
                 else:
                     command, version = rust_command(args.rust_bin, native_name)
                     candidate = command, os.environ.copy()
-                cases = case_factory(release=baseline.startswith("d9bb7cc")) if checker == "check_attachment" else case_factory()
+                if checker == "check_attachment":
+                    cases = case_factory(release=baseline.startswith(("d9bb7cc", "e32f860")))
+                elif checker == "check_fits":
+                    cases = case_factory(reject_solid=baseline.startswith("e32f860"))
+                else:
+                    cases = case_factory()
                 if checker == "check_limits" and baseline.startswith("d9bb7cc"):
                     cases.extend(release_limit_cases())
                 if checker == "check_dimensions" and baseline.startswith("d9bb7cc"):

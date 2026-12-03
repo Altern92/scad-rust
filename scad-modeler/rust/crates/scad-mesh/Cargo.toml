@@ -10,5 +10,11 @@ path = "src/lib.rs"
 
 [dependencies]
 stl_io = "=0.11.0"
-manifold3d = "=0.4.2"
 parry3d-f64 = "=0.31.1"
+
+[target.'cfg(not(all(windows, target_env = "gnu")))'.dependencies]
+manifold3d = "=0.4.2"
+
+[target.'cfg(all(windows, target_env = "gnu"))'.dependencies]
+# The parallel backend's bundled oneTBB does not build with MinGW.
+manifold3d = { version = "=0.4.2", default-features = false }

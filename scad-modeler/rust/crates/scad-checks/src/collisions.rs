@@ -23,6 +23,7 @@ struct Part {
     mesh: Mesh,
     query: QueryMesh,
     watertight: bool,
+    bounds: Option<[[f64; 3]; 2]>,
 }
 
 #[derive(Clone)]
@@ -194,16 +195,15 @@ fn suggested_stub(a: &Path, b: &Path) -> String {
     serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_owned())
 }
 
-fn intersection(a: &Mesh, b: &Mesh) -> Option<Mesh> {
-    boolean::intersection(a, b).ok()
-}
-
 fn overlap_volume(intersection: Option<&Mesh>) -> Option<f64> {
     let mesh = intersection?;
     if mesh.faces.is_empty() {
         return Some(0.0);
     }
-    mesh.topology().is_volume.then(|| mesh.metrics().volume)
+    mesh.topology()
+        .is_volume
+        .then(|| mesh.metrics().volume)
+        .filter(|volume| volume.is_finite())
 }
 
 fn piece_depth(mesh: &Mesh) -> Option<f64> {
@@ -365,11 +365,12 @@ fn extents(bounds: [[f64; 3]; 2]) -> [f64; 3] {
     std::array::from_fn(|axis| bounds[1][axis] - bounds[0][axis])
 }
 
-fn bounds_overlap(a: &Mesh, b: &Mesh) -> bool {
-    let (Some(a), Some(b)) = (a.metrics().bounds, b.metrics().bounds) else {
-        return false;
-    };
-    (0..3).all(|axis| a[0][axis] <= b[1][axis] && b[0][axis] <= a[1][axis])
+fn bounds_gap(a: &Part, b: &Part) -> Option<f64> {
+    let (a, b) = (a.bounds?, b.bounds?);
+    let [x, y, z] = std::array::from_fn(|axis| {
+        (b[0][axis] - a[1][axis]).max(a[0][axis] - b[1][axis]).max(0.0)
+    });
+    Some(x.hypot(y).hypot(z))
 }
 
 fn region_list(regions: &[Region]) -> String {
@@ -435,19 +436,34 @@ fn evaluate_pairs(
     let mut failures = Vec::new();
     let mut notes = Vec::new();
     let mut degraded = false;
+    let reach = min_clearance.max(touch_tolerance).max(near_miss_tolerance) + 1e-6;
     for left in 0..parts.len() {
         for right in (left + 1)..parts.len() {
             let a = &parts[left];
             let b = &parts[right];
             let declaration = match_contact(contacts, &a.path, &b.path);
+            let gap = bounds_gap(a, b);
+            if declaration.is_none() && gap.is_some_and(|gap| gap > reach) {
+                continue;
+            }
             let label = make_label(&a.path, &b.path);
             let identity = QueryPose::IDENTITY;
-            let hit = contact(&a.query, &identity, &b.query, &identity, 0.0)
-                .ok()
-                .flatten();
-            let inter = bounds_overlap(&a.mesh, &b.mesh)
-                .then(|| intersection(&a.mesh, &b.mesh))
-                .flatten();
+            let hit = contact(&a.query, &identity, &b.query, &identity, 0.0);
+            let inter = (gap == Some(0.0))
+                .then(|| boolean::intersection(&a.mesh, &b.mesh))
+                .transpose();
+            let mut unverified = false;
+            if let Err(error) = &hit {
+                notes.push(format!("UNVERIFIED contact: {label} ({error})"));
+                unverified = true;
+            }
+            if let Err(error) = &inter {
+                notes.push(format!("UNVERIFIED overlap: {label} ({error})"));
+                unverified = true;
+            }
+            degraded |= unverified;
+            let hit = hit.ok().flatten();
+            let inter = inter.ok().flatten();
             let volume = overlap_volume(inter.as_ref());
             let hit_depth = hit.map(|hit| -hit.signed_distance);
             let depth = (hit_depth.is_some() || inter.is_some())
@@ -486,6 +502,9 @@ fn evaluate_pairs(
                         failures.push(format!(
                             "DECLARED INTERFERENCE OUT OF RANGE: {label} is declared '{joint_type}' ({lo}-{hi} mm), but measured penetration depth is {depth:.3} mm -- Hint: change the fit size/position so the depth lands in the declared range, or correct expected_interference_mm in joints.json"
                         ));
+                        continue;
+                    }
+                    if unverified {
                         continue;
                     }
                     let regions = intersection_regions(inter.as_ref());
@@ -608,7 +627,7 @@ fn evaluate_pairs(
             }
             if let Some(declaration) = declaration {
                 let (lo, _) = range(declaration);
-                if lo > 0.0 {
+                if lo > 0.0 && !unverified {
                     failures.push(format!(
                         "MISSING INTERFERENCE: {label} is declared '{}' needing at least {} mm interference, but the parts do not touch -- Hint: move the parts so they overlap by the declared amount, or lower expected_interference_mm in joints.json",
                         declaration.get("joint_type").and_then(Value::as_str).unwrap_or("press_fit"),
@@ -695,11 +714,13 @@ pub fn run(
                 ));
             }
         };
+        let bounds = mesh.metrics().bounds;
         parts.push(Part {
             path: path.clone(),
             mesh,
             query,
             watertight,
+            bounds,
         });
     }
     let (failures, notes, pair_degraded) = evaluate_pairs(

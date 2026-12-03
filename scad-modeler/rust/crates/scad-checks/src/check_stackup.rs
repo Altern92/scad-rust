@@ -10,7 +10,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("skip", 2)],
+extra: &[("skip", 2)],
 };
 
 const EPS: f64 = 1e-9;
@@ -192,7 +192,7 @@ fn evaluate(chain: &Value, lines: &mut Vec<String>) -> Result<bool, String> {
 
 fn skip(reason: &str) -> Outcome {
     Outcome::new(
-        Verdict::Inconclusive("skip".to_owned()),
+        Verdict::NotApplicable("skip".to_owned()),
         vec![format!("SKIP stackup: {reason}")],
     )
 }

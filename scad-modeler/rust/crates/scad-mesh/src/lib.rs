@@ -3,12 +3,13 @@
 use std::{
     collections::HashMap,
     fs::File,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
-mod contains;
 pub mod boolean;
+mod contains;
+pub mod geometry_stats;
 mod metrics;
 pub mod query;
 pub mod sampling;
@@ -26,6 +27,57 @@ pub type Point = [f64; 3];
 pub struct Mesh {
     pub vertices: Vec<Point>,
     pub faces: Vec<[u32; 3]>,
+}
+
+/// Write an indexed triangle mesh as binary STL.
+pub fn write_stl(writer: &mut impl Write, mesh: &Mesh) -> io::Result<()> {
+    if u32::try_from(mesh.faces.len()).is_err() {
+        return Err(invalid("the mesh exceeds the STL triangle count limit"));
+    }
+    let points = mesh
+        .vertices
+        .iter()
+        .map(|point| {
+            let vertex = point.map(|value| value as f32);
+            if vertex.iter().all(|value| value.is_finite()) {
+                Ok(stl_io::Vertex::new(vertex))
+            } else {
+                Err(invalid(
+                    "the mesh has a vertex outside the STL coordinate range",
+                ))
+            }
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    if mesh
+        .faces
+        .iter()
+        .flatten()
+        .any(|&index| index as usize >= points.len())
+    {
+        return Err(invalid("the mesh has an out-of-range face index"));
+    }
+    let triangles = mesh.faces.iter().map(|face| {
+        let vertices = face.map(|index| points[index as usize]);
+        let [a, b, c] = face.map(|index| mesh.vertices[index as usize]);
+        let u: Point = std::array::from_fn(|i| b[i] - a[i]);
+        let v: Point = std::array::from_fn(|i| c[i] - a[i]);
+        let normal = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let length = normal[0].hypot(normal[1]).hypot(normal[2]);
+        let normal = if length > 0.0 {
+            normal.map(|value| (value / length) as f32)
+        } else {
+            [0.0; 3]
+        };
+        stl_io::Triangle {
+            normal: stl_io::Normal::new(normal),
+            vertices,
+        }
+    });
+    stl_io::write_stl(writer, triangles)
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -178,12 +230,17 @@ fn load_ascii(mut file: File) -> io::Result<Mesh> {
 /// vertices and removes non-finite coordinates. Degenerate and duplicate faces
 /// are retained, matching the unvalidated trimesh load.
 pub fn load(path: impl AsRef<Path>) -> io::Result<Mesh> {
+    let path = path.as_ref();
     let mut file = File::open(path)?;
-    if binary_header_matches(&mut file)? {
+    let mesh = if binary_header_matches(&mut file)? {
         load_binary(file)
     } else {
         load_ascii(file)
-    }
+    }?;
+    geometry_stats::record_stl(&mesh, || {
+        std::fs::metadata(path).map_or(0, |meta| meta.len())
+    });
+    Ok(mesh)
 }
 
 #[cfg(test)]

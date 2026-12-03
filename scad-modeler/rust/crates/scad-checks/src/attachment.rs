@@ -137,6 +137,10 @@ fn usage(message: String, lines: Vec<String>) -> Outcome {
 }
 
 pub fn run(attachments: &Path, stls: &[PathBuf]) -> Outcome {
+    run_with_assets(attachments, stls, None)
+}
+
+pub(crate) fn run_with_assets(attachments: &Path, stls: &[PathBuf], assets: Option<&crate::mesh_assets::MeshAssets>) -> Outcome {
     let entries = match read_attachments(attachments) {
         Ok(entries) => entries,
         Err(error) => return usage(error, vec![]),
@@ -147,16 +151,17 @@ pub fn run(attachments: &Path, stls: &[PathBuf]) -> Outcome {
         if !path.is_file() {
             return usage(format!("ERROR: STL not found: {}", path.display()), vec![]);
         }
-        let mesh = match scad_mesh::load(path) {
-            Ok(mesh) => mesh,
-            Err(error) => {
-                return usage(
-                    format!("ERROR: cannot load mesh {}: {error}", path.display()),
-                    vec![],
-                );
-            }
+        let decoded;
+        let mesh = if let Some(mesh) = assets.and_then(|assets| assets.get(path)) {
+            mesh
+        } else {
+            decoded = match scad_mesh::load(path) {
+                Ok(mesh) => mesh,
+                Err(error) => return usage(format!("ERROR: cannot load mesh {}: {error}", path.display()), vec![]),
+            };
+            &decoded
         };
-        let Some(index) = Containment::new(&mesh) else {
+        let Some(index) = Containment::new(mesh) else {
             return usage(
                 format!("ERROR: STL is empty or invalid: {}", path.display()),
                 vec![],

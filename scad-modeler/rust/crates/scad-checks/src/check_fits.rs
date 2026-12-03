@@ -1,10 +1,11 @@
 //! Round-fit measurement, verified ISO 286 classes, and undeclared proximity.
-use crate::fit_limits;
+use crate::{check_features::containing_contour, fit_limits};
 use scad_core::{ExitMap, Outcome, Verdict};
+use scad_geom2d::Ring;
 use scad_mesh::{
-    Mesh, Point,
     query::{QueryMesh, QueryPose},
     sampling::sample_surface_seed_zero,
+    Mesh, Point,
 };
 use serde_json::Value;
 use std::{
@@ -18,7 +19,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[],
+    extra: &[("no-positioned", 0), ("none", 0)],
 };
 const RAYS: usize = 24;
 const SEAT_STEP: f64 = 0.1;
@@ -43,7 +44,7 @@ fn usage(message: String) -> Outcome {
         .with_stderr(vec![format!("ERROR: {message}")])
 }
 fn skip(message: String) -> Outcome {
-    Outcome::new(Verdict::Pass, vec![message])
+    Outcome::new(Verdict::NotApplicable("none".into()), vec![message])
 }
 fn num(value: &Value) -> Option<f64> {
     value
@@ -156,6 +157,55 @@ fn section_dia(part: &Part, c: Point, ax: Point) -> Result<Option<f64>, String> 
         distances[mid]
     };
     Ok(Some(2.0 * median))
+}
+
+fn require_cavity(rings: &[Ring], probe: [f64; 2]) -> Result<(), &'static str> {
+    if rings.is_empty() {
+        return Err("the section produced no closed contours");
+    }
+    let (_, depth) = containing_contour(rings, probe)?;
+    if depth % 2 == 0 {
+        return Err("the contour around that point is material (a pin or boss outline), not a cavity -- no hole there");
+    }
+    Ok(())
+}
+
+/// Return whether `point` lies in an odd-parity contour of the section.
+/// Even parity is material (for example, the center of a solid cylinder).
+fn cavity_at(mesh: &Mesh, point: Point, axis: Point) -> Result<(), &'static str> {
+    let axis = unit(axis).ok_or("invalid cutting plane normal")?;
+    let guide = if axis[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let u = unit(cross(axis, guide)).ok_or("could not flatten the section")?;
+    let v = cross(axis, u);
+    let section = mesh
+        .section(point, axis)
+        .ok_or("the cutting plane does not intersect the mesh")?;
+    let rings = section
+        .closed
+        .into_iter()
+        .filter_map(|path| {
+            Ring::new(
+                path.into_iter()
+                    .map(|p| {
+                        [
+                            (p[0] - point[0]) * u[0]
+                                + (p[1] - point[1]) * u[1]
+                                + (p[2] - point[2]) * u[2],
+                            (p[0] - point[0]) * v[0]
+                                + (p[1] - point[1]) * v[1]
+                                + (p[2] - point[2]) * v[2],
+                        ]
+                    })
+                    .collect(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let probe = [0.0, 0.0];
+    require_cavity(&rings, probe)
 }
 
 // Deterministic area-weighted triangle sampling. The seed is fixed per mesh and
@@ -296,6 +346,12 @@ fn measure_fit(
         }
         let sample_at = add(at, scale(ax, offset));
         let cen = section_centre(&peg.mesh, sample_at, ax);
+        if let Some(c) = cen
+            && let Err(reason) = cavity_at(&hole.mesh, c, ax)
+        {
+            fails.push(format!("fit {pn} in {hn} at ({:.1}, {:.1}, {:.1}): {hn} at the peg's axis: {reason} -- Hint: cut the hole into {hn} (difference()), or fix \"hole\"/\"at\" in the fit in joints.json", at[0], at[1], at[2]));
+            return Ok((fails, oks));
+        }
         let pd = if let Some(c) = cen {
             section_dia(peg, c, ax)
         } else {
@@ -402,10 +458,10 @@ pub fn run(
     };
     stls.sort();
     if stls.is_empty() {
-        return skip(format!(
+        return Outcome::new(Verdict::Inconclusive("no-positioned".into()), vec![format!(
             "SKIP: fits, no positioned STLs in {} (run validate_scad.sh --all) -- not checked",
             positioned.display()
-        ));
+        )]);
     }
     if !options.tolerance.is_finite()
         || !options.measurement_tolerance.is_finite()
@@ -613,7 +669,8 @@ mod tests {
         assert_eq!(EXIT_MAP.fail, 3);
         assert_eq!(EXIT_MAP.usage, 4);
         assert_eq!(EXIT_MAP.degraded, None);
-        assert!(EXIT_MAP.extra.is_empty());
+        assert_eq!(EXIT_MAP.code_for(&Verdict::NotApplicable("none".into())), 0);
+        assert_eq!(EXIT_MAP.code_for(&Verdict::Inconclusive("no-positioned".into())), 0);
         let h7 = iso_range("H7", 10.0).unwrap_or_default();
         let g6 = iso_range("g6", 10.0).unwrap_or_default();
         assert!((h7.0 - 10.0).abs() < 1e-12);
@@ -622,5 +679,23 @@ mod tests {
         assert!((g6.1 - 9.995).abs() < 1e-12);
         assert!(iso_range("u6", 25.0).is_err());
         assert!(iso_range("H7", 3.0).is_err());
+    }
+
+    #[test]
+    fn solid_section_is_material_but_nested_contour_is_a_cavity() {
+        let ring = |size: f64| {
+            Ring::new(vec![
+                [-size, -size],
+                [size, -size],
+                [size, size],
+                [-size, size],
+                [-size, -size],
+            ])
+            .expect("square ring")
+        };
+        let outer = ring(2.0);
+        let inner = ring(1.0);
+        assert!(require_cavity(std::slice::from_ref(&outer), [0.0, 0.0]).is_err());
+        assert!(require_cavity(&[outer, inner], [0.0, 0.0]).is_ok());
     }
 }

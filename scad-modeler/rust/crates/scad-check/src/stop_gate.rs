@@ -118,7 +118,13 @@ fn run_inner() -> Result<Option<String>, Box<dyn std::error::Error>> {
 
     let mut stale = Vec::new();
     for p in &edited {
-        if p.extension().and_then(|x| x.to_str()) == Some("scad") && p.is_file() && !validated(p) {
+        if (p.extension().and_then(|x| x.to_str()) == Some("scad") || is_native_step_part(p))
+            && if p.is_file() {
+                !validated(p)
+            } else {
+                removed_assembly_source(p)
+            }
+        {
             stale.push(p.clone());
         }
     }
@@ -143,7 +149,7 @@ fn run_inner() -> Result<Option<String>, Box<dyn std::error::Error>> {
         .collect::<Vec<_>>()
         .join("\n");
     Ok(Some(format!(
-        "SCAD stop gate: these .scad / declaration files changed after their last validate_scad.sh run (no matching sha256 in build/.validation_state.json):\n{lines}\nRun it, then report its CHECK_RESULT and COVERAGE lines to the user. If it cannot run (CHECK_RESULT env=FAIL), say so plainly and do not call the part done."
+        "SCAD stop gate: these model or declaration files changed after their last validate_scad.sh run (no matching sha256 in build/.validation_state.json):\n{lines}\nRun it, then report its CHECK_RESULT and COVERAGE lines to the user. If it cannot run (CHECK_RESULT env=FAIL), say so plainly and do not call the part done."
     )))
 }
 
@@ -169,6 +175,13 @@ fn is_fixture(path: &Path) -> bool {
     path.to_string_lossy()
         .replace('\\', "/")
         .contains("/tests/fixtures/")
+}
+fn is_native_step_part(path: &Path) -> bool {
+    scad_checks::validate::is_step_source(path)
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|parent| parent == "parts")
 }
 fn resolve(cwd: &Path, path: &str) -> PathBuf {
     let expanded = if path == "~" {
@@ -229,14 +242,16 @@ fn tool_written_paths(records: &[Value], cwd: &Path, receipt_only: bool) -> Vec<
                         }
                     }
                 } else {
-                    candidates.extend(bash_written_scad(command));
+                    candidates.extend(bash_written_models(command));
                 }
             }
             for path in candidates {
                 let relevant = if receipt_only {
                     path.ends_with(".validation_state.json")
                 } else {
-                    path.ends_with(".scad") || path.ends_with(".json")
+                    path.ends_with(".scad")
+                        || path.ends_with(".json")
+                        || is_native_step_part(Path::new(&path))
                 };
                 if relevant {
                     let p = resolve(cwd, &path);
@@ -411,12 +426,13 @@ fn signer_touched(records: &[Value]) -> Vec<String> {
     }
     out
 }
-fn bash_written_scad(command: &str) -> Vec<String> {
+fn bash_written_models(command: &str) -> Vec<String> {
+    let model = |path: &str| path.ends_with(".scad") || is_native_step_part(Path::new(path));
     let mut out = Vec::new();
     let words = shell_tokens(command);
     // Shell redirections, including compact `>file.scad` forms.
     for (i, w) in words.iter().enumerate() {
-        if w.ends_with(".scad") && (i > 0 && [">", ">>"].contains(&words[i - 1].as_str())) {
+        if model(w) && (i > 0 && [">", ">>"].contains(&words[i - 1].as_str())) {
             out.push(w.clone());
         }
     }
@@ -431,20 +447,23 @@ fn bash_written_scad(command: &str) -> Vec<String> {
             .unwrap_or(&w[0]);
         let args = &w[1..];
         if prog == "tee" {
-            out.extend(args.iter().filter(|s| s.ends_with(".scad")).cloned());
+            out.extend(args.iter().filter(|s| model(s)).cloned());
         } else if prog == "sed" && args.iter().any(|a| a.starts_with("-i")) {
             out.extend(
                 args.iter()
-                    .filter(|s| s.ends_with(".scad") || s.ends_with(".json"))
+                    .filter(|s| model(s) || s.ends_with(".json"))
                     .cloned(),
             );
         } else if ["cp", "mv", "install"].contains(&prog) {
-            if let Some(a) = args
-                .last()
-                .filter(|s| s.ends_with(".scad") || s.ends_with(".json"))
-            {
+            if let Some(a) = args.last().filter(|s| model(s) || s.ends_with(".json")) {
                 out.push(a.clone());
             }
+        } else if prog == "rm" {
+            out.extend(
+                args.iter()
+                    .filter(|path| is_native_step_part(Path::new(path)))
+                    .cloned(),
+            );
         }
     }
     out
@@ -492,21 +511,46 @@ fn unsigned_receipts(paths: &[PathBuf]) -> Vec<PathBuf> {
 }
 fn validated(path: &Path) -> bool {
     let Some(hash) = sha(path) else { return false };
-    let mut d = path.parent();
-    while let Some(dir) = d {
-        let state = dir.join("build/.validation_state.json");
-        if state.is_file() {
-            let Some(s) = receipt(dir) else { return false };
-            if let Some(sources) = s.get("sources").and_then(Value::as_object) {
-                return sources
-                    .iter()
-                    .any(|(k, v)| v.as_str() == Some(&hash) && canonical(dir.join(k)) == path);
-            }
-            return false;
+    let Some(dir) = project_root(path) else {
+        return false;
+    };
+    let Some(record) = receipt(&dir) else {
+        return false;
+    };
+    if record["mode"] == "--all" {
+        if requires_assembly_validation(path, &dir, &record) {
+            return !scad_checks::receipt_sign::assembly_refresh_required(&record)
+                && recorded_digest(path, &dir, &record) == Some(hash.as_str());
         }
-        d = dir.parent();
+        return recorded_digest(path, &dir, &record["last_single"]) == Some(hash.as_str());
     }
-    false
+    recorded_digest(path, &dir, &record) == Some(hash.as_str())
+}
+fn recorded_digest<'a>(path: &Path, root: &Path, record: &'a Value) -> Option<&'a str> {
+    record["sources"]
+        .as_object()?
+        .iter()
+        .find(|(name, _)| canonical(root.join(name)) == path)?
+        .1
+        .as_str()
+}
+fn requires_assembly_validation(path: &Path, root: &Path, record: &Value) -> bool {
+    record["mode"] == "--all"
+        && (recorded_digest(path, root, record).is_some()
+            || path.strip_prefix(root).is_ok_and(|relative| {
+                relative.starts_with("parts")
+                    || matches!(
+                        relative.to_str(),
+                        Some("assembly.scad" | "params.scad" | "layout.scad")
+                    )
+            }))
+}
+fn removed_assembly_source(path: &Path) -> bool {
+    project_root(path).is_some_and(|root| {
+        receipt(&root).is_some_and(|record| {
+            record["mode"] == "--all" && recorded_digest(path, &root, &record).is_some()
+        })
+    })
 }
 fn stale_declarations(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots = Vec::new();
@@ -785,12 +829,13 @@ fn shell_path(path: &Path) -> String {
 fn command_for(path: &Path) -> String {
     let d = path.parent().unwrap_or(Path::new("."));
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let (dir, all) = if d.file_name().and_then(|s| s.to_str()) == Some("parts") {
-        (d.parent().unwrap_or(d), true)
-    } else {
-        (d, false)
-    };
-    if all {
+    let assembly_root = project_root(path).filter(|root| {
+        receipt(root).is_some_and(|record| requires_assembly_validation(path, root, &record))
+    });
+    let assembly_root = assembly_root.as_deref().or_else(|| {
+        (d.file_name().and_then(|s| s.to_str()) == Some("parts")).then(|| d.parent().unwrap_or(d))
+    });
+    if let Some(dir) = assembly_root {
         format!(
             "scad-check validate --project-dir {} --all",
             shell_path(dir)
@@ -798,7 +843,7 @@ fn command_for(path: &Path) -> String {
     } else {
         format!(
             "scad-check validate --project-dir {} -- {}",
-            shell_path(dir),
+            shell_path(d),
             shell_quote(&name)
         )
     }

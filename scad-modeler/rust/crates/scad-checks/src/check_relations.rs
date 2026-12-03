@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub const EXIT_MAP: ExitMap = ExitMap {
@@ -16,7 +16,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("none", 2)],
+extra: &[("none", 2)],
 };
 const SEL_DEG: f64 = 15.0;
 const TIE_MM: f64 = 0.01;
@@ -114,11 +114,24 @@ fn parse_parts(rel: &Value) -> Result<[String; 2], String> {
         .ok_or_else(|| format!("{typ}: parts must name two positioned parts"))?;
     Ok([a.to_owned(), b.to_owned()])
 }
-fn mesh(name: &str, pos: &Path, cache: &mut HashMap<String, Mesh>) -> Result<Mesh, String> {
+fn mesh(
+    name: &str,
+    pos: &Path,
+    paths: Option<&[PathBuf]>,
+    cache: &mut HashMap<String, Mesh>,
+) -> Result<Mesh, String> {
     if let Some(m) = cache.get(name) {
         return Ok(m.clone());
     }
-    let path = pos.join(format!("{name}.stl"));
+    let filename = format!("{name}.stl");
+    let path = match paths {
+        Some(paths) => paths
+            .iter()
+            .find(|path| path.file_name().is_some_and(|file| file == filename.as_str()))
+            .cloned()
+            .ok_or_else(|| format!("no positioned part '{name}' produced by this run"))?,
+        None => pos.join(filename),
+    };
     if !path.is_file() {
         return Err(format!(
             "no positioned part '{name}' ({}; run validate_scad.sh --all)",
@@ -515,14 +528,15 @@ fn check(
     rel: &Value,
     cache: &mut HashMap<String, Mesh>,
     pos: &Path,
+    paths: Option<&[PathBuf]>,
 ) -> Result<(String, String, Vec<String>), String> {
     let typ = rel.get("type").and_then(Value::as_str).ok_or_else(|| {
         "unknown relation type None (coaxial, coplanar, parallel, perpendicular, symmetric)"
             .to_owned()
     })?;
     let parts = parse_parts(rel)?;
-    let ma = mesh(&parts[0], pos, cache)?;
-    let mb = mesh(&parts[1], pos, cache)?;
+    let ma = mesh(&parts[0], pos, paths, cache)?;
+    let mb = mesh(&parts[1], pos, paths, cache)?;
     let tag = format!("{typ} {} ~ {}", parts[0], parts[1]);
     let adeg = number(rel, "angle_deg", 0.5)?;
     if ["coplanar", "parallel", "perpendicular"].contains(&typ) {
@@ -662,6 +676,14 @@ fn check(
 }
 
 pub fn run(project_dir: &Path, relations_path: &Path) -> Outcome {
+    run_positioned(project_dir, relations_path, None)
+}
+
+pub(crate) fn run_positioned(
+    project_dir: &Path,
+    relations_path: &Path,
+    paths: Option<&[PathBuf]>,
+) -> Outcome {
     let path = if relations_path.is_absolute() {
         relations_path.to_owned()
     } else {
@@ -669,7 +691,7 @@ pub fn run(project_dir: &Path, relations_path: &Path) -> Outcome {
     };
     if !path.is_file() {
         return Outcome::new(
-            Verdict::Inconclusive("none".into()),
+            Verdict::NotApplicable("none".into()),
             vec!["SKIP relations: no relations.json (no relation between parts declared)".into()],
         );
     }
@@ -698,8 +720,14 @@ pub fn run(project_dir: &Path, relations_path: &Path) -> Outcome {
     };
     if rels.is_empty() {
         return Outcome::new(
-            Verdict::Inconclusive("none".into()),
+            Verdict::NotApplicable("none".into()),
             vec!["SKIP relations: relations.json declares no relations".into()],
+        );
+    }
+    if paths.is_some_and(<[PathBuf]>::is_empty) {
+        return Outcome::new(
+            Verdict::Degraded("positioned meshes".into()),
+            vec!["INCONCLUSIVE relations: this run produced no positioned STLs".into()],
         );
     }
     let pos = project_dir.join("build").join("positioned");
@@ -707,7 +735,7 @@ pub fn run(project_dir: &Path, relations_path: &Path) -> Outcome {
     let mut lines = Vec::new();
     let mut failures = 0;
     for rel in rels {
-        match check(rel, &mut cache, &pos) {
+        match check(rel, &mut cache, &pos, paths) {
             Ok((tag, head, out)) => {
                 lines.push(format!(
                     "{} {tag}: {head}",

@@ -79,14 +79,19 @@ fn trim_fraction(value: &str) -> &str {
 }
 
 pub(crate) fn general_six(diameter: f64) -> String {
-    let scientific = format!("{diameter:.5e}");
+    significant(diameter, 6)
+}
+
+pub(crate) fn significant(value: f64, digits: u32) -> String {
+    let precision = (digits - 1) as usize;
+    let scientific = format!("{value:.precision$e}");
     let Some((mantissa, exponent)) = scientific.split_once('e') else {
         return scientific;
     };
     let exponent: i32 = exponent.parse().unwrap_or(0);
-    if (-4..6).contains(&exponent) {
-        let decimals = usize::try_from(5 - exponent).unwrap_or_default();
-        let fixed = format!("{diameter:.decimals$}");
+    if (-4..digits as i32).contains(&exponent) {
+        let decimals = (digits as i32 - 1 - exponent) as usize;
+        let fixed = format!("{value:.decimals$}");
         trim_fraction(&fixed).to_owned()
     } else {
         format!("{}e{exponent:+03}", trim_fraction(mantissa))

@@ -1,0 +1,461 @@
+mod element;
+mod mesh;
+pub(crate) mod modal;
+mod solve;
+
+use scad_core::{ExitMap, Outcome, Verdict};
+use scad_mesh::Point;
+use serde_json::Value;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub const EXIT_MAP: ExitMap = ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: Some(5),
+    usage: 4,
+    extra: &[("none", 2)],
+};
+
+struct Selector {
+    shape: Region,
+    tolerance: f64,
+}
+
+enum Region {
+    Plane(usize, f64),
+    Box(Point, Point),
+}
+
+fn finite(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .filter(|x| x.is_finite())
+}
+
+fn positive(value: &Value, key: &str) -> Result<f64, String> {
+    finite(&value[key])
+        .filter(|number| *number > 0.0)
+        .ok_or_else(|| format!("{key} must be a positive finite number"))
+}
+
+fn point(value: &Value) -> Option<Point> {
+    let rows = value.as_array().filter(|row| row.len() == 3)?;
+    Some([finite(&rows[0])?, finite(&rows[1])?, finite(&rows[2])?])
+}
+
+impl Selector {
+    fn parse(value: &Value) -> Result<Self, String> {
+        let tolerance = match value.get("tol") {
+            Some(value) => finite(value)
+                .filter(|number| *number >= 0.0)
+                .ok_or("selector tol must be finite and nonnegative")?,
+            None => 0.01,
+        };
+        let shape = if let Some(axis) = value.get("plane") {
+            let axis = match axis.as_str() {
+                Some("x") => 0,
+                Some("y") => 1,
+                Some("z") => 2,
+                _ => return Err("selector plane must be x, y or z".into()),
+            };
+            Region::Plane(
+                axis,
+                finite(&value["at"]).ok_or("plane selector needs a finite at value")?,
+            )
+        } else {
+            let region = value["box"]
+                .as_array()
+                .filter(|range| range.len() == 2)
+                .ok_or("selector needs plane or box")?;
+            let bottom = point(&region[0]).ok_or("invalid box lower corner")?;
+            let top = point(&region[1]).ok_or("invalid box upper corner")?;
+            if (0..3).any(|axis| bottom[axis] > top[axis]) {
+                return Err("selector box has reversed bounds".into());
+            }
+            Region::Box(bottom, top)
+        };
+        Ok(Self { shape, tolerance })
+    }
+
+    fn contains(&self, point: Point) -> bool {
+        match self.shape {
+            Region::Plane(axis, at) => (point[axis] - at).abs() <= self.tolerance,
+            Region::Box(min, max) => (0..3).all(|axis| {
+                (min[axis] - self.tolerance..=max[axis] + self.tolerance).contains(&point[axis])
+            }),
+        }
+    }
+}
+
+fn yield_strength(value: &Value) -> Result<(f64, String), String> {
+    if value.get("yield_mpa").is_some() {
+        let yield_mpa = positive(value, "yield_mpa")?;
+        return Ok((yield_mpa, yield_mpa.to_string()));
+    }
+    let name = value["material"]
+        .as_str()
+        .filter(|name| !name.starts_with('_'))
+        .ok_or("give yield_mpa or a material from references/materials.json")?;
+    let root = crate::strength::skill_root().ok_or("cannot locate references/materials.json")?;
+    let bytes =
+        fs::read(root.join("references/materials.json")).map_err(|error| error.to_string())?;
+    let database: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let material = database
+        .get(name)
+        .ok_or_else(|| format!("unknown material {name}"))?;
+    let yield_mpa = positive(material, "xy_mpa")?.min(positive(material, "z_mpa")?);
+    Ok((yield_mpa, format!("{yield_mpa} = min(X-Y, Z) of {name}")))
+}
+
+struct Case<'a> {
+    name: &'a str,
+    stl: PathBuf,
+    young: f64,
+    poisson: f64,
+    safety: f64,
+    yield_mpa: f64,
+    yield_source: String,
+    max_disp: Option<f64>,
+    sizes: Vec<f64>,
+    refinements: Vec<mesh::Refinement>,
+    fixed: &'a [Value],
+    loads: &'a [Value],
+    cap: usize,
+    singular: f64,
+}
+
+impl<'a> Case<'a> {
+    fn parse(project: &Path, build: &Path, case: &'a Value) -> Result<Self, String> {
+        let name = case["name"].as_str().unwrap_or("?");
+        let part = case["part"]
+            .as_str()
+            .filter(|part| !part.is_empty())
+            .ok_or("no part")?;
+        let stl = if part.to_ascii_lowercase().ends_with(".stl") {
+            project.join(part)
+        } else {
+            build.join(format!("{part}.stl"))
+        };
+        let young = positive(case, "E_mpa")?;
+        let poisson = finite(&case["nu"])
+            .filter(|num| (0.0..0.5).contains(num))
+            .ok_or("nu must be in [0, 0.5)")?;
+        let safety = positive(case, "safety")?;
+        let (yield_mpa, yield_source) = yield_strength(case)?;
+        let max_disp = case
+            .get("max_disp_mm")
+            .map(|_| positive(case, "max_disp_mm"))
+            .transpose()?;
+        let invalid_sizes = || "h_mm needs at least 3 positive finite mesh levels";
+        let sizes = case["h_mm"]
+            .as_array()
+            .filter(|levels| levels.len() >= 3)
+            .ok_or_else(invalid_sizes)?
+            .iter()
+            .map(|size| {
+                finite(size)
+                    .filter(|num| *num > 0.0)
+                    .ok_or_else(invalid_sizes)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let refinements = if let Some(refinement) = case.get("refine").filter(|v| !v.is_null()) {
+            let center =
+                point(&refinement["center"]).ok_or("refine needs a finite center [x,y,z]")?;
+            let radius = positive(refinement, "radius")?;
+            let steps = refinement["h_mm"]
+                .as_array()
+                .filter(|levels| levels.len() == sizes.len())
+                .ok_or("refine.h_mm needs one size per level")?;
+            steps
+                .iter()
+                .map(|value| {
+                    let step = finite(value)
+                        .filter(|number| *number > 0.0)
+                        .ok_or("refine.h_mm must be positive")?;
+                    Ok::<_, String>(mesh::Refinement {
+                        center,
+                        radius,
+                        step,
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            Vec::new()
+        };
+        let fixed = case["fixed"]
+            .as_array()
+            .filter(|entries| !entries.is_empty())
+            .ok_or("no fixed region")?;
+        let loads = case["loads"]
+            .as_array()
+            .filter(|entries| !entries.is_empty())
+            .ok_or("no load")?;
+        for item in fixed {
+            Selector::parse(item)?;
+            if let Some(components) = item.get("dof")
+                && !components.as_str().is_some_and(|text| {
+                    !text.is_empty() && text.chars().all(|ch| matches!(ch, 'x' | 'y' | 'z'))
+                })
+            {
+                return Err("fixed dof must contain x, y or z".into());
+            }
+        }
+        for load in loads {
+            Selector::parse(load)?;
+            point(&load["force_N"]).ok_or("load needs finite force_N [fx, fy, fz]")?;
+        }
+        let cap = match case.get("max_dofs") {
+            Some(number) => number
+                .as_u64()
+                .and_then(|value| usize::try_from(value).ok())
+                .filter(|value| *value > 0)
+                .ok_or("max_dofs must be a positive integer")?,
+            None => 400_000,
+        };
+        let singular = match case.get("singular_mm") {
+            Some(value) => finite(value)
+                .filter(|number| *number >= 0.0)
+                .ok_or("singular_mm must be finite and nonnegative")?,
+            None => 2.0 * sizes[0],
+        };
+        Ok(Self {
+            name,
+            stl,
+            young,
+            poisson,
+            safety,
+            yield_mpa,
+            yield_source,
+            max_disp,
+            sizes,
+            refinements,
+            fixed,
+            loads,
+            cap,
+            singular,
+        })
+    }
+}
+
+fn pair_changes(values: &[solve::Level], get: impl Fn(&solve::Level) -> f64) -> [f64; 2] {
+    let start = values.len() - 3;
+    std::array::from_fn(|i| {
+        let left = get(&values[start + i]);
+        let right = get(&values[start + i + 1]);
+        if left == right {
+            0.0
+        } else {
+            (right - left).abs() / right.abs()
+        }
+    })
+}
+
+fn location([x, y, z]: Point) -> String {
+    format!("({x:.1}, {y:.1}, {z:.1})")
+}
+
+fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
+    let mut measurements = Vec::new();
+    for (index, &step) in case.sizes.iter().enumerate() {
+        let level = index + 1;
+        let linear = match mesh::generate(&case.stl, step, case.refinements.get(index)) {
+            Ok(linear) => linear,
+            Err(error) => {
+                lines.push(format!(
+                    "WARN NOT CHECKED fea {}: level {level} (h {step}): {error}",
+                    case.name
+                ));
+                return Verdict::Degraded("mesh generation".into());
+            }
+        };
+        let model = match element::QuadraticMesh::from_linear(linear, case.cap) {
+            Ok(model) => model,
+            Err(count) => {
+                lines.push(format!("WARN NOT CHECKED: DOF cap fea {}: level {level} (h {step}) has at least {count} DOFs > cap {} -- Hint: use coarser h_mm or narrow the refinement region", case.name, case.cap));
+                return Verdict::Degraded("DOF cap".into());
+            }
+        };
+        match solve::level(
+            &model,
+            case.young,
+            case.poisson,
+            case.fixed,
+            case.loads,
+            case.singular,
+        ) {
+            Ok(measurement) => measurements.push(measurement),
+            Err(error) => {
+                lines.push(format!(
+                    "WARN NOT CHECKED fea {}: level {level} (h {step}): {error}",
+                    case.name
+                ));
+                return Verdict::Degraded("solver".into());
+            }
+        }
+    }
+    let Some(fin) = measurements.last() else {
+        return Verdict::Degraded("no levels".into());
+    };
+    let stress_changes = pair_changes(&measurements, |level| level.stress);
+    let displacement_changes = pair_changes(&measurements, |level| level.displacement);
+    let change_text = |[a, b]: [f64; 2]| format!("{:.1} %, {:.1} %", 100.0 * a, 100.0 * b);
+    let dofs = measurements
+        .iter()
+        .map(|level| level.dofs.to_string())
+        .collect::<Vec<_>>()
+        .join("/");
+    let limit = case
+        .max_disp
+        .map_or(String::new(), |limit| format!(" (limit {limit})"));
+    let head = format!(
+        "fea {}: {} levels, DOFs {dofs}; peak von Mises {:.2} MPa at {} (changes {}), max |u| {:.4} mm{limit} (changes {})",
+        case.name,
+        measurements.len(),
+        fin.stress,
+        location(fin.stress_at),
+        change_text(stress_changes),
+        fin.displacement,
+        change_text(displacement_changes)
+    );
+    if stress_changes
+        .into_iter()
+        .chain(displacement_changes)
+        .any(|change| !change.is_finite() || change >= 0.05)
+    {
+        lines.push(format!("WARN NOT CONVERGED {head} -- Hint: refine the sampled levels and review the supports and loads (limit 5 % on both of the last two pairs)"));
+        return Verdict::Degraded("not converged".into());
+    }
+    let factor = if fin.stress == 0.0 {
+        f64::INFINITY
+    } else {
+        case.yield_mpa / fin.stress
+    };
+    let mut failures = Vec::new();
+    if factor < case.safety {
+        failures.push(format!(
+            "safety factor {factor:.2} < target {} -- Hint: peak von Mises {:.2} MPa at {}",
+            case.safety,
+            fin.stress,
+            location(fin.stress_at)
+        ));
+    }
+    if let Some(limit) = case.max_disp
+        && fin.displacement > limit
+    {
+        failures.push(format!(
+            "max |u| {:.4} mm > max_disp_mm {limit} -- Hint: displacement peaks at {}",
+            fin.displacement,
+            location(fin.displacement_at)
+        ));
+    }
+    let state = if failures.is_empty() { "OK  " } else { "FAIL" };
+    lines.push(format!(
+        "{state} {head}; safety factor {factor:.2} (yield {}, target {})",
+        case.yield_source, case.safety
+    ));
+    lines.extend(failures.iter().map(|message| format!("       {message}")));
+    if failures.is_empty() {
+        Verdict::Pass
+    } else {
+        Verdict::Fail
+    }
+}
+
+pub fn run(project: &Path, build: &Path, declaration: &Path) -> Outcome {
+    run_positioned(
+        project,
+        &project.join(build),
+        &project.join(declaration),
+        None,
+    )
+}
+
+pub(crate) fn run_positioned(
+    project: &Path,
+    build: &Path,
+    declaration: &Path,
+    stls: Option<&[PathBuf]>,
+) -> Outcome {
+    let unavailable = |message: &str| {
+        Outcome::new(
+            Verdict::NotApplicable("none".into()),
+            vec![format!("SKIP fea: {message}")],
+        )
+    };
+    let usage = |message: String| {
+        Outcome::new(Verdict::Usage(message.clone()), vec![])
+            .with_stderr(vec![format!("ERROR: {message}")])
+    };
+    let bytes = match fs::read(declaration) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return unavailable("no fea.json");
+        }
+        Err(error) => return usage(format!("{}: {error}", declaration.display())),
+    };
+    let document: Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(error) => return usage(format!("{}: {error}", declaration.display())),
+    };
+    let entries = match document.get("cases") {
+        Some(Value::Array(entries)) if !entries.is_empty() => entries,
+        Some(Value::Array(_)) | None if document.is_object() => {
+            return unavailable("fea.json declares no cases");
+        }
+        _ => return usage("fea.json requires a cases array".into()),
+    };
+    let mut cases = Vec::new();
+    for entry in entries {
+        match Case::parse(project, build, entry) {
+            Ok(case) if stls.is_none() && !case.stl.is_file() => {
+                return usage(format!(
+                    "case {}: no STL {} (render the part first)",
+                    case.name,
+                    case.stl.display()
+                ));
+            }
+            Ok(case) => cases.push(case),
+            Err(error) => {
+                return usage(format!(
+                    "case {}: {error}",
+                    entry["name"].as_str().unwrap_or("?")
+                ));
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    let mut failures = 0;
+    let mut unverified = 0;
+    for case in &cases {
+        if stls.is_some_and(|paths| !paths.contains(&case.stl)) {
+            lines.push(format!(
+                "WARN NOT CHECKED fea {}: no current render for {}",
+                case.name,
+                case.stl.display()
+            ));
+            unverified += 1;
+            continue;
+        }
+        match evaluate(case, &mut lines) {
+            Verdict::Pass => {}
+            Verdict::Fail => failures += 1,
+            _ => unverified += 1,
+        }
+    }
+    lines.push(format!(
+        "FEA: {} case(s), {failures} failure(s), {unverified} not checked",
+        cases.len()
+    ));
+    let verdict = if failures > 0 {
+        Verdict::Fail
+    } else if unverified > 0 {
+        Verdict::Degraded("unverified".into())
+    } else {
+        Verdict::Pass
+    };
+    Outcome::new(verdict, lines)
+}

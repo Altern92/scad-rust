@@ -8,7 +8,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[],
+    extra: &[("none", 0)],
 };
 
 static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
@@ -98,7 +98,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
         .collect();
     if names.is_empty() {
         return Outcome::new(
-            Verdict::Pass,
+            Verdict::NotApplicable("none".into()),
             vec![format!(
                 "SKIP: sensitivity, {} declares no // SENSITIVE_TO: <param>",
                 scad.display()

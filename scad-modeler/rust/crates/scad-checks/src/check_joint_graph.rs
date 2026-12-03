@@ -12,7 +12,7 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[],
+    extra: &[("none", 0)],
 };
 
 fn json(path: &Path) -> Result<Option<Value>, String> {
@@ -373,7 +373,7 @@ pub fn run(project: &Path, geometry: Option<&Path>) -> Outcome {
     }
     if parts.len() < 2 {
         return Outcome::new(
-            Verdict::Pass,
+            Verdict::NotApplicable("none".into()),
             vec![format!(
                 "SKIP: joints, {} printable part(s) -- a joint graph needs 2+",
                 parts.len()
@@ -575,7 +575,7 @@ mod tests {
     fn geometry_with_no_declared_edges_is_not_applicable() {
         let p = Temp::new();
         let o = run(p.path(), Some(Path::new("build/positioned")));
-        assert_eq!(o.verdict, Verdict::Pass);
+        assert_eq!(o.verdict, Verdict::NotApplicable("none".into()));
         assert!(o.lines.iter().any(|line| line.starts_with("SKIP")));
     }
 }

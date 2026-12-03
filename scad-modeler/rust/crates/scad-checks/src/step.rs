@@ -1,0 +1,1418 @@
+//! STEP solid import, comparison with an STL, and native STEP export.
+//!
+//! Truck imports STEP shells into compressed B-rep topology and tessellates
+//! them for volume/area comparison with the STL. PASS requires every represented
+//! solid root to resolve to a closed, consistently oriented shell, separated
+//! compound components, supported analytic geometry, and stable metrics across
+//! a finer tessellation for curved shells. Unsupported free-form geometry stays
+//! INCONCLUSIVE.
+
+use scad_core::{ExitMap, Outcome, Verdict};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{self, Write},
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+};
+use truck_meshalgo::tessellation::{MeshedShape, RobustMeshableShape};
+use truck_modeling::{builder, Edge, Point3, Solid, Vector3, Vertex, Wire};
+use truck_stepio::{
+    out::{CompleteStepDisplay, StepHeaderDescriptor, StepModels},
+    r#in::{
+        alias::{Conic2D, Conic3D, Curve2D, Curve3D, ElementarySurface, Surface as StepSurface},
+        ruststep, Table,
+    },
+};
+use truck_topology::compress::CompressedShell;
+
+/// Oracle exit conventions: pass 0, inconclusive/unavailable 2, fail 3, usage 4.
+pub const EXIT_MAP: ExitMap = ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: Some(2),
+    usage: 4,
+    extra: &[("step-inconclusive", 2)],
+};
+
+const STL_TOLERANCE_MM: f64 = 0.01;
+const IMPORT_TESSELLATION_TOLERANCE_MM: f64 = 0.001;
+const REFINED_TESSELLATION_TOLERANCE_MM: f64 = IMPORT_TESSELLATION_TOLERANCE_MM * 0.5;
+const MAX_REFINED_AREA_RELATIVE_CHANGE: f64 = 0.001;
+static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+type Metrics = scad_mesh::Metrics;
+
+struct ImportedSolid {
+    root_id: u64,
+    shell: CompressedShell<Point3, Curve3D, StepSurface>,
+    declared_faces: usize,
+    transform: [[f64; 4]; 3],
+}
+
+const IDENTITY_TRANSFORM: [[f64; 4]; 3] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+];
+
+fn record_parameter<'a>(
+    data: &'a ruststep::ast::DataSection,
+    id: u64,
+    name: &str,
+) -> Option<&'a ruststep::ast::Parameter> {
+    let entity = data
+        .entities
+        .iter()
+        .find(|entity| entity_id(entity) == id)?;
+    entity_records(entity)
+        .into_iter()
+        .find(|record| record.name == name)
+        .map(|record| &record.parameter)
+}
+
+fn parameter_list(parameter: &ruststep::ast::Parameter) -> Option<&[ruststep::ast::Parameter]> {
+    match parameter {
+        ruststep::ast::Parameter::List(parameters) => Some(parameters),
+        _ => None,
+    }
+}
+
+fn referenced_parameter(parameter: &ruststep::ast::Parameter) -> Option<u64> {
+    match parameter {
+        ruststep::ast::Parameter::Ref(ruststep::ast::Name::Entity(id)) => Some(*id),
+        _ => None,
+    }
+}
+
+fn xyz_parameter(parameter: &ruststep::ast::Parameter) -> Option<[f64; 3]> {
+    let values = parameter_list(parameter)?;
+    if values.len() != 3 {
+        return None;
+    }
+    let mut xyz = [0.0; 3];
+    for (index, value) in values.iter().enumerate() {
+        xyz[index] = match value {
+            ruststep::ast::Parameter::Real(value) => *value,
+            ruststep::ast::Parameter::Integer(value) => *value as f64,
+            _ => return None,
+        };
+    }
+    xyz.iter().all(|value| value.is_finite()).then_some(xyz)
+}
+
+fn xyz_entity(data: &ruststep::ast::DataSection, id: u64, name: &str) -> Option<[f64; 3]> {
+    let parameters = parameter_list(record_parameter(data, id, name)?)?;
+    xyz_parameter(parameters.get(1)?)
+}
+
+fn normalized(vector: [f64; 3]) -> Option<[f64; 3]> {
+    let length = vector.iter().map(|value| value * value).sum::<f64>().sqrt();
+    (length.is_finite() && length > 1.0e-12).then(|| vector.map(|value| value / length))
+}
+
+fn dot(left: [f64; 3], right: [f64; 3]) -> f64 {
+    (0..3).map(|axis| left[axis] * right[axis]).sum()
+}
+
+fn cross(left: [f64; 3], right: [f64; 3]) -> [f64; 3] {
+    [
+        left[1] * right[2] - left[2] * right[1],
+        left[2] * right[0] - left[0] * right[2],
+        left[0] * right[1] - left[1] * right[0],
+    ]
+}
+
+fn axis_frame(data: &ruststep::ast::DataSection, id: u64) -> Option<[[f64; 4]; 3]> {
+    let parameters = parameter_list(record_parameter(data, id, "AXIS2_PLACEMENT_3D")?)?;
+    let origin_id = referenced_parameter(parameters.get(1)?)?;
+    let z_id = referenced_parameter(parameters.get(2)?)?;
+    let x_id = referenced_parameter(parameters.get(3)?)?;
+    let origin = xyz_entity(data, origin_id, "CARTESIAN_POINT")?;
+    let z = normalized(xyz_entity(data, z_id, "DIRECTION")?)?;
+    let mut x0 = xyz_entity(data, x_id, "DIRECTION")?;
+    let projection = dot(x0, z);
+    for axis in 0..3 {
+        x0[axis] -= projection * z[axis];
+    }
+    let x = normalized(x0)?;
+    let y = normalized(cross(z, x))?;
+    Some([
+        [x[0], y[0], z[0], origin[0]],
+        [x[1], y[1], z[1], origin[1]],
+        [x[2], y[2], z[2], origin[2]],
+    ])
+}
+
+fn placement_transform(
+    data: &ruststep::ast::DataSection,
+    transform_id: u64,
+) -> Option<[[f64; 4]; 3]> {
+    let parameters = parameter_list(record_parameter(
+        data,
+        transform_id,
+        "ITEM_DEFINED_TRANSFORMATION",
+    )?)?;
+    let from = axis_frame(data, referenced_parameter(parameters.get(2)?)?)?;
+    let to = axis_frame(data, referenced_parameter(parameters.get(3)?)?)?;
+    // STEP maps the first coordinate frame into the second: T = to * inverse(from).
+    let mut result = IDENTITY_TRANSFORM;
+    for row in 0..3 {
+        for column in 0..3 {
+            result[row][column] = (0..3).map(|axis| to[row][axis] * from[column][axis]).sum();
+        }
+        result[row][3] = to[row][3]
+            - (0..3)
+                .map(|axis| result[row][axis] * from[axis][3])
+                .sum::<f64>();
+    }
+    Some(result)
+}
+
+fn fail(message: impl Into<String>) -> Outcome {
+    Outcome::new(Verdict::Fail, Vec::new()).with_stderr(vec![message.into()])
+}
+
+fn usage(message: impl Into<String>) -> Outcome {
+    Outcome::new(Verdict::Usage(message.into()), Vec::new())
+}
+
+fn entity_records(instance: &ruststep::ast::EntityInstance) -> Vec<&ruststep::ast::Record> {
+    match instance {
+        ruststep::ast::EntityInstance::Simple { record, .. } => vec![record],
+        ruststep::ast::EntityInstance::Complex { subsuper, .. } => subsuper.0.iter().collect(),
+    }
+}
+
+fn entity_id(instance: &ruststep::ast::EntityInstance) -> u64 {
+    match instance {
+        ruststep::ast::EntityInstance::Simple { id, .. }
+        | ruststep::ast::EntityInstance::Complex { id, .. } => *id,
+    }
+}
+
+fn referenced_entities(parameter: &ruststep::ast::Parameter) -> Vec<u64> {
+    match parameter {
+        ruststep::ast::Parameter::Ref(ruststep::ast::Name::Entity(id)) => vec![*id],
+        ruststep::ast::Parameter::List(parameters) => {
+            parameters.iter().flat_map(referenced_entities).collect()
+        }
+        ruststep::ast::Parameter::Typed { parameter, .. } => referenced_entities(parameter),
+        _ => Vec::new(),
+    }
+}
+
+fn length_units_are_millimetres(data: &ruststep::ast::DataSection) -> bool {
+    let mut length_unit_entities = 0usize;
+    let mut all_length_units_are_millimetres = true;
+    for entity in &data.entities {
+        let records = match entity {
+            ruststep::ast::EntityInstance::Simple { record, .. } => vec![record],
+            ruststep::ast::EntityInstance::Complex { subsuper, .. } => subsuper.0.iter().collect(),
+        };
+        if !records.iter().any(|record| record.name == "LENGTH_UNIT") {
+            continue;
+        }
+        length_unit_entities += 1;
+        let is_millimetres = records.iter().any(|record| {
+            record.name == "SI_UNIT"
+                && matches!(
+                    &record.parameter,
+                    ruststep::ast::Parameter::List(parameters)
+                        if matches!(parameters.as_slice(), [
+                            ruststep::ast::Parameter::Enumeration(prefix),
+                            ruststep::ast::Parameter::Enumeration(unit)
+                        ] if prefix == "MILLI" && unit == "METRE")
+                )
+        });
+        all_length_units_are_millimetres &= is_millimetres;
+    }
+    // Assemblies can carry a separate geometric context (and LENGTH_UNIT
+    // declaration) per child representation. Accept repeated declarations
+    // only when every declared length unit is millimetres.
+    length_unit_entities > 0 && all_length_units_are_millimetres
+}
+
+fn load_step_solids(source: &str) -> Result<(bool, Vec<ImportedSolid>), String> {
+    let exchange =
+        ruststep::parser::parse(source).map_err(|error| format!("STEP parse failed: {error}"))?;
+    let data = exchange
+        .data
+        .first()
+        .ok_or_else(|| "STEP has no DATA section".to_owned())?;
+    let units_are_mm = length_units_are_millimetres(data);
+    let table = Table::from_data_section(data);
+
+    // A STEP file may contain unused shell/solid entities. Follow only the
+    // solid roots listed by the authoritative B-rep shape representation.
+    let representations = data
+        .entities
+        .iter()
+        .flat_map(|entity| {
+            entity_records(entity)
+                .into_iter()
+                .filter(|record| record.name == "ADVANCED_BREP_SHAPE_REPRESENTATION")
+                .map(move |record| (entity_id(entity), record))
+        })
+        .collect::<Vec<_>>();
+    if representations.is_empty()
+        && table.shell.is_empty()
+        && !data.entities.iter().any(|entity| {
+            entity_records(entity)
+                .iter()
+                .any(|record| record.name == "MANIFOLD_SOLID_BREP")
+        })
+    {
+        // Preserve the pinned dropped-face regression as a zero-solid/face
+        // geometry failure instead of misreporting a parser error.
+        return Ok((units_are_mm, Vec::new()));
+    }
+    let mut root_shells = HashMap::<u64, u64>::new();
+    for entity in &data.entities {
+        let id = entity_id(entity);
+        for record in entity_records(entity) {
+            if record.name == "MANIFOLD_SOLID_BREP" {
+                let shell = match &record.parameter {
+                    ruststep::ast::Parameter::List(parameters) => parameters
+                        .get(1)
+                        .and_then(|parameter| referenced_entities(parameter).first().copied()),
+                    _ => None,
+                }
+                .ok_or_else(|| format!("STEP solid root #{id} has no outer shell reference"))?;
+                root_shells.insert(id, shell);
+            }
+        }
+    }
+
+    let top_representations = data
+        .entities
+        .iter()
+        .flat_map(|entity| {
+            entity_records(entity)
+                .into_iter()
+                .filter(|record| record.name == "SHAPE_REPRESENTATION")
+                .map(move |_| entity_id(entity))
+        })
+        .collect::<Vec<_>>();
+    let has_assembly_relationship = representations.iter().any(|(child_id, _)| {
+        data.entities.iter().any(|entity| {
+            let records = entity_records(entity);
+            let references = records
+                .iter()
+                .flat_map(|record| referenced_entities(&record.parameter))
+                .collect::<Vec<_>>();
+            records
+                .iter()
+                .any(|record| record.name == "REPRESENTATION_RELATIONSHIP")
+                && records
+                    .iter()
+                    .any(|record| record.name == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
+                && references.contains(child_id)
+                && top_representations
+                    .iter()
+                    .any(|parent| parent != child_id && references.contains(parent))
+        })
+    });
+    let roots_with_transform: Vec<(u64, [[f64; 4]; 3])> = if representations.len() == 1
+        && !has_assembly_relationship
+    {
+        let representation = representations[0].1;
+        let roots = match &representation.parameter {
+            ruststep::ast::Parameter::List(parameters) => parameters
+                .get(1)
+                .map(referenced_entities)
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        roots
+            .into_iter()
+            .map(|root| (root, IDENTITY_TRANSFORM))
+            .collect()
+    } else {
+        // Common CAD assembly encoding: one top-level SHAPE_REPRESENTATION
+        // owns placement frames, while each component has its own advanced
+        // B-rep representation connected through an explicit transformed
+        // representation relationship.
+        let mut components = Vec::new();
+        let mut assembly_roots = std::collections::HashSet::new();
+        for (child_id, child_record) in &representations {
+            let mut relationship = None;
+            for entity in &data.entities {
+                let records = entity_records(entity);
+                let references = records
+                    .iter()
+                    .flat_map(|record| referenced_entities(&record.parameter))
+                    .collect::<Vec<_>>();
+                let parent_id = top_representations
+                    .iter()
+                    .copied()
+                    .find(|candidate| candidate != child_id && references.contains(candidate));
+                if records
+                    .iter()
+                    .any(|record| record.name == "REPRESENTATION_RELATIONSHIP")
+                    && references.contains(child_id)
+                    && parent_id.is_some()
+                {
+                    assembly_roots.insert(parent_id.unwrap());
+                    let transform_id = records.iter()
+                        .filter(|record| record.name == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
+                        .flat_map(|record| referenced_entities(&record.parameter))
+                        .next()
+                        .ok_or_else(|| format!("STEP assembly relationship for child #{child_id} has no explicit transform"))?;
+                    if relationship.replace(transform_id).is_some() {
+                        return Err(format!("STEP child representation #{child_id} has duplicate root relationships"));
+                    }
+                }
+            }
+            let transform_id = relationship.ok_or_else(|| {
+                format!("STEP child representation #{child_id} is not linked to the assembly root")
+            })?;
+            let transform = placement_transform(data, transform_id).ok_or_else(|| {
+                format!("STEP child representation #{child_id} has an invalid placement transform")
+            })?;
+            let items = match &child_record.parameter {
+                ruststep::ast::Parameter::List(parameters) => parameters
+                    .get(1)
+                    .map(referenced_entities)
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let child_roots = items
+                .into_iter()
+                .filter(|id| root_shells.contains_key(id))
+                .collect::<Vec<_>>();
+            if child_roots.len() != 1 {
+                return Err(format!("STEP assembly child #{child_id} must reference exactly one manifold solid; found {}", child_roots.len()));
+            }
+            components.push((child_roots[0], transform));
+        }
+        if assembly_roots.len() != 1 {
+            return Err(format!(
+                "STEP assembly children resolve to {} top-level representations",
+                assembly_roots.len()
+            ));
+        }
+        components
+    };
+    if roots_with_transform.is_empty() {
+        return Err("STEP B-rep representation contains no solid roots".to_owned());
+    }
+
+    let mut unique_roots = std::collections::HashSet::new();
+    let mut unique_shells = std::collections::HashSet::new();
+    let mut solids = Vec::with_capacity(roots_with_transform.len());
+    for (root_id, transform) in roots_with_transform {
+        // STEP shape representations may also list the coordinate frame used
+        // to position their solid. It is metadata, not another shape root.
+        if !root_shells.contains_key(&root_id)
+            && record_parameter(data, root_id, "AXIS2_PLACEMENT_3D").is_some()
+        {
+            if axis_frame(data, root_id).is_none() {
+                return Err(format!(
+                    "STEP representation has invalid placement #{root_id}"
+                ));
+            }
+            continue;
+        }
+        if !unique_roots.insert(root_id) {
+            return Err(format!("STEP representation repeats solid root #{root_id}"));
+        }
+        let shell_id = *root_shells.get(&root_id).ok_or_else(|| {
+            format!("STEP representation item #{root_id} is not a supported manifold solid")
+        })?;
+        if !unique_shells.insert(shell_id) {
+            return Err(format!("multiple STEP solid roots share shell #{shell_id}"));
+        }
+        let shell_entity = data
+            .entities
+            .iter()
+            .find(|entity| entity_id(entity) == shell_id)
+            .ok_or_else(|| {
+                format!("STEP solid root #{root_id} references missing shell #{shell_id}")
+            })?;
+        let shell_record = entity_records(shell_entity)
+            .into_iter()
+            .find(|record| record.name == "CLOSED_SHELL")
+            .ok_or_else(|| {
+                format!("STEP solid root #{root_id} does not reference a CLOSED_SHELL")
+            })?;
+        let declared_faces = match &shell_record.parameter {
+            ruststep::ast::Parameter::List(parameters) => parameters
+                .get(1)
+                .map(|parameter| referenced_entities(parameter).len())
+                .unwrap_or(0),
+            _ => 0,
+        };
+        let step_shell = table
+            .shell
+            .get(&shell_id)
+            .ok_or_else(|| format!("STEP shell #{shell_id} was not imported by Truck"))?;
+        let shell = table
+            .to_compressed_shell(step_shell)
+            .map_err(|error| format!("STEP shell conversion failed: {error}"))?;
+        solids.push(ImportedSolid {
+            root_id,
+            shell,
+            declared_faces,
+            transform,
+        });
+    }
+    Ok((units_are_mm, solids))
+}
+
+fn metrics_supported_shell(shell: &CompressedShell<Point3, Curve3D, StepSurface>) -> bool {
+    // Restrict the metric check to native analytic geometry that Truck can
+    // tessellate directly: lines/circular or elliptical conics and
+    // planes/cylinders. The STEP volume/area metrics use the configured
+    // 0.001 mm tessellation tolerance; splines and free-form surfaces remain
+    // inconclusive because their approximation error is not bounded here.
+    shell.edges.iter().all(|edge| match &edge.curve {
+        Curve3D::Line(_) | Curve3D::Conic(Conic3D::Ellipse(_)) => true,
+        Curve3D::PCurve(pcurve) => {
+            let curve_is_analytic = matches!(
+                pcurve.curve().as_ref(),
+                Curve2D::Line(_) | Curve2D::Conic(Conic2D::Ellipse(_))
+            );
+            let surface_is_analytic = matches!(
+                pcurve.surface().as_ref(),
+                StepSurface::ElementarySurface(surface)
+                    if matches!(surface.as_ref(),
+                        ElementarySurface::Plane(_) | ElementarySurface::CylindricalSurface(_))
+            );
+            curve_is_analytic && surface_is_analytic
+        }
+        _ => false,
+    }) && shell.faces.iter().all(|face| {
+        matches!(&face.surface, StepSurface::ElementarySurface(surface)
+                if matches!(surface.as_ref(),
+                    ElementarySurface::Plane(_) | ElementarySurface::CylindricalSurface(_)))
+    })
+}
+
+fn shell_has_curved_geometry(shell: &CompressedShell<Point3, Curve3D, StepSurface>) -> bool {
+    shell.edges.iter().any(|edge| match &edge.curve {
+        Curve3D::Conic(Conic3D::Ellipse(_)) => true,
+        Curve3D::PCurve(pcurve) => {
+            matches!(pcurve.curve().as_ref(), Curve2D::Conic(Conic2D::Ellipse(_)))
+        }
+        _ => false,
+    }) || shell.faces.iter().any(|face| {
+        matches!(&face.surface, StepSurface::ElementarySurface(surface)
+            if matches!(surface.as_ref(), ElementarySurface::CylindricalSurface(_)))
+    })
+}
+
+/// Validate the compressed Truck topology without relying on tessellation.
+/// Each face boundary is an ordered, closed edge loop; every edge has exactly
+/// two uses with opposite effective directions; and all faces belong to one
+/// edge-connected component.
+fn compressed_shell_is_closed(shell: &CompressedShell<Point3, Curve3D, StepSurface>) -> bool {
+    if shell.vertices.is_empty() || shell.edges.is_empty() || shell.faces.is_empty() {
+        return false;
+    }
+    if shell.edges.iter().any(|edge| {
+        edge.vertices.0 >= shell.vertices.len()
+            || edge.vertices.1 >= shell.vertices.len()
+            || (edge.vertices.0 == edge.vertices.1
+                && !matches!(
+                    &edge.curve,
+                    Curve3D::Conic(Conic3D::Ellipse(_)) | Curve3D::PCurve(_)
+                ))
+    }) {
+        return false;
+    }
+
+    let mut uses = vec![Vec::<(usize, bool)>::new(); shell.edges.len()];
+    for (face_index, face) in shell.faces.iter().enumerate() {
+        if face.boundaries.is_empty() {
+            return false;
+        }
+        for boundary in &face.boundaries {
+            if boundary.is_empty() {
+                return false;
+            }
+            let mut directed = Vec::with_capacity(boundary.len());
+            for edge_ref in boundary {
+                let Some(edge) = shell.edges.get(edge_ref.index) else {
+                    return false;
+                };
+                // CompressedFace::create_face applies edge-use orientation to
+                // the wire, then applies face orientation to the surface normal.
+                // It does not reverse wire order for a face orientation change.
+                let forward = edge_ref.orientation;
+                let (start, end) = if forward {
+                    edge.vertices
+                } else {
+                    (edge.vertices.1, edge.vertices.0)
+                };
+                directed.push((start, end));
+                uses[edge_ref.index].push((face_index, forward));
+            }
+            if directed
+                .iter()
+                .enumerate()
+                .any(|(index, (_, end))| *end != directed[(index + 1) % directed.len()].0)
+            {
+                return false;
+            }
+        }
+    }
+
+    let mut adjacent = vec![Vec::<usize>::new(); shell.faces.len()];
+    for edge_uses in &uses {
+        if edge_uses.len() != 2 || edge_uses[0].1 == edge_uses[1].1 {
+            return false;
+        }
+        let (left, right) = (edge_uses[0].0, edge_uses[1].0);
+        adjacent[left].push(right);
+        adjacent[right].push(left);
+    }
+
+    let mut seen = vec![false; shell.faces.len()];
+    let mut pending = vec![0usize];
+    seen[0] = true;
+    while let Some(face) = pending.pop() {
+        for &neighbor in &adjacent[face] {
+            if !seen[neighbor] {
+                seen[neighbor] = true;
+                pending.push(neighbor);
+            }
+        }
+    }
+    seen.into_iter().all(|value| value)
+}
+
+fn shell_mesh(
+    shell: &CompressedShell<Point3, Curve3D, StepSurface>,
+    tolerance_mm: f64,
+) -> Result<scad_mesh::Mesh, String> {
+    let meshed = shell.robust_triangulation(tolerance_mm);
+    if meshed.faces.len() != shell.faces.len()
+        || meshed.faces.iter().any(|face| {
+            face.surface
+                .as_ref()
+                .is_none_or(|surface| surface.face_iter().next().is_none())
+        })
+    {
+        return Err("Truck tessellation dropped one or more STEP faces".to_owned());
+    }
+    let polygon = meshed.to_polygon();
+    let mut mesh = scad_mesh::Mesh::default();
+    let mut indices = HashMap::<[i64; 3], u32>::new();
+    let mut index_for = |point: Point3| -> Result<u32, String> {
+        let coords: [f64; 3] = point.into();
+        if !coords.iter().all(|value| value.is_finite()) {
+            return Err("STEP tessellation contains a non-finite vertex".to_owned());
+        }
+        // The STEP polygon mesh duplicates shared face vertices. Weld at a
+        // tighter tolerance than the tessellation deflection for topology and
+        // signed-volume calculations.
+        let key = coords.map(|value| (value * 1.0e9).round_ties_even() as i64);
+        if let Some(index) = indices.get(&key) {
+            return Ok(*index);
+        }
+        let index = u32::try_from(mesh.vertices.len())
+            .map_err(|_| "STEP tessellation exceeds the vertex index limit".to_owned())?;
+        indices.insert(key, index);
+        mesh.vertices.push(coords);
+        Ok(index)
+    };
+    for face in polygon.face_iter() {
+        if face.len() != 3 {
+            return Err("Truck returned a non-triangle after robust triangulation".to_owned());
+        }
+        let tri = [face[0], face[1], face[2]];
+        mesh.faces.push([
+            index_for(polygon.positions()[tri[0].pos])?,
+            index_for(polygon.positions()[tri[1].pos])?,
+            index_for(polygon.positions()[tri[2].pos])?,
+        ]);
+    }
+    if mesh.faces.is_empty() {
+        return Err("STEP shell produced no mesh faces".to_owned());
+    }
+    Ok(mesh)
+}
+
+fn shell_metrics_and_mesh(
+    shell: &CompressedShell<Point3, Curve3D, StepSurface>,
+) -> Result<(scad_mesh::Mesh, scad_mesh::Metrics, bool), String> {
+    let coarse_mesh = shell_mesh(shell, IMPORT_TESSELLATION_TOLERANCE_MM)?;
+    let coarse_metrics = coarse_mesh.metrics();
+    if !shell_has_curved_geometry(shell) {
+        return Ok((coarse_mesh, coarse_metrics, true));
+    }
+    let fine_mesh = shell_mesh(shell, REFINED_TESSELLATION_TOLERANCE_MM)?;
+    let fine_metrics = fine_mesh.metrics();
+    let area_scale = coarse_metrics.area.abs().max(fine_metrics.area.abs());
+    let volume_delta = (coarse_metrics.volume.abs() - fine_metrics.volume.abs()).abs();
+    let area_delta = (coarse_metrics.area.abs() - fine_metrics.area.abs()).abs();
+    let converged = coarse_metrics.area.is_finite()
+        && coarse_metrics.volume.is_finite()
+        && fine_metrics.area.is_finite()
+        && fine_metrics.volume.is_finite()
+        && volume_delta <= area_scale * IMPORT_TESSELLATION_TOLERANCE_MM
+        && (area_scale == 0.0 || area_delta / area_scale <= MAX_REFINED_AREA_RELATIVE_CHANGE);
+    Ok((fine_mesh, fine_metrics, converged))
+}
+
+fn bounds_are_separated(left: [[f64; 3]; 2], right: [[f64; 3]; 2]) -> bool {
+    (0..3).any(|axis| {
+        left[1][axis] + STL_TOLERANCE_MM < right[0][axis]
+            || right[1][axis] + STL_TOLERANCE_MM < left[0][axis]
+    })
+}
+
+fn meshes_are_separated(meshes: &[scad_mesh::Mesh]) -> bool {
+    let bounds = meshes
+        .iter()
+        .map(|mesh| mesh.metrics().bounds)
+        .collect::<Option<Vec<_>>>();
+    let Some(bounds) = bounds else {
+        return false;
+    };
+    for left in 0..bounds.len() {
+        for right in left + 1..bounds.len() {
+            if !bounds_are_separated(bounds[left], bounds[right]) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn combine_meshes(meshes: &[scad_mesh::Mesh]) -> Result<scad_mesh::Mesh, String> {
+    let mut combined = scad_mesh::Mesh::default();
+    for mesh in meshes {
+        let offset = u32::try_from(combined.vertices.len())
+            .map_err(|_| "compound STEP mesh exceeds the vertex index limit".to_owned())?;
+        combined.vertices.extend_from_slice(&mesh.vertices);
+        for face in &mesh.faces {
+            combined.faces.push([
+                face[0]
+                    .checked_add(offset)
+                    .ok_or_else(|| "compound STEP mesh vertex index overflow".to_owned())?,
+                face[1]
+                    .checked_add(offset)
+                    .ok_or_else(|| "compound STEP mesh vertex index overflow".to_owned())?,
+                face[2]
+                    .checked_add(offset)
+                    .ok_or_else(|| "compound STEP mesh vertex index overflow".to_owned())?,
+            ]);
+        }
+    }
+    if combined.faces.is_empty() {
+        return Err("STEP contains no tessellated faces".to_owned());
+    }
+    Ok(combined)
+}
+
+fn apply_transform(mesh: &mut scad_mesh::Mesh, transform: [[f64; 4]; 3]) -> Result<(), String> {
+    for point in &mut mesh.vertices {
+        let source = *point;
+        for row in 0..3 {
+            point[row] = (0..3)
+                .map(|column| transform[row][column] * source[column])
+                .sum::<f64>()
+                + transform[row][3];
+        }
+        if !point.iter().all(|coordinate| coordinate.is_finite()) {
+            return Err("STEP placement produced a non-finite vertex".to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn imported_step_mesh(
+    path: &Path,
+) -> Result<(usize, usize, bool, scad_mesh::Mesh, String), String> {
+    let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let (units_are_mm, solids) = load_step_solids(&source)?;
+    if solids.is_empty() {
+        return Ok((
+            0,
+            0,
+            false,
+            scad_mesh::Mesh::default(),
+            "no imported solids".to_owned(),
+        ));
+    }
+
+    let solid_count = solids.len();
+    let mut declared_faces_match = true;
+    let mut supported_analytic_geometry = units_are_mm;
+    let mut valid_topology = true;
+    let mut refined_metrics_converged = true;
+    let mut meshes = Vec::with_capacity(solid_count);
+    let mut faces = 0usize;
+    for imported in &solids {
+        let _root_id = imported.root_id;
+        faces += imported.shell.faces.len();
+        declared_faces_match &=
+            imported.declared_faces == imported.shell.faces.len() && imported.declared_faces > 0;
+        supported_analytic_geometry &= metrics_supported_shell(&imported.shell);
+        valid_topology &= compressed_shell_is_closed(&imported.shell);
+        let (mut mesh, metrics, converged) = shell_metrics_and_mesh(&imported.shell)?;
+        apply_transform(&mut mesh, imported.transform)?;
+        valid_topology &= mesh.topology().is_volume;
+        valid_topology &= metrics.volume.is_finite() && metrics.volume > 0.0;
+        refined_metrics_converged &= converged;
+        meshes.push(mesh);
+    }
+    if !meshes_are_separated(&meshes) {
+        return Err(
+            "STEP solid AABBs overlap or are within 0.01 mm; compound layout is ambiguous"
+                .to_owned(),
+        );
+    }
+    let combined = combine_meshes(&meshes)?;
+    let topology = combined.topology();
+    valid_topology &= topology.is_volume
+        && topology.body_count == solid_count
+        && topology.split_count == solid_count;
+    let metrics = combined.metrics();
+    valid_topology &= metrics.area.is_finite()
+        && metrics.volume.is_finite()
+        && metrics.volume > 0.0
+        && metrics.center_mass.is_some()
+        && metrics.bounds.is_some();
+    let proven = valid_topology
+        && declared_faces_match
+        && supported_analytic_geometry
+        && refined_metrics_converged;
+    let details = format!(
+        "units_mm={units_are_mm}, closed_valid_mesh={valid_topology}, declared_faces_match={declared_faces_match}, supported_analytic_geometry={supported_analytic_geometry}, curved_metrics_converged={refined_metrics_converged}"
+    );
+    Ok((solid_count, faces, proven, combined, details))
+}
+
+fn inspect_step(path: &Path) -> Result<(usize, usize, bool, Metrics, String), String> {
+    let (solids, faces, proven, mesh, details) = imported_step_mesh(path)?;
+    Ok((solids, faces, proven, mesh.metrics(), details))
+}
+
+/// Re-import a STEP file, compare its geometry with the corresponding STL,
+/// and conservatively report inconclusive when analytic B-rep proof is absent.
+pub fn run(step: &Path, stl: &Path) -> Outcome {
+    if !step.is_file() {
+        return usage(format!("ERROR: no file {}", step.display()));
+    }
+    if !stl.is_file() {
+        return usage(format!("ERROR: no file {}", stl.display()));
+    }
+    let name = step
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("<step>");
+    let (solids, faces, proven, brep_metrics, proof_details) = match inspect_step(step) {
+        Ok(metrics) => metrics,
+        Err(error) => {
+            return fail(format!(
+                "FAIL step {name}: the STEP does not re-import -- {} -- Hint: rebuild the part; only native Truck STEP geometry is supported",
+                truncate(&error, 400)
+            ));
+        }
+    };
+    if solids < 1 || faces < 1 {
+        return fail(format!(
+            "FAIL step {name}: re-imported STEP has {solids} solid(s) and {faces} face(s) -- Hint: the exported shape is not a supported solid"
+        ));
+    }
+    let stl_mesh = match scad_mesh::load(stl) {
+        Ok(mesh) => mesh,
+        Err(error) => return fail(format!("ERROR: cannot read {}: {error}", stl.display())),
+    };
+    let stl_is_volume = stl_mesh.topology().is_volume;
+    let stl_metrics = stl_mesh.metrics();
+    let stl_topology = stl_mesh.topology();
+    let bound = brep_metrics.area * STL_TOLERANCE_MM + 1.0e-6 * brep_metrics.volume.abs();
+    let diff = (brep_metrics.volume - stl_metrics.volume).abs();
+    let bounds_error = match (brep_metrics.bounds, stl_metrics.bounds) {
+        (Some(left), Some(right)) => (0..2)
+            .flat_map(|side| (0..3).map(move |axis| (left[side][axis] - right[side][axis]).abs()))
+            .fold(0.0_f64, f64::max),
+        _ => f64::INFINITY,
+    };
+    let centroid_error = match (brep_metrics.center_mass, stl_metrics.center_mass) {
+        (Some(left), Some(right)) => (0..3)
+            .map(|axis| (left[axis] - right[axis]).abs())
+            .fold(0.0_f64, f64::max),
+        _ => f64::INFINITY,
+    };
+    if !brep_metrics.volume.is_finite()
+        || !stl_metrics.volume.is_finite()
+        || brep_metrics.volume <= 0.0
+        || stl_metrics.volume <= 0.0
+        || !brep_metrics.area.is_finite()
+        || brep_metrics.area <= 0.0
+    {
+        return fail(format!(
+            "FAIL step {}: STEP or STL has non-finite or non-positive solid metrics",
+            step.file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("<step>")
+        ));
+    }
+    let head = format!(
+        "step {name}: {solids} solid(s), {faces} faces, imported surface volume {:.3} mm^3, STL volume {:.3} mm^3 (|diff| {:.3}, bound {:.3}), AABB error {:.4} mm, centroid error {:.4} mm",
+        brep_metrics.volume, stl_metrics.volume, diff, bound, bounds_error, centroid_error
+    );
+    if diff > bound {
+        return fail(format!(
+            "FAIL {head} -- Hint: the STEP and the STL are not the same shape (a stale file, or two different objects exported); rebuild both from the part script"
+        ));
+    }
+    if bounds_error > STL_TOLERANCE_MM || centroid_error > STL_TOLERANCE_MM {
+        return fail(format!(
+            "FAIL {head} -- Hint: the STEP and STL bounds or volume centroid differ by more than {STL_TOLERANCE_MM:.2} mm"
+        ));
+    }
+    if stl_topology.body_count != solids || stl_topology.split_count != solids {
+        return fail(format!(
+            "FAIL {head} -- Hint: STEP has {solids} disjoint solid(s), but STL has {} body component(s) and {} face component(s)",
+            stl_topology.body_count, stl_topology.split_count
+        ));
+    }
+    if !proven || !stl_is_volume {
+        return Outcome::new(
+            Verdict::Inconclusive("step-inconclusive".to_owned()),
+            vec![format!(
+                "INCONCLUSIVE {head} -- STEP proof: {proof_details}; the STL must also be a closed oriented volume"
+            )],
+        );
+    }
+    Outcome::new(Verdict::Pass, vec![format!("OK   {head}")])
+}
+
+/// Import validated, disjoint millimetre STEP solids as a compound triangle mesh.
+/// Unsupported units, topology, or analytic geometry are rejected before a
+/// mesh is returned; the tessellator must also preserve every STEP face.
+pub fn import_mesh(input: &Path) -> Result<scad_mesh::Mesh, String> {
+    let (solids, faces, proven, mesh, details) = imported_step_mesh(input)?;
+    if solids == 0 || faces == 0 {
+        return Err("STEP contains no supported solid faces".to_owned());
+    }
+    if !proven {
+        return Err(format!("STEP failed proof: {details}"));
+    }
+    Ok(mesh)
+}
+
+/// Import a STEP solid and atomically write its triangle mesh as STL.
+/// The destination is only replaced after full validation and serialization.
+pub fn import_step_stl(input: &Path, output: &Path) -> io::Result<()> {
+    let input = input.canonicalize()?;
+    if !input.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "STEP input is not a file",
+        ));
+    }
+    if output.canonicalize().is_ok_and(|path| path == input) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "STEP input and STL output paths must differ",
+        ));
+    }
+    let mesh =
+        import_mesh(&input).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let output_name = output.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "STL output path has no file name",
+        )
+    })?;
+    let mut staging_path = None;
+    let mut staging_file = None;
+    for _ in 0..100 {
+        let sequence = STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let mut staging_name = std::ffi::OsString::from(".");
+        staging_name.push(output_name);
+        staging_name.push(format!(".{}.{}.tmp", std::process::id(), sequence));
+        let candidate = output.with_file_name(staging_name);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                staging_path = Some(candidate);
+                staging_file = Some(file);
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    let staging_path = staging_path.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "cannot reserve an STL staging file",
+        )
+    })?;
+    let result = (|| {
+        let mut file = staging_file.expect("reserved staging file");
+        scad_mesh::write_stl(&mut file, &mesh)?;
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&staging_path, output)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&staging_path);
+    }
+    result
+}
+
+fn truncate(message: &str, max_chars: usize) -> String {
+    let chars = message.chars().collect::<Vec<_>>();
+    if chars.len() <= max_chars {
+        message.to_owned()
+    } else {
+        chars[chars.len() - max_chars..].iter().collect()
+    }
+}
+
+fn write_solid_step(path: &Path, solid: &Solid) -> io::Result<()> {
+    write_solids_step(path, std::slice::from_ref(solid))
+}
+
+fn write_solids_step(path: &Path, solids: &[Solid]) -> io::Result<()> {
+    if solids.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "at least one STEP solid is required",
+        ));
+    }
+    if solids.iter().any(|solid| !solid.is_geometric_consistent()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Truck solid is not geometrically consistent",
+        ));
+    }
+    let compressed = solids.iter().map(Solid::compress).collect::<Vec<_>>();
+    let mut models = StepModels::default();
+    for solid in &compressed {
+        models.push_solid(solid);
+    }
+    let step = CompleteStepDisplay::new(
+        models,
+        StepHeaderDescriptor {
+            file_name: path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("model.step")
+                .to_owned(),
+            organization_system: "scad-check step export".to_owned(),
+            ..Default::default()
+        },
+    )
+    .to_string();
+    ruststep::parser::parse(&step).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Truck emitted invalid STEP: {error}"),
+        )
+    })?;
+    fs::write(path, step)
+}
+
+/// Export an axis-aligned box as a real native STEP solid using Truck.
+pub fn export_box_step(path: &Path, size_mm: [f64; 3]) -> io::Result<()> {
+    if !size_mm
+        .iter()
+        .all(|dimension| dimension.is_finite() && *dimension > 0.0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "box dimensions must be finite and greater than zero",
+        ));
+    }
+    let vertex = builder::vertex(Point3::new(0.0, 0.0, 0.0));
+    let edge = builder::tsweep(&vertex, Vector3::unit_x() * size_mm[0]);
+    let face = builder::tsweep(&edge, Vector3::unit_y() * size_mm[1]);
+    let solid = builder::tsweep(&face, Vector3::unit_z() * size_mm[2]);
+    write_solid_step(path, &solid)
+}
+
+/// Convert each closed, consistently oriented planar-faceted STL component
+/// into a Truck solid and export all disjoint components as a STEP compound.
+pub fn export_stl_step(input: &Path, output: &Path) -> io::Result<()> {
+    let mesh = scad_mesh::load(input)?;
+    let topology = mesh.topology();
+    let components = mesh.split();
+    if components.is_empty()
+        || !topology.is_volume
+        || topology.body_count != components.len()
+        || topology.split_count != components.len()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "STL must contain closed, consistently oriented edge-connected volume components",
+        ));
+    }
+    if !meshes_are_separated(&components) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "STL solid component AABBs overlap or are within 0.01 mm; compound layout is ambiguous",
+        ));
+    }
+    let solids = components
+        .iter()
+        .map(mesh_to_solid)
+        .collect::<io::Result<Vec<_>>>()?;
+    write_solids_step(output, &solids)
+}
+
+fn mesh_to_solid(mesh: &scad_mesh::Mesh) -> io::Result<Solid> {
+    if mesh.faces.is_empty() || !mesh.topology().is_volume {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "STL component is not a closed oriented volume",
+        ));
+    }
+    let vertices = mesh
+        .vertices
+        .iter()
+        .map(|point| builder::vertex(Point3::new(point[0], point[1], point[2])))
+        .collect::<Vec<Vertex>>();
+    let mut edges = HashMap::<(u32, u32), Edge>::new();
+    let mut faces = Vec::with_capacity(mesh.faces.len());
+    for triangle in &mesh.faces {
+        let directed = [
+            (triangle[0], triangle[1]),
+            (triangle[1], triangle[2]),
+            (triangle[2], triangle[0]),
+        ];
+        let mut boundary = Vec::with_capacity(3);
+        for (start, end) in directed {
+            if start == end {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "STL contains a degenerate edge",
+                ));
+            }
+            let key = (start.min(end), start.max(end));
+            let edge = edges.entry(key).or_insert_with(|| {
+                builder::line(&vertices[key.0 as usize], &vertices[key.1 as usize])
+            });
+            boundary.push(if start < end {
+                edge.clone()
+            } else {
+                edge.inverse()
+            });
+        }
+        let wire: Wire = boundary.into();
+        let face = builder::try_attach_plane(&[wire]).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("STL triangle could not form a planar Truck face: {error}"),
+            )
+        })?;
+        faces.push(face);
+    }
+    let shell: truck_modeling::Shell = faces.into_iter().collect();
+    Ok(Solid::new(vec![shell]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn box_solid(origin: [f64; 3], size: [f64; 3]) -> Solid {
+        let vertex = builder::vertex(Point3::new(origin[0], origin[1], origin[2]));
+        let edge = builder::tsweep(&vertex, Vector3::unit_x() * size[0]);
+        let face = builder::tsweep(&edge, Vector3::unit_y() * size[1]);
+        let solid = builder::tsweep(&face, Vector3::unit_z() * size[2]);
+        solid
+    }
+
+    #[test]
+    fn exports_a_native_step_box() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("scad-step-box-{}.step", std::process::id()));
+        export_box_step(&path, [10.0, 10.0, 10.0])?;
+        let (solids, faces, proven, metrics, _proof_details) =
+            inspect_step(&path).map_err(|error| io::Error::other(error.to_string()))?;
+        assert_eq!(solids, 1);
+        assert_eq!(faces, 6);
+        assert!(proven);
+        let source = fs::read_to_string(&path)?;
+        let exchange = ruststep::parser::parse(&source)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let data = exchange.data.first().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "STEP has no DATA section")
+        })?;
+        let table = Table::from_data_section(data);
+        let step_shell = table
+            .shell
+            .values()
+            .next()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "STEP has no shell"))?;
+        let compressed = table
+            .to_compressed_shell(step_shell)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        assert!(compressed_shell_is_closed(&compressed));
+        assert!((metrics.area - 600.0).abs() < 1.0e-8);
+        assert!((metrics.volume - 1000.0).abs() < 1.0e-8);
+        let _ = fs::remove_file(path);
+        Ok(())
+    }
+
+    #[test]
+    fn assembly_unit_contexts_must_all_declare_millimetres() -> io::Result<()> {
+        let path =
+            std::env::temp_dir().join(format!("scad-step-units-{}.step", std::process::id()));
+        export_box_step(&path, [1.0, 1.0, 1.0])?;
+        let source = fs::read_to_string(&path)?;
+        let unit_line = source
+            .lines()
+            .find(|line| line.contains("LENGTH_UNIT()") && line.contains(".MILLI."))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "STEP has no mm unit"))?;
+        let max_id = source
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix('#'))
+            .filter_map(|line| line.split_once('=').map(|(id, _)| id.trim()))
+            .filter_map(|id| id.parse::<u64>().ok())
+            .max()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "STEP has no entities"))?;
+        let unit_entity = unit_line
+            .split_once('=')
+            .map(|(_, record)| record.trim())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed unit entity"))?;
+        let duplicate_mm = format!("#{} = {unit_entity}", max_id + 1);
+        let data_end = source
+            .rfind("ENDSEC;")
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "STEP has no DATA end"))?;
+        let repeated_mm = format!(
+            "{}\n{}\n{}",
+            &source[..data_end],
+            duplicate_mm,
+            &source[data_end..]
+        );
+        let exchange = ruststep::parser::parse(&repeated_mm)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        assert!(length_units_are_millimetres(
+            exchange.data.first().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "STEP has no DATA section")
+            })?
+        ));
+
+        let mixed_unit = duplicate_mm.replace(".MILLI.", "$");
+        let mixed = format!(
+            "{}\n{}\n{}",
+            &source[..data_end],
+            mixed_unit,
+            &source[data_end..]
+        );
+        let exchange =
+            ruststep::parser::parse(&mixed).map_err(|error| io::Error::other(error.to_string()))?;
+        assert!(!length_units_are_millimetres(
+            exchange.data.first().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "STEP has no DATA section")
+            })?
+        ));
+        let _ = fs::remove_file(path);
+        Ok(())
+    }
+
+    #[test]
+    fn open_compressed_shell_is_not_proven_closed() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("scad-step-open-{}.step", std::process::id()));
+        export_box_step(&path, [10.0, 10.0, 10.0])?;
+        let source = fs::read_to_string(&path)?;
+        let _ = fs::remove_file(path);
+        let exchange = ruststep::parser::parse(&source)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let data = exchange.data.first().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "STEP has no DATA section")
+        })?;
+        let table = Table::from_data_section(data);
+        let step_shell = table
+            .shell
+            .values()
+            .next()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "STEP has no shell"))?;
+        let mut compressed = table
+            .to_compressed_shell(step_shell)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        assert!(compressed_shell_is_closed(&compressed));
+        compressed.faces[0].boundaries[0].pop();
+        assert!(!compressed_shell_is_closed(&compressed));
+        Ok(())
+    }
+
+    #[test]
+    fn imports_exports_and_checks_disjoint_step_solids() -> io::Result<()> {
+        let suffix = format!("{}-compound", std::process::id());
+        let source = std::env::temp_dir().join(format!("scad-step-{suffix}.step"));
+        let stl = std::env::temp_dir().join(format!("scad-step-{suffix}.stl"));
+        let roundtrip = std::env::temp_dir().join(format!("scad-step-{suffix}-roundtrip.step"));
+        let solids = [
+            box_solid([0.0, 0.0, 0.0], [2.0, 2.0, 2.0]),
+            box_solid([20.0, 0.0, 0.0], [2.0, 2.0, 2.0]),
+        ];
+        write_solids_step(&source, &solids)?;
+
+        let (solid_count, face_count, proven, metrics, _proof_details) =
+            inspect_step(&source).map_err(|error| io::Error::other(error.to_string()))?;
+        assert_eq!(solid_count, 2);
+        assert_eq!(face_count, 12);
+        assert!(proven);
+        assert!((metrics.volume - 16.0).abs() < 1.0e-8);
+        assert_eq!(metrics.bounds, Some([[0.0, 0.0, 0.0], [22.0, 2.0, 2.0]]));
+        assert_eq!(metrics.center_mass, Some([11.0, 1.0, 1.0]));
+
+        let mesh = import_mesh(&source).map_err(|error| io::Error::other(error.to_string()))?;
+        assert_eq!(mesh.topology().body_count, 2);
+        assert_eq!(mesh.topology().split_count, 2);
+        import_step_stl(&source, &stl)?;
+        let stl_mesh = scad_mesh::load(&stl)?;
+        assert_eq!(stl_mesh.topology().body_count, 2);
+        export_stl_step(&stl, &roundtrip)?;
+        let (roundtrip_solids, _, roundtrip_proven, _, _proof_details) =
+            inspect_step(&roundtrip).map_err(|error| io::Error::other(error.to_string()))?;
+        assert_eq!(roundtrip_solids, 2);
+        assert!(roundtrip_proven);
+
+        let _ = fs::remove_file(source);
+        let _ = fs::remove_file(stl);
+        let _ = fs::remove_file(roundtrip);
+        Ok(())
+    }
+
+    #[test]
+    fn imports_external_step_assembly_with_child_placements() -> io::Result<()> {
+        let suffix = format!("{}-external-assembly", std::process::id());
+        let source = std::env::temp_dir().join(format!("scad-step-{suffix}.step"));
+        let stl = std::env::temp_dir().join(format!("scad-step-{suffix}.stl"));
+        let roundtrip = std::env::temp_dir().join(format!("scad-step-{suffix}-roundtrip.step"));
+        let translated = std::env::temp_dir().join(format!("scad-step-{suffix}-translated.step"));
+        let rotated = std::env::temp_dir().join(format!("scad-step-{suffix}-rotated.step"));
+        fs::write(
+            &source,
+            include_str!("../tests/fixtures/step/analytic-compound.step"),
+        )?;
+        let (solids, faces, proven, metrics, proof_details) =
+            inspect_step(&source).map_err(|error| io::Error::other(error.to_string()))?;
+        assert_eq!(solids, 2);
+        assert_eq!(faces, 9);
+        assert!(proven, "{proof_details}");
+        assert!(metrics.volume.is_finite() && metrics.volume > 0.0);
+        assert!(metrics.center_mass.is_some());
+        let imported = import_mesh(&source).map_err(io::Error::other)?;
+        assert_eq!(imported.topology().body_count, 2);
+        assert_eq!(imported.topology().split_count, 2);
+        import_step_stl(&source, &stl)?;
+        assert!(scad_mesh::load(&stl)?.topology().is_volume);
+        let fixture = include_str!("../tests/fixtures/step/analytic-compound.step");
+        let translated_source = fixture.replace(
+            "#16 = CARTESIAN_POINT('',(0.,0.,0.));",
+            "#16 = CARTESIAN_POINT('',(100.,0.,0.));",
+        );
+        assert_ne!(
+            translated_source, fixture,
+            "fixture placement anchor changed"
+        );
+        fs::write(&translated, translated_source)?;
+        let (translated_solids, _, translated_proven, translated_metrics, details) =
+            inspect_step(&translated).map_err(|error| io::Error::other(error.to_string()))?;
+        assert_eq!(translated_solids, 2);
+        assert!(translated_proven, "{details}");
+        let translated_bounds = translated_metrics
+            .bounds
+            .expect("translated fixture has bounds");
+        assert!((translated_bounds[1][0] - 110.0).abs() < 1.0e-6);
+        assert_eq!(run(&translated, &stl).verdict, Verdict::Fail);
+        let rotated_source = fixture.replace(
+            "#18 = DIRECTION('',(1.,0.,-0.));",
+            "#18 = DIRECTION('',(0.,1.,0.));",
+        );
+        assert_ne!(
+            rotated_source, fixture,
+            "fixture placement direction changed"
+        );
+        fs::write(&rotated, rotated_source)?;
+        let (rotated_solids, _, rotated_proven, rotated_metrics, details) =
+            inspect_step(&rotated).map_err(|error| io::Error::other(error.to_string()))?;
+        assert_eq!(rotated_solids, 2);
+        assert!(rotated_proven, "{details}");
+        let rotated_bounds = rotated_metrics.bounds.expect("rotated fixture has bounds");
+        assert!((rotated_bounds[0][0] + 8.0).abs() < 1.0e-6);
+        assert_eq!(run(&rotated, &stl).verdict, Verdict::Fail);
+        export_stl_step(&stl, &roundtrip)?;
+        let (roundtrip_solids, _, roundtrip_proven, _, roundtrip_details) =
+            inspect_step(&roundtrip).map_err(|error| io::Error::other(error.to_string()))?;
+        assert_eq!(roundtrip_solids, 2);
+        assert!(roundtrip_proven, "{roundtrip_details}");
+        let _ = fs::remove_file(source);
+        let _ = fs::remove_file(stl);
+        let _ = fs::remove_file(roundtrip);
+        let _ = fs::remove_file(translated);
+        let _ = fs::remove_file(rotated);
+        Ok(())
+    }
+
+    #[test]
+    fn imports_analytic_cylinder_fixture_and_round_trips_as_stl() -> io::Result<()> {
+        let path =
+            std::env::temp_dir().join(format!("scad-step-cylinder-{}.step", std::process::id()));
+        let stl =
+            std::env::temp_dir().join(format!("scad-step-cylinder-{}.stl", std::process::id()));
+        let roundtrip = std::env::temp_dir().join(format!(
+            "scad-step-cylinder-{}-roundtrip.step",
+            std::process::id()
+        ));
+        fs::write(
+            &path,
+            include_str!("../tests/fixtures/step/analytic-cylinder.step"),
+        )?;
+        let (solids, faces, proven, metrics, proof_details) =
+            inspect_step(&path).map_err(|error| io::Error::other(error.to_string()))?;
+        assert_eq!(solids, 1);
+        assert_eq!(faces, 3);
+        assert!(proven, "{proof_details}");
+        assert!((metrics.volume - std::f64::consts::PI * 9.0 * 8.0).abs() < 0.1);
+        import_step_stl(&path, &stl)?;
+        let imported_mesh = scad_mesh::load(&stl)?;
+        assert!(imported_mesh.topology().is_volume);
+        // STL stores coordinates as float32, so round-tripping an analytic
+        // cylinder incurs a small, expected quantization error.
+        assert!((imported_mesh.metrics().volume - metrics.volume).abs() < 1.0e-3);
+        export_stl_step(&stl, &roundtrip)?;
+        let (_, _, roundtrip_proven, roundtrip_metrics, _) =
+            inspect_step(&roundtrip).map_err(|error| io::Error::other(error.to_string()))?;
+        assert!(roundtrip_proven);
+        assert!((roundtrip_metrics.volume - metrics.volume).abs() < 0.1);
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(stl);
+        let _ = fs::remove_file(roundtrip);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_overlapping_step_compound_solids() -> io::Result<()> {
+        let path =
+            std::env::temp_dir().join(format!("scad-step-overlap-{}.step", std::process::id()));
+        let solids = [
+            box_solid([0.0, 0.0, 0.0], [2.0, 2.0, 2.0]),
+            box_solid([1.5, 0.0, 0.0], [2.0, 2.0, 2.0]),
+        ];
+        write_solids_step(&path, &solids)?;
+        let error = import_mesh(&path).expect_err("overlapping solid AABBs must not be hidden");
+        assert!(error.contains("AABBs overlap"));
+        let _ = fs::remove_file(path);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_box_dimensions_are_rejected() {
+        let path =
+            std::env::temp_dir().join(format!("scad-step-invalid-{}.step", std::process::id()));
+        assert_eq!(
+            export_box_step(&path, [10.0, 0.0, 10.0])
+                .err()
+                .map(|error| error.kind()),
+            Some(io::ErrorKind::InvalidInput)
+        );
+    }
+}

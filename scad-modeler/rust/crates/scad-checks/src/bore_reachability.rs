@@ -365,14 +365,18 @@ fn normalize(vector: Point) -> Point {
     [vector[0] / length, vector[1] / length, vector[2] / length]
 }
 
-fn ring_origins(start: Point, direction: Point, radius: f64) -> [Point; 16] {
+fn radial_axes(direction: Point) -> (Point, Point) {
     let reference = if direction[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
     } else {
         [0.0, 1.0, 0.0]
     };
     let a = normalize(cross(direction, reference));
-    let b = cross(direction, a);
+    (a, cross(direction, a))
+}
+
+fn ring_origins(start: Point, direction: Point, radius: f64) -> [Point; 16] {
+    let (a, b) = radial_axes(direction);
     std::array::from_fn(|index| {
         let angle = std::f64::consts::TAU * index as f64 / 16.0;
         [
@@ -398,6 +402,91 @@ fn ring_hits(
     Ok(false)
 }
 
+fn clip_axial(polygon: &[Point], limit: f64, keep_above: bool) -> Vec<Point> {
+    let inside = |point: Point| {
+        if keep_above {
+            point[2] >= limit
+        } else {
+            point[2] <= limit
+        }
+    };
+    let mut result = Vec::new();
+    for (a, b) in polygon
+        .iter()
+        .copied()
+        .zip(polygon.iter().copied().cycle().skip(1))
+    {
+        if inside(a) {
+            result.push(a);
+        }
+        if inside(a) != inside(b) {
+            let t = (limit - a[2]) / (b[2] - a[2]);
+            result.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), limit]);
+        }
+    }
+    result
+}
+
+fn overlaps_clearance_disk(polygon: &[Point], radius_squared: f64) -> bool {
+    let mut positive = false;
+    let mut negative = false;
+    for (a, b) in polygon
+        .iter()
+        .copied()
+        .zip(polygon.iter().copied().cycle().skip(1))
+    {
+        let side = a[0] * b[1] - a[1] * b[0];
+        positive |= side > 0.0;
+        negative |= side < 0.0;
+        let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+        let squared_length = dx * dx + dy * dy;
+        let t = if squared_length > 0.0 {
+            (-(a[0] * dx + a[1] * dy) / squared_length).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let [x, y] = [a[0] + t * dx, a[1] + t * dy];
+        if x * x + y * y < radius_squared {
+            return true;
+        }
+    }
+    positive ^ negative
+}
+
+/// Clip solid boundary triangles to the bore's axial span and test their
+/// projections against its open disk, including material between probe rays.
+fn wall_intrudes(mesh: &Mesh, start: Point, direction: Point, length: f64, radius: f64) -> bool {
+    if radius <= 0.0 {
+        return false;
+    }
+    let (a, b) = radial_axes(direction);
+    let vertices: Vec<Point> = mesh
+        .vertices
+        .iter()
+        .map(|point| {
+            [a, b, direction].map(|basis| (0..3).map(|i| (point[i] - start[i]) * basis[i]).sum())
+        })
+        .collect();
+    mesh.faces.iter().any(|face| {
+        let triangle = face.map(|index| vertices[index as usize]);
+        if triangle.iter().all(|p| p[2] < 0.0)
+            || triangle.iter().all(|p| p[2] >= length)
+            || (0..2).any(|axis| {
+                triangle.iter().all(|p| p[axis] >= radius)
+                    || triangle.iter().all(|p| p[axis] <= -radius)
+            })
+        {
+            return false;
+        }
+        let radius_squared = radius * radius;
+        if triangle.iter().all(|p| (0.0..=length).contains(&p[2])) {
+            return overlaps_clearance_disk(&triangle, radius_squared);
+        }
+        let within = clip_axial(&clip_axial(&triangle, 0.0, true), length, false);
+        overlaps_clearance_disk(&within, radius_squared)
+    })
+}
+
 fn python_g(value: f64) -> String {
     let mut formatted = format!("{value:.6}");
     while formatted.contains('.') && formatted.ends_with('0') {
@@ -410,6 +499,14 @@ fn python_g(value: f64) -> String {
 }
 
 pub fn run(bores_path: &Path, stls: &[PathBuf]) -> Outcome {
+    run_with_assets(bores_path, stls, None)
+}
+
+pub(crate) fn run_with_assets(
+    bores_path: &Path,
+    stls: &[PathBuf],
+    assets: Option<&crate::mesh_assets::MeshAssets>,
+) -> Outcome {
     if stls.is_empty() {
         return usage("Need at least 1 STL file to check.".to_owned());
     }
@@ -433,14 +530,20 @@ pub fn run(bores_path: &Path, stls: &[PathBuf]) -> Outcome {
         if entries.is_empty() {
             continue;
         }
-        let mesh: Mesh = match scad_mesh::load(stl_path) {
-            Ok(mesh) => mesh,
-            Err(error) => {
-                return usage(format!(
-                    "ERROR: cannot load {}: {error}",
-                    stl_path.display()
-                ));
-            }
+        let decoded;
+        let mesh = if let Some(mesh) = assets.and_then(|assets| assets.get(stl_path)) {
+            mesh
+        } else {
+            decoded = match scad_mesh::load(stl_path) {
+                Ok(mesh) => mesh,
+                Err(error) => {
+                    return usage(format!(
+                        "ERROR: cannot load {}: {error}",
+                        stl_path.display()
+                    ));
+                }
+            };
+            &decoded
         };
         if mesh.faces.is_empty() {
             return usage(format!(
@@ -454,13 +557,16 @@ pub fn run(bores_path: &Path, stls: &[PathBuf]) -> Outcome {
                 stl_path.display()
             ));
         }
-        let Some(containment) = Containment::new(&mesh) else {
+        let Some(containment) = Containment::new(mesh) else {
             return usage(format!(
                 "ERROR: {} contains no geometry.",
                 stl_path.display()
             ));
         };
-        let query = match QueryMesh::new(&mesh) {
+        let query = match assets.map_or_else(
+            || QueryMesh::new(mesh).map(std::rc::Rc::new),
+            |assets| assets.query(stl_path, mesh),
+        ) {
             Ok(query) => query,
             Err(error) => {
                 return usage(format!(
@@ -515,7 +621,16 @@ pub fn run(bores_path: &Path, stls: &[PathBuf]) -> Outcome {
                         ));
                         continue;
                     }
-                    Ok(false) => {}
+                    Ok(false) => {
+                        if wall_intrudes(mesh, bore.start, direction, length, radius - 0.01) {
+                            failures.push(format!(
+                                "BLOCKED: '{name}' in {} -- material intrudes into the declared diameter {} between the probe rays",
+                                stl_path.file_name().and_then(|value| value.to_str()).unwrap_or_default(),
+                                python_g(diameter)
+                            ));
+                            continue;
+                        }
+                    }
                     Err(error) => {
                         return usage(format!(
                             "ERROR: cannot query mesh {}: {error}",

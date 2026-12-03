@@ -10,12 +10,15 @@ struct Project(PathBuf);
 
 impl Project {
     fn new() -> Self {
+        Self::named("scad-native-test")
+    }
+
+    fn named(prefix: &str) -> Self {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let project =
-            env::temp_dir().join(format!("scad-native-test-{}-{stamp}", std::process::id()));
+        let project = env::temp_dir().join(format!("{prefix}-{}-{stamp}", std::process::id()));
         fs::create_dir_all(project.join("parts")).unwrap();
         Self(project)
     }
@@ -28,6 +31,7 @@ impl Project {
             .env("SCAD_MODELER_LOG_DIR", self.0.join("log"))
             .env("SCAD_PYTHON", self.0.join("missing-python"))
             .env_remove("BUILD_DIR")
+            .env_remove("SCAD_GEOMETRY_STATS")
             .env_remove("BACKEND");
         command
     }
@@ -52,6 +56,258 @@ fn verify_success(output: &Output) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     stdout.into_owned()
+}
+
+#[test]
+fn single_receipt_records_only_the_target_and_its_includes() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let project = Project::new();
+    for (name, source) in [
+        ("params.scad", "size = 10;\n"),
+        ("layout.scad", "LAYOUT = [];\n"),
+        ("parts/other.scad", "cube(25);\n"),
+        (
+            "parts/shape.scad",
+            "include <../params.scad>\n// EXPECTED_BBOX: [10, 10, 10]\n// NO_THROUGH_HOLES_CHECK: solid block\ncube(size);\n",
+        ),
+    ] {
+        fs::write(project.0.join(name), source).unwrap();
+    }
+    let output = project
+        .binary()
+        .env("OPENSCAD", &openscad)
+        .args(["validate", "parts/shape.scad"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("CHECK_RESULT dimensions=PASS"), "{stdout}");
+    let receipt = project.read_receipt();
+    let mut keys: Vec<_> = receipt["sources"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    assert_eq!(keys, ["params.scad", "parts/shape.scad"]);
+}
+
+#[test]
+fn mixed_step_part_participates_in_placement_collision_and_source_freshness() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let project = Project::named("scad-native-Mišrus modelis");
+    fs::write(
+        project.0.join("params.scad"),
+        "assert(10 > 0, \"positive test width\");\n",
+    )
+    .unwrap();
+    verify_success(
+        &project
+            .binary()
+            .args([
+                "export-step",
+                "--box-mm",
+                "10",
+                "10",
+                "10",
+                "--output",
+                "parts/stock.step",
+            ])
+            .output()
+            .unwrap(),
+    );
+    fs::write(
+        project.0.join("parts/native.scad"),
+        r#"
+// STEP_SOURCE: stock.step
+// EXPECTED_BBOX: [10, 10, 10]
+// EXPECTED_THROUGH_HOLES: 0
+module native() { import(str(SCAD_STEP_DIR, "/native.stl")); }
+native();
+"#,
+    )
+    .unwrap();
+    fs::write(
+        project.0.join("parts/block.scad"),
+        r#"
+// EXPECTED_BBOX: [10, 10, 10]
+// EXPECTED_THROUGH_HOLES: 0
+module block() { cube(10); }
+block();
+"#,
+    )
+    .unwrap();
+    let assembly = r#"
+use <parts/native.scad>
+use <parts/block.scad>
+MODE = "assembly";
+PART = "";
+if (MODE != "part" || PART == "native") native();
+if (MODE != "part" || PART == "block") translate([12, 0, 0]) block();
+"#;
+    let assembly_path = project.0.join("assembly.scad");
+    fs::write(&assembly_path, assembly).unwrap();
+    let run = || {
+        project
+            .binary()
+            .env("OPENSCAD", &openscad)
+            .args(["validate", "--all"])
+            .output()
+            .unwrap()
+    };
+    let clear = run();
+    let output = String::from_utf8_lossy(&clear.stdout);
+    assert!(
+        output.contains("CHECK_RESULT analytic_bounds=PASS"),
+        "{output}"
+    );
+    assert!(
+        output.contains("CHECK_RESULT step=PASS"),
+        "{output}\n{}",
+        String::from_utf8_lossy(&clear.stderr)
+    );
+    assert!(output.contains("CHECK_RESULT collisions=PASS"), "{output}");
+    assert!(project.0.join("build/positioned/native.stl").is_file());
+    assert!(project.read_receipt()["sources"]["parts/stock.step"].is_string());
+
+    fs::write(&assembly_path, assembly.replace("[12, 0, 0]", "[9, 0, 0]")).unwrap();
+    let overlap = run();
+    let output = String::from_utf8_lossy(&overlap.stdout);
+    assert!(output.contains("CHECK_RESULT step=PASS"), "{output}");
+    assert!(output.contains("CHECK_RESULT collisions=FAIL"), "{output}");
+
+    fs::remove_file(project.0.join("parts/stock.step")).unwrap();
+    let missing = run();
+    let output = String::from_utf8_lossy(&missing.stdout);
+    assert!(output.contains("CHECK_RESULT step=FAIL"), "{output}");
+    assert!(!output.contains("CHECK_RESULT collisions=PASS"), "{output}");
+    assert!(!project.0.join("build/step/native.stl").exists());
+    assert!(!project.0.join("build/positioned/native.stl").exists());
+    assert!(project.read_receipt().get("rendered_stls").is_none());
+}
+
+#[test]
+fn validate_shares_the_bore_and_printability_spatial_index() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let project = Project::new();
+    fs::write(
+        project.0.join("parts/ring.scad"),
+        r#"
+// EXPECTED_BBOX: [20, 20, 20]
+// EXPECTED_THROUGH_HOLES: 1
+// EXPECTED_HOLE: [10, 10, 10, "Z", 6]
+difference() {
+    cube(20);
+    translate([10, 10, -1]) cylinder(h=22, d=6, $fn=96);
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        project.0.join("bores.json"),
+        r#"[
+{"name":"axial","part":"ring","start":[10,10,-1],"end":[10,10,21],"diameter":5.5}
+]"#,
+    )
+    .unwrap();
+    let measured = project
+        .binary()
+        .env("OPENSCAD", &openscad)
+        .env("SCAD_GEOMETRY_STATS", "1")
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&measured.stdout);
+    assert!(output.contains("CHECK_RESULT dimensions=PASS"), "{output}");
+    assert!(output.contains("CHECK_RESULT features=PASS"), "{output}");
+    assert!(
+        output.contains("CHECK_RESULT connectivity=PASS"),
+        "{output}"
+    );
+    assert!(
+        output.contains("CHECK_RESULT bore_reachability=PASS"),
+        "{output}"
+    );
+    assert!(output.contains("CHECK_RESULT printability="), "{output}");
+    let stats = output
+        .lines()
+        .find(|line| line.starts_with("GEOMETRY_STATS "))
+        .expect("geometry stats");
+    assert!(stats.ends_with("bvh_builds=1"), "{stats}");
+    let default = project
+        .binary()
+        .env("OPENSCAD", &openscad)
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    let default_output = String::from_utf8_lossy(&default.stdout);
+    assert!(
+        !default_output.contains("GEOMETRY_STATS"),
+        "{default_output}"
+    );
+    assert_eq!(
+        output
+            .lines()
+            .filter(|line| line.starts_with("CHECK_RESULT "))
+            .collect::<Vec<_>>(),
+        default_output
+            .lines()
+            .filter(|line| line.starts_with("CHECK_RESULT "))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(measured.status.code(), default.status.code());
+}
+
+#[test]
+fn a_missing_positioned_part_prevents_collisions_from_passing() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let project = Project::new();
+    for part in ["a", "b", "c"] {
+        fs::write(
+            project.0.join(format!("parts/{part}.scad")),
+            "// EXPECTED_BBOX: [10, 10, 10]\n// NO_THROUGH_HOLES_CHECK: solid block\ncube(10);\n",
+        )
+        .unwrap();
+    }
+    fs::write(
+        project.0.join("assembly.scad"),
+        r#"MODE = "assembly";
+PART = "";
+if (MODE != "part" || PART == "a") cube(10);
+if (MODE != "part" || PART == "b") translate([20, 0, 0]) cube(10);
+if (MODE != "part") translate([40, 0, 0]) cube(10);
+"#,
+    )
+    .unwrap();
+    let output = project
+        .binary()
+        .env("OPENSCAD", &openscad)
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        project.0.join("build/positioned/a.stl").is_file(),
+        "{stdout}"
+    );
+    assert!(
+        project.0.join("build/positioned/b.stl").is_file(),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("CHECK_RESULT collisions=INCONCLUSIVE"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("CHECK_RESULT collisions=PASS"), "{stdout}");
+    assert!(stdout.contains("no positioned STL for: c"), "{stdout}");
 }
 
 #[test]
@@ -84,6 +340,8 @@ fn native_validation_renders_checks_and_preserves_a_signed_project_receipt() {
     assert!(original["sources"]["parts/test.part.scad"].is_string());
     assert!(original["declarations"]["fixture.json"].is_string());
 
+    let updated = fs::read_to_string(&part).unwrap() + "// edited after full validation\n";
+    fs::write(&part, updated).unwrap();
     let single = project
         .binary()
         .env("OPENSCAD", &openscad)
@@ -95,6 +353,12 @@ fn native_validation_renders_checks_and_preserves_a_signed_project_receipt() {
     assert_eq!(receipt["mode"], "--all");
     assert_eq!(receipt["last_single"]["mode"], "test.part");
     assert_eq!(receipt["declarations"], original["declarations"]);
+    assert_eq!(receipt["sources"], original["sources"]);
+    assert_eq!(receipt["when"], original["when"]);
+    assert_eq!(receipt["verdict"], original["verdict"]);
+    let single_hash = &receipt["last_single"]["sources"]["parts/test.part.scad"];
+    assert!(single_hash.is_string());
+    assert_ne!(single_hash, &original["sources"]["parts/test.part.scad"]);
     let verified = project
         .binary()
         .args(["receipt-sign", "verify"])
@@ -151,6 +415,350 @@ fn native_validation_renders_checks_and_preserves_a_signed_project_receipt() {
     assert!(stdout.contains("CHECK_RESULT connectivity=PASS"));
     assert!(stdout.contains("CHECK_RESULT dimensions=FAIL"));
     assert_eq!(project.read_receipt()["verdict"], "FAIL");
+}
+
+#[test]
+fn removing_the_assembly_invalidates_positioned_meshes_for_full_validation() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let project = Project::new();
+    for part in ["a", "b"] {
+        fs::write(
+            project.0.join(format!("parts/{part}.scad")),
+            "// EXPECTED_BBOX: [10, 10, 10]\n// NO_THROUGH_HOLES_CHECK: solid block\ncube(10);\n",
+        )
+        .unwrap();
+    }
+    let assembly = project.0.join("assembly.scad");
+    fs::write(
+        &assembly,
+        r#"MODE = "assembly";
+PART = "";
+if (MODE != "part" || PART == "a") cube(10);
+if (MODE != "part" || PART == "b") translate([20, 0, 0]) cube(10);
+"#,
+    )
+    .unwrap();
+    fs::write(
+        project.0.join("relations.json"),
+        r#"{"relations":[{"type":"parallel","parts":["a","b"],"normals":[[0,0,1],[0,0,1]]}]}"#,
+    )
+    .unwrap();
+    let run = || {
+        let output = project
+            .binary()
+            .env("OPENSCAD", &openscad)
+            .args(["validate", "--all"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let before = run();
+    assert!(before.contains("CHECK_RESULT relations=PASS"), "{before}");
+    fs::remove_file(assembly).unwrap();
+    fs::write(project.0.join("fasteners.json"), "[]").unwrap();
+    fs::write(
+        project.0.join("loads.json"),
+        r#"{"cases":[{"type":"column","part":"a"}]}"#,
+    )
+    .unwrap();
+    let after = run();
+    for check in ["fasteners", "strength", "relations"] {
+        assert!(
+            after.contains(&format!("CHECK_RESULT {check}=INCONCLUSIVE")),
+            "{after}"
+        );
+        assert!(
+            !after.contains(&format!("CHECK_RESULT {check}=PASS")),
+            "{after}"
+        );
+    }
+    assert!(project.0.join("build/positioned/a.stl").is_file());
+}
+
+#[test]
+fn behavior_detects_overlap_between_nested_non_joint_bodies() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let project = Project::new();
+    fs::write(
+        project.0.join("assembly.scad"),
+        r#"PART = "";
+if (PART == "shell") cube(10);
+if (PART == "inner") translate([2, 2, 2]) cube(2);
+if (PART == "link") {
+  translate([10, 0, 0]) cube(1);
+  translate([4, 2, 2]) cube(1);
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        project.0.join("behavior.json"),
+        r#"{
+          "bodies":{
+            "shell":{"render":[{"PART":"shell"}]},
+            "inner":{"render":[{"PART":"inner"}]},
+            "link":{"render":[{"PART":"link"}]}
+          },
+          "joints":[
+            {"a":"shell","b":"link","max_gap":0,"max_overlap_mm3":1,"derivation":"fixture"},
+            {"a":"inner","b":"link","max_gap":0}
+          ]
+        }"#,
+    )
+    .unwrap();
+    let output = project
+        .binary()
+        .env("OPENSCAD", &openscad)
+        .args(["check-behavior"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("shell <-> inner: interfere 8.00 mm3"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn rejected_intersection_blocks_static_and_motion_clearance() {
+    fn write_tetrahedron(path: &Path, origin: f64, size: f64, reversed: bool) {
+        let mut bytes = vec![0; 80];
+        bytes.extend(4_u32.to_le_bytes());
+        let mut vertices = [[origin; 3]; 4];
+        for axis in 0..3 {
+            vertices[axis + 1][axis] += size;
+        }
+        for mut face in [[0, 2, 1], [3, 0, 1], [3, 1, 2], [3, 2, 0]] {
+            if reversed {
+                face.swap(1, 2);
+            }
+            bytes.extend([0; 12]);
+            for index in face {
+                for coordinate in vertices[index] {
+                    bytes.extend((coordinate as f32).to_le_bytes());
+                }
+            }
+            bytes.extend([0; 2]);
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    let project = Project::new();
+    let outer = project.0.join("outer.stl");
+    write_tetrahedron(&outer, 0.0, 10.0, true);
+    write_tetrahedron(&project.0.join("inner.stl"), 1.0, 1.0, false);
+    fs::write(
+        project.0.join("joints.json"),
+        r#"{"motion":[{"id":"slide","range_deg":[0,0],"drivers":[{"part":"inner","type":"prismatic","axis":[1,0,0]}]}],"static":["outer"]}"#,
+    )
+    .unwrap();
+    let static_check = || {
+        project
+            .binary()
+            .args(["check-collisions", "outer.stl", "inner.stl"])
+            .output()
+            .unwrap()
+    };
+    let motion_check = || {
+        project
+            .binary()
+            .args([
+                "motion-sweep",
+                "--joints",
+                "joints.json",
+                "--json",
+                "motion.json",
+                "outer.stl",
+                "inner.stl",
+            ])
+            .output()
+            .unwrap()
+    };
+
+    let result = static_check();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert_eq!(result.status.code(), Some(2), "{stdout}");
+    assert!(stdout.contains("UNVERIFIED overlap"), "{stdout}");
+    let result = motion_check();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert_eq!(result.status.code(), Some(2), "{stdout}");
+    assert!(
+        stdout.contains("INCONCLUSIVE: motion 'slide' at t=0.00"),
+        "{stdout}"
+    );
+    let report: Value =
+        serde_json::from_slice(&fs::read(project.0.join("motion.json")).unwrap()).unwrap();
+    assert_eq!(report["pass"], false);
+    assert_eq!(report["motions"][0]["status"], "INCONCLUSIVE");
+
+    write_tetrahedron(&outer, 0.0, 10.0, false);
+    assert_eq!(static_check().status.code(), Some(3));
+    assert_eq!(motion_check().status.code(), Some(3));
+}
+
+#[test]
+fn bore_rule_requires_current_sources_declarations_and_signed_stls() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let project = Project::new();
+    let source = project.0.join("parts/part.scad");
+    let declaration = project.0.join("bores.json");
+    let stl = project.0.join("geometry/part.stl");
+    let part = r#"// EXPECTED_BBOX: [20, 20, 20]
+// EXPECTED_THROUGH_HOLES: 1
+difference() {
+  cube([20,20,20]);
+  translate([-1,10,10]) rotate([0,90,0]) cylinder(d=8,h=22,$fn=64);
+}
+"#;
+    let bores = r#"[{"name":"bore","part":"part","start":[-5,10,10],"end":[18,10,10]}]"#;
+    fs::write(&source, part).unwrap();
+    fs::write(&declaration, bores).unwrap();
+    fs::write(
+        project.0.join("bore-rules.yaml"),
+        r#"rules:
+  - id: BORE
+    rule: Bore is open
+    applies: file_exists:bores.json
+    kind: auto
+    gate: "scad-check check-bore-reachability --bores {project_dir}/bores.json {project_dir}/build/*.stl"
+"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        project
+            .binary()
+            .env("OPENSCAD", &openscad)
+            .env("BUILD_DIR", "geometry")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let validate = || run(&["validate", "--all"]);
+    let rules = || run(&["check-rules", "--manifest", "bore-rules.yaml"]);
+    let assert_unverified = |expected: &str| {
+        let output = rules();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(3), "{stdout}");
+        assert!(stdout.contains("[INCONC] BORE"), "{stdout}");
+        assert!(stdout.contains(expected), "{stdout}");
+    };
+
+    assert_unverified("no validation artifacts");
+    validate();
+    assert!(verify_success(&rules()).contains("[PASS  ] BORE"));
+    fs::write(
+        project.0.join("geometry/old.stl"),
+        "invalid unused artifact",
+    )
+    .unwrap();
+    assert!(verify_success(&rules()).contains("[PASS  ] BORE"));
+
+    let mesh = fs::read(&stl).unwrap();
+    fs::write(&stl, [mesh.as_slice(), b"changed"].concat()).unwrap();
+    assert_unverified("an STL changed or disappeared");
+    fs::write(&stl, mesh).unwrap();
+    fs::write(&declaration, format!("{bores}\n")).unwrap();
+    assert_unverified("project declarations changed");
+    fs::write(&declaration, bores).unwrap();
+
+    fs::write(&source, format!("{part}// edited source\n")).unwrap();
+    assert_unverified("SCAD sources changed");
+    run(&["validate", "part"]);
+    assert_unverified("SCAD sources changed");
+    validate();
+    assert!(verify_success(&rules()).contains("[PASS  ] BORE"));
+}
+
+#[test]
+fn bore_diameter_rejects_an_obstruction_between_probe_rays() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let project = Project::new();
+    let source = project.0.join("part.scad");
+    let declaration = project.0.join("bores.json");
+    let base = r#"difference() {
+  translate([-10,-10,0]) cube([20,20,20]);
+  translate([0,0,-1]) cylinder(r=5.1,h=22,$fn=128);
+}
+"#;
+    fs::write(
+        declaration,
+        r#"[{"name":"bore","part":"part","start":[0,0,-2],"end":[0,0,18],"diameter":10}]"#,
+    )
+    .unwrap();
+    let measure = |scad: &str| {
+        fs::write(&source, scad).unwrap();
+        let render = Command::new(&openscad)
+            .current_dir(&project.0)
+            .args(["--backend=Manifold", "-o", "part.stl", "part.scad"])
+            .output()
+            .unwrap();
+        assert!(
+            render.status.success(),
+            "{}",
+            String::from_utf8_lossy(&render.stderr)
+        );
+        project
+            .binary()
+            .args([
+                "check-bore-reachability",
+                "--bores",
+                "bores.json",
+                "part.stl",
+            ])
+            .output()
+            .unwrap()
+    };
+    verify_success(&measure(base));
+    let rib = format!("{base}rotate([0,0,11.25]) translate([4.75,-0.10,7]) cube([1,0.2,1]);\n");
+    let output = measure(&rib);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(3), "{stdout}");
+    assert!(
+        stdout.contains("material intrudes into the declared diameter 10 between the probe rays"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn validation_does_not_use_stale_weld_meshes() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let project = Project::new();
+    fs::write(
+        project.0.join("parts/current.scad"),
+        "// EXPECTED_BBOX: [10, 10, 10]\n// NO_THROUGH_HOLES_CHECK: solid block\ncube(10);\n",
+    )
+    .unwrap();
+    fs::create_dir(project.0.join("build")).unwrap();
+    fs::write(project.0.join("build/stale.stl"), "old invalid STL").unwrap();
+    fs::write(
+        project.0.join("dfm.json"),
+        r#"{"parts":{"joint":{"process":"weld","parts":["stale"],"point":[0,0,0],"torch_dir":[0,0,1],"torch_diameter_mm":2,"torch_length_mm":10,"standoff_mm":1}}}"#,
+    )
+    .unwrap();
+    let result = project
+        .binary()
+        .env("OPENSCAD", openscad)
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert_eq!(result.status.code(), Some(2), "{stdout}");
+    assert!(stdout.contains("CHECK_RESULT dfm=INCONCLUSIVE"), "{stdout}");
+    assert!(
+        stdout.contains("stale.stl was rendered by this run"),
+        "{stdout}"
+    );
 }
 
 #[test]

@@ -29,6 +29,60 @@ scad-check check-rules --project-dir .
 scad-check validate parts/example.scad
 ```
 
+## Install a Windows x64 release
+
+Save the Windows archive and its `.sha256` file in the same folder. Run the
+installer from PowerShell. It verifies the archive and returns the path to the
+installed executable under `%LOCALAPPDATA%\scad-check`.
+
+```powershell
+$scadCheck = & .\scad-modeler\rust\install-windows.ps1 -Archive .\scad-check-0.1.0-windows-x64.tar.gz
+& $scadCheck --version
+& $scadCheck validate --project-dir C:\path\to\cad-project --all
+```
+
+Windows validation uses a temporary ASCII alias for a Unicode project folder.
+With OpenSCAD 2026.06.04, use ASCII path components in the `use` and `include`
+directives inside that project.
+
+Keep the archive directory layout when extracting a Linux release and run
+`bin/scad-check` from that layout. For static FEA and modal analysis, make
+the Gmsh CLI available on `PATH` or set `GMSH` to its executable path.
+
+Import closed STEP solids defined in millimetres with planar or cylindrical
+faces for mesh-based checks. For multi-solid imports, the solids' axis-aligned
+bounds must be separated. Exporting an STL preserves its triangular facets as
+STEP faces. To verify an export, compare it with the original STL.
+
+```sh
+scad-check import-step --step part.step --output part.stl
+scad-check export-step --stl part.stl --output exported.step
+scad-check check-step --step exported.step --stl part.stl
+```
+
+To validate a native STEP part in a mixed assembly, place the STEP and a SCAD
+wrapper next to each other in `parts/`. The wrapper names the corresponding
+STEP source and keeps the normal validation declarations. For example,
+`parts/plate.scad` can contain the following.
+
+```openscad
+// STEP_SOURCE: plate.step
+// EXPECTED_BBOX: [60, 40, 5]
+// EXPECTED_THROUGH_HOLES: 4
+module plate() {
+    import(str(SCAD_STEP_DIR, "/plate.stl"));
+}
+plate();
+```
+
+`validate --all` prepares the declared STEP with the Rust importer before
+rendering and checks the wrapper's STL against the STEP. Use the wrapper's
+module in `assembly.scad` and apply its placement there. The signed receipt
+includes the STEP source hash.
+
+Set `SCAD_GEOMETRY_STATS=1` to print the validation process's STL load count,
+source and decoded bytes, and number of spatial indexes built.
+
 ## Compare against the reference implementation
 
 For developer tests, set `SCAD_PYTHON` to an environment with the pinned packages listed in

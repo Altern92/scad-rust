@@ -16,7 +16,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("none", 2)],
+extra: &[("none", 2)],
 };
 
 fn minus(a: Point, b: Point) -> Point {
@@ -601,7 +601,7 @@ fn keys(table: &Value) -> String {
     format!("[{}]", names.join(", "))
 }
 
-fn skill_root() -> Option<PathBuf> {
+pub(crate) fn skill_root() -> Option<PathBuf> {
     if let Some(root) = std::env::var_os("SCAD_MODELER_SKILL_ROOT") {
         return Some(PathBuf::from(root));
     }
@@ -686,7 +686,7 @@ fn measure(
     project: &Path,
     fasteners: &Path,
     loads: &Path,
-    paths: &[PathBuf],
+    paths: Option<&[PathBuf]>,
     lines: &mut Vec<String>,
 ) -> Result<Verdict, String> {
     let fasteners = optional_json(project, fasteners)?;
@@ -711,18 +711,22 @@ fn measure(
         lines.push(
             "STRENGTH: nothing declared (no fasteners with \"insert\", no loads.json)".into(),
         );
-        return Ok(Verdict::Inconclusive("none".into()));
+        return Ok(Verdict::NotApplicable("none".into()));
     }
-    let paths = if paths.is_empty() {
-        positioned(project)
-    } else {
-        paths.iter().map(|path| project.join(path)).collect()
-    };
+    let explicit = paths.is_some();
+    let paths: Vec<_> = paths.map_or_else(
+        || positioned(project),
+        |paths| paths.iter().map(|path| project.join(path)).collect(),
+    );
     let needs_mesh = !insert_entries.is_empty()
         || cases
             .iter()
             .any(|entry| entry.get("type").is_none_or(Value::is_null) || entry["type"] == "column");
     if paths.is_empty() && needs_mesh {
+        if explicit {
+            lines.push("INCONCLUSIVE strength: this run produced no positioned STLs".into());
+            return Ok(Verdict::Degraded("positioned meshes".into()));
+        }
         lines.push(
             "FAIL strength: no positioned STLs (build/positioned) -- nothing could be measured -- Hint: run validate_scad.sh --all to build the positioned STLs first"
                 .into(),
@@ -901,6 +905,15 @@ fn measure(
 }
 
 pub fn run(project: &Path, fasteners: &Path, loads: &Path, paths: &[PathBuf]) -> Outcome {
+    run_positioned(project, fasteners, loads, (!paths.is_empty()).then_some(paths))
+}
+
+pub(crate) fn run_positioned(
+    project: &Path,
+    fasteners: &Path,
+    loads: &Path,
+    paths: Option<&[PathBuf]>,
+) -> Outcome {
     let mut lines = Vec::new();
     match measure(project, fasteners, loads, paths, &mut lines) {
         Ok(verdict) => Outcome::new(verdict, lines),

@@ -2,16 +2,19 @@
 //! clearance, ground support, stops, and joint mobility.
 use scad_core::{Outcome, Verdict};
 use scad_mesh::{
-    Containment, Mesh, Point, boolean, load,
+    Containment, Mesh, Metrics, Point, boolean, load,
     query::{self, QueryMesh, QueryPose},
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    cell::OnceCell,
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    rc::Rc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
@@ -19,7 +22,7 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[],
+    extra: &[("geometry query", 5)],
 };
 const MAX_GAP: f64 = 1.0;
 const VOL_EPS: f64 = 0.01;
@@ -106,6 +109,27 @@ fn read_behavior(path: &Path) -> Result<Value, Outcome> {
         if j.get("max_gap").and_then(Value::as_f64).is_none() {
             return Err(usage(format!(
                 "{}: joint {}-{} has no max_gap",
+                path.display(),
+                s(j, "a"),
+                s(j, "b")
+            )));
+        }
+        let overlap = j.get("max_overlap_mm3").unwrap_or(&Value::Null);
+        let max_overlap = if overlap.is_null() {
+            VOL_EPS
+        } else {
+            overlap.as_f64().filter(|x| *x >= 0.0).ok_or_else(|| {
+                usage(format!(
+                    "{}: joint {}-{}: max_overlap_mm3 must be a number >= 0",
+                    path.display(),
+                    s(j, "a"),
+                    s(j, "b")
+                ))
+            })?
+        };
+        if max_overlap > VOL_EPS && s(j, "derivation").trim().is_empty() {
+            return Err(usage(format!(
+                "{}: joint {}-{}: max_overlap_mm3 {max_overlap} needs a non-empty \"derivation\" (the press fit / insert size it comes from)",
                 path.display(),
                 s(j, "a"),
                 s(j, "b")
@@ -225,6 +249,12 @@ struct Renderer {
     scad: String,
     extra: Vec<(String, String)>,
     cache: PathBuf,
+    run_cache: PathBuf,
+}
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.run_cache);
+    }
 }
 impl Renderer {
     fn new(project: &Path, scad: String, extra: Vec<(String, String)>) -> Result<Self, String> {
@@ -235,34 +265,73 @@ impl Renderer {
         };
         let cache = project.join("build/behavior");
         fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let run_cache = cache.join(format!("run-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&run_cache).map_err(|e| e.to_string())?;
         Ok(Self {
             project: project.to_path_buf(),
             scad,
             extra,
             cache,
+            run_cache,
         })
     }
-    fn dependency_hash(&mut self, path: &Path, seen: &mut BTreeSet<PathBuf>, h: &mut Sha256) {
+    fn resolve_library(&self, parent: &Path, rel: &str) -> Option<PathBuf> {
+        let local = parent.join(rel);
+        if local.is_file() {
+            return Some(local);
+        }
+        if let Some(paths) = env::var_os("OPENSCADPATH") {
+            for root in env::split_paths(&paths) {
+                let candidate = root.join(rel);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        if let Some(home) = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME")) {
+            let candidate = PathBuf::from(home)
+                .join("Documents/OpenSCAD/libraries")
+                .join(rel);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+    fn dependency_hash(
+        &mut self,
+        path: &Path,
+        seen: &mut BTreeSet<PathBuf>,
+        h: &mut Sha256,
+    ) -> bool {
         let path = fs::canonicalize(path).unwrap_or(path.to_path_buf());
         if !seen.insert(path.clone()) {
-            return;
+            return true;
         }
-        let Ok(bytes) = fs::read(&path) else { return };
+        let Ok(bytes) = fs::read(&path) else {
+            return false;
+        };
+        let mut cacheable = true;
         h.update(path.to_string_lossy().as_bytes());
         h.update(&bytes);
         let text = String::from_utf8_lossy(&bytes);
+        let includes = regex::Regex::new(r"\b(?:include|use)\s*<([^>]*)>").unwrap();
+        for capture in includes.captures_iter(&text) {
+            let rel = capture.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            if let Some(dep) = self.resolve_library(path.parent().unwrap_or(Path::new(".")), rel) {
+                cacheable &= self.dependency_hash(&dep, seen, h);
+            } else {
+                cacheable = false;
+            }
+        }
         for line in text.lines() {
             let t = line.trim_start();
-            for lead in ["use <", "include <"] {
-                if let Some(rest) = t.strip_prefix(lead) {
-                    if let Some(end) = rest.find('>') {
-                        self.dependency_hash(
-                            &path.parent().unwrap_or(Path::new(".")).join(&rest[..end]),
-                            seen,
-                            h,
-                        );
-                    }
-                }
+            if t.contains("import(") || t.contains("surface(") {
+                cacheable = false;
             }
             for fun in ["import(", "surface("] {
                 if let Some(i) = t.find(fun) {
@@ -280,6 +349,7 @@ impl Renderer {
                 }
             }
         }
+        cacheable
     }
     fn args(&self, defines: &Map<String, Value>) -> Vec<String> {
         let mut a = Vec::new();
@@ -309,12 +379,44 @@ impl Renderer {
             return Err(format!("no such file: {}", file.display()));
         }
         let mut hash = Sha256::new();
-        self.dependency_hash(&file, &mut BTreeSet::new(), &mut hash);
+        let mut cacheable = self.dependency_hash(&file, &mut BTreeSet::new(), &mut hash);
+        cacheable &= env::var_os("SCAD_NO_CACHE").is_none_or(|v| v.is_empty());
+        let version = env::var("OPENSCAD_VERSION")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                let v = Command::new(env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into()))
+                    .arg("--version")
+                    .output()
+                    .ok()?;
+                v.status.success().then(|| {
+                    format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&v.stdout),
+                        String::from_utf8_lossy(&v.stderr)
+                    )
+                    .trim()
+                    .to_owned()
+                })
+            });
+        if let Some(v) = version {
+            hash.update(v.as_bytes());
+        } else {
+            cacheable = false;
+        }
+        if let Some(paths) = env::var_os("OPENSCADPATH") {
+            hash.update(paths.to_string_lossy().as_bytes());
+        }
         let args = self.args(defines);
         let key = format!("{:x}", hash.finalize()) + &file.to_string_lossy() + &args.join(" ");
         let stem = format!("{:x}", Sha256::digest(key.as_bytes()))[..20].to_string();
-        let target = self.cache.join(format!("{stem}.stl"));
-        let echo_path = self.cache.join(format!("{stem}.echo"));
+        let cache_dir = if cacheable {
+            &self.cache
+        } else {
+            &self.run_cache
+        };
+        let target = cache_dir.join(format!("{stem}.stl"));
+        let echo_path = cache_dir.join(format!("{stem}.echo"));
         let output = if echo { &echo_path } else { &target };
         if !output.is_file() {
             let tmp =
@@ -374,10 +476,56 @@ fn merge(meshes: Vec<Mesh>) -> Mesh {
 fn point_dist(a: Point, b: Point) -> f64 {
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
 }
-fn mesh_distance(a: &Mesh, b: &Mesh) -> Result<f64, String> {
-    let qa = QueryMesh::new(a).map_err(|e| e.to_string())?;
-    let qb = QueryMesh::new(b).map_err(|e| e.to_string())?;
-    query::distance(&qa, &QueryPose::IDENTITY, &qb, &QueryPose::IDENTITY).map_err(|e| e.to_string())
+struct BodyMesh {
+    mesh: Mesh,
+    metrics: Metrics,
+    query: OnceCell<Result<QueryMesh, String>>,
+}
+
+impl BodyMesh {
+    fn new(mesh: Mesh) -> Self {
+        Self {
+            metrics: mesh.metrics(),
+            mesh,
+            query: OnceCell::new(),
+        }
+    }
+
+    fn query(&self) -> Result<&QueryMesh, String> {
+        self.query
+            .get_or_init(|| QueryMesh::new(&self.mesh).map_err(|error| error.to_string()))
+            .as_ref()
+            .map_err(String::clone)
+    }
+}
+
+fn mesh_distance(a: &BodyMesh, b: &BodyMesh) -> Result<f64, String> {
+    query::distance(a.query()?, &QueryPose::IDENTITY, b.query()?, &QueryPose::IDENTITY)
+        .map_err(|error| error.to_string())
+}
+fn checked_measurement(
+    result: Result<f64, impl std::fmt::Display>,
+    context: impl FnOnce() -> String,
+) -> Result<f64, Outcome> {
+    let error = match result {
+        Ok(value) if value.is_finite() => return Ok(value),
+        Ok(_) => "non-finite result".into(),
+        Err(error) => error.to_string(),
+    };
+    Err(geometry_unavailable(context(), error))
+}
+
+fn geometry_unavailable(context: String, error: String) -> Outcome {
+    Outcome::new(
+        Verdict::Inconclusive("geometry query".into()),
+        vec![format!("INCONCLUSIVE {context}: {error}")],
+    )
+}
+
+fn bounds_overlap(a: Option<[Point; 2]>, b: Option<[Point; 2]>) -> bool {
+    a.zip(b).is_none_or(|(a, b)| {
+        (0..3).all(|axis| a[0][axis] <= b[1][axis] && b[0][axis] <= a[1][axis])
+    })
 }
 fn render_body(
     r: &mut Renderer,
@@ -633,11 +781,12 @@ fn dof_matrix(joints: &[Value], moving: &[String], scale: f64) -> Vec<Vec<f64>> 
     }
     rows
 }
-fn point_mesh_distance(mesh: &Mesh, point: Point) -> Result<f64, String> {
+fn point_mesh_distance(body: &BodyMesh, point: Point) -> Result<f64, String> {
+    let mesh = &body.mesh;
     if mesh.topology().is_watertight && Containment::new(mesh).is_some_and(|c| c.contains(point)) {
         return Ok(0.0);
     }
-    let query = QueryMesh::new(mesh).map_err(|e| e.to_string())?;
+    let query = body.query()?;
     let mut best = f64::INFINITY;
     for p in mesh.vertices.iter().copied() {
         best = best.min(point_dist(p, point));
@@ -793,9 +942,9 @@ fn parse_echoes(text: &str, names: &BTreeSet<String>) -> BTreeMap<String, f64> {
 }
 fn loose_pieces(
     body: &str,
-    meshes: &BTreeMap<String, Mesh>,
+    meshes: &BTreeMap<String, Rc<BodyMesh>>,
     joints: &[Value],
-) -> Vec<(usize, Mesh, Vec<String>)> {
+) -> Result<Vec<(usize, BodyMesh, Vec<String>)>, String> {
     let partners: Vec<(String, f64)> = joints
         .iter()
         .filter_map(|j| {
@@ -809,34 +958,39 @@ fn loose_pieces(
         })
         .collect();
     if partners.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let pieces: Vec<Mesh> = meshes[body]
+    let pieces: Vec<_> = meshes[body]
+        .mesh
         .split()
         .into_iter()
+        .map(BodyMesh::new)
         .filter(|m| {
-            let Some([lo, hi]) = m.metrics().bounds else {
+            let Some([lo, hi]) = m.metrics.bounds else {
                 return false;
             };
             let ext: Point = std::array::from_fn(|i| hi[i] - lo[i]);
             ext.into_iter().fold(f64::INFINITY, f64::min) > PIECE_MIN
-                && !(m.topology().is_watertight && m.metrics().volume < 0.0)
+                && !(m.metrics.volume < 0.0 && m.mesh.topology().is_watertight)
         })
         .collect();
     if pieces.len() < 2 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut held = vec![false; pieces.len()];
     let touch = partners.iter().map(|x| x.1).fold(0.0, f64::max);
     for (i, p) in pieces.iter().enumerate() {
-        held[i] = partners
-            .iter()
-            .any(|(n, g)| mesh_distance(p, &meshes[n]).is_ok_and(|d| d <= *g));
+        for (name, gap) in &partners {
+            if mesh_distance(p, &meshes[name])? <= *gap {
+                held[i] = true;
+                break;
+            }
+        }
     }
     let mut adj = vec![Vec::<usize>::new(); pieces.len()];
     for i in 0..pieces.len() {
         for j in i + 1..pieces.len() {
-            if mesh_distance(&pieces[i], &pieces[j]).is_ok_and(|d| d <= touch) {
+            if mesh_distance(&pieces[i], &pieces[j])? <= touch {
                 adj[i].push(j);
                 adj[j].push(i);
             }
@@ -861,12 +1015,12 @@ fn loose_pieces(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    pieces
+    Ok(pieces
         .into_iter()
         .enumerate()
         .filter(|(i, _)| !held[*i])
         .map(|(i, m)| (i, m, names.clone()))
-        .collect()
+        .collect())
 }
 fn run_inner(
     project: &Path,
@@ -1054,8 +1208,8 @@ fn run_inner(
             .cloned()
             .unwrap_or_else(|| poses[0].clone())
     };
-    let mut static_cache: BTreeMap<String, Mesh> = BTreeMap::new();
-    let mut dof_meshes: BTreeMap<String, Mesh> = BTreeMap::new();
+    let mut static_cache: BTreeMap<String, Rc<BodyMesh>> = BTreeMap::new();
+    let mut dof_meshes: BTreeMap<String, Rc<BodyMesh>> = BTreeMap::new();
     let mut worst_joint: BTreeMap<String, (f64, String)> = BTreeMap::new();
     let mut worst_pair: BTreeMap<String, (f64, String)> = BTreeMap::new();
     let mut margin_best: Option<(f64, String, Point)> = None;
@@ -1070,22 +1224,25 @@ fn run_inner(
         for n in &names {
             let spec = &bodies[n];
             let is_static = spec.get("static").is_some_and(truth);
-            if is_static && static_cache.contains_key(n) {
-                meshes.insert(n.clone(), static_cache[n].clone());
+            if let Some(body) = static_cache.get(n) {
+                meshes.insert(n.clone(), Rc::clone(body));
                 continue;
             }
             let m=render_body(&mut renderer,spec,pose,is_static).map_err(|e|fail(vec![format!("FAIL render: a body did not render, nothing about it is known -- Hint: fix the OpenSCAD error below in the body's scad / render parameters in behavior.json:\n{e}"),"BEHAVIOR: render failure".into()]))?;
+            let body = Rc::new(BodyMesh::new(m));
             if is_static {
-                static_cache.insert(n.clone(), m.clone());
+                static_cache.insert(n.clone(), Rc::clone(&body));
             }
-            meshes.insert(n.clone(), m);
+            meshes.insert(n.clone(), body);
         }
         if *pose == dof_pose {
             dof_meshes = meshes.clone();
         }
         for j in joints {
             let (a, b) = (s(j, "a"), s(j, "b"));
-            let gap = mesh_distance(&meshes[a], &meshes[b]).unwrap_or(f64::INFINITY);
+            let gap = checked_measurement(mesh_distance(&meshes[a], &meshes[b]), || {
+                format!("holds: distance for {a} <-> {b} at {ptxt}")
+            })?;
             let k = pair_key(a, b);
             if worst_joint.get(&k).is_none_or(|x| gap > x.0) {
                 worst_joint.insert(k.clone(), (gap, ptxt.clone()));
@@ -1094,7 +1251,7 @@ fn run_inner(
             if gap > max {
                 add(
                     "holds",
-                    k,
+                    k.clone(),
                     gap,
                     format!(
                         "{a} <-> {b}: gap {gap:.2} mm > max_gap {} at {ptxt} -- they do not touch; the part that joins them is missing or misplaced -- Hint: move the parts together or add the part that bridges them",
@@ -1102,10 +1259,26 @@ fn run_inner(
                     ),
                 );
             }
+            if bounds_overlap(meshes[a].metrics.bounds, meshes[b].metrics.bounds) {
+                let limit = num(j.get("max_overlap_mm3"), VOL_EPS);
+                let overlap = checked_measurement(
+                    boolean::intersection(&meshes[a].mesh, &meshes[b].mesh)
+                        .map(|mesh| mesh.metrics().volume.abs()),
+                    || format!("moves: joint overlap for {a} <-> {b} at {ptxt}"),
+                )?;
+                if overlap > limit {
+                    add("moves", k, overlap, format!(
+                            "{a} <-> {b} (joint): interpenetrate {overlap:.2} mm3 > max_overlap_mm3 {limit} at {ptxt} -- Hint: change the geometry or motion so the joint bodies do not interpenetrate, or declare a derived max_overlap_mm3 for the modelled fit"
+                        ));
+                }
+            }
         }
         for x in &names {
-            for (index, piece, partners) in loose_pieces(x, &meshes, joints) {
-                if let Some([lo, hi]) = piece.metrics().bounds {
+            let loose = loose_pieces(x, &meshes, joints).map_err(|error| {
+                geometry_unavailable(format!("holds: component distances for {x} at {ptxt}"), error)
+            })?;
+            for (index, piece, partners) in loose {
+                if let Some([lo, hi]) = piece.metrics.bounds {
                     add(
                         "holds",
                         format!("{x}\0piece\0{index}"),
@@ -1133,16 +1306,20 @@ fn run_inner(
                     continue;
                 }
                 let limit = *pair_clear.get(&pair).unwrap_or(&default_clear);
-                let dist = mesh_distance(&meshes[a], &meshes[b]).unwrap_or(f64::INFINITY);
-                if dist == 0.0 {
-                    let vol = boolean::intersection(&meshes[a], &meshes[b])
-                        .map(|m| m.metrics().volume)
-                        .unwrap_or(f64::NAN);
-                    if !(vol <= VOL_EPS) {
+                let dist = checked_measurement(mesh_distance(&meshes[a], &meshes[b]), || {
+                    format!("moves: clearance for {a} <-> {b} at {ptxt}")
+                })?;
+                if bounds_overlap(meshes[a].metrics.bounds, meshes[b].metrics.bounds) {
+                    let vol = checked_measurement(
+                        boolean::intersection(&meshes[a].mesh, &meshes[b].mesh)
+                            .map(|mesh| mesh.metrics().volume.abs()),
+                        || format!("moves: overlap for {a} <-> {b} at {ptxt}"),
+                    )?;
+                    if vol > VOL_EPS {
                         add(
                             "moves",
                             pair.clone(),
-                            if vol.is_finite() { vol } else { 1e9 },
+                            vol,
                             format!(
                                 "{a} <-> {b}: interfere {vol:.2} mm3 at {ptxt} -- Hint: change the geometry or the motion range so they clear, or declare the pair as a joint"
                             ),
@@ -1177,7 +1354,7 @@ fn run_inner(
                 for body in arr(g.get("bodies")) {
                     let n = name(body);
                     let m = &meshes[&n];
-                    let Some([lo, _]) = m.metrics().bounds else {
+                    let Some([lo, _]) = m.metrics.bounds else {
                         continue;
                     };
                     if (lo[2] - gz).abs() > tol {
@@ -1191,7 +1368,7 @@ fn run_inner(
                             ),
                         );
                     }
-                    for p in &m.vertices {
+                    for p in &m.mesh.vertices {
                         if p[2] <= gz + tol {
                             contacts.push([p[0], p[1]]);
                         }
@@ -1201,7 +1378,7 @@ fn run_inner(
                     if arr(g.get("bodies")).iter().any(|v| name(v) == *n) {
                         continue;
                     }
-                    if let Some([lo, _]) = meshes[n].metrics().bounds {
+                    if let Some([lo, _]) = meshes[n].metrics.bounds {
                         if lo[2] < gz - tol {
                             add(
                                 "stands",
@@ -1223,13 +1400,13 @@ fn run_inner(
                     let spec = &bodies[n];
                     let mass = num(
                         spec.get("mass_g"),
-                        m.metrics().volume.abs() / 1000.0 * num(spec.get("density"), 1.0),
+                        m.metrics.volume.abs() / 1000.0 * num(spec.get("density"), 1.0),
                     );
                     if spec.get("mass_g").is_none() && spec.get("density").is_none() {
                         default_density.insert(n.clone());
                     }
-                    if let Some(c) = m.metrics().center_mass.or_else(|| {
-                        m.metrics()
+                    if let Some(c) = m.metrics.center_mass.or_else(|| {
+                        m.metrics
                             .bounds
                             .map(|[a, b]| std::array::from_fn(|i| (a[i] + b[i]) / 2.0))
                     }) {
@@ -1361,7 +1538,7 @@ fn run_inner(
                     continue;
                 }
                 for body in [s(j, "a"), s(j, "b")] {
-                    let pieces = dof_meshes[body].split();
+                    let pieces = dof_meshes[body].mesh.split();
                     let substantial = pieces
                         .iter()
                         .filter(|piece| {
@@ -1387,8 +1564,13 @@ fn run_inner(
                         std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0))
                     })
                     .unwrap_or([0.0; 3]);
-                let da = point_mesh_distance(&dof_meshes[s(j, "a")], at).unwrap_or(f64::INFINITY);
-                let db = point_mesh_distance(&dof_meshes[s(j, "b")], at).unwrap_or(f64::INFINITY);
+                let (a, b) = (s(j, "a"), s(j, "b"));
+                let da = checked_measurement(point_mesh_distance(&dof_meshes[a], at), || {
+                    format!("kinematics: anchor distance for {a} at {}", pose_text(&dof_pose))
+                })?;
+                let db = checked_measurement(point_mesh_distance(&dof_meshes[b], at), || {
+                    format!("kinematics: anchor distance for {b} at {}", pose_text(&dof_pose))
+                })?;
                 let mut ds = [da, db];
                 ds.sort_by(f64::total_cmp);
                 if ds[0] > num(j.get("max_gap"), 0.0) || ds[1] > 5.0 {
@@ -1707,8 +1889,13 @@ fn run_inner(
         for (k, v) in stop {
             pose.insert(k.clone(), v.clone());
         }
+        let ptxt = pose_text(stop);
         let mut meshes = BTreeMap::new();
         for n in &names {
+            if let Some(body) = static_cache.get(n) {
+                meshes.insert(n.clone(), Rc::clone(body));
+                continue;
+            }
             let spec = &bodies[n];
             let m = render_body(
                 &mut renderer,
@@ -1722,7 +1909,7 @@ fn run_inner(
                     "BEHAVIOR: render failure".into(),
                 ])
             })?;
-            meshes.insert(n.clone(), m);
+            meshes.insert(n.clone(), Rc::new(BodyMesh::new(m)));
         }
         let mut best: Option<(f64, String, String)> = None;
         for i in 0..names.len() {
@@ -1731,17 +1918,14 @@ fn run_inner(
                 if joint_pairs.contains(&pair_key(a, b)) {
                     continue;
                 }
-                let dist = mesh_distance(&meshes[a], &meshes[b]).unwrap_or(f64::INFINITY);
+                let dist = checked_measurement(mesh_distance(&meshes[a], &meshes[b]), || {
+                    format!("stops: distance for {a} <-> {b} at {ptxt}")
+                })?;
                 if best.as_ref().is_none_or(|x| dist < x.0) {
                     best = Some((dist, a.clone(), b.clone()));
                 }
             }
         }
-        let ptxt = stop
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join(" ");
         if let Some((dist, a, b)) = best {
             if dist <= STOP_TOUCH {
                 lines.push(format!("stop at {ptxt}: {a} <-> {b} meet"));
@@ -1845,4 +2029,104 @@ pub fn run(
     extra_defines: &[(String, String)],
 ) -> Outcome {
     run_inner(project_dir, behavior_file, extra_defines).unwrap_or_else(|e| e)
+}
+
+#[cfg(test)]
+mod behavior_declaration_tests {
+    use super::{BodyMesh, EXIT_MAP, Renderer, checked_measurement, mesh_distance, read_behavior};
+    use scad_core::Verdict;
+    use scad_mesh::{Mesh, boolean};
+    use sha2::{Digest, Sha256};
+    use std::{
+        collections::BTreeSet,
+        env, fs,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    fn temp_file(json: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = env::temp_dir().join(format!(
+            "scad-behavior-declaration-{}-{stamp}.json",
+            std::process::id()
+        ));
+        assert!(fs::write(&path, json).is_ok());
+        path
+    }
+
+    #[test]
+    fn invalid_distance_is_inconclusive() {
+        let empty = BodyMesh::new(Mesh::default());
+        for result in [mesh_distance(&empty, &empty), Ok(f64::INFINITY)] {
+            let outcome = checked_measurement(result, || {
+                "moves: clearance for a <-> b at nominal".into()
+            })
+            .unwrap_err();
+            assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 5);
+            assert!(outcome.lines[0].starts_with("INCONCLUSIVE moves: clearance for a <-> b at nominal"));
+        }
+    }
+
+    #[test]
+    fn failed_boolean_is_inconclusive_even_with_measurable_surfaces() {
+        let surface = BodyMesh::new(Mesh {
+            vertices: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            faces: vec![[0, 1, 2]],
+        });
+        assert_eq!(mesh_distance(&surface, &surface), Ok(0.0));
+        let result = boolean::intersection(&surface.mesh, &surface.mesh)
+            .map(|mesh| mesh.metrics().volume);
+        let outcome = checked_measurement(result, || "moves: overlap at nominal".into())
+            .unwrap_err();
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 5);
+        assert!(outcome.lines[0].starts_with("INCONCLUSIVE moves: overlap at nominal"));
+    }
+
+    #[test]
+    fn derived_joint_overlap_must_be_nonnegative_number_and_justified_above_default() {
+        let valid = temp_file(
+            r#"{"bodies":{"a":{"render":[{}]},"b":{"render":[{}]}},"joints":[{"a":"a","b":"b","max_gap":0.2,"max_overlap_mm3":1,"derivation":"measured fit"}]}"#,
+        );
+        assert!(read_behavior(&valid).is_ok());
+        let _ = fs::remove_file(valid);
+        for bad in [
+            r#"{"bodies":{"a":{"render":[{}]},"b":{"render":[{}]}},"joints":[{"a":"a","b":"b","max_gap":0.2,"max_overlap_mm3":-1}]}"#,
+            r#"{"bodies":{"a":{"render":[{}]},"b":{"render":[{}]}},"joints":[{"a":"a","b":"b","max_gap":0.2,"max_overlap_mm3":1}]}"#,
+        ] {
+            let path = temp_file(bad);
+            let result = read_behavior(&path);
+            assert!(matches!(result, Err(ref o) if matches!(o.verdict, Verdict::Usage(_))));
+            assert_eq!(EXIT_MAP.usage, 4);
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn behavior_cache_dependency_key_tracks_include_and_rejects_missing_include() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("scad-behavior-cache-{stamp}"));
+        assert!(fs::create_dir_all(&dir).is_ok());
+        let source = dir.join("assembly.scad");
+        let library = dir.join("lib.scad");
+        assert!(fs::write(&source, "include <lib.scad>\ncube(1);\n").is_ok());
+        assert!(fs::write(&library, "cube(10);\n").is_ok());
+        let mut renderer = Renderer::new(&dir, "assembly.scad".into(), vec![]).unwrap();
+        let mut first = Sha256::new();
+        assert!(renderer.dependency_hash(&source, &mut BTreeSet::new(), &mut first));
+        assert!(fs::write(&library, "cube(5);\n").is_ok());
+        let mut second = Sha256::new();
+        assert!(renderer.dependency_hash(&source, &mut BTreeSet::new(), &mut second));
+        assert_ne!(first.finalize(), second.finalize());
+        assert!(fs::write(&source, "include <not-found.scad>\ncube(1);\n").is_ok());
+        let mut missing = Sha256::new();
+        assert!(!renderer.dependency_hash(&source, &mut BTreeSet::new(), &mut missing));
+        drop(renderer);
+        let _ = fs::remove_dir_all(dir);
+    }
 }

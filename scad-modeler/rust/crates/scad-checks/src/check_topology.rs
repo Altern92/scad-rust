@@ -7,7 +7,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[],
+extra: &[("none", 0)],
 };
 
 static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
@@ -20,6 +20,14 @@ fn usage(message: String) -> Outcome {
 }
 
 pub fn run(stl: &Path, scad: &Path) -> Outcome {
+    run_impl(stl, scad, None)
+}
+
+pub(crate) fn run_with_mesh(stl: &Path, scad: &Path, mesh: &scad_mesh::Mesh) -> Outcome {
+    run_impl(stl, scad, Some(mesh))
+}
+
+fn run_impl(stl: &Path, scad: &Path, shared: Option<&scad_mesh::Mesh>) -> Outcome {
     for path in [stl, scad] {
         if !path.is_file() {
             return usage(format!("ERROR: file not found: {}", path.display()));
@@ -53,7 +61,7 @@ pub fn run(stl: &Path, scad: &Path) -> Outcome {
     });
     let Some(expected) = expected else {
         return Outcome::new(
-            Verdict::Pass,
+            Verdict::NotApplicable("none".into()),
             vec![format!(
                 "SKIP: topology, {} declares no // EXPECTED_THROUGH_HOLES: N",
                 scad.display()
@@ -63,14 +71,15 @@ pub fn run(stl: &Path, scad: &Path) -> Outcome {
     let expected = expected.trim_start_matches('0');
     let expected = if expected.is_empty() { "0" } else { expected };
 
-    let mesh = match scad_mesh::load(stl) {
-        Ok(mesh) => mesh,
-        Err(error) => {
-            return usage(format!(
-                "ERROR: cannot load mesh {}: {error}",
-                stl.display()
-            ));
-        }
+    let loaded;
+    let mesh = if let Some(mesh) = shared {
+        mesh
+    } else {
+        loaded = match scad_mesh::load(stl) {
+            Ok(mesh) => mesh,
+            Err(error) => return usage(format!("ERROR: cannot load mesh {}: {error}", stl.display())),
+        };
+        &loaded
     };
     if mesh.faces.is_empty() {
         return Outcome::new(

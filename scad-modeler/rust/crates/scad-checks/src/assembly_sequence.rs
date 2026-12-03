@@ -15,7 +15,7 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[],
+    extra: &[("no-positioned", 0), ("none", 0)],
 };
 
 type Bounds = [Point; 2];
@@ -491,7 +491,7 @@ pub fn run(
         .collect();
     if stls.is_empty() {
         return Outcome::new(
-            Verdict::Pass,
+            Verdict::Inconclusive("no-positioned".into()),
             vec![format!(
                 "SKIP: assembly_sequence, no positioned STLs in {} (run validate_scad.sh --all) -- not checked",
                 positioned.display()
@@ -546,7 +546,7 @@ pub fn run(
     }
     if parts.is_empty() {
         return Outcome::new(
-            Verdict::Pass,
+            Verdict::NotApplicable("none".into()),
             vec![
                 "SKIP: assembly_sequence, every part is excepted in assembly.json -- not checked"
                     .into(),

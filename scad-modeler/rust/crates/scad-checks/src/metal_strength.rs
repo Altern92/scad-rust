@@ -7,7 +7,7 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[],
+    extra: &[("no-metal-loads", 2), ("empty-metal-loads", 2)],
 };
 const SURFACE: &[(&str, f64, f64)] = &[
     ("ground", 1.58, -0.085),
@@ -447,7 +447,7 @@ pub fn run(project: &Path, loads: &Path) -> Outcome {
     let path = project.join(loads);
     if !path.is_file() {
         return Outcome::new(
-            Verdict::Degraded("no-metal-loads".into()),
+            Verdict::NotApplicable("no-metal-loads".into()),
             vec![
                 "SKIP metal: no metal_loads.json (no fatigue, bolted joint or weld case declared)"
                     .into(),
@@ -469,7 +469,7 @@ pub fn run(project: &Path, loads: &Path) -> Outcome {
         .unwrap_or_default();
     if cases.is_empty() {
         return Outcome::new(
-            Verdict::Degraded("empty-metal-loads".into()),
+            Verdict::NotApplicable("empty-metal-loads".into()),
             vec!["SKIP metal: metal_loads.json declares no cases".into()],
         );
     }

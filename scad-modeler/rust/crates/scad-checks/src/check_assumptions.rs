@@ -1,6 +1,14 @@
-use scad_core::{Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict};
 use std::fs;
 use std::path::Path;
+
+pub const EXIT_MAP: ExitMap = ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: None,
+    usage: 4,
+    extra: &[],
+};
 
 const RESOLVED_STATUSES: &[&str] = &["confirmed", "verified", "resolved", "closed"];
 

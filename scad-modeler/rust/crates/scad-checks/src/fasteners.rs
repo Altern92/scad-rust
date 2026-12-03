@@ -14,7 +14,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     pass: 0,
     fail: 3,
     degraded: None,
-    usage: 2,
+    usage: 4,
     extra: &[("unknown insert", 4), ("unknown into_material", 4)],
 };
 
@@ -350,10 +350,55 @@ fn check_one(
             warns.push(format!("WARN thread engagement {eng:0.1} mm < 1.5 d = {:0.1} mm (plastic, ‡ unverified floor)",1.5*d));
         }
     }
+    if let Some((nut_at, nut_height)) = nut_dimensions(f).ok().flatten() {
+        let protrusion = l - nut_at - nut_height;
+        if protrusion < p2 - 0.01 {
+            let minimum_length = nut_at + nut_height + p2;
+            errs.push(format!(
+                "bolt sticks out {protrusion:.1} mm past the nut < 2P = {p2:.1} mm (nut_at {nut_at} + nut_h {nut_height}, Bethune sec 6-11) -- Hint: use a bolt at least {minimum_length} mm long, or a thinner nut/stack"
+            ));
+        }
+    }
     let mut seen = BTreeSet::new();
     errs.retain(|e| seen.insert(e.split(" at ").next().unwrap_or(e).to_string()));
     (errs, warns)
 }
+fn nut_dimensions(f: &Value) -> Result<Option<(f64, f64)>, String> {
+    if f.get("nut_at").is_none_or(Value::is_null) {
+        return Ok(None);
+    }
+    let nut_at = val(f, "nut_at", 0.0)?;
+    let nut_height = val(f, "nut_h", 0.0)?;
+    if !nut_at.is_finite() || nut_at < 0.0 || !nut_height.is_finite() || nut_height <= 0.0 {
+        return Err(format!(
+            "fastener {:?}: nut_at needs nut_h > 0 (nut height, mm) and nut_at >= 0",
+            text(f, "name").unwrap_or("?")
+        ));
+    }
+    Ok(Some((nut_at, nut_height)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bolt_needs_two_pitches_past_the_nut() {
+        let mut bolt = json!({
+            "name": "bolt", "start": [0, 0, 0], "axis": [0, 0, 1],
+            "d": 6, "pitch": 1, "length": 14, "nut_at": 8, "nut_h": 5
+        });
+        let (errors, _) = check_one(&bolt, &[], &Value::Null);
+        assert!(errors.iter().any(|error| error.contains("1.0 mm past the nut < 2P")));
+        bolt["length"] = json!(15);
+        let (errors, _) = check_one(&bolt, &[], &Value::Null);
+        assert!(!errors.iter().any(|error| error.contains("past the nut")));
+        bolt["nut_h"] = Value::Null;
+        assert!(nut_dimensions(&bolt).is_err());
+    }
+}
+
 fn cylinders(f: &Value) -> Vec<(Point, Point, f64)> {
     let s = vec3(f, "start").unwrap_or([0.; 3]);
     let ax = normalized(vec3(f, "axis").unwrap_or([0., 0., 1.]));
@@ -895,6 +940,9 @@ pub fn run(project: &Path, fasteners_path: &Path, stls: &[PathBuf]) -> Outcome {
                     fasteners_path.display()
                 ));
             }
+        }
+        if let Err(error) = nut_dimensions(f) {
+            return usage(format!("bad {}: {error}", fasteners_path.display()));
         }
         let tol = match val(f, "position_tol", 0.) {
             Ok(x) => x,

@@ -17,7 +17,7 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[],
+extra: &[("none", 0)],
 };
 const GRID: usize = 128;
 static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
@@ -322,7 +322,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     };
     if declarations.is_empty() {
         return Outcome::new(
-            Verdict::Pass,
+            Verdict::NotApplicable("none".into()),
             vec![format!(
                 "SKIP: silhouette, {} declares no // SILHOUETTE:",
                 scad.display()

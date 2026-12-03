@@ -16,10 +16,10 @@ const CONTACT_ADVICE: &str = "    -> re-run check_collisions.py / motion_sweep.p
 
 pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     pass: 0,
-    fail: 1,
+    fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("missing-variable", 2)],
+    extra: &[("missing-variable", 4)],
 };
 
 fn parse_assignments(path: &Path) -> Result<(BTreeMap<String, Assignment>, Vec<String>), String> {

@@ -5,7 +5,7 @@ use std::{fs, path::Path, sync::LazyLock};
 
 pub const EXIT_MAP: ExitMap = ExitMap {
     pass: 0,
-    fail: 1,
+    fail: 3,
     degraded: None,
     usage: 4,
     extra: &[],
@@ -81,7 +81,7 @@ fn body(actual: usize) -> &'static str {
     if actual == 1 { "body" } else { "bodies" }
 }
 
-fn evaluate(mesh: Mesh, name: &str, expected: &str, expected_voids: &str) -> Outcome {
+fn evaluate(mesh: &Mesh, name: &str, expected: &str, expected_voids: &str) -> Outcome {
     let mut material = Vec::new();
     let mut voids = Vec::new();
     let mut degenerate = 0;
@@ -155,6 +155,15 @@ fn evaluate(mesh: Mesh, name: &str, expected: &str, expected_voids: &str) -> Out
 }
 
 pub fn run(stl: &Path, scad: &Path) -> Outcome {
+    run_impl(stl, scad, None)
+}
+
+/// Evaluate connectivity using a mesh already loaded by the caller.
+pub(crate) fn run_with_mesh(stl: &Path, scad: &Path, mesh: &Mesh) -> Outcome {
+    run_impl(stl, scad, Some(mesh))
+}
+
+fn run_impl(stl: &Path, scad: &Path, supplied_mesh: Option<&Mesh>) -> Outcome {
     for path in [stl, scad] {
         if !path.is_file() {
             return usage(format!("ERROR: file not found: {}", path.display()));
@@ -170,15 +179,16 @@ pub fn run(stl: &Path, scad: &Path) -> Outcome {
         }
     };
     let expected = declared(&text, &EXPECTED_BODIES, "1");
-    let mesh = match scad_mesh::load(stl) {
-        Ok(mesh) if !mesh.faces.is_empty() => mesh,
-        Ok(_) => return usage(format!("ERROR: STL is empty or invalid: {}", stl.display())),
-        Err(error) => {
-            return usage(format!(
-                "ERROR: cannot load mesh {}: {error}",
-                stl.display()
-            ));
-        }
+    let loaded_mesh;
+    let mesh = if let Some(mesh) = supplied_mesh {
+        mesh
+    } else {
+        loaded_mesh = match scad_mesh::load(stl) {
+            Ok(mesh) if !mesh.faces.is_empty() => mesh,
+            Ok(_) => return usage(format!("ERROR: STL is empty or invalid: {}", stl.display())),
+            Err(error) => return usage(format!("ERROR: cannot load mesh {}: {error}", stl.display())),
+        };
+        &loaded_mesh
     };
     let basename = stl
         .file_name()

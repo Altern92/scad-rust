@@ -1,6 +1,4 @@
-use crate::{
-    bore_reachability, check_assumptions, check_plan, check_service_envelope, intake, validate,
-};
+use crate::{bore_reachability, check_assumptions, check_plan, check_service_envelope, intake, validate};
 use glob::glob;
 use regex::Regex;
 use scad_core::{Outcome, Verdict};
@@ -37,8 +35,18 @@ struct ResultRow {
 #[derive(Clone, Debug)]
 struct GateOutput {
     code: i32,
+    verdict: Option<Verdict>,
     output: String,
     tail: String,
+}
+
+impl GateOutput {
+    fn unverified(&self) -> bool {
+        matches!(
+            self.verdict,
+            Some(Verdict::NotApplicable(_) | Verdict::Degraded(_) | Verdict::Inconclusive(_))
+        )
+    }
 }
 
 fn usage(msg: String) -> Outcome {
@@ -212,7 +220,12 @@ fn outcome_gate(outcome: Outcome, map: scad_core::ExitMap) -> GateOutput {
         .rev()
         .collect::<Vec<_>>()
         .join("\n");
-    GateOutput { code, output, tail }
+    GateOutput {
+        code,
+        verdict: Some(outcome.verdict),
+        output,
+        tail,
+    }
 }
 
 fn native_gate(command: &str, project: &Path) -> Option<GateOutput> {
@@ -229,16 +242,8 @@ fn native_gate(command: &str, project: &Path) -> Option<GateOutput> {
         "python3 {skill_dir}/scripts/check_bore_reachability.py --bores {project_dir}/bores.json {project_dir}/build/*.stl"
             | "scad-check check-bore-reachability --bores {project_dir}/bores.json {project_dir}/build/*.stl"
     ) {
-        let mut meshes: Vec<_> = fs::read_dir(project.join("build"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "stl") && path.is_file())
-            .collect();
-        meshes.sort();
         Some(outcome_gate(
-            bore_reachability::run(&project.join("bores.json"), &meshes),
+            validate::check_bores_from_receipt(project),
             bore_reachability::EXIT_MAP,
         ))
     } else if matches!(
@@ -253,13 +258,7 @@ fn native_gate(command: &str, project: &Path) -> Option<GateOutput> {
     ) {
         Some(outcome_gate(
             check_plan::run(&project.join("plan.md"), None),
-            scad_core::ExitMap {
-                pass: 0,
-                fail: 1,
-                degraded: None,
-                usage: 2,
-                extra: &[],
-            },
+            check_plan::EXIT_MAP,
         ))
     } else if matches!(
         command,
@@ -268,13 +267,7 @@ fn native_gate(command: &str, project: &Path) -> Option<GateOutput> {
     ) {
         Some(outcome_gate(
             check_assumptions::run(&project.join("calculations.md")),
-            scad_core::ExitMap {
-                pass: 0,
-                fail: 1,
-                degraded: None,
-                usage: 4,
-                extra: &[],
-            },
+            check_assumptions::EXIT_MAP,
         ))
     } else if matches!(
         command,
@@ -283,13 +276,7 @@ fn native_gate(command: &str, project: &Path) -> Option<GateOutput> {
     ) {
         Some(outcome_gate(
             check_service_envelope::run(&project.join("service_envelope.md")),
-            scad_core::ExitMap {
-                pass: 0,
-                fail: 1,
-                degraded: None,
-                usage: 4,
-                extra: &[],
-            },
+            check_service_envelope::EXIT_MAP,
         ))
     } else {
         None
@@ -348,6 +335,7 @@ fn run_gate(
                     .join("\n");
                 GateOutput {
                     code: o.status.code().unwrap_or(1),
+                    verdict: None,
                     output: text,
                     tail,
                 }
@@ -356,6 +344,7 @@ fn run_gate(
                 let output = format!("MISSING: cannot run Bash gate {command}: {e}");
                 GateOutput {
                     code: 127,
+                    verdict: None,
                     tail: output.clone(),
                     output,
                 }
@@ -449,7 +438,9 @@ fn run_rules(rules: Vec<Rule>, project: &Path, manifest: &Path, skill: &Path) ->
                 .and_then(|name| actual_verdict(&verdict_lines, name));
             let (status, fail) = if re.is_match(&verdict_lines) {
                 ("PASS", false)
-            } else if actual.as_deref() == Some("INCONCLUSIVE") {
+            } else if actual.as_deref() == Some("INCONCLUSIVE")
+                || (actual.is_none() && gate_output.unverified())
+            {
                 ("INCONC", true)
             } else if actual.as_deref() == Some("ADVISORY") {
                 ("ADVISORY", false)
@@ -466,13 +457,21 @@ fn run_rules(rules: Vec<Rule>, project: &Path, manifest: &Path, skill: &Path) ->
                 tail: Some(gate_output.tail),
             });
         } else {
-            let passed = gate_output.code == 0;
+            let unverified = gate_output.unverified();
+            let passed = gate_output.code == 0 && !unverified;
             if !passed {
                 any_auto_fail = true
             }
             results.push(ResultRow {
                 id: r.id,
-                status: if passed { "PASS" } else { "FAIL" }.into(),
+                status: if passed {
+                    "PASS"
+                } else if unverified {
+                    "INCONC"
+                } else {
+                    "FAIL"
+                }
+                .into(),
                 text: r.text,
                 tail: Some(gate_output.tail),
             });

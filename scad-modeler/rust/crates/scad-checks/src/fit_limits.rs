@@ -139,7 +139,7 @@ const ISO: [(&str, Deviations); 14] = [
     ),
 ];
 
-pub(super) fn deviations(class: &str, nominal: f64) -> Result<(f64, f64), String> {
+pub(crate) fn deviations(class: &str, nominal: f64) -> Result<(f64, f64), String> {
     let row = ISO.iter().find(|(key, _)| *key == class).ok_or_else(|| {
         let supported = ISO.map(|(key, _)| key).join(", ");
         format!("unknown ISO class '{class}' (supported: {supported})")

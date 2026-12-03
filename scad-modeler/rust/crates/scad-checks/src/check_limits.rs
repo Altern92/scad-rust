@@ -202,6 +202,15 @@ fn inventory(project: &Path) -> Result<InventoryResult, String> {
             "max",
             get(j, "why").and_then(Value::as_str).unwrap_or(""),
         );
+        put(
+            &mut out.limits,
+            &mut out.questions,
+            format!("{k}.max_overlap_mm3"),
+            get(j, "max_overlap_mm3"),
+            Some(json!(0.01)),
+            "max",
+            get(j, "derivation").and_then(Value::as_str).unwrap_or(""),
+        );
         let angle = get(j, "angle")
             .filter(|v| !v.is_null())
             .unwrap_or(&Value::Null);
@@ -616,6 +625,9 @@ fn default_for(key: &str, locked: &Inventory) -> Option<f64> {
     if re(r"^behavior\.json clearance\[.*\]\.min$").is_some_and(|x| x.is_match(key)) {
         return locked.get("behavior.json clearance.default").map(|x| x.0);
     }
+    if re(r"^behavior\.json joints\[.*\]\.max_overlap_mm3$").is_some_and(|x| x.is_match(key)) {
+        return Some(0.01);
+    }
     if re(r"^joints\.json contacts\[.*\]\.expected_interference_mm\[(lo|hi)\]$")
         .is_some_and(|x| x.is_match(key))
     {
@@ -687,7 +699,7 @@ pub fn check(project: &Path, brief: bool) -> Outcome {
                 lines.push(format!("  {k} = {}", value_display(*v, dir)));
             }
         }
-        return Outcome::new(Verdict::Inconclusive("no-lock".into()), lines);
+        return Outcome::new(Verdict::NotApplicable("no-lock".into()), lines);
     }
     let lock_data = match fs::read_to_string(&lock_path) {
         Ok(s) => s,
@@ -904,7 +916,7 @@ mod tests {
     fn missing_lock_is_a_listed_skip_unless_previously_locked() {
         let p = seeded("skip");
         let o = check(p.path(), false);
-        assert_eq!(o.verdict, Verdict::Inconclusive("no-lock".into()));
+        assert_eq!(o.verdict, Verdict::NotApplicable("no-lock".into()));
         assert!(o.lines.iter().any(|line| line.starts_with("SKIP: ")));
         assert!(
             o.lines
@@ -944,6 +956,33 @@ mod tests {
                 .lines
                 .iter()
                 .any(|line| line.contains("loosened") && line.contains("max_gap"))
+        );
+    }
+
+    #[test]
+    fn implicit_joint_overlap_limit_is_locked() {
+        let p = seeded("overlap-lock");
+        let path = p.path().join("behavior.json");
+        assert!(
+            fs::write(
+                &path,
+                r#"{"joints":[{"a":"arm","b":"base","max_gap":0.3,"why":"pin"}]}"#
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            approve(p.path(), "approved default joint overlap").verdict,
+            Verdict::Pass
+        );
+        let edited = r#"{"joints":[{"a":"arm","b":"base","max_gap":0.3,"max_overlap_mm3":20,"derivation":"press fit"}]}"#;
+        assert!(fs::write(&path, edited).is_ok());
+        let outcome = check(p.path(), false);
+        assert_eq!(outcome.verdict, Verdict::Fail);
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.contains("loosened") && line.contains("max_overlap_mm3"))
         );
     }
 

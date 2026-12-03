@@ -20,6 +20,8 @@ use scad_checks::check_relations;
 use scad_checks::check_fits;
 use scad_checks::assembly_sequence;
 use scad_checks::metal_strength;
+use scad_checks::metal_dfm;
+use scad_checks::{drawing, dynamics, fea, step};
 use scad_checks::printability;
 use scad_checks::receipt_sign;
 use scad_checks::{behavior, fasteners, motion_sweep, validate};
@@ -29,20 +31,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 const CHECK_JOINT_GRAPH_EXIT: ExitMap = check_joint_graph::EXIT_MAP;
-const CHECK_ASSUMPTIONS_EXIT: ExitMap = ExitMap {
-    pass: 0,
-    fail: 1,
-    degraded: None,
-    usage: 4,
-    extra: &[],
-};
-const CHECK_SERVICE_ENVELOPE_EXIT: ExitMap = ExitMap {
-    pass: 0,
-    fail: 1,
-    degraded: None,
-    usage: 4,
-    extra: &[],
-};
+const CHECK_ASSUMPTIONS_EXIT: ExitMap = check_assumptions::EXIT_MAP;
+const CHECK_SERVICE_ENVELOPE_EXIT: ExitMap = check_service_envelope::EXIT_MAP;
 const CHECK_SCAD_LINT_EXIT: ExitMap = ExitMap {
     pass: 0,
     fail: 3,
@@ -57,13 +47,7 @@ const CHECK_PARAM_CONTEXT_EXIT: ExitMap = ExitMap {
     usage: 4,
     extra: &[("decode", 1)],
 };
-const CHECK_PLAN_EXIT: ExitMap = ExitMap {
-    pass: 0,
-    fail: 1,
-    degraded: None,
-    usage: 2,
-    extra: &[],
-};
+const CHECK_PLAN_EXIT: ExitMap = check_plan::EXIT_MAP;
 const VALIDATION_LOG_EXIT: ExitMap = ExitMap {
     pass: 0,
     fail: 0,
@@ -312,7 +296,78 @@ enum Command {
         #[arg(long, default_value = "metal_loads.json")]
         loads: PathBuf,
     },
-    /// Check rendered STL overhangs and sampled wall thickness.
+    /// Check declared metal manufacturing processes and export sheet blanks.
+    CheckMetalDfm {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long, default_value = "dfm.json")]
+        dfm: PathBuf,
+        #[arg(long, default_value = "build")]
+        build_dir: PathBuf,
+    },
+    /// Generate and check technical drawings or a bill of materials.
+    CheckDrawing {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long, default_value = "drawing.json")]
+        drawing: PathBuf,
+        #[arg(long, default_value = "build")]
+        build_dir: PathBuf,
+        #[arg(long, conflicts_with_all = ["all", "bom"])]
+        part: Option<String>,
+        #[arg(long, conflicts_with = "bom")]
+        all: bool,
+        #[arg(long)]
+        bom: bool,
+        #[arg(long)]
+        third_angle: bool,
+        #[arg(long)]
+        check_only: bool,
+        #[arg(long, default_value_t = 0.05)]
+        tol: f64,
+    },
+    /// Check rigid-body actuator loads and declared vibration modes.
+    CheckDynamics {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long, default_value = "build")]
+        build_dir: PathBuf,
+        #[arg(long, default_value = "dynamics.json")]
+        dynamics: PathBuf,
+    },
+    /// Solve declared static finite-element load cases.
+    CheckFea {
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long, default_value = "build")]
+        build_dir: PathBuf,
+        #[arg(long, default_value = "fea.json")]
+        fea: PathBuf,
+    },
+    /// Validate imported STEP solids against a companion STL.
+    CheckStep {
+        #[arg(long)]
+        step: PathBuf,
+        #[arg(long)]
+        stl: PathBuf,
+    },
+    /// Convert a supported STEP solid to a binary STL for mesh-based validation.
+    ImportStep {
+        #[arg(long)]
+        step: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Export a closed STL or a dimensioned solid box as STEP.
+    ExportStep {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, conflicts_with = "box_mm", required_unless_present = "box_mm")]
+        stl: Option<PathBuf>,
+        #[arg(long, value_delimiter = ',', num_args = 3, allow_negative_numbers = true)]
+        box_mm: Vec<f64>,
+    },
+    /// Check rendered STL overhangs, wall thickness, cavities and clearances.
     CheckPrintability {
         #[arg(long, required = true)]
         stl: PathBuf,
@@ -328,6 +383,12 @@ enum Command {
         wall_samples: usize,
         #[arg(long, default_value_t = 0.05)]
         baseplate_eps: f64,
+        #[arg(long, default_value = "fdm", value_parser = ["fdm", "sla", "sls"])]
+        process: String,
+        #[arg(long)]
+        inplace_gap: Option<f64>,
+        #[arg(long)]
+        max_thick: Option<f64>,
     },
     /// Sign or verify a validation receipt with the machine key.
     ReceiptSign { action: String, receipt: PathBuf },
@@ -514,7 +575,8 @@ impl CliOutput {
         Self {
             stdout: String::new(),
             stderr: format!("{CHECK_PLAN_USAGE}\ncheck_plan.py: error: {message}\n"),
-            exit_code: CHECK_PLAN_EXIT.usage,
+            // argparse reports malformed/missing command-line arguments as 2.
+            exit_code: 2,
         }
     }
 
@@ -991,6 +1053,13 @@ fn run(cli: Cli) -> CliOutput {
                 ("check-fits", check_fits::EXIT_MAP),
                 ("check-assembly-sequence", assembly_sequence::EXIT_MAP),
                 ("check-metal-strength", metal_strength::EXIT_MAP),
+                ("check-metal-dfm", metal_dfm::EXIT_MAP),
+                ("check-drawing", drawing::EXIT_MAP),
+                ("check-dynamics", dynamics::EXIT_MAP),
+                ("check-fea", fea::EXIT_MAP),
+                ("check-step", step::EXIT_MAP),
+                ("import-step", step::EXIT_MAP),
+                ("export-step", step::EXIT_MAP),
                 ("check-printability", printability::EXIT_MAP),
                 ("receipt-sign", receipt_sign::EXIT_MAP),
                 ("env-gate", env_gate::EXIT_MAP),
@@ -1210,6 +1279,48 @@ fn run(cli: Cli) -> CliOutput {
             metal_strength::run(&project_dir, &loads),
             metal_strength::EXIT_MAP,
         ),
+        Command::CheckMetalDfm { project_dir, dfm, build_dir } => CliOutput::from_outcome(
+            metal_dfm::run(&project_dir, &dfm, &build_dir),
+            metal_dfm::EXIT_MAP,
+        ),
+        Command::CheckDrawing { project_dir, drawing, build_dir, part, all: _, bom, third_angle, check_only, tol } =>
+            CliOutput::from_outcome(
+                drawing::run_with_options(&project_dir, &drawing, &build_dir, part.as_deref(), bom, third_angle, check_only, tol),
+                drawing::EXIT_MAP,
+            ),
+        Command::CheckDynamics { project_dir, build_dir, dynamics } => CliOutput::from_outcome(
+            dynamics::run(&project_dir, &build_dir, &dynamics), dynamics::EXIT_MAP,
+        ),
+        Command::CheckFea { project_dir, build_dir, fea } => CliOutput::from_outcome(
+            fea::run(&project_dir, &build_dir, &fea), fea::EXIT_MAP,
+        ),
+        Command::CheckStep { step, stl } => CliOutput::from_outcome(
+            step::run(&step, &stl), step::EXIT_MAP,
+        ),
+        Command::ImportStep { step: input, output } => {
+            let outcome = match step::import_step_stl(&input, &output) {
+                Ok(()) => Outcome::new(scad_core::Verdict::Pass, vec![format!("STL {}", output.display())]),
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidData =>
+                    Outcome::new(scad_core::Verdict::Fail, vec![]).with_stderr(vec![format!("FAIL STEP import: {error}")]),
+                Err(error) => Outcome::new(scad_core::Verdict::Usage(error.to_string()), vec![])
+                    .with_stderr(vec![format!("ERROR: {error}")]),
+            };
+            CliOutput::from_outcome(outcome, step::EXIT_MAP)
+        }
+        Command::ExportStep { output, stl, box_mm } => {
+            let result = match stl {
+                Some(input) => step::export_stl_step(&input, &output),
+                None => <[f64; 3]>::try_from(box_mm)
+                    .map_err(|_| std::io::Error::other("--box-mm needs x,y,z dimensions"))
+                    .and_then(|size| step::export_box_step(&output, size)),
+            };
+            let outcome = match result {
+                Ok(()) => Outcome::new(scad_core::Verdict::Pass, vec![format!("STEP {}", output.display())]),
+                Err(error) => Outcome::new(scad_core::Verdict::Usage(error.to_string()), vec![])
+                    .with_stderr(vec![format!("ERROR: {error}")]),
+            };
+            CliOutput::from_outcome(outcome, step::EXIT_MAP)
+        }
         Command::CheckPrintability {
             stl,
             build_axis,
@@ -1218,11 +1329,14 @@ fn run(cli: Cli) -> CliOutput {
             min_wall,
             wall_samples,
             baseplate_eps,
+            process,
+            inplace_gap,
+            max_thick,
         } => {
             let axis: Result<Vec<f64>, _> = build_axis.split(',').map(str::parse).collect();
             match axis {
                 Ok(v) if v.len() == 3 => CliOutput::from_outcome(
-                    printability::run(
+                    printability::run_with_options(
                         &stl,
                         [v[0], v[1], v[2]],
                         overhang_deg,
@@ -1230,6 +1344,11 @@ fn run(cli: Cli) -> CliOutput {
                         min_wall,
                         wall_samples,
                         baseplate_eps,
+                        printability::PrintabilityOptions {
+                            process: printability::PrintProcess::parse(&process).unwrap_or_default(),
+                            inplace_gap,
+                            max_thick,
+                        },
                     ),
                     printability::EXIT_MAP,
                 ),
@@ -1391,15 +1510,45 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        CHECK_PLAN_HELP, CHECK_PLAN_USAGE, CheckPlanArgs, CliOutput, VALIDATION_LOG_HELP,
-        VALIDATION_LOG_USAGE, check_plan_cli, parse_check_plan_args, parse_validation_log_args,
-        validation_log_cli,
+        CHECK_ASSUMPTIONS_EXIT, CHECK_PLAN_EXIT, CHECK_PLAN_HELP, CHECK_PLAN_USAGE,
+        CHECK_SERVICE_ENVELOPE_EXIT, CheckPlanArgs, CliOutput, VALIDATION_LOG_EXIT,
+        VALIDATION_LOG_HELP, VALIDATION_LOG_USAGE, check_plan_cli, parse_check_plan_args,
+        parse_validation_log_args, validation_log_cli,
     };
+    use scad_checks::{check_connectivity, dependencies, dimensions};
+    use scad_core::{Outcome, Verdict};
     use std::ffi::OsString;
     use std::path::PathBuf;
 
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn migrated_direct_checker_failures_use_exit_three() {
+        for map in [
+            CHECK_ASSUMPTIONS_EXIT,
+            CHECK_PLAN_EXIT,
+            CHECK_SERVICE_ENVELOPE_EXIT,
+            check_connectivity::EXIT_MAP,
+            dimensions::EXIT_MAP,
+        ] {
+            let output = CliOutput::from_outcome(Outcome::new(Verdict::Fail, Vec::new()), map);
+            assert_eq!(output.exit_code, 3);
+        }
+    }
+
+    #[test]
+    fn unrelated_validation_log_exit_map_is_preserved() {
+        assert_eq!(VALIDATION_LOG_EXIT.usage, 2);
+    }
+
+    #[test]
+    fn dependency_unknown_variable_uses_usage_four() {
+        assert_eq!(
+            dependencies::EXIT_MAP.code_for(&Verdict::Inconclusive("missing-variable".into())),
+            4
+        );
     }
 
     #[test]
