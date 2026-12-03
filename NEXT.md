@@ -55,6 +55,7 @@ The Rust port pins `openscad-cad-skills` `3fa5f1f` (`bench/reference/README.md`)
 | **P82** Examples vs joint-overlap rule | solid pins need `max_overlap_mm3` with a derivation | every example validates; values derived or real fixes |
 | **P83** Hint wording | fixtures only check that a hint exists | FAIL hints checked for part name and numbers; format per hint: what happened, measured vs required value, how to fix (idea from [SimpleCADAPI](https://github.com/PhySpace/SimpleCADAPI) error messages, no code taken) |
 | **P84** Safe render caching | Rust has no render cache yet | cache with invalidation for every reachable input (includes, BOSL2, fonts, unseeded `rands()`) |
+| **P85** Motion sweep between samples | `motion_sweep.rs` checks only sampled angles (`step_deg`, default 2.0), so a thin clash between two samples can PASS | fixture with a clash narrower than one step FAILs; fix via `parry3d` nonlinear shape casting (CCD) or adaptive refinement, without needing a tiny global step |
 | **P68** Short path for one part | skill runs took a median 37 commands / 17 min | measured four-mode experiment on Linux/macOS, then the routing change |
 | **P57** Drawings rest | drawing checker is a first native version | parity with the Python drawing fixtures |
 | **P31** Creep / relaxation | no per-material creep data | data source with citation, then a gate |
@@ -76,6 +77,12 @@ The Rust port pins `openscad-cad-skills` `3fa5f1f` (`bench/reference/README.md`)
   `scad-checks/src/collisions.rs`, `scad-checks/src/subfeature_overlap.rs`. On its own branch: first measure how much
   of the CI compile time is Manifold (R10); switch only if all tests pass, `scad-mesh/tests/data/mesh_boolean.tsv`
   matches, and CI or install gets measurably simpler (R4). Risk: young project (2026-03), one maintainer.
+- [ ] **R13 Fuzzing.** No fuzz targets exist. Add `cargo-fuzz` targets for the STL loader, STEP import and the JSON
+  declaration parsers (`joints.json`, `drawing.json`, contacts). Done when a long run (e.g. overnight) shows no
+  panic/OOM and every crash found is a regression test.
+- [ ] **R14 Machine-readable output (low priority).** `Outcome` already carries `json`; add `--format json` with a
+  versioned schema for all checkers, later SARIF for GitHub annotations. Useful for CI and a future viewer app. Split
+  `scad-check/src/main.rs` (1782 lines) by command domain only after R5 removes the Python CLI emulation.
 
 ## Done
 
