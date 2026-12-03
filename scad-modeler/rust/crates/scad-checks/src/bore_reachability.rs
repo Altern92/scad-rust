@@ -990,7 +990,14 @@ pub(crate) fn run_with_assets(
         lines.extend(
             failures
                 .into_iter()
-                .map(|failure| format!("  - {failure} -- Hint: extend the bore/pocket geometry in the part's .scad so material is removed along the whole declared path (or correct the bore's start/end in bores.json)")),
+                .map(|failure| {
+                    let hint = if failure.starts_with("UNDECLARED:") {
+                        "add \"diameter\" (the size of what goes in) to this entry in bores.json"
+                    } else {
+                        "extend the bore/pocket geometry in the part's .scad so material is removed along the whole declared path (or correct the bore's start/end in bores.json)"
+                    };
+                    format!("  - {failure} -- Hint: {hint}")
+                }),
         );
         lines.push(
             "Fix at the source -- extend the bore/pocket geometry so material is actually removed along the whole declared path. Do not shorten the declared 'end' just to make this pass; 'end' is the real seat position the bearing/shaft/fastener needs to reach.".to_owned(),

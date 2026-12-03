@@ -259,7 +259,7 @@ if (requested("insert")) translate([4, 4, 4]) cube(2);
     .unwrap();
     let report = validate();
     assert!(
-        report.contains("a positioned part has the assembly's geometry"),
+        report.contains("MODE/PART switch did not take effect"),
         "{report}"
     );
     assert!(
@@ -485,7 +485,10 @@ if (MODE != "part") translate([40, 0, 0]) cube(10);
         "{stdout}"
     );
     assert!(!stdout.contains("CHECK_RESULT collisions=PASS"), "{stdout}");
-    assert!(stdout.contains("no positioned STL for: c"), "{stdout}");
+    assert!(
+        stdout.contains("positioned render failed or was empty for: c"),
+        "{stdout}"
+    );
 }
 
 #[test]

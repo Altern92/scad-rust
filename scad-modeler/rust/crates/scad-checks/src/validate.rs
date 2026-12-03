@@ -177,6 +177,11 @@ impl Validation<'_> {
                         .map(str::to_owned),
                 );
                 if matches!(rendered, Rendered::Failure) {
+                    if log.contains("WARNING:") {
+                        self.output
+                            .stderr_lines
+                            .push("ERROR: render stopped by a warning under --hardwarnings".into());
+                    }
                     self.output
                         .stderr_lines
                         .push(format!("ERROR: render failed: {}", source.display()));
@@ -353,6 +358,11 @@ impl Validation<'_> {
             return (Rendered::Library, None);
         }
         if !matches!(rendered, Rendered::Geometry) {
+            if matches!(rendered, Rendered::Empty) {
+                self.output
+                    .stderr_lines
+                    .push(format!("ERROR: {} renders nothing", source.display()));
+            }
             self.output.stderr_lines.push(format!(
                 "ERROR: {} produced no usable STL",
                 source.display()
@@ -463,6 +473,7 @@ impl Validation<'_> {
 
     fn subfeatures(&mut self, parts: &[PathBuf]) {
         let mut status = Status::Skip;
+        let mut declared = false;
         let dir = self.build.join("subfeatures");
         let exempt = self.project.join("fusions.json");
         for part in parts {
@@ -470,6 +481,7 @@ impl Validation<'_> {
             let Some(names) = marker_value(&text, "SUBFEATURES") else {
                 continue;
             };
+            declared = true;
             let names: Vec<_> = names
                 .split(|c: char| c == ',' || c.is_whitespace())
                 .filter(|name| !name.is_empty())
@@ -492,7 +504,7 @@ impl Validation<'_> {
                     meshes.push(output);
                 } else {
                     self.output.stderr_lines.push(format!(
-                        "ERROR: declared subfeature {stem}/{name} rendered no geometry"
+                        "ERROR: sub-feature '{name}' rendered nothing ({stem})"
                     ));
                     status = Status::Fail;
                 }
@@ -508,7 +520,15 @@ impl Validation<'_> {
                 ));
             }
         }
-        self.announce("subfeature_overlap", status, "");
+        self.announce(
+            "subfeature_overlap",
+            status,
+            if status == Status::Skip && !declared {
+                "declare // SUBFEATURES: in templates/part_template.scad"
+            } else {
+                ""
+            },
+        );
     }
 
     fn assembly(&mut self, parts: &[PathBuf], printable: usize) -> Vec<PathBuf> {
@@ -626,7 +646,7 @@ impl Validation<'_> {
         }
         if !missing.is_empty() {
             let detail = format!(
-                "no positioned STL for: {} (MODE/PART render failed or was empty)",
+                "positioned render failed or was empty for: {} ",
                 missing.join(", ")
             );
             self.announce("collisions", Status::Inconclusive, &detail);
@@ -647,7 +667,7 @@ impl Validation<'_> {
             match same_assembly_geometry(&mut self.meshes, &assembly_stl, &paths) {
                 Ok(false) => None,
                 Ok(true) => Some(
-                    "a positioned part has the assembly's geometry; check the MODE/PART switch",
+                    "a positioned part has exactly the assembly's geometry -- assembly.scad's MODE/PART switch did not take effect; guard its default (SKILL.md §6): MODE = is_undef(MODE) ? \"assembly\" : MODE;",
                 ),
                 Err(_) => Some("could not verify positioned mesh geometry"),
             }
@@ -1669,6 +1689,14 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
     let mut stls = Vec::new();
     let mut printable = 0;
     for source in &chosen {
+        if !source.is_file() {
+            run.output.stderr_lines.push(format!(
+                "ERROR: {} not found",
+                source.strip_prefix(&project).unwrap_or(source).display()
+            ));
+            render_failed = true;
+            continue;
+        }
         let assembly = source
             .file_name()
             .is_some_and(|name| name == "assembly.scad");
@@ -1710,7 +1738,12 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         if parts.is_empty() {
             run.output
                 .stderr_lines
-                .push("ERROR: no parts/*.scad found under the project root".into());
+                .push("ERROR: no parts/*.scad (or parts/*.py) found under the project root -- NOTHING was rendered or checked. Either run this from the project root (the directory that contains parts/ and assembly.scad), or the project has no parts yet. Reporting this as a failure, because a green run that examined nothing is the one verdict worse than a red one.".into());
+            if !project.join("parts").is_dir() && project.join("scad/parts").is_dir() {
+                run.output.stderr_lines.push(
+                    "  -> found scad/parts/ instead. validate_scad.sh operates on the project ROOT: cd scad && bash .../validate_scad.sh --all".into(),
+                );
+            }
         } else {
             per_part[0] = if render_failed {
                 Status::Fail
