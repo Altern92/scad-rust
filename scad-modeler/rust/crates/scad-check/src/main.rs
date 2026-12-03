@@ -1522,6 +1522,22 @@ fn emit(output: CliOutput) -> i32 {
 }
 
 fn main() {
+    // Exit contract: 1 means crash only; Rust's default panic exit is 101.
+    std::panic::set_hook(Box::new(|info| {
+        let location = info
+            .location()
+            .map_or_else(|| "unknown".to_owned(), ToString::to_string);
+        let message = info.payload_as_str().unwrap_or("panic").replace('\n', " ");
+        eprintln!("CRASH: {location}: {message}");
+        std::process::exit(1);
+    }));
+    // Hidden trigger for the crash-contract test (tests/panic_hook_cli.rs).
+    if std::env::var_os("SCAD_TEST_PANIC").is_some_and(|value| value == "1") {
+        #[allow(clippy::panic)]
+        {
+            panic!("SCAD_TEST_PANIC=1");
+        }
+    }
     let args: Vec<OsString> = std::env::args_os().collect();
     let exit_code = if args.get(1).and_then(|arg| arg.to_str()) == Some("check-plan") {
         emit(check_plan_cli(&args[2..]))
