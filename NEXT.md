@@ -54,7 +54,7 @@ The Rust port pins `openscad-cad-skills` `3fa5f1f` (`bench/reference/README.md`)
 | **P81** Nut against the parts | nut inside part material or without a seat passes | FAIL |
 | **P82** Examples vs joint-overlap rule | solid pins need `max_overlap_mm3` with a derivation | every example validates; values derived or real fixes |
 | **P83** Hint wording | fixtures only check that a hint exists | FAIL hints checked for part name and numbers; format per hint: what happened, measured vs required value, how to fix (idea from [SimpleCADAPI](https://github.com/PhySpace/SimpleCADAPI) error messages, no code taken) |
-| **P84** Safe render caching | Rust has no render cache yet | cache with invalidation for every reachable input (includes, BOSL2, fonts, unseeded `rands()`) |
+| **P84** Safe render caching | Rust has no render cache yet | cache with invalidation for every reachable input (includes, BOSL2, fonts, unseeded `rands()`); take the include/use list from OpenSCAD's own `-d deps_file` (supported by the installed OpenSCAD, not used by scad-rust yet) instead of parsing; `--summary-file` gives render stats as JSON |
 | **P85** Motion sweep between samples | `motion_sweep.rs` checks only sampled angles (`step_deg`, default 2.0), so a thin clash between two samples can PASS | fixture with a clash narrower than one step FAILs; fix via `parry3d` nonlinear shape casting (CCD) or adaptive refinement, without needing a tiny global step |
 | **P68** Short path for one part | skill runs took a median 37 commands / 17 min | measured four-mode experiment on Linux/macOS, then the routing change |
 | **P57** Drawings rest | drawing checker is a first native version | parity with the Python drawing fixtures |
