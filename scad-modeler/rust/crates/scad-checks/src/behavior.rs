@@ -241,7 +241,7 @@ fn read_behavior(path: &Path) -> Result<Value, Outcome> {
                     .is_empty()
             {
                 return Err(usage(format!(
-                    "{}: joint {}-{}: angle needs echo, max_deg and a non-empty source",
+                    "{}: joint {}-{}: angle needs max_deg and a non-empty source",
                     path.display(),
                     s(j, "a"),
                     s(j, "b")
