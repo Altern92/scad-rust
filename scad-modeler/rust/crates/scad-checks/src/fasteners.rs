@@ -132,7 +132,7 @@ fn samples(a: f64, b: f64) -> Vec<f64> {
         .map(|i| a + (b - a) * i as f64 / (n - 1) as f64)
         .collect()
 }
-fn inside(meshes: &[(String, Mesh, Containment)], p: Point) -> Vec<usize> {
+fn inside(meshes: &[(String, std::rc::Rc<Mesh>, Containment)], p: Point) -> Vec<usize> {
     meshes
         .iter()
         .enumerate()
@@ -185,7 +185,7 @@ fn bite_radius(f: &Value) -> f64 {
 }
 fn check_one(
     f: &Value,
-    meshes: &[(String, Mesh, Containment)],
+    meshes: &[(String, std::rc::Rc<Mesh>, Containment)],
     inserts: &Value,
 ) -> (Vec<String>, Vec<String>) {
     let mut errs = Vec::new();
@@ -367,7 +367,7 @@ fn check_one(
 )]
 fn check_nut(
     f: &Value,
-    meshes: &[(String, Mesh, Containment)],
+    meshes: &[(String, std::rc::Rc<Mesh>, Containment)],
     start: Point,
     axis: Point,
     d: f64,
@@ -551,7 +551,11 @@ fn crossings(fs: &[Value]) -> Vec<String> {
     }
     out
 }
-fn mount_count(m: &Value, fs: &[Value], meshes: &[(String, Mesh, Containment)]) -> Option<usize> {
+fn mount_count(
+    m: &Value,
+    fs: &[Value],
+    meshes: &[(String, std::rc::Rc<Mesh>, Containment)],
+) -> Option<usize> {
     let part = text(m, "part")?;
     let on = text(m, "on")?;
     let pm: Vec<_> = meshes
@@ -603,7 +607,10 @@ fn face_data(mesh: &Mesh) -> Vec<(Point, Point, f64)> {
         })
         .collect()
 }
-fn covered_host_holes(m: &Value, meshes: &[(String, Mesh, Containment)]) -> Vec<Point> {
+fn covered_host_holes(
+    m: &Value,
+    meshes: &[(String, std::rc::Rc<Mesh>, Containment)],
+) -> Vec<Point> {
     let Some(part) = text(m, "part") else {
         return vec![];
     };
@@ -935,6 +942,15 @@ fn render(
 }
 /// Run against the project tree. `stls` is empty for the default positioned STL set.
 pub fn run(project: &Path, fasteners_path: &Path, stls: &[PathBuf]) -> Outcome {
+    run_with_assets(project, fasteners_path, stls, None)
+}
+
+pub(crate) fn run_with_assets(
+    project: &Path,
+    fasteners_path: &Path,
+    stls: &[PathBuf],
+    mut assets: Option<&mut crate::mesh_assets::MeshAssets>,
+) -> Outcome {
     let data = match read_json(&project.join(fasteners_path)) {
         Ok(v) => v,
         Err(e) => return usage(format!("bad {}: {e}", fasteners_path.display())),
@@ -1154,7 +1170,11 @@ pub fn run(project: &Path, fasteners_path: &Path, stls: &[PathBuf]) -> Outcome {
     }
     let mut meshes = Vec::new();
     for p in paths {
-        let mesh = match scad_mesh::load(&p) {
+        let mesh = match if let Some(assets) = assets.as_deref_mut() {
+            assets.load(&p)
+        } else {
+            scad_mesh::load(&p).map(std::rc::Rc::new)
+        } {
             Ok(m) => m,
             Err(e) => return usage(format!("cannot load {}: {e}", p.display())),
         };
@@ -1274,9 +1294,9 @@ mod tests {
         Mesh { vertices, faces }
     }
 
-    fn positioned(name: &str, mesh: Mesh) -> (String, Mesh, Containment) {
+    fn positioned(name: &str, mesh: Mesh) -> (String, std::rc::Rc<Mesh>, Containment) {
         let containment = Containment::new(&mesh).expect("closed fixture mesh");
-        (name.into(), mesh, containment)
+        (name.into(), std::rc::Rc::new(mesh), containment)
     }
 
     #[test]

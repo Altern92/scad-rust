@@ -26,8 +26,8 @@ const SEAT_STEP: f64 = 0.1;
 const SEAT_LIMIT: f64 = 200.0;
 
 struct Part {
-    mesh: Mesh,
-    query: QueryMesh,
+    mesh: std::rc::Rc<Mesh>,
+    query: std::rc::Rc<QueryMesh>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -499,6 +499,16 @@ pub fn run(
     joints: Option<&Path>,
     options: FitOptions,
 ) -> Outcome {
+    run_with_assets(project_dir, positioned, joints, options, None)
+}
+
+pub(crate) fn run_with_assets(
+    project_dir: &Path,
+    positioned: Option<&Path>,
+    joints: Option<&Path>,
+    options: FitOptions,
+    mut assets: Option<&mut crate::mesh_assets::MeshAssets>,
+) -> Outcome {
     let positioned = positioned
         .map(Path::to_path_buf)
         .unwrap_or_else(|| project_dir.join("build/positioned"));
@@ -625,12 +635,20 @@ pub fn run(
     }
     let mut parts = BTreeMap::new();
     for (name, path) in paths {
-        let mesh = match scad_mesh::load(&path) {
+        let mesh = match if let Some(assets) = assets.as_deref_mut() {
+            assets.load(&path)
+        } else {
+            scad_mesh::load(&path).map(std::rc::Rc::new)
+        } {
             Ok(m) if !m.faces.is_empty() => m,
             Ok(_) => return usage(format!("{}: STL is empty or invalid", path.display())),
             Err(e) => return usage(format!("{}: {e}", path.display())),
         };
-        let query = match QueryMesh::new(&mesh) {
+        let query = match if let Some(assets) = assets.as_deref() {
+            assets.query(&path, &mesh)
+        } else {
+            QueryMesh::new(&mesh).map(std::rc::Rc::new)
+        } {
             Ok(q) => q,
             Err(e) => return usage(format!("{}: {e}", path.display())),
         };

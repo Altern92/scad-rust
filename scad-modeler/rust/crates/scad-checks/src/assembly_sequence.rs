@@ -99,15 +99,14 @@ fn travel(moving: Bounds, stationary: Bounds, direction: Point) -> f64 {
 
 struct Part {
     bounds: Bounds,
-    surface: QueryMesh,
+    surface: std::rc::Rc<QueryMesh>,
     eroded: QueryMesh,
     wall: f64,
 }
 
 impl Part {
-    fn build(mesh: Mesh, clearance: f64) -> Result<Self, String> {
+    fn build(mesh: &Mesh, clearance: f64, surface: std::rc::Rc<QueryMesh>) -> Result<Self, String> {
         let bounds = mesh.metrics().bounds.ok_or("empty")?;
-        let surface = QueryMesh::new(&mesh).map_err(|error| error.to_string())?;
         let mut inward_distances = Vec::new();
         let mut selected = vec![false; mesh.faces.len()];
         for i in sample_face_indices_seed_zero(mesh.faces.len(), mesh.faces.len().min(1500)) {
@@ -153,7 +152,8 @@ impl Part {
         };
         let eroded_vertices = mesh
             .vertices
-            .into_iter()
+            .iter()
+            .copied()
             .zip(vertex_normals)
             .map(|(point, normal)| {
                 sub(
@@ -164,7 +164,7 @@ impl Part {
             .collect();
         let eroded = QueryMesh::new(&Mesh {
             vertices: eroded_vertices,
-            faces: mesh.faces,
+            faces: mesh.faces.clone(),
         })
         .map_err(|error| error.to_string())?;
         Ok(Self {
@@ -477,6 +477,24 @@ pub fn run(
     clearance: f64,
     time_budget: f64,
 ) -> Outcome {
+    run_with_assets(
+        project,
+        positioned,
+        exceptions,
+        clearance,
+        time_budget,
+        None,
+    )
+}
+
+pub(crate) fn run_with_assets(
+    project: &Path,
+    positioned: Option<&Path>,
+    exceptions: Option<&Path>,
+    clearance: f64,
+    time_budget: f64,
+    mut assets: Option<&mut crate::mesh_assets::MeshAssets>,
+) -> Outcome {
     let default_positioned = project.join("build/positioned");
     let positioned = positioned
         .filter(|path| !path.as_os_str().is_empty())
@@ -526,9 +544,25 @@ pub fn run(
         if exceptions.skipped.contains_key(&name.to_lowercase()) {
             continue;
         }
-        let result = scad_mesh::load(&path)
-            .map_err(|error| error.to_string())
-            .and_then(|mesh| Part::build(mesh, clearance));
+        let result = match if let Some(assets) = assets.as_deref_mut() {
+            assets.load(&path)
+        } else {
+            scad_mesh::load(&path).map(std::rc::Rc::new)
+        } {
+            Ok(mesh) => {
+                let query = if let Some(assets) = assets.as_deref() {
+                    assets
+                        .query(&path, &mesh)
+                        .map_err(|error| error.to_string())
+                } else {
+                    QueryMesh::new(&mesh)
+                        .map(std::rc::Rc::new)
+                        .map_err(|error| error.to_string())
+                };
+                query.and_then(|query| Part::build(&mesh, clearance, query))
+            }
+            Err(error) => Err(error.to_string()),
+        };
         match result {
             Ok(part) => {
                 parts.insert(name, part);

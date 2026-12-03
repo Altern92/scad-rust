@@ -540,6 +540,7 @@ struct BodyMesh {
     mesh: Mesh,
     metrics: Metrics,
     query: OnceCell<Result<QueryMesh, String>>,
+    prepared: OnceCell<Result<boolean::PreparedSolid, String>>,
 }
 
 impl BodyMesh {
@@ -548,12 +549,20 @@ impl BodyMesh {
             metrics: mesh.metrics(),
             mesh,
             query: OnceCell::new(),
+            prepared: OnceCell::new(),
         }
     }
 
     fn query(&self) -> Result<&QueryMesh, String> {
         self.query
             .get_or_init(|| QueryMesh::new(&self.mesh).map_err(|error| error.to_string()))
+            .as_ref()
+            .map_err(String::clone)
+    }
+
+    fn prepared(&self) -> Result<&boolean::PreparedSolid, String> {
+        self.prepared
+            .get_or_init(|| boolean::PreparedSolid::new(&self.mesh).map_err(|e| e.to_string()))
             .as_ref()
             .map_err(String::clone)
     }
@@ -567,6 +576,10 @@ fn mesh_distance(a: &BodyMesh, b: &BodyMesh) -> Result<f64, String> {
         &QueryPose::IDENTITY,
     )
     .map_err(|error| error.to_string())
+}
+
+fn mesh_intersection(a: &BodyMesh, b: &BodyMesh) -> Result<Mesh, String> {
+    boolean::intersection_prepared(a.prepared()?, b.prepared()?).map_err(|error| error.to_string())
 }
 #[allow(
     clippy::result_large_err,
@@ -1333,7 +1346,7 @@ fn run_inner(
             if bounds_overlap(meshes[a].metrics.bounds, meshes[b].metrics.bounds) {
                 let limit = num(j.get("max_overlap_mm3"), VOL_EPS);
                 let overlap = checked_measurement(
-                    boolean::intersection(&meshes[a].mesh, &meshes[b].mesh)
+                    mesh_intersection(&meshes[a], &meshes[b])
                         .map(|mesh| mesh.metrics().volume.abs()),
                     || format!("moves: joint overlap for {a} <-> {b} at {ptxt}"),
                 )?;
@@ -1390,7 +1403,7 @@ fn run_inner(
                 })?;
                 if bounds_overlap(meshes[a].metrics.bounds, meshes[b].metrics.bounds) {
                     let vol = checked_measurement(
-                        boolean::intersection(&meshes[a].mesh, &meshes[b].mesh)
+                        mesh_intersection(&meshes[a], &meshes[b])
                             .map(|mesh| mesh.metrics().volume.abs()),
                         || format!("moves: overlap for {a} <-> {b} at {ptxt}"),
                     )?;
