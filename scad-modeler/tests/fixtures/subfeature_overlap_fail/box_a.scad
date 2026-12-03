@@ -1,5 +1,5 @@
-// Proves check_subfeature_overlap.py catches overlap BETWEEN two named
-// sub-modules inside one part -- invisible to check_collisions.py, which only
+// Proves check_subfeature_overlap catches overlap BETWEEN two named
+// sub-modules inside one part -- invisible to check_collisions, which only
 // ever compares separately-exported STLs against each other. Once two
 // sub-modules are union()-ed and exported as one part they no longer exist as
 // distinguishable objects, and union() of two overlapping solids is still one

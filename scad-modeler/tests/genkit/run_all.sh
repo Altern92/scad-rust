@@ -7,23 +7,20 @@
 # Budget: < 120 s (AC-26). Writes only to /tmp/genkit_test, which is removed
 # on EXIT (AC-25).
 #
-# Environment: gates come from $SCAD_GATE, otherwise from the canonical skill path.
+# Environment: use the Rust CLI built by the workspace.
 set -uo pipefail
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-/Users/gytismiliauskas/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
 
 TESTS="$(cd "$(dirname "$0")" && pwd)"
 # Two layouts, one script: the GenKit repo (tests/ next to gen/) and the copy
 # inside scad-modeler (scad-modeler/tests/genkit/, gen/ two levels up).
-if [ -f "$TESTS/../gen/emit_part.py" ]; then
+if [ -f "$TESTS/../gen/schema.json" ]; then
     ROOT="$(cd "$TESTS/.." && pwd)"
 else
     ROOT="$(cd "$TESTS/../.." && pwd)"
 fi
-# Inside the skill, test against the gates of the same tree (dev or canon).
-if [ -z "${SCAD_GATE:-}" ] && [ -f "$ROOT/scripts/validate_scad.sh" ]; then
-    SCAD_GATE="$ROOT/scripts/validate_scad.sh"
-fi
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/genkit_test.XXXXXX")"
-GATE="${SCAD_GATE:-$HOME/Skills-plugins-etc/skills/scad-modeler/scripts/validate_scad.sh}"
+GATE=1
 
 trap 'rm -rf "$TMP"' EXIT
 
@@ -31,8 +28,8 @@ pass=0; fail=0; failed_names=()
 
 note() { printf '%-24s %s\n' "$1" "$2"; }
 
-if [ ! -x "$GATE" ] && [ ! -f "$GATE" ]; then
-    echo "SKIP: scad-modeler gates not found ($GATE) — golden tests skipped" >&2
+if [ ! -x "$SCAD_CHECK_BIN" ]; then
+    echo "SKIP: scad-check not found ($SCAD_CHECK_BIN) — golden tests skipped" >&2
     GATE=""
 fi
 
@@ -40,7 +37,7 @@ fi
 for f in "$TESTS"/fixtures/*.json; do
     name="$(basename "$f" .json)"
     scad="$TMP/$name.scad"
-    if ! python3 "$ROOT/gen/emit_part.py" "$f" -o "$scad" >"$TMP/$name.emit" 2>&1; then
+    if ! "$SCAD_CHECK_BIN" emit-part "$f" -o "$scad" --kit-root "$ROOT/kit" >"$TMP/$name.emit" 2>&1; then
         note "FAIL $name" "emit: $(head -1 "$TMP/$name.emit")"
         fail=$((fail + 1)); failed_names+=("$name"); continue
     fi
@@ -49,7 +46,7 @@ for f in "$TESTS"/fixtures/*.json; do
     fi
     # The gates create `build/` in the current directory — so run from $TMP
     # to leave no artefacts in the project (AC-25).
-    if ( cd "$TMP" && bash "$GATE" "$scad" ) >"$TMP/$name.gate" 2>&1 \
+    if ( cd "$TMP" && "$SCAD_CHECK_BIN" validate "$scad" ) >"$TMP/$name.gate" 2>&1 \
        && grep -q '^COVERAGE:.* 0 failed, .* 0 inconclusive,' "$TMP/$name.gate"; then
         note "PASS $name" "declarations+dimensions+topology"
         pass=$((pass + 1))
@@ -75,7 +72,7 @@ for m in "${mutants[@]}"; do
     case "$m" in
         *.json)
             scad="$TMP/m_$name.scad"
-            if ! python3 "$ROOT/gen/emit_part.py" "$m" -o "$scad" >"$TMP/m_$name.emit" 2>&1; then
+            if ! "$SCAD_CHECK_BIN" emit-part "$m" -o "$scad" --kit-root "$ROOT/kit" >"$TMP/m_$name.emit" 2>&1; then
                 note "FAIL $name" "emit: $(head -1 "$TMP/m_$name.emit")"
                 fail=$((fail + 1)); failed_names+=("$name"); continue
             fi
@@ -105,8 +102,8 @@ if [ -n "$GATE" ]; then
     ASM="$TMP/asm"
     mkdir -p "$ASM/parts"
     ok=1
-    python3 "$ROOT/gen/emit_part.py" "$TESTS/fixtures/box.json" -o "$ASM/parts/box.scad" >/dev/null 2>&1 || ok=0
-    python3 "$ROOT/gen/emit_part.py" "$TESTS/fixtures/lid.json" -o "$ASM/parts/lid.scad" >/dev/null 2>&1 || ok=0
+    "$SCAD_CHECK_BIN" emit-part "$TESTS/fixtures/box.json" -o "$ASM/parts/box.scad" --kit-root "$ROOT/kit" >/dev/null 2>&1 || ok=0
+    "$SCAD_CHECK_BIN" emit-part "$TESTS/fixtures/lid.json" -o "$ASM/parts/lid.scad" --kit-root "$ROOT/kit" >/dev/null 2>&1 || ok=0
     printf '\n// NO_RETENTION: base part, stands on the table\n' >> "$ASM/parts/box.scad"
     printf '\n// NO_RETENTION: rests on the box rim, lip keeps it from sliding\n' >> "$ASM/parts/lid.scad"
     cat > "$ASM/assembly.scad" <<EOF
@@ -140,7 +137,7 @@ EOF
     printf '%s\n' '{"contacts": [{"pair": ["box", "lid"], "joint_type": "touching", "expected_interference_mm": [0.0, 0.0], "derivation": "lid plate rests on the box rim at the same Z; the lip enters the cavity with 0.2 mm clearance"}]}' > "$ASM/joints.json"
     # P26 / AC-2: a 2-part assembly must prove in geometry that the lid sits on the box
     printf '%s\n' '{"bodies": {"box": {"render": [{"MODE": "part", "PART": "box"}]}, "lid": {"render": [{"MODE": "part", "PART": "lid"}]}}, "joints": [{"a": "box", "b": "lid", "max_gap": 0.05, "why": "lid plate on the rim"}], "ground": {"z": 0, "bodies": ["box"], "tol": 0.05}}' > "$ASM/behavior.json"
-    if [ "$ok" -eq 1 ] && ( cd "$ASM" && bash "$GATE" --all ) >"$TMP/asm.gate" 2>&1 \
+    if [ "$ok" -eq 1 ] && ( cd "$ASM" && "$SCAD_CHECK_BIN" validate --all ) >"$TMP/asm.gate" 2>&1 \
        && grep -q '^COVERAGE:.* 0 failed, .* 0 inconclusive,' "$TMP/asm.gate"; then
         note "PASS asm_box_lid" "$(grep -m1 'CHECK_RESULT collisions=' "$TMP/asm.gate")"
         pass=$((pass + 1))
@@ -161,8 +158,8 @@ EOF
   "source": {"brief": "Box 100×60×40 with a lid and 4 screws in the corners.", "date": "2026-11-02"}
 }
 EOF
-    if python3 "$ROOT/gen/emit_part.py" "$BWL/req.json" -o "$BWL/assembly.scad" >"$BWL/emit.log" 2>&1 \
-       && ( cd "$BWL" && bash "$GATE" --all ) >"$BWL/gate.log" 2>&1 \
+    if "$SCAD_CHECK_BIN" emit-part "$BWL/req.json" -o "$BWL/assembly.scad" --kit-root "$ROOT/kit" >"$BWL/emit.log" 2>&1 \
+       && ( cd "$BWL" && "$SCAD_CHECK_BIN" validate --all ) >"$BWL/gate.log" 2>&1 \
        && grep -q '^COVERAGE:.* 0 failed, .* 0 inconclusive,' "$BWL/gate.log"; then
         note "PASS asm_box_with_lid" "$(grep -m1 'CHECK_RESULT collisions=' "$BWL/gate.log")"
         pass=$((pass + 1))
@@ -179,25 +176,15 @@ fi
 if [ -n "$GATE" ] && [ -f "$ROOT/kit/bracket_l.scad" ]; then
     KB="$TMP/kit_bug"
     rm -rf "$KB"; cp -R "$ROOT/kit" "$KB"
-    python3 - "$KB/bracket_l.scad" <<'PYEOF'
-import sys
-p = sys.argv[1]
-s = open(p, encoding="utf-8").read()
-old = """        // Vertical flange: through-hole along Y.
-        translate([0, d / 2 - t - 1, hole_vz])
-            rotate([-90, 0, 0])
-                cylinder(h = t + 2, d = hole_d, $fn = 64);"""
-new = """        // BUG REPRO: the second hole is horizontal too.
-        translate([0, hole_vz / 2, -1])
-            cylinder(h = t + 2, d = hole_d, $fn = 64);"""
-if old not in s:
-    sys.exit("mutation target not found")
-open(p, "w", encoding="utf-8").write(s.replace(old, new))
-PYEOF
+    awk '
+        /Vertical flange: through-hole along Y\./ { print "        // BUG REPRO: second hole is horizontal too."; print "        translate([0, hole_vz / 2, -1])"; print "            cylinder(h = t + 2, d = hole_d, $fn = 64);"; skip=3; next }
+        skip { skip--; next }
+        { print }
+    ' "$KB/bracket_l.scad" > "$KB/bracket_l.scad.tmp" && mv "$KB/bracket_l.scad.tmp" "$KB/bracket_l.scad"
     mkdir -p "$TMP/gm"
-    if python3 "$ROOT/gen/emit_part.py" "$TESTS/fixtures/bracket_l.json" \
+    if "$SCAD_CHECK_BIN" emit-part "$TESTS/fixtures/bracket_l.json" \
            -o "$TMP/gm/br_bug.scad" --kit-root "$KB" >/dev/null 2>&1 \
-       && ( cd "$TMP/gm" && bash "$GATE" br_bug.scad ) >"$TMP/gm/out" 2>&1; then
+       && ( cd "$TMP/gm" && "$SCAD_CHECK_BIN" validate br_bug.scad ) >"$TMP/gm/out" 2>&1; then
         note "FAIL gm_br_orientation" "gates passed although the second hole is not on the Y axis"
         fail=$((fail + 1)); failed_names+=("gm_br_orientation")
     elif grep -q '^CHECK_RESULT features=FAIL' "$TMP/gm/out"; then
@@ -215,14 +202,14 @@ fi
 # declarations kept must give dimensions=FAIL.
 if [ -n "$GATE" ]; then
     mkdir -p "$TMP/gt"
-    python3 "$ROOT/gen/emit_part.py" "$TESTS/fixtures/plate.json" -o "$TMP/gt/plate.scad" >/dev/null 2>&1
+    "$SCAD_CHECK_BIN" emit-part "$TESTS/fixtures/plate.json" -o "$TMP/gt/plate.scad" --kit-root "$ROOT/kit" >/dev/null 2>&1
     if ! grep -q '^kit_plate(w = 120,' "$TMP/gt/plate.scad"; then
         note "FAIL gm_bbox_tight" "mutation target not found (kit_plate(w = 120, ...)"
         fail=$((fail + 1)); failed_names+=("gm_bbox_tight")
     else
         sed -i '' -e 's/^kit_plate(w = 120,/kit_plate(w = 119.9,/' "$TMP/gt/plate.scad" 2>/dev/null \
             || sed -i -e 's/^kit_plate(w = 120,/kit_plate(w = 119.9,/' "$TMP/gt/plate.scad"
-        ( cd "$TMP/gt" && bash "$GATE" plate.scad ) >"$TMP/gt/out" 2>&1
+        ( cd "$TMP/gt" && "$SCAD_CHECK_BIN" validate plate.scad ) >"$TMP/gt/out" 2>&1
         if grep -q '^CHECK_RESULT dimensions=FAIL' "$TMP/gt/out"; then
             note "PASS gm_bbox_tight" "dimensions=FAIL (0.1 mm per 120 mm)"
             pass=$((pass + 1))

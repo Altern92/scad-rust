@@ -4,13 +4,14 @@
 # two parts touch. Every part must declare what RETAINS it: attachments.json "part" (not just "to"),
 # `// NO_RETENTION: <reason>`, or `// NO_JOINT: <reason>`.
 set -uo pipefail
-J="$SCAD_MODELER_SCRIPTS/check_joint_graph.py"
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-/Users/gytismiliauskas/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
+J="check-joint-graph"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 die() { echo "$1" >&2; echo "${out:-}" >&2; exit 1; }
 P="$tmp/p"; mkdir -p "$P/parts"
 for n in shelf panel; do printf '// EXPECTED_BBOX: [5, 5, 5]\n// EXPECTED_THROUGH_HOLES: 0\ncube(5);\n' > "$P/parts/$n.scad"; done
 printf '{"contacts": [{"pair": ["shelf", "panel"], "joint_type": "flush_design_seam"}]}\n' > "$P/joints.json"
-j() { (cd "$P" && python3 "$J" --project-dir . 2>&1); }
+j() { (cd "$P" && "$SCAD_CHECK_BIN" "$J" --project-dir . 2>&1); }
 
 out=$(j); rc=$?
 [ "$rc" -eq 3 ] || die "contact-only parts passed: exit $rc, want 3 (the incident)"

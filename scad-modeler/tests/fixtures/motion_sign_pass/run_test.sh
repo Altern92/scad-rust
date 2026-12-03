@@ -5,7 +5,8 @@
 # check itself. Confirms the check doesn't false-positive on the correct
 # case, matching the real gear_reduction example's own joints.json shape.
 set -uo pipefail
-out=$(python3 "$SCAD_MODELER_SCRIPTS/motion_sweep.py" --joints joints.json fake_a.stl fake_b.stl 2>&1)
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-/Users/gytismiliauskas/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
+out=$("$SCAD_CHECK_BIN" motion-sweep --joints joints.json fake_a.stl fake_b.stl 2>&1)
 actual=$?
 if grep -q <<< "$out" "SAME-sign ratio\|ratio 0"; then
     echo "sign check incorrectly flagged a correctly-signed pair:" >&2

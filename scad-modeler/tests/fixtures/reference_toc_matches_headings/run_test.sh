@@ -4,18 +4,21 @@
 # must list every '## ' heading in its '## Contents' block, in order, and the check must fail
 # on a heading the contents omit.
 set -uo pipefail
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-/Users/gytismiliauskas/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
 R="$(cd "$SCAD_MODELER_SCRIPTS/../.." && pwd)"
-check() { python3 - "$1" <<'PY'
-import re, sys
-t = open(sys.argv[1]).read()
-heads = [h for h in re.findall(r'^## (.+)$', t, re.M) if h != 'Contents']
-m = re.search(r'^## Contents\n(.*?)(?=^## )', t, re.M | re.S)
-if not m: sys.exit(f"{sys.argv[1]}: no '## Contents' block before the first section")
-listed = re.findall(r'^- (.+)$', m.group(1), re.M)
-if listed != heads:
-    sys.exit(f"{sys.argv[1]}: contents {len(listed)} entries != {len(heads)} headings; first mismatch: "
-             + next((f"{a!r} vs {b!r}" for a, b in zip(listed + [''] * 99, heads + [''] * 99) if a != b), '?'))
-PY
+check() {
+    file=$1
+    grep -q '^## Contents$' "$file" || { echo "$file: no '## Contents' block before the first section" >&2; return 1; }
+    heads=$(awk '/^## / && $0 != "## Contents" { print substr($0, 4) }' "$file")
+    listed=$(awk '
+        /^## Contents$/ { in_contents=1; next }
+        /^## / { if (in_contents) exit; next }
+        in_contents && /^- / { print substr($0, 3) }
+    ' "$file")
+    [ "$listed" = "$heads" ] || {
+        echo "$file: contents do not match the ordered level-two headings" >&2
+        return 1
+    }
 }
 n=0
 for f in "$R"/scad-modeler/references/workflow_details.md "$R"/openscad-cad/references/workflow_details.md; do

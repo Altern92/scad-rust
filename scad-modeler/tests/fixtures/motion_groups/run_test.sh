@@ -3,13 +3,14 @@
 # Sensor in the carriage path -> FAIL naming the pair; sensor beside the path -> PASS with the
 # worst clearance and its pair printed.
 set -uo pipefail
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-/Users/gytismiliauskas/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 mkdir "$t/in" "$t/out"
-python3 "$here/make_stls.py" "$t/in" in || exit 1
-python3 "$here/make_stls.py" "$t/out" out || exit 1
-o1=$(python3 "$SCAD_MODELER_SCRIPTS/motion_sweep.py" --joints "$here/joints_ok.json" "$t"/in/*.stl 2>&1); r1=$?
-o2=$(python3 "$SCAD_MODELER_SCRIPTS/motion_sweep.py" --joints "$here/joints_ok.json" "$t"/out/*.stl 2>&1); r2=$?
+sh "$here/make_stls.sh" "$t/in" in || exit 1
+sh "$here/make_stls.sh" "$t/out" out || exit 1
+o1=$("$SCAD_CHECK_BIN" motion-sweep --joints "$here/joints_ok.json" "$t"/in/*.stl 2>&1); r1=$?
+o2=$("$SCAD_CHECK_BIN" motion-sweep --joints "$here/joints_ok.json" "$t"/out/*.stl 2>&1); r2=$?
 [ "$r1" -eq 3 ] || { echo "sensor in path: expected exit 3, got $r1"; echo "$o1"; exit 1; }
 grep -q <<< "$o1" "home_sensor" || { echo "FAIL report does not name home_sensor"; echo "$o1"; exit 1; }
 grep -q <<< "$o1" "carriage_block" || { echo "FAIL report does not name carriage_block"; echo "$o1"; exit 1; }

@@ -3,7 +3,8 @@
 # steering gearbox rendered a wrong output_gear with no error. env_gate checked
 # that BOSL2 exists, never which one. libs.lock pins it.
 set -uo pipefail
-G="$SCAD_MODELER_SCRIPTS/env_gate.py"
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-/Users/gytismiliauskas/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
+G=env-gate
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 die() { echo "$1" >&2; echo "$out" >&2; exit 1; }
 mkdir -p "$tmp/lib/BOSL2" "$tmp/lib/NopSCADlib" "$tmp/p"
@@ -12,7 +13,7 @@ echo 'BOSL_VERSION = [2,0,750];' > "$tmp/lib/BOSL2/version.scad"
 echo 'module nop() {}' > "$tmp/lib/NopSCADlib/core.scad"
 printf 'include <BOSL2/std.scad>\nuse <NopSCADlib/core.scad>\ncube(1);\n' > "$tmp/p/part.scad"
 export OPENSCADPATH="$tmp/lib"
-gate() { out=$(python3 "$G" --project-dir "$tmp/p" "$@" 2>&1); rc=$?; }
+gate() { out=$("$SCAD_CHECK_BIN" "$G" --project-dir "$tmp/p" "$@" 2>&1); rc=$?; }
 
 gate; [ "$rc" -eq 0 ] || die "AC-4: no lock should pass, got $rc"
 gate --write-lock; [ "$rc" -eq 0 ] || die "AC-5: --write-lock exit $rc"
