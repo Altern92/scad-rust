@@ -7,7 +7,7 @@ OPENSCAD=${OPENSCAD:-openscad}
 EXPECTED_EXIT=3
 "$OPENSCAD" --backend=Manifold --render -o box_a.stl box_a.scad >/dev/null 2>&1
 "$OPENSCAD" --backend=Manifold --render -o box_b.stl box_b.scad >/dev/null 2>&1
-out=$(python3 "$SCAD_MODELER_SCRIPTS/check_collisions.py" box_a.stl box_b.stl)
+out=$("$SCAD_CHECK_BIN" check-collisions box_a.stl box_b.stl)
 actual=$?
 rm -f box_a.stl box_b.stl
 if [ "$actual" -ne "$EXPECTED_EXIT" ]; then

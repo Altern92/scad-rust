@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 EXPECTED_EXIT=0
-python3 "$SCAD_MODELER_SCRIPTS/check_margin_provenance.py" --scad params.scad --parts-dir parts
+"$SCAD_CHECK_BIN" check-margin-provenance --scad params.scad --parts-dir parts
 actual=$?
 if [ "$actual" -eq "$EXPECTED_EXIT" ]; then
     exit 0

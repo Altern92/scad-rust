@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proves check_connectivity.py (a) FAILS a shattered mesh, and (b) reports a
+# Proves check-connectivity (a) FAILS a shattered mesh, and (b) reports a
 # count that MATCHES what it prints.
 #
 # Regression guard for the 2026-09-12 bug: the checker counted with
@@ -9,9 +9,9 @@
 # fixture asserts the arithmetic closes: shown + "and N more" == reported.
 set -uo pipefail
 OPENSCAD=${OPENSCAD:-openscad}
-EXPECTED_EXIT=1
+EXPECTED_EXIT=3
 "$OPENSCAD" --backend=Manifold --render -o part.stl part.scad >/dev/null 2>&1
-out=$(python3 "$SCAD_MODELER_SCRIPTS/check_connectivity.py" --stl part.stl --scad part.scad 2>&1)
+out=$("$SCAD_CHECK_BIN" check-connectivity --stl part.stl --scad part.scad 2>&1)
 actual=$?
 rm -f part.stl
 

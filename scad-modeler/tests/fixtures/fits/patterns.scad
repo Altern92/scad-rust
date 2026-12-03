@@ -78,7 +78,7 @@ module true_hole(d, h, center = false) {
 // The difference is how n is chosen: NopSCADlib forces `max(round(4*r), 3)`
 // facets, deliberately ignoring $fn/$fa/$fs so the result is reproducible
 // across files; the version here follows whatever $fa/$fs the model already
-// sets, which is what our STL-side check (scad-modeler/scripts/check_features.py)
+// sets, which is what our STL-side check (scad-modeler/scripts/check-features)
 // measures against. If a project already uses NopSCADlib, prefer its polyhole
 // over this -- one owner per correction, and theirs is older and better tested.
 
@@ -244,7 +244,7 @@ module bent_duct(start, radius, bend_angle, d, segments) {
 // built the same way a real part's holes are -- printing it with raw
 // cylinder() diameters would calibrate the wrong thing.
 //
-// This does not replace `check_features.py`'s bore measurement (that
+// This does not replace `check-features`'s bore measurement (that
 // verifies a CAD model against its own declared size); it answers a
 // different question -- "what CAD diameter, on THIS printer and
 // material, produces the hole I actually need" -- which nothing in this
@@ -267,7 +267,7 @@ module bent_duct(start, radius, bend_angle, d, segments) {
 // removing = true  -> the cutter for the hole part (true_hole of d + clearance,
 //                     optional head relief head_d + clearance, head_h deep at the top).
 // `clearance` is ONE named variable in params.scad (e.g. PIN_CLEARANCE = 0.2) that
-// both calls read; joints.json then declares the same number so check_fits.py
+// both calls read; joints.json then declares the same number so check-fits
 // measures it on the positioned meshes:
 //   {"pair": ["pin", "plate"], "fit": {"peg": "pin", "hole": "plate", "clearance_mm": 0.2}}
 // Usage:

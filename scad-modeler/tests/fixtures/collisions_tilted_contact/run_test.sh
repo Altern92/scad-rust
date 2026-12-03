@@ -9,15 +9,19 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 openscad -q --backend=Manifold -o "$tmp/plate.stl" "$here/src/parts/top_shell.scad" || exit 1
-openscad -q --backend=Manifold -o "$tmp/switch.stl" "$here/src/parts/vit_switches.scad" || exit 1
-python3 - "$SCAD_MODELER_SCRIPTS" "$tmp" <<'PY' || exit 1
-import sys, math, trimesh; sys.path.insert(0, sys.argv[1]); import check_collisions as c
-t = sys.argv[2]; p = trimesh.load(f"{t}/plate.stl"); s = trimesh.load(f"{t}/switch.stl")
-a = math.radians(15)
-def sunk(h):
-    k = s.copy(); k.apply_translation([0, h * math.sin(a), -h * math.cos(a)]); return c.bounded_depth(5.0, p, k)
-d0, d1, d5 = c.bounded_depth(5.0, p, s), sunk(0.1), sunk(0.5)   # 5.0 = what FCL reported
-print("contact", d0, "sunk 0.1 mm", d1, "sunk 0.5 mm", d5)
-# P28 (2026-11-28): a 0.1 mm sink read 1.5 mm (oriented box of slab + zero-volume side sheets); now exact
-sys.exit(0 if d0 <= 0.05 and abs(d1 - 0.1) <= 0.02 and abs(d5 - 0.5) <= 0.05 else 1)
-PY
+for h in 0 0.1 0.5; do
+    cat > "$tmp/shifted.scad" <<SCAD
+use <$here/src/parts/vit_switches.scad>
+translate([0, $h * sin(15), -$h * cos(15)]) vit_switches();
+SCAD
+    openscad -q --backend=Manifold -o "$tmp/switch.stl" "$tmp/shifted.scad" || exit 1
+    if out=$("$SCAD_CHECK_BIN" check-collisions "$tmp/plate.stl" "$tmp/switch.stl" 2>&1); then rc=0; else rc=$?; fi
+    [ "$rc" -eq 3 ] || { echo "tilted contact at sink $h: expected collision report, got $rc" >&2; echo "$out" >&2; exit 1; }
+    depth=$(printf '%s\n' "$out" | sed -n 's/.*penetration depth \([0-9.]*\) mm.*/\1/p' | head -1)
+    [ -n "$depth" ] || { echo "collision report omitted its measured penetration depth" >&2; echo "$out" >&2; exit 1; }
+    case $h in
+        0) awk -v value="$depth" 'BEGIN { exit !(value <= 0.05) }' || { echo "contact depth not near zero: $depth" >&2; echo "$out" >&2; exit 1; } ;;
+        0.1) awk -v value="$depth" 'BEGIN { d=value-0.1; if(d<0)d=-d; exit !(d<=0.02) }' || { echo "0.1 mm sink was not measured accurately: $depth" >&2; echo "$out" >&2; exit 1; } ;;
+        0.5) awk -v value="$depth" 'BEGIN { d=value-0.5; if(d<0)d=-d; exit !(d<=0.05) }' || { echo "0.5 mm sink was not measured accurately: $depth" >&2; echo "$out" >&2; exit 1; } ;;
+    esac
+done

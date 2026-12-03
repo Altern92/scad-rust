@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Negative witness for check_dependencies.py: a change that reaches a part file
+# Negative witness for check-dependencies: a change that reaches a part file
 # must be reported as a STRONGER class than C1, and the part must be NAMED.
 #
 # The existing fixture (dependencies_change_class) asserts the weak case -- a
@@ -8,7 +8,7 @@
 # while the tool told every caller "nothing downstream" and no one re-rendered
 # anything. Formal verification calls that a constant assertion.
 set -uo pipefail
-out=$(python3 "$SCAD_MODELER_SCRIPTS/check_dependencies.py" --scad params.scad \
+out=$("$SCAD_CHECK_BIN" check-dependencies --scad params.scad \
     --change wall --parts-dir parts 2>&1)
 actual=$?
 if [ "$actual" -ne 0 ]; then

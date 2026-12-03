@@ -11,8 +11,8 @@ for f in side_panel lid_hinge; do "$OPENSCAD" --backend=Manifold --render -o $f.
 echo '[{"name": "side_panel_to_post_front", "part": "side_panel", "at": [1.5, 225, 100], "feature": "m3_boss", "min_material_mm": 4.0}]' > a.json
 echo '[{"name": "lid_pin", "part": "lid", "at": [5, 5, 5], "feature": "hinge"}]' > b.json
 fail=0
-o=$(python3 "$SCAD_MODELER_SCRIPTS/check_attachment.py" --attachments a.json side_panel.stl 2>&1); r=$?
+o=$("$SCAD_CHECK_BIN" check-attachment --attachments a.json side_panel.stl 2>&1); r=$?
 [ $r -eq 3 ] && grep -q "side_panel.stl is a bare block" <<< "$o" || { echo "bare panel passed (rc $r): $o"; fail=1; }
-o=$(python3 "$SCAD_MODELER_SCRIPTS/check_attachment.py" --attachments b.json lid_hinge.stl 2>&1); r=$?
+o=$("$SCAD_CHECK_BIN" check-attachment --attachments b.json lid_hinge.stl 2>&1); r=$?
 [ $r -eq 4 ] || { echo "part 'lid' matched lid_hinge.stl (rc $r): $o"; fail=1; }
 exit $fail

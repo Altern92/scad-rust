@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pins the two things check_dependencies.py must get right:
+# Pins the two things check-dependencies must get right:
 #   1. a parameter feeding a formula is traced to that formula (an edge)
 #   2. a change with no downstream part is classed C1, so the caller is told
 #      "no render needed" instead of being told nothing
@@ -7,7 +7,7 @@
 # silently losing the edge, or mislabelling the class, would hand the caller a
 # confident and wrong scope.
 set -uo pipefail
-out=$(python3 "$SCAD_MODELER_SCRIPTS/check_dependencies.py" --scad params.scad --change post_d 2>&1)
+out=$("$SCAD_CHECK_BIN" check-dependencies --scad params.scad --change post_d 2>&1)
 actual=$?
 if [ "$actual" -ne 0 ]; then
     echo "expected exit 0, got $actual" >&2

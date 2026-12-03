@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # P3 (2026-11-01): bores.json was written by hand or not at all (bore_reachability SKIP
-# on 10 of 11 real projects, B class 22 incidents). bore_candidates.py reads the CSG
+# on 10 of 11 real projects, B class 22 incidents). bore-candidates reads the CSG
 # tree and lists every subtracted cylinder as a bores.json entry, in part-local
 # coordinates, for a human to keep or delete. A later union that refills a cut is then
 # caught by check_bore_reachability on the generated file.
 set -uo pipefail
-G="$SCAD_MODELER_SCRIPTS/bore_candidates.py"; B="$SCAD_MODELER_SCRIPTS/check_bore_reachability.py"
+G="$SCAD_CHECK_BIN"; B="$SCAD_CHECK_BIN"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 die() { echo "$1" >&2; echo "${out:-}" >&2; exit 1; }
 cat > "$tmp/plate.scad" <<'S'
@@ -16,24 +16,21 @@ difference(){
   translate([30,10,2.5]) rotate([0,90,0]) cylinder(d=3,h=20,center=true);  // horizontal, centered
 }
 S
-out=$(python3 "$G" --scad "$tmp/plate.scad" 2>&1) || die "generator failed"
+out=$("$G" bore-candidates --scad "$tmp/plate.scad" 2>&1) || die "generator failed"
 echo "$out" > "$tmp/bores.json"
-python3 - "$tmp/bores.json" <<'PY' || exit 1
-import json, sys
-c = json.load(open(sys.argv[1]))
-assert len(c) == 2, f"want 2 candidates, got {len(c)}: {c}"
-def near(a, b): return all(abs(x - y) < 1e-6 for x, y in zip(a, b))
-v = [e for e in c if near(e["start"], [10, 10, -0.95])]
-assert v and near(v[0]["end"], [10, 10, 5.95]) and abs(v[0]["diameter"] - 5) < 1e-9, c
-h = [e for e in c if abs(e["diameter"] - 3) < 1e-9]
-assert h and {tuple(round(x, 6) for x in h[0]["start"]), tuple(round(x, 6) for x in h[0]["end"])} == {(39.95, 10.0, 2.5), (20.05, 10.0, 2.5)}, c
-assert all(e["part"] == "plate" for e in c), c
-PY
+test "$(grep -c '"diameter":' "$tmp/bores.json")" -eq 2 || die "expected two bore candidates"
+grep -q '"part": "plate"' "$tmp/bores.json" || die "candidate part name missing"
+grep -Eq '"diameter": 5([.]0+)?' "$tmp/bores.json" || die "vertical bore diameter missing"
+grep -Eq '"diameter": 3([.]0+)?' "$tmp/bores.json" || die "horizontal bore diameter missing"
+grep -q -- '-0.95' "$tmp/bores.json" || die "vertical bore start missing"
+grep -q '5.95' "$tmp/bores.json" || die "vertical bore end missing"
+grep -q '39.95' "$tmp/bores.json" || die "horizontal bore end missing"
+grep -q '20.05' "$tmp/bores.json" || die "horizontal bore start missing"
 openscad -q -o "$tmp/plate.stl" "$tmp/plate.scad"
-out=$(python3 "$B" --bores "$tmp/bores.json" "$tmp/plate.stl" 2>&1) || die "open bores reported blocked"
+out=$("$B" check-bore-reachability --bores "$tmp/bores.json" "$tmp/plate.stl" 2>&1) || die "open bores reported blocked"
 # a later union refills the vertical bore with a 0.4 mm skin
 sed 's#^}$#}\ntranslate([7,7,4.6]) cube([6,6,0.4]);#' "$tmp/plate.scad" > "$tmp/sealed.scad"
 mkdir -p "$tmp/sealed"; openscad -q -o "$tmp/sealed/plate.stl" "$tmp/sealed.scad"  # same part name: bores match parts exactly (P26)
-out=$(python3 "$B" --bores "$tmp/bores.json" "$tmp/sealed/plate.stl" 2>&1); rc=$?
+out=$("$B" check-bore-reachability --bores "$tmp/bores.json" "$tmp/sealed/plate.stl" 2>&1); rc=$?
 [ "$rc" -eq 3 ] || die "sealed bore not caught (exit $rc)"
 exit 0

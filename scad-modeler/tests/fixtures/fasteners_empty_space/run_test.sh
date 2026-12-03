@@ -9,7 +9,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; cd "$tmp"
 printf 'difference(){ cube([20,20,20]); translate([10,10,5]) cylinder(d=2.5, h=16, $fn=24); }\n' > block.scad
 "$OPENSCAD" --backend=Manifold --render -o block.stl block.scad >/dev/null 2>&1
 fail=0
-run() { echo "$1" > fasteners.json; o=$(python3 "$SCAD_MODELER_SCRIPTS/check_fasteners.py" --fasteners fasteners.json block.stl 2>&1); r=$?; }
+run() { echo "$1" > fasteners.json; o=$("$SCAD_CHECK_BIN" check-fasteners --fasteners fasteners.json block.stl 2>&1); r=$?; }
 run '{"fasteners":[{"name":"M3 in thin air","start":[200,200,200],"axis":[0,0,-1],"d":3,"length":12}]}'
 [ $r -ne 0 ] && grep -q <<< "$o" "empty space" && grep -q <<< "$o" "seats on nothing" \
     || { echo "AC-7: screw in empty space passed (rc $r): $o" >&2; fail=1; }
