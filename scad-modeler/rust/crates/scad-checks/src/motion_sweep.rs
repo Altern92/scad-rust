@@ -14,10 +14,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::atomic::{AtomicU64, Ordering},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub const EXIT_MAP: ExitMap = ExitMap {
@@ -439,27 +438,18 @@ fn bosl_echo(expression: &str) -> Result<f64, String> {
     let out = root.join("gear.echo");
     let result = (|| {
         fs::write(&src,format!("include <BOSL2/std.scad>\ninclude <BOSL2/gears.scad>\necho(P29_DIST={expression});\n")).map_err(|e|e.to_string())?;
-        let exe = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
-        let mut child = Command::new(exe)
-            .args(["-o"])
-            .arg(&out)
-            .arg(&src)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let started = Instant::now();
-        loop {
-            if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-                break;
-            }
-            if started.elapsed() >= Duration::from_secs(120) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("OpenSCAD timed out".into());
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
+        let run = crate::process::run_with_timeout(
+            Command::new(crate::process::openscad())
+                .args(["-o"])
+                .arg(&out)
+                .arg(&src),
+            Duration::from_secs(120),
+        )
+        .map_err(|error| match error {
+            crate::process::RunError::Io(error) => error.to_string(),
+            crate::process::RunError::TimedOut => "OpenSCAD timed out".into(),
+        })?;
+        let _ = run.status;
         let text = fs::read_to_string(&out)
             .map_err(|e| format!("no gear_dist echo (BOSL2 missing?): {e}"))?;
         for line in text.lines() {

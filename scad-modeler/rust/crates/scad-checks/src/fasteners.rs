@@ -888,8 +888,7 @@ fn render(
             out.push(stl);
             continue;
         }
-        let mut cmd =
-            Command::new(std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into()));
+        let mut cmd = Command::new(crate::process::openscad());
         cmd.current_dir(project).args(["--backend=Manifold"]);
         if explicit {
             cmd.arg("--hardwarnings");
@@ -913,13 +912,17 @@ fn render(
                 serde_json::to_string(name).unwrap_or_default()
             ));
         }
-        let status = cmd
-            .arg("-o")
-            .arg(&stl)
-            .args(["--export-format=binstl"])
-            .arg(&assembly)
-            .output()
-            .map_err(|e| format!("cannot run OpenSCAD: {e}"))?;
+        let status = crate::process::run_with_timeout(
+            cmd.arg("-o")
+                .arg(&stl)
+                .args(["--export-format=binstl"])
+                .arg(&assembly),
+            crate::process::render_timeout(),
+        )
+        .map_err(|e| match e {
+            crate::process::RunError::Io(e) => format!("cannot run OpenSCAD: {e}"),
+            crate::process::RunError::TimedOut => crate::process::timeout_message(),
+        })?;
         if !status.status.success() {
             let _ = fs::remove_file(&stl);
             let _ = fs::remove_file(&sidecar);

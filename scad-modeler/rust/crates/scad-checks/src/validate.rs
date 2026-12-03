@@ -74,6 +74,7 @@ struct Validation<'a> {
     meshes: MeshAssets,
     step_directory: Option<PathBuf>,
     step_unavailable: bool,
+    pre_rendered: BTreeMap<PathBuf, Result<(Rendered, String), String>>,
 }
 
 impl Validation<'_> {
@@ -157,15 +158,17 @@ impl Validation<'_> {
         } else {
             defines
         };
-        let result = render(
-            &self.openscad,
-            &self.backend,
-            self.project,
-            source,
-            destination,
-            defines,
-            rewrite_preflight,
-        );
+        let result = self.pre_rendered.remove(source).unwrap_or_else(|| {
+            render(
+                &self.backend,
+                self.project,
+                source,
+                destination,
+                defines,
+                rewrite_preflight,
+            )
+            .map_err(|error| error.to_string())
+        });
         match result {
             Ok((rendered, log)) => {
                 self.output.lines.extend(
@@ -1081,8 +1084,62 @@ fn staging_path(final_path: &Path) -> PathBuf {
     final_path.with_file_name(format!(".{stem}.{}.{id}.{ext}", std::process::id()))
 }
 
+fn render_parts_parallel(
+    backend: &str,
+    project: &Path,
+    jobs: Vec<(PathBuf, PathBuf, Vec<String>)>,
+    requested_workers: usize,
+) -> BTreeMap<PathBuf, Result<(Rendered, String), String>> {
+    if jobs.is_empty() {
+        return BTreeMap::new();
+    }
+    let workers = requested_workers.max(1).min(jobs.len());
+    let mut results = Vec::with_capacity(jobs.len());
+    if workers == 1 {
+        for (source, destination, defines) in jobs {
+            let result = render(backend, project, &source, &destination, &defines, false)
+                .map_err(|error| error.to_string());
+            results.push((source, result));
+        }
+    } else {
+        let mut batches = (0..workers).map(|_| Vec::new()).collect::<Vec<_>>();
+        for (index, job) in jobs.into_iter().enumerate() {
+            batches[index % workers].push(job);
+        }
+        std::thread::scope(|scope| {
+            let handles = batches
+                .into_iter()
+                .map(|batch| {
+                    scope.spawn(move || {
+                        batch
+                            .into_iter()
+                            .map(|(source, destination, defines)| {
+                                let result = render(
+                                    backend,
+                                    project,
+                                    &source,
+                                    &destination,
+                                    &defines,
+                                    false,
+                                )
+                                .map_err(|error| error.to_string());
+                                (source, result)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect::<Vec<_>>();
+            for handle in handles {
+                if let Ok(batch) = handle.join() {
+                    results.extend(batch);
+                }
+            }
+        });
+    }
+    results.into_iter().collect()
+}
+
 fn render(
-    openscad: &OsString,
     backend: &str,
     project: &Path,
     source: &Path,
@@ -1103,7 +1160,7 @@ fn render(
         fs::create_dir_all(parent)?;
     }
     let staged = staging_path(dest);
-    let mut command = Command::new(openscad);
+    let mut command = Command::new(crate::process::openscad());
     command
         .current_dir(alias.project())
         .arg(format!("--backend={backend}"))
@@ -1120,7 +1177,16 @@ fn render(
             command.arg(define);
         }
     }
-    let output = command.arg("-o").arg(&staged).arg(source).output()?;
+    let output = crate::process::run_with_timeout(
+        command.arg("-o").arg(&staged).arg(source),
+        crate::process::render_timeout(),
+    )
+    .map_err(|error| match error {
+        crate::process::RunError::Io(error) => error,
+        crate::process::RunError::TimedOut => {
+            io::Error::new(io::ErrorKind::TimedOut, crate::process::timeout_message())
+        }
+    })?;
     let log = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -1422,18 +1488,19 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
             )]);
         }
     };
-    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    let openscad = crate::process::openscad().into_os_string();
     let mut gate = env_gate::run(&project, Some(openscad.clone()), env_gate::Mode::Check);
     if gate.verdict != Verdict::Pass {
         let mut result = gate;
         result.verdict = Verdict::Usage("environment".into());
         return result;
     }
-    match Command::new(&openscad)
-        .arg("--version")
-        .current_dir(&project)
-        .output()
-    {
+    match crate::process::run_with_timeout(
+        Command::new(&openscad)
+            .arg("--version")
+            .current_dir(&project),
+        crate::process::render_timeout(),
+    ) {
         Ok(version) if version.status.success() => {
             let version = format!(
                 "{}{}",
@@ -1481,7 +1548,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
     let mut run = Validation {
         project: &project,
         build,
-        openscad,
+        openscad: openscad.clone(),
         backend: env_string("BACKEND", "Manifold"),
         mode,
         output: gate,
@@ -1496,6 +1563,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         meshes: MeshAssets::default(),
         step_directory: None,
         step_unavailable: false,
+        pre_rendered: BTreeMap::new(),
     };
     let parts = files(&project.join("parts"), "scad");
     let chosen = if let Some(target) = target {
@@ -1555,6 +1623,35 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         Status::Pass
     };
     run.preflight(&parts, if all { &[] } else { &chosen });
+    let render_jobs = chosen
+        .iter()
+        .filter(|source| {
+            let assembly = source
+                .file_name()
+                .is_some_and(|name| name == "assembly.scad");
+            let native = canonical(source).ok().and_then(|path| prepared.get(&path));
+            !native.is_some_and(Option::is_none) && !(assembly && step_status > Status::Pass)
+        })
+        .filter_map(|source| {
+            let name = source.with_extension("stl").file_name()?.to_owned();
+            let destination = run.build.join(name);
+            let mut defines = Vec::new();
+            if let Some(directory) = &run.step_directory {
+                let path = directory.to_string_lossy().replace('\\', "/");
+                defines.push(format!(
+                    "SCAD_STEP_DIR={}",
+                    serde_json::to_string(&path).ok()?
+                ));
+            }
+            Some((source.clone(), destination, defines))
+        })
+        .collect::<Vec<_>>();
+    run.pre_rendered = render_parts_parallel(
+        &run.backend,
+        &project,
+        render_jobs,
+        crate::process::render_jobs(),
+    );
     let mut render_failed = step_status > Status::Pass;
     let mut per_part = [Status::Skip; 7];
     let mut stls = Vec::new();
