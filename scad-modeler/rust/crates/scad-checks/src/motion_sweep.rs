@@ -15,7 +15,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -98,6 +101,186 @@ fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
 fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
     let n = norm(a);
     (n.is_finite() && n > 0.0).then(|| scale(a, 1.0 / n))
+}
+const APEX_TOL_MM: f64 = 0.1;
+
+type TipLine = (f64, f64, f64);
+fn norm2(a: [f64; 2]) -> f64 {
+    a[0].hypot(a[1])
+}
+fn tip_lines(mesh: &Mesh, point: [f64; 3], direction: [f64; 3]) -> Vec<TipLine> {
+    let mut pts: Vec<[f64; 2]> = mesh
+        .vertices
+        .iter()
+        .map(|v| {
+            let delta = sub(*v, point);
+            let t = dot(delta, direction);
+            let r = norm(sub(delta, scale(direction, t)));
+            [(t * 1e6).round() / 1e6, (r * 1e6).round() / 1e6]
+        })
+        .collect();
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    pts.dedup();
+    if pts.len() < 3 {
+        return Vec::new();
+    }
+    let turn = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let mut lower = Vec::new();
+    for p in &pts {
+        while lower.len() >= 2 && turn(lower[lower.len() - 2], lower[lower.len() - 1], *p) <= 0.0 {
+            lower.pop();
+        }
+        lower.push(*p);
+    }
+    let mut upper = Vec::new();
+    for p in pts.iter().rev() {
+        while upper.len() >= 2 && turn(upper[upper.len() - 2], upper[upper.len() - 1], *p) <= 0.0 {
+            upper.pop();
+        }
+        upper.push(*p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    let ring = lower;
+    let n = ring.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let k = (0..n)
+        .max_by(|i, j| ring[*i][1].total_cmp(&ring[*j][1]))
+        .unwrap_or(0);
+    let mut out = Vec::new();
+    for step in [1isize, -1] {
+        let at = |i: isize| ring[i.rem_euclid(n as isize) as usize];
+        let a = ring[k];
+        let mut j = (k as isize + step).rem_euclid(n as isize);
+        while norm2([at(j)[0] - a[0], at(j)[1] - a[1]]) < 1e-3 && j != k as isize {
+            j = (j + step).rem_euclid(n as isize);
+        }
+        let first = at(j);
+        let first_len = norm2([first[0] - a[0], first[1] - a[1]]).max(1e-12);
+        let u = [(first[0] - a[0]) / first_len, (first[1] - a[1]) / first_len];
+        loop {
+            let nj = (j + step).rem_euclid(n as isize);
+            let w = [at(nj)[0] - at(j)[0], at(nj)[1] - at(j)[1]];
+            let cross2 = u[0] * w[1] - u[1] * w[0];
+            let dot2 = u[0] * w[0] + u[1] * w[1];
+            let angle = cross2.atan2(dot2).to_degrees().abs();
+            if nj == k as isize || (norm2(w) >= 1e-3 && angle > 0.5) {
+                break;
+            }
+            j = nj;
+        }
+        let b = at(j);
+        let dx = b[0] - a[0];
+        let sl = if dx.abs() > 1e-9 {
+            (b[1] - a[1]) / dx
+        } else {
+            f64::INFINITY
+        };
+        let t0 = if sl.is_finite() && sl.abs() > 0.0 {
+            a[0] - a[1] / sl
+        } else {
+            f64::NAN
+        };
+        out.push((norm2([b[0] - a[0], b[1] - a[1]]), sl, t0));
+    }
+    out
+}
+fn bevel_apex(axis: GearAxis, part: &Mesh, reference: &Mesh) -> Result<[f64; 3], String> {
+    let rl: Vec<_> = tip_lines(reference, [0.0; 3], [0.0, 0.0, 1.0])
+        .into_iter()
+        .filter(|x| x.2.is_finite())
+        .collect();
+    let Some(&(l0, s0, z0)) = rl.iter().min_by(|a, b| a.2.abs().total_cmp(&b.2.abs())) else {
+        return Err("no tooth-tip line on the reference render".into());
+    };
+    let lines = tip_lines(part, axis.point, axis.dir);
+    let Some(&(l, sl, t0)) = lines
+        .iter()
+        .min_by(|a, b| (a.0 - l0).abs().total_cmp(&(b.0 - l0).abs()))
+    else {
+        return Err(format!(
+            "its tooth-tip line is 0.000 mm long, bevel_ref's {l0:.3} mm (not the same gear parameters)"
+        ));
+    };
+    if (l - l0).abs() > 0.02 * l0 + 0.01 || !t0.is_finite() {
+        return Err(format!(
+            "its tooth-tip line is {l:.3} mm long, bevel_ref's {l0:.3} mm (not the same gear parameters)"
+        ));
+    }
+    let sig = if sl * s0 > 0.0 { 1.0 } else { -1.0 };
+    Ok(add(axis.point, scale(axis.dir, t0 - sig * z0)))
+}
+fn valid_bevel_ref(value: Option<&str>) -> bool {
+    value.is_some_and(|s| {
+        let t = s.trim();
+        t.starts_with("bevel_gear")
+            && t["bevel_gear".len()..].trim_start().starts_with('(')
+            && t.ends_with(')')
+            && !t.contains(';')
+            && !has_named_assignment(t, "anchor")
+            && !has_named_assignment(t, "orient")
+    })
+}
+fn has_named_assignment(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(start, _)| {
+        let before = text[..start].chars().next_back();
+        let boundary = before.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        let tail = &text[start + name.len()..];
+        boundary && tail.trim_start().starts_with('=')
+    })
+}
+fn bevel_ref_usage(n1: &str, n2: &str) -> String {
+    format!(
+        "gear_mesh {n1}<->{n2}: \"bevel_ref\" must map both parts to a bevel_gear(...) call string without anchor/orient (the check adds anchor=\"apex\")"
+    )
+}
+static BEVEL_REFS: OnceLock<Mutex<BTreeMap<String, Result<Mesh, String>>>> = OnceLock::new();
+fn bosl2_bevel_ref(call: &str) -> Result<Mesh, String> {
+    let cache = BEVEL_REFS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Some(result) = cache.lock().map_err(|e| e.to_string())?.get(call).cloned() {
+        return result;
+    }
+    let (Some(open), Some(close)) = (call.find('('), call.rfind(')')) else {
+        return Err("invalid bevel_gear call".into());
+    };
+    let inner = call[open + 1..close].trim();
+    let result = (|| {
+        let scratch = crate::scad_render::Scratch::new().map_err(|e| e.to_string())?;
+        let src = scratch.join("bevel_ref.scad");
+        let out = scratch.join("bevel_ref.stl");
+        fs::write(&src,format!("include <BOSL2/std.scad>\ninclude <BOSL2/gears.scad>\nbevel_gear({inner}{}anchor=\"apex\");\n",if inner.is_empty(){""}else{", "})).map_err(|e|e.to_string())?;
+        let run = crate::process::run_with_timeout(
+            Command::new(crate::process::openscad())
+                .args(["--backend=Manifold", "-o"])
+                .arg(&out)
+                .arg(&src),
+            Duration::from_secs(300),
+        )
+        .map_err(|e| match e {
+            crate::process::RunError::Io(e) => e.to_string(),
+            crate::process::RunError::TimedOut => "OpenSCAD timed out".into(),
+        })?;
+        if !run.status.success() || !out.is_file() {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            return Err(stderr
+                .lines()
+                .map(str::trim)
+                .rfind(|s| !s.is_empty())
+                .unwrap_or("no STL (BOSL2 missing?)")
+                .to_owned());
+        }
+        scad_mesh::load(&out).map_err(|e| e.to_string())
+    })();
+    cache
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(call.to_owned(), result.clone());
+    result
 }
 fn py_num(v: f64) -> String {
     let mut s = format!("{v}");
@@ -872,6 +1055,87 @@ fn gear_axes(
                     ) {
                         notes.push(format!("WARNING: bevel gear_mesh {n1}<->{n2}: {warning}"));
                     }
+                    if let Some(refs) = c.get("bevel_ref") {
+                        let refs = refs.as_object();
+                        let calls = refs
+                            .and_then(|r| {
+                                r.iter()
+                                    .find(|(k, _)| k.eq_ignore_ascii_case(&n1))
+                                    .map(|(_, v)| v)
+                            })
+                            .and_then(Value::as_str);
+                        let call2 = refs
+                            .and_then(|r| {
+                                r.iter()
+                                    .find(|(k, _)| k.eq_ignore_ascii_case(&n2))
+                                    .map(|(_, v)| v)
+                            })
+                            .and_then(Value::as_str);
+                        if !valid_bevel_ref(calls) || !valid_bevel_ref(call2) {
+                            usage.push(bevel_ref_usage(&n1, &n2));
+                        } else if let (Some(pa), Some(pb)) = (parts.get(a.part), parts.get(b.part))
+                        {
+                            let (Some(call1), Some(call2)) = (calls, call2) else {
+                                continue;
+                            };
+                            let ref1 = match bosl2_bevel_ref(call1) {
+                                Ok(mesh) => mesh,
+                                Err(error) => {
+                                    notes.push(format!("NOT CHECKED: pitch-cone apex {n1}<->{n2} -- {call1} did not render ({error})"));
+                                    degraded = true;
+                                    continue;
+                                }
+                            };
+                            let ref2 = match bosl2_bevel_ref(call2) {
+                                Ok(mesh) => mesh,
+                                Err(error) => {
+                                    notes.push(format!("NOT CHECKED: pitch-cone apex {n1}<->{n2} -- {call2} did not render ({error})"));
+                                    degraded = true;
+                                    continue;
+                                }
+                            };
+                            match (
+                                bevel_apex(a, &pa.mesh, &ref1),
+                                bevel_apex(b, &pb.mesh, &ref2),
+                            ) {
+                                (Ok(apex1), Ok(apex2)) => {
+                                    let gap = norm(sub(apex1, apex2));
+                                    let w = sub(a.point, b.point);
+                                    let cosine = dot(a.dir, b.dir);
+                                    let den = 1.0 - cosine * cosine;
+                                    let s1 = (cosine * dot(b.dir, w) - dot(a.dir, w)) / den;
+                                    let s2 = (dot(b.dir, w) - cosine * dot(a.dir, w)) / den;
+                                    let intersection = scale(
+                                        add(
+                                            add(a.point, scale(a.dir, s1)),
+                                            add(b.point, scale(b.dir, s2)),
+                                        ),
+                                        0.5,
+                                    );
+                                    let off1 = dot(sub(apex1, intersection), a.dir);
+                                    let off2 = dot(sub(apex2, intersection), b.dir);
+                                    let offs = format!(
+                                        "'{n1}' {off1:+.3} mm along its axis, '{n2}' {off2:+.3} mm along its axis"
+                                    );
+                                    if gap > APEX_TOL_MM {
+                                        fail.push(format!("bevel apex {n1}<->{n2}: the pitch-cone apexes are {gap:.3} mm apart (limit {APEX_TOL_MM} mm; from the axes' intersection: {offs}) -- the cones do not roll on each other -- Hint: slide the gear that is off along its axis until its apex sits at the axes' intersection (BOSL2: place both with anchor=\"apex\" there)"));
+                                    } else {
+                                        notes.push(format!("OK: bevel apex {n1}<->{n2} apexes {gap:.3} mm apart ({offs})"));
+                                    }
+                                }
+                                (Err(why), _) => notes.push(format!(
+                                    "NOT CHECKED: pitch-cone apex of '{n1}' -- {why}"
+                                )),
+                                (_, Err(why)) => notes.push(format!(
+                                    "NOT CHECKED: pitch-cone apex of '{n2}' -- {why}"
+                                )),
+                            }
+                        } else {
+                            notes.push(format!("NOT CHECKED: pitch-cone apex {n1}<->{n2} -- a gear's axis was not measured from a single STL"));
+                        }
+                    } else {
+                        notes.push(format!("NOT CHECKED: pitch-cone apex {n1}<->{n2} -- declare \"bevel_ref\": {{part: \"bevel_gear(...)\"}} with every gear parameter the part was made with"));
+                    }
                 }
                 continue;
             }
@@ -1537,6 +1801,76 @@ mod tests {
             [3, 4, 7],
         ];
         Mesh { vertices, faces }
+    }
+
+    fn cone_mesh(axis: [f64; 3], shift: f64) -> Mesh {
+        // Two coaxial rings on a linear cone flank, enough to identify its apex.
+        let u = if axis[0].abs() > 0.5 {
+            [0.0, 1.0, 0.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let v = cross(axis, u);
+        let mut vertices = Vec::new();
+        for (t, r) in [(1.0, 0.5), (2.0, 2.0), (3.0, 3.0)] {
+            let center = scale(axis, t + shift);
+            for i in 0..16 {
+                let a = i as f64 * std::f64::consts::TAU / 16.0;
+                vertices.push(add(
+                    center,
+                    add(scale(u, r * a.cos()), scale(v, r * a.sin())),
+                ));
+            }
+        }
+        let mut faces = Vec::new();
+        for i in 0..16 {
+            let j = (i + 1) % 16;
+            faces.push([i as u32, j as u32, (j + 16) as u32]);
+            faces.push([i as u32, (j + 16) as u32, (i + 16) as u32]);
+        }
+        Mesh { vertices, faces }
+    }
+
+    #[test]
+    fn bevel_tip_lines_register_apex_and_reject_wrong_reference_size() {
+        let a = GearAxis {
+            point: [0.0; 3],
+            dir: [0.0, 0.0, 1.0],
+            teeth: 12.0,
+            measured: true,
+            part: 0,
+        };
+        let ma = cone_mesh(a.dir, 0.0);
+        let aa = bevel_apex(a, &ma, &ma).unwrap();
+        let coincident = cone_mesh(a.dir, 0.0);
+        let ab = bevel_apex(a, &coincident, &ma).unwrap();
+        assert!(norm(sub(aa, ab)) < 1e-9);
+        let slid = cone_mesh(a.dir, 1.0);
+        let gap = norm(sub(aa, bevel_apex(a, &slid, &ma).unwrap()));
+        assert!((gap - 1.0).abs() < 1e-9);
+        let wrong = cone_mesh(a.dir, 0.0);
+        let wrong_ref = Mesh {
+            vertices: wrong.vertices.iter().map(|p| scale(*p, 1.2)).collect(),
+            faces: wrong.faces.clone(),
+        };
+        assert!(
+            bevel_apex(a, &ma, &wrong_ref)
+                .unwrap_err()
+                .contains("not the same gear parameters")
+        );
+    }
+
+    #[test]
+    fn bevel_ref_anchor_orient_is_usage_error() {
+        assert!(valid_bevel_ref(Some("bevel_gear(teeth=12, mod=2)")));
+        assert!(!valid_bevel_ref(Some(
+            "bevel_gear(teeth=12, anchor=CENTER)"
+        )));
+        assert!(!valid_bevel_ref(Some("bevel_gear(teeth=12, orient=RIGHT)")));
+        assert_eq!(
+            bevel_ref_usage("b1", "b2"),
+            "gear_mesh b1<->b2: \"bevel_ref\" must map both parts to a bevel_gear(...) call string without anchor/orient (the check adds anchor=\"apex\")"
+        );
     }
 
     fn hollow_box(
