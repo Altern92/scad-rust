@@ -1596,7 +1596,9 @@ fn read_svg_dims(path: &Path) -> Result<BTreeMap<String, String>, String> {
 }
 
 fn read_dxf_dims(path: &Path) -> Result<BTreeMap<String, String>, String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = decode_dxf_text(&bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let mut out = BTreeMap::new();
     let mut i = 0;
@@ -1626,6 +1628,49 @@ fn read_dxf_dims(path: &Path) -> Result<BTreeMap<String, String>, String> {
         }
     }
     Ok(out)
+}
+
+fn decode_dxf_text(bytes: &[u8]) -> Result<String, String> {
+    const BINARY_SIGNATURE: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0";
+    if bytes.starts_with(BINARY_SIGNATURE) {
+        return Err("binary DXF is not supported".into());
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Ok(text.to_owned());
+    }
+
+    // DXF group codes and the $DWGCODEPAGE header value are ASCII, even when
+    // text entities use a legacy single-byte encoding.
+    let lines = bytes.split(|&b| b == b'\n').map(|line| {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let start = line.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(line.len());
+        let end = line.iter().rposition(|b| !b.is_ascii_whitespace()).map_or(start, |i| i + 1);
+        &line[start..end]
+    }).collect::<Vec<_>>();
+    let codepage = lines.windows(4).find_map(|window| {
+        (window[0] == b"9" && window[1] == b"$DWGCODEPAGE" && window[2] == b"3")
+            .then(|| std::str::from_utf8(window[3]).ok())
+            .flatten()
+    });
+    match codepage.map(str::to_ascii_uppercase).as_deref() {
+        Some("UTF-8") | None => Err("DXF text is not valid UTF-8 and has no supported $DWGCODEPAGE".into()),
+        Some("ANSI_1252") => Ok(decode_windows_1252(bytes)),
+        Some(other) => Err(format!("unsupported DXF $DWGCODEPAGE {other:?}")),
+    }
+}
+
+fn decode_windows_1252(bytes: &[u8]) -> String {
+    const C1: [char; 32] = [
+        '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}',
+        '\u{17d}', '\u{8f}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}',
+        '\u{2022}', '\u{2013}', '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}',
+        '\u{153}', '\u{9d}', '\u{17e}', '\u{178}',
+    ];
+    bytes.iter().map(|&byte| match byte {
+        0x80..=0x9f => C1[(byte - 0x80) as usize],
+        _ => char::from(byte),
+    }).collect()
 }
 
 fn projected(mesh: &scad_mesh::Mesh, h: usize, v: usize) -> MultiPolygon<f64> {
@@ -2614,9 +2659,35 @@ fn section_runs(
 #[cfg(test)]
 mod tests {
     use super::{
-        HoleDecl, check_drawing_stackup, csv_cell, dimension_labels, gate_basic_dims,
-        measure_hole_dimensions, rendered_dimensions, run,
+        HoleDecl, check_drawing_stackup, csv_cell, decode_dxf_text, dimension_labels,
+        gate_basic_dims, measure_hole_dimensions, read_dxf_dims, rendered_dimensions, run,
     };
+
+    #[test]
+    fn legacy_ansi_1252_dxf_decodes_dimension_text_without_loss() {
+        let mut dxf = b"0\nSECTION\n2\nHEADER\n9\n$DWGCODEPAGE\n3\nANSI_1252\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\nDIM_H1_D\n1\n".to_vec();
+        dxf.push(0xd8); // Ø in the declared Windows-1252 code page.
+        dxf.extend_from_slice(b"5.00\n0\nENDSEC\n");
+        let root = std::env::temp_dir().join(format!(
+            "scad-drawing-codepage-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        assert!(fs::create_dir_all(&root).is_ok());
+        let path = root.join("part.dxf");
+        assert!(fs::write(&path, dxf).is_ok());
+        let dimensions = read_dxf_dims(&path).expect("read Windows-1252 DXF");
+        assert_eq!(dimensions.get("H1_D").map(String::as_str), Some("Ø5.00"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn dxf_decoder_rejects_undeclared_legacy_bytes_and_binary_dxf() {
+        assert!(decode_dxf_text(b"0\nSECTION\n\xff").is_err());
+        assert!(decode_dxf_text(b"AutoCAD Binary DXF\r\n\x1a\0payload").is_err());
+    }
     use scad_core::Verdict;
     use std::{
         fs,

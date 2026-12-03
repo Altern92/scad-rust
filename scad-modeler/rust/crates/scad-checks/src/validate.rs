@@ -4,7 +4,7 @@ use crate::{
     check_connectivity, check_features, check_fits, check_joint_graph, check_limits,
     check_param_context, check_plan, check_proportions, check_relations, check_sensitivity,
     check_service_envelope, check_silhouette, check_stackup, check_topology, collisions,
-    dimensions, env_gate, intake, margin_provenance, metal_dfm, metal_strength, printability,
+    dimensions, env_gate, intake, margin_provenance, metal_dfm, metal_strength,
     receipt_sign, scad_lint, scad_render::Scratch, strength, subfeature_overlap, validation_log,
 };
 use regex::Regex;
@@ -800,11 +800,14 @@ impl Validation<'_> {
             metal_dfm::run_with_artifacts(&project.join("dfm.json"), &self.build, Some(stls)),
             Status::Inconclusive,
         );
-        self.check(
-            "fea",
-            crate::fea::run_positioned(project, &self.build, &project.join("fea.json"), Some(stls)),
-            Status::Inconclusive,
-        );
+        let fea_manifest = project.join("fea.json");
+        if fea_manifest.is_file() {
+            self.check(
+                "fea",
+                crate::fea::run_positioned(project, &self.build, &fea_manifest, Some(stls)),
+                Status::Inconclusive,
+            );
+        }
         if project.join("drawing.json").is_file() {
             self.check(
                 "drawing",
@@ -839,34 +842,17 @@ impl Validation<'_> {
 
     fn advisories(&mut self, stls: &[PathBuf]) {
         let project = self.project;
-        let printable_meshes = stls
+        let has_printable_parts = stls
             .iter()
-            .filter(|mesh| mesh.file_name().is_none_or(|name| name != "assembly.stl"));
-        let checked_printability = printable_meshes.clone().next().is_some();
-        for mesh in printable_meshes {
-            self.absorb(
-                printability::run_with_assets(
-                    mesh,
-                    [0.0, 0.0, 1.0],
-                    45.0,
-                    0.4,
-                    None,
-                    1500,
-                    0.05,
-                    printability::PrintabilityOptions::default(),
-                    Some(&self.meshes),
-                ),
-                Status::Advisory,
-            );
-        }
+            .any(|mesh| mesh.file_name().is_none_or(|name| name != "assembly.stl"));
         self.announce(
             "printability",
-            if checked_printability {
+            if has_printable_parts {
                 Status::Advisory
             } else {
                 Status::Skip
             },
-            "see the per-part printability findings",
+            "run scad-check check-printability --stl <stl> for per-part findings",
         );
         self.declared("intake", "design_manifest.json", |manifest| {
             intake::run(Some(manifest), project)

@@ -22,6 +22,7 @@ struct Attachment {
     point: Point,
     feature: String,
     min_material: Option<f64>,
+    tolerance: f64,
 }
 
 fn number(value: &Value) -> Option<f64> {
@@ -106,12 +107,18 @@ fn read_attachments(path: &Path) -> Result<Vec<Attachment>, String> {
                 .get("min_material_mm")
                 .and_then(number)
                 .filter(|value| *value != 0.0);
+            let tolerance = fields
+                .get("tol_mm")
+                .and_then(number)
+                .filter(|value| value.is_finite() && *value != 0.0)
+                .unwrap_or_else(|| min_material.unwrap_or(0.0).max(5.0));
             Ok(Attachment {
                 name,
                 part,
                 point,
                 feature,
                 min_material,
+                tolerance,
             })
         })
         .collect()
@@ -130,6 +137,33 @@ fn solid_ring(mesh: &Containment, [x, y, z]: Point, radius: f64) -> usize {
         })
         .filter(|&point| mesh.contains(point))
         .count()
+}
+
+fn is_locally_plain(mesh: &Containment, point: Point, tolerance: f64) -> bool {
+    const GRID: usize = 11;
+    let coordinates = |index: usize| [index / (GRID * GRID), index / GRID % GRID, index % GRID];
+    let mut bounds = [(GRID, 0); 3];
+    let mut solid = [false; GRID * GRID * GRID];
+    for (index, present) in solid.iter_mut().enumerate() {
+        let location = coordinates(index);
+        let sample = std::array::from_fn(|axis| {
+            point[axis] + (location[axis] as f64 / 5.0 - 1.0) * tolerance + 0.0137
+        });
+        *present = mesh.contains(sample);
+        if *present {
+            for (bound, coordinate) in bounds.iter_mut().zip(location) {
+                *bound = (bound.0.min(coordinate), bound.1.max(coordinate));
+            }
+        }
+    }
+    bounds[0].0 < GRID
+        && solid.iter().enumerate().all(|(index, present)| {
+            *present
+                || coordinates(index)
+                    .into_iter()
+                    .zip(bounds)
+                    .any(|(i, (lo, hi))| i < lo || i > hi)
+        })
 }
 
 // A plain cuboid remains a plain cuboid after rotation, even though its axis
@@ -280,20 +314,30 @@ pub(crate) fn run_with_assets(
         if let Some((volume, bbox)) = bare {
             detail.push_str(&format!("; but {name} is a bare block ({volume:.0} of {bbox:.0} mm3 bounding box): no boss, hole or flange anywhere -- Hint: model the attachment feature the fastener goes through"));
         }
+        let no_feature =
+            inside && bare.is_none() && is_locally_plain(index, entry.point, entry.tolerance);
+        if no_feature {
+            let tolerance = crate::scad_render::significant(entry.tolerance, 6);
+            detail.push_str(&format!("; but only plain block material within {tolerance} mm of the point: no boss, hole or flange there (the part's feature is elsewhere) -- Hint: move the declared point onto the feature, model the feature at the point, or raise tol_mm if the feature is larger than that"));
+        }
+        let too_thin = ring.is_some_and(|solid| solid < 9);
         let point = format!("{:?}", entry.point);
         let status = if !inside {
             failures.push(format!("  - {} ({name}): no material at {point} -- the attachment feature is missing, was removed, or has drifted. A fastener cannot go through air.", entry.name));
             "FAIL"
-        } else if bare.is_some() || ring.is_some_and(|solid| solid < 9) {
-            let solid = ring.map_or_else(|| "None".to_owned(), |count| count.to_string());
+        } else if too_thin {
+            let solid = ring.unwrap_or_default();
             failures.push(format!("  - {} ({name}): material at {point} is too thin (ring only {solid} solid samples) -- likely a sliver, not a usable boss.", entry.name));
+            "FAIL"
+        } else if bare.is_some() || no_feature {
+            failures.push(format!("  - {} ({name}): material at {point} but no attachment feature there (see above).", entry.name));
             "FAIL"
         } else {
             "PASS"
         };
         let hint = if !inside {
             " -- Hint: model the missing feature in the part, or correct the declared point in attachments.json (wrong coordinate system?)"
-        } else if status == "FAIL" {
+        } else if too_thin {
             " -- Hint: thicken the boss around the point, or lower min_material in attachments.json if the smaller ring is really enough"
         } else {
             ""

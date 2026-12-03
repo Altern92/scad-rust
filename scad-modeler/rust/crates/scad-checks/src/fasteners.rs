@@ -13,7 +13,7 @@ const CROSS_MARGIN: f64 = 0.5;
 pub const EXIT_MAP: ExitMap = ExitMap {
     pass: 0,
     fail: 3,
-    degraded: None,
+    degraded: Some(2),
     usage: 4,
     extra: &[("unknown insert", 4), ("unknown into_material", 4)],
 };
@@ -24,6 +24,9 @@ fn usage(message: impl Into<String>) -> Outcome {
 }
 fn extra_error(reason: &'static str, message: String) -> Outcome {
     Outcome::new(Verdict::Inconclusive(reason.into()), Vec::new()).with_stderr(vec![message])
+}
+fn unverified_geometry(message: impl Into<String>) -> Outcome {
+    Outcome::new(Verdict::Degraded("geometry".into()), Vec::new()).with_stderr(vec![message.into()])
 }
 fn python_repr(value: &Value) -> String {
     match value {
@@ -1272,20 +1275,20 @@ pub fn run(project: &Path, fasteners_path: &Path, stls: &[PathBuf]) -> Outcome {
         }
         match render(project, &names, "build/positioned", None) {
             Ok(v) => paths.extend(v),
-            Err(e) => return usage(e),
+            Err(e) => return unverified_geometry(e),
         }
     }
     paths.sort();
     paths.dedup();
     if paths.is_empty() || fs.is_empty() {
-        return usage("no positioned STLs or no fasteners -- nothing checked");
+        return unverified_geometry("no positioned STLs or no fasteners -- nothing checked");
     }
     if !purchased.is_empty() {
         let names = purchased.keys().cloned().collect::<Vec<_>>();
         let defs = Value::Object(purchased.clone());
         match render(project, &names, "build/purchased", Some(&defs)) {
             Ok(v) => paths.extend(v),
-            Err(e) => return usage(e),
+            Err(e) => return unverified_geometry(e),
         }
     }
     let mut meshes = Vec::new();
@@ -1295,7 +1298,7 @@ pub fn run(project: &Path, fasteners_path: &Path, stls: &[PathBuf]) -> Outcome {
             Err(e) => return usage(format!("cannot load {}: {e}", p.display())),
         };
         if leaky(&mesh) {
-            return usage(format!(
+            return unverified_geometry(format!(
                 "not watertight, screw paths cannot be tested: {} -- re-export closed meshes",
                 p.file_stem().and_then(|x| x.to_str()).unwrap_or("?")
             ));

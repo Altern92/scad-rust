@@ -302,7 +302,7 @@ if (MODE != "part" || PART == "block") translate([12, 0, 0]) block();
 }
 
 #[test]
-fn validate_shares_the_bore_and_printability_spatial_index() {
+fn validate_shares_the_mesh_index_and_keeps_printability_advisory() {
     let Some(openscad) = env::var_os("OPENSCAD") else {
         return;
     };
@@ -345,7 +345,11 @@ difference() {
         output.contains("CHECK_RESULT bore_reachability=PASS"),
         "{output}"
     );
-    assert!(output.contains("CHECK_RESULT printability="), "{output}");
+    assert!(
+        output.contains("CHECK_RESULT printability=ADVISORY"),
+        "{output}"
+    );
+    assert!(!output.contains("Build volume: part "), "{output}");
     let stats = output
         .lines()
         .find(|line| line.starts_with("GEOMETRY_STATS "))
@@ -446,6 +450,7 @@ fn native_validation_renders_checks_and_preserves_a_signed_project_receipt() {
     ] {
         assert!(stdout.contains(line), "missing {line}: {stdout}");
     }
+    assert!(!stdout.contains("CHECK_RESULT fea="), "{stdout}");
     assert!(project.0.join("build/test.part.stl").is_file());
     let original = project.read_receipt();
     assert_eq!(original["schema"], 2);

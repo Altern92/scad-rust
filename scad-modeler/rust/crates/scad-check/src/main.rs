@@ -219,9 +219,12 @@ enum Command {
         stls: Vec<PathBuf>,
     },
     /// Measure overlap between sub-features exported before union.
+    ///
+    /// A mounted feature once overlapped an unrelated motor cradle by 419 mm^3.
+    /// Export each named sub-feature separately to measure their overlap before union hides it.
     CheckSubfeatureOverlap {
         stls: Vec<PathBuf>,
-        #[arg(long, default_value_t = 0.5, allow_negative_numbers = true)]
+        #[arg(long, default_value_t = 0.5, allow_negative_numbers = true, help = "Fail above this overlap volume (default 0.5 mm^3)")]
         max_overlap_mm3: f64,
         #[arg(long)]
         exempt: Option<PathBuf>,
