@@ -1,5 +1,6 @@
 //! Positioned fastener path, engagement, mounting, and host-hole checks.
 use scad_core::{ExitMap, Outcome, Verdict};
+use scad_mesh::boolean::intersection;
 use scad_mesh::{Containment, Mesh, Point, sampling};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -371,12 +372,10 @@ fn check_nut(
     start: Point,
     axis: Point,
     d: f64,
-    head_d: f64,
+    _head_d: f64,
     nut_at: f64,
     nut_height: f64,
 ) -> Vec<String> {
-    let nut_d = val(f, "nut_d", head_d).unwrap_or(head_d);
-    let radius = nut_d / 2.0;
     let bore = d / 2.0;
     let nut_name = text(f, "nut_part");
     let matches: Vec<_> = meshes
@@ -396,61 +395,135 @@ fn check_nut(
         .filter(|candidate| matches.first().is_none_or(|nut| nut.0 != candidate.0))
         .collect();
     let face = add(start, scale(axis, nut_at));
-    // Sample the modeled mesh surface, or a deterministic cylindrical envelope for an
-    // unmodeled nut. This catches embedded nuts while tolerating a seated face contact.
-    let mut blocked = BTreeSet::new();
-    if let Some((name, mesh, _)) = matches.first() {
-        let mut points = mesh.vertices.clone();
-        points.extend(mesh.faces.iter().map(|tri| {
-            let [a, b, c] = tri.map(|i| mesh.vertices.get(i as usize).copied().unwrap_or([0.; 3]));
-            scale(add(add(a, b), c), 1.0 / 3.0)
-        }));
-        if others
-            .iter()
-            .any(|(_, _, q)| points.iter().any(|p| q.contains(*p)))
-        {
-            blocked.insert((*name).clone());
-        }
-    } else {
-        for t in (1..=8).map(|i| nut_height * i as f64 / 9.0) {
-            for r in [
-                bore + (radius - bore) * 0.25,
-                bore + (radius - bore) * 0.5,
-                bore + (radius - bore) * 0.75,
-                bore + (radius - bore) * 0.9,
-            ] {
-                for p in ring(add(face, scale(axis, t)), axis, r) {
-                    for (name, _, q) in &others {
-                        if q.contains(p) {
-                            blocked.insert((*name).clone());
-                        }
-                    }
-                }
+    // The catalog's standard metric nut across-flats values; explicit nut_d remains
+    // the caller override. 0.01 mm³ is the volume tolerance for Boolean noise/contact.
+    let af = val(f, "nut_d", nut_af(d)).unwrap_or_else(|_| nut_af(d));
+    let nut = hex_prism(face, axis, af, nut_height, bore);
+    let mut overlaps = Vec::new();
+    for (name, mesh, _) in &others {
+        if let Ok(overlap) = intersection(mesh, &nut) {
+            let volume = overlap.metrics().volume.abs();
+            if volume > 0.01 {
+                overlaps.push(format!("{name} ({volume:.2} mm³)"));
             }
         }
     }
-    if !blocked.is_empty() {
+    if !overlaps.is_empty() {
         errors.push(format!(
-            "nut blocked by {} at nut_at {nut_at:.1} mm -- Hint: move the nut onto the bearing face or provide a nut pocket",
-            blocked.into_iter().collect::<Vec<_>>().join(", ")
+            "nut overlaps part material: {} (nut_at {nut_at:.1} mm, nut_h {nut_height:.1} mm) -- Hint: clear the measured overlap from {} by moving the nut or adding a nut pocket",
+            overlaps.join(", "), overlaps.join(", ")
         ));
     }
-    let bearing_samples = [0.25, 0.5, 0.75, 0.9].into_iter().flat_map(|fraction| {
-        ring(
-            add(face, scale(axis, -0.05)),
-            axis,
-            bore + fraction * (radius - bore),
-        )
-    });
-    if !others
+    // Uniform annular samples approximate bearing area. A seat is present when at
+    // least half land in material within 0.2 mm behind the bearing face.
+    let bearing: Vec<_> = (0..5)
+        .flat_map(|ri| {
+            (0..24).map(move |ai| {
+                let r = bore + (af / 2.0 - bore) * (ri as f64 + 0.5) / 5.0;
+                let angle = std::f64::consts::TAU * ai as f64 / 24.0;
+                let basis = if axis[2].abs() < 0.9 {
+                    [0., 0., 1.]
+                } else {
+                    [1., 0., 0.]
+                };
+                let u = normalized(cross(axis, basis));
+                let v = cross(axis, u);
+                add(
+                    add(add(face, scale(axis, -0.05)), scale(u, r * angle.cos())),
+                    scale(v, r * angle.sin()),
+                )
+            })
+        })
+        .collect();
+    let coverage: Vec<_> = others
         .iter()
-        .any(|(_, _, q)| bearing_samples.clone().any(|p| q.contains(p)))
-    {
+        .map(|(name, _, q)| {
+            let count = bearing.iter().filter(|p| q.contains(**p)).count();
+            (name, count)
+        })
+        .collect();
+    let best = coverage.iter().map(|(_, count)| *count).max().unwrap_or(0);
+    if best * 2 < bearing.len() {
+        let candidates = others
+            .iter()
+            .map(|(name, _, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let percent = best * 100 / bearing.len();
         errors.push(format!(
-            "nut seats on nothing at nut_at {nut_at:.1} mm: no part within 0.05 mm under the bearing face -- Hint: move the nut onto the clamped part or add a positioned washer"
+            "nut has no seat on {candidates}: support {percent}% (<50%) within 0.2 mm at nut_at {nut_at:.1} mm, nut_h {nut_height:.1} mm -- Hint: add bearing area to {candidates} (at least 50%, within 0.2 mm)"
         ));
     }
     errors
+}
+
+fn nut_af(d: f64) -> f64 {
+    const TABLE: &[(f64, f64)] = &[
+        (3., 5.5),
+        (4., 7.),
+        (5., 8.),
+        (6., 10.),
+        (8., 13.),
+        (10., 17.),
+        (12., 19.),
+        (14., 22.),
+        (16., 24.),
+        (18., 27.),
+        (20., 30.),
+        (22., 32.),
+        (24., 36.),
+    ];
+    TABLE
+        .iter()
+        .find(|(size, _)| (*size - d).abs() < 1e-6)
+        .map_or(1.8 * d, |(_, af)| *af)
+}
+
+fn hex_prism(face: Point, axis: Point, af: f64, height: f64, bore: f64) -> Mesh {
+    let basis = if axis[2].abs() < 0.9 {
+        [0., 0., 1.]
+    } else {
+        [1., 0., 0.]
+    };
+    let u = normalized(cross(axis, basis));
+    let v = cross(axis, u);
+    let outer = af / 3.0_f64.sqrt();
+    let inner = bore.min(outer * 0.8);
+    let mut vertices = Vec::new();
+    for t in [0., height] {
+        for i in 0..6 {
+            let angle = std::f64::consts::TAU * i as f64 / 6.0;
+            vertices.push(add(
+                add(add(face, scale(axis, t)), scale(u, outer * angle.cos())),
+                scale(v, outer * angle.sin()),
+            ));
+        }
+    }
+    for t in [0., height] {
+        for i in 0..6 {
+            let angle = std::f64::consts::TAU * i as f64 / 6.0;
+            vertices.push(add(
+                add(add(face, scale(axis, t)), scale(u, inner * angle.cos())),
+                scale(v, inner * angle.sin()),
+            ));
+        }
+    }
+    let mut faces = Vec::new();
+    for i in 0..6 {
+        let j = (i + 1) % 6;
+        let (a, b, c, e) = (i as u32, j as u32, (j + 6) as u32, (i + 6) as u32);
+        faces.extend([[a, b, c], [a, c, e]]);
+        let (ia, ib, ic, id) = (12 + i as u32, 12 + j as u32, 18 + j as u32, 18 + i as u32);
+        faces.extend([
+            [ia, ic, ib],
+            [ia, id, ic],
+            [a, ia, ib],
+            [a, ib, b],
+            [a + 6, b + 6, ic],
+            [a + 6, ic, id],
+        ]);
+    }
+    Mesh { vertices, faces }
 }
 
 fn nut_dimensions(f: &Value) -> Result<Option<(f64, f64)>, String> {
@@ -1317,7 +1390,11 @@ mod tests {
             8.,
         );
         assert!(
-            errors.iter().any(|e| e.contains("nut blocked by block")),
+            errors
+                .iter()
+                .any(|e| e.contains("nut overlaps part material")
+                    && e.contains("block")
+                    && e.contains("mm³")),
             "{errors:?}"
         );
         assert!(
@@ -1337,7 +1414,7 @@ mod tests {
             8.,
         );
         assert!(
-            errors.iter().any(|e| e.contains("nut seats on nothing")),
+            errors.iter().any(|e| e.contains("nut has no seat")),
             "{errors:?}"
         );
 
@@ -1377,6 +1454,70 @@ mod tests {
         assert!(
             !errors.iter().any(|e| e.contains("seats on nothing")),
             "seat part must be detected with modeled nut excluded: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn nut_inside_part_material_fails_with_part_and_measurements() {
+        let fastener = json!({"name":"M10 bolt", "d":10, "nut_d":17, "nut_at":20, "nut_h":8});
+        let part = positioned("housing", cube([-12., -12., -15.], [12., 12., -8.]));
+        let errors = check_nut(
+            &fastener,
+            &[part],
+            [0., 0., 10.],
+            [0., 0., -1.],
+            10.,
+            16.,
+            20.,
+            8.,
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("housing") && e.contains("overlap") && e.contains("mm³")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn nut_without_half_bearing_area_fails_but_supported_pocket_passes() {
+        let fastener = json!({"name":"M10 bolt", "d":10, "nut_d":17, "nut_at":20, "nut_h":8});
+        // A narrow post touches the bearing plane but supports less than half its area.
+        let post = positioned("post", cube([-2., -2., -10.05], [2., 2., -9.95]));
+        let errors = check_nut(
+            &fastener,
+            &[post],
+            [0., 0., 10.],
+            [0., 0., -1.],
+            10.,
+            16.,
+            20.,
+            8.,
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("nut has no seat") && e.contains("post") && e.contains("50%")),
+            "{errors:?}"
+        );
+
+        // Material below the bearing face supports the whole nut; the nut volume itself is clear.
+        let seat = positioned("seat", cube([-12., -12., -10.0], [12., 12., -9.8]));
+        let errors = check_nut(
+            &fastener,
+            &[seat],
+            [0., 0., 10.],
+            [0., 0., -1.],
+            10.,
+            16.,
+            20.,
+            8.,
+        );
+        assert!(
+            !errors
+                .iter()
+                .any(|e| e.contains("nut has no seat") || e.contains("nut overlaps")),
+            "{errors:?}"
         );
     }
 }
