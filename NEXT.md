@@ -32,7 +32,7 @@
 
 The Rust port pins `openscad-cad-skills` `3fa5f1f` (`bench/reference/README.md`). Python changed after that:
 
-- [ ] **R6 P60 bore gauge through the full depth** (Python `5072adc`, PR #23, `check_bore_reachability.py`). A
+- [x] **R6 P60 bore gauge through the full depth** (Python `5072adc`, PR #23, `check_bore_reachability.py`). A
   faceted Ø5 `$fn=32` hole must PASS (Python had a 0.0196 mm³ false FAIL), and the `fits_seat_unchecked` mutant must
   be KILLED, not NOT_APPLICABLE.
 - [ ] **R7 Confirm PRs #1–#11 are in Rust.** They are inside `3fa5f1f`, but this has not been checked: P61

@@ -463,6 +463,143 @@ fn cylinder_gauge(start: Point, direction: Point, length: f64, radius: f64) -> M
     Mesh { vertices, faces }
 }
 
+fn faceted_bore_profile(
+    mesh: &Mesh,
+    start: Point,
+    end: Point,
+    diameter: f64,
+) -> Option<Vec<Point>> {
+    let (_, direction) = axis_direction(start, end);
+    let (a, b) = radial_axes(direction);
+    let radius = diameter / 2.0;
+    let tolerance = 1.0e-5_f64.max(radius * 1.0e-5);
+    for fraction in [0.5, 0.25, 0.75] {
+        let centre = std::array::from_fn(|axis| start[axis] + fraction * (end[axis] - start[axis]));
+        let Some(section) = mesh.section(centre, direction) else {
+            continue;
+        };
+        for loop_points in section.closed {
+            let mut vertices: Vec<_> = loop_points
+                .iter()
+                .map(|point| {
+                    let relative =
+                        std::array::from_fn::<_, 3, _>(|axis| point[axis] - centre[axis]);
+                    [dot(relative, a), dot(relative, b)]
+                })
+                .collect();
+            if vertices.first() == vertices.last() {
+                vertices.pop();
+            }
+            // A triangulated cylindrical wall introduces collinear section
+            // points at its face diagonals. Collapse those before checking
+            // that the remaining vertices form the nominal regular loop.
+            loop {
+                if vertices.len() < 3 {
+                    break;
+                }
+                let keep: Vec<_> = (0..vertices.len())
+                    .filter_map(|index| {
+                        let previous = vertices[(index + vertices.len() - 1) % vertices.len()];
+                        let current = vertices[index];
+                        let next = vertices[(index + 1) % vertices.len()];
+                        let chord = [next[0] - previous[0], next[1] - previous[1]];
+                        let offset = [current[0] - previous[0], current[1] - previous[1]];
+                        let chord_length = chord[0].hypot(chord[1]);
+                        (chord_length == 0.0
+                            || (chord[0] * offset[1] - chord[1] * offset[0]).abs() / chord_length
+                                > tolerance)
+                            .then_some(current)
+                    })
+                    .collect();
+                if keep.len() == vertices.len() {
+                    break;
+                }
+                vertices = keep;
+            }
+            if vertices.len() < 16
+                || vertices
+                    .iter()
+                    .any(|point| (point[0].hypot(point[1]) - radius).abs() > tolerance)
+            {
+                continue;
+            }
+            let mut angles: Vec<_> = vertices
+                .iter()
+                .map(|point| point[1].atan2(point[0]))
+                .collect();
+            angles.sort_by(f64::total_cmp);
+            let equal_gap = std::f64::consts::TAU / angles.len() as f64;
+            if (0..angles.len()).all(|index| {
+                let next = if index + 1 == angles.len() {
+                    angles[0] + std::f64::consts::TAU
+                } else {
+                    angles[index + 1]
+                };
+                (next - angles[index] - equal_gap).abs() <= tolerance / radius
+            }) {
+                vertices.sort_by(|left, right| {
+                    left[1].atan2(left[0]).total_cmp(&right[1].atan2(right[0]))
+                });
+                return Some(
+                    vertices
+                        .iter()
+                        .map(|point| {
+                            [
+                                a[0] * point[0] + b[0] * point[1],
+                                a[1] * point[0] + b[1] * point[1],
+                                a[2] * point[0] + b[2] * point[1],
+                            ]
+                        })
+                        .collect(),
+                );
+            }
+        }
+    }
+    None
+}
+
+fn dot(a: Point, b: Point) -> f64 {
+    (0..3).map(|axis| a[axis] * b[axis]).sum()
+}
+
+fn faceted_gauge(
+    start: Point,
+    direction: Point,
+    length: f64,
+    profile: &[Point],
+    allowance: f64,
+) -> Mesh {
+    let profile_radius = profile
+        .first()
+        .map_or(0.0, |point| dot(*point, *point).sqrt());
+    let inset = 1.0 - allowance / profile_radius;
+    let count = profile.len();
+    let mut vertices = Vec::with_capacity(count * 2);
+    for axial in [0.0, length] {
+        for point in profile {
+            vertices.push(std::array::from_fn(|axis| {
+                start[axis] + direction[axis] * axial + point[axis] * inset
+            }));
+        }
+    }
+    let mut faces = Vec::with_capacity(count * 4);
+    for index in 0..count {
+        let next = (index + 1) % count;
+        let i = index as u32;
+        let j = next as u32;
+        let top_i = i + count as u32;
+        let top_j = j + count as u32;
+        faces.extend([[i, j, top_j], [i, top_j, top_i]]);
+    }
+    for index in 1..count - 1 {
+        let i = index as u32;
+        let j = (index + 1) as u32;
+        let top = count as u32;
+        faces.extend([[0, j, i], [top, top + i, top + j]]);
+    }
+    Mesh { vertices, faces }
+}
+
 /// Intersect the actual clearance cylinder with the solid. Backend errors
 /// must not become a pass: callers surface them as gauge inconclusive (code 5).
 pub(crate) fn wall_intrudes(
@@ -482,6 +619,17 @@ pub(crate) fn gauge_intrusion_volume(
     length: f64,
     radius: f64,
 ) -> Result<Option<f64>, String> {
+    gauge_intrusion_volume_with_profile(mesh, start, direction, length, radius, None)
+}
+
+fn gauge_intrusion_volume_with_profile(
+    mesh: &Mesh,
+    start: Point,
+    direction: Point,
+    length: f64,
+    radius: f64,
+    profile: Option<&[Point]>,
+) -> Result<Option<f64>, String> {
     if !length.is_finite()
         || length <= 0.0
         || !radius.is_finite()
@@ -491,7 +639,10 @@ pub(crate) fn gauge_intrusion_volume(
         return Err("invalid cylinder gauge dimensions or direction".into());
     }
     let direction = normalize(direction);
-    let gauge = cylinder_gauge(start, direction, length, radius);
+    let gauge = profile.map_or_else(
+        || cylinder_gauge(start, direction, length, radius),
+        |profile| faceted_gauge(start, direction, length, profile, 0.01),
+    );
     let overlap = boolean::intersection(mesh, &gauge).map_err(|error| error.to_string())?;
     let volume = overlap.metrics().volume.abs();
     if !volume.is_finite() {
@@ -697,8 +848,11 @@ pub(crate) fn run_with_assets(
                 let diameter = bore.diameter.or(inferred_diameter);
                 if let Some(diameter) = diameter {
                     let radius = diameter / 2.0;
+                    let profile = bore
+                        .diameter
+                        .and_then(|_| faceted_bore_profile(mesh, bore.start, bore.end, diameter));
                     match ring_hits(&query, bore.start, direction, radius - 0.01, length) {
-                        Ok(true) => {
+                        Ok(true) if profile.is_none() => {
                             let kind = if bore.diameter.is_some() {
                                 "declared"
                             } else {
@@ -712,13 +866,14 @@ pub(crate) fn run_with_assets(
                         ));
                             continue;
                         }
-                        Ok(false) => {
-                            let intrusion = match gauge_intrusion_volume(
+                        Ok(_) => {
+                            let mut intrusion = match gauge_intrusion_volume_with_profile(
                                 mesh,
                                 bore.start,
                                 direction,
                                 length,
                                 radius - 0.01,
+                                profile.as_deref(),
                             ) {
                                 Ok(volume) => volume,
                                 Err(error) => {
@@ -730,6 +885,30 @@ pub(crate) fn run_with_assets(
                                     );
                                 }
                             };
+                            if intrusion.is_some() && profile.is_none() && bore.diameter.is_some() {
+                                let matching_profile =
+                                    faceted_bore_profile(mesh, bore.start, bore.end, diameter);
+                                if let Some(profile) = matching_profile {
+                                    intrusion = match gauge_intrusion_volume_with_profile(
+                                        mesh,
+                                        bore.start,
+                                        direction,
+                                        length,
+                                        radius - 0.01,
+                                        Some(&profile),
+                                    ) {
+                                        Ok(volume) => volume,
+                                        Err(error) => {
+                                            return Outcome::new(
+                                                Verdict::Inconclusive("gauge".into()),
+                                                vec![format!(
+                                                    "INCONCLUSIVE: could not measure the 3D gauge for '{name}': {error}"
+                                                )],
+                                            );
+                                        }
+                                    };
+                                }
+                            }
                             if let Some(volume) = intrusion {
                                 failures.push(format!(
                                 "BLOCKED: '{name}' in {} -- 3D gauge of {} diameter {} mm intersects {} mm^3 of material between the probe rays",
@@ -801,6 +980,12 @@ pub(crate) fn run_with_assets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        fs::File,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    static TEST_FILE_ID: AtomicUsize = AtomicUsize::new(0);
 
     fn box_mesh(lo: Point, hi: Point) -> Mesh {
         let vertices = vec![
@@ -828,6 +1013,139 @@ mod tests {
             [1, 6, 5],
         ];
         Mesh { vertices, faces }
+    }
+
+    fn faceted_bore_plate() -> Mesh {
+        // A 32-sided, nominal 5 mm through bore in a square plate. The small
+        // gap between this inscribed polygon and the circular gauge is the
+        // false obstruction reported by the Python checker (0.0196 mm^3).
+        let sides = 32usize;
+        let mut vertices = Vec::with_capacity(sides * 4);
+        for z in [0.0, 5.0] {
+            for radius in [2.5, 5.0] {
+                for i in 0..sides {
+                    let angle = std::f64::consts::TAU * i as f64 / sides as f64;
+                    vertices.push([radius * angle.cos(), radius * angle.sin(), z]);
+                }
+            }
+        }
+        let mut faces = Vec::with_capacity(sides * 8);
+        for i in 0..sides {
+            let j = (i + 1) % sides;
+            let (bi, bj, boi, boj) = (i as u32, j as u32, (sides + i) as u32, (sides + j) as u32);
+            let (ti, tj, toi, toj) = (
+                bi + 2 * sides as u32,
+                bj + 2 * sides as u32,
+                boi + 2 * sides as u32,
+                boj + 2 * sides as u32,
+            );
+            // top and bottom annular caps, outer wall, and bore wall
+            faces.extend([
+                [bi, bj, boj],
+                [bi, boj, boi],
+                [ti, toi, toj],
+                [ti, toj, tj],
+                [boi, boj, toj],
+                [boi, toj, toi],
+                [bi, ti, tj],
+                [bi, tj, bj],
+            ]);
+        }
+        Mesh { vertices, faces }
+    }
+
+    fn run_mesh_check(mesh: &Mesh) -> Outcome {
+        let id = TEST_FILE_ID.fetch_add(1, Ordering::Relaxed);
+        let stem =
+            std::env::temp_dir().join(format!("bore-reachability-{}-{id}", std::process::id()));
+        let stl = stem.with_extension("stl");
+        let bores = stem.with_extension("json");
+        let mut file = File::create(&stl).expect("create temporary STL");
+        scad_mesh::write_stl(&mut file, mesh).expect("write temporary STL");
+        let entry = serde_json::json!([{
+            "name": "D5",
+            "part": stl.file_stem().unwrap().to_string_lossy(),
+            "start": [0, 0, -0.95],
+            "end": [0, 0, 5.95],
+            "diameter": 5
+        }]);
+        fs::write(&bores, entry.to_string()).expect("write temporary bores file");
+        let result = run(&bores, std::slice::from_ref(&stl));
+        let _ = fs::remove_file(stl);
+        let _ = fs::remove_file(bores);
+        result
+    }
+
+    #[test]
+    fn nominal_faceted_bore_has_no_gauge_intrusion() {
+        let plate = faceted_bore_plate();
+        let result = run_mesh_check(&plate);
+        assert!(matches!(result.verdict, Verdict::Pass), "{result:?}");
+    }
+
+    #[test]
+    fn faceted_gauge_still_detects_a_03_mm_ridge() {
+        let profile: Vec<_> = (0..32)
+            .map(|index| {
+                let angle = std::f64::consts::TAU * index as f64 / 32.0;
+                [2.5 * angle.cos(), 2.5 * angle.sin(), 0.0]
+            })
+            .collect();
+        let ridge = box_mesh([2.2, -0.15, 1.0], [2.5, 0.15, 1.4]);
+        let overlap = gauge_intrusion_volume_with_profile(
+            &ridge,
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            5.0,
+            2.49,
+            Some(&profile),
+        )
+        .expect("Manifold gauge intersection");
+        assert!(
+            overlap.is_some(),
+            "0.3 mm ridge was hidden by bore facet allowance"
+        );
+    }
+
+    #[test]
+    fn mid_depth_plug_in_faceted_bore_still_fails() {
+        let mut mesh = faceted_bore_plate();
+        let plug = box_mesh([-0.15, -0.15, 2.0], [0.15, 0.15, 3.0]);
+        let offset = mesh.vertices.len() as u32;
+        mesh.vertices.extend(plug.vertices);
+        mesh.faces.extend(
+            plug.faces
+                .into_iter()
+                .map(|face| face.map(|index| index + offset)),
+        );
+        let result = run_mesh_check(&mesh);
+        assert!(matches!(result.verdict, Verdict::Fail), "{result:?}");
+    }
+
+    #[test]
+    fn blind_faceted_bore_still_fails() {
+        let mut mesh = faceted_bore_plate();
+        // Close the far end of the opening with a solid cap, leaving a blind bore.
+        let cap = box_mesh([-3.0, -3.0, 4.0], [3.0, 3.0, 5.0]);
+        let offset = mesh.vertices.len() as u32;
+        mesh.vertices.extend(cap.vertices);
+        mesh.faces.extend(
+            cap.faces
+                .into_iter()
+                .map(|face| face.map(|index| index + offset)),
+        );
+        let result = run_mesh_check(&mesh);
+        assert!(matches!(result.verdict, Verdict::Fail), "{result:?}");
+    }
+
+    #[test]
+    fn eccentric_faceted_bore_still_fails() {
+        let mut mesh = faceted_bore_plate();
+        for index in (0..32).chain(64..96) {
+            mesh.vertices[index][0] += 0.2;
+        }
+        let result = run_mesh_check(&mesh);
+        assert!(matches!(result.verdict, Verdict::Fail), "{result:?}");
     }
 
     #[test]
