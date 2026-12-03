@@ -1,7 +1,7 @@
 // Direct reproduction of INCIDENTS.md 2026-08-19 ("bearing bores never reached
 // the tower's true exterior surface"): a bearing tower whose bore measures the
-// right diameter (check_features.py is happy) and which is one connected
-// watertight solid (check_connectivity.py is happy) -- but the bore never
+// right diameter (check-features is happy) and which is one connected
+// watertight solid (check-connectivity is happy) -- but the bore never
 // reaches the exterior, so nothing can be inserted.
 //
 // The pocket is drilled from the +X face and stops 4mm short of the -X face:

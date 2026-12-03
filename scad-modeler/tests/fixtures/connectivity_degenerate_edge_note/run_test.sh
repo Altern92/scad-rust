@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check_connectivity.py must NAME degenerate geometry, not just count bodies.
+# check-connectivity must NAME degenerate geometry, not just count bodies.
 # A part can be one connected watertight body and still be full of sub-micron
 # slivers, and a reader who only sees "OK: 1 connected body" will believe every
 # other number reported about that part.
@@ -10,7 +10,7 @@
 set -uo pipefail
 OPENSCAD=${OPENSCAD:-openscad}
 "$OPENSCAD" --backend=Manifold --render -o part.stl part.scad >/dev/null 2>&1
-out=$(python3 "$SCAD_MODELER_SCRIPTS/check_connectivity.py" --stl part.stl --scad part.scad 2>&1)
+out=$("$SCAD_CHECK_BIN" check-connectivity --stl part.stl --scad part.scad 2>&1)
 actual=$?
 rm -f part.stl
 
@@ -39,7 +39,7 @@ difference() {
 }
 SCAD
 "$OPENSCAD" --backend=Manifold --render -o clean.stl clean.scad >/dev/null 2>&1
-clean_out=$(python3 "$SCAD_MODELER_SCRIPTS/check_connectivity.py" --stl clean.stl --scad clean.scad 2>&1)
+clean_out=$("$SCAD_CHECK_BIN" check-connectivity --stl clean.stl --scad clean.scad 2>&1)
 rm -f clean.stl clean.scad
 grep -q <<< "$clean_out" "DEGENERATE GEOMETRY" && {
     echo "a healthy mesh reported DEGENERATE GEOMETRY:" >&2

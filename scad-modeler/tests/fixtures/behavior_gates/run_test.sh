@@ -2,16 +2,24 @@
 # P23 (2026-11-18, INC-2026-11-18-01): assembly behaviour -- holds / moves / stands.
 # One project, several behavior.json variants; every gate has a failing case.
 set -uo pipefail
-B="$SCAD_MODELER_SCRIPTS/check_behavior.py"
+B="$SCAD_CHECK_BIN"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 cp assembly.scad inc.scad "$tmp/"; cd "$tmp"
 G="$OLDPWD/good.json"
 die() { echo "$1" >&2; echo "${out:-}" >&2; exit 1; }
-run() { out=$(python3 "$B" --project-dir . --behavior "$1" "${@:2}" 2>&1); rc=$?; }
-edit() { python3 - "$G" "$1" > "$tmp/v.json" <<PY
-import json, sys
-d = json.load(open(sys.argv[1])); exec(sys.argv[2]); print(json.dumps(d))
-PY
+run() { out=$("$B" check-behavior --project-dir . --behavior "$1" "${@:2}" 2>&1); rc=$?; }
+edit() {
+    case $1 in
+        'd["joints"] = [j for j in d["joints"] if j["b"] != "arm"]') sed '/"b": "arm"/d' "$G" ;;
+        'd["joints"][1]["max_gap"] = 2.5') sed 's/"max_gap": 0.3/"max_gap": 2.5/' "$G" ;;
+        'd["poses"]["A"] = [0, 45]; d["clearance"]["pairs"] = []') sed -e 's/"A": \[0, 20\]/"A": [0, 45]/' -e 's/"pairs": \[{"a": "arm", "b": "column", "min": 1.0}\]/"pairs": []/' "$G" ;;
+        'd["poses"]["A"] = [0, 30]; d["clearance"]["pairs"][0]["min"] = 50') sed -e 's/"A": \[0, 20\]/"A": [0, 30]/' -e 's/"min": 1.0/"min": 50/' "$G" ;;
+        'd["ground"]["z"] = -8') sed 's/"z": -5/"z": -8/' "$G" ;;
+        'd["ground"]["at"] = {"A": 99}') sed 's/"ground": {"z": -5/"ground": {"at": {"A": 99}, "z": -5/' "$G" ;;
+        'd["ground"]["at"] = {"A": 0}; d["ground"]["z"] = -8') sed 's/"ground": {"z": -5/"ground": {"at": {"A": 0}, "z": -8/' "$G" ;;
+        'd["joints"][0]["a"] = "nope"') sed 's/"a": "base"/"a": "nope"/' "$G" ;;
+        *) echo "unknown behavior fixture edit: $1" >&2; return 2 ;;
+    esac > "$tmp/v.json"
 }
 
 run "$G"; [ "$rc" -eq 0 ] || die "good: exit $rc, want 0"

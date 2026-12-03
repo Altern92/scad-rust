@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check_intake.py's exit code is NOT 1 for a missing manifest -- it is 2, and 3
+# check-intake's exit code is NOT 1 for a missing manifest -- it is 2, and 3
 # for a manifest that fails. That split is load-bearing: validate_scad.sh must
 # tell "Stage 0 never produced its output" (a process failure) from "the spec
 # is wrong" (a content failure). This fixture pins both numbers, and pins the
@@ -7,7 +7,7 @@
 # accident.
 set -uo pipefail
 scratch=$(mktemp -d)
-( cd "$scratch" && python3 "$SCAD_MODELER_SCRIPTS/check_intake.py" > out 2>&1 )
+( cd "$scratch" && "$SCAD_CHECK_BIN" check-intake > out 2>&1 )
 actual=$?
 out=$(cat "$scratch/out")
 rm -rf "$scratch"

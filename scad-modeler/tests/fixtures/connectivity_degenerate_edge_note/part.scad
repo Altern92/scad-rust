@@ -3,7 +3,7 @@
 //
 // Reproduction of a real part (server_rack_modular/scad/parts/frame_module.scad,
 // measured 2026-09-12): watertight, ONE connected body, every volume-based
-// check clean -- and a shortest edge of 0.000028 mm. check_printability.py read
+// check clean -- and a shortest edge of 0.000028 mm. check-printability read
 // a "0.014 mm wall" off it and reported FAIL, 30x below anything the model
 // declares. The same run on base.stl (healthy mesh, shortest edge 0.296 mm)
 // reads a min wall of 0.252 mm, which matches its geometry.

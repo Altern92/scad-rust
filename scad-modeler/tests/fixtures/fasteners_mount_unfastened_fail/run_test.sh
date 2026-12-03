@@ -5,8 +5,8 @@
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
-python3 "$here/../fasteners_mount/make_stls.py" "$t" 1 0 || exit 1
-o=$(python3 "$SCAD_MODELER_SCRIPTS/check_fasteners.py" --fasteners "$here/fasteners.json" "$t"/*.stl 2>&1); r=$?
+sh "$here/../fasteners_mount/make_stls.sh" "$t" 1 0 || exit 1
+o=$("$SCAD_CHECK_BIN" check-fasteners --fasteners "$here/fasteners.json" "$t"/*.stl 2>&1); r=$?
 [ "$r" -eq 3 ] || { echo "expected exit 3, got $r"; echo "$o"; exit 1; }
 grep -q <<< "$o" "mount leg -> plate: no declared fastener" || { echo "missing mount FAIL line"; echo "$o"; exit 1; }
 # F4: validate_scad.sh runs the same check on build/positioned without an assembly.scad

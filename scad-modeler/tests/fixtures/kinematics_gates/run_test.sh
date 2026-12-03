@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# P24 kinematics (check_behavior.py): a hinged arm has 1 DOF and its tilt echo stays under the limit
+# P24 kinematics (check-behavior): a hinged arm has 1 DOF and its tilt echo stays under the limit
 # (PASS); the same tilt over a tighter limit, a link held by one ball (3 extra DOF, named), a second pin
 # that locks the hinge, an anchor point off the parts, a two-piece body in a ball joint, typed joints
 # without "dof" all FAIL; an angle limit without a source is a usage error (exit 4).
@@ -7,7 +7,7 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 cp "$here"/*.scad "$here"/*.json "$t/"
-run() { python3 "$SCAD_MODELER_SCRIPTS/check_behavior.py" --project-dir "$t" --behavior "$1.json" 2>&1; }
+run() { "$SCAD_CHECK_BIN" check-behavior --project-dir "$t" --behavior "$1.json" 2>&1; }
 expect() {   # case exit text...
     local c=$1 want=$2; shift 2
     o=$(run "$c"); r=$?

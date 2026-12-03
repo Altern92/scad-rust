@@ -2,7 +2,7 @@
 
 Reproduction of a real project's table (steering_reduction_gearbox, 2026-09-12),
 reduced to the rows that matter. Both entries below are 'Critical' and still
-'Open', which is exactly why `check_assumptions.py` exists: a load-bearing
+'Open', which is exactly why `check-assumptions` exists: a load-bearing
 number that nobody verified reads the same as one that was.
 
 | ID | Type | Criticality | Statement | Status | Evidence |
