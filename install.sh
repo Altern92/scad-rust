@@ -61,7 +61,7 @@ cleanup() { rm -rf -- "$STAGE"; }
 trap cleanup EXIT
 for name in "${SKILLS[@]}"; do
   mkdir -p "$STAGE/$name"
-  tar --exclude='./.git' --exclude='./__pycache__' --exclude='*.pyc' \
+  tar --exclude='./.git' \
       --exclude='./rust' --exclude='./target' --exclude='./bin' \
       -cf - -C "$ROOT/$name" . | tar -xf - -C "$STAGE/$name"
 done
