@@ -20,8 +20,12 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export SCAD_MODELER_SCRIPTS="$SCRIPT_DIR/../scripts"
-SCAD_CHECK_BIN="${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-$SCRIPT_DIR/../../target}/release/scad-check}"
+SCAD_CHECK_BIN="${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-$SCRIPT_DIR/../rust/target}/release/scad-check}"
 export SCAD_CHECK_BIN
+# Fixtures call plain `openscad`; when the renderer is given only as $OPENSCAD (CI), expose it under that name.
+if [ -n "${OPENSCAD:-}" ] && [ -x "$OPENSCAD" ]; then
+    shim_dir=$(mktemp -d); ln -s "$OPENSCAD" "$shim_dir/openscad"; export PATH="$shim_dir:$PATH"
+fi
 gate_dir=$(mktemp -d)
 "$SCAD_CHECK_BIN" env-gate --project-dir "$gate_dir"
 gate_rc=$?
