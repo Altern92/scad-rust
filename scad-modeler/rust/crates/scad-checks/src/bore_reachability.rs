@@ -1024,6 +1024,49 @@ mod tests {
 
     static TEST_FILE_ID: AtomicUsize = AtomicUsize::new(0);
 
+    #[test]
+    fn geometry_helpers_pin_axis_sampling_and_python_repr() {
+        assert_eq!(
+            python_repr(&serde_json::json!(["a'b", true, null])),
+            "['a\\'b', True, None]"
+        );
+        assert_eq!(
+            sample_axis([1.0, 2.0, 3.0], [1.0, 2.0, 5.0], 1.0),
+            vec![[1.0, 2.0, 3.0], [1.0, 2.0, 4.0], [1.0, 2.0, 5.0]]
+        );
+        let (length, direction) = axis_direction([0.0, 0.0, 0.0], [2.0, 3.0, 6.0]);
+        assert!((length - 7.0).abs() < 1e-12);
+        assert_eq!(direction, [2.0 / 7.0, 3.0 / 7.0, 6.0 / 7.0]);
+        let (a, b) = radial_axes([0.9, (1.0_f64 - 0.9 * 0.9).sqrt(), 0.0]);
+        assert!((dot(a, b)).abs() < 1e-12);
+        assert!((dot(a, a).sqrt() - 1.0).abs() < 1e-12);
+        assert!(a[2] > 0.0, "the threshold case uses the y reference axis");
+    }
+
+    #[test]
+    fn sample_axis_uses_three_dimensional_euclidean_length() {
+        assert_eq!(
+            sample_axis([0.0; 3], [3.0, 4.0, 0.0], 2.0),
+            vec![[0.0, 0.0, 0.0], [1.5, 2.0, 0.0], [3.0, 4.0, 0.0]]
+        );
+    }
+
+    #[test]
+    fn parse_bores_rejects_nonpositive_and_tiny_diameters() {
+        for diameter in [0.0, 0.02] {
+            let raw = serde_json::json!([{"name":"x","part":"p","start":[0,0,0],"end":[0,0,1],"diameter":diameter}]).to_string();
+            let path = std::env::temp_dir().join(format!(
+                "bore-invalid-{}-{}.json",
+                std::process::id(),
+                TEST_FILE_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::write(&path, raw).unwrap();
+            let result = parse_bores(&path);
+            let _ = fs::remove_file(path);
+            assert!(result.is_err(), "diameter {diameter} accepted");
+        }
+    }
+
     fn box_mesh(lo: Point, hi: Point) -> Mesh {
         let vertices = vec![
             [lo[0], lo[1], lo[2]],
@@ -1143,6 +1186,63 @@ mod tests {
         assert!(
             overlap.is_some(),
             "0.3 mm ridge was hidden by bore facet allowance"
+        );
+    }
+
+    #[test]
+    fn faceted_profile_is_centered_and_preserves_a_tilted_axis() {
+        let mesh = faceted_bore_plate();
+        let profile = faceted_bore_profile(&mesh, [0.0, 0.0, 0.0], [0.0, 0.0, 5.0], 5.0).unwrap();
+        assert!(profile.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
+        let mut tilted_mesh = mesh.clone();
+        for point in &mut tilted_mesh.vertices {
+            let [x, y, z] = *point;
+            *point = [z, y, -x];
+        }
+        let tilted =
+            faceted_bore_profile(&tilted_mesh, [0.0, 0.0, 0.0], [5.0, 0.0, 0.0], 5.0).unwrap();
+        assert!(tilted.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
+        assert!(
+            profile
+                .iter()
+                .any(|p| (p[0].hypot(p[1]) - 2.5).abs() < 0.02)
+        );
+    }
+
+    #[test]
+    fn faceted_profile_is_translation_invariant_for_diagonal_axis() {
+        let mesh = faceted_bore_plate();
+        let offset = [7.0, -3.0, 5.0];
+        let mut shifted = mesh.clone();
+        for point in &mut shifted.vertices {
+            *point = [
+                point[0] + offset[0],
+                point[1] + offset[1],
+                point[2] + offset[2],
+            ];
+        }
+        let original = faceted_bore_profile(&mesh, [0.0; 3], [0.0, 0.0, 5.0], 5.0).unwrap();
+        let moved = faceted_bore_profile(
+            &shifted,
+            offset,
+            [offset[0], offset[1], offset[2] + 5.0],
+            5.0,
+        )
+        .unwrap();
+        assert_eq!(original.len(), moved.len());
+        for (a, b) in original.iter().zip(&moved) {
+            for axis in 0..3 {
+                assert!((a[axis] - b[axis]).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn ray_hit_at_the_endpoint_is_outside_the_open_segment() {
+        let query = QueryMesh::new(&box_mesh([0.0; 3], [1.0; 3])).unwrap();
+        assert_eq!(
+            first_ray_hit(&query, [-1.0, 0.5, 0.5], [1.0, 0.0, 0.0], 1.0).unwrap(),
+            None
         );
     }
 

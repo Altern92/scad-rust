@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0 — 2026-12-04
+
+- First stable release; same code as rc.2 apart from tests.
+- Mutation testing (sampled) on the six critical verdict checks: 79 surviving mutants now killed by new
+  tests; the tolerance gate of `dimensions` and the overlap depth of `collisions` are pinned end-to-end.
+  About 64 sampled survivors remain open (tracked in `NEXT.md`, R2 residual).
+
 ## 1.0.0-rc.2 — 2026-12-04
 
 - macOS archive: liblzma is now linked statically. The rc.1 macOS binary needed Homebrew `xz`

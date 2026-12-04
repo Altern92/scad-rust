@@ -48,14 +48,21 @@ This file is the single list of open work. Each item is closed in the commit tha
   slab is not read as a feature.
 - [x] **P80 Vents under 3.5 mm** — a cavity vented only by a small hole WARNs (fdm) / FAILs (sla, sls). Fixture `printability_small_vent`; parts above about 55 mm still skip the drain check (exit 2 for sla/sls).
 - [x] **OCCT in a child process with a time limit** (default 120 s, `SCAD_OCCT_TIMEOUT_S`; timeout or crash = exit 5).
-- [ ] **R2 Mutants on critical checks** — `cargo mutants` on collisions, motion-sweep, fasteners, dimensions, features,
-  bore-reachability; every mutant KILLED or explained.
+- [x] **R2 Mutants on critical checks (sampled, partial)** — `cargo mutants` on collisions, motion-sweep, fasteners,
+  dimensions, features, bore-reachability: 3176 mutants, 1907 missed by the cargo suite. A random sample of 180 missed
+  ones: 151 still survive the cargo suite, 150 also survive the shell fixtures (fixture baseline green, negative control
+  caught). PR #6 adds test-only code killing 79 of the 150 (each checked by applying the mutant); ~7 look equivalent,
+  ~64 remain — see "R2 residual" below.
 - [x] **Rust benchmark** — rerun the planted-defect benchmark (35 defects, 9 clean controls) on Rust. Ported to `bench/pipeline_bench.sh` (no Python): **35/35 recall, 0/9 false alarms, 48 s** (`bench/RESULTS_2026-12-04.md`); the unchanged reference cases gave the same 33/35 and 9/9 on Python (626 s) and Rust (49 s).
 - [ ] Release `v1.0.0`.
 
 ## 3. v1.0.x — evidence before new features
 
 - [ ] **A/B instrument** — run two `scad-check` binaries over real projects and diff the `CHECK_RESULT` lines.
+- [ ] **R2 residual** — ~64 sampled survivors still alive, mostly inside `collisions::evaluate_pairs`,
+  `motion_sweep::gear_axes`, `fasteners::covered_host_holes` and `check_features::run_impl`; the unsampled ~1700 missed
+  mutants are unexamined. Kill them with end-to-end tests that pin printed numbers at threshold edges (pattern:
+  `dimensions::tests::tolerance_gate_pins_shorter_longer_offset_and_minkowski_bounds`).
 - [ ] **R2 rest** — mutants for the remaining checkers.
 - [ ] **R7** — confirm P61, P63, P67, P72, P74, P75 are in Rust, one test per item that would fail without it.
 - [ ] **R8** — one exit-code contract for FEA with a missing solver (5 vs 2), the `NaN` threshold diagnostic and rule

@@ -857,4 +857,222 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn declarations_require_exact_arity_and_tolerance_parses_scalar_or_vector()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let d = temp();
+        let p = d.join("values.scad");
+        fs::write(
+            &p,
+            "// EXPECTED_BBOX: [1, 2, 3]\n// EXPECTED_BBOX_TOL: [0.1, 0.2, 0.3]\n",
+        )?;
+        assert_eq!(declaration(&p, "EXPECTED_BBOX", 3)?, Some(vec![1., 2., 3.]));
+        assert!(declaration(&p, "EXPECTED_BBOX", 2).is_err());
+        assert_eq!(declared_tolerance(&p)?, Some([0.1, 0.2, 0.3]));
+        fs::write(&p, "// EXPECTED_BBOX_TOL: 0.25\n")?;
+        assert_eq!(declared_tolerance(&p)?, Some([0.25; 3]));
+        let _ = fs::remove_dir_all(d);
+        Ok(())
+    }
+
+    #[test]
+    fn parsed_vars_honor_local_over_include_and_defaults() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let d = temp();
+        let child = d.join("settings.scad");
+        let root = d.join("part.scad");
+        fs::write(&child, "$fn=24; $fa=6;\n")?;
+        fs::write(&root, "include <settings.scad>\n$fs=0.4; $fa=3;\n")?;
+        assert_eq!(
+            parsed_vars(&root),
+            (
+                24.,
+                3.,
+                0.4,
+                "parsed from part.scad (or its includes)".into()
+            )
+        );
+        fs::write(&root, "cube(1);\n")?;
+        assert_eq!(
+            parsed_vars(&root),
+            (
+                0.,
+                12.,
+                2.,
+                "OpenSCAD defaults ($fa=12, $fs=2) -- none declared".into()
+            )
+        );
+        let _ = fs::remove_dir_all(d);
+        Ok(())
+    }
+
+    #[test]
+    fn expression_precedence_and_offset_delta_detection_are_explicit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            eval_expr("2 + 3 * 4", &std::collections::HashMap::new()),
+            Some(14.)
+        );
+        let d = temp();
+        let p = d.join("offset.scad");
+        fs::write(&p, "offset(delta=2) square(3);\n")?;
+        let mut seen = Vec::new();
+        assert!(uses_offset_delta(&p, &mut seen));
+        assert!(!uses_offset_delta(&p, &mut seen));
+        let _ = fs::remove_dir_all(d);
+        Ok(())
+    }
+
+    #[test]
+    fn flat_tolerance_is_inclusive_and_relative_tolerance_is_a_fraction()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let d = temp();
+        let scad = d.join("part.scad");
+        let stl = d.join("part.stl");
+        fs::write(&scad, "// EXPECTED_BBOX: [10, 10, 10]\n")?;
+        write_box(&stl, 10.125, 10., 10.)?;
+        assert_eq!(
+            run(&stl, &scad, None, None, None, Some(0.125), None, FLOOR).verdict,
+            Verdict::Pass
+        );
+        write_box(&stl, 5., 10., 10.)?;
+        assert_eq!(
+            run(&stl, &scad, None, None, None, Some(0.), Some(0.01), FLOOR).verdict,
+            Verdict::Fail
+        );
+        let _ = fs::remove_dir_all(d);
+        Ok(())
+    }
+
+    #[test]
+    fn minkowski_only_counts_positive_spheres_inside_its_braces()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let d = temp();
+        let p = d.join("m.scad");
+        fs::write(&p, "minkowski() { cube(3); sphere(r=1, $fn=24); }\n")?;
+        let expected = 2. * (1. - (std::f64::consts::PI / 24.).cos());
+        assert!((minkowski_sphere_term(&p, 0., 12., 2.) - expected).abs() < 1e-12);
+        fs::write(&p, "minkowski() { cube(3); sphere(r=0, $fn=24); }\n")?;
+        assert_eq!(minkowski_sphere_term(&p, 0., 12., 2.), 0.);
+        let _ = fs::remove_dir_all(d);
+        Ok(())
+    }
+
+    /// The "tol T mm" the gate printed for axis X, or None when X passed.
+    fn x_tol(out: &Outcome) -> Option<String> {
+        let line = out.lines.iter().find(|l| l.contains("X: expected"))?;
+        let rest = &line[line.find("> tol ")? + 6..];
+        Some(rest[..rest.find(" mm")?].to_owned())
+    }
+
+    #[test]
+    fn tolerance_gate_pins_shorter_longer_offset_and_minkowski_bounds()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let d = temp();
+        let scad = d.join("part.scad");
+        let stl = d.join("part.stl");
+        let decl = "$fn = 8;\n// EXPECTED_BBOX: [40, 20, 10]\n";
+        let derived = |p: &Path| {
+            let (f, a, s, _) = parsed_vars(p);
+            tessellation::bbox_error_bound(40.0, f, a, s)
+                .unwrap_or(f64::INFINITY)
+                .max(FLOOR)
+        };
+        // shorter than declared: derived bound + floor; longer without offset(delta): floor only
+        fs::write(&scad, decl)?;
+        let t = derived(&scad);
+        write_box(&stl, 30.0, 20.0, 10.0)?;
+        assert_eq!(
+            x_tol(&run(&stl, &scad, None, None, None, None, None, FLOOR)),
+            Some(format!("{:.4}", t + FLOOR))
+        );
+        write_box(&stl, 50.0, 20.0, 10.0)?;
+        let out = run(&stl, &scad, None, None, None, None, None, FLOOR);
+        assert_eq!(x_tol(&out), Some(format!("{FLOOR:.4}")));
+        assert!(
+            out.lines
+                .iter()
+                .any(|l| l.contains("facets/axis [8, 8, 8]")),
+            "{:?}",
+            out.lines
+        );
+        // inside the shorter bound passes, just outside fails
+        write_box(&stl, 40.0 - (t + FLOOR) * 0.9, 20.0, 10.0)?;
+        assert_eq!(
+            run(&stl, &scad, None, None, None, None, None, FLOOR).verdict,
+            Verdict::Pass
+        );
+        write_box(&stl, 40.0 - (t + FLOOR) * 1.1, 20.0, 10.0)?;
+        assert_eq!(
+            run(&stl, &scad, None, None, None, None, None, FLOOR).verdict,
+            Verdict::Fail
+        );
+        // offset(delta) on a curve may make the part longer by the polygon circumscription error
+        fs::write(&scad, format!("{decl}offset(delta = 1) circle(5);\n"))?;
+        let (f, a, s, _) = parsed_vars(&scad);
+        let n = tessellation::fragments_for_r(20.0, f, a, s).map_err(|e| format!("{e:?}"))?;
+        let over = FLOOR + 40.0 * ((std::f64::consts::PI / f64::from(n)).cos().recip() - 1.0);
+        write_box(&stl, 50.0, 20.0, 10.0)?;
+        assert_eq!(
+            x_tol(&run(&stl, &scad, None, None, None, None, None, FLOOR)),
+            Some(format!("{over:.4}"))
+        );
+        // a flat tolerance ignores the offset bound
+        assert_eq!(
+            x_tol(&run(&stl, &scad, None, None, None, Some(0.5), None, FLOOR)),
+            Some("0.5000".to_owned())
+        );
+        // minkowski with an explicit sphere widens the bound by the sphere's facet error
+        fs::write(
+            &scad,
+            format!("{decl}minkowski() {{ cube([38, 18, 8]); sphere(r = 1, $fn = 8); }}\n"),
+        )?;
+        let mink = 2.0 * (1.0 - (std::f64::consts::PI / 8.0).cos());
+        let (f, a, s, _) = parsed_vars(&scad);
+        assert!((minkowski_sphere_term(&scad, f, a, s) - mink).abs() < 1e-12);
+        write_box(&stl, 30.0, 20.0, 10.0)?;
+        let out = run(&stl, &scad, None, None, None, None, None, FLOOR);
+        assert_eq!(
+            x_tol(&out),
+            Some(format!("{:.4}", derived(&scad) + mink + FLOOR))
+        );
+        let _ = fs::remove_dir_all(d);
+        Ok(())
+    }
+
+    #[test]
+    fn declared_tolerance_only_tightens_and_notes_looser_axes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let d = temp();
+        let scad = d.join("part.scad");
+        let stl = d.join("part.stl");
+        write_box(&stl, 30.0, 20.0, 10.0)?;
+        fs::write(
+            &scad,
+            "$fn = 8;\n// EXPECTED_BBOX: [40, 20, 10]\n// EXPECTED_BBOX_TOL: 100\n",
+        )?;
+        let out = run(&stl, &scad, None, None, None, None, None, FLOOR);
+        assert!(
+            out.lines
+                .iter()
+                .any(|l| l.contains("looser than the derived bound on XYZ")),
+            "{:?}",
+            out.lines
+        );
+        fs::write(
+            &scad,
+            "$fn = 8;\n// EXPECTED_BBOX: [40, 20, 10]\n// EXPECTED_BBOX_TOL: 0.001\n",
+        )?;
+        let out = run(&stl, &scad, None, None, None, None, None, FLOOR);
+        assert!(
+            !out.lines.iter().any(|l| l.contains("looser than")),
+            "{:?}",
+            out.lines
+        );
+        // tightened below the floor: the floor wins, plus the shorter-side floor
+        assert_eq!(x_tol(&out), Some(format!("{:.4}", 2.0 * FLOOR)));
+        let _ = fs::remove_dir_all(d);
+        Ok(())
+    }
 }

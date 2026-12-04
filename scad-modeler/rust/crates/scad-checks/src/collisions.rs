@@ -924,6 +924,54 @@ mod containment_tests {
         let (failures, _, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.0);
         assert!(failures.is_empty(), "{failures:?}");
     }
+
+    #[test]
+    fn piece_depth_measures_cube_thickness_and_keeps_sign_independent_normals() {
+        let cube = cube(0.0, 2.0);
+        assert!((piece_depth(&cube).unwrap() - 2.0).abs() < 1e-4);
+        let mut stretched = cube.clone();
+        for vertex in &mut stretched.vertices {
+            vertex[2] *= 3.0;
+        }
+        assert!((piece_depth(&stretched).unwrap() - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn distance_thresholds_and_reach_boundary_are_reported_exactly() {
+        let make_part = |path: &str, mesh: Mesh| {
+            let mesh = std::rc::Rc::new(mesh);
+            Part {
+                path: path.into(),
+                query: std::rc::Rc::new(QueryMesh::new(&mesh).unwrap()),
+                prepared: None,
+                bounds: mesh.metrics().bounds,
+                watertight: mesh.topology().is_watertight,
+                mesh,
+            }
+        };
+        let parts = [
+            make_part("a.stl", cube(0.0, 1.0)),
+            make_part("b.stl", {
+                let mut m = cube(0.0, 1.0);
+                for v in &mut m.vertices {
+                    v[0] += 1.2;
+                }
+                m
+            }),
+        ];
+        let (failures, notes, degraded) = evaluate_pairs(&parts, &[], 0.25, 0.05, 0.2);
+        assert!(failures.iter().any(|line| line == "INSUFFICIENT CLEARANCE: a.stl <-> b.stl gap 0.200 mm < required 0.250 mm -- Hint: open the gap at the source (move or resize one part), do not lower --min-clearance"), "{failures:?}");
+        assert!(notes.iter().any(|line| line == "pairs: 1 of 1 clear pairs distance-tested exactly (the rest have bounding boxes more than 0.250 mm apart)"), "{notes:?}");
+        assert!(!degraded);
+        let (failures, notes, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.25);
+        assert!(failures.is_empty(), "{failures:?}");
+        assert!(
+            notes
+                .iter()
+                .any(|line| line.starts_with("NEAR MISS: a.stl <-> b.stl gap 0.200 mm")),
+            "{notes:?}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -931,9 +979,174 @@ mod tests {
     use super::*;
 
     #[test]
+    fn formatting_and_contact_matching_preserve_python_text_and_order_independence() {
+        assert_eq!(py_float(2.0), "2.0");
+        assert_eq!(py_float(0.125), "0.125");
+        assert_eq!(stem(Path::new("Frame.STL")), "frame");
+        let contact = json!({"pair": ["frame", "bolt"], "joint_type":"press_fit"});
+        assert!(
+            match_contact(
+                std::slice::from_ref(&contact),
+                Path::new("bolt.stl"),
+                Path::new("FRAME.stl")
+            )
+            .is_some()
+        );
+        assert!(
+            match_contact(&[contact], Path::new("other.stl"), Path::new("FRAME.stl")).is_none()
+        );
+        assert_eq!(joint(&json!({"joint_type":"sliding"})), "sliding");
+        assert_eq!(joint(&Value::Null), "declared");
+    }
+
+    #[test]
+    fn contact_pair_requires_both_names_to_match() {
+        let contact = json!({"pair": ["frame", "bolt"]});
+        assert!(
+            match_contact(&[contact], Path::new("frame.stl"), Path::new("other.stl")).is_none()
+        );
+    }
+
+    #[test]
+    fn bounds_helpers_keep_dimensions_and_boundary_inclusion() {
+        assert_eq!(
+            extents([[1.0, -2.0, 3.0], [4.0, 2.0, 8.0]]),
+            [3.0, 4.0, 5.0]
+        );
+        let mesh = Mesh {
+            vertices: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            faces: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        };
+        let shared_mesh = std::rc::Rc::new(mesh);
+        let shared_query = std::rc::Rc::new(QueryMesh::new(&shared_mesh).unwrap());
+        let a = Part {
+            path: "a.stl".into(),
+            mesh: shared_mesh.clone(),
+            query: shared_query.clone(),
+            prepared: None,
+            watertight: false,
+            bounds: Some([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]),
+        };
+        let b = Part {
+            path: "b.stl".into(),
+            mesh: a.mesh.clone(),
+            query: a.query.clone(),
+            prepared: None,
+            watertight: false,
+            bounds: Some([[4.0, 5.0, 1.0], [5.0, 6.0, 2.0]]),
+        };
+        assert!((bounds_gap(&a, &b).unwrap() - 5.0).abs() < 1e-12);
+        let region = Region {
+            volume: 1.0,
+            bounds: [[1.0, 0.0, 0.0], [2.0, 1.0, 1.0]],
+        };
+        assert!(bbox_inside(
+            &region,
+            [[1.0, 0.0, 0.0], [2.0, 1.0, 1.0]],
+            0.0
+        ));
+        assert!(intersects(
+            region.bounds,
+            [[2.0, 1.0, 1.0], [3.0, 2.0, 2.0]]
+        ));
+        assert!(!intersects(
+            region.bounds,
+            [[2.01, 1.0, 1.0], [3.0, 2.0, 2.0]]
+        ));
+        assert_eq!(
+            value_bounds(&json!([[0, 1, 2], [3, 4, 5]])).unwrap(),
+            [[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]]
+        );
+        assert!(value_bounds(&json!([[0, 1, 2]])).is_none());
+    }
+
+    #[test]
     fn usage_for_fewer_than_two_meshes_uses_degraded_checker_exit_map() {
         let outcome = run(&[], 0.0, None, false, 0.05, 0.2);
         assert!(matches!(outcome.verdict, Verdict::Usage(_)));
         assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 4);
+    }
+
+    /// Closed box [0,x]x[0,y]x[0,z] (outward winding), each vertex mapped by `f`.
+    fn box_mesh(x: f64, y: f64, z: f64, f: impl Fn([f64; 3]) -> [f64; 3]) -> Mesh {
+        let v = [
+            [0., 0., 0.],
+            [x, 0., 0.],
+            [x, y, 0.],
+            [0., y, 0.],
+            [0., 0., z],
+            [x, 0., z],
+            [x, y, z],
+            [0., y, z],
+        ];
+        Mesh {
+            vertices: v.iter().map(|p| f(*p)).collect(),
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        }
+    }
+
+    #[test]
+    fn piece_depth_measures_true_thickness_of_a_tilted_slab() {
+        // 10 x 10 x 2 slab tilted 45 deg about X: its bbox is ~8.49 mm thin, the slab itself 2 mm
+        let (c, s) = (
+            std::f64::consts::FRAC_PI_4.cos(),
+            std::f64::consts::FRAC_PI_4.sin(),
+        );
+        let slab = box_mesh(10.0, 10.0, 2.0, |[x, y, z]| {
+            [x, y * c - z * s, y * s + z * c]
+        });
+        let depth = piece_depth(&slab).unwrap();
+        assert!((depth - 2.0).abs() < 1e-3, "depth {depth}");
+        assert_eq!(dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]), 32.0);
+        let got = bounded_depth_geometry(None, Some(&slab), 1e6, None, 2e6, None).unwrap();
+        assert!((got - 2.0).abs() < 1e-3, "bounded {got}");
+    }
+
+    #[test]
+    fn swallowed_part_reports_the_exit_distance_not_the_overlap_thickness() {
+        // a 10 x 10 x 2 plate fully inside a block: the overlap is the whole plate, so the
+        // depth to clear it is the shortest way out of the block (7 mm down in Z), not 2 mm
+        let plate = box_mesh(10.0, 10.0, 2.0, |p| p);
+        let plate_bounds = [[0.0, 0.0, 0.0], [10.0, 10.0, 2.0]];
+        let block_bounds = [[-1.0, -1.0, -5.0], [11.0, 11.0, 20.0]];
+        let got = bounded_depth_geometry(
+            None,
+            Some(&plate),
+            200.0,
+            Some(plate_bounds),
+            12.0 * 12.0 * 25.0,
+            Some(block_bounds),
+        )
+        .unwrap();
+        assert!((got - 7.0).abs() < 1e-9, "exit {got}");
+        // a part only half swallowed keeps the measured thickness
+        let got = bounded_depth_geometry(
+            None,
+            Some(&plate),
+            400.0,
+            Some([[0.0, 0.0, 0.0], [10.0, 10.0, 4.0]]),
+            12.0 * 12.0 * 25.0,
+            Some(block_bounds),
+        )
+        .unwrap();
+        assert!((got - 2.0).abs() < 1e-3, "partial {got}");
     }
 }

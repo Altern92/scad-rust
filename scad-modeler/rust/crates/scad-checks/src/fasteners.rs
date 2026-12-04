@@ -1567,4 +1567,86 @@ mod tests {
             "{errors:?}"
         );
     }
+
+    #[test]
+    fn scalar_geometry_and_legacy_repr_helpers_keep_signs_and_boundaries() {
+        assert_eq!(sub([5., -2., 7.], [3., 4., -1.]), [2., -6., 8.]);
+        assert_eq!(
+            python_repr(&json!([null, true, "a'b", 2])),
+            "[None, True, 'a\\'b', 2]"
+        );
+        assert!(
+            (seg_dist([0., 0., 0.], [1., 0., 0.], [2., 1., 0.], [2., -1., 0.]) - 1.).abs() < 1e-12
+        );
+        assert!(
+            (seg_dist([0., 0., 0.], [1., 0., 0.], [2., 2., 0.], [2., 1., 0.]) - 2f64.sqrt()).abs()
+                < 1e-12
+        );
+        // A point segment against a non-degenerate segment exercises the first
+        // projection branch; the closest point is the segment endpoint at x=1.
+        assert!(
+            (seg_dist([1., 1., 0.], [1., 1., 0.], [0., 0., 0.], [2., 0., 0.]) - 1.).abs() < 1e-12
+        );
+        // The symmetric branch clamps a projection before the first endpoint.
+        assert!(
+            (seg_dist([0., 0., 0.], [1., 0., 0.], [2., 1., 0.], [2., 1., 0.]) - 2f64.sqrt()).abs()
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn nut_dimensions_reject_equal_diameter_and_accept_valid_larger_nut() {
+        let valid = json!({"name":"M5", "d":5, "nut_d":8, "nut_at":2, "nut_h":2});
+        assert!(nut_dimensions(&valid).is_ok());
+        let invalid = json!({"name":"M5", "d":5, "nut_d":5, "nut_at":2, "nut_h":2});
+        assert!(nut_dimensions(&invalid).is_err());
+    }
+
+    #[test]
+    fn segment_distance_clamps_projection_using_squared_segment_length() {
+        // The second segment projects before the start of the first; the nearest
+        // point is therefore the first segment's start, regardless of its length.
+        let distance = seg_dist([0., 0., 0.], [2., 0., 0.], [-1., 3., 0.], [-1., 4., 0.]);
+        assert!((distance - 10f64.sqrt()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn nut_bearing_annulus_uses_actual_radial_span() {
+        let fastener = json!({"name":"M10", "d":10, "nut_d":17, "nut_at":20, "nut_h":8});
+        let narrow_seat = positioned("seat", cube([-5.8, -5.8, -10.05], [5.8, 5.8, -9.95]));
+        let errors = check_nut(
+            &fastener,
+            &[narrow_seat],
+            [0., 0., 10.],
+            [0., 0., -1.],
+            10.,
+            17.,
+            20.,
+            8.,
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("nut has no seat")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn mount_count_uses_half_diameter_plus_clearance_margin() {
+        let fastener =
+            json!({"name":"s", "start":[0,0,0], "axis":[0,0,1], "d":2, "length":2, "into":"host"});
+        let narrow = positioned("part", cube([1.6, -0.1, 0.3], [1.8, 0.1, 1.7]));
+        assert_eq!(
+            mount_count(&json!({"part":"part", "on":"host"}), &[fastener], &[narrow]),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn crossing_margin_is_strict_and_inclusive_of_only_subthreshold_gaps() {
+        let make = |name: &str, y: f64| json!({"name":name, "start":[0, y, 0], "axis":[1,0,0], "d":1, "length":10});
+        let just_inside = vec![make("a", 0.), make("b", 1.8 + CROSS_MARGIN - 1e-6)];
+        let just_outside = vec![make("a", 0.), make("b", 1.8 + CROSS_MARGIN + 1e-6)];
+        assert_eq!(crossings(&just_inside).len(), 1);
+        assert!(crossings(&just_outside).is_empty());
+    }
 }
