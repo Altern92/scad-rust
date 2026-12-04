@@ -9,6 +9,22 @@ env:
   MANIFOLD_CSG_NO_SCCACHE: "1"
 
 jobs:
+  occt:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - name: Run OpenCASCADE feature tests
+        run: cargo test --release --locked --features occt -p scad-checks -p scad-check --manifest-path scad-modeler/rust/Cargo.toml
+
   rust:
     runs-on: ubuntu-latest
     env:
