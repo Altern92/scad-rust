@@ -116,13 +116,15 @@ xcode-select --install && brew install cmake
 4. In Claude Code, describe the part. `openscad-cad` and `scad-modeler` load on matching
    requests, or call them by name (e.g. `/scad-modeler`).
 
-Linux x64 release archives need glibc 2.38 or newer. Keep the archive layout and run
-`bin/scad-check` from it:
+Release archives (`macos-arm64`, `linux-x64`; Linux needs glibc 2.39 or newer, built on Ubuntu
+24.04) hold the three skills with the binary at `scad-modeler/bin/scad-check`. Verify, unpack and
+install:
 
 ```sh
-sha256sum -c scad-check-<version>-linux-x64.tar.gz.sha256
-tar -xzf scad-check-<version>-linux-x64.tar.gz
-./scad-check-<version>-linux-x64/bin/scad-check --version
+shasum -a 256 -c scad-check-<version>-<platform>.tar.gz.sha256   # sha256sum -c on Linux
+tar -xzf scad-check-<version>-<platform>.tar.gz
+cd scad-check-<version>-<platform>
+bash install.sh --bin scad-modeler/bin/scad-check --target "$HOME/.claude/skills"
 ```
 
 Log incidents with `scad-check incidents add` (also `list`, `search`, `show`, `check`).
