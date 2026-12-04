@@ -49,7 +49,7 @@ This file is the single list of open work. Each item is closed in the commit tha
 - [x] **OCCT in a child process with a time limit** (default 120 s, `SCAD_OCCT_TIMEOUT_S`; timeout or crash = exit 5).
 - [ ] **R2 Mutants on critical checks** — `cargo mutants` on collisions, motion-sweep, fasteners, dimensions, features,
   bore-reachability; every mutant KILLED or explained.
-- [ ] **Rust benchmark** — rerun the planted-defect benchmark (35 defects, 9 clean controls) on Rust.
+- [x] **Rust benchmark** — rerun the planted-defect benchmark (35 defects, 9 clean controls) on Rust. Ported to `bench/pipeline_bench.sh` (no Python): **35/35 recall, 0/9 false alarms, 48 s** (`bench/RESULTS_2026-12-04.md`); the unchanged reference cases gave the same 33/35 and 9/9 on Python (626 s) and Rust (49 s).
 - [ ] Release `v1.0.0`.
 
 ## 3. v1.0.x — evidence before new features

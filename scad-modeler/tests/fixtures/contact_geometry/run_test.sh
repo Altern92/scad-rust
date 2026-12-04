@@ -58,6 +58,11 @@ echo '{"bodies":{"base":{"render":[{"MODE":"part","PART":"base"}]}},"joints":[],
 out=$(bash "$V" --all 2>&1)
 [ "$(res behavior "$out")" = "CHECK_RESULT behavior=FAIL" ] && grep -q <<< "$out" "part shelf is in no body" \
     || { echo "AC-2: partial body list passed: $(grep -E 'behavior|no body' <<< "$out")" >&2; fail=1; }
+# A part declared in "spares" ships loose and needs no body.
+echo '{"spares":["shelf"],"bodies":{"base":{"render":[{"MODE":"part","PART":"base"}]}},"joints":[],"ground":{"z":0,"bodies":["base"],"tol":0.5}}' > behavior.json
+out=$(bash "$V" --all 2>&1)
+grep -q <<< "$out" "part shelf is in no body" \
+    && { echo "AC-2: declared spare still reported as missing a body" >&2; fail=1; }
 rm behavior.json; out=$(bash "$V" --all 2>&1)
 [ "$(res behavior "$out")" = "CHECK_RESULT behavior=FAIL" ] \
     || { echo "AC-2: missing behavior.json not FAIL: $(grep -E 'CHECK_RESULT behavior' <<< "$out")" >&2; fail=1; }
