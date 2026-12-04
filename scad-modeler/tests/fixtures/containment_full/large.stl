@@ -1,0 +1,86 @@
+solid cube
+ facet normal 0 0 0
+  outer loop
+   vertex -9 -9 -9
+   vertex 11 11 -9
+   vertex 11 -9 -9
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -9 -9 -9
+   vertex -9 11 -9
+   vertex 11 11 -9
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -9 -9 11
+   vertex 11 -9 11
+   vertex 11 11 11
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -9 -9 11
+   vertex 11 11 11
+   vertex -9 11 11
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -9 -9 -9
+   vertex 11 -9 -9
+   vertex 11 -9 11
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -9 -9 -9
+   vertex 11 -9 11
+   vertex -9 -9 11
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 11 -9 -9
+   vertex 11 11 -9
+   vertex 11 11 11
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 11 -9 -9
+   vertex 11 11 11
+   vertex 11 -9 11
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 11 11 -9
+   vertex -9 11 -9
+   vertex -9 11 11
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 11 11 -9
+   vertex -9 11 11
+   vertex 11 11 11
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -9 11 -9
+   vertex -9 -9 -9
+   vertex -9 -9 11
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -9 11 -9
+   vertex -9 -9 11
+   vertex -9 11 11
+  endloop
+ endfacet
+endsolid cube

@@ -889,6 +889,41 @@ mod containment_tests {
             .volume;
         assert!((overlap - 8.0).abs() < 1e-6, "overlap={overlap}");
     }
+
+    #[test]
+    fn static_check_keeps_cube_inside_closed_hollow_box_clear() {
+        let inner = cube(0.0, 2.0);
+        let mut hollow = cube(-10.0, 10.0);
+        let cavity = cube(-6.0, 6.0);
+        let offset = u32::try_from(hollow.vertices.len()).unwrap();
+        hollow.vertices.extend(cavity.vertices);
+        hollow
+            .faces
+            .extend(cavity.faces.into_iter().map(|mut face| {
+                face.reverse();
+                face.map(|index| index + offset)
+            }));
+
+        let make_part = |path: &str, mesh: Mesh| {
+            let prepared = boolean::PreparedSolid::new(&mesh)
+                .ok()
+                .map(std::rc::Rc::new);
+            Part {
+                path: PathBuf::from(path),
+                query: std::rc::Rc::new(QueryMesh::new(&mesh).unwrap()),
+                prepared,
+                bounds: mesh.metrics().bounds,
+                watertight: mesh.topology().is_watertight,
+                mesh: std::rc::Rc::new(mesh),
+            }
+        };
+        let parts = [
+            make_part("cube.stl", inner),
+            make_part("hollow.stl", hollow),
+        ];
+        let (failures, _, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.0);
+        assert!(failures.is_empty(), "{failures:?}");
+    }
 }
 
 #[cfg(test)]
