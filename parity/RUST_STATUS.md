@@ -5,6 +5,11 @@ names are listed by `scad-check --help`. Use `validate_scad.sh` and `install.sh`
 only as the documented shell entry-point shims. This page summarizes archived
 parity measurements. It is not a procedure for running the retired comparator.
 
+## Current status (2026-12-04)
+
+Linux and macOS only. Acceptance evidence is the Rust workspace tests and the shell fixture suite run
+with `SCAD_CHECK_BIN` and no Python on the machine; see `NEXT.md` for open work. Everything below is history.
+
 ## Historical measurement summary
 
 The former 7,039-invocation Linux corpus recorded zero capture errors. Its

@@ -80,7 +80,7 @@ jobs:
             libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
             libxcb-xfixes0 libxcb-xinerama0 libopengl0 libglvnd0 \
-            libgl1-mesa-dri xvfb
+            libgl1-mesa-dri xvfb gmsh
           ./openscad.AppImage --appimage-extract
           chmod +x scripts/openscad-ci.sh
           xvfb-run -a scripts/openscad-ci.sh --version
@@ -102,7 +102,7 @@ jobs:
       - name: Run shell fixture suite
         env:
           SCAD_TEST_REQUIRE_TOOLS: "1"
-        run: bash scad-modeler/tests/run_all.sh
+        run: xvfb-run -a bash scad-modeler/tests/run_all.sh
 
   macos:
     # macOS clocks tick in microseconds; this job keeps parallel tests' scratch paths honest there.
@@ -126,6 +126,7 @@ jobs:
       - name: Install verified OpenSCAD snapshot
         run: |
           set -euo pipefail
+          brew install gmsh
           ASSET=OpenSCAD-2026.06.04.dmg
           BASE=https://files.openscad.org/snapshots
           curl -fsSL -o "$RUNNER_TEMP/$ASSET" "$BASE/$ASSET"
