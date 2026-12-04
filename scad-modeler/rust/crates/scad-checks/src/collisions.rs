@@ -1071,4 +1071,82 @@ mod tests {
         assert!(matches!(outcome.verdict, Verdict::Usage(_)));
         assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 4);
     }
+
+    /// Closed box [0,x]x[0,y]x[0,z] (outward winding), each vertex mapped by `f`.
+    fn box_mesh(x: f64, y: f64, z: f64, f: impl Fn([f64; 3]) -> [f64; 3]) -> Mesh {
+        let v = [
+            [0., 0., 0.],
+            [x, 0., 0.],
+            [x, y, 0.],
+            [0., y, 0.],
+            [0., 0., z],
+            [x, 0., z],
+            [x, y, z],
+            [0., y, z],
+        ];
+        Mesh {
+            vertices: v.iter().map(|p| f(*p)).collect(),
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        }
+    }
+
+    #[test]
+    fn piece_depth_measures_true_thickness_of_a_tilted_slab() {
+        // 10 x 10 x 2 slab tilted 45 deg about X: its bbox is ~8.49 mm thin, the slab itself 2 mm
+        let (c, s) = (
+            std::f64::consts::FRAC_PI_4.cos(),
+            std::f64::consts::FRAC_PI_4.sin(),
+        );
+        let slab = box_mesh(10.0, 10.0, 2.0, |[x, y, z]| {
+            [x, y * c - z * s, y * s + z * c]
+        });
+        let depth = piece_depth(&slab).unwrap();
+        assert!((depth - 2.0).abs() < 1e-3, "depth {depth}");
+        assert_eq!(dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]), 32.0);
+        let got = bounded_depth_geometry(None, Some(&slab), 1e6, None, 2e6, None).unwrap();
+        assert!((got - 2.0).abs() < 1e-3, "bounded {got}");
+    }
+
+    #[test]
+    fn swallowed_part_reports_the_exit_distance_not_the_overlap_thickness() {
+        // a 10 x 10 x 2 plate fully inside a block: the overlap is the whole plate, so the
+        // depth to clear it is the shortest way out of the block (7 mm down in Z), not 2 mm
+        let plate = box_mesh(10.0, 10.0, 2.0, |p| p);
+        let plate_bounds = [[0.0, 0.0, 0.0], [10.0, 10.0, 2.0]];
+        let block_bounds = [[-1.0, -1.0, -5.0], [11.0, 11.0, 20.0]];
+        let got = bounded_depth_geometry(
+            None,
+            Some(&plate),
+            200.0,
+            Some(plate_bounds),
+            12.0 * 12.0 * 25.0,
+            Some(block_bounds),
+        )
+        .unwrap();
+        assert!((got - 7.0).abs() < 1e-9, "exit {got}");
+        // a part only half swallowed keeps the measured thickness
+        let got = bounded_depth_geometry(
+            None,
+            Some(&plate),
+            400.0,
+            Some([[0.0, 0.0, 0.0], [10.0, 10.0, 4.0]]),
+            12.0 * 12.0 * 25.0,
+            Some(block_bounds),
+        )
+        .unwrap();
+        assert!((got - 2.0).abs() < 1e-3, "partial {got}");
+    }
 }
