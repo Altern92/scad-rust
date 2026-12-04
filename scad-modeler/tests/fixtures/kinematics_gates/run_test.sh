@@ -24,7 +24,7 @@ expect locked 3 "0 DOF < declared 1: the mechanism locks"
 expect anchor_far 3 "anchor (0, 0, 60)" "not on the parts"
 expect multi_piece 3 "twin: 2 separate pieces in a ball joint"
 expect no_dof 3 "has no \"dof\""
-expect no_source 4 "angle needs echo, max_deg and a non-empty source"
+expect no_source 4 "angle needs max_deg and a non-empty source"
 # P28: derive the turn from rendered vertices as well as the SCAD echo.
 expect echo_lies 3 "ARM_LIE = 5.0 deg, but the parts turn 20.0 deg" "KINEMATICS: FAIL"
 expect geom_only 0 "worst   20.0 deg (limit 25.0)" "KINEMATICS: PASS"

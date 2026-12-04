@@ -1271,6 +1271,15 @@ struct Pair {
     allow: Option<f64>,
     required: f64,
 }
+fn py_float_repr(value: f64) -> String {
+    let text = format!("{value}");
+    if !text.contains('.') && !text.contains('e') && !text.contains('E') {
+        format!("{text}.0")
+    } else {
+        text
+    }
+}
+
 fn evaluate(
     parts: &[Part],
     pairs: &[Pair],
@@ -1549,8 +1558,8 @@ fn run_one(
             if let (Some(start), Some(end)) = (clashes.first(), clashes.last()) {
                 lines.push(format!(
                     "    interference at t = {}..{}deg ({} positions), e.g. {}",
-                    start.0,
-                    end.0,
+                    py_float_repr(start.0),
+                    py_float_repr(end.0),
                     clashes.len(),
                     [
                         base(&parts[pairs[pi].a].path),
@@ -1563,7 +1572,7 @@ fn run_one(
         if !violations.is_empty()
             && let (Some(start), Some(end)) = (violations.first(), violations.last())
         {
-            lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg",number(m.get("min_clearance_mm"),0.0),start.0,end.0,violations.len(),worst.1,worst.0));
+            lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg",number(m.get("min_clearance_mm"),0.0),py_float_repr(start.0),py_float_repr(end.0),violations.len(),worst.1,worst.0));
         }
         lines.push("    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion".into())
     }
@@ -1774,6 +1783,12 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampled_angle_text_keeps_python_float_decimal() {
+        assert_eq!(py_float_repr(95.0), "95.0");
+        assert_eq!(py_float_repr(95.25), "95.25");
+    }
 
     fn cube(min: [f64; 3], max: [f64; 3]) -> Mesh {
         let vertices = vec![

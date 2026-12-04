@@ -7,6 +7,6 @@ M="$SCAD_MODELER_SCRIPTS/../SKILL.md"; C="$SCAD_MODELER_SCRIPTS/../../openscad-c
 fail=0
 need() { grep -q -- "$2" "$1" || { echo "$(basename "$(dirname "$1")")/SKILL.md lacks: $2" >&2; fail=1; }; }
 need "$M" 'env=FAIL'; need "$M" 'exit 5'
-need "$C" 'scad-check env-gate'; need "$C" 'scad-check validate PROJECT_DIR --part part.scad'
+need "$C" 'scad-check env-gate'; need "$C" 'scad-check validate --project-dir PROJECT_DIR part.scad'
 grep -nE '^[^#]*scad-check check-(dimensions|features) +--' "$C" && { echo "openscad-cad runs a gating checker by hand (second path)" >&2; fail=1; }
 exit $fail

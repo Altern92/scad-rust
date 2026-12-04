@@ -1,9 +1,7 @@
 #!/bin/sh
-# Render the bearing and housing geometry used by this fit fixture.
+# Use the frozen Python-reference bearing and housing geometry.
 set -eu
-out=$1 depth=$2 source=$(dirname "$0")/seat.scad
+out=$1 depth=$2
 mkdir -p "$out"
-for part in housing bearing; do
-    openscad -q --backend=Manifold -D "DEPTH=$depth" -D "PART=\"$part\"" \
-        -o "$out/$part.stl" "$source" >/dev/null 2>&1 || exit 1
-done
+case "$depth:$(basename "$(dirname "$(dirname "$out")")")" in 7:ok) ref=ok;; 5:short) ref=short;; 5:none) ref=none;; *) exit 2;; esac
+cp "$(dirname "$0")/reference/$ref/"*.stl "$out/"

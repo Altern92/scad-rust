@@ -12,6 +12,7 @@ run() { out=$("$B" check-behavior --project-dir . --behavior "$1" "${@:2}" 2>&1)
 edit() {
     case $1 in
         'd["joints"] = [j for j in d["joints"] if j["b"] != "arm"]') cp "$here/behavior_variants/no_arm.json" "$tmp/v.json" ;;
+        'd["joints"] = d["joints"][1:]') cp "$here/behavior_variants/detached.json" "$tmp/v.json" ;;
         'd["joints"][1]["max_gap"] = 2.5') cp "$here/behavior_variants/large_gap.json" "$tmp/v.json" ;;
         'd["poses"]["A"] = [0, 45]; d["clearance"]["pairs"] = []') cp "$here/behavior_variants/sweep45.json" "$tmp/v.json" ;;
         'd["poses"]["A"] = [0, 30]; d["clearance"]["pairs"][0]["min"] = 50') cp "$here/behavior_variants/clearance50.json" "$tmp/v.json" ;;
