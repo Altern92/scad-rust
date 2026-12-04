@@ -30,16 +30,13 @@ const VOL_EPS: f64 = 0.01;
 const STOP_TOUCH: f64 = 0.05;
 const PIECE_MIN: f64 = 0.01;
 
-static SOURCE_TOKEN: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(
+pub(crate) static SOURCE_TOKEN: LazyLock<regex::Regex> = LazyLock::new(|| {
+    crate::static_regex(
         r#"\b(?:include|use)\b(?:\s|/\*[\s\S]*?\*/|//[^\r\n]*\r?\n)*<(?P<path>[^>]*)>|(?P<comment>//[^\r\n]*|/\*[\s\S]*?\*/)|"(?:\\[\s\S]|[^"\\])*""#,
     )
-    .unwrap_or_else(|e| panic!("invalid built-in SCAD token regex: {e}"))
 });
-static EXTERNAL_CALL: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"\b(rands|text|textmetrics|import|surface)\s*\(")
-        .unwrap_or_else(|e| panic!("invalid built-in SCAD call regex: {e}"))
-});
+pub(crate) static EXTERNAL_CALL: LazyLock<regex::Regex> =
+    LazyLock::new(|| crate::static_regex(r"\b(rands|text|textmetrics|import|surface)\s*\("));
 
 fn seeded_rands(arguments: &str) -> bool {
     let mut args = Vec::new();
@@ -528,6 +525,8 @@ impl Renderer {
         Ok((mesh, String::new()))
     }
 }
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn merge(meshes: Vec<Mesh>) -> Mesh {
     let mut out = Mesh::default();
     for m in meshes {
@@ -1175,6 +1174,8 @@ fn loose_pieces(
     clippy::result_large_err,
     reason = "Outcome is the structured diagnostic payload used by these internal APIs."
 )]
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn run_inner(
     project: &Path,
     behavior_file: &Path,

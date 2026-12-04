@@ -76,6 +76,7 @@ impl Mesh {
             .collect()
     }
 
+    #[allow(clippy::iter_over_hash_type)]
     fn face_topology(&self) -> (Topology, Components) {
         let mut edges: HashMap<[u32; 2], Edge> = HashMap::new();
         let mut referenced = vec![false; self.vertices.len()];
@@ -136,6 +137,7 @@ impl Mesh {
 
     /// Split by face adjacency and keep open groups. Small-hole repair is a
     /// separate operation.
+    #[allow(clippy::cast_possible_truncation)]
     pub fn split(&self) -> Vec<Self> {
         let (_, mut groups) = self.face_topology();
         let mut by_label = HashMap::new();

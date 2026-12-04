@@ -103,6 +103,7 @@ fn status(dir: &Path) -> Outcome {
     report(Verdict::Pass, "MATCH", approval)
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn check(dir: &Path) -> Outcome {
     let spec_path = dir.join(SPEC);
     let lock_path = dir.join(LOCK);
@@ -289,6 +290,7 @@ fn format_utc_now() -> String {
     )
 }
 
+#[allow(clippy::cast_possible_truncation)]
 pub fn emit(dir: &Path) -> Outcome {
     let parts = match load_spec(dir) {
         Ok(p) => p,

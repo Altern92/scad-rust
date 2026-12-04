@@ -151,6 +151,7 @@ struct Face {
     c: V,
     area: f64,
 }
+#[allow(clippy::iter_over_hash_type)]
 fn face_features(m: &Mesh) -> Vec<Face> {
     let mut normals = Vec::with_capacity(m.faces.len());
     let mut centers = Vec::with_capacity(m.faces.len());
@@ -337,6 +338,7 @@ struct Cylinder {
     point: V,
     points: Vec<V>,
 }
+#[allow(clippy::cast_possible_truncation, clippy::iter_over_hash_type)]
 fn cylinder_features(
     m: &Mesh,
     name: &str,

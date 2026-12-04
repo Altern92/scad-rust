@@ -62,6 +62,7 @@ impl Ring {
         std::array::from_fn(|axis| self.origin[axis] + weighted[axis] / (3.0 * self.doubled_area))
     }
 
+    #[allow(clippy::float_cmp)]
     pub fn contains(&self, point: Point) -> bool {
         let mut inside = false;
         for (a, b) in self.edges() {

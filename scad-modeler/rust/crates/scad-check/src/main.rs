@@ -1143,7 +1143,7 @@ fn doctor(json: bool) -> CliOutput {
         .map(|v| env::split_paths(&v).collect::<Vec<_>>())
         .unwrap_or_default();
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    if cfg!(target_os = "macos") || cfg!(target_os = "windows") {
+    if cfg!(target_os = "macos") {
         roots.push(home.join("Documents/OpenSCAD/libraries"));
     } else {
         roots.push(home.join(".local/share/OpenSCAD/libraries"));
@@ -1976,6 +1976,16 @@ fn emit(output: CliOutput) -> i32 {
 }
 
 fn main() {
+    // Keep crash as the only exit-1 path; normalize Rust panics at the CLI boundary.
+    std::panic::set_hook(Box::new(|info| {
+        let location = info
+            .location()
+            .map_or_else(|| "unknown".to_owned(), ToString::to_string);
+        let message = info.payload_as_str().unwrap_or("panic").replace('\n', " ");
+        eprintln!("CRASH: {location}: {message}");
+        std::process::exit(1);
+    }));
+    trigger_test_panic();
     let args: Vec<OsString> = std::env::args_os().collect();
     let exit_code = if args.get(1).and_then(|arg| arg.to_str()) == Some("check-plan") {
         emit(check_plan_cli(&args[2..]))
@@ -2004,6 +2014,13 @@ fn main() {
         }
     };
     std::process::exit(exit_code);
+}
+
+#[allow(clippy::panic)] // This hidden trigger verifies the CLI crash exit contract.
+fn trigger_test_panic() {
+    if std::env::var_os("SCAD_TEST_PANIC").is_some_and(|value| value == "1") {
+        panic!("SCAD_TEST_PANIC=1");
+    }
 }
 
 #[cfg(test)]

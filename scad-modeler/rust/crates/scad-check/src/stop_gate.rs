@@ -656,6 +656,8 @@ fn session_start(records: &[Value]) -> Option<f64> {
         .iter()
         .find_map(|r| parse_timestamp(field(r, "timestamp")))
 }
+// The parsed month is range-checked before indexing the fixed twelve-month table.
+#[allow(clippy::cast_possible_truncation)]
 fn parse_timestamp(s: &str) -> Option<f64> {
     let (date, time) = s.split_once('T')?;
     let mut d = date.split('-');
@@ -762,7 +764,9 @@ fn unquoted_approvals(records: &[Value], cwd: &Path, edited: &[PathBuf]) -> Vec<
                                 dirs.insert(resolve(cwd, v));
                             }
                         } else if words[i].starts_with("--project-dir=") {
-                            dirs.insert(resolve(cwd, words[i].split_once('=').unwrap().1));
+                            if let Some((_, value)) = words[i].split_once('=') {
+                                dirs.insert(resolve(cwd, value));
+                            }
                         } else if words[i] == "cd"
                             && let Some(v) = words.get(i + 1)
                         {

@@ -54,6 +54,7 @@ fn buffer(region: &MultiPolygon, radius: f64) -> MultiPolygon {
     )
 }
 
+#[allow(clippy::float_cmp)]
 pub(super) fn measure(
     mesh: &Mesh,
     axis: Point,

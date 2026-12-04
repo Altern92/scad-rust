@@ -124,6 +124,8 @@ fn ring(c: Point, ax: Point, r: f64) -> Vec<Point> {
         })
         .collect()
 }
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn samples(a: f64, b: f64) -> Vec<f64> {
     if b <= a {
         return vec![];
@@ -140,6 +142,8 @@ fn inside(meshes: &[(String, std::rc::Rc<Mesh>, Containment)], p: Point) -> Vec<
         .filter_map(|(i, (_, _, q))| q.contains(p).then_some(i))
         .collect()
 }
+// Exact zero is the serialized sentinel for an omitted screw pitch.
+#[allow(clippy::float_cmp)]
 fn pitch(f: &Value) -> f64 {
     const P: &[(f64, f64)] = &[
         (1.6, 0.35),
@@ -680,6 +684,8 @@ fn face_data(mesh: &Mesh) -> Vec<(Point, Point, f64)> {
         })
         .collect()
 }
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn covered_host_holes(
     m: &Value,
     meshes: &[(String, std::rc::Rc<Mesh>, Containment)],
@@ -858,6 +864,8 @@ fn covered_host_holes(
     }
     result
 }
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn mesh_from_faces(mesh: &Mesh, selected: &[usize]) -> Mesh {
     let mut out = Mesh::default();
     for &i in selected {
@@ -1021,6 +1029,8 @@ pub fn run(project: &Path, fasteners_path: &Path, stls: &[PathBuf]) -> Outcome {
     run_with_assets(project, fasteners_path, stls, None)
 }
 
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 pub(crate) fn run_with_assets(
     project: &Path,
     fasteners_path: &Path,

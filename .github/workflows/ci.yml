@@ -7,8 +7,34 @@ on:
 
 env:
   MANIFOLD_CSG_NO_SCCACHE: "1"
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - run: cargo fmt --check --manifest-path scad-modeler/rust/Cargo.toml
+      - run: cargo clippy --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
+      - run: cargo check --no-default-features --locked --manifest-path scad-modeler/rust/Cargo.toml
+      - run: cargo clippy --all-features --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - run: cargo check --workspace --locked --manifest-path scad-modeler/rust/Cargo.toml
+
   occt:
     strategy:
       matrix:
@@ -36,6 +62,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
       - name: Install OpenSCAD snapshot and headless rendering dependencies
         run: |
           set -euo pipefail
@@ -72,6 +100,8 @@ jobs:
       - name: Check CLI release build
         run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check
       - name: Run shell fixture suite
+        env:
+          SCAD_TEST_REQUIRE_TOOLS: "1"
         run: bash scad-modeler/tests/run_all.sh
 
   macos:
@@ -120,4 +150,5 @@ jobs:
       - name: Run shell fixture suite
         env:
           SCAD_CHECK_BIN: ${{ github.workspace }}/scad-modeler/rust/target/release/scad-check
+          SCAD_TEST_REQUIRE_TOOLS: "1"
         run: bash scad-modeler/tests/run_all.sh

@@ -610,7 +610,7 @@ fn evaluate_pairs(
                 }
                 if volume.is_none() {
                     notes.push(format!(
-                        "UNVERIFIED {joint_type}: {label} overlaps as declared, but neither penetration depth nor a mesh boolean engine is available to measure it against the {}-{} mm range (pip install manifold3d)",
+                        "UNVERIFIED {joint_type}: {label} overlaps as declared, but neither penetration depth nor a mesh boolean engine is available to measure it against the {}-{} mm range (build with the Rust Manifold backend enabled)",
                         py_float(lo), py_float(hi)
                     ));
                     degraded = true;

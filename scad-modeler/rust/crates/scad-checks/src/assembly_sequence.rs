@@ -105,6 +105,8 @@ struct Part {
 }
 
 impl Part {
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
+    #[allow(clippy::cast_possible_truncation)]
     fn build(mesh: &Mesh, clearance: f64, surface: std::rc::Rc<QueryMesh>) -> Result<Self, String> {
         let bounds = mesh.metrics().bounds.ok_or("empty")?;
         let mut inward_distances = Vec::new();
@@ -283,6 +285,8 @@ enum SearchError {
 }
 
 impl Search<'_> {
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
+    #[allow(clippy::cast_possible_truncation)]
     fn can_leave(
         &self,
         moving: &str,

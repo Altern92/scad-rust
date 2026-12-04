@@ -52,4 +52,70 @@ pub mod subfeature_overlap;
 pub mod validate;
 pub mod validation_log;
 mod volume_formula;
-mod windows_project_alias;
+/// Compile a regex literal that is fixed at build time. The one allowed panic
+/// site for static patterns; `every_static_regex_compiles` forces each of them.
+#[allow(clippy::expect_used)]
+pub(crate) fn static_regex(pattern: &str) -> regex::Regex {
+    regex::Regex::new(pattern).expect("static regex pattern is valid")
+}
+
+#[cfg(test)]
+mod static_regex_tests {
+    use std::sync::LazyLock;
+
+    #[test]
+    fn every_static_regex_compiles() {
+        let all: [&LazyLock<regex::Regex>; 24] = [
+            &crate::check_features::DECLARATION,
+            &crate::check_sensitivity::DECLARATION,
+            &crate::check_sensitivity::INCLUDE,
+            &crate::check_connectivity::EXPECTED_BODIES,
+            &crate::check_connectivity::EXPECTED_CAVITIES,
+            &crate::check_topology::DECLARATION,
+            &crate::bore_candidates::IDENTIFIER,
+            &crate::check_proportions::DECLARATION,
+            &crate::check_proportions::ANY,
+            &crate::env_gate::LIB_INCLUDE,
+            &crate::env_gate::BOSL_VERSION,
+            &crate::check_silhouette::DECLARATION,
+            &crate::behavior::SOURCE_TOKEN,
+            &crate::behavior::EXTERNAL_CALL,
+            &crate::check_param_context::DECLARATION,
+            &crate::check_param_context::ASSERT,
+            &crate::check_param_context::IDENTIFIER,
+            &crate::volume_formula::VOL_RE,
+            &crate::volume_formula::TOL_RE,
+            &crate::volume_formula::MASS_RE,
+            &crate::volume_formula::TOL_MARKER,
+            &crate::volume_formula::VOL_MARKER,
+            &crate::volume_formula::MASS_MARKER,
+            &crate::volume_formula::PI_MARKER,
+        ];
+        for regex in all {
+            LazyLock::force(regex);
+        }
+        // A new static that is not listed above makes this count differ.
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut pending = vec![src];
+        let mut uses = 0;
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    uses += text
+                        .lines()
+                        .map(str::trim_start)
+                        .filter(|line| {
+                            line.starts_with("pub(crate) static ") || line.starts_with("static ")
+                        })
+                        .filter(|line| line.contains("LazyLock<") && line.contains("Regex>"))
+                        .count();
+                }
+            }
+        }
+        assert_eq!(uses, all.len());
+    }
+}

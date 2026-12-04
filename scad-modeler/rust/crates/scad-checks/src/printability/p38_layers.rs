@@ -174,6 +174,7 @@ fn unsupported_fraction(
     Some((fraction, representative))
 }
 
+#[allow(clippy::cast_possible_truncation, clippy::float_cmp)]
 pub(super) fn analyze(
     mesh: &Mesh,
     up: Point,

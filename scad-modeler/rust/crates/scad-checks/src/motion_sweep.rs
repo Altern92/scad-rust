@@ -1327,6 +1327,8 @@ impl From<String> for SweepError {
     }
 }
 
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn run_one(
     m: &Value,
     parts: &[Part],
@@ -1873,6 +1875,8 @@ mod tests {
         );
     }
 
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
+    #[allow(clippy::cast_possible_truncation)]
     fn hollow_box(
         min: [f64; 3],
         max: [f64; 3],

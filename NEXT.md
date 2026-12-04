@@ -10,7 +10,7 @@ This file is the single list of open work. Each item is closed in the commit tha
 - Every fix: a test that fails on the old code and passes on the new, plus a negative case or mutant the test kills.
   Exit codes: 0 PASS, 2 not checked, 3 FAIL, 4 usage, 5 inconclusive, 1 crash only.
 - Before a merge to `main`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --release`,
-  `scad-modeler/tests/run_all.sh` with `python3` blocked, GitHub CI green on Linux and macOS.
+  `scad-modeler/tests/run_all.sh` with non-Rust runtimes unavailable, GitHub CI green on Linux and macOS.
 
 ### Not in scope (decided 2026-12-04)
 
@@ -26,7 +26,7 @@ This file is the single list of open work. Each item is closed in the commit tha
 - [ ] **gates** — FEA and dynamics verdict tests in Rust, plus `fea_real` with real Gmsh.
 - [ ] **occt** (optional for rc.1) — foreign STEP (B-spline, cone, sphere, torus) through OpenCASCADE behind
   `--features occt`; read in a separate process with a time limit (exit 5 on timeout); not in the default build.
-- [ ] **Merge `main` (M0, `2b85804`)** — delete `windows_project_alias.rs` and `.exe` branches; `unsafe_code = forbid`;
+- [x] **Merge `main` (M0, `2b85804`)** — delete `windows_project_alias.rs` and `.exe` branches; `unsafe_code = forbid`;
   `[workspace.lints]`; `LazyLock` regexes; `rust-version` 1.98 + msrv job; keep the panic hook (CRASH, exit 1);
   CI lint/msrv jobs and `rust-cache`; `SCAD_TEST_REQUIRE_TOOLS=1` in CI.
 - [ ] **CI feature matrix** — `cargo check --no-default-features` and `cargo test --all-features`.

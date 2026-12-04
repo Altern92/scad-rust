@@ -26,11 +26,7 @@ pub(crate) fn openscad() -> PathBuf {
     }
     if let Some(path) = env::var_os("PATH") {
         for dir in env::split_paths(&path) {
-            let candidate = dir.join(if cfg!(windows) {
-                "openscad.exe"
-            } else {
-                "openscad"
-            });
+            let candidate = dir.join("openscad");
             if candidate.is_file() {
                 return candidate;
             }

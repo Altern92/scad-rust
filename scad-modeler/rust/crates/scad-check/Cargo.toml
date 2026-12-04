@@ -17,3 +17,6 @@ opencascade = { version = "=0.3.0", optional = true }
 [features]
 default = []
 occt = ["scad-checks/occt", "dep:opencascade"]
+
+[lints]
+workspace = true

@@ -10,10 +10,8 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     extra: &[("none", 0)],
 };
 
-static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^\s*//\s*EXPECTED_THROUGH_HOLES\s*:\s*([0-9]+)")
-        .unwrap_or_else(|error| panic!("invalid topology declaration expression: {error}"))
-});
+pub(crate) static DECLARATION: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"(?m)^\s*//\s*EXPECTED_THROUGH_HOLES\s*:\s*([0-9]+)"));
 
 fn usage(message: String) -> Outcome {
     Outcome::new(Verdict::Usage(message.clone()), Vec::new()).with_stderr(vec![message])

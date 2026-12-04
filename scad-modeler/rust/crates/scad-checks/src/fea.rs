@@ -241,6 +241,7 @@ impl<'a> Case<'a> {
     }
 }
 
+#[allow(clippy::float_cmp)]
 fn pair_changes(values: &[solve::Level], get: impl Fn(&solve::Level) -> f64) -> [f64; 2] {
     let start = values.len() - 3;
     std::array::from_fn(|i| {

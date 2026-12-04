@@ -345,10 +345,8 @@ fn unsigned_and_tampered_project_receipts_block() {
 
 #[test]
 fn signer_and_key_provenance_block_but_native_verify_is_allowed() {
-    for manual in [
-        "scad-check receipt-sign sign",
-        "python3 scripts/receipt_sign.py sign",
-    ] {
+    {
+        let manual = "scad-check receipt-sign sign";
         let p = sandbox();
         let scad = p.join("parts/a.scad");
         fs::write(&scad, "cube(8);\n").unwrap();

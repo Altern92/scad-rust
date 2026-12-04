@@ -35,3 +35,6 @@ occt = ["dep:opencascade", "dep:opencascade-sys"]
 
 [lib]
 path = "src/lib.rs"
+
+[lints]
+workspace = true

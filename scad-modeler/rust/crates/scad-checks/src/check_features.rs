@@ -23,9 +23,10 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     extra: &[("none", 0), ("gauge", 5)],
 };
 
-static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^\s*//\s*EXPECTED_HOLE\s*:\s*\[\s*([0-9.eE+\-]+)\s*,\s*([0-9.eE+\-]+)\s*,\s*([0-9.eE+\-]+)\s*,\s*["']?([XYZxyz])["']?\s*,\s*([0-9.eE+\-]+)(?:\s*,\s*([0-9.eE+\-]+))?\s*\]"#)
-        .unwrap_or_else(|error| panic!("invalid EXPECTED_HOLE pattern: {error}"))
+pub(crate) static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+    crate::static_regex(
+        r#"^\s*//\s*EXPECTED_HOLE\s*:\s*\[\s*([0-9.eE+\-]+)\s*,\s*([0-9.eE+\-]+)\s*,\s*([0-9.eE+\-]+)\s*,\s*["']?([XYZxyz])["']?\s*,\s*([0-9.eE+\-]+)(?:\s*,\s*([0-9.eE+\-]+))?\s*\]"#,
+    )
 });
 
 struct Hole {
@@ -229,6 +230,8 @@ pub(crate) fn facet_delta(diameter: f64, facets: usize) -> f64 {
     diameter * (1.0 - (std::f64::consts::PI / facets as f64).cos())
 }
 
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 pub(crate) fn required_fn(diameter: f64, remaining_tolerance: f64) -> usize {
     if !diameter.is_finite() || diameter <= 0.0 {
         return 512;
@@ -252,6 +255,8 @@ pub(crate) fn run_with_mesh(stl: &Path, scad: &Path, tolerance: f64, mesh: &Mesh
     run_impl(stl, scad, tolerance, Some(mesh))
 }
 
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh>) -> Outcome {
     for path in [stl, scad] {
         if !path.is_file() {
@@ -476,6 +481,8 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
+    #[allow(clippy::cast_possible_truncation)]
     fn polygon_hole_mesh(inner_diameter: f64, facets: usize) -> Mesh {
         let mut vertices = Vec::new();
         for z in [0.0, 10.0] {

@@ -130,7 +130,7 @@ pub fn run(paths: &[PathBuf], max_overlap: f64, exempt: Option<&Path>) -> Outcom
         for (b, right) in &meshes[index + 1..] {
             let pair = format!("{a} <-> {b}");
             let Some(volume) = overlap_volume(left, right) else {
-                lines.push(format!("  UNVERIFIED: {pair} -- no mesh boolean engine available to measure overlap (pip install manifold3d)"));
+                lines.push(format!("  UNVERIFIED: {pair} -- no mesh boolean engine available to measure overlap (build with the Rust Manifold backend enabled)"));
                 degraded = true;
                 continue;
             };

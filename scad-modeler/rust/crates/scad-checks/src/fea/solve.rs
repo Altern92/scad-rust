@@ -140,6 +140,8 @@ impl SparseBlock {
 }
 
 impl SparseCholesky {
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
+    #[allow(clippy::cast_possible_truncation)]
     fn factor(matrix: &SparseBlock) -> Result<Option<Self>, String> {
         let dofs = matrix.rows.len().saturating_mul(3);
         if u32::try_from(dofs).is_err() {

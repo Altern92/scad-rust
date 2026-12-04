@@ -847,6 +847,8 @@ fn check_drawing_stackup(
     Ok(fails)
 }
 
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn rendered_dimensions(
     spec: Option<&Value>,
     measured: &[(String, f64)],
@@ -1724,6 +1726,8 @@ fn projected(mesh: &scad_mesh::Mesh, h: usize, v: usize) -> MultiPolygon<f64> {
 /// Project the solid retained on the negative side of an axis aligned cut.
 /// Clipping each triangle before projection keeps geometry behind the cut
 /// available for section-view outlines without requiring a mesh boolean.
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn retained_mesh(
     mesh: &scad_mesh::Mesh,
     axis: usize,
@@ -3007,6 +3011,8 @@ mod tests {
     }
 
     #[test]
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
+    #[allow(clippy::cast_possible_truncation)]
     fn circular_hole_dimensions_are_measured_from_mesh_section() {
         let mut mesh = scad_mesh::Mesh::default();
         let n = 64usize;

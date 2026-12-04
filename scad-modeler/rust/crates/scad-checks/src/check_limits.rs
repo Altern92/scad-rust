@@ -68,6 +68,7 @@ fn py_float(v: &Value) -> Option<f64> {
         _ => None,
     }
 }
+#[allow(clippy::cast_possible_truncation)]
 fn py_g(v: f64) -> String {
     if v == 0.0 {
         return if v.is_sign_negative() {
@@ -692,6 +693,7 @@ fn value_display(v: f64, dir: &str) -> String {
     }
 }
 
+#[allow(clippy::float_cmp)]
 pub fn check(project: &Path, brief: bool) -> Outcome {
     let inv = match inventory(project) {
         Ok(v) => v,

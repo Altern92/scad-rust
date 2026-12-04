@@ -277,6 +277,7 @@ fn match_part<'a>(bores: &'a [Bore], stl_path: &Path) -> Vec<&'a Bore> {
         .collect()
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn sample_axis(start: Point, end: Point, step_mm: f64) -> Vec<Point> {
     let delta = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
     let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
@@ -427,6 +428,7 @@ const GAUGE_SECTIONS: usize = 96;
 const GAUGE_OVERLAP_THRESHOLD_MM3: f64 = 1.0e-6;
 const INFER_SECTIONS: usize = 72;
 
+#[allow(clippy::cast_possible_truncation)]
 fn cylinder_gauge(start: Point, direction: Point, length: f64, radius: f64) -> Mesh {
     let (a, b) = radial_axes(direction);
     let mut vertices = Vec::with_capacity(GAUGE_SECTIONS * 2 + 2);
@@ -562,6 +564,8 @@ fn dot(a: Point, b: Point) -> f64 {
     (0..3).map(|axis| a[axis] * b[axis]).sum()
 }
 
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn faceted_gauge(
     start: Point,
     direction: Point,
@@ -1048,6 +1052,8 @@ mod tests {
         Mesh { vertices, faces }
     }
 
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
+    #[allow(clippy::cast_possible_truncation)]
     fn faceted_bore_plate() -> Mesh {
         // A 32-sided, nominal 5 mm through bore in a square plate. The small
         // gap between this inscribed polygon and the circular gauge is the
@@ -1141,6 +1147,8 @@ mod tests {
     }
 
     #[test]
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
+    #[allow(clippy::cast_possible_truncation)]
     fn mid_depth_plug_in_faceted_bore_still_fails() {
         let mut mesh = faceted_bore_plate();
         let plug = box_mesh([-0.15, -0.15, 2.0], [0.15, 0.15, 3.0]);
@@ -1156,6 +1164,8 @@ mod tests {
     }
 
     #[test]
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
+    #[allow(clippy::cast_possible_truncation)]
     fn blind_faceted_bore_still_fails() {
         let mut mesh = faceted_bore_plate();
         // Close the far end of the opening with a solid cap, leaving a blind bore.

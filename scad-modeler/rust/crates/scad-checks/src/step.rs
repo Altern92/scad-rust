@@ -588,6 +588,8 @@ fn compressed_shell_is_closed(shell: &CompressedShell<Point3, Curve3D, StepSurfa
     seen.into_iter().all(|value| value)
 }
 
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn shell_mesh(
     shell: &CompressedShell<Point3, Curve3D, StepSurface>,
     tolerance_mm: f64,
@@ -820,6 +822,8 @@ fn imported_step_mesh(
 }
 
 #[cfg(feature = "occt")]
+// OCCT coordinates are quantized to 10 µm keys for boundary-vertex welding.
+#[cfg_attr(feature = "occt", allow(clippy::cast_possible_truncation))]
 fn occt_tessellate(
     shape: &opencascade::primitives::Shape,
     deflection: f64,

@@ -55,6 +55,8 @@ fn validate_indices(mesh: &Mesh) -> Result<(), CsgError> {
     }
 }
 
+// Manifold's vertex API is f32, so converting the f64 mesh coordinates is required.
+#[allow(clippy::cast_possible_truncation)]
 fn as_manifold_with_volume(mesh: &Mesh, is_volume: bool) -> Result<Manifold, CsgError> {
     if mesh
         .faces

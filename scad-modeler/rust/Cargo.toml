@@ -24,3 +24,19 @@ glob = "0.3"
 scad-core = { path = "crates/scad-core" }
 scad-mesh = { path = "crates/scad-mesh" }
 scad-checks = { path = "crates/scad-checks" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+float_cmp = "warn"
+iter_over_hash_type = "warn"
+cast_possible_truncation = "warn"

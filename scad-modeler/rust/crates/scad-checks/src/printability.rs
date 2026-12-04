@@ -406,6 +406,8 @@ fn report_bed_contact(mesh: &Mesh, faces: &[Face], up: Point, eps: f64, lines: &
     ));
 }
 
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn print_bodies(mesh: &Mesh) -> (Vec<Mesh>, Vec<(Mesh, f64)>) {
     let (mut solids, cavities): (Vec<_>, Vec<_>) = mesh
         .split()
@@ -519,6 +521,8 @@ fn thickest_section(mesh: &Mesh, max_thick: f64) -> Option<(f64, Point, f64)> {
     thickest_section_with_mode(mesh, max_thick, true)
 }
 
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn thickest_section_with_mode(
     mesh: &Mesh,
     max_thick: f64,
@@ -662,6 +666,8 @@ fn is_cardinal_extrusion(mesh: &Mesh) -> bool {
 /// Approximate whether a cavity core can be reached by a spherical drain of `diameter`.
 /// Grid uncertainty is handled conservatively: routes use the smaller clearance radius,
 /// while a reported trapped core must exceed the larger one.
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn restricted_drain(
     mesh: &Mesh,
     diameter: f64,
@@ -1319,6 +1325,8 @@ mod tests {
     }
 
     #[test]
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
+    #[allow(clippy::cast_possible_truncation)]
     fn process_defaults_and_trapped_cavity_detection() {
         assert_eq!(PrintProcess::Fdm.default_gap(), 0.5);
         assert_eq!(PrintProcess::Sla.default_gap(), 0.5);
@@ -1337,6 +1345,8 @@ mod tests {
     }
 
     #[test]
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
+    #[allow(clippy::cast_possible_truncation)]
     fn restricted_drain_detects_unreachable_core_and_accepts_open_convex_volume() {
         let outer = cube([0.0; 3], [20.0; 3], false);
         let mut hollow = outer.clone();
