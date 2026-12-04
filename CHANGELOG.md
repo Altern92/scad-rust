@@ -1,0 +1,33 @@
+# Changelog
+
+## 1.0.0-rc.1 — 2026-12-04
+
+First release candidate of the Rust-only skill set. It replaces the frozen Python skills
+(`openscad-cad-skills` `01c0132`).
+
+### What is in it
+- One `scad-check` binary with 56 subcommands covering every Python checker: geometry, collisions,
+  motion sweep, fasteners, fits, printability, strength, metal, FEA (Gmsh + Rust solver), dynamics,
+  drawings, GenKit `emit-part`, STEP import/export, rule gate, receipts and the Claude Code stop hook.
+- No Python anywhere: no `.py` files, no venv, no `python3` calls in scripts, tests or CI.
+- Render and verdict cache keyed on the `include`/`use` closure, `-D` values, OpenSCAD version and
+  environment; files using `rands`, `import`, `text` or `surface` are never cached.
+- Parallel OpenSCAD renders with time limits (OpenSCAD 600 s, Gmsh 180 s).
+- Optional `--features occt`: foreign STEP surfaces (B-spline, cone, sphere, torus) read through
+  OpenCASCADE and triangulated to within 0.5 % of the B-rep volume.
+- Platforms: macOS arm64 and Linux x64. Windows support was removed.
+
+### Evidence
+- 261 Rust tests; 122 shell fixtures plus the 59-case GenKit suite, all green with `python3` blocked
+  and `SCAD_TEST_REQUIRE_TOOLS=1`.
+- Against the Python reference suite (201 fixtures): 178 match. The other 23 test Python internals
+  (15), the Python FEA/dynamics stub harness (2, replaced by Rust tests and a real-Gmsh fixture) or
+  Python-specific cache/slicer/STEP/tessellation plumbing (6); none is a Rust PASS where Python FAILs.
+
+### Known limits (why this is a release candidate)
+- Open false-PASS classes inherited from the reference: P62 (body fully inside another),
+  P78 (seat obstruction, rotated slab), P80 (cavity vented by a hole under 3.5 mm).
+- Mutation testing (`cargo mutants`) and the planted-defect benchmark have not been rerun on Rust;
+  the published 35/35 and 15/15 figures were measured on the Python reference.
+- FEA is linear static only; motion checking samples positions and is not a proof.
+- OpenCASCADE reads run in-process without their own time limit.
