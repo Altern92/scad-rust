@@ -8,6 +8,7 @@ on:
 env:
   MANIFOLD_CSG_NO_SCCACHE: "1"
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+  LZMA_API_STATIC: "1"  # lzma-sys would otherwise link Homebrew xz on macOS
 
 jobs:
   lint:
@@ -98,7 +99,7 @@ jobs:
       - name: Run locked workspace tests
         run: cargo test --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml
       - name: Check CLI release build
-        run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check
+        run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check && bash scripts/check-links.sh scad-modeler/rust/target/release/scad-check
       - name: Run shell fixture suite
         env:
           SCAD_TEST_REQUIRE_TOOLS: "1"
@@ -147,7 +148,7 @@ jobs:
       - name: Run Clippy gates
         run: cargo clippy --workspace --all-targets --release --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
       - name: Check CLI release build
-        run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check
+        run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check && bash scripts/check-links.sh scad-modeler/rust/target/release/scad-check
       - name: Run shell fixture suite
         env:
           SCAD_CHECK_BIN: ${{ github.workspace }}/scad-modeler/rust/target/release/scad-check
