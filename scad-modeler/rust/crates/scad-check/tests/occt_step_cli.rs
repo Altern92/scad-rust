@@ -3,6 +3,10 @@
 use opencascade::primitives::Shape;
 use std::{fs, process::Command};
 
+// OpenCASCADE is not thread-safe: tests that build shapes in this process take this lock
+// (two at once crashed the test binary with SIGSEGV on macOS CI).
+static OCCT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_scad-check"))
 }
@@ -17,6 +21,9 @@ fn hidden_occt_command_is_not_in_help() -> Result<(), Box<dyn std::error::Error>
 
 #[test]
 fn occt_timeout_is_inconclusive_and_reaps_child() -> Result<(), Box<dyn std::error::Error>> {
+    let _occt = OCCT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = std::env::temp_dir().join(format!("scad-check-occt-timeout-{}", std::process::id()));
     fs::create_dir_all(&temp)?;
     let step = temp.join("sphere.step");
@@ -43,6 +50,9 @@ fn occt_timeout_is_inconclusive_and_reaps_child() -> Result<(), Box<dyn std::err
 #[test]
 fn occt_step_commands_handle_foreign_shapes_and_failures() -> Result<(), Box<dyn std::error::Error>>
 {
+    let _occt = OCCT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = std::env::temp_dir().join(format!("scad-check-occt-cli-{}", std::process::id()));
     fs::create_dir_all(&temp)?;
 
