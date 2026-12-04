@@ -1,0 +1,13 @@
+{
+  "cases": [{
+    "name": "cantilever",
+    "part": "cantilever.stl",
+    "E_mpa": 210000,
+    "nu": 0.3,
+    "yield_mpa": 250,
+    "safety": 1,
+    "h_mm": [20, 10, 5],
+    "fixed": [{"plane": "x", "at": 0, "dof": "xyz"}],
+    "loads": [{"plane": "x", "at": 100, "force_N": [0, 0, -1]}]
+  }]
+}

@@ -258,50 +258,12 @@ fn location([x, y, z]: Point) -> String {
     format!("({x:.1}, {y:.1}, {z:.1})")
 }
 
-fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
-    let mut measurements = Vec::new();
-    for (index, &step) in case.sizes.iter().enumerate() {
-        let level = index + 1;
-        let linear = match mesh::generate(&case.stl, step, case.refinements.get(index)) {
-            Ok(linear) => linear,
-            Err(error) => {
-                lines.push(format!(
-                    "WARN NOT CHECKED fea {}: level {level} (h {step}): {error}",
-                    case.name
-                ));
-                return Verdict::Degraded("mesh generation".into());
-            }
-        };
-        let model = match element::QuadraticMesh::from_linear(linear, case.cap) {
-            Ok(model) => model,
-            Err(count) => {
-                lines.push(format!("WARN NOT CHECKED: DOF cap fea {}: level {level} (h {step}) has at least {count} DOFs > cap {} -- Hint: use coarser h_mm or narrow the refinement region", case.name, case.cap));
-                return Verdict::Degraded("DOF cap".into());
-            }
-        };
-        match solve::level(
-            &model,
-            case.young,
-            case.poisson,
-            case.fixed,
-            case.loads,
-            case.singular,
-        ) {
-            Ok(measurement) => measurements.push(measurement),
-            Err(error) => {
-                lines.push(format!(
-                    "WARN NOT CHECKED fea {}: level {level} (h {step}): {error}",
-                    case.name
-                ));
-                return Verdict::Degraded("solver".into());
-            }
-        }
-    }
+fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>) -> Verdict {
     let Some(fin) = measurements.last() else {
         return Verdict::Degraded("no levels".into());
     };
-    let stress_changes = pair_changes(&measurements, |level| level.stress);
-    let displacement_changes = pair_changes(&measurements, |level| level.displacement);
+    let stress_changes = pair_changes(measurements, |level| level.stress);
+    let displacement_changes = pair_changes(measurements, |level| level.displacement);
     let change_text = |[a, b]: [f64; 2]| format!("{:.1} %, {:.1} %", 100.0 * a, 100.0 * b);
     let dofs = measurements
         .iter()
@@ -326,7 +288,12 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
         .chain(displacement_changes)
         .any(|change| !change.is_finite() || change >= 0.05)
     {
-        lines.push(format!("WARN NOT CONVERGED {head} -- Hint: refine the sampled levels and review the supports and loads (limit 5 % on both of the last two pairs)"));
+        let peaks = measurements
+            .iter()
+            .map(|level| format!("{:.1}", level.stress))
+            .collect::<Vec<_>>()
+            .join(" / ");
+        lines.push(format!("WARN NOT CONVERGED {head}; peak von Mises {peaks} MPa -- Hint: refine the sampled levels and review the supports and loads (limit 5 % on both of the last two pairs)"));
         return Verdict::Degraded("not converged".into());
     }
     let factor = if fin.stress == 0.0 {
@@ -363,6 +330,58 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
     } else {
         Verdict::Fail
     }
+}
+
+fn judge_cap(
+    case: &Case<'_>,
+    level: usize,
+    step: f64,
+    dofs: usize,
+    lines: &mut Vec<String>,
+) -> Verdict {
+    lines.push(format!("WARN NOT CHECKED: DOF cap fea {}: level {level} (h {step}) has at least {dofs} DOFs > cap {} -- Hint: use coarser h_mm or narrow the refinement region", case.name, case.cap));
+    Verdict::Degraded("DOF cap".into())
+}
+
+fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
+    let mut measurements = Vec::new();
+    for (index, &step) in case.sizes.iter().enumerate() {
+        let level = index + 1;
+        let linear = match mesh::generate(&case.stl, step, case.refinements.get(index)) {
+            Ok(linear) => linear,
+            Err(error) => {
+                lines.push(format!(
+                    "WARN NOT CHECKED fea {}: level {level} (h {step}): {error}",
+                    case.name
+                ));
+                return Verdict::Degraded("mesh generation".into());
+            }
+        };
+        let model = match element::QuadraticMesh::from_linear(linear, case.cap) {
+            Ok(model) => model,
+            Err(count) => {
+                return judge_cap(case, level, step, count, lines);
+            }
+        };
+        match solve::level(
+            &model,
+            case.young,
+            case.poisson,
+            case.fixed,
+            case.loads,
+            case.singular,
+        ) {
+            Ok(measurement) => measurements.push(measurement),
+            Err(error) => {
+                lines.push(format!(
+                    "WARN NOT CHECKED fea {}: level {level} (h {step}): {error}",
+                    case.name
+                ));
+                return Verdict::Degraded("solver".into());
+            }
+        }
+    }
+    judge(case, &measurements, lines)
 }
 
 pub fn run(project: &Path, build: &Path, declaration: &Path) -> Outcome {
@@ -458,4 +477,151 @@ pub(crate) fn run_positioned(
         Verdict::Pass
     };
     Outcome::new(verdict, lines)
+}
+
+#[cfg(test)]
+mod verdict_tests {
+    use super::*;
+    use crate::fea::solve::Level;
+    use std::path::PathBuf;
+
+    fn case(name: &'static str, yield_mpa: f64, max_disp: Option<f64>) -> Case<'static> {
+        Case {
+            name,
+            stl: PathBuf::new(),
+            young: 1.0,
+            poisson: 0.3,
+            safety: 2.0,
+            yield_mpa,
+            yield_source: yield_mpa.to_string(),
+            max_disp,
+            sizes: vec![5.0, 2.5, 1.25],
+            refinements: vec![],
+            fixed: &[],
+            loads: &[],
+            cap: 400_000,
+            singular: 0.0,
+        }
+    }
+    fn levels(vm: [f64; 3], u: [f64; 3], dofs: [usize; 3]) -> Vec<Level> {
+        (0..3)
+            .map(|i| Level {
+                dofs: dofs[i],
+                stress: vm[i],
+                stress_at: [10.0, 0.0, 10.0],
+                displacement: u[i],
+                displacement_at: [100.0, 5.0, 0.0],
+            })
+            .collect()
+    }
+    fn check(
+        name: &'static str,
+        vm: [f64; 3],
+        u: [f64; 3],
+        yield_mpa: f64,
+        limit: Option<f64>,
+        expected: Verdict,
+        contains: &[&str],
+    ) {
+        let mut lines = vec![];
+        let verdict = judge(
+            &case(name, yield_mpa, limit),
+            &levels(vm, u, [4000, 20000, 110000]),
+            &mut lines,
+        );
+        assert_eq!(verdict, expected);
+        let text = lines.join("\n");
+        for needle in contains {
+            assert!(text.contains(needle), "missing {needle:?} in {text}");
+        }
+        let exit = EXIT_MAP.code_for(&verdict);
+        assert_eq!(
+            exit,
+            match verdict {
+                Verdict::Pass => 0,
+                Verdict::Fail => 3,
+                Verdict::Degraded(_) => 5,
+                _ => 99,
+            }
+        );
+    }
+    #[test]
+    fn frozen_fea_stub_series_verdicts() {
+        check(
+            "ok",
+            [50.0, 51.0, 51.3],
+            [0.19, 0.1905, 0.1906],
+            200.0,
+            None,
+            Verdict::Pass,
+            &["changes 2.0 %, 0.6 %", "safety factor 3.90"],
+        );
+        check(
+            "jitter",
+            [40.0, 46.0, 46.5],
+            [0.19, 0.19, 0.19],
+            200.0,
+            None,
+            Verdict::Degraded("not converged".into()),
+            &["changes 13.0 %, 1.1 %", "Hint:"],
+        );
+        check(
+            "clamp",
+            [61.0, 71.0, 88.0],
+            [0.1902, 0.1904, 0.1906],
+            200.0,
+            None,
+            Verdict::Degraded("not converged".into()),
+            &["peak von Mises 61.0 / 71.0 / 88.0 MPa"],
+        );
+        check(
+            "weak",
+            [100.0, 101.0, 101.2],
+            [0.30, 0.30, 0.30],
+            150.0,
+            None,
+            Verdict::Fail,
+            &["safety factor 1.48 < target 2", "(10.0, 0.0, 10.0)"],
+        );
+        check(
+            "bendy",
+            [10.0, 10.0, 10.0],
+            [1.0, 1.01, 1.012],
+            200.0,
+            Some(0.5),
+            Verdict::Fail,
+            &["max |u| 1.0120 mm > max_disp_mm 0.5", "(100.0, 5.0, 0.0)"],
+        );
+        check(
+            "bendy",
+            [10.0, 10.0, 10.0],
+            [1.0, 1.01, 1.012],
+            200.0,
+            Some(2.0),
+            Verdict::Pass,
+            &["max |u| 1.0120 mm (limit 2)"],
+        );
+    }
+
+    #[test]
+    fn frozen_fea_caps_skips_and_exit_codes() {
+        let mut c = case("capped", 200.0, None);
+        c.cap = 100_000;
+        let mut lines = vec![];
+        let verdict = judge_cap(&c, 3, 1.25, 320_000, &mut lines);
+        assert_eq!(verdict, Verdict::Degraded("DOF cap".into()));
+        assert!(
+            lines
+                .join("\n")
+                .contains("level 3 (h 1.25) has at least 320000 DOFs > cap 100000")
+        );
+        assert_eq!(EXIT_MAP.code_for(&verdict), 5);
+        lines.clear();
+        c.cap = 400_000;
+        let default_cap = judge_cap(&c, 3, 1.25, 900_000, &mut lines);
+        assert_eq!(default_cap, Verdict::Degraded("DOF cap".into()));
+        assert!(lines.join("\n").contains("900000 DOFs > cap 400000"));
+        assert_eq!(EXIT_MAP.code_for(&Verdict::NotApplicable("none".into())), 2);
+        assert_eq!(EXIT_MAP.code_for(&Verdict::Usage("bad config".into())), 4);
+    }
 }
