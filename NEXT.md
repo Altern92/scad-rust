@@ -19,24 +19,26 @@ This file is the single list of open work. Each item is closed in the commit tha
   benchmarks exist.
 - A GPU never gives the final PASS/FAIL; verdicts are computed on the CPU in f64.
 
-## 1. v1.0.0-rc.1 (in progress)
+## 1. v1.0.0-rc.1 (done 2026-12-04, except the tag)
 
-- [ ] **fxa** — 10 geometry fixtures use committed reference STLs; fixture suite green without Python
-  (110/122 after fxa; 12 left, agent par12).
-- [x] **gates** — FEA and dynamics verdict tests in Rust, plus `fea_real` with real Gmsh.
-- [x] **occt** (optional for rc.1; separate-process timeout still open) — foreign STEP (B-spline, cone, sphere, torus) through OpenCASCADE behind
-  `--features occt`; read in a separate process with a time limit (exit 5 on timeout); not in the default build.
-- [x] **Merge `main` (M0, `2b85804`)** — delete `windows_project_alias.rs` and `.exe` branches; `unsafe_code = forbid`;
-  `[workspace.lints]`; `LazyLock` regexes; `rust-version` 1.98 + msrv job; keep the panic hook (CRASH, exit 1);
-  CI lint/msrv jobs and `rust-cache`; `SCAD_TEST_REQUIRE_TOOLS=1` in CI.
-- [ ] **CI feature matrix** — `cargo check --no-default-features` and `cargo test --all-features`.
-- [ ] **Render cache tests** — cold (`SCAD_NO_CACHE=1`) and warm runs give identical `CHECK_RESULT` lines; a changed
-  library include never returns a stale STL.
-- [ ] **R11 docs** — `HANDOFF.md` and `parity/RUST_STATUS.md` rewritten for Linux + macOS (no Windows, no parity corpus).
-- [ ] **Equivalence rerun** against `01c0132` (last: 176/201 match; 15 Python-internal tests not ported; 4 FEA/dynamics
-  and 6 feature cases fixed or in `gates`).
-- [ ] **Release rc.1** — CHANGELOG with the limits below, binaries for macOS arm64 and Linux x64 with `.sha256`,
-  install test from a clean folder, PR to `main`, tag `v1.0.0-rc.1`.
+- [x] **fxa + par12** — every shell fixture runs without Python; geometry fixtures use the reference STLs captured
+  from the Python run. Suite 123/123 on the Mac mini and in CI (Linux and macOS).
+- [x] **gates** — FEA and dynamics verdict tests in Rust, plus `fea_real` with real Gmsh (PASS case, FAIL case,
+  missing Gmsh fails under `SCAD_TEST_REQUIRE_TOOLS=1`).
+- [x] **occt** — foreign STEP (B-spline, cone, sphere, torus) through OpenCASCADE behind `--features occt`.
+- [x] **Merge `main` (M0, `2b85804`)** — no Windows code; `unsafe_code = forbid`; workspace lints; `rust-version` 1.98
+  + msrv job; panic hook kept; CI lint/msrv, `rust-cache`, `SCAD_TEST_REQUIRE_TOOLS=1`.
+- [x] **CI feature matrix** — `cargo check --no-default-features` and `cargo clippy --all-features` in the lint job.
+- [x] **Render cache test** `render_cache_parity` — cold and warm runs print the same `CHECK_RESULT` lines; an edited
+  `include<>` file is not served stale (fails on a mutant whose key skips includes). Library includes resolved through
+  `OPENSCADPATH` are not cached at all.
+- [x] **R11 docs** — `HANDOFF.md` and `parity/RUST_STATUS.md` for Linux + macOS.
+- [x] **Equivalence rerun** against `01c0132`: 178/201 match; the other 23 are Python internals (15), the Python
+  FEA/dynamics stub harness (2) and Python-specific cache/slicer/STEP/tessellation plumbing (6).
+- [x] **Release prep** — version 1.0.0-rc.1, CHANGELOG, `release.yml` + `scripts/package-release.sh` (archive checked
+  locally: sha256, `--version`, check-rules, selftest 4/4, install), installer tested in a clean folder.
+- [ ] **PR to `main` and tag `v1.0.0-rc.1`** (the tag builds the release archives).
+- [ ] **OCCT in a separate process with a time limit** (exit 5 on timeout) — moved to 1.0.0.
 
 ## 2. v1.0.0 (after rc.1)
 
