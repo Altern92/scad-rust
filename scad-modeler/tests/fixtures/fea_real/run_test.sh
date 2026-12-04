@@ -15,4 +15,6 @@ out=$("$SCAD_CHECK_BIN" check-fea --project-dir "$t" 2>&1); rc=$?
 sed 's/"yield_mpa": 250/"yield_mpa": 0.001/' "$here/fea.json" > "$t/fea.json"
 out=$("$SCAD_CHECK_BIN" check-fea --project-dir "$t" 2>&1); rc=$?
 [ $rc -eq 3 ] || die "(b) yield 0.001 MPa: expected FAIL exit 3, rc=$rc"
-echo "fea_real: PASS case and FAIL case behave"
+out=$(GMSH=/nonexistent/gmsh "$SCAD_CHECK_BIN" check-fea --project-dir "$t" 2>&1); rc=$?
+[ $rc -eq 2 ] && grep -q "NOT CHECKED" <<< "$out" || die "(c) Gmsh missing: expected not checked exit 2, rc=$rc"
+echo "fea_real: PASS, FAIL and missing-Gmsh cases behave"

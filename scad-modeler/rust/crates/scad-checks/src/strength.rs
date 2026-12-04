@@ -794,6 +794,16 @@ fn measure(
     }
     for entry in cases {
         let name = entry.get("name").and_then(Value::as_str).unwrap_or("?");
+        // A present but non-finite or non-positive limit must not fall back to the default.
+        for field in ["safety", "reach"] {
+            if entry.get(field).is_some() {
+                let value = required_number(entry, field)
+                    .map_err(|error| format!("case {name}: {error}"))?;
+                if value <= 0.0 {
+                    return Err(format!("case {name}: {field} must be positive"));
+                }
+            }
+        }
         let kind = entry.get("type").and_then(Value::as_str);
         let material = entry
             .get("material")

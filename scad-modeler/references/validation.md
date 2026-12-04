@@ -452,34 +452,31 @@ re-running `validate_scad.sh --all`, which would have caught the new
 disconnection immediately. Stopping at the first green result for the thing
 you were looking at is not the same as the part being right.
 
-## Exit codes are NOT uniform across checkers — read this before writing a fixture
+## Exit codes — read this before writing a fixture
 
-A trap worth stating plainly: **half the checkers use exit 1 for a failure, half
-use exit 3.** This was found the hard way — two fixtures written in one session
-both assumed 3 and both failed, for no reason other than the assumption.
+Checker commands share one target contract: `0` PASS, `3` FAIL, `4` usage error,
+`5` inconclusive (measurements exist but do not support a decision), `2` not
+checked (input or a required tool is absent and nothing was measured), `1` crash.
+**Exit 2 and 5 are never a pass.**
 
-| Exit code | Checkers |
+The codes are fixed per command and listed by `scad-check list --exit-map`
+(`degraded` is the code for "could not measure"). Known exceptions in 1.0:
+
+| Command | Differs from the target |
 |---|---|
-| **1** on failure | `check_assumptions`, `check_connectivity`, `check_dimensions`, `check_features`, `check_plan`, `check_service_envelope` |
-| **3** on failure | `check_attachment`, `check_bore_reachability`, `check_collisions`, `check_intake`, `check_rules`, `check_subfeature_overlap` |
-| 4 on usage/runtime error | most checkers |
-| 2 = degraded | **not just `check_collisions`.** Also `check_intake` (no manifest at all),
-`check_subfeature_overlap`, `check_printability`, `motion_sweep` and `doctor`. Always
-**treat as not checked, not as pass** — the meaning is "I could not measure this", which
-is the one verdict that must never be read as success. |
+| `validate` (and `validate_scad.sh`) | FAIL = 1, degraded = 2, usage = 5 (kept for callers of the former script) |
+| `receipt-sign`, `incidents` | FAIL = 1 |
+| `env-gate` | FAIL = 5, usage = 2 |
+| `check-plan`, `check-proportions`, `check-param-context` | unreadable input = 1 |
+| `bore-candidates` | FAIL = 4, usage = 2 |
+| `check-collisions`, `motion-sweep`, `check-printability`, `check-fasteners`, `check-intake`, `check-subfeature-overlap`, `acceptance`, `check-metal-strength`, `emit-part`, STEP commands | degraded = 2, not 5 |
 
-`scad-check motion-sweep`, `scad-check check-margin-provenance`, `scad-check check-param-context`,
-`scad-check check-printability` and `scad-check check-dependencies` compute their own codes —
-read the docstring of the one you are testing rather than guessing.
+A missing solver follows the "not checked" rule: `check-fea` without Gmsh
+returns `2` if nothing was measured, `5` if an earlier refinement level was.
 
-**Do not "fix" this by changing the codes.** `validate_scad.sh` and any
-user-side script branch on these values; a silent renumbering would break them.
-The correct move when adding a checker is to document its code and add a fixture
-that pins it.
-
-When writing a fixture, do not assume — derive the expected code by running the
-checker once and reading what it actually returns. That is what caught both
-mistakes above.
+**Do not renumber a command silently** — scripts branch on these values. When
+writing a fixture, derive the expected code from `scad-check list --exit-map`
+or by running the checker once, not from memory.
 
 ---
 
