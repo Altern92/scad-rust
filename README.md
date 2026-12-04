@@ -323,7 +323,8 @@ from the project directory, or pass `--drawing` and `--build-dir`.
 ### STEP geometry
 
 Import closed STEP solids defined in millimetres with planar or cylindrical faces for mesh-based
-checks. For multi-solid imports, the solids' axis-aligned bounds must be separated. Exporting an
+checks. Foreign STEP surfaces need a build with `--features occt`, which uses OpenCASCADE
+(LGPL 2.1 with exception) to triangulate unsupported surfaces. For multi-solid imports, the solids' axis-aligned bounds must be separated. Exporting an
 STL preserves its triangular facets as STEP faces. To verify an export, compare it with the
 original STL.
 
@@ -415,8 +416,9 @@ Not implemented, or only partly:
 - **dynamics**: `check-dynamics` treats bodies as rigid (no damping, no transient, no nonlinear
   friction or backlash, no motor torque-speed curve); gravity torque is declared, not computed;
   modal f1 needs Gmsh; printed parts with infill weigh less than the solid mesh;
-- **STEP**: the importer reads planar and cylindrical faces; STEP files with other surface types
-  (B-splines, cones, tori) from other CAD tools are not yet supported; STEP export writes the
+- **STEP**: the default importer reads planar and cylindrical faces; foreign surfaces (B-splines,
+  cones, spheres, tori) need a build with `--features occt` (OpenCASCADE, LGPL 2.1 with exception)
+  and are triangulated for mesh checks; STEP export writes the
   STL facets as faces, not a smooth B-rep;
 - **only what is declared is checked**: loads, relations, tolerance chains and materials come
   from the user; an undeclared load or intent is not checked;
