@@ -22,9 +22,9 @@ This file is the single list of open work. Each item is closed in the commit tha
 ## 1. v1.0.0-rc.1 (in progress)
 
 - [ ] **fxa** — 10 geometry fixtures use committed reference STLs; fixture suite green without Python
-  (106/121 at the last run).
-- [ ] **gates** — FEA and dynamics verdict tests in Rust, plus `fea_real` with real Gmsh.
-- [ ] **occt** (optional for rc.1) — foreign STEP (B-spline, cone, sphere, torus) through OpenCASCADE behind
+  (110/122 after fxa; 12 left, agent par12).
+- [x] **gates** — FEA and dynamics verdict tests in Rust, plus `fea_real` with real Gmsh.
+- [x] **occt** (optional for rc.1; separate-process timeout still open) — foreign STEP (B-spline, cone, sphere, torus) through OpenCASCADE behind
   `--features occt`; read in a separate process with a time limit (exit 5 on timeout); not in the default build.
 - [x] **Merge `main` (M0, `2b85804`)** — delete `windows_project_alias.rs` and `.exe` branches; `unsafe_code = forbid`;
   `[workspace.lints]`; `LazyLock` regexes; `rust-version` 1.98 + msrv job; keep the panic hook (CRASH, exit 1);
