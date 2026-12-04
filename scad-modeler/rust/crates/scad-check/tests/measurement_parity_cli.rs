@@ -52,6 +52,77 @@ fn cli(args: &[&Path]) -> Output {
 }
 
 #[test]
+fn committed_seat_obstruction_stl_fails_and_clean_seat_passes() {
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/seat_obstruction");
+    for (name, declaration, expected) in [
+        ("obstructed", "bores.json", 3),
+        ("clean", "clean_bore.json", 0),
+    ] {
+        let stl = fixtures.join(format!("{name}.stl"));
+        let bores = fixtures.join(declaration);
+        let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args([Path::new("check-bore-reachability"), Path::new("--bores")])
+            .arg(&bores)
+            .arg(&stl)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.code(), Some(expected), "{name}: {text}");
+        if name == "obstructed" {
+            assert!(
+                text.contains("BLOCKED:")
+                    && text.contains("inferred) diameter")
+                    && text.contains("Hint:")
+                    && text.contains("bore/pocket geometry"),
+                "{text}"
+            );
+        } else {
+            assert!(text.contains("OK: 1 declared bore(s) clear"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn committed_rotated_slab_stl_fails_attachment_feature_check() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/fixtures/attachment_rotated_slab");
+    for (declaration, stl, expected) in [
+        ("attachments.json", "rotated_slab.stl", 3),
+        ("control.json", "boss_control.stl", 0),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .arg("check-attachment")
+            .arg("--attachments")
+            .arg(fixtures.join(declaration))
+            .arg(fixtures.join(stl))
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.code(), Some(expected), "{stl}: {text}");
+        if expected == 3 {
+            assert!(
+                text.contains("bare block") && text.contains("Hint:"),
+                "{text}"
+            );
+        } else {
+            assert!(
+                text.contains("OK: all 1 declared attachment point(s)"),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
 fn coarse_hole_fails_as_inscribed_polygon_and_fine_hole_passes() {
     if env::var_os("OPENSCAD").is_none() {
         eprintln!("skipping: OPENSCAD is not set");
