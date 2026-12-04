@@ -481,6 +481,84 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    #[test]
+    fn numeric_helpers_pin_resolution_and_six_digit_formatting() {
+        assert_eq!(general_six(3.125), "3.125");
+        assert_eq!(general_six(4.0), "4");
+        assert_eq!(
+            facet_delta(10.0, 8),
+            10.0 * (1.0 - (std::f64::consts::PI / 8.0).cos())
+        );
+        assert!(facet_delta(10.0, 32) < facet_delta(10.0, 8));
+        assert_eq!(required_fn(0.0, 0.1), 512);
+        let facets = required_fn(10.0, 0.05);
+        assert!((3..=512).contains(&facets));
+        assert!(facet_delta(10.0, facets) <= 0.05 + 1e-10);
+    }
+
+    #[test]
+    fn required_fn_rejects_non_finite_diameter() {
+        assert_eq!(required_fn(f64::NAN, 0.1), 512);
+        assert_eq!(required_fn(f64::INFINITY, 0.1), 512);
+    }
+
+    #[test]
+    fn section_simplification_keeps_non_closing_endpoint() {
+        let points = vec![[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [0.5, 0.5]];
+        assert_eq!(simplify_section_loop(points.clone()), points);
+    }
+
+    #[test]
+    fn regular_section_facets_recognizes_each_principal_plane() {
+        let mesh = polygon_hole_mesh(8.0, 16);
+        for axis in 0..3 {
+            let mut oriented = mesh.clone();
+            if axis == 1 {
+                for vertex in &mut oriented.vertices {
+                    *vertex = [vertex[0], vertex[2], vertex[1]];
+                }
+            } else if axis == 0 {
+                for vertex in &mut oriented.vertices {
+                    *vertex = [vertex[2], vertex[1], vertex[0]];
+                }
+            }
+            let mut xyz = [0.0, 0.0, 0.0];
+            xyz[axis] = 5.0;
+            assert_eq!(
+                regular_section_facets(&oriented, xyz, axis),
+                16,
+                "axis {axis}"
+            );
+        }
+    }
+
+    #[test]
+    fn measure_uses_the_y_axis_section_coordinates() {
+        let mut mesh = polygon_hole_mesh(8.0, 128);
+        for vertex in &mut mesh.vertices {
+            *vertex = [vertex[0], vertex[2], vertex[1]];
+        }
+        let hole = Hole {
+            xyz: [0.0, 5.0, 0.0],
+            axis: 1,
+            diameter: 10.0,
+            depth: None,
+            line: 1,
+        };
+        let [flats, corners, offset] = measure(&mesh, &hole).unwrap();
+        assert!((flats - 8.0).abs() < 0.01, "flats={flats}");
+        assert!(corners > flats, "corners={corners}, flats={flats}");
+        assert!(offset < 1e-10, "offset={offset}");
+    }
+
+    #[test]
+    fn section_simplification_removes_only_a_repeated_closure_vertex() {
+        let square = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+        assert_eq!(simplify_section_loop(square).len(), 4);
+        let open = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        assert_eq!(simplify_section_loop(open).len(), 4);
+    }
+
     // Numeric values are bounded by the validated geometry and sampling limits in this routine.
     #[allow(clippy::cast_possible_truncation)]
     fn polygon_hole_mesh(inner_diameter: f64, facets: usize) -> Mesh {

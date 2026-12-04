@@ -1787,6 +1787,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scalar_helpers_preserve_exact_arithmetic_and_float_spelling() {
+        assert_eq!(cross([2.0, 3.0, 5.0], [7.0, 11.0, 13.0]), [-16.0, 9.0, 1.0]);
+        assert_eq!(py_num(2.0), "2.0");
+        assert_eq!(py_num(-0.25), "-0.25");
+        let warning = bevel_undercut_warnings(8.0, 40.0, 90.0, 20.0);
+        assert_eq!(warning.len(), 1);
+        assert!(warning[0].starts_with("bevel gear first has "));
+    }
+
+    #[test]
+    fn bevel_undercut_uses_plus_cosine_in_cone_angle() {
+        let warnings = bevel_undercut_warnings(8.0, 40.0, 60.0, 20.0);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].starts_with("bevel gear first has 8.1 virtual teeth"));
+    }
+
+    #[test]
+    fn principal_axis_diagonalizes_a_rotated_asymmetric_solid() {
+        let mut mesh = cube([-1.0, -2.0, -3.0], [1.0, 2.0, 3.0]);
+        for point in &mut mesh.vertices {
+            let [x, y, z] = *point;
+            *point = [
+                (x - y) * std::f64::consts::FRAC_1_SQRT_2,
+                (x + y) * std::f64::consts::FRAC_1_SQRT_2,
+                z,
+            ];
+        }
+        let (moments, axes) = principal_axis(&mesh, [0.0; 3]).unwrap();
+        let mut sorted = moments;
+        sorted.sort_by(f64::total_cmp);
+        assert!((sorted[0] - 80.0).abs() < 1e-8, "{moments:?}");
+        assert!((sorted[1] - 160.0).abs() < 1e-8, "{moments:?}");
+        assert!((sorted[2] - 208.0).abs() < 1e-8, "{moments:?}");
+        for axis in axes {
+            assert!((norm(axis) - 1.0).abs() < 1e-8);
+        }
+        assert!(
+            axes.iter()
+                .any(|axis| (axis[0].abs() - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-8)
+        );
+    }
+
+    #[test]
     fn sampled_angle_text_keeps_python_float_decimal() {
         assert_eq!(py_float_repr(95.0), "95.0");
         assert_eq!(py_float_repr(95.25), "95.25");
