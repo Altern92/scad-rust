@@ -1762,6 +1762,16 @@ fn run(cli: Cli) -> CliOutput {
                     scad_core::Verdict::Pass,
                     vec![format!("STL {}", output.display())],
                 ),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::InvalidData
+                        && error.to_string().starts_with("INCONCLUSIVE:") =>
+                {
+                    Outcome::new(
+                        scad_core::Verdict::Inconclusive("step-occt-failure".to_owned()),
+                        vec![],
+                    )
+                    .with_stderr(vec![error.to_string()])
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                     Outcome::new(scad_core::Verdict::Fail, vec![])
                         .with_stderr(vec![format!("FAIL STEP import: {error}")])
@@ -1987,6 +1997,20 @@ fn main() {
     }));
     trigger_test_panic();
     let args: Vec<OsString> = std::env::args_os().collect();
+    #[cfg(feature = "occt")]
+    if args.get(1).and_then(|arg| arg.to_str()) == Some("__occt-tessellate") {
+        let result = match (args.get(2), args.get(3)) {
+            (Some(input), Some(output)) => {
+                step::occt_tessellate_child(&PathBuf::from(input), &PathBuf::from(output))
+            }
+            _ => Err("internal OCCT tessellator expects input and output paths".to_owned()),
+        };
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(3);
+        }
+        std::process::exit(0);
+    }
     let exit_code = if args.get(1).and_then(|arg| arg.to_str()) == Some("check-plan") {
         emit(check_plan_cli(&args[2..]))
     } else if args.get(1).and_then(|arg| arg.to_str()) == Some("validation-log") {
