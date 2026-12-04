@@ -40,7 +40,7 @@ out=$(bash "$V" --all 2>&1)
 [ "$(res collisions "$out")" = "CHECK_RESULT collisions=FAIL" ] && grep -q <<< "$out" "peg_l" \
     || { echo "AC-21: collision of the mirror copy not caught: $(grep -E 'collisions|peg_l' <<< "$out" | head -5)" >&2; fail=1; }
 # negative: the copy clears the base by 1 mm -> collisions PASS
-sed -i '' 's/? 5 :/? 11 :/' layout.scad
+sed -i.bak 's/? 5 :/? 11 :/' layout.scad
 out=$(bash "$V" --all 2>&1)
 [ "$(res collisions "$out")" = "CHECK_RESULT collisions=PASS" ] \
     || { echo "AC-21: resting copy not PASS: $(grep -E 'collisions|peg_l' <<< "$out" | head -5)" >&2; fail=1; }

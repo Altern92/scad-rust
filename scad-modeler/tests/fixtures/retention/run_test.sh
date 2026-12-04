@@ -22,9 +22,9 @@ out=$(j); rc=$?
 [ "$rc" -eq 3 ] || die "panel only the \"to\" side, yet passed"
 grep -q <<< "$out" 'parts/shelf.scad' && die "shelf has an attachment but still flagged"
 grep -q <<< "$out" 'FAIL: retention, parts/panel.scad' || die "panel retention gap not named"
-sed -i '' '1i\
+sed -i.bak '1i\
 // NO_RETENTION: screwed to the frame, frame not modelled here
 ' "$P/parts/panel.scad"; out=$(j); [ $? -eq 0 ] || die "NO_RETENTION with reason not accepted"
-sed -i '' 's#^// NO_RETENTION: .*#// NO_RETENTION:#' "$P/parts/panel.scad"; out=$(j); [ $? -eq 3 ] || die "empty NO_RETENTION reason accepted"
-sed -i '' 's#^// NO_RETENTION:#// NO_JOINT: clips onto a purchased rail#' "$P/parts/panel.scad"; out=$(j); [ $? -eq 0 ] || die "NO_JOINT reason not accepted as retention"
+sed -i.bak 's#^// NO_RETENTION: .*#// NO_RETENTION:#' "$P/parts/panel.scad"; out=$(j); [ $? -eq 3 ] || die "empty NO_RETENTION reason accepted"
+sed -i.bak 's#^// NO_RETENTION:#// NO_JOINT: clips onto a purchased rail#' "$P/parts/panel.scad"; out=$(j); [ $? -eq 0 ] || die "NO_JOINT reason not accepted as retention"
 exit 0

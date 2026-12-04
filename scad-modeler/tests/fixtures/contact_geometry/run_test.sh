@@ -27,7 +27,7 @@ out=$(bash "$V" --all 2>&1); rc=$?
 [ "$(res contact_geometry "$out")" = "CHECK_RESULT contact_geometry=FAIL" ] && grep -q <<< "$out" "base and shelf.*apart" && [ $rc -ne 0 ] \
     || { echo "AC-1: floating shelf not caught (rc=$rc): $(grep -E 'contact_geometry|apart' <<< "$out")" >&2; fail=1; }
 # AC-1 negative: shelf resting on the base -> PASS
-sed -i '' 's/? 110 :/? 10 :/' assembly.scad
+sed -i.bak 's/? 110 :/? 10 :/' assembly.scad
 out=$(bash "$V" --all 2>&1)
 [ "$(res contact_geometry "$out")" = "CHECK_RESULT contact_geometry=PASS" ] \
     || { echo "AC-1: touching parts not PASS: $(grep -E 'contact_geometry|apart' <<< "$out")" >&2; fail=1; }
@@ -38,14 +38,14 @@ grep -q <<< "$out" "bracket" && [ "$(res contact_geometry "$out")" = "CHECK_RESU
     || { echo "AC-1: unknown part name not caught: $(grep -E 'contact_geometry|bracket' <<< "$out")" >&2; fail=1; }
 # AC-3: fragment names no longer match -- ["s","l"] with a big allowance must not excuse a 3 mm overlap
 echo '[{"name":"s","part":"shelf","to":"base","at":[20,20,2.5]},{"name":"b","part":"base","at":[20,20,5]}]' > attachments.json
-sed -i '' 's/? 10 :/? 7 :/' assembly.scad
+sed -i.bak 's/? 10 :/? 7 :/' assembly.scad
 echo '{"contacts":[{"pair":["s","l"],"joint_type":"rest","expected_interference_mm":[0,50],"derivation":"fixture: fragment names must not match"}]}' > joints.json
 out=$(bash "$V" --all 2>&1)
 [ "$(res collisions "$out")" = "CHECK_RESULT collisions=FAIL" ] && ! grep -qi <<< "$out" "intentional" \
     || { echo "AC-3: fragment pair still excuses overlap: $(grep -E 'collisions|intentional' <<< "$out")" >&2; fail=1; }
 rm joints.json
 # AC-4: one part whose bbox equals the assembly (base under a smaller shelf) is not the MODE/PART tripwire
-sed -i '' 's/? 7 :/? 10 :/' assembly.scad
+sed -i.bak 's/? 7 :/? 10 :/' assembly.scad
 printf '// EXPECTED_BBOX: [40, 40, 20]\n// EXPECTED_THROUGH_HOLES: 0\nmodule base(){difference(){cube([40,40,20]); translate([5,5,10]) cube([30,30,11]);}}\nbase();\n' > parts/base.scad
 printf '// EXPECTED_BBOX: [20, 20, 5]\n// EXPECTED_THROUGH_HOLES: 0\nmodule shelf(){translate([10,10,0]) cube([20,20,5]);}\nshelf();\n' > parts/shelf.scad
 echo '[{"name":"sb","part":"shelf","to":"base","at":[20,20,2.5]},{"name":"b","part":"base","at":[2,2,5]}]' > attachments.json
