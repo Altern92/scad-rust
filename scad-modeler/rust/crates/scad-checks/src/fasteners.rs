@@ -1649,4 +1649,149 @@ mod tests {
         assert_eq!(crossings(&just_inside).len(), 1);
         assert!(crossings(&just_outside).is_empty());
     }
+
+    /// Watertight solid of revolution about Z from a closed chain of (radius, z) rings.
+    fn revolved(profile: &[(f64, f64)], facets: usize) -> Mesh {
+        let mut vertices = Vec::new();
+        for &(radius, z) in profile {
+            for index in 0..facets {
+                let angle = std::f64::consts::TAU * index as f64 / facets as f64;
+                vertices.push([radius * angle.cos(), radius * angle.sin(), z]);
+            }
+        }
+        let mut faces = Vec::new();
+        for ring in 0..profile.len() {
+            let next_ring = (ring + 1) % profile.len();
+            for index in 0..facets {
+                let next = (index + 1) % facets;
+                let a = (ring * facets + index) as u32;
+                let b = (ring * facets + next) as u32;
+                let c = (next_ring * facets + index) as u32;
+                let d = (next_ring * facets + next) as u32;
+                faces.extend([[a, b, d], [a, d, c]]);
+            }
+        }
+        Mesh { vertices, faces }
+    }
+
+    /// Closed axis-aligned box from `lo` to `hi`, outward winding.
+    fn cuboid(lo: [f64; 3], hi: [f64; 3]) -> Mesh {
+        let v = |x: usize, y: usize, z: usize| {
+            [[lo[0], hi[0]][x], [lo[1], hi[1]][y], [lo[2], hi[2]][z]]
+        };
+        Mesh {
+            vertices: vec![
+                v(0, 0, 0),
+                v(1, 0, 0),
+                v(1, 1, 0),
+                v(0, 1, 0),
+                v(0, 0, 1),
+                v(1, 0, 1),
+                v(1, 1, 1),
+                v(0, 1, 1),
+            ],
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        }
+    }
+
+    /// A 3 mm bracket plate on top of a round frame (z 0..10) that has a 4 mm hole through its axis.
+    fn mount_project(fasteners: &serde_json::Value) -> (PathBuf, Outcome) {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "scad-fasteners-mount-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let mut frame = revolved(&[(20.0, 0.0), (20.0, 10.0), (2.0, 10.0), (2.0, 0.0)], 64);
+        // off the origin, so a hole is found by its extent, not by its coordinates
+        for v in &mut frame.vertices {
+            v[0] += 15.0;
+            v[1] += 15.0;
+        }
+        let bracket = cuboid([7.0, 7.0, 10.0], [23.0, 23.0, 13.0]);
+        let mut stls = Vec::new();
+        for (name, mesh) in [("frame", frame), ("bracket", bracket)] {
+            let path = dir.join(format!("{name}.stl"));
+            scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+            stls.push(path);
+        }
+        fs::write(dir.join("fasteners.json"), fasteners.to_string()).unwrap();
+        let out = run(&dir, Path::new("fasteners.json"), &stls);
+        (dir, out)
+    }
+
+    #[test]
+    fn mount_counts_fasteners_through_the_part_against_its_minimum() {
+        let screw = json!({"name": "s1", "start": [20, 20, 13], "axis": [0, 0, -1], "d": 3, "length": 8, "into": "frame"});
+        for (min, ok) in [(1, true), (2, false)] {
+            let (dir, out) = mount_project(&json!({
+                "fasteners": [screw.clone()],
+                "mounts": [{"part": "bracket", "on": "frame", "min": min, "covered_ok": [[15, 15, 10]]}]
+            }));
+            let text = out.lines.join("\n");
+            if ok {
+                assert!(
+                    text.contains("OK   mount bracket -> frame: 1 fastener(s)"),
+                    "{text}"
+                );
+            } else {
+                assert!(
+                    text.contains("FAIL mount bracket -> frame: 1 fastener(s), need 2"),
+                    "{text}"
+                );
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_plate_covering_a_host_hole_fails_the_mount_unless_listed() {
+        let screw = json!({"name": "s1", "start": [20, 20, 13], "axis": [0, 0, -1], "d": 3, "length": 8, "into": "frame"});
+        let (dir, out) = mount_project(&json!({
+            "fasteners": [screw.clone()],
+            "mounts": [{"part": "bracket", "on": "frame", "min": 0}]
+        }));
+        let text = out.lines.join("\n");
+        assert!(matches!(out.verdict, Verdict::Fail), "{out:?}");
+        assert!(
+            text.contains("covers host hole at (15.0, 15.0, 10.0)"),
+            "{text}"
+        );
+        assert!(text.contains("mounts 0/1 OK"), "{text}");
+        let _ = fs::remove_dir_all(dir);
+        let (dir, out) = mount_project(&json!({
+            "fasteners": [screw.clone()],
+            "mounts": [{"part": "bracket", "on": "frame", "min": 0, "covered_ok": [[15, 15, 10]]}]
+        }));
+        let text = out.lines.join("\n");
+        assert!(!text.contains("covers host hole"), "{text}");
+        assert!(text.contains("mounts 1/1 OK"), "{text}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn purchased_define_names_must_be_identifiers_and_nut_must_exceed_bolt() {
+        let (dir, out) = mount_project(&json!({"fasteners": [], "purchased": {"m3": {"1len": 8}}}));
+        assert!(matches!(out.verdict, Verdict::Usage(_)), "{out:?}");
+        let _ = fs::remove_dir_all(dir);
+        let nut =
+            |nut_d: f64| json!({"name": "n", "d": 3, "nut_d": nut_d, "nut_at": 2, "nut_h": 2.4});
+        assert!(nut_dimensions(&nut(2.5)).is_err());
+        assert!(nut_dimensions(&nut(3.0)).is_err());
+        assert!(nut_dimensions(&nut(5.5)).is_ok());
+    }
 }
