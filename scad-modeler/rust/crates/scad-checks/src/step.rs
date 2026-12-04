@@ -8,6 +8,8 @@
 //! INCONCLUSIVE.
 
 use scad_core::{ExitMap, Outcome, Verdict};
+#[cfg(all(feature = "occt", not(test)))]
+use std::process::Command;
 use std::{
     collections::HashMap,
     fs,
@@ -33,7 +35,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[("step-inconclusive", 2)],
+    extra: &[("step-inconclusive", 2), ("step-occt-failure", 5)],
 };
 
 const STL_TOLERANCE_MM: f64 = 0.01;
@@ -926,13 +928,84 @@ fn occt_max_normal_deviation(
 
 #[cfg(feature = "occt")]
 fn import_occt_mesh(path: &Path) -> Result<(usize, usize, bool, scad_mesh::Mesh, String), String> {
-    let shape = opencascade::primitives::Shape::read_step(path)
+    #[cfg(test)]
+    {
+        let (solids, faces, brep_volume, mesh) = occt_import_local(path)?;
+        return Ok((
+            solids,
+            faces,
+            true,
+            mesh,
+            format!("OpenCASCADE triangulated STEP solid;volume={brep_volume:.17}"),
+        ));
+    }
+    #[cfg(not(test))]
+    {
+        let output_path = std::env::temp_dir().join(format!(
+            "scad-occt-{}-{}.stl",
+            std::process::id(),
+            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let timeout = crate::process::occt_timeout();
+        let mut command = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
+        command.arg("__occt-tessellate").arg(path).arg(&output_path);
+        let result = crate::process::run_with_timeout(&mut command, timeout);
+        let result = match result {
+            Err(crate::process::RunError::TimedOut) => {
+                return Err(format!(
+                    "INCONCLUSIVE: OpenCASCADE import of {} timed out after {} seconds",
+                    path.display(),
+                    timeout.as_secs()
+                ));
+            }
+            Err(crate::process::RunError::Io(error)) => {
+                return Err(format!("OpenCASCADE child failed: {error}"));
+            }
+            Ok(result) if !result.status.success() => {
+                return Err(format!(
+                    "INCONCLUSIVE: OpenCASCADE child for {} exited with {}",
+                    path.display(),
+                    result.status
+                ));
+            }
+            Ok(result) => result,
+        };
+        let metadata = String::from_utf8_lossy(&result.stdout);
+        let mut fields = metadata.split_whitespace();
+        let solids = fields
+            .next()
+            .and_then(|value| value.parse::<usize>().ok())
+            .ok_or_else(|| "OpenCASCADE child returned invalid metadata".to_owned())?;
+        let faces = fields
+            .next()
+            .and_then(|value| value.parse::<usize>().ok())
+            .ok_or_else(|| "OpenCASCADE child returned invalid metadata".to_owned())?;
+        let brep_volume = fields
+            .next()
+            .and_then(|value| value.parse::<f64>().ok())
+            .ok_or_else(|| "OpenCASCADE child returned invalid metadata".to_owned())?;
+        let mesh_result = scad_mesh::load(&output_path).map_err(|error| error.to_string());
+        let _ = fs::remove_file(&output_path);
+        let mesh = mesh_result?;
+        Ok((
+            solids,
+            faces,
+            true,
+            mesh,
+            format!("OpenCASCADE triangulated STEP solid;volume={brep_volume:.17}"),
+        ))
+    }
+}
+
+#[cfg(feature = "occt")]
+fn occt_import_local(input: &Path) -> Result<(usize, usize, f64, scad_mesh::Mesh), String> {
+    let shape = opencascade::primitives::Shape::read_step(input)
         .map_err(|error| format!("OpenCASCADE STEP import failed: {error}"))?;
     let faces = shape.faces().count();
     if faces == 0 {
         return Err("OpenCASCADE STEP shape contains no faces".to_owned());
     }
-    let brep_volume = occt_brep_volume(path)?;
+    let brep_volume = occt_brep_volume(input)?;
     let mut mesh = occt_tessellate(&shape, 0.01)?;
     let mut converged = false;
     let mut last_volume_error = f64::INFINITY;
@@ -967,22 +1040,28 @@ fn import_occt_mesh(path: &Path) -> Result<(usize, usize, bool, scad_mesh::Mesh,
             topology.is_watertight, topology.is_winding_consistent, metrics.volume
         ));
     }
-    Ok((
-        topology.body_count,
-        faces,
-        true,
-        mesh,
-        "OpenCASCADE triangulated STEP solid".to_owned(),
-    ))
+    Ok((topology.body_count, faces, brep_volume, mesh))
+}
+
+#[cfg(feature = "occt")]
+pub fn occt_tessellate_child(input: &Path, output: &Path) -> Result<(), String> {
+    let (solids, faces, volume, mesh) = occt_import_local(input)?;
+    let mut file = fs::File::create(output).map_err(|error| error.to_string())?;
+    scad_mesh::write_stl(&mut file, &mesh).map_err(|error| error.to_string())?;
+    println!("{solids} {faces} {volume:.17}");
+    Ok(())
 }
 
 fn inspect_step(path: &Path) -> Result<(usize, usize, bool, Metrics, String), String> {
     let (solids, faces, proven, mesh, details) = imported_step_mesh(path)?;
     let metrics = mesh.metrics();
     #[cfg(feature = "occt")]
-    let metrics = if details == "OpenCASCADE triangulated STEP solid" {
+    let metrics = if details.starts_with("OpenCASCADE triangulated STEP solid;volume=") {
         let mut metrics = metrics;
-        metrics.volume = occt_brep_volume(path)?;
+        metrics.volume = details
+            .split_once(";volume=")
+            .and_then(|(_, value)| value.parse().ok())
+            .ok_or_else(|| "OpenCASCADE child returned invalid volume".to_owned())?;
         metrics
     } else {
         metrics
@@ -1006,6 +1085,13 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
     let (solids, faces, proven, brep_metrics, proof_details) = match inspect_step(step) {
         Ok(metrics) => metrics,
         Err(error) => {
+            if error.starts_with("INCONCLUSIVE:") {
+                return Outcome::new(
+                    Verdict::Inconclusive("step-occt-failure".to_owned()),
+                    Vec::new(),
+                )
+                .with_stderr(vec![error]);
+            }
             return fail(format!(
                 "FAIL step {name}: the STEP does not re-import -- {} -- Hint: rebuild the part; only native Truck STEP geometry is supported",
                 truncate(&error, 400)
