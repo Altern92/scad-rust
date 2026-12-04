@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.0-rc.2 — 2026-12-04
+
+- macOS archive: liblzma is now linked statically. The rc.1 macOS binary needed Homebrew `xz`
+  (`/opt/homebrew/opt/xz/lib/liblzma.5.dylib`) and did not start on a Mac without it.
+- The release workflow refuses a binary that links any library outside the operating system.
+- Fixed a race in `behavior`: parallel render workers could share one scratch directory (macOS clock
+  ticks in microseconds) and one deleted it under the other, giving a spurious render FAIL.
+- Otherwise identical to rc.1 (not published: its draft release was never made public).
+
 ## 1.0.0-rc.1 — 2026-12-04
 
 First release candidate of the Rust-only skill set. It replaces the frozen Python skills

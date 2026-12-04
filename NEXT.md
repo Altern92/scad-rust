@@ -19,7 +19,7 @@ This file is the single list of open work. Each item is closed in the commit tha
   benchmarks exist.
 - A GPU never gives the final PASS/FAIL; verdicts are computed on the CPU in f64.
 
-## 1. v1.0.0-rc.1 (done 2026-12-04, except the tag)
+## 1. v1.0.0-rc.1 / rc.2 (done 2026-12-04)
 
 - [x] **fxa + par12** — every shell fixture runs without Python; geometry fixtures use the reference STLs captured
   from the Python run. Suite 123/123 on the Mac mini and in CI (Linux and macOS).
@@ -37,8 +37,9 @@ This file is the single list of open work. Each item is closed in the commit tha
   FEA/dynamics stub harness (2) and Python-specific cache/slicer/STEP/tessellation plumbing (6).
 - [x] **Release prep** — version 1.0.0-rc.1, CHANGELOG, `release.yml` + `scripts/package-release.sh` (archive checked
   locally: sha256, `--version`, check-rules, selftest 4/4, install), installer tested in a clean folder.
-- [ ] **PR to `main` and tag `v1.0.0-rc.1`** (the tag builds the release archives).
-- [ ] **OCCT in a separate process with a time limit** (exit 5 on timeout) — moved to 1.0.0.
+- [x] **PR #3 merged (`2db1c74`), tag `v1.0.0-rc.1`** built both archives, but the macOS binary needed Homebrew `xz`;
+  fixed with a static liblzma and a link gate in `release.yml`, released as `v1.0.0-rc.2`.
+- [→] **OCCT in a separate process with a time limit** (exit 5 on timeout) — moved to 1.0.0.
 
 ## 2. v1.0.0 (after rc.1)
 
