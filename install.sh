@@ -60,11 +60,20 @@ fi
 STAGE="$(mktemp -d "$TARGET/.scad-rust-install.XXXXXXXX")"
 cleanup() { rm -rf -- "$STAGE"; }
 trap cleanup EXIT
+FROM_GIT=0
+# Inside this repo's own checkout install only tracked files (untracked scratch never ships);
+# an unpacked release archive has no .git and is copied whole.
+[ "$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)" = "$ROOT" ] && FROM_GIT=1
 for name in "${SKILLS[@]}"; do
   mkdir -p "$STAGE/$name"
-  tar --exclude='./.git' \
-      --exclude='./rust' --exclude='./target' --exclude='./bin' \
-      -cf - -C "$ROOT/$name" . | tar -xf - -C "$STAGE/$name"
+  if [ "$FROM_GIT" -eq 1 ]; then
+    git -C "$ROOT/$name" ls-files -z --cached -- . ':(exclude)rust' ':(exclude)target' ':(exclude)bin' |
+      tar --null -cf - -C "$ROOT/$name" -T - | tar -xf - -C "$STAGE/$name"
+  else
+    tar --exclude='./.git' \
+        --exclude='./rust' --exclude='./target' --exclude='./bin' \
+        -cf - -C "$ROOT/$name" . | tar -xf - -C "$STAGE/$name"
+  fi
 done
 mkdir -p "$STAGE/scad-modeler/bin"
 case "$(basename -- "$BIN")" in
