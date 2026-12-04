@@ -348,7 +348,7 @@ fn check_one(
         if mat == "aluminium" && eng < 2. * d - 0.05 {
             errs.push(format!("thread engagement {eng:0.1} mm < 2 d = {:0.1} mm (aluminium, Tameson chart 2.0-2.5 d) -- Hint: lengthen the screw or deepen the tapped hole to at least 2 d",2.*d));
         } else if mat == "plastic" && eng < 1.5 * d - 0.05 {
-            warns.push(format!("WARN thread engagement {eng:0.1} mm < 1.5 d = {:0.1} mm (plastic, ‡ unverified floor)",1.5*d));
+            warns.push(format!("WARN thread engagement {eng:0.1} mm < 1.5 d = {:0.1} mm (plastic, ◇ unverified floor)",1.5*d));
         }
     }
     if let Some((nut_at, nut_height)) = nut_dimensions(f).ok().flatten() {
@@ -1351,6 +1351,20 @@ pub(crate) fn run_with_assets(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn plastic_engagement_warning_matches_reference_wording() {
+        let fastener = json!({
+            "name": "M5", "start": [0,0,0], "axis": [0,0,-1],
+            "d": 5, "length": 6, "head_d": 8, "head_h": 2,
+            "into": "part", "thread_from": 0
+        });
+        let target = positioned("part", cube([-10., -10., -20.], [10., 10., 0.]));
+        let (_, warnings) = check_one(&fastener, &[target], &Value::Null);
+        assert!(warnings.iter().any(|warning| {
+            warning == "WARN thread engagement 6.0 mm < 1.5 d = 7.5 mm (plastic, ◇ unverified floor)"
+        }), "{warnings:?}");
+    }
 
     fn cube(lo: Point, hi: Point) -> Mesh {
         let vertices = vec![

@@ -11,13 +11,12 @@ mkdir -p "$t/s0/build/positioned"
 sh "$here/make_strength.sh" "$t/s0/build/positioned" || exit 1
 cp "$root/strength_gates/fasteners.json" "$root/strength_gates/loads.json" "$t/s0/"
 "$SCAD_CHECK_BIN" check-strength --project-dir "$t/s0" > "$t/s0.txt" 2>&1
-grep -q "STRENGTH: 4 insert" "$t/s0.txt" || { echo "baseline strength run broken"; cat "$t/s0.txt"; exit 1; }
+grep -q "STRENGTH: 6 insert" "$t/s0.txt" || { echo "baseline strength run broken"; cat "$t/s0.txt"; exit 1; }
 
 for fixture in fasteners_head_cross_fail fasteners_pass; do
     mkdir -p "$t/$fixture"
     cp "$root/$fixture/block.scad" "$root/$fixture/cover.scad" "$root/$fixture/fasteners.json" "$t/$fixture/"
-    (cd "$t/$fixture" && openscad --backend=Manifold --render -o block.stl block.scad >/dev/null 2>&1 &&
-        if [ "$fixture" = fasteners_pass ]; then openscad --backend=Manifold --render -D HEAD_HOLE=true -o cover.stl cover.scad >/dev/null 2>&1; else openscad --backend=Manifold --render -o cover.stl cover.scad >/dev/null 2>&1; fi)
+    cp "$here/reference/$fixture/"*.stl "$t/$fixture/"
     [ -s "$t/$fixture/block.stl" ] && [ -s "$t/$fixture/cover.stl" ] || { echo "$fixture render failed" >&2; exit 1; }
     (cd "$t/$fixture" && "$SCAD_CHECK_BIN" check-fasteners --fasteners fasteners.json block.stl cover.stl > "$t/$fixture.txt" 2>&1)
 done

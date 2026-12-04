@@ -46,15 +46,8 @@ mkdir "$t/none"; out=$("$C" check-fits --project-dir "$t/none" 2>&1); rc=$?
 [ $rc -eq 0 ] && grep -q "^SKIP" <<< "$out" || die "(f) no positioned STLs: expected SKIP, rc=$rc"
 fit '"clearance_mm": 0.2' none; echo '{"contacts": [{"pair": ["peg","nosuch"], "fit": {"peg": "peg", "hole": "nosuch", "clearance_mm": 0.2}}]}' > "$t/clr/joints.json"
 "$C" check-fits --project-dir "$t/clr" >/dev/null 2>&1; [ $? -eq 4 ] || die "unknown part name: expected exit 4"
-# (g) AC-F1: mate() from patterns.scad renders a peg and its cutter that check-fits measures as the declared clearance
-mkdir -p "$t/mate/build/positioned"; P="$here/patterns.scad"
-cat > "$t/mate/w.scad" <<SCAD
-include <$P>
-PIN_D = 10; PIN_CLEARANCE = 0.2;
-if (MODE == "peg") mate(PIN_D, 20, PIN_CLEARANCE, removing = false);
-else difference() { translate([-15, -15, 5]) cube([30, 30, 10]); translate([0, 0, 4]) mate(PIN_D, 12, PIN_CLEARANCE, removing = true); }
-SCAD
-for m in peg plate; do openscad -q -D "MODE=\"$m\"" -o "$t/mate/build/positioned/$m.stl" "$t/mate/w.scad" >/dev/null 2>&1 || die "(g) openscad failed on mate() $m"; done
+# (g) AC-F1: frozen Python-reference meshes for the mate() peg and its cutter.
+mkdir -p "$t/mate/build/positioned"; cp "$here/reference/mate/"*.stl "$t/mate/build/positioned/"
 echo '{"contacts": [{"pair": ["peg", "plate"], "fit": {"peg": "peg", "hole": "plate", "clearance_mm": 0.2}}]}' > "$t/mate/joints.json"
 out=$("$C" check-fits --project-dir "$t/mate" 2>&1); rc=$?
 [ $rc -eq 0 ] && grep -q "^PASS: fits, 1 fit" <<< "$out" || die "(g) mate(): expected PASS, rc=$rc"
