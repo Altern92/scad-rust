@@ -1,88 +1,104 @@
-# NEXT — Rust work queue (as of 2026-12-03)
+# NEXT — scad-rust work queue (as of 2026-12-04)
+
+This file is the single list of open work. Each item is closed in the commit that finishes it.
 
 ## 0. Ground rules
 
-- **Python removal is in progress.** The frozen reference is read-only. New features, fixes, docs,
-  tests, CI and install paths in this repository must use Rust and POSIX shell only.
-- **Platforms: Linux and macOS only.** Linux in CI, macOS on the Mac mini and in the CI `macos` job. No Windows work
-  (the Windows CI job was removed in `aca99de`).
-- **No legacy parity corpus.** Correctness evidence is Rust tests and the shell fixture suite run against
-  `SCAD_CHECK_BIN` (§1).
+- **No Python.** The frozen reference `openscad-cad-skills` `01c0132` is read-only. Fixes, tests, CI, install paths
+  and docs here use Rust and POSIX shell only (`git ls-files '*.py'` must stay empty).
+- **Platforms: Linux and macOS only.** No Windows code.
 - Every fix: a test that fails on the old code and passes on the new, plus a negative case or mutant the test kills.
   Exit codes: 0 PASS, 2 not checked, 3 FAIL, 4 usage, 5 inconclusive, 1 crash only.
-- Run before a PR: `cargo test --workspace --release --locked --no-fail-fast --manifest-path scad-modeler/rust/Cargo.toml`
-  (about 13 s of test time on the Mac mini, 219 tests at `e0dbf4e`).
+- Before a merge to `main`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --release`,
+  `scad-modeler/tests/run_all.sh` with `python3` blocked, GitHub CI green on Linux and macOS.
 
-## 1. Make Rust the default engine (replaces the parity gate)
+### Not in scope (decided 2026-12-04)
 
-- [ ] **R1 Fixture suite on Rust.** Run `scad-modeler/tests/run_all.sh` with `SCAD_CHECK_BIN` on Linux and macOS;
-  every fixture that passes on the frozen reference `01c0132` must pass. List each difference as a Rust bug or a documented,
-  intended change. Add this run to CI.
-- [ ] **R2 Semantic mutants on Rust.** Port `tests/semantic_mutants.tsv` to Rust source mutations (or a cargo-mutants
-  run on the checker crates); every listed mutant must be KILLED.
-- [ ] **R3 Remaining helper fallbacks.** Remove remaining fallbacks for `doctor`, `markers`,
-  mesh processing, tessellation, selftest and volume formulas; route supported behavior through `scad-check`.
-- [ ] **R4 Install path.** The skill installed from `openscad-cad-skills` (`install.sh` / `deploy_to_canon.sh`) must
-  ship the `scad-check` binary built here (`scripts/setup_rust.sh`) for macOS arm64 and Linux x64, with a version check.
-- [ ] **R5 Delete legacy fallbacks** once R1 and R2 are green: `scripts/legacy/`, the `py` and `diff` modes in
-  the engine dispatcher, and the Windows-only code (`windows_project_alias.rs`, `.exe` branches) if no longer needed.
+- No full GUI CAD editor and no 2D sketch constraint solver. scad-rust is a verification engine.
+- No in-house CFD, thermal or topology-optimisation solvers until a real project needs one and analytic
+  benchmarks exist.
+- A GPU never gives the final PASS/FAIL; verdicts are computed on the CPU in f64.
 
-## 2. Port frozen-reference changes made after the Rust reference
+## 1. v1.0.0-rc.1 (in progress)
 
-The Rust port pins `openscad-cad-skills` `3fa5f1f` (`bench/reference/README.md`). The reference changed after that:
+- [ ] **fxa** — 10 geometry fixtures use committed reference STLs; fixture suite green without Python
+  (106/121 at the last run).
+- [ ] **gates** — FEA and dynamics verdict tests in Rust, plus `fea_real` with real Gmsh.
+- [ ] **occt** (optional for rc.1) — foreign STEP (B-spline, cone, sphere, torus) through OpenCASCADE behind
+  `--features occt`; read in a separate process with a time limit (exit 5 on timeout); not in the default build.
+- [ ] **Merge `main` (M0, `2b85804`)** — delete `windows_project_alias.rs` and `.exe` branches; `unsafe_code = forbid`;
+  `[workspace.lints]`; `LazyLock` regexes; `rust-version` 1.98 + msrv job; keep the panic hook (CRASH, exit 1);
+  CI lint/msrv jobs and `rust-cache`; `SCAD_TEST_REQUIRE_TOOLS=1` in CI.
+- [ ] **CI feature matrix** — `cargo check --no-default-features` and `cargo test --all-features`.
+- [ ] **Render cache tests** — cold (`SCAD_NO_CACHE=1`) and warm runs give identical `CHECK_RESULT` lines; a changed
+  library include never returns a stale STL.
+- [ ] **R11 docs** — `HANDOFF.md` and `parity/RUST_STATUS.md` rewritten for Linux + macOS (no Windows, no parity corpus).
+- [ ] **Equivalence rerun** against `01c0132` (last: 176/201 match; 15 Python-internal tests not ported; 4 FEA/dynamics
+  and 6 feature cases fixed or in `gates`).
+- [ ] **Release rc.1** — CHANGELOG with the limits below, binaries for macOS arm64 and Linux x64 with `.sha256`,
+  install test from a clean folder, PR to `main`, tag `v1.0.0-rc.1`.
 
-- [x] **R6 P60 bore gauge through the full depth** (reference revision `5072adc`, PR #23, `scad-check check-bore-reachability`). A
-  faceted Ø5 `$fn=32` hole must PASS (the reference had a 0.0196 mm³ false FAIL), and the `fits_seat_unchecked` mutant must
-  be KILLED, not NOT_APPLICABLE.
-- [ ] **R7 Confirm PRs #1–#11 are in Rust.** They are inside `3fa5f1f`, but this has not been checked: P61
-  (uncacheable inputs), P63 (period-shortcut tolerance), P67 (GenKit input contract), P72, P74, P75 (drawing open
-  ends). One test per item that would fail without it.
+## 2. v1.0.0 (after rc.1)
 
-## 3. Open items moved from the frozen reference work queue
+- [ ] **P62 Full containment** — a small body fully inside a big one FAILs as a collision, also during a motion sweep.
+- [ ] **P78 Seat obstruction, rotated slab** — obstruction no longer shrinks the inferred width into a PASS; a rotated
+  slab is not read as a feature.
+- [ ] **P80 Vents under 3.5 mm** — a cavity vented only by a small hole WARNs (fdm) / FAILs (sla, sls).
+- [ ] **R2 Mutants on critical checks** — `cargo mutants` on collisions, motion-sweep, fasteners, dimensions, features,
+  bore-reachability; every mutant KILLED or explained.
+- [ ] **Rust benchmark** — rerun the planted-defect benchmark (35 defects, 9 clean controls) on Rust.
+- [ ] Release `v1.0.0`.
 
-| Item | What | Done when |
-|---|---|---|
-| **P62** Full containment | A small body fully inside a big one has no intersecting faces | volume test FAILs it as a collision, also during a motion sweep |
-| **P64** Mesh-resolution interval | facet error ΔD = D(1 − cos(π/n)) straddles a tolerance limit | exit 5 INCONCLUSIVE with the `$fn` needed |
-| **P65** One body registry | `fasteners`, `strength`, `relations` ignore the missing-part list that collisions uses | all gates use one registry; same-bbox different geometry told apart by symmetric-difference volume |
-| **P66** Validation record v2 | `params.scad` still listed in a single-file record; empty source list could be signed | missing hash = error; checker version per result |
-| **P76** Approval status | checksum state and human approval shown together | shown apart; no human action = "waiting"; changed spec voids approval |
-| **P78** Seat obstruction, rotated slab | obstruction shrinks the inferred width into a PASS; rotated slab read as a feature | both FAIL / not a feature |
-| **P79** Bevel undercut | — | WARN when z/cosγ < 2/sin²α (17.1 at 20°); fixture with a 12-tooth bevel |
-| **P80** Vents under 3.5 mm | a cavity vented only by a 2 mm hole passes | WARN (fdm) / FAIL (sla, sls), like a sealed cavity |
-| **P81** Nut against the parts | nut inside part material or without a seat passes | FAIL (branch agent/perf-p81) |
-| **P82** Examples vs joint-overlap rule | solid pins need `max_overlap_mm3` with a derivation | every example validates; values derived or real fixes |
-| **P83** Hint wording | fixtures only check that a hint exists | FAIL hints checked for part name and numbers; format per hint: what happened, measured vs required value, how to fix (idea from [SimpleCADAPI](https://github.com/PhySpace/SimpleCADAPI) error messages, no code taken) |
-| **P84** Safe render caching | Rust has no render cache yet | cache with invalidation for every reachable input (includes, BOSL2, fonts, unseeded `rands()`) |
-| **P68** Short path for one part | skill runs took a median 37 commands / 17 min | measured four-mode experiment on Linux/macOS, then the routing change |
-| **P57** Drawings rest | drawing checker is a first native version | parity with the frozen reference fixtures |
-| **P31** Creep / relaxation | no per-material creep data | data source with citation, then a gate |
+## 3. v1.0.x — evidence before new features
 
-## 4. Rust-specific open ends
+- [ ] **A/B instrument** — run two `scad-check` binaries over real projects and diff the `CHECK_RESULT` lines.
+- [ ] **R2 rest** — mutants for the remaining checkers.
+- [ ] **R7** — confirm P61, P63, P67, P72, P74, P75 are in Rust, one test per item that would fail without it.
+- [ ] **R8** — one exit-code contract for FEA with a missing solver (5 vs 2), the `NaN` threshold diagnostic and rule
+  records expecting exit 1.
+- [ ] **Adversarial review** — for every new geometric or numerical check, a separate agent tries to break it
+  (counter-examples giving a false PASS, `NaN` or a panic).
 
-- [ ] **R8 Exit-code differences from the frozen reference** (from `parity/RUST_STATUS.md`): FEA with a missing solver
-  exits 5 in Rust and 2 in the reference; decide one contract and test it. Do the same for the `NaN` threshold diagnostic
-  and rules records that currently expect exit 1.
-- [ ] **R9 `cargo fmt --check` fails on the current branch** (it already did before `e0dbf4e`). Format once in its own
-  commit, then add a fmt and clippy step to CI.
-- [ ] **R10 CI time.** Each job takes ~8–10 min, almost all of it compiling. Check that `rust-cache` hits on the
-  second run; if not, fix the cache key.
-- [ ] **R11 Docs.** `HANDOFF.md` and `parity/RUST_STATUS.md` still describe Windows and the parity corpus. Rewrite
-  them for Linux + macOS and the R1 gate.
-- [ ] **R12 Spike: pure-Rust Manifold.** Try [`manifold-rust`](https://github.com/larsbrubaker/manifold-rust)
-  (Apache-2.0, port of Manifold 3.5.4 plus an exact-arithmetic "robust" boolean engine) in place of
-  `manifold3d =0.4.2` (C++ via FFI, needs `cmake`). Call sites: `scad-mesh/src/boolean.rs`,
-  `scad-checks/src/collisions.rs`, `scad-checks/src/subfeature_overlap.rs`. On its own branch: first measure how much
-  of the CI compile time is Manifold (R10); switch only if all tests pass, `scad-mesh/tests/data/mesh_boolean.tsv`
-  matches, and CI or install gets measurably simpler (R4). Risk: young project (2026-03), one maintainer.
+## 4. v1.1 — one body registry, then the remaining gaps
 
-- **Measurement instruments without Python (2026-12-04).** The Python A/B tooling and mutation
-  testers (`tests/tools/*.py`, `tests/diff/`) were removed with the rest of the Python code. Replace them with
-  Rust-native instruments: `cargo mutants` for mutation coverage, and an A/B run of two `scad-check` binaries
-  over real projects comparing CHECK_RESULT lines.
+- [ ] **P65 One body registry** (first: the items below build on it) — fasteners, strength and relations use the same
+  part list as collisions; same bbox but different geometry told apart by symmetric-difference volume.
+- [ ] **P64 Mesh-resolution interval** — facet error straddling a tolerance gives exit 5 with the `$fn` needed.
+- [ ] **P66 Validation record v2** — missing hash is an error; checker, OpenSCAD and `libs.lock` versions per result.
+- [ ] **P76 Approval status** — checksum state and human approval shown apart; a changed spec voids approval.
+- [ ] **P79 Bevel undercut** — WARN when z/cosγ < 2/sin²α; fixture with a 12-tooth bevel.
+- [ ] **P82 Examples vs joint-overlap rule** — every example validates; `max_overlap_mm3` values derived.
+- [ ] **P83 Hint wording** — each FAIL hint names the part, measured vs required value, and how to fix.
+- [ ] **occt** if not in rc.1.
+
+## 5. v1.2 — agent speed and distribution
+
+- [ ] **R10 CI time** — check that `rust-cache` hits; measure how much of the compile is Manifold.
+- [ ] **R12 Spike: pure-Rust Manifold** (`larsbrubaker/manifold-rust`) — switch only if all tests pass,
+  `mesh_boolean.tsv` matches, and CI or install gets measurably simpler; map its `NotClosed`/`Cancelled` errors to
+  FAIL/INCONCLUSIVE, never PASS.
+- [ ] **P68 Short path for one part** — measure first (median 37 commands / 17 min per part), then a short
+  `SKILL.md` router with a reading budget and a CI test that every command it names exists in `scad-check --help`.
+- [ ] **MCP interface** (idea) — `scad-check mcp` over stdio with JSON schemas for validate, measure, emit-part,
+  check-rules.
+- [ ] **Docker validator** (idea) — test-only image with scad-check, OpenSCAD, pinned BOSL2, Gmsh; no network,
+  CPU/RAM/process limits, read-only file system.
+
+## 6. Later (ideas, not commitments)
+
+- 3D diagnostic viewer that only reads the receipt and colours failing places; computes nothing itself.
+- STEP export as a smooth B-rep (OCCT or a pure-Rust kernel such as `cadcore`, after checking it in the registry).
+- **P57** drawing parity rest; **P31** creep/relaxation once a cited data source exists.
 
 ## Done
 
-- [x] macOS test temp-dir collisions: `scad_core::unique_suffix()` (`e0dbf4e`); macOS CI job added; 219/219 three runs
-  in a row on the Mac mini.
+- [x] macOS test temp-dir collisions: `scad_core::unique_suffix()` (`e0dbf4e`); macOS CI job added.
 - [x] Windows CI job removed (`aca99de`).
+- [x] **R6 / P60** bore gauge through the full depth.
+- [x] **P81** nut inside part material or without a seat FAILs (`7bcfc1f`).
+- [x] **P84** render and verdict cache with include/use closure, `-D` values, OpenSCAD version and env in the key;
+  `rands`/`import`/`text`/`surface` bypass the cache (`17a1ca5`).
+- [x] **R1–R3, R5 (Python part)** all Python removed from the repository; doctor, selftest, validate-schema in Rust
+  (`15d5540`, `005e65c`).
+- [x] Parallel OpenSCAD renders (`300bb26`); bevel apex check (`721fe09`); Python wording in fixtures (`4095652`).
+- [x] README carries the former Python README content (`13246dc`); the Python README points here.
