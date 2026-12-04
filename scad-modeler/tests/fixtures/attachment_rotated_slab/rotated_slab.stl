@@ -1,0 +1,86 @@
+solid rotated_plain_slab
+  facet normal 0 0 0
+    outer loop
+      vertex -5.937525622 -9.715903951 -2.710534984
+      vertex 5.645153918 10.222306598 0.797925472
+      vertex 11.382982453 0.284096049 -2.710534984
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -5.937525622 -9.715903951 -2.710534984
+      vertex -11.675354158 0.222306598 0.797925472
+      vertex 5.645153918 10.222306598 0.797925472
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -5.645153918 -10.222306598 -0.797925472
+      vertex 11.675354158 -0.222306598 -0.797925472
+      vertex 5.937525622 9.715903951 2.710534984
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -5.645153918 -10.222306598 -0.797925472
+      vertex 5.937525622 9.715903951 2.710534984
+      vertex -11.382982453 -0.284096049 2.710534984
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -5.937525622 -9.715903951 -2.710534984
+      vertex 11.382982453 0.284096049 -2.710534984
+      vertex 11.675354158 -0.222306598 -0.797925472
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -5.937525622 -9.715903951 -2.710534984
+      vertex 11.675354158 -0.222306598 -0.797925472
+      vertex -5.645153918 -10.222306598 -0.797925472
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex 11.382982453 0.284096049 -2.710534984
+      vertex 5.645153918 10.222306598 0.797925472
+      vertex 5.937525622 9.715903951 2.710534984
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex 11.382982453 0.284096049 -2.710534984
+      vertex 5.937525622 9.715903951 2.710534984
+      vertex 11.675354158 -0.222306598 -0.797925472
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex 5.645153918 10.222306598 0.797925472
+      vertex -11.675354158 0.222306598 0.797925472
+      vertex -11.382982453 -0.284096049 2.710534984
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex 5.645153918 10.222306598 0.797925472
+      vertex -11.382982453 -0.284096049 2.710534984
+      vertex 5.937525622 9.715903951 2.710534984
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -11.675354158 0.222306598 0.797925472
+      vertex -5.937525622 -9.715903951 -2.710534984
+      vertex -5.645153918 -10.222306598 -0.797925472
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -11.675354158 0.222306598 0.797925472
+      vertex -5.645153918 -10.222306598 -0.797925472
+      vertex -11.382982453 -0.284096049 2.710534984
+    endloop
+  endfacet
+endsolid rotated_plain_slab

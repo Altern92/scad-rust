@@ -397,8 +397,15 @@ mod tests {
         let vertices = corners
             .into_iter()
             .map(|[x, y, z]| {
-                let a = std::f64::consts::FRAC_PI_4;
-                [x * a.cos() - y * a.sin(), x * a.sin() + y * a.cos(), z]
+                let z_angle = 30.0_f64.to_radians();
+                let x_angle = 17.0_f64.to_radians();
+                let rotated_y = y * x_angle.cos() - z * x_angle.sin();
+                let rotated_z = y * x_angle.sin() + z * x_angle.cos();
+                [
+                    x * z_angle.cos() - rotated_y * z_angle.sin(),
+                    x * z_angle.sin() + rotated_y * z_angle.cos(),
+                    rotated_z,
+                ]
             })
             .collect();
         let faces = vec![

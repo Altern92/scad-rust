@@ -1,0 +1,198 @@
+solid boss_control
+ facet normal 0 0 0
+  outer loop
+   vertex -10.0000000 -6.0000000 -1.0000000
+   vertex 10.0000000 6.0000000 -1.0000000
+   vertex 10.0000000 -6.0000000 -1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -10.0000000 -6.0000000 -1.0000000
+   vertex -10.0000000 6.0000000 -1.0000000
+   vertex 10.0000000 6.0000000 -1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -10.0000000 -6.0000000 -1.0000000
+   vertex -10.0000000 -6.0000000 1.0000000
+   vertex -10.0000000 6.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -10.0000000 -6.0000000 -1.0000000
+   vertex -10.0000000 6.0000000 1.0000000
+   vertex -10.0000000 6.0000000 -1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 10.0000000 -6.0000000 -1.0000000
+   vertex 10.0000000 6.0000000 -1.0000000
+   vertex 10.0000000 6.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 10.0000000 -6.0000000 -1.0000000
+   vertex 10.0000000 6.0000000 1.0000000
+   vertex 10.0000000 -6.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -10.0000000 -6.0000000 -1.0000000
+   vertex 10.0000000 -6.0000000 -1.0000000
+   vertex 10.0000000 -6.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -10.0000000 -6.0000000 -1.0000000
+   vertex 10.0000000 -6.0000000 1.0000000
+   vertex -10.0000000 -6.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -10.0000000 6.0000000 -1.0000000
+   vertex -10.0000000 6.0000000 1.0000000
+   vertex 10.0000000 6.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -10.0000000 6.0000000 -1.0000000
+   vertex 10.0000000 6.0000000 1.0000000
+   vertex 10.0000000 6.0000000 -1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -10.0000000 -6.0000000 1.0000000
+   vertex 10.0000000 -6.0000000 1.0000000
+   vertex 10.0000000 -2.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -10.0000000 -6.0000000 1.0000000
+   vertex 10.0000000 -2.0000000 1.0000000
+   vertex -10.0000000 -2.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -10.0000000 2.0000000 1.0000000
+   vertex 10.0000000 2.0000000 1.0000000
+   vertex 10.0000000 6.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -10.0000000 2.0000000 1.0000000
+   vertex 10.0000000 6.0000000 1.0000000
+   vertex -10.0000000 6.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -10.0000000 -2.0000000 1.0000000
+   vertex -2.0000000 -2.0000000 1.0000000
+   vertex -2.0000000 2.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -10.0000000 -2.0000000 1.0000000
+   vertex -2.0000000 2.0000000 1.0000000
+   vertex -10.0000000 2.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 2.0000000 -2.0000000 1.0000000
+   vertex 10.0000000 -2.0000000 1.0000000
+   vertex 10.0000000 2.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 2.0000000 -2.0000000 1.0000000
+   vertex 10.0000000 2.0000000 1.0000000
+   vertex 2.0000000 2.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -2.0000000 -2.0000000 1.0000000
+   vertex -2.0000000 -2.0000000 4.0000000
+   vertex -2.0000000 2.0000000 4.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -2.0000000 -2.0000000 1.0000000
+   vertex -2.0000000 2.0000000 4.0000000
+   vertex -2.0000000 2.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 2.0000000 -2.0000000 1.0000000
+   vertex 2.0000000 2.0000000 1.0000000
+   vertex 2.0000000 2.0000000 4.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 2.0000000 -2.0000000 1.0000000
+   vertex 2.0000000 2.0000000 4.0000000
+   vertex 2.0000000 -2.0000000 4.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -2.0000000 -2.0000000 1.0000000
+   vertex 2.0000000 -2.0000000 1.0000000
+   vertex 2.0000000 -2.0000000 4.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -2.0000000 -2.0000000 1.0000000
+   vertex 2.0000000 -2.0000000 4.0000000
+   vertex -2.0000000 -2.0000000 4.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -2.0000000 2.0000000 1.0000000
+   vertex -2.0000000 2.0000000 4.0000000
+   vertex 2.0000000 2.0000000 4.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -2.0000000 2.0000000 1.0000000
+   vertex 2.0000000 2.0000000 4.0000000
+   vertex 2.0000000 2.0000000 1.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -2.0000000 -2.0000000 4.0000000
+   vertex 2.0000000 -2.0000000 4.0000000
+   vertex 2.0000000 2.0000000 4.0000000
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex -2.0000000 -2.0000000 4.0000000
+   vertex 2.0000000 2.0000000 4.0000000
+   vertex -2.0000000 2.0000000 4.0000000
+  endloop
+ endfacet
+endsolid boss_control
