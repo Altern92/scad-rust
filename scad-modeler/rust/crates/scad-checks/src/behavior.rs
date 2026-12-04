@@ -15,7 +15,6 @@ use std::{
     process::Command,
     rc::Rc,
     sync::LazyLock,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
@@ -317,6 +316,10 @@ struct Renderer {
     cache: PathBuf,
     run_cache: PathBuf,
 }
+// Each parallel render worker owns a run directory that its Drop removes, so names must never repeat.
+fn run_dir_name() -> String {
+    format!("run-{}-{}", std::process::id(), scad_core::unique_suffix())
+}
 impl Drop for Renderer {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.run_cache);
@@ -331,11 +334,7 @@ impl Renderer {
         };
         let cache = project.join("build/behavior");
         fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let run_cache = cache.join(format!("run-{}-{nonce}", std::process::id()));
+        let run_cache = cache.join(run_dir_name());
         fs::create_dir_all(&run_cache).map_err(|e| e.to_string())?;
         Ok(Self {
             project: project.to_path_buf(),
@@ -2314,5 +2313,17 @@ mod behavior_declaration_tests {
         assert!(!renderer.dependency_hash(&source, &mut BTreeSet::new(), &mut missing));
         drop(renderer);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn run_dir_names_never_repeat() {
+        let names = (0..1000)
+            .map(|_| super::run_dir_name())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            names.len(),
+            1000,
+            "parallel workers would share and delete a run cache"
+        );
     }
 }
