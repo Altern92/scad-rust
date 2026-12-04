@@ -54,7 +54,7 @@ This file is the single list of open work. Each item is closed in the commit tha
   caught). PR #6 adds test-only code killing 79 of the 150 (each checked by applying the mutant); ~7 look equivalent,
   ~64 remain — see "R2 residual" below.
 - [x] **Rust benchmark** — rerun the planted-defect benchmark (35 defects, 9 clean controls) on Rust. Ported to `bench/pipeline_bench.sh` (no Python): **35/35 recall, 0/9 false alarms, 48 s** (`bench/RESULTS_2026-12-04.md`); the unchanged reference cases gave the same 33/35 and 9/9 on Python (626 s) and Rust (49 s).
-- [ ] Release `v1.0.0`.
+- [x] Release `v1.0.0` (2026-12-04).
 
 ## 3. v1.0.x — evidence before new features
 
