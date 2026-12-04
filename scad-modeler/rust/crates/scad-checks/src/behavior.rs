@@ -1241,7 +1241,11 @@ fn run_inner(
             e.1 = msg;
         }
     };
-    let mut covered = BTreeSet::new();
+    // Declared spares ship loose, so they need no body (names validated in read_behavior).
+    let mut covered: BTreeSet<String> = arr(d.get("spares"))
+        .iter()
+        .filter_map(|name| name.as_str().map(str::to_lowercase))
+        .collect();
     let mut whole = false;
     for spec in bodies.values() {
         for r in arr(spec.get("render")) {

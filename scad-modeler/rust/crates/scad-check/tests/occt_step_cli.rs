@@ -3,13 +3,56 @@
 use opencascade::primitives::Shape;
 use std::{fs, process::Command};
 
+// OpenCASCADE is not thread-safe: tests that build shapes in this process take this lock
+// (two at once crashed the test binary with SIGSEGV on macOS CI).
+static OCCT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_scad-check"))
 }
 
 #[test]
+fn hidden_occt_command_is_not_in_help() -> Result<(), Box<dyn std::error::Error>> {
+    let output = cli().arg("--help").output()?;
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(!help.contains("__occt-tessellate"));
+    Ok(())
+}
+
+#[test]
+fn occt_timeout_is_inconclusive_and_reaps_child() -> Result<(), Box<dyn std::error::Error>> {
+    let _occt = OCCT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = std::env::temp_dir().join(format!("scad-check-occt-timeout-{}", std::process::id()));
+    fs::create_dir_all(&temp)?;
+    let step = temp.join("sphere.step");
+    Shape::sphere(10.0).build().write_step(&step)?;
+    let output = cli()
+        .env("SCAD_OCCT_TIMEOUT_S", "0")
+        .args(["import-step", "--step"])
+        .arg(&step)
+        .arg("--output")
+        .arg(temp.join("sphere.stl"))
+        .output()?;
+    assert_eq!(output.status.code(), Some(5));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("INCONCLUSIVE")
+            && stderr.contains("sphere.step")
+            && stderr.contains("0 seconds"),
+        "{stderr}"
+    );
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
+#[test]
 fn occt_step_commands_handle_foreign_shapes_and_failures() -> Result<(), Box<dyn std::error::Error>>
 {
+    let _occt = OCCT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = std::env::temp_dir().join(format!("scad-check-occt-cli-{}", std::process::id()));
     fs::create_dir_all(&temp)?;
 

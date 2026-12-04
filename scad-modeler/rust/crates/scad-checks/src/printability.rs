@@ -687,7 +687,7 @@ fn restricted_drain(
     let start_pitch = diameter / 14.0;
     let padded = extents.map(|span| span + diameter + 4.0 * start_pitch);
     let pitch = start_pitch
-        .max((padded.into_iter().product::<f64>() / MAX_DRAIN_SAMPLES as f64).cbrt() * 1.01);
+        .max((padded.into_iter().product::<f64>() / MAX_DRAIN_SAMPLES as f64).cbrt() * 1.03);
     if pitch > diameter / 8.0 {
         return (None, true);
     }
@@ -1368,6 +1368,25 @@ mod tests {
         );
         assert!(super::is_cardinal_extrusion(&extruded_square_frame()));
         assert!(!super::is_cardinal_extrusion(&hollow));
+    }
+
+    #[test]
+    fn restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control() {
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../tests/fixtures/printability_small_vent/"
+        );
+        let narrow = scad_mesh::load(format!("{fixture}vent_2mm.stl")).unwrap();
+        let wide = scad_mesh::load(format!("{fixture}vent_4mm.stl")).unwrap();
+        let (restricted, unresolved) = super::restricted_drain(&narrow, 3.5, None);
+        assert!(!unresolved, "2 mm vent fixture must fit the bounded grid");
+        assert!(
+            restricted.is_some(),
+            "2 mm vent cannot drain a 3.5 mm route"
+        );
+        let (restricted, unresolved) = super::restricted_drain(&wide, 3.5, None);
+        assert!(!unresolved, "4 mm control must fit the bounded grid");
+        assert!(restricted.is_none(), "4 mm vent should drain the cavity");
     }
 
     #[test]

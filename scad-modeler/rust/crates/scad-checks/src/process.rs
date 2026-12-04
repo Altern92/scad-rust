@@ -125,6 +125,14 @@ pub(crate) fn render_timeout() -> Duration {
         .map_or(Duration::from_secs(600), Duration::from_secs)
 }
 
+#[cfg(all(feature = "occt", not(test)))]
+pub(crate) fn occt_timeout() -> Duration {
+    env::var("SCAD_OCCT_TIMEOUT_S")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map_or(Duration::from_secs(120), Duration::from_secs)
+}
+
 pub(crate) fn timeout_message() -> String {
     format!(
         "OpenSCAD timed out after {} seconds",
