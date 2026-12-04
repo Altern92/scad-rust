@@ -54,14 +54,15 @@ This file is the single list of open work. Each item is closed in the commit tha
   caught). PR #6 adds test-only code killing 79 of the 150 (each checked by applying the mutant); ~7 look equivalent,
   ~64 remain — see "R2 residual" below.
 - [x] **Rust benchmark** — rerun the planted-defect benchmark (35 defects, 9 clean controls) on Rust. Ported to `bench/pipeline_bench.sh` (no Python): **35/35 recall, 0/9 false alarms, 48 s** (`bench/RESULTS_2026-12-04.md`); the unchanged reference cases gave the same 33/35 and 9/9 on Python (626 s) and Rust (49 s).
-- [ ] Release `v1.0.0`.
+- [x] Release `v1.0.0` (2026-12-04).
 
 ## 3. v1.0.x — evidence before new features
 
 - [ ] **A/B instrument** — run two `scad-check` binaries over real projects and diff the `CHECK_RESULT` lines.
-- [ ] **R2 residual** — ~64 sampled survivors still alive, mostly inside `collisions::evaluate_pairs`,
-  `motion_sweep::gear_axes`, `fasteners::covered_host_holes` and `check_features::run_impl`; the unsampled ~1700 missed
-  mutants are unexamined. Kill them with end-to-end tests that pin printed numbers at threshold edges (pattern:
+- [ ] **R2 residual** — sampled survivors: 108 of 150 now killed (2026-12-04, second pass: depth gauge, mount and
+  covered-hole, clearance bands, Jacobi signs, seat inference). 42 left: ~25 are `<`/`<=` edges on continuous sampled
+  values or unreachable guards (practically equivalent), ~11 in `motion_sweep::gear_axes`/`run_one` need gear-pair
+  fixtures, the rest need OpenSCAD renders or faceted-bore profiles. The unsampled ~1700 missed mutants are unexamined. Kill them with end-to-end tests that pin printed numbers at threshold edges (pattern:
   `dimensions::tests::tolerance_gate_pins_shorter_longer_offset_and_minkowski_bounds`).
 - [ ] **R2 rest** — mutants for the remaining checkers.
 - [ ] **R7** — confirm P61, P63, P67, P72, P74, P75 are in Rust, one test per item that would fail without it.

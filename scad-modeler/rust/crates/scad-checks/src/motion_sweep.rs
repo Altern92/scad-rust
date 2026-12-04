@@ -2063,4 +2063,32 @@ mod tests {
             &[pair(0.0)]
         ));
     }
+
+    #[test]
+    fn principal_axis_handles_both_jacobi_rotation_signs() {
+        // +-30 deg about Z gives a non-zero, opposite-signed tau, so both branches of the
+        // Jacobi rotation run; 45 deg (the test above) gives tau = 0 and only one branch
+        for degrees in [30.0_f64, -30.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let mut mesh = cube([-1.0, -2.0, -3.0], [1.0, 2.0, 3.0]);
+            for point in &mut mesh.vertices {
+                let [x, y, z] = *point;
+                *point = [x * cos - y * sin, x * sin + y * cos, z];
+            }
+            let (moments, axes) = principal_axis(&mesh, [0.0; 3]).unwrap();
+            let mut sorted = moments;
+            sorted.sort_by(f64::total_cmp);
+            for (got, want) in sorted.iter().zip([80.0, 160.0, 208.0]) {
+                assert!((got - want).abs() < 1e-8, "{degrees}: {moments:?}");
+            }
+            // the axis with the largest moment is the box's rotated x axis
+            let k = (0..3)
+                .max_by(|&i, &j| moments[i].total_cmp(&moments[j]))
+                .unwrap();
+            assert!(
+                (dot(axes[k], [cos, sin, 0.0]).abs() - 1.0).abs() < 1e-8,
+                "{degrees}: {axes:?}"
+            );
+        }
+    }
 }

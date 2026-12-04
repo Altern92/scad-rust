@@ -671,4 +671,144 @@ mod tests {
         );
         assert!(matches!(result.verdict, Verdict::Usage(_)));
     }
+
+    #[allow(clippy::cast_possible_truncation)]
+    /// Watertight solid of revolution about Z: a closed chain of (radius, z) rings lofted in order.
+    fn revolved(profile: &[(f64, f64)], facets: usize) -> Mesh {
+        let mut vertices = Vec::new();
+        for &(radius, z) in profile {
+            for index in 0..facets {
+                let angle = std::f64::consts::TAU * index as f64 / facets as f64;
+                vertices.push([radius * angle.cos(), radius * angle.sin(), z]);
+            }
+        }
+        let mut faces = Vec::new();
+        for ring in 0..profile.len() {
+            let next_ring = (ring + 1) % profile.len();
+            for index in 0..facets {
+                let next = (index + 1) % facets;
+                let a = (ring * facets + index) as u32;
+                let b = (ring * facets + next) as u32;
+                let c = (next_ring * facets + index) as u32;
+                let d = (next_ring * facets + next) as u32;
+                faces.extend([[a, b, d], [a, d, c]]);
+            }
+        }
+        Mesh { vertices, faces }
+    }
+
+    /// Tube 0..10 mm in Z, outer radius 10; bore radius `lower` below z = 5 and `upper` above.
+    fn stepped_tube(lower: f64, upper: f64) -> Mesh {
+        let n = 128;
+        let r = |d: f64| d / 2.0 / (std::f64::consts::PI / n as f64).cos();
+        revolved(
+            &[
+                (10.0, 0.0),
+                (10.0, 10.0),
+                (r(upper), 10.0),
+                (r(upper), 5.0),
+                (r(lower), 5.0),
+                (r(lower), 0.0),
+            ],
+            n,
+        )
+    }
+
+    fn check_decl(decl: &str, tolerance: f64, mesh: &Mesh) -> Outcome {
+        let tag = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let base =
+            std::env::temp_dir().join(format!("scad-features-depth-{}-{tag}", std::process::id()));
+        let (scad, stl) = (base.with_extension("scad"), base.with_extension("stl"));
+        fs::write(&stl, "").unwrap();
+        fs::write(&scad, format!("// EXPECTED_HOLE: {decl}\n")).unwrap();
+        let result = run_with_mesh(&stl, &scad, tolerance, mesh);
+        let _ = fs::remove_file(scad);
+        let _ = fs::remove_file(stl);
+        result
+    }
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    #[test]
+    fn depth_gauge_passes_a_clear_bore_and_reports_the_depth() {
+        let tube = stepped_tube(10.0, 10.0);
+        assert!(tube.topology().is_watertight);
+        let result = check_decl("[0, 0, 5, Z, 10, 10]", 0.05, &tube);
+        assert!(matches!(result.verdict, Verdict::Pass), "{result:?}");
+        assert!(
+            result
+                .lines
+                .iter()
+                .any(|l| l.contains("OK:") && l.contains(", depth 10 mm")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn depth_gauge_catches_a_bore_that_narrows_inside_the_declared_depth() {
+        // measured at z = 3 the bore is 10 mm, but from z = 5 it narrows to 8 mm
+        let result = check_decl("[0, 0, 3, Z, 10, 6]", 0.05, &stepped_tube(10.0, 8.0));
+        assert!(matches!(result.verdict, Verdict::Fail), "{result:?}");
+        assert!(
+            result
+                .lines
+                .iter()
+                .any(|l| l.contains("depth gauge intersects material over 6 mm")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn depth_section_scan_catches_a_bore_that_widens_inside_the_declared_depth() {
+        // a wider bore does not block the gauge; the per-section scan must still FAIL it
+        let result = check_decl("[0, 0, 3, Z, 10, 6]", 0.05, &stepped_tube(10.0, 11.0));
+        assert!(matches!(result.verdict, Verdict::Fail), "{result:?}");
+        assert!(
+            result.lines.iter().any(|l| l.contains("depth section at offset") && l.contains("across-flats 11.000")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn depth_outside_the_mesh_fails_and_bad_depth_or_tolerance_is_usage() {
+        let tube = stepped_tube(10.0, 10.0);
+        // starts inside (z = 1) but runs past the top (z = 11)
+        let result = check_decl("[0, 0, 6, Z, 10, 10]", 0.05, &tube);
+        assert!(
+            result
+                .lines
+                .iter()
+                .any(|l| l.contains("depth 10 mm extends outside the mesh along Z")),
+            "{result:?}"
+        );
+        assert!(matches!(
+            check_decl("[0, 0, 5, Z, 10, 0]", 0.05, &tube).verdict,
+            Verdict::Usage(_)
+        ));
+        assert!(matches!(
+            check_decl("[0, 0, 5, Z, 10, 4]", 10.0, &tube).verdict,
+            Verdict::Usage(_)
+        ));
+    }
+
+    #[test]
+    fn wrong_size_holes_get_the_parameter_hint_not_the_polygon_hint() {
+        for (bore, expected) in [(10.5, 10.0), (9.0, 10.0)] {
+            let result = check_decl(
+                &format!("[0, 0, 5, Z, {expected}]"),
+                0.05,
+                &stepped_tube(bore, bore),
+            );
+            assert!(matches!(result.verdict, Verdict::Fail), "{result:?}");
+            let line = result
+                .lines
+                .iter()
+                .find(|l| l.contains("across-flats"))
+                .unwrap();
+            assert!(
+                line.contains("correct the EXPECTED_HOLE declaration"),
+                "{line}"
+            );
+            assert!(!line.contains("inscribed-polygon"), "{line}");
+        }
+    }
 }
