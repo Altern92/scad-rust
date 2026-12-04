@@ -255,6 +255,52 @@ fn modal_validate(c: &Value) -> Result<String, String> {
     Ok(part.to_owned())
 }
 
+fn judge_modal(
+    name: &str,
+    hs: &[Value],
+    dofs: &[usize],
+    frequencies: &[f64],
+    min_freq: f64,
+    lines: &mut Vec<String>,
+) -> (bool, bool) {
+    let changes = frequencies
+        .windows(2)
+        .map(|p| (p[1] - p[0]).abs() / p[1].abs().max(1e-30))
+        .collect::<Vec<_>>();
+    let tail = &changes[changes.len() - 2..];
+    let freq_text = frequencies
+        .iter()
+        .map(|v| format!("{v:.2}"))
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let dof_text = dofs
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join("/");
+    let change_text = tail
+        .iter()
+        .map(|v| format!("{:.1} %", 100.0 * v))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let line = format!(
+        "modal {name}: {} levels, DOFs {dof_text}; f1 {freq_text} Hz (changes {change_text}); minimum {min_freq} Hz",
+        hs.len()
+    );
+    if tail.iter().any(|v| *v >= 0.05) {
+        lines.push(format!(
+            "WARN NOT CONVERGED {line} -- f1 changes must be < 5 % on both last two pairs"
+        ));
+        (false, true)
+    } else if frequencies.last().copied().unwrap_or(f64::INFINITY) < min_freq {
+        lines.push(format!("FAIL {line}\n       f1 {:.2} Hz < minimum {min_freq} Hz -- Hint: stiffen the part or move mass toward the support", frequencies.last().copied().unwrap_or_default()));
+        (true, false)
+    } else {
+        lines.push(format!("OK   {line}"));
+        (false, false)
+    }
+}
+
 /// Evaluate dynamics.json. Relative input paths are resolved under project_dir.
 pub fn run(project_dir: &Path, build_dir: &Path, dynamics_file: &Path) -> Outcome {
     run_with_artifacts(project_dir, build_dir, dynamics_file, None)
@@ -656,42 +702,10 @@ pub(crate) fn run_with_artifacts(
             lines.push(reason);
             continue;
         }
-        let changes = frequencies
-            .windows(2)
-            .map(|p: &[f64]| (p[1] - p[0]).abs() / p[1].abs().max(1e-30))
-            .collect::<Vec<_>>();
-        let tail = &changes[changes.len() - 2..];
-        let freq_text = frequencies
-            .iter()
-            .map(|v| format!("{v:.2}"))
-            .collect::<Vec<_>>()
-            .join(" / ");
-        let dof_text = dofs
-            .iter()
-            .map(usize::to_string)
-            .collect::<Vec<_>>()
-            .join("/");
-        let change_text = tail
-            .iter()
-            .map(|v| format!("{:.1} %", 100.0 * v))
-            .collect::<Vec<_>>()
-            .join(", ");
         let min_freq = case["min_freq_hz"].as_f64().unwrap_or_default();
-        let line = format!(
-            "modal {name}: {} levels, DOFs {dof_text}; f1 {freq_text} Hz (changes {change_text}); minimum {min_freq} Hz",
-            hs.len()
-        );
-        if tail.iter().any(|v| *v >= 0.05) {
-            warnings += 1;
-            lines.push(format!(
-                "WARN NOT CONVERGED {line} -- f1 changes must be < 5 % on both last two pairs"
-            ));
-        } else if frequencies.last().copied().unwrap_or(f64::INFINITY) < min_freq {
-            failures += 1;
-            lines.push(format!("FAIL {line}\n       f1 {:.2} Hz < minimum {min_freq} Hz -- Hint: stiffen the part or move mass toward the support", frequencies.last().copied().unwrap_or_default()));
-        } else {
-            lines.push(format!("OK   {line}"));
-        }
+        let (failed, warned) = judge_modal(name, &hs, &dofs, &frequencies, min_freq, &mut lines);
+        failures += usize::from(failed);
+        warnings += usize::from(warned);
     }
     lines.push(format!("DYNAMICS: {} bodies, {} axes, {} modal case(s); {failures} failure(s), {warnings} not checked",bodies_in.len(),axes.len(),modals.len()));
     let verdict = if failures > 0 {
@@ -707,6 +721,47 @@ pub(crate) fn run_with_artifacts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frozen_modal_stub_series_verdicts() {
+        let hs = vec![
+            serde_json::json!(5.0),
+            serde_json::json!(2.5),
+            serde_json::json!(1.6),
+        ];
+        let dofs = vec![8000, 40000, 120000];
+        let mut lines = vec![];
+        let (failed, warned) =
+            judge_modal("ok", &hs, &dofs, &[209.4, 209.1, 209.0], 150.0, &mut lines);
+        assert_eq!((failed, warned), (false, false));
+        assert!(lines.join("\n").contains("f1 209.40 / 209.10 / 209.00 Hz"));
+        lines.clear();
+        let (failed, warned) =
+            judge_modal("ok", &hs, &dofs, &[209.4, 209.1, 209.0], 250.0, &mut lines);
+        assert_eq!((failed, warned), (true, false));
+        assert!(lines.join("\n").contains("Hint: stiffen"));
+        lines.clear();
+        let (failed, warned) = judge_modal(
+            "jitter",
+            &hs,
+            &dofs,
+            &[300.0, 240.0, 232.0],
+            150.0,
+            &mut lines,
+        );
+        assert_eq!((failed, warned), (false, true));
+        assert!(lines.join("\n").contains("25.0 %, 3.4 %"));
+        assert_eq!(EXIT_MAP.code_for(&Verdict::Pass), 0);
+        assert_eq!(EXIT_MAP.code_for(&Verdict::Fail), 3);
+        assert_eq!(
+            EXIT_MAP.code_for(&Verdict::Inconclusive(INCONCLUSIVE.into())),
+            5
+        );
+        assert_eq!(
+            EXIT_MAP.code_for(&Verdict::NotApplicable(NO_CASES.into())),
+            2
+        );
+        assert_eq!(EXIT_MAP.code_for(&Verdict::Usage("bad config".into())), 4);
+    }
     fn tetra() -> Mesh {
         Mesh {
             vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
