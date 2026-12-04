@@ -12,8 +12,9 @@ if [ "$2" = near ]; then
     done
 else
     peg_d=$2 hole_d=$3
+    solid=${4:-0}
     openscad -q --backend=Manifold -D "PEG_D=$peg_d" -D "PART=\"peg\"" \
         -o "$out/peg.stl" "$source" >/dev/null 2>&1 || exit 1
-    openscad -q --backend=Manifold -D "HOLE_D=$hole_d" -D 'PART="plate"' \
+    openscad -q --backend=Manifold -D "HOLE_D=$hole_d" -D "SOLID=$solid" -D 'PART="plate"' \
         -o "$out/plate.stl" "$source" >/dev/null 2>&1 || exit 1
 fi

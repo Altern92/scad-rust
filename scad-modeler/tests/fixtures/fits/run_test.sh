@@ -8,9 +8,10 @@ C="$SCAD_CHECK_BIN"
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 die() { echo "$1" >&2; echo "${out:-}" >&2; exit 1; }
 mk() { mkdir -p "$t/$1/build/positioned"; sh "$here/make_stls.sh" "$t/$1/build/positioned" "${@:2}" || exit 1; }
-fit() { echo "{\"contacts\": [{\"pair\": [\"peg\", \"plate\"], \"joint_type\": \"loose_fit\", \"fit\": {\"peg\": \"peg\", \"hole\": \"plate\", $1}}]}" > "$t/$2/joints.json"; }
+fit() { echo "{\"contacts\": [{\"pair\": [\"peg\", \"plate\"], \"joint_type\": \"loose_fit\", \"fit\": {\"peg\": \"peg\", \"hole\": \"plate\", \"axis\": [0, 0, 1], \"at\": [0, 0, 10], $1}}]}" > "$t/$2/joints.json"; }
 mk clr 10.0 10.2;  fit '"clearance_mm": 0.2' clr
 mk small 10.0 9.9; fit '"clearance_mm": 0.2' small
+mk solid 10.0 10.2 1; fit '"clearance_mm": 0.2' solid
 mk iso_ok 9.99 10.01;  fit '"iso286": "H7/g6", "nominal_mm": 10' iso_ok
 mk iso_bad 9.99 10.05; fit '"iso286": "H7/g6", "nominal_mm": 10' iso_bad
 mk iso_int 10.003 9.995; fit '"iso286": "H7/g6", "nominal_mm": 10' iso_int
@@ -19,6 +20,8 @@ out=$("$C" check-fits --project-dir "$t/clr" 2>&1); rc=$?
 [ $rc -eq 0 ] && grep -q "^PASS: fits, 1 fit" <<< "$out" && grep -q "clearance 0.20" <<< "$out" || die "(a) clearance 0.2: expected PASS, rc=$rc"
 out=$("$C" check-fits --project-dir "$t/small" 2>&1); rc=$?
 [ $rc -eq 3 ] && grep -q "^FAIL: .*plate.*peg" <<< "$out" && grep -q "clearance -0.10" <<< "$out" || die "(b) hole 0.3 too small: expected FAIL exit 3, rc=$rc"
+out=$("$C" check-fits --project-dir "$t/solid" 2>&1); rc=$?
+[ $rc -eq 3 ] && grep -q "not a cavity" <<< "$out" || die "(i) solid cylinder in place of hole: expected FAIL exit 3, rc=$rc"
 out=$("$C" check-fits --project-dir "$t/iso_ok" 2>&1); rc=$?
 [ $rc -eq 0 ] && grep -q "^PASS: fits, 1 fit" <<< "$out" || die "(c) H7/g6 in class: expected PASS, rc=$rc"
 out=$("$C" check-fits --project-dir "$t/iso_bad" 2>&1); rc=$?
