@@ -42,10 +42,11 @@ This file is the single list of open work. Each item is closed in the commit tha
 
 ## 2. v1.0.0 (after rc.1)
 
-- [ ] **P62 Full containment** — a small body fully inside a big one FAILs as a collision, also during a motion sweep.
-- [ ] **P78 Seat obstruction, rotated slab** — obstruction no longer shrinks the inferred width into a PASS; a rotated
+- [x] **P62 Full containment** — a small body fully inside a big one FAILs as a collision, also during a motion sweep. Already caught; locked by fixture `containment_full`.
+- [x] **P78 Seat obstruction, rotated slab** — obstruction no longer shrinks the inferred width into a PASS; a rotated
   slab is not read as a feature.
-- [ ] **P80 Vents under 3.5 mm** — a cavity vented only by a small hole WARNs (fdm) / FAILs (sla, sls).
+- [x] **P80 Vents under 3.5 mm** — a cavity vented only by a small hole WARNs (fdm) / FAILs (sla, sls). Fixture `printability_small_vent`; parts above about 55 mm still skip the drain check (exit 2 for sla/sls).
+- [x] **OCCT in a child process with a time limit** (default 120 s, `SCAD_OCCT_TIMEOUT_S`; timeout or crash = exit 5).
 - [ ] **R2 Mutants on critical checks** — `cargo mutants` on collisions, motion-sweep, fasteners, dimensions, features,
   bore-reachability; every mutant KILLED or explained.
 - [ ] **Rust benchmark** — rerun the planted-defect benchmark (35 defects, 9 clean controls) on Rust.

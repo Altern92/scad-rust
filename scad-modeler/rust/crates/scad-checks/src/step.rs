@@ -929,6 +929,7 @@ fn occt_max_normal_deviation(
 #[cfg(feature = "occt")]
 fn import_occt_mesh(path: &Path) -> Result<(usize, usize, bool, scad_mesh::Mesh, String), String> {
     #[cfg(test)]
+    #[allow(clippy::needless_return)] // the cfg(not(test)) block below is the real tail
     {
         let (solids, faces, brep_volume, mesh) = occt_import_local(path)?;
         return Ok((
