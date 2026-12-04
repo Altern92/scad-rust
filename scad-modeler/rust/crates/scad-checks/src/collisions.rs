@@ -1149,4 +1149,101 @@ mod tests {
         .unwrap();
         assert!((got - 2.0).abs() < 1e-3, "partial {got}");
     }
+
+    /// Write axis-aligned boxes as STL files `<name>.stl` in a fresh temp dir; return the dir and paths.
+    fn boxes(specs: &[(&str, [f64; 3], [f64; 3])]) -> (PathBuf, Vec<PathBuf>) {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "scad-collisions-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let paths = specs
+            .iter()
+            .map(|(name, min, size)| {
+                let mesh = box_mesh(size[0], size[1], size[2], |p| {
+                    [p[0] + min[0], p[1] + min[1], p[2] + min[2]]
+                });
+                let path = dir.join(format!("{name}.stl"));
+                scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+                path
+            })
+            .collect();
+        (dir, paths)
+    }
+
+    fn all_lines(out: &Outcome) -> String {
+        out.lines.join("\n") + "\n" + &out.stderr_lines.join("\n")
+    }
+
+    #[test]
+    fn undeclared_overlap_reports_the_measured_penetration_depth() {
+        let (dir, paths) = boxes(&[
+            ("a", [0., 0., 0.], [10., 10., 10.]),
+            ("b", [9., 0., 0.], [10., 10., 10.]),
+        ]);
+        let out = run(&paths, 0.0, None, false, 0.2, 0.5);
+        assert!(matches!(out.verdict, Verdict::Fail), "{out:?}");
+        let text = all_lines(&out);
+        assert!(
+            text.contains("UNINTENDED INTERFERENCE") && text.contains("penetration depth 1.000 mm"),
+            "{text}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn declared_interference_window_is_enforced_on_both_sides() {
+        for (overlap, inside) in [(0.2, false), (1.0, true), (3.0, false)] {
+            let (dir, paths) = boxes(&[
+                ("a", [0., 0., 0.], [10., 10., 10.]),
+                ("b", [10.0 - overlap, 0., 0.], [10., 10., 10.]),
+            ]);
+            let joints = dir.join("joints.json");
+            fs::write(
+                &joints,
+                r#"{"contacts": [{"pair": ["a", "b"], "joint_type": "press_fit", "expected_interference_mm": [0.5, 2.0], "derivation": "test"}]}"#,
+            )
+            .unwrap();
+            let out = run(&paths, 0.0, Some(&joints), false, 0.2, 0.5);
+            let text = all_lines(&out);
+            assert_eq!(
+                text.contains("DECLARED INTERFERENCE OUT OF RANGE"),
+                !inside,
+                "overlap {overlap}: {text}"
+            );
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn clearance_bands_near_miss_and_far_pairs_at_their_edges() {
+        // gap exactly the near-miss tolerance: still distance-tested and flagged as a near miss
+        let (dir, paths) = boxes(&[
+            ("a", [0., 0., 0.], [10., 10., 10.]),
+            ("b", [10.5, 0., 0.], [10., 10., 10.]),
+        ]);
+        let out = run(&paths, 0.0, None, false, 0.2, 0.5);
+        let text = all_lines(&out);
+        assert!(
+            text.contains("NEAR MISS") && text.contains("gap 0.500 mm"),
+            "{text}"
+        );
+        assert!(text.contains("pairs: 1 of 1 clear pairs"), "{text}");
+        let _ = fs::remove_dir_all(dir);
+        // gap exactly the required clearance: neither a clearance failure nor a near miss
+        let (dir, paths) = boxes(&[
+            ("a", [0., 0., 0.], [10., 10., 10.]),
+            ("b", [11.0, 0., 0.], [10., 10., 10.]),
+        ]);
+        let out = run(&paths, 1.0, None, false, 0.2, 0.5);
+        let text = all_lines(&out);
+        assert!(matches!(out.verdict, Verdict::Pass), "{text}");
+        assert!(
+            !text.contains("NEAR MISS") && !text.contains("INSUFFICIENT CLEARANCE"),
+            "{text}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
 }
