@@ -672,6 +672,7 @@ mod tests {
         assert!(matches!(result.verdict, Verdict::Usage(_)));
     }
 
+    #[allow(clippy::cast_possible_truncation)]
     /// Watertight solid of revolution about Z: a closed chain of (radius, z) rings lofted in order.
     fn revolved(profile: &[(f64, f64)], facets: usize) -> Mesh {
         let mut vertices = Vec::new();

@@ -1339,4 +1339,55 @@ mod tests {
             .expect("radial ray queries");
         assert_eq!(inferred, None);
     }
+
+    #[test]
+    fn sample_axis_counts_steps_from_the_full_euclidean_length() {
+        // 5 mm at 1 mm steps is 6 points; a length that dropped a squared term would give fewer
+        assert_eq!(sample_axis([0.0; 3], [3.0, 4.0, 0.0], 1.0).len(), 6);
+        assert_eq!(sample_axis([0.0; 3], [0.0, 3.0, 4.0], 1.0).len(), 6);
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation)]
+    fn seat_diameter_inference_returns_the_inscribed_diameter_of_the_wall() {
+        // a 10 mm round bore (720 facets) through a tube, z -1..1
+        let n = 720;
+        let profile = [(8.0, -1.0), (8.0, 1.0), (5.0, 1.0), (5.0, -1.0)];
+        let mut vertices = Vec::new();
+        for &(radius, z) in &profile {
+            for index in 0..n {
+                let angle = std::f64::consts::TAU * index as f64 / n as f64;
+                vertices.push([radius * angle.cos(), radius * angle.sin(), z]);
+            }
+        }
+        let mut faces = Vec::new();
+        for ring in 0..profile.len() {
+            let next_ring = (ring + 1) % profile.len();
+            for index in 0..n {
+                let next = (index + 1) % n;
+                let [a, b, c, d] = [
+                    ring * n + index,
+                    ring * n + next,
+                    next_ring * n + index,
+                    next_ring * n + next,
+                ]
+                .map(|i| i as u32);
+                faces.extend([[a, b, d], [a, d, c]]);
+            }
+        }
+        let tube = Mesh { vertices, faces };
+        let query = QueryMesh::new(&tube).expect("tube query");
+        let containment = Containment::new(&tube).expect("tube containment");
+        let inferred = infer_seat_diameter(
+            &query,
+            &containment,
+            &[[0.0, 0.0, -0.5], [0.0, 0.0, 0.0]],
+            [0.0, 0.0, 1.0],
+            20.0,
+        )
+        .expect("radial ray queries")
+        .expect("a wall around the axis");
+        let want = 10.0 * (std::f64::consts::PI / INFER_SECTIONS as f64).cos();
+        assert!((inferred - want).abs() < 1e-3, "{inferred} vs {want}");
+    }
 }

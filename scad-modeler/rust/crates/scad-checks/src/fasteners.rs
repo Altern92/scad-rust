@@ -1650,6 +1650,7 @@ mod tests {
         assert!(crossings(&just_outside).is_empty());
     }
 
+    #[allow(clippy::cast_possible_truncation)]
     /// Watertight solid of revolution about Z from a closed chain of (radius, z) rings.
     fn revolved(profile: &[(f64, f64)], facets: usize) -> Mesh {
         let mut vertices = Vec::new();

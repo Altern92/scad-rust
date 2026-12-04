@@ -59,9 +59,10 @@ This file is the single list of open work. Each item is closed in the commit tha
 ## 3. v1.0.x — evidence before new features
 
 - [ ] **A/B instrument** — run two `scad-check` binaries over real projects and diff the `CHECK_RESULT` lines.
-- [ ] **R2 residual** — ~64 sampled survivors still alive, mostly inside `collisions::evaluate_pairs`,
-  `motion_sweep::gear_axes`, `fasteners::covered_host_holes` and `check_features::run_impl`; the unsampled ~1700 missed
-  mutants are unexamined. Kill them with end-to-end tests that pin printed numbers at threshold edges (pattern:
+- [ ] **R2 residual** — sampled survivors: 108 of 150 now killed (2026-12-04, second pass: depth gauge, mount and
+  covered-hole, clearance bands, Jacobi signs, seat inference). 42 left: ~25 are `<`/`<=` edges on continuous sampled
+  values or unreachable guards (practically equivalent), ~11 in `motion_sweep::gear_axes`/`run_one` need gear-pair
+  fixtures, the rest need OpenSCAD renders or faceted-bore profiles. The unsampled ~1700 missed mutants are unexamined. Kill them with end-to-end tests that pin printed numbers at threshold edges (pattern:
   `dimensions::tests::tolerance_gate_pins_shorter_longer_offset_and_minkowski_bounds`).
 - [ ] **R2 rest** — mutants for the remaining checkers.
 - [ ] **R7** — confirm P61, P63, P67, P72, P74, P75 are in Rust, one test per item that would fail without it.
