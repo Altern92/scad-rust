@@ -14,23 +14,23 @@ const MAX_PARSE_DEPTH: usize = 64;
 const MAX_EXPLICIT_FRAGMENTS: f64 = 100_000.0;
 const ALLOWED_FUNCTIONS: &str = "circle, cone, cos, cyl, sin, sphere, sqrt, tan";
 
-static VOL_RE: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"^\s*//\s*EXPECTED_VOLUME\s*:\s*(\S.*?)\s*$"));
-static TOL_RE: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"^\s*//\s*EXPECTED_VOLUME_TOL\s*:\s*([0-9.]+)\s*%\s*$"));
-static MASS_RE: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(
+pub(crate) static VOL_RE: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"^\s*//\s*EXPECTED_VOLUME\s*:\s*(\S.*?)\s*$"));
+pub(crate) static TOL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    crate::static_regex(r"^\s*//\s*EXPECTED_(VOLUME|MASS)_TOL\s*:\s*([0-9.]+)\s*%\s*$")
+});
+pub(crate) static MASS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    crate::static_regex(
         r"^\s*//\s*EXPECTED_MASS\s*:\s*([0-9]+(?:\.([0-9]+))?)\s*g?\s*@\s*([0-9.]+)\s*(?:g/cm\^?3)?\s*$",
     )
 });
-static TOL_MARKER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^//\s*EXPECTED_VOLUME_TOL\b"));
-static VOL_MARKER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^//\s*EXPECTED_VOLUME\b"));
-static MASS_MARKER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^//\s*EXPECTED_MASS\b"));
-static PI_MARKER: LazyLock<Regex> = LazyLock::new(|| pattern(r"\bPI\b"));
-
-fn pattern(source: &str) -> Regex {
-    Regex::new(source).unwrap_or_else(|error| panic!("invalid volume declaration pattern: {error}"))
-}
+pub(crate) static TOL_MARKER: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"^//\s*EXPECTED_(VOLUME|MASS)_TOL\b"));
+pub(crate) static VOL_MARKER: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"^//\s*EXPECTED_VOLUME\b"));
+pub(crate) static MASS_MARKER: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"^//\s*EXPECTED_MASS\b"));
+pub(crate) static PI_MARKER: LazyLock<Regex> = LazyLock::new(|| crate::static_regex(r"\bPI\b"));
 
 fn not_number(segment: &str) -> String {
     format!("'{segment}' is not a number, + - * / ^ ( ), PI or one of {ALLOWED_FUNCTIONS}")
@@ -220,6 +220,7 @@ impl Parser<'_> {
         Ok(lhs)
     }
 
+    #[allow(clippy::cast_possible_truncation)]
     fn call(&self, name: &str, args: &[f64]) -> Result<f64, String> {
         let arity = |valid: &[usize]| {
             valid.contains(&args.len()).then_some(()).ok_or_else(|| {
@@ -343,17 +344,26 @@ fn captured(re: &Regex, line: &str, group: usize) -> Option<String> {
     re.captures(line)?.get(group).map(|m| m.as_str().to_owned())
 }
 
+#[allow(clippy::cast_possible_truncation)]
 pub(super) fn check(source: &str, volume: f64, fn_: f64, fa: f64, fs: f64) -> (Vec<String>, bool) {
     let mut volumes = Vec::new();
     let mut masses = Vec::new();
     let mut tolerance = None;
+    let mut mass_tolerance = None;
     let mut malformed = Vec::new();
     for line in source.lines() {
         let trimmed = line.trim_start();
         if TOL_MARKER.is_match(trimmed) {
-            if let Some(v) = captured(&TOL_RE, line, 1).and_then(|s| s.parse::<f64>().ok()) {
-                tolerance = Some(v);
-            } else if trimmed.contains("EXPECTED_VOLUME_TOL") {
+            if let Some(c) = TOL_RE.captures(line)
+                && let Ok(value) = c[2].parse::<f64>()
+                && value.is_finite()
+            {
+                if &c[1] == "MASS" {
+                    mass_tolerance = Some(value);
+                } else {
+                    tolerance = Some(value);
+                }
+            } else {
                 malformed.push(line.trim().to_owned());
             }
         } else if VOL_MARKER.is_match(trimmed) {
@@ -377,7 +387,7 @@ pub(super) fn check(source: &str, volume: f64, fn_: f64, fa: f64, fs: f64) -> (V
     let mut lines = Vec::new();
     let mut failed = false;
     for line in malformed {
-        lines.push(format!("FAIL: cannot read declaration `{line}` -- Hint: write // EXPECTED_VOLUME: <formula in mm3>, // EXPECTED_VOLUME_TOL: <p>%, // EXPECTED_MASS: <g> @ <g/cm3>"));
+        lines.push(format!("FAIL: cannot read declaration `{line}` -- Hint: write // EXPECTED_VOLUME: <formula in mm3>, // EXPECTED_VOLUME_TOL: <p>%, // EXPECTED_MASS: <g> @ <g/cm3>, // EXPECTED_MASS_TOL: <p>%"));
         failed = true;
     }
     for expr in volumes {
@@ -413,9 +423,21 @@ pub(super) fn check(source: &str, volume: f64, fn_: f64, fa: f64, fs: f64) -> (V
     for (declared, decimals, density) in masses {
         let grams = declared.parse::<f64>().unwrap_or(f64::NAN);
         let mass = volume / 1000.0 * density;
-        let tol = (0.5 * 10f64.powi(-(decimals as i32))).max(mass * REL_TOL);
+        if !grams.is_finite() || !density.is_finite() || density <= 0.0 || !mass.is_finite() {
+            lines.push(format!("FAIL: invalid mass declaration {declared} g at {density} g/cm3; expected finite mass and positive density"));
+            failed = true;
+            continue;
+        }
+        let tol = mass_tolerance.map_or_else(
+            || (0.5 * 10f64.powi(-(decimals as i32))).max(mass * REL_TOL),
+            |pct| grams * pct / 100.0,
+        );
+        let basis = mass_tolerance.map_or_else(
+            || "from the declared decimals".to_string(),
+            |pct| format!("declared {pct}%"),
+        );
         if (mass - grams).abs() > tol {
-            lines.push(format!("FAIL: mass {mass:.3} g ({volume:.1} mm3 x {density} g/cm3), declared {declared} g (diff {:+.3} > {tol} g, from the declared decimals) -- Hint: a size differs from the drawing, or the density is not the material's; fix the model, not the mass", mass - grams));
+            lines.push(format!("FAIL: mass {mass:.3} g ({volume:.1} mm3 x {density} g/cm3), declared {declared} g (diff {:+.3} > {tol} g, {basis}) -- Hint: a size differs from the drawing, or the density is not the material's; fix the model, not the mass", mass - grams));
             failed = true;
         } else {
             lines.push(format!(

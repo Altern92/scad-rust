@@ -15,6 +15,7 @@ pub enum TessellationError {
 }
 
 /// Mirrors `scad_tessellation.fragments_for_r` from the pinned Python oracle.
+#[allow(clippy::cast_possible_truncation)]
 pub fn fragments_for_r(r: f64, fn_: f64, fa: f64, fs: f64) -> Result<u32, TessellationError> {
     if !r.is_finite() || !fn_.is_finite() || !fa.is_finite() || !fs.is_finite() {
         return Err(TessellationError::NonFinite);

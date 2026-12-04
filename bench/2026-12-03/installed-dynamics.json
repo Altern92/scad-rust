@@ -1,0 +1,268 @@
+{
+  "commands": {
+    "skill": [
+      "<USER_HOME>\\AppData\\Local\\OpenSCAD-Codex\\venv\\Scripts\\python.exe",
+      "<USER_HOME>\\.codex\\skills\\scad-modeler\\scripts\\check_dynamics.py"
+    ],
+    "rust": [
+      "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+      "check-dynamics"
+    ]
+  },
+  "analytic_mass_kg": 0.157,
+  "analytic_inertia_kg_m2": 0.0005285666666666667,
+  "summary": {
+    "skill": {
+      "correct_verdicts": 10,
+      "observations": 10,
+      "median_ms": 4416.4823
+    },
+    "rust": {
+      "correct_verdicts": 10,
+      "observations": 10,
+      "median_ms": 223.3836
+    }
+  },
+  "runs": [
+    {
+      "case": "adequate",
+      "engine": "skill",
+      "pair": 0,
+      "elapsed_ms": 3119.0773,
+      "exit": 0,
+      "expected_exit": 0,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 -0 -0] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nOK   axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m = (0 + 0.0005286) x 100 rad/s2 + (0 + 0) / 1; motor 0.2 N m; motor / required = 3.78 >= safety 1.5\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 0 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "adequate",
+      "engine": "rust",
+      "pair": 0,
+      "elapsed_ms": 260.9024,
+      "exit": 0,
+      "expected_exit": 0,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 5.712e-23 -2.285e-22] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nOK   axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m; motor 0.2 N m; motor / required = 3.78 >= safety 1.5\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 0 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "adequate",
+      "engine": "rust",
+      "pair": 1,
+      "elapsed_ms": 230.1737,
+      "exit": 0,
+      "expected_exit": 0,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 5.712e-23 -2.285e-22] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nOK   axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m; motor 0.2 N m; motor / required = 3.78 >= safety 1.5\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 0 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "adequate",
+      "engine": "skill",
+      "pair": 1,
+      "elapsed_ms": 5592.886,
+      "exit": 0,
+      "expected_exit": 0,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 -0 -0] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nOK   axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m = (0 + 0.0005286) x 100 rad/s2 + (0 + 0) / 1; motor 0.2 N m; motor / required = 3.78 >= safety 1.5\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 0 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "adequate",
+      "engine": "skill",
+      "pair": 2,
+      "elapsed_ms": 4293.5789,
+      "exit": 0,
+      "expected_exit": 0,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 -0 -0] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nOK   axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m = (0 + 0.0005286) x 100 rad/s2 + (0 + 0) / 1; motor 0.2 N m; motor / required = 3.78 >= safety 1.5\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 0 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "adequate",
+      "engine": "rust",
+      "pair": 2,
+      "elapsed_ms": 273.9125,
+      "exit": 0,
+      "expected_exit": 0,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 5.712e-23 -2.285e-22] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nOK   axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m; motor 0.2 N m; motor / required = 3.78 >= safety 1.5\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 0 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "adequate",
+      "engine": "rust",
+      "pair": 3,
+      "elapsed_ms": 209.4788,
+      "exit": 0,
+      "expected_exit": 0,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 5.712e-23 -2.285e-22] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nOK   axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m; motor 0.2 N m; motor / required = 3.78 >= safety 1.5\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 0 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "adequate",
+      "engine": "skill",
+      "pair": 3,
+      "elapsed_ms": 5147.732,
+      "exit": 0,
+      "expected_exit": 0,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 -0 -0] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nOK   axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m = (0 + 0.0005286) x 100 rad/s2 + (0 + 0) / 1; motor 0.2 N m; motor / required = 3.78 >= safety 1.5\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 0 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "adequate",
+      "engine": "skill",
+      "pair": 4,
+      "elapsed_ms": 6294.5527,
+      "exit": 0,
+      "expected_exit": 0,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 -0 -0] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nOK   axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m = (0 + 0.0005286) x 100 rad/s2 + (0 + 0) / 1; motor 0.2 N m; motor / required = 3.78 >= safety 1.5\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 0 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "adequate",
+      "engine": "rust",
+      "pair": 4,
+      "elapsed_ms": 149.4614,
+      "exit": 0,
+      "expected_exit": 0,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 5.712e-23 -2.285e-22] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nOK   axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m; motor 0.2 N m; motor / required = 3.78 >= safety 1.5\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 0 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "undersized",
+      "engine": "skill",
+      "pair": 0,
+      "elapsed_ms": 4215.2388,
+      "exit": 3,
+      "expected_exit": 3,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 -0 -0] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nFAIL axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m = (0 + 0.0005286) x 100 rad/s2 + (0 + 0) / 1; motor 0.03 N m\n       motor / required = 0.57 < safety 1.5 -- Hint: a motor with >= 0.0793 N m, a higher gear ratio, a lower alpha, or less inertia far from the axis (J grows with mass x distance^2)\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 1 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "undersized",
+      "engine": "rust",
+      "pair": 0,
+      "elapsed_ms": 216.5935,
+      "exit": 3,
+      "expected_exit": 3,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 5.712e-23 -2.285e-22] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nFAIL axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m; motor 0.03 N m\n       motor / required = 0.57 < safety 1.5 -- Hint: a motor with >= 0.0793 N m, a higher gear ratio, a lower alpha, or less inertia far from the axis\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 1 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "undersized",
+      "engine": "rust",
+      "pair": 1,
+      "elapsed_ms": 240.8381,
+      "exit": 3,
+      "expected_exit": 3,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 5.712e-23 -2.285e-22] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nFAIL axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m; motor 0.03 N m\n       motor / required = 0.57 < safety 1.5 -- Hint: a motor with >= 0.0793 N m, a higher gear ratio, a lower alpha, or less inertia far from the axis\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 1 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "undersized",
+      "engine": "skill",
+      "pair": 1,
+      "elapsed_ms": 4120.9807,
+      "exit": 3,
+      "expected_exit": 3,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 -0 -0] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nFAIL axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m = (0 + 0.0005286) x 100 rad/s2 + (0 + 0) / 1; motor 0.03 N m\n       motor / required = 0.57 < safety 1.5 -- Hint: a motor with >= 0.0793 N m, a higher gear ratio, a lower alpha, or less inertia far from the axis (J grows with mass x distance^2)\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 1 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "undersized",
+      "engine": "skill",
+      "pair": 2,
+      "elapsed_ms": 2933.2755,
+      "exit": 3,
+      "expected_exit": 3,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 -0 -0] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nFAIL axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m = (0 + 0.0005286) x 100 rad/s2 + (0 + 0) / 1; motor 0.03 N m\n       motor / required = 0.57 < safety 1.5 -- Hint: a motor with >= 0.0793 N m, a higher gear ratio, a lower alpha, or less inertia far from the axis (J grows with mass x distance^2)\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 1 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "undersized",
+      "engine": "rust",
+      "pair": 2,
+      "elapsed_ms": 184.7603,
+      "exit": 3,
+      "expected_exit": 3,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 5.712e-23 -2.285e-22] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nFAIL axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m; motor 0.03 N m\n       motor / required = 0.57 < safety 1.5 -- Hint: a motor with >= 0.0793 N m, a higher gear ratio, a lower alpha, or less inertia far from the axis\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 1 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "undersized",
+      "engine": "rust",
+      "pair": 3,
+      "elapsed_ms": 237.1208,
+      "exit": 3,
+      "expected_exit": 3,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 5.712e-23 -2.285e-22] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nFAIL axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m; motor 0.03 N m\n       motor / required = 0.57 < safety 1.5 -- Hint: a motor with >= 0.0793 N m, a higher gear ratio, a lower alpha, or less inertia far from the axis\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 1 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "undersized",
+      "engine": "skill",
+      "pair": 3,
+      "elapsed_ms": 7920.7839,
+      "exit": 3,
+      "expected_exit": 3,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 -0 -0] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nFAIL axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m = (0 + 0.0005286) x 100 rad/s2 + (0 + 0) / 1; motor 0.03 N m\n       motor / required = 0.57 < safety 1.5 -- Hint: a motor with >= 0.0793 N m, a higher gear ratio, a lower alpha, or less inertia far from the axis (J grows with mass x distance^2)\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 1 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "undersized",
+      "engine": "skill",
+      "pair": 4,
+      "elapsed_ms": 4539.3857,
+      "exit": 3,
+      "expected_exit": 3,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 -0 -0] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nFAIL axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m = (0 + 0.0005286) x 100 rad/s2 + (0 + 0) / 1; motor 0.03 N m\n       motor / required = 0.57 < safety 1.5 -- Hint: a motor with >= 0.0793 N m, a higher gear ratio, a lower alpha, or less inertia far from the axis (J grows with mass x distance^2)\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 1 failure(s), 0 not checked\n",
+      "stderr": ""
+    },
+    {
+      "case": "undersized",
+      "engine": "rust",
+      "pair": 4,
+      "elapsed_ms": 163.9511,
+      "exit": 3,
+      "expected_exit": 3,
+      "mass_kg": 0.157,
+      "inertia_kg_m2": 0.000528567,
+      "stdout": "INFO mass arm.stl: 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [6.542e-06 0.0001321 0.0001361 -0 5.712e-23 -2.285e-22] kg m2 (density 7850 kg/m3)\nINFO assembly: 1 bodies, mass 0.157 kg, centre of mass (50.00, 0.00, 0.00) mm\nFAIL axis pivot (rotary): J 0.000528567 kg m2 about (0.00, 0.00, 0.00) dir (0.00, 0.00, 1.00); required motor torque 0.05286 N m; motor 0.03 N m\n       motor / required = 0.57 < safety 1.5 -- Hint: a motor with >= 0.0793 N m, a higher gear ratio, a lower alpha, or less inertia far from the axis\nDYNAMICS: 1 bodies, 1 axes, 0 modal case(s); 1 failure(s), 0 not checked\n",
+      "stderr": ""
+    }
+  ]
+}

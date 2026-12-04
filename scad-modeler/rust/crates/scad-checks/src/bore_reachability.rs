@@ -1,6 +1,6 @@
 use scad_core::{ExitMap, Outcome, Verdict};
 use scad_mesh::{
-    Containment, Mesh, Point,
+    Containment, Mesh, Point, boolean,
     query::{QueryMesh, QueryPose},
 };
 use serde_json::Value;
@@ -15,7 +15,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[],
+    extra: &[("gauge", 5)],
 };
 
 #[derive(Clone, Debug)]
@@ -230,6 +230,25 @@ fn parse_bores(path: &Path) -> Result<Vec<Bore>, Box<Outcome>> {
                 python_repr(&entry)
             ))));
         };
+        let length = axis_direction(start, end).0;
+        if !length.is_finite() || length <= 0.0 {
+            return Err(Box::new(usage(format!(
+                "ERROR: bore '{}' needs distinct finite start/end points",
+                python_string(&fields["name"])
+            ))));
+        }
+        let diameter = match fields.get("diameter") {
+            None | Some(Value::Null) => None,
+            Some(value) => match value.as_f64() {
+                Some(diameter) if diameter.is_finite() && diameter > 0.02 => Some(diameter),
+                _ => {
+                    return Err(Box::new(usage(format!(
+                        "ERROR: bore '{}' diameter must be finite and above 0.02 mm",
+                        python_string(&fields["name"])
+                    ))));
+                }
+            },
+        };
         let step_mm = fields.get("step_mm").and_then(number).unwrap_or(0.25);
         bores.push(Bore {
             name: fields["name"].clone(),
@@ -237,7 +256,7 @@ fn parse_bores(path: &Path) -> Result<Vec<Bore>, Box<Outcome>> {
             start,
             end,
             step_mm,
-            diameter: fields.get("diameter").and_then(number),
+            diameter,
         });
     }
     Ok(bores)
@@ -258,6 +277,7 @@ fn match_part<'a>(bores: &'a [Bore], stl_path: &Path) -> Vec<&'a Bore> {
         .collect()
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn sample_axis(start: Point, end: Point, step_mm: f64) -> Vec<Point> {
     let delta = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
     let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
@@ -375,16 +395,18 @@ fn radial_axes(direction: Point) -> (Point, Point) {
     (a, cross(direction, a))
 }
 
-fn ring_origins(start: Point, direction: Point, radius: f64) -> [Point; 16] {
+fn ring_origins(start: Point, direction: Point, radius: f64, count: usize) -> Vec<Point> {
     let (a, b) = radial_axes(direction);
-    std::array::from_fn(|index| {
-        let angle = std::f64::consts::TAU * index as f64 / 16.0;
-        [
-            start[0] + radius * (angle.cos() * a[0] + angle.sin() * b[0]),
-            start[1] + radius * (angle.cos() * a[1] + angle.sin() * b[1]),
-            start[2] + radius * (angle.cos() * a[2] + angle.sin() * b[2]),
-        ]
-    })
+    (0..count)
+        .map(|index| {
+            let angle = std::f64::consts::TAU * index as f64 / count as f64;
+            [
+                start[0] + radius * (angle.cos() * a[0] + angle.sin() * b[0]),
+                start[1] + radius * (angle.cos() * a[1] + angle.sin() * b[1]),
+                start[2] + radius * (angle.cos() * a[2] + angle.sin() * b[2]),
+            ]
+        })
+        .collect()
 }
 
 fn ring_hits(
@@ -394,7 +416,7 @@ fn ring_hits(
     radius: f64,
     length: f64,
 ) -> Result<bool, String> {
-    for origin in ring_origins(start, direction, radius) {
+    for origin in ring_origins(start, direction, radius, 16) {
         if first_ray_hit(query, origin, direction, length)?.is_some() {
             return Ok(true);
         }
@@ -402,89 +424,124 @@ fn ring_hits(
     Ok(false)
 }
 
-fn clip_axial(polygon: &[Point], limit: f64, keep_above: bool) -> Vec<Point> {
-    let inside = |point: Point| {
-        if keep_above {
-            point[2] >= limit
-        } else {
-            point[2] <= limit
-        }
-    };
-    let mut result = Vec::new();
-    for (a, b) in polygon
-        .iter()
-        .copied()
-        .zip(polygon.iter().copied().cycle().skip(1))
-    {
-        if inside(a) {
-            result.push(a);
-        }
-        if inside(a) != inside(b) {
-            let t = (limit - a[2]) / (b[2] - a[2]);
-            result.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), limit]);
-        }
-    }
-    result
-}
+const GAUGE_SECTIONS: usize = 96;
+const GAUGE_OVERLAP_THRESHOLD_MM3: f64 = 1.0e-6;
+const INFER_SECTIONS: usize = 72;
 
-fn overlaps_clearance_disk(polygon: &[Point], radius_squared: f64) -> bool {
-    let mut positive = false;
-    let mut negative = false;
-    for (a, b) in polygon
-        .iter()
-        .copied()
-        .zip(polygon.iter().copied().cycle().skip(1))
-    {
-        let side = a[0] * b[1] - a[1] * b[0];
-        positive |= side > 0.0;
-        negative |= side < 0.0;
-        let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
-        let squared_length = dx * dx + dy * dy;
-        let t = if squared_length > 0.0 {
-            (-(a[0] * dx + a[1] * dy) / squared_length).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let [x, y] = [a[0] + t * dx, a[1] + t * dy];
-        if x * x + y * y < radius_squared {
-            return true;
-        }
-    }
-    positive ^ negative
-}
-
-/// Clip solid boundary triangles to the bore's axial span and test their
-/// projections against its open disk, including material between probe rays.
-fn wall_intrudes(mesh: &Mesh, start: Point, direction: Point, length: f64, radius: f64) -> bool {
-    if radius <= 0.0 {
-        return false;
-    }
+#[allow(clippy::cast_possible_truncation)]
+fn cylinder_gauge(start: Point, direction: Point, length: f64, radius: f64) -> Mesh {
     let (a, b) = radial_axes(direction);
-    let vertices: Vec<Point> = mesh
-        .vertices
+    let mut vertices = Vec::with_capacity(GAUGE_SECTIONS * 2 + 2);
+    for axial in [0.0, length] {
+        for index in 0..GAUGE_SECTIONS {
+            let angle = std::f64::consts::TAU * index as f64 / GAUGE_SECTIONS as f64;
+            vertices.push(std::array::from_fn(|axis| {
+                start[axis]
+                    + direction[axis] * axial
+                    + radius * (angle.cos() * a[axis] + angle.sin() * b[axis])
+            }));
+        }
+    }
+    let bottom_center = vertices.len() as u32;
+    vertices.push(start);
+    let top_center = vertices.len() as u32;
+    vertices.push(std::array::from_fn(|axis| {
+        start[axis] + direction[axis] * length
+    }));
+    let mut faces = Vec::with_capacity(GAUGE_SECTIONS * 4);
+    for index in 0..GAUGE_SECTIONS {
+        let next = (index + 1) % GAUGE_SECTIONS;
+        let i = index as u32;
+        let n = next as u32;
+        let top_i = i + GAUGE_SECTIONS as u32;
+        let top_next = n + GAUGE_SECTIONS as u32;
+        faces.extend([
+            [i, n, top_next],
+            [i, top_next, top_i],
+            [bottom_center, n, i],
+            [top_center, top_i, top_next],
+        ]);
+    }
+    Mesh { vertices, faces }
+}
+
+/// Intersect the actual clearance cylinder with the solid. Backend errors
+/// must not become a pass: callers surface them as gauge inconclusive (code 5).
+pub(crate) fn wall_intrudes(
+    mesh: &Mesh,
+    start: Point,
+    direction: Point,
+    length: f64,
+    radius: f64,
+) -> Result<bool, String> {
+    gauge_intrusion_volume(mesh, start, direction, length, radius).map(|volume| volume.is_some())
+}
+
+pub(crate) fn gauge_intrusion_volume(
+    mesh: &Mesh,
+    start: Point,
+    direction: Point,
+    length: f64,
+    radius: f64,
+) -> Result<Option<f64>, String> {
+    if !length.is_finite()
+        || length <= 0.0
+        || !radius.is_finite()
+        || radius <= 0.0
+        || !direction.iter().all(|value| value.is_finite())
+    {
+        return Err("invalid cylinder gauge dimensions or direction".into());
+    }
+    let direction = normalize(direction);
+    let gauge = cylinder_gauge(start, direction, length, radius);
+    let overlap = boolean::intersection(mesh, &gauge).map_err(|error| error.to_string())?;
+    let volume = overlap.metrics().volume.abs();
+    if !volume.is_finite() {
+        return Err("non-finite 3D gauge overlap volume".into());
+    }
+    Ok((volume > GAUGE_OVERLAP_THRESHOLD_MM3).then_some(volume))
+}
+
+fn infer_seat_diameter(
+    query: &QueryMesh,
+    containment: &Containment,
+    axis_points: &[Point],
+    direction: Point,
+    max_distance: f64,
+) -> Result<Option<f64>, String> {
+    let unit_directions = ring_origins([0.0; 3], direction, 1.0, INFER_SECTIONS);
+    // The requested seat can itself be obstructed. A radial cast from a point
+    // inside that obstruction measures the obstruction's boundary and can
+    // invent a smaller bore. Find the nearest seat-side point that is still in
+    // the void, then infer from its surrounding wall.
+    for point in axis_points
         .iter()
-        .map(|point| {
-            [a, b, direction].map(|basis| (0..3).map(|i| (point[i] - start[i]) * basis[i]).sum())
-        })
-        .collect();
-    mesh.faces.iter().any(|face| {
-        let triangle = face.map(|index| vertices[index as usize]);
-        if triangle.iter().all(|p| p[2] < 0.0)
-            || triangle.iter().all(|p| p[2] >= length)
-            || (0..2).any(|axis| {
-                triangle.iter().all(|p| p[axis] >= radius)
-                    || triangle.iter().all(|p| p[axis] <= -radius)
-            })
-        {
-            return false;
+        .rev()
+        .copied()
+        .filter(|point| !containment.contains(*point))
+    {
+        let mut distances = Vec::with_capacity(INFER_SECTIONS);
+        for radial in &unit_directions {
+            let Some(hit) = query
+                .cast_ray(&QueryPose::identity(), point, *radial, max_distance)
+                .map_err(|error| error.to_string())?
+            else {
+                break;
+            };
+            distances.push(hit.distance);
         }
-        let radius_squared = radius * radius;
-        if triangle.iter().all(|p| (0.0..=length).contains(&p[2])) {
-            return overlaps_clearance_disk(&triangle, radius_squared);
+        if distances.len() == INFER_SECTIONS {
+            // A localized rib at the seat may shorten a few rays. The median
+            // estimates the enclosing circular wall without letting that
+            // angular outlier redefine the undeclared bore diameter.
+            distances.sort_by(f64::total_cmp);
+            let mid = distances.len() / 2;
+            let median = (distances[mid - 1] + distances[mid]) / 2.0;
+            let inradius = median * (std::f64::consts::PI / INFER_SECTIONS as f64).cos();
+            return Ok(Some(2.0 * inradius));
         }
-        let within = clip_axial(&clip_axial(&triangle, 0.0, true), length, false);
-        overlaps_clearance_disk(&within, radius_squared)
-    })
+    }
+    Ok(None)
 }
 
 fn python_g(value: f64) -> String {
@@ -604,38 +661,94 @@ pub(crate) fn run_with_assets(
                     blocked = 1;
                 }
             }
-            if bore.diameter.is_none() {
-                notes.push(format!(
-                    "NOTE: '{name}' has no \"diameter\" -- only its centreline is checked; a pinhole would pass"
-                ));
-            } else if blocked == 0 && length > 0.0 {
-                let diameter = bore.diameter.unwrap_or_default();
-                let radius = diameter / 2.0;
-                match ring_hits(&query, bore.start, direction, radius - 0.01, length) {
-                    Ok(true) => {
-                        failures.push(format!(
-                            "BLOCKED: '{name}' in {} -- narrower than the declared diameter {}: a ray at radius {} mm from the axis hits material before the seat",
+            let inferred_diameter = if bore.diameter.is_none() && length > 0.0 {
+                let diagonal = mesh.metrics().bounds.map_or(1.0, |[lo, hi]| {
+                    (0..3)
+                        .map(|axis| (hi[axis] - lo[axis]).powi(2))
+                        .sum::<f64>()
+                        .sqrt()
+                });
+                match infer_seat_diameter(
+                    &query,
+                    &containment,
+                    &sample_axis(bore.start, bore.end, bore.step_mm),
+                    direction,
+                    diagonal * 2.0 + 1.0,
+                ) {
+                    Ok(Some(diameter)) => {
+                        notes.push(format!("NOTE: '{name}' has no \"diameter\" -- inferred {diameter:.2} mm from the hole wall at the seat and checked that width along the path; declare \"diameter\" for the size the part really needs"));
+                        Some(diameter)
+                    }
+                    Ok(None) => {
+                        failures.push(format!("UNDECLARED: '{name}' in {} has no \"diameter\" and no closed hole wall was found near its seat to infer one -- only a centreline would be checked, and a pinhole passes that", stl_path.file_name().and_then(|value| value.to_str()).unwrap_or_default()));
+                        continue;
+                    }
+                    Err(error) => {
+                        return Outcome::new(
+                            Verdict::Inconclusive("gauge".into()),
+                            vec![format!(
+                                "INCONCLUSIVE: could not infer seat diameter for '{name}': {error}"
+                            )],
+                        );
+                    }
+                }
+            } else {
+                None
+            };
+            if blocked == 0 && length > 0.0 {
+                let diameter = bore.diameter.or(inferred_diameter);
+                if let Some(diameter) = diameter {
+                    let radius = diameter / 2.0;
+                    match ring_hits(&query, bore.start, direction, radius - 0.01, length) {
+                        Ok(true) => {
+                            let kind = if bore.diameter.is_some() {
+                                "declared"
+                            } else {
+                                "seat (inferred)"
+                            };
+                            failures.push(format!(
+                            "BLOCKED: '{name}' in {} -- narrower than the {kind} diameter {}: a ray at radius {} mm from the axis hits material before the seat",
                             stl_path.file_name().and_then(|value| value.to_str()).unwrap_or_default(),
                             python_g(diameter),
                             python_g(radius)
                         ));
-                        continue;
-                    }
-                    Ok(false) => {
-                        if wall_intrudes(mesh, bore.start, direction, length, radius - 0.01) {
-                            failures.push(format!(
-                                "BLOCKED: '{name}' in {} -- material intrudes into the declared diameter {} between the probe rays",
-                                stl_path.file_name().and_then(|value| value.to_str()).unwrap_or_default(),
-                                python_g(diameter)
-                            ));
                             continue;
                         }
-                    }
-                    Err(error) => {
-                        return usage(format!(
-                            "ERROR: cannot query mesh {}: {error}",
-                            stl_path.display()
-                        ));
+                        Ok(false) => {
+                            let intrusion = match gauge_intrusion_volume(
+                                mesh,
+                                bore.start,
+                                direction,
+                                length,
+                                radius - 0.01,
+                            ) {
+                                Ok(volume) => volume,
+                                Err(error) => {
+                                    return Outcome::new(
+                                        Verdict::Inconclusive("gauge".into()),
+                                        vec![format!(
+                                            "INCONCLUSIVE: could not measure the 3D gauge for '{name}': {error}"
+                                        )],
+                                    );
+                                }
+                            };
+                            if let Some(volume) = intrusion {
+                                failures.push(format!(
+                                "BLOCKED: '{name}' in {} -- 3D gauge of {} diameter {} mm intersects {} mm^3 of material between the probe rays",
+                                stl_path.file_name().and_then(|value| value.to_str()).unwrap_or_default(),
+                                if bore.diameter.is_some() { "declared" } else { "inferred seat" },
+                                python_g(diameter),
+                                crate::scad_render::significant(volume, 6)
+                            ));
+                                continue;
+                            }
+                        }
+                        Err(error) => {
+                            return usage(format!(
+                                "ERROR: cannot query mesh {}: {error}",
+                                stl_path.display()
+                            ));
+                        }
                     }
                 }
             }
@@ -691,6 +804,34 @@ pub(crate) fn run_with_assets(
 mod tests {
     use super::*;
 
+    fn box_mesh(lo: Point, hi: Point) -> Mesh {
+        let vertices = vec![
+            [lo[0], lo[1], lo[2]],
+            [hi[0], lo[1], lo[2]],
+            [hi[0], hi[1], lo[2]],
+            [lo[0], hi[1], lo[2]],
+            [lo[0], lo[1], hi[2]],
+            [hi[0], lo[1], hi[2]],
+            [hi[0], hi[1], hi[2]],
+            [lo[0], hi[1], hi[2]],
+        ];
+        let faces = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [3, 7, 6],
+            [3, 6, 2],
+            [0, 4, 7],
+            [0, 7, 3],
+            [1, 2, 6],
+            [1, 6, 5],
+        ];
+        Mesh { vertices, faces }
+    }
+
     #[test]
     fn bore_reachability_missing_stls_returns_usage() {
         let result = run(Path::new("bores.json"), &[]);
@@ -703,5 +844,40 @@ mod tests {
             sample_axis([1.0, 2.0, 3.0], [1.0, 2.0, 3.0], 0.25),
             vec![[1.0, 2.0, 3.0]]
         );
+    }
+
+    #[test]
+    fn unavailable_boolean_backend_is_a_gauge_inconclusive() {
+        let result = wall_intrudes(&Mesh::default(), [0.0; 3], [0.0, 0.0, 1.0], 1.0, 0.5);
+        assert!(result.is_err());
+        assert_eq!(EXIT_MAP.code_for(&Verdict::Inconclusive("gauge".into())), 5);
+    }
+
+    #[test]
+    fn oriented_96_section_gauge_detects_off_axis_intrusion_and_clears_open_space() {
+        let obstruction = box_mesh([4.0, -0.1, -0.1], [6.0, 0.1, 0.1]);
+        let clear = box_mesh([4.0, 1.0, -0.1], [6.0, 2.0, 0.1]);
+        assert!(
+            wall_intrudes(&obstruction, [0.0; 3], [1.0, 0.0, 0.0], 10.0, 0.49)
+                .expect("Manifold gauge intersection")
+        );
+        assert!(
+            !wall_intrudes(&clear, [0.0; 3], [1.0, 0.0, 0.0], 10.0, 0.49)
+                .expect("Manifold empty intersection")
+        );
+        let gauge = cylinder_gauge([0.0; 3], [0.0, 0.0, 1.0], 2.0, 1.0);
+        assert_eq!(gauge.faces.len(), GAUGE_SECTIONS * 4);
+        assert!(gauge.topology().is_watertight);
+    }
+
+    #[test]
+    fn seat_diameter_inference_does_not_treat_solid_material_as_a_bore() {
+        let bore = box_mesh([-2.0, -2.0, -1.0], [2.0, 2.0, 1.0]);
+        let query = QueryMesh::new(&bore).expect("closed box query");
+        let containment = Containment::new(&bore).expect("closed box containment");
+        let points = vec![[0.0, 0.0, -2.0], [0.0, 0.0, 0.0]];
+        let inferred = infer_seat_diameter(&query, &containment, &points, [0.0, 0.0, 1.0], 10.0)
+            .expect("radial ray queries");
+        assert_eq!(inferred, None);
     }
 }

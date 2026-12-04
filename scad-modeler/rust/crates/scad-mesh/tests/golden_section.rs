@@ -1,4 +1,4 @@
-use std::{fs, io, path::PathBuf, process::Command};
+use std::{env, fs, io, path::PathBuf, process::Command};
 
 use scad_mesh::{Point, load};
 
@@ -24,6 +24,7 @@ fn golden_section_matches_bore_fixture_loops() -> io::Result<()> {
         Scratch(std::env::temp_dir().join(format!("scad-section-{}", std::process::id())));
     fs::create_dir(&scratch.0)?;
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../");
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
     for line in include_str!("data/mesh_sections.tsv").lines().skip(1) {
         let fields: Vec<_> = line.split('\t').collect();
         assert_eq!(fields.len(), 3, "invalid golden row: {line}");
@@ -34,7 +35,7 @@ fn golden_section_matches_bore_fixture_loops() -> io::Result<()> {
         let source = root.join("tests/fixtures").join(name).join("part.scad");
         let rendered = scratch.0.join(format!("{name}.stl"));
         if !rendered.is_file() {
-            let status = Command::new("openscad")
+            let status = Command::new(&openscad)
                 .args(["-q", "-o"])
                 .arg(&rendered)
                 .arg(&source)

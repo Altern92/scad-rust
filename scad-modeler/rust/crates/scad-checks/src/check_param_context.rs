@@ -5,17 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"use_param\s*\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)"#)
-        .unwrap_or_else(|error| panic!("invalid use_param expression: {error}"))
+pub(crate) static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+    crate::static_regex(r#"use_param\s*\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)"#)
 });
-static ASSERT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"assert\s*\(").unwrap_or_else(|error| panic!("invalid assert expression: {error}"))
-});
-static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
-        .unwrap_or_else(|error| panic!("invalid identifier expression: {error}"))
-});
+pub(crate) static ASSERT: LazyLock<Regex> = LazyLock::new(|| crate::static_regex(r"assert\s*\("));
+pub(crate) static IDENTIFIER: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"\b[A-Za-z_][A-Za-z0-9_]*\b"));
 
 struct Context<'a> {
     context: &'a str,

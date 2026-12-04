@@ -1,0 +1,239 @@
+{
+    "default":  "missing",
+    "checkers":  {
+                     "acceptance.py":  {
+                                           "subcommand":  "acceptance",
+                                           "argv":  [
+                                                        "{argv}"
+                                                    ]
+                                       },
+                     "check_assembly_sequence.py":  {
+                                                        "subcommand":  "check-assembly-sequence",
+                                                        "argv":  [
+                                                                     "{argv}"
+                                                                 ]
+                                                    },
+                     "check_assumptions.py":  {
+                                                  "subcommand":  "check-assumptions",
+                                                  "argv":  [
+                                                               "{argv}"
+                                                           ]
+                                              },
+                     "check_attachment.py":  {
+                                                 "subcommand":  "check-attachment",
+                                                 "argv":  [
+                                                              "{argv}"
+                                                          ]
+                                             },
+                     "check_behavior.py":  {
+                                               "subcommand":  "check-behavior",
+                                               "argv":  [
+                                                            "{argv}"
+                                                        ]
+                                           },
+                     "check_bore_reachability.py":  {
+                                                        "subcommand":  "check-bore-reachability",
+                                                        "argv":  [
+                                                                     "{argv}"
+                                                                 ]
+                                                    },
+                     "check_collisions.py":  {
+                                                 "subcommand":  "check-collisions",
+                                                 "argv":  [
+                                                              "{argv}"
+                                                          ]
+                                             },
+                     "check_connectivity.py":  {
+                                                   "subcommand":  "check-connectivity",
+                                                   "argv":  [
+                                                                "{argv}"
+                                                            ]
+                                               },
+                     "check_dependencies.py":  {
+                                                   "subcommand":  "check-dependencies",
+                                                   "argv":  [
+                                                                "{argv}"
+                                                            ]
+                                               },
+                     "check_dimensions.py":  {
+                                                 "subcommand":  "check-dimensions",
+                                                 "argv":  [
+                                                              "{argv}"
+                                                          ]
+                                             },
+                     "check_drawing.py":  {
+                                              "subcommand":  "check-drawing",
+                                              "argv":  [
+                                                           "{argv}"
+                                                       ]
+                                          },
+                     "check_dynamics.py":  {
+                                               "subcommand":  "check-dynamics",
+                                               "argv":  [
+                                                            "{argv}"
+                                                        ]
+                                           },
+                     "check_fasteners.py":  {
+                                                "subcommand":  "check-fasteners",
+                                                "argv":  [
+                                                             "{argv}"
+                                                         ]
+                                            },
+                     "check_fea.py":  {
+                                          "subcommand":  "check-fea",
+                                          "argv":  [
+                                                       "{argv}"
+                                                   ]
+                                      },
+                     "check_features.py":  {
+                                               "subcommand":  "check-features",
+                                               "argv":  [
+                                                            "{argv}"
+                                                        ]
+                                           },
+                     "check_fits.py":  {
+                                           "subcommand":  "check-fits",
+                                           "argv":  [
+                                                        "{argv}"
+                                                    ]
+                                       },
+                     "check_intake.py":  {
+                                             "subcommand":  "check-intake",
+                                             "argv":  [
+                                                          "{argv}"
+                                                      ]
+                                         },
+                     "check_joint_graph.py":  {
+                                                  "subcommand":  "check-joint-graph",
+                                                  "argv":  [
+                                                               "{argv}"
+                                                           ]
+                                              },
+                     "check_limits.py":  {
+                                             "subcommand":  "check-limits",
+                                             "argv":  [
+                                                          "{argv}"
+                                                      ]
+                                         },
+                     "check_margin_provenance.py":  {
+                                                        "subcommand":  "check-margin-provenance",
+                                                        "argv":  [
+                                                                     "{argv}"
+                                                                 ]
+                                                    },
+                     "check_metal_dfm.py":  {
+                                                "subcommand":  "check-metal-dfm",
+                                                "argv":  [
+                                                             "{argv}"
+                                                         ]
+                                            },
+                     "check_metal_strength.py":  {
+                                                     "subcommand":  "check-metal-strength",
+                                                     "argv":  [
+                                                                  "{argv}"
+                                                              ]
+                                                 },
+                     "check_param_context.py":  {
+                                                    "subcommand":  "check-param-context",
+                                                    "argv":  [
+                                                                 "{argv}"
+                                                             ]
+                                                },
+                     "check_plan.py":  {
+                                           "subcommand":  "check-plan",
+                                           "argv":  [
+                                                        "{argv}"
+                                                    ]
+                                       },
+                     "check_printability.py":  {
+                                                   "subcommand":  "check-printability",
+                                                   "argv":  [
+                                                                "{argv}"
+                                                            ]
+                                               },
+                     "check_proportions.py":  {
+                                                  "subcommand":  "check-proportions",
+                                                  "argv":  [
+                                                               "{argv}"
+                                                           ]
+                                              },
+                     "check_relations.py":  {
+                                                "subcommand":  "check-relations",
+                                                "argv":  [
+                                                             "{argv}"
+                                                         ]
+                                            },
+                     "check_rules.py":  {
+                                            "subcommand":  "check-rules",
+                                            "argv":  [
+                                                         "{argv}"
+                                                     ]
+                                        },
+                     "check_scad_lint.py":  {
+                                                "subcommand":  "check-scad-lint",
+                                                "argv":  [
+                                                             "{argv}"
+                                                         ]
+                                            },
+                     "check_sensitivity.py":  {
+                                                  "subcommand":  "check-sensitivity",
+                                                  "argv":  [
+                                                               "{argv}"
+                                                           ]
+                                              },
+                     "check_service_envelope.py":  {
+                                                       "subcommand":  "check-service-envelope",
+                                                       "argv":  [
+                                                                    "{argv}"
+                                                                ]
+                                                   },
+                     "check_silhouette.py":  {
+                                                 "subcommand":  "check-silhouette",
+                                                 "argv":  [
+                                                              "{argv}"
+                                                          ]
+                                             },
+                     "check_stackup.py":  {
+                                              "subcommand":  "check-stackup",
+                                              "argv":  [
+                                                           "{argv}"
+                                                       ]
+                                          },
+                     "check_step.py":  {
+                                           "subcommand":  "check-step",
+                                           "argv":  [
+                                                        "{argv}"
+                                                    ]
+                                       },
+                     "check_strength.py":  {
+                                               "subcommand":  "check-strength",
+                                               "argv":  [
+                                                            "{argv}"
+                                                        ]
+                                           },
+                     "check_subfeature_overlap.py":  {
+                                                         "subcommand":  "check-subfeature-overlap",
+                                                         "argv":  [
+                                                                      "{argv}"
+                                                                  ]
+                                                     },
+                     "check_topology.py":  {
+                                               "subcommand":  "check-topology",
+                                               "argv":  [
+                                                            "{argv}"
+                                                        ]
+                                           },
+                     "motion_sweep.py":  {
+                                             "subcommand":  "motion-sweep",
+                                             "argv":  [
+                                                          "{argv}"
+                                                      ]
+                                         },
+                     "validate_scad.sh":  {
+                                              "subcommand":  "validate",
+                                              "argv":  [
+                                                           "{argv}"
+                                                       ]
+                                          }
+                 }
+}

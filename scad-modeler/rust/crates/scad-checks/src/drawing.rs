@@ -6,7 +6,7 @@
 //! dimensions, and implements the BOM rules without a Python runtime.
 
 use crate::fit_limits;
-use geo::{Area, BooleanOps, Coord, LineString, MultiPolygon, Polygon};
+use geo::{Area, BooleanOps, Coord, LineString, MultiLineString, MultiPolygon, Polygon};
 use regex::Regex;
 use scad_core::{ExitMap, Outcome, Verdict};
 use serde_json::Value;
@@ -281,6 +281,7 @@ pub fn run(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_with_options(
     project: &Path,
     declaration: &Path,
@@ -326,6 +327,7 @@ pub(crate) fn run_with_artifacts(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_internal(
     project: &Path,
     declaration: &Path,
@@ -355,6 +357,13 @@ fn run_internal(
     if !matches!(standard, "ISO" | "ASME") {
         return usage(format!("unknown drawing standard {standard:?}"));
     }
+    let units = cfg.get("units").and_then(Value::as_str).unwrap_or("mm");
+    if !matches!(units, "mm" | "in") {
+        return usage(format!(
+            "drawing units must be \"mm\" or \"in\", got {units:?}"
+        ));
+    }
+    let inches = units == "in";
     let general_tolerance = cfg
         .get("general_tolerance")
         .and_then(Value::as_str)
@@ -458,8 +467,14 @@ fn run_internal(
                 }
             }
         }
-        let details = match detail_declarations(spec, &sections, &features, &drawing_dims, [lo, hi])
-        {
+        let details = match detail_declarations(
+            spec,
+            &sections,
+            &features,
+            &hole_decls,
+            &drawing_dims,
+            [lo, hi],
+        ) {
             Ok(v) => v,
             Err(e) => return usage(e),
         };
@@ -477,7 +492,7 @@ fn run_internal(
                 }
             }
         }
-        let mut labels = match dimension_labels(spec, &drawing_dims) {
+        let mut labels = match dimension_labels(spec, &drawing_dims, inches) {
             Ok(v) => v,
             Err(e) => return usage(e),
         };
@@ -500,10 +515,10 @@ fn run_internal(
         let rendered_dims = rendered_dimensions(spec, &drawing_dims, &hole_decls);
         let mut rendered_labels = labels.clone();
         for (key, _) in &rendered_dims {
-            if !rendered_labels.contains_key(key) {
-                if let Some(alias) = key.split('+').next().and_then(|k| labels.get(k)) {
-                    rendered_labels.insert(key.clone(), alias.clone());
-                }
+            if !rendered_labels.contains_key(key)
+                && let Some(alias) = key.split('+').next().and_then(|k| labels.get(k))
+            {
+                rendered_labels.insert(key.clone(), alias.clone());
             }
         }
         let outdir = build.join("drawings");
@@ -545,6 +560,7 @@ fn run_internal(
                 &rendered_dims,
                 &rendered_labels,
                 third,
+                inches,
                 ordinate,
                 &details,
                 &datums,
@@ -565,7 +581,7 @@ fn run_internal(
             }
         }
         let (mut dim_lines, dim_fail, dim_extra) =
-            match gate_basic_dims(&svg_path, &dxf_path, &measured, &labels, tolerance) {
+            match gate_basic_dims(&svg_path, &dxf_path, &measured, &labels, tolerance, inches) {
                 Ok(v) => v,
                 Err(e) => return usage(e),
             };
@@ -628,7 +644,10 @@ fn run_internal(
 fn dimension_labels(
     spec: Option<&Value>,
     measured: &[(String, f64)],
+    inches: bool,
 ) -> Result<BTreeMap<String, String>, String> {
+    let display = |v: f64| if inches { v / 25.4 } else { v };
+    let decimals = if inches { 4 } else { 2 };
     let values = measured
         .iter()
         .map(|(k, v)| (k.as_str(), *v))
@@ -636,9 +655,10 @@ fn dimension_labels(
     let mut labels = measured
         .iter()
         .map(|(k, v)| {
+            let prefix = if k.ends_with("_D") { "Ø" } else { "" };
             (
                 k.clone(),
-                format!("{}{v:.2}", if k.ends_with("_D") { "Ø" } else { "" }),
+                format!("{prefix}{:.prec$}", display(*v), prec = decimals),
             )
         })
         .collect::<BTreeMap<_, _>>();
@@ -654,10 +674,18 @@ fn dimension_labels(
                 "tolerance key {key} does not name a drawing dimension"
             ));
         };
-        let base = format!("{}{nominal:.2}", if key.ends_with("_D") { "Ø" } else { "" });
+        let prefix = if key.ends_with("_D") { "Ø" } else { "" };
+        let base = format!("{prefix}{:.prec$}", display(nominal), prec = decimals);
         let label = if let Some(class) = tol.as_str() {
             let (low, high) = fit_limits::deviations(class, nominal)?;
-            format!("{base} {class} {high:+.3}/{low:+.3}")
+            let factor = if inches { 1.0 / 25.4 } else { 1.0 };
+            let tol_decimals = if inches { 4 } else { 3 };
+            format!(
+                "{base} {class} {:+.prec$}/{:+.prec$}",
+                high * factor,
+                low * factor,
+                prec = tol_decimals
+            )
         } else if let Some(pair) = tol.as_array() {
             if pair.len() != 2 {
                 return Err(format!(
@@ -677,7 +705,14 @@ fn dimension_labels(
                     "tolerance {key}: lower deviation exceeds upper deviation"
                 ));
             }
-            format!("{base} {hi:+.3}/{lo:+.3}")
+            let factor = if inches { 1.0 / 25.4 } else { 1.0 };
+            let tol_decimals = if inches { 4 } else { 3 };
+            format!(
+                "{base} {:+.prec$}/{:+.prec$}",
+                hi * factor,
+                lo * factor,
+                prec = tol_decimals
+            )
         } else {
             return Err(format!(
                 "tolerance {key} must be a deviation pair or ISO 286 class"
@@ -738,6 +773,11 @@ fn check_drawing_stackup(
                 .and_then(Value::as_f64)
                 .filter(|v| v.is_finite())
                 .ok_or_else(|| format!("{where_}: nominal_mm must be numeric"))?;
+            if (nominal_link - nominal).abs() > 1e-6 {
+                fails.push(format!(
+                    "FAIL: {part}: {key} drawing nominal is {nominal:.3} mm, but {where_} declares {nominal_link:.3} mm -- Hint: use the same nominal value for the stack-up link and its referenced drawing dimension."
+                ));
+            }
             let forms = ["tol_mm", "dev_mm", "iso"]
                 .iter()
                 .filter(|k| link.get(**k).is_some())
@@ -801,6 +841,7 @@ fn check_drawing_stackup(
     Ok(fails)
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn rendered_dimensions(
     spec: Option<&Value>,
     measured: &[(String, f64)],
@@ -862,6 +903,98 @@ fn rendered_dimensions(
     out
 }
 
+fn ordinate_routes(
+    key: &str,
+    holes: &[HoleDecl],
+    bounds: [[f64; 3]; 2],
+    third: bool,
+    label: (f64, f64),
+) -> Vec<Vec<(f64, f64)>> {
+    let Some((_, axis)) = key.rsplit_once('_') else {
+        return Vec::new();
+    };
+    let Some(axis) = axis.chars().next().filter(|a| matches!(a, 'X' | 'Y' | 'Z')) else {
+        return Vec::new();
+    };
+    let (label_x, label_y) = label;
+    key.split('+')
+        .filter_map(|member| {
+            let (hole_id, _) = member.rsplit_once('_')?;
+            let index = hole_id
+                .strip_prefix('H')?
+                .parse::<usize>()
+                .ok()?
+                .checked_sub(1)?;
+            let hole = holes.get(index)?;
+            let (h, v, ox, oy) = match hole.axis {
+                2 => (0, 1, 40.0, if third { 50.0 } else { 205.0 }),
+                1 => (0, 2, 40.0, if third { 205.0 } else { 50.0 }),
+                0 => (1, 2, 360.0, if third { 205.0 } else { 50.0 }),
+                _ => return None,
+            };
+            let point = (ox + hole.center[h], oy - hole.center[v]);
+            let line = if axis == 'X' {
+                let rail_x = ox + bounds[1][h] + 8.0;
+                let end = (label_x - 4.0, label_y + 2.0);
+                vec![point, (rail_x, point.1), (rail_x, end.1), end]
+            } else {
+                let rail_y = oy - bounds[1][v] - 8.0;
+                let end = (label_x - 4.0, label_y + 2.0);
+                vec![point, (point.0, rail_y), (end.0, rail_y), end]
+            };
+            Some(line)
+        })
+        .collect()
+}
+
+fn ordinate_label_positions(
+    dims: &[(String, f64)],
+    labels: &BTreeMap<String, String>,
+) -> BTreeMap<String, (f64, f64)> {
+    let mut placed = Vec::<(f64, f64, f64, f64)>::new();
+    let mut positions = BTreeMap::new();
+    for (key, value) in dims {
+        let Some((_, axis)) = key.rsplit_once('_') else {
+            continue;
+        };
+        let Some(axis) = axis.chars().next().filter(|a| matches!(a, 'X' | 'Y' | 'Z')) else {
+            continue;
+        };
+        if !key.starts_with('H') {
+            continue;
+        }
+        let width = labels
+            .get(key)
+            .map_or(16.0, |s| s.chars().count() as f64 * 2.0)
+            .max(16.0);
+        let (mut x, mut y) = match axis {
+            'X' => (500.0 + value, 292.0),
+            'Y' => (500.0, 304.0 + value),
+            _ => (500.0, 316.0 + value),
+        };
+        loop {
+            let rect = (x, y - 8.0, x + width, y + 2.0);
+            let collides = placed.iter().any(|other| {
+                rect.0 < other.2 + 2.0
+                    && rect.2 + 2.0 > other.0
+                    && rect.1 < other.3 + 2.0
+                    && rect.3 + 2.0 > other.1
+            });
+            if !collides {
+                placed.push(rect);
+                break;
+            }
+            if axis == 'X' {
+                y += 10.0;
+            } else {
+                x += 12.0;
+            }
+        }
+        positions.insert(key.clone(), (x, y));
+    }
+    positions
+}
+
 #[derive(Clone, Debug)]
 struct HoleDecl {
     center: [f64; 3],
@@ -873,7 +1006,7 @@ fn read_hole_declarations(path: &Path) -> Result<Vec<HoleDecl>, String> {
     let Ok(text) = fs::read_to_string(path) else {
         return Ok(Vec::new());
     };
-    let re=Regex::new(r#"(?m)^\s*//\s*EXPECTED_HOLE\s*:\s*\[\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*,\s*"([XYZ])"\s*,\s*([-+0-9.eE]+)\s*\]"#).map_err(|e|e.to_string())?;
+    let re=Regex::new(r#"(?m)^\s*//\s*EXPECTED_HOLE\s*:\s*\[\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*,\s*"([XYZ])"\s*,\s*([-+0-9.eE]+)(?:\s*,\s*([-+0-9.eE]+))?\s*\]"#).map_err(|e|e.to_string())?;
     let mut holes = Vec::new();
     let markers = text.matches("EXPECTED_HOLE").count();
     for cap in re.captures_iter(&text) {
@@ -893,6 +1026,12 @@ fn read_hole_declarations(path: &Path) -> Result<Vec<HoleDecl>, String> {
         if diameter <= 0.0 {
             return Err(format!(
                 "{}: EXPECTED_HOLE diameter must be positive",
+                path.display()
+            ));
+        }
+        if cap.get(6).is_some() && num(6)? <= 0.0 {
+            return Err(format!(
+                "{}: EXPECTED_HOLE depth must be positive",
                 path.display()
             ));
         }
@@ -1112,6 +1251,7 @@ fn detail_declarations(
     spec: Option<&Value>,
     sections: &[(String, usize, f64)],
     features: &[FeatureDecl],
+    holes: &[HoleDecl],
     measured: &[(String, f64)],
     bounds: [[f64; 3]; 2],
 ) -> Result<Vec<DetailDecl>, String> {
@@ -1208,6 +1348,24 @@ fn detail_declarations(
                 f.to,
                 f.name.clone(),
             ));
+        }
+        let view_axis = match view {
+            "front" => Some(1),
+            "top" => Some(2),
+            _ => Some(0),
+        };
+        for (i, hole) in holes.iter().enumerate() {
+            // A hole's diameter is visible as a circle only when its axis is
+            // normal to this orthographic view and the complete circle fits.
+            if Some(hole.axis) == view_axis
+                && (hole.center[h] - c[0]).hypot(hole.center[v] - c[1]) + hole.diameter / 2.0
+                    <= radius + 1e-9
+            {
+                let key = format!("H{}_D", i + 1);
+                if measured.iter().any(|(k, _)| k == &key) {
+                    keys.push(key);
+                }
+            }
         }
         for (candidate_view, _, a, b, key) in candidates {
             if candidate_view
@@ -1372,6 +1530,7 @@ fn gate_basic_dims(
     measured: &[(String, f64)],
     labels: &BTreeMap<String, String>,
     tolerance: f64,
+    inches: bool,
 ) -> Result<(Vec<String>, bool, bool), String> {
     let expected = measured
         .iter()
@@ -1408,7 +1567,12 @@ fn gate_basic_dims(
                 failures.push(format!("FAIL: {source}: {key} states {state}, mesh measures {want:.2} (tolerance/declaration mismatch; expected {want_text}) -- Hint: correct the drawing annotation or regenerate it from the current STL."));
             }
             if !key.starts_with("SCALE_") {
-                if numeric_text.is_none_or(|value| (value - want).abs() > tolerance) {
+                let numeric_mm =
+                    numeric_text.map(|value| if inches { value * 25.4 } else { value });
+                let quantization_tolerance = if inches { 0.00127 } else { 0.0 };
+                if numeric_mm.is_none_or(|value| {
+                    (value - want).abs() > tolerance.max(quantization_tolerance)
+                }) {
                     failures.push(format!("FAIL: {source}: {key} states {}, mesh measures {want:.2} (tol {tolerance} mm) -- Hint: correct the drawing annotation or regenerate it from the current STL.",numeric_text.map_or("non-numeric".into(),|v|format!("{v:.2}"))));
                 }
             }
@@ -1435,7 +1599,8 @@ fn read_svg_dims(path: &Path) -> Result<BTreeMap<String, String>, String> {
 }
 
 fn read_dxf_dims(path: &Path) -> Result<BTreeMap<String, String>, String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = decode_dxf_text(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let mut out = BTreeMap::new();
     let mut i = 0;
@@ -1467,6 +1632,63 @@ fn read_dxf_dims(path: &Path) -> Result<BTreeMap<String, String>, String> {
     Ok(out)
 }
 
+fn decode_dxf_text(bytes: &[u8]) -> Result<String, String> {
+    const BINARY_SIGNATURE: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0";
+    if bytes.starts_with(BINARY_SIGNATURE) {
+        return Err("binary DXF is not supported".into());
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Ok(text.to_owned());
+    }
+
+    // DXF group codes and the $DWGCODEPAGE header value are ASCII, even when
+    // text entities use a legacy single-byte encoding.
+    let lines = bytes
+        .split(|&b| b == b'\n')
+        .map(|line| {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let start = line
+                .iter()
+                .position(|b| !b.is_ascii_whitespace())
+                .unwrap_or(line.len());
+            let end = line
+                .iter()
+                .rposition(|b| !b.is_ascii_whitespace())
+                .map_or(start, |i| i + 1);
+            &line[start..end]
+        })
+        .collect::<Vec<_>>();
+    let codepage = lines.windows(4).find_map(|window| {
+        (window[0] == b"9" && window[1] == b"$DWGCODEPAGE" && window[2] == b"3")
+            .then(|| std::str::from_utf8(window[3]).ok())
+            .flatten()
+    });
+    match codepage.map(str::to_ascii_uppercase).as_deref() {
+        Some("UTF-8") | None => {
+            Err("DXF text is not valid UTF-8 and has no supported $DWGCODEPAGE".into())
+        }
+        Some("ANSI_1252") => Ok(decode_windows_1252(bytes)),
+        Some(other) => Err(format!("unsupported DXF $DWGCODEPAGE {other:?}")),
+    }
+}
+
+fn decode_windows_1252(bytes: &[u8]) -> String {
+    const C1: [char; 32] = [
+        '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}',
+        '\u{8f}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}',
+        '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}', '\u{17e}',
+        '\u{178}',
+    ];
+    bytes
+        .iter()
+        .map(|&byte| match byte {
+            0x80..=0x9f => C1[(byte - 0x80) as usize],
+            _ => char::from(byte),
+        })
+        .collect()
+}
+
 fn projected(mesh: &scad_mesh::Mesh, h: usize, v: usize) -> MultiPolygon<f64> {
     let mut result = MultiPolygon(Vec::new());
     for face in &mesh.faces {
@@ -1494,6 +1716,186 @@ fn projected(mesh: &scad_mesh::Mesh, h: usize, v: usize) -> MultiPolygon<f64> {
     result
 }
 
+/// Project the solid retained on the negative side of an axis aligned cut.
+/// Clipping each triangle before projection keeps geometry behind the cut
+/// available for section-view outlines without requiring a mesh boolean.
+#[allow(clippy::cast_possible_truncation)]
+fn retained_mesh(
+    mesh: &scad_mesh::Mesh,
+    axis: usize,
+    at: f64,
+    retain_positive: bool,
+) -> scad_mesh::Mesh {
+    let mut clipped = scad_mesh::Mesh::default();
+    for face in &mesh.faces {
+        let tri = face.map(|i| mesh.vertices[i as usize]);
+        let mut polygon = Vec::with_capacity(4);
+        for i in 0..3 {
+            let a = tri[i];
+            let b = tri[(i + 1) % 3];
+            let ain = if retain_positive {
+                a[axis] >= at - 1e-9
+            } else {
+                a[axis] <= at + 1e-9
+            };
+            let bin = if retain_positive {
+                b[axis] >= at - 1e-9
+            } else {
+                b[axis] <= at + 1e-9
+            };
+            if ain {
+                polygon.push(a);
+            }
+            if ain != bin {
+                let t = (at - a[axis]) / (b[axis] - a[axis]);
+                polygon.push(std::array::from_fn(|k| a[k] + t * (b[k] - a[k])));
+            }
+        }
+        if polygon.len() < 3 {
+            continue;
+        }
+        let base = clipped.vertices.len() as u32;
+        clipped.vertices.extend(polygon.iter().copied());
+        for i in 1..polygon.len() - 1 {
+            clipped
+                .faces
+                .push([base, base + i as u32, base + i as u32 + 1]);
+        }
+    }
+    clipped
+}
+
+fn retained_projection(
+    mesh: &scad_mesh::Mesh,
+    axis: usize,
+    at: f64,
+    h: usize,
+    v: usize,
+    retain_positive: bool,
+) -> MultiPolygon<f64> {
+    projected(&retained_mesh(mesh, axis, at, retain_positive), h, v)
+}
+
+fn face_normal(mesh: &scad_mesh::Mesh, face: [u32; 3]) -> [f64; 3] {
+    let [a, b, c] = face.map(|i| mesh.vertices[i as usize]);
+    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let n = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let m = n[0].hypot(n[1]).hypot(n[2]);
+    if m > 1e-12 {
+        n.map(|x| x / m)
+    } else {
+        [0.0; 3]
+    }
+}
+
+fn projected_depth_at(
+    tri: [[f64; 3]; 3],
+    h: usize,
+    v: usize,
+    p: [f64; 2],
+    depth: usize,
+) -> Option<f64> {
+    let (x0, y0) = (tri[0][h], tri[0][v]);
+    let (x1, y1) = (tri[1][h], tri[1][v]);
+    let (x2, y2) = (tri[2][h], tri[2][v]);
+    let den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+    if den.abs() < 1e-12 {
+        return None;
+    }
+    let a = ((y1 - y2) * (p[0] - x2) + (x2 - x1) * (p[1] - y2)) / den;
+    let b = ((y2 - y0) * (p[0] - x2) + (x0 - x2) * (p[1] - y2)) / den;
+    let c = 1.0 - a - b;
+    if a >= -1e-8 && b >= -1e-8 && c >= -1e-8 {
+        Some(a * tri[0][depth] + b * tri[1][depth] + c * tri[2][depth])
+    } else {
+        None
+    }
+}
+
+/// Return visible non-coplanar mesh edges from the retained side. Edge depth
+/// is compared with all retained triangles at the same projected location.
+fn retained_crease_edges(
+    mesh: &scad_mesh::Mesh,
+    axis: usize,
+    at: f64,
+    h: usize,
+    v: usize,
+    retain_positive: bool,
+    viewer_positive: bool,
+) -> Vec<LineString<f64>> {
+    let retained = retained_mesh(mesh, axis, at, retain_positive);
+    let faces = mesh
+        .faces
+        .iter()
+        .map(|&f| (f, face_normal(mesh, f)))
+        .collect::<Vec<_>>();
+    let mut adj = BTreeMap::<(u32, u32), Vec<usize>>::new();
+    for (i, face) in mesh.faces.iter().enumerate() {
+        for (a, b) in [(face[0], face[1]), (face[1], face[2]), (face[2], face[0])] {
+            adj.entry((a.min(b), a.max(b))).or_default().push(i);
+        }
+    }
+    let mut lines = Vec::new();
+    for ((a, b), owners) in adj {
+        if owners.len() != 2 {
+            continue;
+        }
+        let n0 = faces[owners[0]].1;
+        let n1 = faces[owners[1]].1;
+        let dot = (0..3).map(|k| n0[k] * n1[k]).sum::<f64>().clamp(-1.0, 1.0);
+        if dot > 0.94 {
+            continue;
+        }
+        let mut p0 = mesh.vertices[a as usize];
+        let mut p1 = mesh.vertices[b as usize];
+        let i0 = if retain_positive {
+            p0[axis] >= at - 1e-9
+        } else {
+            p0[axis] <= at + 1e-9
+        };
+        let i1 = if retain_positive {
+            p1[axis] >= at - 1e-9
+        } else {
+            p1[axis] <= at + 1e-9
+        };
+        if !i0 && !i1 {
+            continue;
+        }
+        if i0 != i1 {
+            let t = (at - p0[axis]) / (p1[axis] - p0[axis]);
+            let cross = std::array::from_fn(|k| p0[k] + t * (p1[k] - p0[k]));
+            if i0 {
+                p1 = cross;
+            } else {
+                p0 = cross;
+            }
+        }
+        let mid: [f64; 3] = std::array::from_fn(|k| (p0[k] + p1[k]) * 0.5);
+        let blocked = retained.faces.iter().any(|f| {
+            let tri = f.map(|i| retained.vertices[i as usize]);
+            projected_depth_at(tri, h, v, [mid[h], mid[v]], axis).is_some_and(|z| {
+                if viewer_positive {
+                    z > mid[axis] + 1e-5
+                } else {
+                    z < mid[axis] - 1e-5
+                }
+            })
+        });
+        if !blocked && (p0[h] - p1[h]).hypot(p0[v] - p1[v]) > 1e-7 {
+            lines.push(LineString::new(vec![
+                Coord { x: p0[h], y: p0[v] },
+                Coord { x: p1[h], y: p1[v] },
+            ]));
+        }
+    }
+    lines
+}
+
 fn append_dxf_polyline(dxf: &mut String, layer: &str, points: &[(f64, f64)]) {
     dxf.push_str(&format!(
         "0\nLWPOLYLINE\n100\nAcDbEntity\n8\n{layer}\n100\nAcDbPolyline\n90\n{}\n70\n0\n",
@@ -1504,12 +1906,14 @@ fn append_dxf_polyline(dxf: &mut String, layer: &str, points: &[(f64, f64)]) {
     }
 }
 
+#[allow(clippy::if_same_then_else, clippy::too_many_arguments)]
 fn make_orthographic(
     part: &str,
     mesh: &scad_mesh::Mesh,
     dims: &[(String, f64)],
     labels: &BTreeMap<String, String>,
     third: bool,
+    inches: bool,
     ordinate: bool,
     details: &[DetailDecl],
     datums: &BTreeMap<String, String>,
@@ -1527,11 +1931,17 @@ fn make_orthographic(
         ("TOP", 0, 1, 40.0, top_y),
         ("SIDE", 1, 2, 360.0, front_y),
     ];
+    let ordinate_positions = if ordinate {
+        ordinate_label_positions(dims, labels)
+    } else {
+        BTreeMap::new()
+    };
+    let view_units = if inches { "in; geometry mm" } else { "mm" };
     let mut svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="720" height="420" viewBox="0 0 720 420"><rect width="100%" height="100%" fill="white"/><text x="20" y="24">{part} - ORTHOGRAPHIC / mm</text>"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="720" height="420" viewBox="0 0 720 420"><rect width="100%" height="100%" fill="white"/><text x="20" y="24">{part} - ORTHOGRAPHIC / {view_units}</text>"#
     );
     let mut dxf = String::from(
-        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1021\n9\n$DWGCODEPAGE\n3\nUTF-8\n0\nENDSEC\n0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLTYPE\n5\n100\n330\n0\n100\nAcDbSymbolTable\n70\n2\n0\nLTYPE\n5\n101\n330\n100\n100\nAcDbSymbolTableRecord\n100\nAcDbLinetypeTableRecord\n2\nCONTINUOUS\n70\n0\n3\nSolid line\n72\n65\n73\n0\n40\n0.0\n0\nLTYPE\n5\n102\n330\n100\n100\nAcDbSymbolTableRecord\n100\nAcDbLinetypeTableRecord\n2\nDASHED\n70\n0\n3\nDashed __ __ __\n72\n65\n73\n2\n40\n6.0\n49\n3.0\n74\n0\n49\n-3.0\n74\n0\n0\nENDTAB\n0\nTABLE\n2\nLAYER\n5\n103\n330\n0\n100\nAcDbSymbolTable\n70\n7\n0\nLAYER\n5\n104\n330\n103\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nLAYER\n5\n105\n330\n103\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nHIDDEN_FRONT\n70\n0\n62\n7\n6\nDASHED\n0\nLAYER\n5\n106\n330\n103\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nHIDDEN_SIDE\n70\n0\n62\n7\n6\nDASHED\n0\nLAYER\n5\n107\n330\n103\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nHIDDEN_TOP\n70\n0\n62\n7\n6\nDASHED\n0\nLAYER\n5\n108\n330\n103\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nEDGES_FRONT\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nLAYER\n5\n109\n330\n103\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nEDGES_TOP\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nLAYER\n5\n10A\n330\n103\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nEDGES_SIDE\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n",
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1021\n9\n$DWGCODEPAGE\n3\nUTF-8\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLTYPE\n5\n100\n330\n0\n100\nAcDbSymbolTable\n70\n2\n0\nLTYPE\n5\n101\n330\n100\n100\nAcDbSymbolTableRecord\n100\nAcDbLinetypeTableRecord\n2\nCONTINUOUS\n70\n0\n3\nSolid line\n72\n65\n73\n0\n40\n0.0\n0\nLTYPE\n5\n102\n330\n100\n100\nAcDbSymbolTableRecord\n100\nAcDbLinetypeTableRecord\n2\nDASHED\n70\n0\n3\nDashed __ __ __\n72\n65\n73\n2\n40\n6.0\n49\n3.0\n74\n0\n49\n-3.0\n74\n0\n0\nENDTAB\n0\nTABLE\n2\nLAYER\n5\n103\n330\n0\n100\nAcDbSymbolTable\n70\n8\n0\nLAYER\n5\n104\n330\n103\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nLAYER\n5\n105\n330\n103\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nHIDDEN_FRONT\n70\n0\n62\n7\n6\nDASHED\n0\nLAYER\n5\n106\n330\n103\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nHIDDEN_SIDE\n70\n0\n62\n7\n6\nDASHED\n0\nLAYER\n5\n107\n330\n103\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nHIDDEN_TOP\n70\n0\n62\n7\n6\nDASHED\n0\nLAYER\n5\n108\n330\n103\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nEDGES_FRONT\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nLAYER\n5\n109\n330\n103\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nEDGES_TOP\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nLAYER\n5\n10A\n330\n103\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nEDGES_SIDE\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nLAYER\n5\n10B\n330\n103\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\nORD_EXT\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n",
     );
     for (label, h, v, ox, oy) in views {
         let polygons = projected(mesh, h, v);
@@ -1576,26 +1986,44 @@ fn make_orthographic(
                     let pts = &ring[..ring.len() - 1];
                     let cx = pts.iter().map(|p| p[0]).sum::<f64>() / pts.len() as f64;
                     let cy = pts.iter().map(|p| p[1]).sum::<f64>() / pts.len() as f64;
-                    let radii = pts.iter().map(|p| (p[0] - cx).hypot(p[1] - cy)).collect::<Vec<_>>();
+                    let radii = pts
+                        .iter()
+                        .map(|p| (p[0] - cx).hypot(p[1] - cy))
+                        .collect::<Vec<_>>();
                     let radius = radii.iter().sum::<f64>() / radii.len() as f64;
-                    let radial_error = radii.iter().map(|r| (r - radius).abs()).fold(0.0_f64, f64::max);
+                    let radial_error = radii
+                        .iter()
+                        .map(|r| (r - radius).abs())
+                        .fold(0.0_f64, f64::max);
                     let center_error = (cx - hole.center[0]).hypot(cy - hole.center[1]);
                     let diameter_error = (2.0 * radius - hole.diameter).abs();
-                    if center_error <= 0.15 && diameter_error <= 0.25 && radial_error <= 0.2
-                        && selected.is_none_or(|(_,score)| center_error + diameter_error < score)
+                    if center_error <= 0.15
+                        && diameter_error <= 0.25
+                        && radial_error <= 0.2
+                        && selected.is_none_or(|(_, score)| center_error + diameter_error < score)
                     {
                         selected = Some((ring, center_error + diameter_error));
                     }
                 }
                 if let Some((ring, _)) = selected {
-                    let points = ring.iter().map(|p| (40.0 + p[0], 420.0 - top_y + p[1])).collect::<Vec<_>>();
+                    let points = ring
+                        .iter()
+                        .map(|p| (40.0 + p[0], 420.0 - top_y + p[1]))
+                        .collect::<Vec<_>>();
                     append_dxf_polyline(&mut dxf, "EDGES_TOP", &points);
                     let mut path = String::new();
                     for (i, p) in ring.iter().enumerate() {
-                        path.push_str(&format!("{}{:.3},{:.3}", if i == 0 { "M" } else { "L" }, 40.0 + p[0], top_y - p[1]));
+                        path.push_str(&format!(
+                            "{}{:.3},{:.3}",
+                            if i == 0 { "M" } else { "L" },
+                            40.0 + p[0],
+                            top_y - p[1]
+                        ));
                     }
                     path.push('Z');
-                    svg.push_str(&format!("<path class=\"EDGES_TOP\" d=\"{path}\" fill=\"none\" stroke=\"black\"/>"));
+                    svg.push_str(&format!(
+                        "<path class=\"EDGES_TOP\" d=\"{path}\" fill=\"none\" stroke=\"black\"/>"
+                    ));
                 }
             }
         }
@@ -1631,35 +2059,71 @@ fn make_orthographic(
         }
     }
     for (i, (key, value)) in dims.iter().enumerate() {
+        if key.split_once('_').is_some_and(|(detail, dimension)| {
+            detail.len() == 1 && dimension.starts_with('H') && dimension.ends_with("_D")
+        }) {
+            continue; // Detail hole diameters are drawn with their leaders below.
+        }
         let label = labels.get(key).map(String::as_str).unwrap_or("");
         let ordinate_axis = ordinate
             .then(|| key.rsplit_once('_').map(|(_, a)| a))
             .flatten();
-        let x = if ordinate_axis == Some("X") {
-            500.0 + value
-        } else {
-            500.0
-        };
-        let y = match ordinate_axis {
-            Some("X") => 292.0,
-            Some("Y") => 304.0 + value,
-            _ => match ordinate_axis {
-                None => 300.0 + i as f64 * 12.0,
-                _ => 316.0,
-            },
-        };
+        let ordinate_dimension = ordinate
+            && key.starts_with('H')
+            && ordinate_axis.is_some_and(|axis| matches!(axis, "X" | "Y" | "Z"));
+        let (x, y) = ordinate_positions.get(key).copied().unwrap_or_else(|| {
+            let x = if ordinate_axis == Some("X") {
+                500.0 + value
+            } else {
+                500.0
+            };
+            let y = match ordinate_axis {
+                Some("X") => 292.0,
+                Some("Y") => 304.0 + value,
+                Some("Z") => 316.0 + value,
+                _ => 300.0 + i as f64 * 12.0,
+            };
+            (x, y)
+        });
+        if ordinate_dimension && let Some(bounds) = mesh.metrics().bounds {
+            for route in ordinate_routes(key, holes, bounds, third, (x, y)) {
+                let path = route
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (px, py))| {
+                        format!("{}{px:.3},{py:.3}", if i == 0 { "M" } else { "L" })
+                    })
+                    .collect::<String>();
+                svg.push_str(&format!(
+                    "<path class=\"ORD_EXT\" d=\"{path}\" fill=\"none\" stroke=\"black\"/>"
+                ));
+                let dxf_points = route
+                    .iter()
+                    .map(|(px, py)| (*px, 420.0 - *py))
+                    .collect::<Vec<_>>();
+                append_dxf_polyline(&mut dxf, "ORD_EXT", &dxf_points);
+            }
+        }
         svg.push_str(&format!(
             "<text x=\"{x}\" y=\"{y}\" data-dim=\"{key}\">{label}</text>"
         ));
-        dxf.push_str(&format!("0\nTEXT\n100\nAcDbEntity\n8\nDIM_{key}\n100\nAcDbText\n10\n{x}\n20\n{y}\n40\n2.5\n1\n{label}\n"));
+        let dxf_y = if ordinate_dimension { 420.0 - y } else { y };
+        dxf.push_str(&format!("0\nTEXT\n100\nAcDbEntity\n8\nDIM_{key}\n100\nAcDbText\n10\n{x}\n20\n{dxf_y}\n40\n2.5\n1\n{label}\n"));
     }
     if ordinate {
-        for (x, y) in [(40.0, 50.0), (40.0, 205.0)] {
+        let bounds = mesh.metrics().bounds.unwrap_or([[0.0; 3]; 2]);
+        let origins = [
+            (40.0 + bounds[0][0], front_y - bounds[0][2]),
+            (40.0 + bounds[0][0], top_y - bounds[0][1]),
+            (360.0 + bounds[0][1], front_y - bounds[0][2]),
+        ];
+        for (x, y) in origins {
             svg.push_str(&format!(
                 "<text x=\"{x}\" y=\"{y}\" data-ordinate-origin=\"true\">0</text>"
             ));
             dxf.push_str(&format!(
-                "0\nTEXT\n100\nAcDbEntity\n8\nORD\n100\nAcDbText\n10\n{x}\n20\n{y}\n40\n2.5\n1\n0\n"
+                "0\nTEXT\n100\nAcDbEntity\n8\nORD\n100\nAcDbText\n10\n{x}\n20\n{}\n40\n2.5\n1\n0\n",
+                420.0 - y
             ));
         }
     }
@@ -1700,6 +2164,37 @@ fn make_orthographic(
                     }
                 }
             }
+        }
+        for key in &d.keys {
+            let Some(index) = key
+                .strip_prefix('H')
+                .and_then(|s| s.strip_suffix("_D"))
+                .and_then(|s| s.parse::<usize>().ok())
+                .and_then(|n| n.checked_sub(1))
+            else {
+                continue;
+            };
+            let Some(hole) = holes.get(index) else {
+                continue;
+            };
+            if hole.axis
+                != match d.view.as_str() {
+                    "front" => 1,
+                    "top" => 2,
+                    _ => 0,
+                }
+            {
+                continue;
+            }
+            let hx = tx + (hole.center[h] - d.center[0]) * d.scale;
+            let hy = ty - (hole.center[v] - d.center[1]) * d.scale;
+            let r = hole.diameter * d.scale / 2.0;
+            let label_key = format!("{}_{}", d.letter, key);
+            let label = labels.get(&label_key).map(String::as_str).unwrap_or("");
+            let lx = tx + big + 4.0;
+            let ly = ty;
+            svg.push_str(&format!("<path d=\"M{:.3},{:.3} L{lx:.3},{ly:.3}\" class=\"DETAIL_{}\" fill=\"none\" stroke=\"black\"/><text x=\"{lx:.3}\" y=\"{ly:.3}\" data-dim=\"{label_key}\">{label}</text>", hx + r, hy, d.letter));
+            dxf.push_str(&format!("0\nLWPOLYLINE\n100\nAcDbEntity\n8\nDETAIL_{}\n100\nAcDbPolyline\n90\n2\n70\n0\n10\n{:.4}\n20\n{:.4}\n10\n{lx:.4}\n20\n{ly:.4}\n0\nTEXT\n100\nAcDbEntity\n8\nDIM_{label_key}\n100\nAcDbText\n10\n{lx:.4}\n20\n{ly:.4}\n40\n2.5\n1\n{label}\n", d.letter, hx+r, hy));
         }
         let scale = if d.scale.fract() == 0.0 {
             format!("{:.0}", d.scale)
@@ -1777,7 +2272,9 @@ fn make_orthographic(
             "circular_runout" => "CIRCULAR RUNOUT",
             _ => "TOTAL RUNOUT",
         };
-        let tol_text = format!("{:.3}", g.tol)
+        let tol_value = if inches { g.tol / 25.4 } else { g.tol };
+        let tol_precision = if inches { 4 } else { 3 };
+        let tol_text = format!("{tol_value:.prec$}", prec = tol_precision)
             .trim_end_matches('0')
             .trim_end_matches('.')
             .to_owned();
@@ -1862,9 +2359,9 @@ fn make_orthographic(
                 .filter(|r| r.len() >= 4)
                 .collect::<Vec<_>>();
             if !rings.is_empty() {
-                svg.push_str(&format!(
-                    "<g fill=\"#ddd\" fill-rule=\"evenodd\" stroke=\"black\" stroke-width=\"1.2\">"
-                ));
+                svg.push_str(
+                    "<g fill=\"#ddd\" fill-rule=\"evenodd\" stroke=\"black\" stroke-width=\"1.2\">",
+                );
                 let mut section_path = String::new();
                 for ring in rings.iter() {
                     let mut path = String::new();
@@ -1906,7 +2403,7 @@ fn make_orthographic(
                         }
                     }
                     xs.sort_by(f64::total_cmp);
-                    for pair in xs.chunks_exact(2) {
+                    for pair in xs.as_chunks::<2>().0 {
                         let x0 = pair[0];
                         let x1 = pair[1];
                         let y0 = c - x0;
@@ -1915,6 +2412,65 @@ fn make_orthographic(
                         dxf.push_str(&format!("0\nLINE\n100\nAcDbEntity\n8\nHATCH_{name}\n100\nAcDbLine\n10\n{:.4}\n20\n{:.4}\n30\n0\n11\n{:.4}\n21\n{:.4}\n31\n0\n",520.0+x0,205.0-y0,520.0+x1,205.0-y1));
                     }
                     c += 2.0_f64.sqrt() * 2.0;
+                }
+                // Edges from the retained side are useful context in a
+                // section view. The cut material masks any projected portion
+                // that falls inside the section region.
+                let mut cover = MultiPolygon(Vec::new());
+                for ring in &section.closed {
+                    let coords = ring
+                        .iter()
+                        .map(|p| Coord { x: p[h], y: p[v] })
+                        .collect::<Vec<_>>();
+                    if coords.len() >= 4 {
+                        let loop_poly =
+                            MultiPolygon(vec![Polygon::new(LineString::new(coords), Vec::new())]);
+                        cover = cover.xor(&loop_poly);
+                    }
+                }
+                let retain_positive = *axis == 1 || (*axis == 0 && !third);
+                let viewer_positive = (*axis == 0 && third) || *axis == 2;
+                let retained = retained_projection(mesh, *axis, *at, h, v, retain_positive);
+                let mut retained_lines = Vec::new();
+                for poly in retained.0 {
+                    for ring in std::iter::once(poly.exterior()).chain(poly.interiors()) {
+                        retained_lines.push(LineString::new(ring.0.clone()));
+                    }
+                }
+                retained_lines.extend(retained_crease_edges(
+                    mesh,
+                    *axis,
+                    *at,
+                    h,
+                    v,
+                    retain_positive,
+                    viewer_positive,
+                ));
+                for candidate in retained_lines {
+                    // `invert` keeps the portions outside the cut material.
+                    for line in cover.clip(&MultiLineString(vec![candidate]), true).0 {
+                        if line.0.len() < 2 {
+                            continue;
+                        }
+                        let mut path = String::new();
+                        for (i, p) in line.0.iter().enumerate() {
+                            let (x, y) = (520.0 + p.x, 205.0 - p.y);
+                            path.push_str(&format!(
+                                "{}{x:.3},{y:.3}",
+                                if i == 0 { "M" } else { "L" }
+                            ));
+                        }
+                        svg.push_str(&format!("<path d=\"{path}\" class=\"EDGES_SECTION_{name}\" fill=\"none\" stroke=\"black\"/>"));
+                        append_dxf_polyline(
+                            &mut dxf,
+                            &format!("EDGES_SECTION_{name}"),
+                            &line
+                                .0
+                                .iter()
+                                .map(|p| (520.0 + p.x, 205.0 - p.y))
+                                .collect::<Vec<_>>(),
+                        );
+                    }
                 }
                 svg.push_str(&format!(
                     "<text x=\"520\" y=\"{}\">SECTION {name}-{name}</text>",
@@ -1970,8 +2526,13 @@ fn make_orthographic(
     } else {
         "ISO 5456-2"
     };
-    svg.push_str(&format!("<text x=\"500\" y=\"370\">{part} | {material} | 1:1 | mm | {projection} | {standard_label} | {general_tolerance}</text></svg>"));
-    dxf.push_str(&format!("0\nTEXT\n100\nAcDbEntity\n8\nTITLE\n100\nAcDbText\n10\n10\n20\n0\n40\n2.5\n1\n{part} | {material} | 1:1 | mm | {projection} | {standard_label} | {general_tolerance}\n"));
+    let units_title = if inches {
+        "display dimensions in; model geometry mm"
+    } else {
+        "mm"
+    };
+    svg.push_str(&format!("<text x=\"500\" y=\"370\">{part} | {material} | 1:1 | {units_title} | {projection} | {standard_label} | {general_tolerance}</text></svg>"));
+    dxf.push_str(&format!("0\nTEXT\n100\nAcDbEntity\n8\nTITLE\n100\nAcDbText\n10\n10\n20\n0\n40\n2.5\n1\n{part} | {material} | 1:1 | {units_title} | {projection} | {standard_label} | {general_tolerance}\n"));
     let (x0, y0, x1, y1) = (550.0, 0.0, 570.0, 10.0);
     dxf.push_str(&format!("0\nLWPOLYLINE\n100\nAcDbEntity\n8\nTITLE\n100\nAcDbPolyline\n90\n5\n70\n1\n10\n{x0}\n20\n3\n10\n{x1}\n20\n{y0}\n10\n{x1}\n20\n{y1}\n10\n{x0}\n20\n7\n10\n{x0}\n20\n3\n"));
     let circle_x = if third { 530.0 } else { 590.0 };
@@ -2110,21 +2671,71 @@ fn section_runs(
         }
     }
     hits.sort_by(f64::total_cmp);
-    hits.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+    hits.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| (p[0], p[1]))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        HoleDecl, csv_cell, dimension_labels, gate_basic_dims, measure_hole_dimensions,
-        rendered_dimensions, run,
+        HoleDecl, check_drawing_stackup, csv_cell, decode_dxf_text, dimension_labels,
+        gate_basic_dims, measure_hole_dimensions, read_dxf_dims, rendered_dimensions, run,
     };
+
+    #[test]
+    fn legacy_ansi_1252_dxf_decodes_dimension_text_without_loss() {
+        let mut dxf = b"0\nSECTION\n2\nHEADER\n9\n$DWGCODEPAGE\n3\nANSI_1252\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\nDIM_H1_D\n1\n".to_vec();
+        dxf.push(0xd8); // Ø in the declared Windows-1252 code page.
+        dxf.extend_from_slice(b"5.00\n0\nENDSEC\n");
+        let root = std::env::temp_dir().join(format!(
+            "scad-drawing-codepage-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        assert!(fs::create_dir_all(&root).is_ok());
+        let path = root.join("part.dxf");
+        assert!(fs::write(&path, dxf).is_ok());
+        let dimensions = read_dxf_dims(&path).expect("read Windows-1252 DXF");
+        assert_eq!(dimensions.get("H1_D").map(String::as_str), Some("Ø5.00"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn dxf_decoder_rejects_undeclared_legacy_bytes_and_binary_dxf() {
+        assert!(decode_dxf_text(b"0\nSECTION\n\xff").is_err());
+        assert!(decode_dxf_text(b"AutoCAD Binary DXF\r\n\x1a\0payload").is_err());
+    }
     use scad_core::Verdict;
-    use std::{
-        fs,
-        path::PathBuf,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::{fs, path::PathBuf};
+
+    #[test]
+    fn linked_stackup_nominal_must_match_verified_drawing_dimension() {
+        let nonce = scad_core::unique_suffix();
+        let root = std::env::temp_dir().join(format!(
+            "scad-drawing-stackup-nominal-{}-{nonce}",
+            std::process::id()
+        ));
+        assert!(fs::create_dir_all(&root).is_ok());
+        let stackup = root.join("stackup.json");
+        let spec = serde_json::json!({"tolerances":{"X":[-0.1,0.1]}});
+        let measured = vec![("X".to_owned(), 10.0)];
+        assert!(fs::write(&stackup, r#"{"chains":[{"name":"axial","links":[{"name":"housing","drawing":"part.X","nominal_mm":10.0,"tol_mm":0.1}]}]}"#).is_ok());
+        assert!(
+            check_drawing_stackup(&root, "part", Some(&spec), &measured)
+                .is_ok_and(|fails| fails.is_empty())
+        );
+        assert!(fs::write(&stackup, r#"{"chains":[{"name":"axial","links":[{"name":"housing","drawing":"part.X","nominal_mm":9.9,"tol_mm":0.1}]}]}"#).is_ok());
+        let mismatch = check_drawing_stackup(&root, "part", Some(&spec), &measured);
+        assert!(mismatch.is_ok_and(|fails| {
+            fails.iter().any(|line| {
+                line.contains("drawing nominal is 10.000 mm") && line.contains("declares 9.900 mm")
+            })
+        }));
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn csv_escapes_cells_with_quotes_and_commas() {
@@ -2135,7 +2746,7 @@ mod tests {
     fn drawing_tolerances_format_numeric_and_iso286_annotations() {
         let measured = vec![("X".to_owned(), 60.0), ("H1_D".to_owned(), 8.0)];
         let spec = serde_json::json!({"tolerances":{"X":[-0.1,0.1],"H1_D":"H7"}});
-        let labels = dimension_labels(Some(&spec), &measured).unwrap_or_default();
+        let labels = dimension_labels(Some(&spec), &measured, false).unwrap_or_default();
         assert_eq!(
             labels.get("X").map(String::as_str),
             Some("60.00 +0.100/-0.100")
@@ -2147,10 +2758,56 @@ mod tests {
     }
 
     #[test]
+    fn inch_dimensions_and_tolerances_roundtrip_in_svg_and_dxf() {
+        let measured = vec![("X".to_owned(), 25.4), ("H1_D".to_owned(), 8.0)];
+        let spec = serde_json::json!({"tolerances":{"X":[-0.1,0.1],"H1_D":"H7"}});
+        let labels = dimension_labels(Some(&spec), &measured, true).unwrap_or_default();
+        assert_eq!(
+            labels.get("X").map(String::as_str),
+            Some("1.0000 +0.0039/-0.0039")
+        );
+        assert!(
+            labels
+                .get("H1_D")
+                .is_some_and(|s| s.ends_with("0.3150 H7 +0.0006/+0.0000"))
+        );
+        let nonce = scad_core::unique_suffix();
+        let root = std::env::temp_dir().join(format!(
+            "scad-drawing-inches-{}-{nonce}",
+            std::process::id()
+        ));
+        let svg = root.join("p.svg");
+        let dxf = root.join("p.dxf");
+        assert!(fs::create_dir_all(&root).is_ok());
+        assert!(
+            fs::write(
+                &svg,
+                "<svg><text data-dim=\"X\">1.0000 +0.0039/-0.0039</text></svg>"
+            )
+            .is_ok()
+        );
+        assert!(fs::write(&dxf, "0\nTEXT\n8\nDIM_X\n1\n1.0000 +0.0039/-0.0039\n").is_ok());
+        assert!(
+            gate_basic_dims(&svg, &dxf, &measured[..1], &labels, 0.01, true)
+                .is_ok_and(|(_, fail, _)| !fail)
+        );
+        assert!(
+            fs::write(
+                &svg,
+                "<svg><text data-dim=\"X\">0.9990 +0.0039/-0.0039</text></svg>"
+            )
+            .is_ok()
+        );
+        assert!(
+            gate_basic_dims(&svg, &dxf, &measured[..1], &labels, 0.01, true)
+                .is_ok_and(|(_, fail, _)| fail)
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn drawing_tolerance_readback_detects_a_hand_edited_svg_or_dxf_label() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
+        let nonce = scad_core::unique_suffix();
         let root =
             std::env::temp_dir().join(format!("scad-drawing-tol-{}-{nonce}", std::process::id()));
         let svg = root.join("p.svg");
@@ -2167,7 +2824,7 @@ mod tests {
             .is_ok()
         );
         assert!(fs::write(&dxf, "0\nTEXT\n8\nDIM_X\n1\n60.00 +0.100/-0.100\n").is_ok());
-        let good = gate_basic_dims(&svg, &dxf, &expected, &labels, 0.05);
+        let good = gate_basic_dims(&svg, &dxf, &expected, &labels, 0.05, false);
         assert!(good.is_ok_and(|(_, failed, _)| !failed));
         assert!(
             fs::write(
@@ -2176,7 +2833,7 @@ mod tests {
             )
             .is_ok()
         );
-        let edited = gate_basic_dims(&svg, &dxf, &expected, &labels, 0.05);
+        let edited = gate_basic_dims(&svg, &dxf, &expected, &labels, 0.05, false);
         assert!(edited.is_ok_and(|(_, failed, _)| failed));
         let _ = fs::remove_dir_all(root);
     }
@@ -2210,6 +2867,114 @@ mod tests {
     }
 
     #[test]
+    fn close_ordinate_labels_are_jogged_into_separate_text_lanes() {
+        let dims = vec![("H1_X".to_owned(), 15.0), ("H2_X".to_owned(), 15.1)];
+        let labels = std::collections::BTreeMap::from([
+            ("H1_X".to_owned(), "15.00".to_owned()),
+            ("H2_X".to_owned(), "15.10".to_owned()),
+        ]);
+        let positions = super::ordinate_label_positions(&dims, &labels);
+        assert_ne!(positions["H1_X"].1, positions["H2_X"].1);
+    }
+
+    #[test]
+    fn inch_drawing_declares_mm_geometry_and_converts_gdt_tolerance() {
+        let mesh = scad_mesh::Mesh {
+            vertices: vec![
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [10.0, 10.0, 0.0],
+                [0.0, 10.0, 0.0],
+            ],
+            faces: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        let gdt = vec![super::GdtDecl {
+            symbol: "position".into(),
+            on: "face".into(),
+            tol: 0.1,
+            diameter: false,
+            datums: vec![],
+        }];
+        let (svg, dxf) = super::make_orthographic(
+            "plate",
+            &mesh,
+            &[],
+            &std::collections::BTreeMap::new(),
+            false,
+            true,
+            false,
+            &[],
+            &std::collections::BTreeMap::new(),
+            &gdt,
+            &[],
+            "ASME",
+            "steel",
+            "not declared",
+            &[],
+        );
+        assert!(svg.contains("ORTHOGRAPHIC / in; geometry mm"));
+        assert!(svg.contains("display dimensions in; model geometry mm"));
+        assert!(dxf.contains("$INSUNITS\n70\n4\n"));
+        assert!(dxf.contains("POSITION | 0.0039"));
+        assert!(dxf.contains("display dimensions in; model geometry mm"));
+    }
+
+    #[test]
+    fn ordinate_artifacts_project_grouped_coordinates_to_svg_and_dxf() {
+        let mesh = scad_mesh::Mesh {
+            vertices: vec![
+                [100.0, 10.0, 0.0],
+                [130.0, 10.0, 0.0],
+                [130.0, 30.0, 0.0],
+                [100.0, 30.0, 0.0],
+            ],
+            faces: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        let dims = vec![("H1_X+H2_X".to_owned(), 15.0)];
+        let labels =
+            std::collections::BTreeMap::from([("H1_X+H2_X".to_owned(), "15.00".to_owned())]);
+        let holes = vec![
+            HoleDecl {
+                center: [115.0, 15.0, 5.0],
+                axis: 2,
+                diameter: 4.0,
+            },
+            HoleDecl {
+                center: [115.0, 25.0, 5.0],
+                axis: 2,
+                diameter: 4.0,
+            },
+        ];
+        let (svg, dxf) = super::make_orthographic(
+            "plate",
+            &mesh,
+            &dims,
+            &labels,
+            false,
+            false,
+            true,
+            &[],
+            &std::collections::BTreeMap::new(),
+            &[],
+            &holes,
+            "ISO",
+            "not declared",
+            "ISO 2768-m",
+            &[],
+        );
+        assert!(svg.contains("data-dim=\"H1_X+H2_X\">15.00</text>"));
+        assert!(svg.contains("data-ordinate-origin=\"true\">0</text>"));
+        assert_eq!(svg.matches("class=\"ORD_EXT\"").count(), 2);
+        assert!(
+            svg.contains("M155.000,190.000L178.000,190.000L178.000,294.000L511.000,294.000"),
+            "leader stops before its own label"
+        );
+        assert!(dxf.contains("8\nDIM_H1_X+H2_X\n"));
+        assert!(dxf.contains("8\nORD_EXT\n"));
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation)]
     fn circular_hole_dimensions_are_measured_from_mesh_section() {
         let mut mesh = scad_mesh::Mesh::default();
         let n = 64usize;
@@ -2252,9 +3017,7 @@ mod tests {
 
     #[test]
     fn bom_counts_instances_and_keeps_purchased_mass_declared() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
+        let nonce = scad_core::unique_suffix();
         let root =
             std::env::temp_dir().join(format!("scad-drawing-bom-{}-{nonce}", std::process::id()));
         let project = root.join("project");

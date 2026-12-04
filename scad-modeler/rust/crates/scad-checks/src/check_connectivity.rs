@@ -14,14 +14,10 @@ pub const EXIT_MAP: ExitMap = ExitMap {
 const MAX_BODIES_SHOWN: usize = 20;
 const THIN_EDGE: f64 = 0.001;
 
-static EXPECTED_BODIES: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*//\s*EXPECTED_BODIES\s*:\s*([0-9]+)")
-        .unwrap_or_else(|error| panic!("invalid body count expression: {error}"))
-});
-static EXPECTED_CAVITIES: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*//\s*EXPECTED_CAVITIES:\s*([0-9]+)")
-        .unwrap_or_else(|error| panic!("invalid cavity count expression: {error}"))
-});
+pub(crate) static EXPECTED_BODIES: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"^\s*//\s*EXPECTED_BODIES\s*:\s*([0-9]+)"));
+pub(crate) static EXPECTED_CAVITIES: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"^\s*//\s*EXPECTED_CAVITIES:\s*([0-9]+)"));
 
 fn declared<'a>(source: &'a str, pattern: &Regex, default: &'a str) -> &'a str {
     let value = source
@@ -186,7 +182,12 @@ fn run_impl(stl: &Path, scad: &Path, supplied_mesh: Option<&Mesh>) -> Outcome {
         loaded_mesh = match scad_mesh::load(stl) {
             Ok(mesh) if !mesh.faces.is_empty() => mesh,
             Ok(_) => return usage(format!("ERROR: STL is empty or invalid: {}", stl.display())),
-            Err(error) => return usage(format!("ERROR: cannot load mesh {}: {error}", stl.display())),
+            Err(error) => {
+                return usage(format!(
+                    "ERROR: cannot load mesh {}: {error}",
+                    stl.display()
+                ));
+            }
         };
         &loaded_mesh
     };
@@ -201,7 +202,6 @@ fn run_impl(stl: &Path, scad: &Path, supplied_mesh: Option<&Mesh>) -> Outcome {
         declared(&text, &EXPECTED_CAVITIES, "0"),
     )
 }
-
 
 #[cfg(test)]
 mod tests {

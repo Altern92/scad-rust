@@ -104,6 +104,7 @@ fn py_num(v: f64) -> String {
     s
 }
 
+#[allow(clippy::type_complexity)]
 fn read_joints(path: &Path) -> Result<(Vec<Value>, Vec<Value>, Option<Vec<String>>), String> {
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("ERROR: cannot read joints file {}: {e}", path.display()))?;
@@ -157,19 +158,19 @@ fn expand(motions: &[Value]) -> Vec<Value> {
             };
             let mut out = Vec::new();
             for (di, d) in ds.iter().enumerate() {
-                if d.get("part").is_none() {
-                    if let Some(parts) = d.get("parts").and_then(Value::as_array) {
-                        for p in parts {
-                            let mut x = d.clone();
-                            if let Some(o) = x.as_object_mut() {
-                                o.remove("parts");
-                                o.insert("part".into(), p.clone());
-                                o.insert("_group".into(), json!(format!("{mi}.{di}")));
-                            }
-                            out.push(x)
+                if d.get("part").is_none()
+                    && let Some(parts) = d.get("parts").and_then(Value::as_array)
+                {
+                    for p in parts {
+                        let mut x = d.clone();
+                        if let Some(o) = x.as_object_mut() {
+                            o.remove("parts");
+                            o.insert("part".into(), p.clone());
+                            o.insert("_group".into(), json!(format!("{mi}.{di}")));
                         }
-                        continue;
+                        out.push(x)
                     }
+                    continue;
                 }
                 out.push(d.clone());
             }
@@ -269,13 +270,13 @@ fn pair_measure(a: &Mesh, b: &Mesh) -> Result<(f64, bool), String> {
         return Err("intersection volume is not finite".into());
     }
     if hit || volume > 1e-8 {
-        let prediction = norm(sub(ba[1], ba[0])).max(norm(sub(bb[1], bb[0]))) * 2.0;
+        // Only penetration contributes here. A positive prediction also visits separated faces.
         let contact_depth = contact(
             &qa,
             &QueryPose::identity(),
             &qb,
             &QueryPose::identity(),
-            prediction,
+            0.0,
         )
         .map_err(|error| error.to_string())?
         .map(|c| (-c.signed_distance).max(0.0))
@@ -288,6 +289,36 @@ fn pair_measure(a: &Mesh, b: &Mesh) -> Result<(f64, bool), String> {
     distance(&qa, &QueryPose::identity(), &qb, &QueryPose::identity())
         .map(|d| (d, false))
         .map_err(|e| e.to_string())
+}
+
+fn bevel_undercut_warnings(
+    teeth_a: f64,
+    teeth_b: f64,
+    shaft_angle_deg: f64,
+    pressure_angle_deg: f64,
+) -> Vec<String> {
+    if !(teeth_a.is_finite()
+        && teeth_b.is_finite()
+        && teeth_a > 0.0
+        && teeth_b > 0.0
+        && shaft_angle_deg.is_finite()
+        && pressure_angle_deg.is_finite()
+        && shaft_angle_deg > 0.0
+        && shaft_angle_deg < 180.0
+        && pressure_angle_deg > 0.0
+        && pressure_angle_deg < 90.0)
+    {
+        return Vec::new();
+    }
+    let shaft = shaft_angle_deg.to_radians();
+    let cone_a = (shaft.sin() / (teeth_b / teeth_a + shaft.cos())).atan();
+    let cone_b = shaft - cone_a;
+    let threshold = 2.0 / pressure_angle_deg.to_radians().sin().powi(2);
+    [("first", teeth_a / cone_a.cos()), ("second", teeth_b / cone_b.cos())]
+        .into_iter()
+        .filter(|(_, virtual_teeth)| *virtual_teeth < threshold)
+        .map(|(side, virtual_teeth)| format!("bevel gear {side} has {:.1} virtual teeth (< {:.1} at {:.1}° pressure angle); undercut is likely -- increase tooth count or pressure angle, or use profile correction", virtual_teeth, threshold, pressure_angle_deg))
+        .collect()
 }
 
 fn sign_failures(contacts: &[Value], motions: &[Value]) -> Vec<String> {
@@ -352,6 +383,10 @@ fn periodicity(m: &Value) -> Option<f64> {
     (ps.iter().copied().fold(first, f64::max) - ps.iter().copied().fold(first, f64::min)
         < 1e-6 * first)
         .then_some(first)
+}
+
+fn clearance_requires_full_range(m: &Value, pairs: &[Pair]) -> bool {
+    number(m.get("min_clearance_mm"), 0.0) > 0.0 || pairs.iter().any(|pair| pair.required > 0.0)
 }
 fn symmetry(mesh: &Mesh, d: &Value, period: f64) -> bool {
     let points: Vec<_> = mesh
@@ -427,12 +462,11 @@ fn bosl_echo(expression: &str) -> Result<f64, String> {
         let text = fs::read_to_string(&out)
             .map_err(|e| format!("no gear_dist echo (BOSL2 missing?): {e}"))?;
         for line in text.lines() {
-            if let Some((_, v)) = line.split_once("P29_DIST") {
-                if let Some((_, v)) = v.split_once('=') {
-                    if let Ok(n) = v.trim().trim_end_matches(')').parse::<f64>() {
-                        return Ok(n);
-                    }
-                }
+            if let Some((_, v)) = line.split_once("P29_DIST")
+                && let Some((_, v)) = v.split_once('=')
+                && let Ok(n) = v.trim().trim_end_matches(')').parse::<f64>()
+            {
+                return Ok(n);
             }
         }
         Err("no gear_dist echo (BOSL2 missing?)".into())
@@ -786,7 +820,15 @@ fn gear_axes(
                 } else if (angle - sa).abs() > 0.1 {
                     fail.push(format!("bevel axes {n1}<->{n2}: shaft angle is {angle:.2} deg ({src}), declared {} deg (+-0.1 deg) -- Hint: rotate one gear's axis to the declared shaft angle, or correct shaft_angle in joints.json", crate::scad_render::general_six(sa)))
                 } else {
-                    notes.push(format!("OK: bevel axes {n1}<->{n2} intersect ({distance:.3} mm) at {angle:.2} deg ({src}), declared {} deg", crate::scad_render::general_six(sa)))
+                    notes.push(format!("OK: bevel axes {n1}<->{n2} intersect ({distance:.3} mm) at {angle:.2} deg ({src}), declared {} deg", crate::scad_render::general_six(sa)));
+                    for warning in bevel_undercut_warnings(
+                        a.teeth,
+                        b.teeth,
+                        sa,
+                        number(c.get("pressure_angle"), 20.0),
+                    ) {
+                        notes.push(format!("WARNING: bevel gear_mesh {n1}<->{n2}: {warning}"));
+                    }
                 }
                 continue;
             }
@@ -935,7 +977,11 @@ fn evaluate(
         let a = transforms.get(&p.a).unwrap_or(&parts[p.a].mesh);
         let b = transforms.get(&p.b).unwrap_or(&parts[p.b].mesh);
         let (d, hit) = pair_measure(a, b).map_err(|error| {
-            format!("{} <-> {}: {error}", base(&parts[p.a].path), base(&parts[p.b].path))
+            format!(
+                "{} <-> {}: {error}",
+                base(&parts[p.a].path),
+                base(&parts[p.b].path)
+            )
         })?;
         if hit {
             if p.allow.is_some_and(|allowed| d <= allowed) {
@@ -974,6 +1020,7 @@ impl From<String> for SweepError {
     }
 }
 
+#[allow(clippy::cast_possible_truncation, clippy::neg_cmp_op_on_partial_ord)]
 fn run_one(
     m: &Value,
     parts: &[Part],
@@ -1072,7 +1119,9 @@ fn run_one(
             .into());
         }
     }
-    if let Some(period) = periodicity(m).filter(|p| *p < hi - lo) {
+    if let Some(period) =
+        periodicity(m).filter(|p| *p < hi - lo && !clearance_requires_full_range(m, &pairs))
+    {
         if resolved
             .iter()
             .all(|(d, i)| symmetry(&parts[*i].mesh, d, period))
@@ -1130,28 +1179,32 @@ fn run_one(
         .filter(|r| r.3.is_empty() && r.2.is_some_and(|pi| r.1 < pairs[pi].required - 1e-12))
         .collect();
     let mut stop_fail = Vec::new();
-    if let Some(s) = stops {
-        if let Some(ends) = s.get("ends").and_then(Value::as_array) {
-            let within = number(s.get("within_deg"), 0.0);
-            for end in ends {
-                let high = end.as_str() == Some("high");
-                let edge = if high { original.1 } else { original.0 };
-                let sign = if high { 1.0 } else { -1.0 };
-                let n = ((within / step).ceil() as usize).max(2);
-                let mut hit = None;
-                for i in 1..=n {
-                    let t = edge + sign * within * i as f64 / n as f64;
-                    let (w, _, c) = sample(t)?;
-                    if !c.is_empty() || w <= 0.05 {
-                        hit = Some(t);
-                        break;
-                    }
+    if let Some(s) = stops
+        && let Some(ends) = s.get("ends").and_then(Value::as_array)
+    {
+        let within = number(s.get("within_deg"), 0.0);
+        for end in ends {
+            let high = end.as_str() == Some("high");
+            let edge = if high { original.1 } else { original.0 };
+            let sign = if high { 1.0 } else { -1.0 };
+            let n = ((within / step).ceil() as usize).max(2);
+            let mut hit = None;
+            for i in 1..=n {
+                let t = edge + sign * within * i as f64 / n as f64;
+                let (w, _, c) = sample(t)?;
+                if !c.is_empty() || w <= 0.05 {
+                    hit = Some(t);
+                    break;
                 }
-                if let Some(t) = hit {
-                    lines.push(format!("  stop at the {} end: parts meet at t={t:.1}deg ({:.1} deg past {edge:.1})",end.as_str().unwrap_or("?"),(t-edge).abs()))
-                } else {
-                    stop_fail.push(format!("nothing stops '{id}' within {within:.1} deg past its {} end ({edge:.1}) -- the range is not enforced by the parts -- Hint: add an end stop that the moving part meets there, or drop that end from \"stops\"",if high{"high"}else{"low"}))
-                }
+            }
+            if let Some(t) = hit {
+                lines.push(format!(
+                    "  stop at the {} end: parts meet at t={t:.1}deg ({:.1} deg past {edge:.1})",
+                    end.as_str().unwrap_or("?"),
+                    (t - edge).abs()
+                ))
+            } else {
+                stop_fail.push(format!("nothing stops '{id}' within {within:.1} deg past its {} end ({edge:.1}) -- the range is not enforced by the parts -- Hint: add an end stop that the moving part meets there, or drop that end from \"stops\"",if high{"high"}else{"low"}))
             }
         }
     }
@@ -1201,10 +1254,10 @@ fn run_one(
                 ))
             }
         }
-        if !violations.is_empty() {
-            if let (Some(start), Some(end)) = (violations.first(), violations.last()) {
-                lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg",number(m.get("min_clearance_mm"),0.0),start.0,end.0,violations.len(),worst.1,worst.0));
-            }
+        if !violations.is_empty()
+            && let (Some(start), Some(end)) = (violations.first(), violations.last())
+        {
+            lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg",number(m.get("min_clearance_mm"),0.0),start.0,end.0,violations.len(),worst.1,worst.0));
         }
         lines.push("    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion".into())
     }
@@ -1398,6 +1451,75 @@ pub fn run(
 mod tests {
     use super::*;
 
+    fn cube(min: [f64; 3], max: [f64; 3]) -> Mesh {
+        let vertices = vec![
+            [min[0], min[1], min[2]],
+            [max[0], min[1], min[2]],
+            [max[0], max[1], min[2]],
+            [min[0], max[1], min[2]],
+            [min[0], min[1], max[2]],
+            [max[0], min[1], max[2]],
+            [max[0], max[1], max[2]],
+            [min[0], max[1], max[2]],
+        ];
+        let faces = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        Mesh { vertices, faces }
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn hollow_box(
+        min: [f64; 3],
+        max: [f64; 3],
+        cavity_min: [f64; 3],
+        cavity_max: [f64; 3],
+    ) -> Mesh {
+        let outer = cube(min, max);
+        let inner = cube(cavity_min, cavity_max);
+        let mut vertices = outer.vertices;
+        let offset = vertices.len() as u32;
+        vertices.extend(inner.vertices);
+        let mut faces = outer.faces;
+        faces.extend(
+            inner
+                .faces
+                .into_iter()
+                .map(|[a, b, c]| [a + offset, c + offset, b + offset]),
+        );
+        Mesh { vertices, faces }
+    }
+
+    #[test]
+    fn containment_detects_full_cube_overlap_but_preserves_cavity_clearance() {
+        let cube_2mm = cube([4.0, 4.0, 4.0], [6.0, 6.0, 6.0]);
+        let solid = cube([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+        let (depth, collides) = pair_measure(&cube_2mm, &solid).expect("Manifold containment");
+        assert!(collides);
+        assert!(depth > 0.0, "depth={depth}");
+        let shell = hollow_box([0.0; 3], [10.0; 3], [2.0; 3], [8.0; 3]);
+        let (clearance, collides) = pair_measure(&cube_2mm, &shell).expect("Manifold cavity query");
+        assert!(!collides, "cube sits entirely in the hollow cavity");
+        assert!((clearance - 2.0).abs() < 1e-6, "clearance={clearance}");
+        assert!(
+            bevel_undercut_warnings(8.0, 40.0, 90.0, 20.0)
+                .iter()
+                .any(|w| w.contains("virtual teeth"))
+        );
+        assert!(bevel_undercut_warnings(24.0, 24.0, 90.0, 20.0).is_empty());
+    }
+
     #[test]
     fn driver_transform_rotates_about_declared_origin_and_handles_groups() {
         let driver =
@@ -1429,5 +1551,27 @@ mod tests {
         assert_eq!(periodicity(&same), Some(18.0));
         let mismatch = json!({"drivers":[{"type":"revolute","teeth":20,"ratio":1.0},{"type":"revolute","teeth":40,"ratio":-1.0}]});
         assert_eq!(periodicity(&mismatch), None);
+    }
+
+    #[test]
+    fn positive_clearance_requirement_disables_period_shortcut_only_when_needed() {
+        let pair = |required| Pair {
+            a: 0,
+            b: 1,
+            allow: None,
+            required,
+        };
+        assert!(clearance_requires_full_range(
+            &json!({"min_clearance_mm":0.03}),
+            &[pair(0.0)]
+        ));
+        assert!(clearance_requires_full_range(
+            &json!({"min_clearance_mm":0.0}),
+            &[pair(0.03)]
+        ));
+        assert!(!clearance_requires_full_range(
+            &json!({"min_clearance_mm":0.0}),
+            &[pair(0.0)]
+        ));
     }
 }

@@ -82,19 +82,19 @@ fn run_inner() -> Result<Option<String>, Box<dyn std::error::Error>> {
             .map(|p| format!("- {}", display_path(p)))
             .collect::<Vec<_>>();
         for p in &edited {
-            if p.is_file() {
-                if let Some(root) = project_root(p) {
-                    let state = root.join("build/.validation_state.json");
-                    if unsigned.contains(&state) {
-                        lines.push(format!(
-                            "  run: {}",
-                            if p.extension().and_then(|x| x.to_str()) == Some("scad") {
-                                command_for(p)
-                            } else {
-                                cmd_all(p)
-                            }
-                        ));
-                    }
+            if p.is_file()
+                && let Some(root) = project_root(p)
+            {
+                let state = root.join("build/.validation_state.json");
+                if unsigned.contains(&state) {
+                    lines.push(format!(
+                        "  run: {}",
+                        if p.extension().and_then(|x| x.to_str()) == Some("scad") {
+                            command_for(p)
+                        } else {
+                            cmd_all(p)
+                        }
+                    ));
                 }
             }
         }
@@ -232,13 +232,12 @@ fn tool_written_paths(records: &[Value], cwd: &Path, receipt_only: bool) -> Vec<
                 if receipt_only {
                     let words = shell_tokens(command);
                     for (i, w) in words.iter().enumerate() {
-                        if w == ">" {
-                            if let Some(target) = words
+                        if w == ">"
+                            && let Some(target) = words
                                 .get(i + 1)
                                 .filter(|s| s.ends_with(".validation_state.json"))
-                            {
-                                candidates.push(target.clone());
-                            }
+                        {
+                            candidates.push(target.clone());
                         }
                     }
                 } else {
@@ -488,10 +487,10 @@ fn receipt(root: &Path) -> Option<Value> {
 fn unsigned_receipts(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for path in paths {
-        if let Some(root) = project_root(path) {
-            if !roots.contains(&root) {
-                roots.push(root);
-            }
+        if let Some(root) = project_root(path)
+            && !roots.contains(&root)
+        {
+            roots.push(root);
         }
     }
     roots
@@ -555,10 +554,10 @@ fn removed_assembly_source(path: &Path) -> bool {
 fn stale_declarations(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for p in paths {
-        if let Some(r) = project_root(p) {
-            if !roots.contains(&r) {
-                roots.push(r);
-            }
+        if let Some(r) = project_root(p)
+            && !roots.contains(&r)
+        {
+            roots.push(r);
         }
     }
     let mut out = Vec::new();
@@ -625,6 +624,7 @@ fn human_texts(record: &Value) -> Vec<String> {
         .filter(|s| !s.is_empty() && !s.starts_with('<'))
         .collect()
 }
+#[allow(clippy::while_let_loop)]
 fn strip_reminders(s: &str) -> String {
     let mut out = s.to_string();
     let mut cursor = 0;
@@ -660,6 +660,7 @@ fn session_start(records: &[Value]) -> Option<f64> {
         .iter()
         .find_map(|r| parse_timestamp(field(r, "timestamp")))
 }
+#[allow(clippy::cast_possible_truncation)]
 fn parse_timestamp(s: &str) -> Option<f64> {
     let (date, time) = s.split_once('T')?;
     let mut d = date.split('-');
@@ -765,12 +766,12 @@ fn unquoted_approvals(records: &[Value], cwd: &Path, edited: &[PathBuf]) -> Vec<
                             if let Some(v) = words.get(i + 1) {
                                 dirs.insert(resolve(cwd, v));
                             }
-                        } else if words[i].starts_with("--project-dir=") {
-                            dirs.insert(resolve(cwd, words[i].split_once('=').unwrap().1));
-                        } else if words[i] == "cd" {
-                            if let Some(v) = words.get(i + 1) {
-                                dirs.insert(resolve(cwd, v));
-                            }
+                        } else if let Some(v) = words[i].strip_prefix("--project-dir=") {
+                            dirs.insert(resolve(cwd, v));
+                        } else if words[i] == "cd"
+                            && let Some(v) = words.get(i + 1)
+                        {
+                            dirs.insert(resolve(cwd, v));
                         }
                         i += 1;
                     }

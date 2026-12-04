@@ -150,7 +150,9 @@ pub(super) fn check(
     let radius = positive(spec, "tool_radius_mm", None)?;
     let reach = positive(spec, "tool_length_mm", None)?;
     let hole_ratio = positive(spec, "max_hole_depth_ratio", Some(4.0))?;
-    let axis = spec.get("tool_axis").map_or(Ok([0.0, 0.0, 1.0]), direction)?;
+    let axis = spec
+        .get("tool_axis")
+        .map_or(Ok([0.0, 0.0, 1.0]), direction)?;
     let path = super::mesh_path(build, name)?;
     if !path.is_file() {
         return Err(format!("no mesh {}", path.display()));

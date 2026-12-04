@@ -1,5 +1,3 @@
-#![deny(clippy::unwrap_used, clippy::expect_used)]
-
 pub mod markers;
 pub mod tessellation;
 
@@ -74,9 +72,26 @@ impl ExitMap {
     }
 }
 
+/// Process-unique suffix for scratch paths: wall-clock nanoseconds plus a counter.
+/// macOS clocks tick in microseconds, so the time alone repeats between parallel tests.
+pub fn unique_suffix() -> String {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{nanos}-{n}")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ExitMap, Verdict};
+    use super::{ExitMap, Verdict, unique_suffix};
+
+    #[test]
+    fn unique_suffix_never_repeats_within_a_process() {
+        let mut seen = std::collections::HashSet::new();
+        assert!((0..10_000).all(|_| seen.insert(unique_suffix())));
+    }
 
     #[test]
     fn not_applicable_uses_the_command_specific_extra_code() {

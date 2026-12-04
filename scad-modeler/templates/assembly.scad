@@ -1,4 +1,4 @@
-// assembly.scad — TEMPLATE. Copy to <project>/scad/assembly.scad.
+// assembly.scad — TEMPLATE. Copy to <project>/assembly.scad.
 //
 // WHY THIS FILE EXISTS
 // --------------------

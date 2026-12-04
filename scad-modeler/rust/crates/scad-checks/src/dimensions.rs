@@ -365,7 +365,17 @@ pub fn run(
     rel_tol: Option<f64>,
     floor: f64,
 ) -> Outcome {
-    run_impl(stl, scad, fn_override, fa_override, fs_override, abs_tol, rel_tol, floor, None)
+    run_impl(
+        stl,
+        scad,
+        fn_override,
+        fa_override,
+        fs_override,
+        abs_tol,
+        rel_tol,
+        floor,
+        None,
+    )
 }
 
 /// Compare declarations against a mesh already loaded by the caller.
@@ -381,7 +391,17 @@ pub(crate) fn run_with_mesh(
     floor: f64,
     mesh: &scad_mesh::Mesh,
 ) -> Outcome {
-    run_impl(stl, scad, fn_override, fa_override, fs_override, abs_tol, rel_tol, floor, Some(mesh))
+    run_impl(
+        stl,
+        scad,
+        fn_override,
+        fa_override,
+        fs_override,
+        abs_tol,
+        rel_tol,
+        floor,
+        Some(mesh),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

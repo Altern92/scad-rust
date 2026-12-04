@@ -68,6 +68,7 @@ fn py_float(v: &Value) -> Option<f64> {
         _ => None,
     }
 }
+#[allow(clippy::cast_possible_truncation)]
 fn py_g(v: f64) -> String {
     if v == 0.0 {
         return if v.is_sign_negative() {
@@ -187,6 +188,21 @@ fn hex(bytes: &[u8]) -> String {
 fn inventory(project: &Path) -> Result<InventoryResult, String> {
     let mut out = InventoryResult::default();
     let b = load(project, "behavior.json")?.unwrap_or_else(|| json!({}));
+    let mut spares = rows(&b, "spares")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(Value::from)
+        .collect::<Vec<_>>();
+    spares.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    spares.dedup();
+    if !spares.is_empty() {
+        put_eq(
+            &mut out.limits,
+            "behavior.json spares".into(),
+            Some(&Value::Array(spares)),
+            None,
+        );
+    }
     for j in rows(&b, "joints") {
         let k = format!(
             "behavior.json joints[{}|{}]",
@@ -503,7 +519,7 @@ fn inventory(project: &Path) -> Result<InventoryResult, String> {
     }
     let bbox_re = Regex::new(r"(?m)^\s*//\s*EXPECTED_BBOX_TOL\s*:\s*(\[[^\]]*\]|[-0-9.eE]+)")
         .map_err(|e| e.to_string())?;
-    let volume_re = Regex::new(r"(?m)^\s*//\s*EXPECTED_VOLUME_TOL\s*:\s*([0-9.]+)\s*%")
+    let volume_re = Regex::new(r"(?m)^\s*//\s*EXPECTED_(VOLUME|MASS)_TOL\s*:\s*([0-9.]+)\s*%")
         .map_err(|e| e.to_string())?;
     let resolution_re =
         Regex::new(r"(?m)^\$(fn|fa|fs)\s*=\s*([0-9.eE+\-]+)\s*;").map_err(|e| e.to_string())?;
@@ -539,13 +555,14 @@ fn inventory(project: &Path) -> Result<InventoryResult, String> {
             }
         }
         for cap in volume_re.captures_iter(&text) {
-            let value = cap[1]
+            let quantity = &cap[1];
+            let value = cap[2]
                 .parse::<f64>()
-                .map_err(|_| format!("{rel}: invalid EXPECTED_VOLUME_TOL"))?;
+                .map_err(|_| format!("{rel}: invalid EXPECTED_{quantity}_TOL"))?;
             put(
                 &mut out.limits,
                 &mut out.questions,
-                format!("{rel} EXPECTED_VOLUME_TOL %"),
+                format!("{rel} EXPECTED_{quantity}_TOL %"),
                 Some(&json!(value)),
                 None,
                 "max",
@@ -633,7 +650,10 @@ fn default_for(key: &str, locked: &Inventory) -> Option<f64> {
     {
         return Some(0.0);
     }
-    if key.ends_with(" EXPECTED_VOLUME_TOL %") || key.ends_with(".scad $fn") {
+    if key.ends_with(" EXPECTED_VOLUME_TOL %")
+        || key.ends_with(" EXPECTED_MASS_TOL %")
+        || key.ends_with(".scad $fn")
+    {
         return Some(0.0);
     }
     if key.ends_with(".scad $fa") {
@@ -673,6 +693,7 @@ fn value_display(v: f64, dir: &str) -> String {
     }
 }
 
+#[allow(clippy::float_cmp)]
 pub fn check(project: &Path, brief: bool) -> Outcome {
     let inv = match inventory(project) {
         Ok(v) => v,
@@ -765,7 +786,7 @@ pub fn check(project: &Path, brief: bool) -> Outcome {
         if locked.contains_key(k) {
             continue;
         }
-        if dir == "flag" {
+        if dir == "flag" || k == "behavior.json spares" {
             bad.push(format!(
                 "{k}: new opt-out (loosened; not in the approved limits) -- Hint: remove the opt-out, or show the user and approve --quote"
             ));
@@ -871,9 +892,7 @@ mod tests {
     struct TempProject(PathBuf);
     impl TempProject {
         fn new(label: &str) -> Self {
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
+            let stamp = scad_core::unique_suffix();
             let path = std::env::temp_dir().join(format!(
                 "scad-check-limits-{label}-{}-{stamp}",
                 std::process::id()
@@ -957,6 +976,26 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("loosened") && line.contains("max_gap"))
         );
+    }
+
+    #[test]
+    fn newly_exempted_spare_requires_approval() {
+        let project = TempProject::new("spares");
+        let file = project.path().join("behavior.json");
+        fs::write(&file, r#"{"bodies":{}}"#).unwrap();
+        assert_eq!(
+            approve(project.path(), "approved parts").verdict,
+            Verdict::Pass
+        );
+        fs::write(&file, r#"{"bodies":{},"spares":["shaft"]}"#).unwrap();
+        assert_eq!(check(project.path(), false).verdict, Verdict::Fail);
+        assert_eq!(
+            approve(project.path(), "approved spare shaft").verdict,
+            Verdict::Pass
+        );
+        assert_eq!(check(project.path(), false).verdict, Verdict::Pass);
+        fs::write(&file, r#"{"bodies":{},"spares":["other_shaft"]}"#).unwrap();
+        assert_eq!(check(project.path(), false).verdict, Verdict::Fail);
     }
 
     #[test]

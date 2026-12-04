@@ -1,0 +1,8 @@
+{
+  "name": "scad-rust",
+  "description": "Native Rust validation and modeling workflows for OpenSCAD, with CAD, assembly, and organic modeling skills.",
+  "author": { "name": "OpenSCAD CAD Skills" },
+  "license": "MIT",
+  "keywords": ["openscad", "cad", "rust", "3d-printing", "validation"],
+  "skills": ["./openscad-cad", "./scad-modeler", "./openscad-organic"]
+}

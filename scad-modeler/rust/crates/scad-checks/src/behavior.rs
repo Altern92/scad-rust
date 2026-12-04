@@ -8,12 +8,13 @@ use scad_mesh::{
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
     cell::OnceCell,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     env, fs,
     path::{Path, PathBuf},
     process::Command,
     rc::Rc,
+    sync::LazyLock,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -28,6 +29,50 @@ const MAX_GAP: f64 = 1.0;
 const VOL_EPS: f64 = 0.01;
 const STOP_TOUCH: f64 = 0.05;
 const PIECE_MIN: f64 = 0.01;
+
+pub(crate) static SOURCE_TOKEN: LazyLock<regex::Regex> = LazyLock::new(|| {
+    crate::static_regex(
+        r#"\b(?:include|use)\b(?:\s|/\*[\s\S]*?\*/|//[^\r\n]*\r?\n)*<(?P<path>[^>]*)>|(?P<comment>//[^\r\n]*|/\*[\s\S]*?\*/)|"(?:\\[\s\S]|[^"\\])*""#,
+    )
+});
+pub(crate) static EXTERNAL_CALL: LazyLock<regex::Regex> =
+    LazyLock::new(|| crate::static_regex(r"\b(rands|text|textmetrics|import|surface)\s*\("));
+
+fn seeded_rands(arguments: &str) -> bool {
+    let mut args = Vec::new();
+    let mut closers = Vec::new();
+    let mut start = 0;
+    for (index, token) in arguments.char_indices() {
+        match token {
+            '(' => closers.push(')'),
+            '[' => closers.push(']'),
+            '{' => closers.push('}'),
+            ')' if closers.is_empty() => {
+                args.push(arguments[start..index].trim());
+                if args.iter().any(|arg| arg.is_empty()) {
+                    return false;
+                }
+                let numeric = |value: &str| value.trim().parse::<f64>().is_ok_and(f64::is_finite);
+                // A variable or expression can evaluate to undef, which leaves rands unseeded.
+                return args.len() == 4
+                    && numeric(args[3].rsplit_once('=').map_or(args[3], |(_, value)| value));
+            }
+            ')' | ']' | '}' if closers.pop() != Some(token) => return false,
+            ',' if closers.is_empty() => {
+                args.push(arguments[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn cacheable_calls(source: &str) -> bool {
+    EXTERNAL_CALL
+        .captures_iter(source)
+        .all(|call| &call[1] == "rands" && seeded_rands(&source[call.get_match().end()..]))
+}
 
 fn usage(message: impl Into<String>) -> Outcome {
     let message = message.into();
@@ -73,6 +118,7 @@ fn err_usage(path: &Path, e: impl std::fmt::Display) -> Outcome {
     usage(format!("cannot read {}: {e}", path.display()))
 }
 
+#[allow(clippy::result_large_err)]
 fn read_behavior(path: &Path) -> Result<Value, Outcome> {
     let bytes = fs::read(path).map_err(|e| err_usage(path, e))?;
     let d: Value = serde_json::from_slice(&bytes).map_err(|e| err_usage(path, e))?;
@@ -87,6 +133,20 @@ fn read_behavior(path: &Path) -> Result<Value, Outcome> {
             ))
         })?;
     let names: BTreeSet<_> = bodies.keys().cloned().collect();
+    if let Some(spares) = d.get("spares")
+        && !spares.as_array().is_some_and(|entries| {
+            entries.iter().all(|entry| {
+                entry.as_str().is_some_and(|name| {
+                    !name.is_empty() && !name.contains(['/', '\\']) && name != "." && name != ".."
+                })
+            })
+        })
+    {
+        return Err(usage(format!(
+            "{}: spares must be a list of part names",
+            path.display()
+        )));
+    }
     for (n, b) in bodies {
         if arr(b.get("render")).is_empty() {
             return Err(usage(format!(
@@ -319,37 +379,23 @@ impl Renderer {
         h.update(path.to_string_lossy().as_bytes());
         h.update(&bytes);
         let text = String::from_utf8_lossy(&bytes);
-        let includes = regex::Regex::new(r"\b(?:include|use)\s*<([^>]*)>").unwrap();
-        for capture in includes.captures_iter(&text) {
-            let rel = capture.get(1).map(|m| m.as_str().trim()).unwrap_or("");
-            if let Some(dep) = self.resolve_library(path.parent().unwrap_or(Path::new(".")), rel) {
-                cacheable &= self.dependency_hash(&dep, seen, h);
-            } else {
-                cacheable = false;
-            }
-        }
-        for line in text.lines() {
-            let t = line.trim_start();
-            if t.contains("import(") || t.contains("surface(") {
-                cacheable = false;
-            }
-            for fun in ["import(", "surface("] {
-                if let Some(i) = t.find(fun) {
-                    let rest = &t[i + fun.len()..];
-                    if let Some(q) = rest.find('"') {
-                        let z = &rest[q + 1..];
-                        if let Some(end) = z.find('"') {
-                            let dp = path.parent().unwrap_or(Path::new(".")).join(&z[..end]);
-                            h.update(dp.to_string_lossy().as_bytes());
-                            if let Ok(data) = fs::read(&dp) {
-                                h.update(Sha256::digest(data));
-                            }
-                        }
-                    }
+        let masked = SOURCE_TOKEN.replace_all(&text, |token: &regex::Captures<'_>| {
+            if let Some(rel) = token.name("path") {
+                if let Some(dep) = self
+                    .resolve_library(path.parent().unwrap_or(Path::new(".")), rel.as_str().trim())
+                {
+                    cacheable &= self.dependency_hash(&dep, seen, h);
+                } else {
+                    cacheable = false;
                 }
             }
-        }
-        cacheable
+            if token.name("path").is_some() || token.name("comment").is_some() {
+                " "
+            } else {
+                "\"\""
+            }
+        });
+        cacheable && cacheable_calls(&masked)
     }
     fn args(&self, defines: &Map<String, Value>) -> Vec<String> {
         let mut a = Vec::new();
@@ -379,6 +425,7 @@ impl Renderer {
             return Err(format!("no such file: {}", file.display()));
         }
         let mut hash = Sha256::new();
+        hash.update(b"render-key-v2\0");
         let mut cacheable = self.dependency_hash(&file, &mut BTreeSet::new(), &mut hash);
         cacheable &= env::var_os("SCAD_NO_CACHE").is_none_or(|v| v.is_empty());
         let version = env::var("OPENSCAD_VERSION")
@@ -408,6 +455,10 @@ impl Renderer {
             hash.update(paths.to_string_lossy().as_bytes());
         }
         let args = self.args(defines);
+        cacheable &= args.iter().all(|arg| {
+            let masked = SOURCE_TOKEN.replace_all(arg, "\"\"");
+            cacheable_calls(&masked)
+        });
         let key = format!("{:x}", hash.finalize()) + &file.to_string_lossy() + &args.join(" ");
         let stem = format!("{:x}", Sha256::digest(key.as_bytes()))[..20].to_string();
         let cache_dir = if cacheable {
@@ -463,6 +514,7 @@ impl Renderer {
         Ok((mesh, String::new()))
     }
 }
+#[allow(clippy::cast_possible_truncation)]
 fn merge(meshes: Vec<Mesh>) -> Mesh {
     let mut out = Mesh::default();
     for m in meshes {
@@ -500,9 +552,15 @@ impl BodyMesh {
 }
 
 fn mesh_distance(a: &BodyMesh, b: &BodyMesh) -> Result<f64, String> {
-    query::distance(a.query()?, &QueryPose::IDENTITY, b.query()?, &QueryPose::IDENTITY)
-        .map_err(|error| error.to_string())
+    query::distance(
+        a.query()?,
+        &QueryPose::IDENTITY,
+        b.query()?,
+        &QueryPose::IDENTITY,
+    )
+    .map_err(|error| error.to_string())
 }
+#[allow(clippy::result_large_err)]
 fn checked_measurement(
     result: Result<f64, impl std::fmt::Display>,
     context: impl FnOnce() -> String,
@@ -636,6 +694,7 @@ fn validate_pose_at(poses: &[Map<String, Value>], at: &Value) -> Option<Map<Stri
         })
         .cloned()
 }
+#[allow(clippy::needless_range_loop)]
 fn rank(mut a: Vec<Vec<f64>>, cols: usize) -> usize {
     if a.is_empty() {
         return 0;
@@ -927,14 +986,12 @@ fn parse_echoes(text: &str, names: &BTreeSet<String>) -> BTreeMap<String, f64> {
     for line in text.lines() {
         for token in line.split(',') {
             let token = token.trim().trim_start_matches("ECHO: ");
-            if let Some((n, v)) = token.split_once(" = ") {
-                if names.contains(n) {
-                    if let Ok(value) = v.trim().trim_end_matches(';').parse::<f64>() {
-                        if out.get(n).is_none_or(|old: &f64| value.abs() > old.abs()) {
-                            out.insert(n.to_string(), value);
-                        }
-                    }
-                }
+            if let Some((n, v)) = token.split_once(" = ")
+                && names.contains(n)
+                && let Ok(value) = v.trim().trim_end_matches(';').parse::<f64>()
+                && out.get(n).is_none_or(|old: &f64| value.abs() > old.abs())
+            {
+                out.insert(n.to_string(), value);
             }
         }
     }
@@ -1022,6 +1079,7 @@ fn loose_pieces(
         .map(|(i, m)| (i, m, names.clone()))
         .collect())
 }
+#[allow(clippy::cast_possible_truncation, clippy::result_large_err)]
 fn run_inner(
     project: &Path,
     behavior_file: &Path,
@@ -1267,15 +1325,23 @@ fn run_inner(
                     || format!("moves: joint overlap for {a} <-> {b} at {ptxt}"),
                 )?;
                 if overlap > limit {
-                    add("moves", k, overlap, format!(
+                    add(
+                        "moves",
+                        k,
+                        overlap,
+                        format!(
                             "{a} <-> {b} (joint): interpenetrate {overlap:.2} mm3 > max_overlap_mm3 {limit} at {ptxt} -- Hint: change the geometry or motion so the joint bodies do not interpenetrate, or declare a derived max_overlap_mm3 for the modelled fit"
-                        ));
+                        ),
+                    );
                 }
             }
         }
         for x in &names {
             let loose = loose_pieces(x, &meshes, joints).map_err(|error| {
-                geometry_unavailable(format!("holds: component distances for {x} at {ptxt}"), error)
+                geometry_unavailable(
+                    format!("holds: component distances for {x} at {ptxt}"),
+                    error,
+                )
             })?;
             for (index, piece, partners) in loose {
                 if let Some([lo, hi]) = piece.metrics.bounds {
@@ -1378,19 +1444,19 @@ fn run_inner(
                     if arr(g.get("bodies")).iter().any(|v| name(v) == *n) {
                         continue;
                     }
-                    if let Some([lo, _]) = meshes[n].metrics.bounds {
-                        if lo[2] < gz - tol {
-                            add(
-                                "stands",
-                                n.clone(),
-                                gz - lo[2],
-                                format!(
-                                    "{n}: lowest point z={:.2} is {:.2} mm below the ground z={gz} at {ptxt} -- the assembly would rest on it, not on the ground bodies -- Hint: raise the body, or add it to ground.bodies if it really is a foot",
-                                    lo[2],
-                                    gz - lo[2]
-                                ),
-                            );
-                        }
+                    if let Some([lo, _]) = meshes[n].metrics.bounds
+                        && lo[2] < gz - tol
+                    {
+                        add(
+                            "stands",
+                            n.clone(),
+                            gz - lo[2],
+                            format!(
+                                "{n}: lowest point z={:.2} is {:.2} mm below the ground z={gz} at {ptxt} -- the assembly would rest on it, not on the ground bodies -- Hint: raise the body, or add it to ground.bodies if it really is a foot",
+                                lo[2],
+                                gz - lo[2]
+                            ),
+                        );
                     }
                 }
                 let mut total = 0.0;
@@ -1455,127 +1521,129 @@ fn run_inner(
     if typed && dofd.is_none() {
         fails.entry("kinematics").or_default().push("joints have a \"type\" but behavior.json has no \"dof\" -- declare the motions the mechanism must have (count, why, idle) -- Hint: add \"dof\" to behavior.json".into());
     }
-    if typed {
-        if let Some(dof) = dofd {
-            let mut moving: Vec<String> = names
+    if typed && let Some(dof) = dofd {
+        let mut moving: Vec<String> = names
+            .iter()
+            .filter(|n| !bodies[*n].get("static").is_some_and(truth))
+            .cloned()
+            .collect();
+        let note = if moving.len() == names.len() {
+            let fixed = moving.remove(0);
+            format!(" ({fixed} taken as the fixed world: no static body)")
+        } else {
+            String::new()
+        };
+        let scale = joints
+            .iter()
+            .filter_map(|j| j.get("at").and_then(Value::as_array))
+            .map(|a| {
+                point_dist(
+                    std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0)),
+                    [0.0; 3],
+                )
+            })
+            .fold(1.0, f64::max);
+        let matrix = dof_matrix(joints, &moving, scale);
+        let ndof = moving.len() * 6 - rank(matrix.clone(), moving.len() * 6);
+        let count = dof.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let idle = arr(dof.get("idle"));
+        let want = count + idle.len();
+        let why = arr(dof.get("why"))
+            .iter()
+            .map(name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!(
+            "DOF: computed {ndof}, declared {count} + {} idle ({why}) at {}{note}",
+            idle.len(),
+            pose_text(&dof_pose)
+        ));
+        let mut free = BTreeMap::new();
+        for (i, n) in moving.iter().enumerate() {
+            let sub: Vec<Vec<f64>> = matrix
                 .iter()
-                .filter(|n| !bodies[*n].get("static").is_some_and(truth))
-                .cloned()
+                .map(|r| r[i * 6..i * 6 + 6].to_vec())
                 .collect();
-            let note = if moving.len() == names.len() {
-                let fixed = moving.remove(0);
-                format!(" ({fixed} taken as the fixed world: no static body)")
-            } else {
-                String::new()
-            };
-            let scale = joints
+            free.insert(n.clone(), 6 - rank(sub, 6));
+        }
+        let mut idle_count = BTreeMap::<String, usize>::new();
+        for i in idle {
+            *idle_count.entry(s(i, "body").to_string()).or_default() += 1;
+        }
+        for (n, c) in &idle_count {
+            if !free.contains_key(n) {
+                fails.entry("kinematics").or_default().push(format!("dof.idle names {n}, but {n} is static (or the fixed world) -- it cannot move -- Hint: name the body that really spins idle, or drop the entry"));
+            } else if *c > free[n] {
+                fails.entry("kinematics").or_default().push(format!("dof.idle: {n} declared {c} idle DOF, but with every other body held it has {} -- the idle list hides a loose body elsewhere -- Hint: name the body that really moves, or constrain the loose one",free[n]));
+            }
+        }
+        if ndof > want {
+            let alone = free
                 .iter()
-                .filter_map(|j| j.get("at").and_then(Value::as_array))
-                .map(|a| {
-                    point_dist(
-                        std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0)),
-                        [0.0; 3],
+                .filter(|(_, k)| **k > 0)
+                .map(|(n, k)| {
+                    format!(
+                        "{n} ({k} DOF{})",
+                        if idle_count.contains_key(n) {
+                            " idle"
+                        } else {
+                            ""
+                        }
                     )
                 })
-                .fold(1.0, f64::max);
-            let matrix = dof_matrix(joints, &moving, scale);
-            let ndof = moving.len() * 6 - rank(matrix.clone(), moving.len() * 6);
-            let count = dof.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let idle = arr(dof.get("idle"));
-            let want = count + idle.len();
-            let why = arr(dof.get("why"))
-                .iter()
-                .map(name)
                 .collect::<Vec<_>>()
                 .join(", ");
-            lines.push(format!(
-                "DOF: computed {ndof}, declared {count} + {} idle ({why}) at {}{note}",
-                idle.len(),
-                pose_text(&dof_pose)
-            ));
-            let mut free = BTreeMap::new();
-            for (i, n) in moving.iter().enumerate() {
-                let sub: Vec<Vec<f64>> = matrix
+            fails.entry("kinematics").or_default().push(format!("{ndof} DOF > declared {want}: with every other body held, these still move: {} -- a joint is missing or too free -- Hint: constrain the listed body with a joint type, or declare the extra motion in dof.idle",if alone.is_empty(){"none alone (a chain is loose)"}else{&alone}));
+        } else if ndof < want {
+            fails.entry("kinematics").or_default().push(format!("{ndof} DOF < declared {want}: the mechanism locks -- the declared motion ({why}) is impossible with these joints -- Hint: free a joint (change its type) or lower dof.count"));
+        }
+        for j in joints {
+            let t = j.get("type").and_then(Value::as_str).unwrap_or("fixed");
+            if t == "fixed" {
+                continue;
+            }
+            for body in [s(j, "a"), s(j, "b")] {
+                let pieces = dof_meshes[body].mesh.split();
+                let substantial = pieces
                     .iter()
-                    .map(|r| r[i * 6..i * 6 + 6].to_vec())
-                    .collect();
-                free.insert(n.clone(), 6 - rank(sub, 6));
-            }
-            let mut idle_count = BTreeMap::<String, usize>::new();
-            for i in idle {
-                *idle_count.entry(s(i, "body").to_string()).or_default() += 1;
-            }
-            for (n, c) in &idle_count {
-                if !free.contains_key(n) {
-                    fails.entry("kinematics").or_default().push(format!("dof.idle names {n}, but {n} is static (or the fixed world) -- it cannot move -- Hint: name the body that really spins idle, or drop the entry"));
-                } else if *c > free[n] {
-                    fails.entry("kinematics").or_default().push(format!("dof.idle: {n} declared {c} idle DOF, but with every other body held it has {} -- the idle list hides a loose body elsewhere -- Hint: name the body that really moves, or constrain the loose one",free[n]));
-                }
-            }
-            if ndof > want {
-                let alone = free
-                    .iter()
-                    .filter(|(_, k)| **k > 0)
-                    .map(|(n, k)| {
-                        format!(
-                            "{n} ({k} DOF{})",
-                            if idle_count.contains_key(n) {
-                                " idle"
-                            } else {
-                                ""
-                            }
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                fails.entry("kinematics").or_default().push(format!("{ndof} DOF > declared {want}: with every other body held, these still move: {} -- a joint is missing or too free -- Hint: constrain the listed body with a joint type, or declare the extra motion in dof.idle",if alone.is_empty(){"none alone (a chain is loose)"}else{&alone}));
-            } else if ndof < want {
-                fails.entry("kinematics").or_default().push(format!("{ndof} DOF < declared {want}: the mechanism locks -- the declared motion ({why}) is impossible with these joints -- Hint: free a joint (change its type) or lower dof.count"));
-            }
-            for j in joints {
-                let t = j.get("type").and_then(Value::as_str).unwrap_or("fixed");
-                if t == "fixed" {
-                    continue;
-                }
-                for body in [s(j, "a"), s(j, "b")] {
-                    let pieces = dof_meshes[body].mesh.split();
-                    let substantial = pieces
-                        .iter()
-                        .filter(|piece| {
-                            piece.metrics().bounds.is_some_and(|[lo, hi]| {
-                                (0..3)
-                                    .map(|axis| hi[axis] - lo[axis])
-                                    .fold(f64::INFINITY, f64::min)
-                                    > PIECE_MIN
-                            })
+                    .filter(|piece| {
+                        piece.metrics().bounds.is_some_and(|[lo, hi]| {
+                            (0..3)
+                                .map(|axis| hi[axis] - lo[axis])
+                                .fold(f64::INFINITY, f64::min)
+                                > PIECE_MIN
                         })
-                        .count();
-                    if substantial > 1 {
-                        fails.entry("kinematics").or_default().push(format!(
+                    })
+                    .count();
+                if substantial > 1 {
+                    fails.entry("kinematics").or_default().push(format!(
                             "{body}: {} separate pieces in a {t} joint -- one rigid body per piece (studs that move with different parts are different bodies) -- Hint: split the pieces into separate bodies in behavior.json",
                             pieces.len()
                         ));
-                    }
                 }
-                let at: Point = j
-                    .get("at")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0))
-                    })
-                    .unwrap_or([0.0; 3]);
-                let (a, b) = (s(j, "a"), s(j, "b"));
-                let da = checked_measurement(point_mesh_distance(&dof_meshes[a], at), || {
-                    format!("kinematics: anchor distance for {a} at {}", pose_text(&dof_pose))
-                })?;
-                let db = checked_measurement(point_mesh_distance(&dof_meshes[b], at), || {
-                    format!("kinematics: anchor distance for {b} at {}", pose_text(&dof_pose))
-                })?;
-                let mut ds = [da, db];
-                ds.sort_by(f64::total_cmp);
-                if ds[0] > num(j.get("max_gap"), 0.0) || ds[1] > 5.0 {
-                    fails.entry("kinematics").or_default().push(format!("{} <-> {}: anchor ({}, {}, {}) is {:.2} mm from {} and {:.2} mm from {} at {} (want <= max_gap {} on one body, <= 5 mm on the other) -- the joint point is not on the parts -- Hint: correct the joint's \"at\" in behavior.json or move the parts to the anchor",s(j,"a"),s(j,"b"),crate::scad_render::general_six(at[0]),crate::scad_render::general_six(at[1]),crate::scad_render::general_six(at[2]),da,s(j,"a"),db,s(j,"b"),pose_text(&dof_pose),j.get("max_gap").unwrap_or(&Value::Null)));
-                }
+            }
+            let at: Point = j
+                .get("at")
+                .and_then(Value::as_array)
+                .map(|a| std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0)))
+                .unwrap_or([0.0; 3]);
+            let (a, b) = (s(j, "a"), s(j, "b"));
+            let da = checked_measurement(point_mesh_distance(&dof_meshes[a], at), || {
+                format!(
+                    "kinematics: anchor distance for {a} at {}",
+                    pose_text(&dof_pose)
+                )
+            })?;
+            let db = checked_measurement(point_mesh_distance(&dof_meshes[b], at), || {
+                format!(
+                    "kinematics: anchor distance for {b} at {}",
+                    pose_text(&dof_pose)
+                )
+            })?;
+            let mut ds = [da, db];
+            ds.sort_by(f64::total_cmp);
+            if ds[0] > num(j.get("max_gap"), 0.0) || ds[1] > 5.0 {
+                fails.entry("kinematics").or_default().push(format!("{} <-> {}: anchor ({}, {}, {}) is {:.2} mm from {} and {:.2} mm from {} at {} (want <= max_gap {} on one body, <= 5 mm on the other) -- the joint point is not on the parts -- Hint: correct the joint's \"at\" in behavior.json or move the parts to the anchor",s(j,"a"),s(j,"b"),crate::scad_render::general_six(at[0]),crate::scad_render::general_six(at[1]),crate::scad_render::general_six(at[2]),da,s(j,"a"),db,s(j,"b"),pose_text(&dof_pose),j.get("max_gap").unwrap_or(&Value::Null)));
             }
         }
     }
@@ -1823,14 +1891,12 @@ fn run_inner(
                 for line in text.lines() {
                     for token in line.split([',', '\n']) {
                         let token = token.trim().trim_start_matches("ECHO: ");
-                        if let Some((n, v)) = token.split_once(" = ") {
-                            if angle_names.contains(n) {
-                                if let Ok(x) = v.trim().trim_end_matches(';').parse::<f64>() {
-                                    if values.get(n).is_none_or(|old| x.abs() > old.abs()) {
-                                        values.insert(n.to_string(), x);
-                                    }
-                                }
-                            }
+                        if let Some((n, v)) = token.split_once(" = ")
+                            && angle_names.contains(n)
+                            && let Ok(x) = v.trim().trim_end_matches(';').parse::<f64>()
+                            && values.get(n).is_none_or(|old| x.abs() > old.abs())
+                        {
+                            values.insert(n.to_string(), x);
                         }
                     }
                 }
@@ -2037,18 +2103,10 @@ mod behavior_declaration_tests {
     use scad_core::Verdict;
     use scad_mesh::{Mesh, boolean};
     use sha2::{Digest, Sha256};
-    use std::{
-        collections::BTreeSet,
-        env, fs,
-        path::PathBuf,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::{collections::BTreeSet, env, fs, path::PathBuf};
 
     fn temp_file(json: &str) -> PathBuf {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
+        let stamp = scad_core::unique_suffix();
         let path = env::temp_dir().join(format!(
             "scad-behavior-declaration-{}-{stamp}.json",
             std::process::id()
@@ -2061,12 +2119,14 @@ mod behavior_declaration_tests {
     fn invalid_distance_is_inconclusive() {
         let empty = BodyMesh::new(Mesh::default());
         for result in [mesh_distance(&empty, &empty), Ok(f64::INFINITY)] {
-            let outcome = checked_measurement(result, || {
-                "moves: clearance for a <-> b at nominal".into()
-            })
-            .unwrap_err();
+            let outcome =
+                checked_measurement(result, || "moves: clearance for a <-> b at nominal".into())
+                    .unwrap_err();
             assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 5);
-            assert!(outcome.lines[0].starts_with("INCONCLUSIVE moves: clearance for a <-> b at nominal"));
+            assert!(
+                outcome.lines[0]
+                    .starts_with("INCONCLUSIVE moves: clearance for a <-> b at nominal")
+            );
         }
     }
 
@@ -2077,10 +2137,10 @@ mod behavior_declaration_tests {
             faces: vec![[0, 1, 2]],
         });
         assert_eq!(mesh_distance(&surface, &surface), Ok(0.0));
-        let result = boolean::intersection(&surface.mesh, &surface.mesh)
-            .map(|mesh| mesh.metrics().volume);
-        let outcome = checked_measurement(result, || "moves: overlap at nominal".into())
-            .unwrap_err();
+        let result =
+            boolean::intersection(&surface.mesh, &surface.mesh).map(|mesh| mesh.metrics().volume);
+        let outcome =
+            checked_measurement(result, || "moves: overlap at nominal".into()).unwrap_err();
         assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 5);
         assert!(outcome.lines[0].starts_with("INCONCLUSIVE moves: overlap at nominal"));
     }
@@ -2106,10 +2166,7 @@ mod behavior_declaration_tests {
 
     #[test]
     fn behavior_cache_dependency_key_tracks_include_and_rejects_missing_include() {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
+        let stamp = scad_core::unique_suffix();
         let dir = env::temp_dir().join(format!("scad-behavior-cache-{stamp}"));
         assert!(fs::create_dir_all(&dir).is_ok());
         let source = dir.join("assembly.scad");
@@ -2123,6 +2180,26 @@ mod behavior_declaration_tests {
         let mut second = Sha256::new();
         assert!(renderer.dependency_hash(&source, &mut BTreeSet::new(), &mut second));
         assert_ne!(first.finalize(), second.finalize());
+        assert!(fs::write(&source, "include /* text(\"ignored\") */ <lib.scad>\n").is_ok());
+        for (contents, expected) in [
+            ("cube(rands(min(9,10),20,1,42)[0]);", true),
+            ("cube(rands(min(9,10),20,1)[0]);", false),
+            ("cube(rands(10,20,1,seed_variable)[0]);", false),
+            ("/* import(\"hidden.stl\"); */ cube(1);", true),
+            (
+                "echo(\"text(\\\"literal\\\"); include <unknown.scad>\");",
+                true,
+            ),
+            ("textmetrics(\"live font\");", false),
+            ("import /* external asset */ (\"mutable.stl\");", false),
+        ] {
+            fs::write(&library, contents).unwrap();
+            assert_eq!(
+                renderer.dependency_hash(&source, &mut BTreeSet::new(), &mut Sha256::new()),
+                expected,
+                "{contents}"
+            );
+        }
         assert!(fs::write(&source, "include <not-found.scad>\ncube(1);\n").is_ok());
         let mut missing = Sha256::new();
         assert!(!renderer.dependency_hash(&source, &mut BTreeSet::new(), &mut missing));

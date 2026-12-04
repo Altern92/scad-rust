@@ -1,9 +1,4 @@
-use std::{
-    fs,
-    path::PathBuf,
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{fs, path::PathBuf, process::Command};
 
 struct Scratch(PathBuf);
 
@@ -16,7 +11,7 @@ impl Drop for Scratch {
 #[test]
 fn closed_stl_can_be_exported_as_step_and_checked_against_the_original()
 -> Result<(), Box<dyn std::error::Error>> {
-    let id = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let id = scad_core::unique_suffix();
     let scratch =
         Scratch(std::env::temp_dir().join(format!("scad-step-{}-{id}", std::process::id())));
     fs::create_dir(&scratch.0)?;

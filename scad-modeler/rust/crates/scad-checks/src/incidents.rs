@@ -525,7 +525,6 @@ mod tests {
     use super::{NewIncident, add, check, list, search, show};
     use scad_core::Verdict;
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn missing_file_reports_usage_error() {
@@ -537,9 +536,7 @@ mod tests {
 
     #[test]
     fn query_and_add_round_trip_uses_only_a_temporary_database() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
+        let nonce = scad_core::unique_suffix();
         let dir =
             std::env::temp_dir().join(format!("scad-incidents-{}-{nonce}", std::process::id()));
         fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("temp dir: {e}"));

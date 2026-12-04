@@ -1,0 +1,126 @@
+name: Rust and package checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  MANIFOLD_CSG_NO_SCCACHE: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - run: cargo fmt --check --manifest-path scad-modeler/rust/Cargo.toml
+      - run: cargo clippy --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - run: cargo check --workspace --locked --manifest-path scad-modeler/rust/Cargo.toml
+
+  rust:
+    runs-on: ubuntu-latest
+    env:
+      OPENSCAD: ${{ github.workspace }}/scripts/openscad-ci.sh
+      OPENSCADPATH: ${{ github.workspace }}/.ci-openscad-libraries
+      SCAD_TEST_BOSL2: "1"
+      SCAD_CHECK_BIN: ${{ github.workspace }}/scad-modeler/rust/target/release/scad-check
+      SCAD_TEST_REQUIRE_TOOLS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install OpenSCAD snapshot and headless rendering dependencies
+        run: |
+          set -euo pipefail
+          ASSET=OpenSCAD-2026.06.04-x86_64.AppImage
+          BASE=https://files.openscad.org/snapshots
+          curl -fsSL -o openscad.AppImage "$BASE/$ASSET"
+          curl -fsSL -o openscad.AppImage.sha256 "$BASE/$ASSET.sha256"
+          EXPECTED=$(awk '{print $1}' openscad.AppImage.sha256)
+          ACTUAL=$(sha256sum openscad.AppImage | awk '{print $1}')
+          test -n "$EXPECTED" && test "$EXPECTED" = "$ACTUAL"
+          chmod +x openscad.AppImage
+          sudo apt-get update
+          sudo apt-get install -y libfuse2t64 libegl1 libgl1 libglx-mesa0 \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xfixes0 libxcb-xinerama0 libopengl0 libglvnd0 \
+            libgl1-mesa-dri xvfb
+          ./openscad.AppImage --appimage-extract
+          chmod +x scripts/openscad-ci.sh
+          xvfb-run -a scripts/openscad-ci.sh --version
+      - name: Install organic example test dependencies
+        run: python3 -m pip install --user trimesh scipy
+      - name: Install the pinned BOSL2 fixture library
+        uses: actions/checkout@v4
+        with:
+          repository: BelfrySCAD/BOSL2
+          ref: 8bf2408c2a5f5e10abfac93f9fb00d01739618ca
+          path: .ci-openscad-libraries/BOSL2
+          persist-credentials: false
+      - name: Run locked workspace tests
+        run: xvfb-run -a cargo test --workspace --release --locked --no-fail-fast --manifest-path scad-modeler/rust/Cargo.toml
+      - name: Check CLI release build
+        run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check
+      - name: Check distribution metadata and fixtures
+        run: python3 scripts/check_distribution.py
+      - name: Render organic examples and negative controls
+        run: xvfb-run -a python3 openscad-organic/tests/check_examples.py
+
+  macos:
+    # macOS clocks tick in microseconds; this job keeps parallel tests' scratch paths honest there.
+    runs-on: macos-latest
+    env:
+      OPENSCADPATH: ${{ github.workspace }}/.ci-openscad-libraries
+      SCAD_TEST_BOSL2: "1"
+      SCAD_TEST_REQUIRE_TOOLS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - uses: actions/checkout@v4
+        with:
+          repository: BelfrySCAD/BOSL2
+          ref: 8bf2408c2a5f5e10abfac93f9fb00d01739618ca
+          path: .ci-openscad-libraries/BOSL2
+          persist-credentials: false
+      - name: Install verified OpenSCAD snapshot
+        run: |
+          set -euo pipefail
+          ASSET=OpenSCAD-2026.06.04.dmg
+          BASE=https://files.openscad.org/snapshots
+          curl -fsSL -o "$RUNNER_TEMP/$ASSET" "$BASE/$ASSET"
+          curl -fsSL -o "$RUNNER_TEMP/$ASSET.sha256" "$BASE/$ASSET.sha256"
+          EXPECTED=$(awk '{print $1}' "$RUNNER_TEMP/$ASSET.sha256")
+          ACTUAL=$(shasum -a 256 "$RUNNER_TEMP/$ASSET" | awk '{print $1}')
+          test -n "$EXPECTED" && test "$EXPECTED" = "$ACTUAL"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/osc" "$RUNNER_TEMP/$ASSET"
+          cp -R "$RUNNER_TEMP"/osc/*.app "$RUNNER_TEMP/OpenSCAD.app"
+          hdiutil detach "$RUNNER_TEMP/osc"
+          BIN="$RUNNER_TEMP/OpenSCAD.app/Contents/MacOS/OpenSCAD"
+          "$BIN" --version
+          echo "OPENSCAD=$BIN" >> "$GITHUB_ENV"
+      - name: Run locked workspace tests
+        run: cargo test --workspace --release --locked --no-fail-fast --manifest-path scad-modeler/rust/Cargo.toml

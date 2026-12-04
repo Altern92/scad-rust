@@ -1,30 +1,30 @@
 use clap::{Parser, Subcommand};
+use scad_checks::assembly_sequence;
+use scad_checks::attachment;
 use scad_checks::bore_reachability;
 use scad_checks::check_connectivity;
 use scad_checks::check_features;
+use scad_checks::check_fits;
 use scad_checks::check_proportions;
+use scad_checks::check_relations;
 use scad_checks::check_sensitivity;
 use scad_checks::check_silhouette;
 use scad_checks::check_topology;
+use scad_checks::collisions;
+use scad_checks::metal_dfm;
+use scad_checks::metal_strength;
+use scad_checks::printability;
+use scad_checks::receipt_sign;
+use scad_checks::strength;
+use scad_checks::subfeature_overlap;
 use scad_checks::{
     acceptance, bore_candidates, check_assumptions, check_joint_graph, check_limits,
     check_param_context, check_plan, check_rules, check_service_envelope, check_stackup,
     dependencies, dimensions, env_gate, incidents, intake, margin_provenance, scad_lint,
     stl_extent, validation_log,
 };
-use scad_checks::attachment;
-use scad_checks::subfeature_overlap;
-use scad_checks::strength;
-use scad_checks::collisions;
-use scad_checks::check_relations;
-use scad_checks::check_fits;
-use scad_checks::assembly_sequence;
-use scad_checks::metal_strength;
-use scad_checks::metal_dfm;
-use scad_checks::{drawing, dynamics, fea, step};
-use scad_checks::printability;
-use scad_checks::receipt_sign;
 use scad_checks::{behavior, fasteners, motion_sweep, validate};
+use scad_checks::{drawing, dynamics, fea, genkit, step};
 use scad_core::{ExitMap, Outcome};
 mod stop_gate;
 use std::ffi::OsString;
@@ -219,9 +219,17 @@ enum Command {
         stls: Vec<PathBuf>,
     },
     /// Measure overlap between sub-features exported before union.
+    ///
+    /// A mounted feature once overlapped an unrelated motor cradle by 419 mm^3.
+    /// Export each named sub-feature separately to measure their overlap before union hides it.
     CheckSubfeatureOverlap {
         stls: Vec<PathBuf>,
-        #[arg(long, default_value_t = 0.5, allow_negative_numbers = true)]
+        #[arg(
+            long,
+            default_value_t = 0.5,
+            allow_negative_numbers = true,
+            help = "Fail above this overlap volume (default 0.5 mm^3)"
+        )]
         max_overlap_mm3: f64,
         #[arg(long)]
         exempt: Option<PathBuf>,
@@ -326,6 +334,16 @@ enum Command {
         #[arg(long, default_value_t = 0.05)]
         tol: f64,
     },
+    /// Generate a portable OpenSCAD part from a GenKit requirements JSON file.
+    EmitPart {
+        requirements: PathBuf,
+        #[arg(short, long, required_unless_present = "check")]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        check: bool,
+        #[arg(long)]
+        kit_root: Option<PathBuf>,
+    },
     /// Check rigid-body actuator loads and declared vibration modes.
     CheckDynamics {
         #[arg(long, default_value = ".")]
@@ -364,7 +382,12 @@ enum Command {
         output: PathBuf,
         #[arg(long, conflicts_with = "box_mm", required_unless_present = "box_mm")]
         stl: Option<PathBuf>,
-        #[arg(long, value_delimiter = ',', num_args = 3, allow_negative_numbers = true)]
+        #[arg(
+            long,
+            value_delimiter = ',',
+            num_args = 3,
+            allow_negative_numbers = true
+        )]
         box_mm: Vec<f64>,
     },
     /// Check rendered STL overhangs, wall thickness, cavities and clearances.
@@ -373,6 +396,10 @@ enum Command {
         stl: PathBuf,
         #[arg(long, default_value = "0,0,1")]
         build_axis: String,
+        #[arg(long, num_args = 3, value_names = ["X", "Y", "Z"], allow_negative_numbers = true)]
+        bed: Vec<f64>,
+        #[arg(long)]
+        layer: Option<f64>,
         #[arg(long, default_value_t = 45.0)]
         overhang_deg: f64,
         #[arg(long, default_value_t = 0.4)]
@@ -434,9 +461,9 @@ enum Command {
         #[arg(long, default_value = "parts")]
         parts_dir: PathBuf,
     },
-    /// Approve, emit, or check the user-approved acceptance specification.
+    /// Approve, emit, check, or report the approval status of the acceptance specification.
     Acceptance {
-        #[arg(value_parser = ["approve", "emit", "check"])]
+        #[arg(value_parser = ["approve", "emit", "check", "status"])]
         action: String,
         #[arg(long)]
         quote: Option<String>,
@@ -601,7 +628,9 @@ impl CliOutput {
 }
 
 fn behavior_define(definition: &str) -> Result<(String, String), String> {
-    definition.split_once('=').filter(|(name, value)| !name.is_empty() && !value.is_empty())
+    definition
+        .split_once('=')
+        .filter(|(name, value)| !name.is_empty() && !value.is_empty())
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .ok_or_else(|| "expected NAME=VALUE".into())
 }
@@ -994,24 +1023,45 @@ fn validation_log_cli(args: &[OsString]) -> CliOutput {
 
 fn run(cli: Cli) -> CliOutput {
     match cli.command {
-        Command::Validate { project_dir, part, .. } => {
-            CliOutput::from_outcome(validate::run(&project_dir, part.as_deref()), validate::EXIT_MAP)
-        }
-        Command::CheckBehavior { project_dir, behavior, defines } => CliOutput::from_outcome(
-            behavior::run(&project_dir, &behavior, &defines), behavior::EXIT_MAP,
+        Command::Validate {
+            project_dir, part, ..
+        } => CliOutput::from_outcome(
+            validate::run(&project_dir, part.as_deref()),
+            validate::EXIT_MAP,
         ),
-        Command::CheckFasteners { project_dir, fasteners, stls } => CliOutput::from_outcome(
-            fasteners::run(&project_dir, &fasteners, &stls), fasteners::EXIT_MAP,
+        Command::CheckBehavior {
+            project_dir,
+            behavior,
+            defines,
+        } => CliOutput::from_outcome(
+            behavior::run(&project_dir, &behavior, &defines),
+            behavior::EXIT_MAP,
         ),
-        Command::MotionSweep { joints, step_deg, json_output, stls } => CliOutput::from_outcome(
-            motion_sweep::run(&joints, &stls, step_deg, json_output.as_deref()), motion_sweep::EXIT_MAP,
+        Command::CheckFasteners {
+            project_dir,
+            fasteners,
+            stls,
+        } => CliOutput::from_outcome(
+            fasteners::run(&project_dir, &fasteners, &stls),
+            fasteners::EXIT_MAP,
+        ),
+        Command::MotionSweep {
+            joints,
+            step_deg,
+            json_output,
+            stls,
+        } => CliOutput::from_outcome(
+            motion_sweep::run(&joints, &stls, step_deg, json_output.as_deref()),
+            motion_sweep::EXIT_MAP,
         ),
         Command::Version => CliOutput {
             stdout: format!("scad-check {}\n", env!("CARGO_PKG_VERSION")),
             stderr: String::new(),
             exit_code: 0,
         },
-        Command::Hook { action: HookCommand::StopGate } => CliOutput {
+        Command::Hook {
+            action: HookCommand::StopGate,
+        } => CliOutput {
             stdout: stop_gate::run(),
             stderr: String::new(),
             exit_code: 0,
@@ -1055,6 +1105,7 @@ fn run(cli: Cli) -> CliOutput {
                 ("check-metal-strength", metal_strength::EXIT_MAP),
                 ("check-metal-dfm", metal_dfm::EXIT_MAP),
                 ("check-drawing", drawing::EXIT_MAP),
+                ("emit-part", genkit::EXIT_MAP),
                 ("check-dynamics", dynamics::EXIT_MAP),
                 ("check-fea", fea::EXIT_MAP),
                 ("check-step", step::EXIT_MAP),
@@ -1279,35 +1330,89 @@ fn run(cli: Cli) -> CliOutput {
             metal_strength::run(&project_dir, &loads),
             metal_strength::EXIT_MAP,
         ),
-        Command::CheckMetalDfm { project_dir, dfm, build_dir } => CliOutput::from_outcome(
+        Command::CheckMetalDfm {
+            project_dir,
+            dfm,
+            build_dir,
+        } => CliOutput::from_outcome(
             metal_dfm::run(&project_dir, &dfm, &build_dir),
             metal_dfm::EXIT_MAP,
         ),
-        Command::CheckDrawing { project_dir, drawing, build_dir, part, all: _, bom, third_angle, check_only, tol } =>
-            CliOutput::from_outcome(
-                drawing::run_with_options(&project_dir, &drawing, &build_dir, part.as_deref(), bom, third_angle, check_only, tol),
-                drawing::EXIT_MAP,
+        Command::CheckDrawing {
+            project_dir,
+            drawing,
+            build_dir,
+            part,
+            all: _,
+            bom,
+            third_angle,
+            check_only,
+            tol,
+        } => CliOutput::from_outcome(
+            drawing::run_with_options(
+                &project_dir,
+                &drawing,
+                &build_dir,
+                part.as_deref(),
+                bom,
+                third_angle,
+                check_only,
+                tol,
             ),
-        Command::CheckDynamics { project_dir, build_dir, dynamics } => CliOutput::from_outcome(
-            dynamics::run(&project_dir, &build_dir, &dynamics), dynamics::EXIT_MAP,
+            drawing::EXIT_MAP,
         ),
-        Command::CheckFea { project_dir, build_dir, fea } => CliOutput::from_outcome(
-            fea::run(&project_dir, &build_dir, &fea), fea::EXIT_MAP,
+        Command::EmitPart {
+            requirements,
+            output,
+            check,
+            kit_root,
+        } => CliOutput::from_outcome(
+            genkit::run(
+                &requirements,
+                if check { None } else { output.as_deref() },
+                kit_root.as_deref(),
+            ),
+            genkit::EXIT_MAP,
         ),
-        Command::CheckStep { step, stl } => CliOutput::from_outcome(
-            step::run(&step, &stl), step::EXIT_MAP,
+        Command::CheckDynamics {
+            project_dir,
+            build_dir,
+            dynamics,
+        } => CliOutput::from_outcome(
+            dynamics::run(&project_dir, &build_dir, &dynamics),
+            dynamics::EXIT_MAP,
         ),
-        Command::ImportStep { step: input, output } => {
+        Command::CheckFea {
+            project_dir,
+            build_dir,
+            fea,
+        } => CliOutput::from_outcome(fea::run(&project_dir, &build_dir, &fea), fea::EXIT_MAP),
+        Command::CheckStep { step, stl } => {
+            CliOutput::from_outcome(step::run(&step, &stl), step::EXIT_MAP)
+        }
+        Command::ImportStep {
+            step: input,
+            output,
+        } => {
             let outcome = match step::import_step_stl(&input, &output) {
-                Ok(()) => Outcome::new(scad_core::Verdict::Pass, vec![format!("STL {}", output.display())]),
-                Err(error) if error.kind() == std::io::ErrorKind::InvalidData =>
-                    Outcome::new(scad_core::Verdict::Fail, vec![]).with_stderr(vec![format!("FAIL STEP import: {error}")]),
+                Ok(()) => Outcome::new(
+                    scad_core::Verdict::Pass,
+                    vec![format!("STL {}", output.display())],
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                    Outcome::new(scad_core::Verdict::Fail, vec![])
+                        .with_stderr(vec![format!("FAIL STEP import: {error}")])
+                }
                 Err(error) => Outcome::new(scad_core::Verdict::Usage(error.to_string()), vec![])
                     .with_stderr(vec![format!("ERROR: {error}")]),
             };
             CliOutput::from_outcome(outcome, step::EXIT_MAP)
         }
-        Command::ExportStep { output, stl, box_mm } => {
+        Command::ExportStep {
+            output,
+            stl,
+            box_mm,
+        } => {
             let result = match stl {
                 Some(input) => step::export_stl_step(&input, &output),
                 None => <[f64; 3]>::try_from(box_mm)
@@ -1315,7 +1420,10 @@ fn run(cli: Cli) -> CliOutput {
                     .and_then(|size| step::export_box_step(&output, size)),
             };
             let outcome = match result {
-                Ok(()) => Outcome::new(scad_core::Verdict::Pass, vec![format!("STEP {}", output.display())]),
+                Ok(()) => Outcome::new(
+                    scad_core::Verdict::Pass,
+                    vec![format!("STEP {}", output.display())],
+                ),
                 Err(error) => Outcome::new(scad_core::Verdict::Usage(error.to_string()), vec![])
                     .with_stderr(vec![format!("ERROR: {error}")]),
             };
@@ -1324,6 +1432,8 @@ fn run(cli: Cli) -> CliOutput {
         Command::CheckPrintability {
             stl,
             build_axis,
+            bed,
+            layer,
             overhang_deg,
             nozzle_d,
             min_wall,
@@ -1345,7 +1455,10 @@ fn run(cli: Cli) -> CliOutput {
                         wall_samples,
                         baseplate_eps,
                         printability::PrintabilityOptions {
-                            process: printability::PrintProcess::parse(&process).unwrap_or_default(),
+                            process: printability::PrintProcess::parse(&process)
+                                .unwrap_or_default(),
+                            bed: bed.last_chunk().copied(),
+                            layer,
                             inplace_gap,
                             max_thick,
                         },
@@ -1491,6 +1604,22 @@ fn emit(output: CliOutput) -> i32 {
 }
 
 fn main() {
+    // Exit contract: 1 means crash only; Rust's default panic exit is 101.
+    std::panic::set_hook(Box::new(|info| {
+        let location = info
+            .location()
+            .map_or_else(|| "unknown".to_owned(), ToString::to_string);
+        let message = info.payload_as_str().unwrap_or("panic").replace('\n', " ");
+        eprintln!("CRASH: {location}: {message}");
+        std::process::exit(1);
+    }));
+    // Hidden trigger for the crash-contract test (tests/panic_hook_cli.rs).
+    if std::env::var_os("SCAD_TEST_PANIC").is_some_and(|value| value == "1") {
+        #[allow(clippy::panic)]
+        {
+            panic!("SCAD_TEST_PANIC=1");
+        }
+    }
     let args: Vec<OsString> = std::env::args_os().collect();
     let exit_code = if args.get(1).and_then(|arg| arg.to_str()) == Some("check-plan") {
         emit(check_plan_cli(&args[2..]))

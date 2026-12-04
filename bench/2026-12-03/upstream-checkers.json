@@ -1,0 +1,1936 @@
+{
+  "schema": "scad-checker-benchmark/v2",
+  "label": "Upstream 3fa5f1f",
+  "python": "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+  "rust": "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+  "scripts": "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts",
+  "rounds": 5,
+  "summary": {
+    "dimensions": {
+      "python": {
+        "clean": {
+          "n": 5,
+          "median_seconds": 3.7136381999998775,
+          "min_seconds": 2.887768800000231,
+          "max_seconds": 4.866254299999582,
+          "exit_codes": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 0
+        },
+        "defective": {
+          "n": 5,
+          "median_seconds": 4.176685899999939,
+          "min_seconds": 3.3645245000002433,
+          "max_seconds": 4.329370899999958,
+          "exit_codes": [
+            3,
+            3,
+            3,
+            3,
+            3
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 3
+        }
+      },
+      "rust": {
+        "clean": {
+          "n": 5,
+          "median_seconds": 0.17742040000030102,
+          "min_seconds": 0.1364210000001549,
+          "max_seconds": 0.24776939999992464,
+          "exit_codes": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 0
+        },
+        "defective": {
+          "n": 5,
+          "median_seconds": 0.22440189999997529,
+          "min_seconds": 0.1294572000001608,
+          "max_seconds": 0.2524924999997893,
+          "exit_codes": [
+            3,
+            3,
+            3,
+            3,
+            3
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 3
+        }
+      }
+    },
+    "features": {
+      "python": {
+        "clean": {
+          "n": 5,
+          "median_seconds": 3.037159099999826,
+          "min_seconds": 2.723851300000206,
+          "max_seconds": 3.7570146999996723,
+          "exit_codes": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 0
+        },
+        "defective": {
+          "n": 5,
+          "median_seconds": 3.011634800000138,
+          "min_seconds": 2.5943402000002607,
+          "max_seconds": 3.234180699999797,
+          "exit_codes": [
+            3,
+            3,
+            3,
+            3,
+            3
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 3
+        }
+      },
+      "rust": {
+        "clean": {
+          "n": 5,
+          "median_seconds": 0.17500190000009752,
+          "min_seconds": 0.14785530000017388,
+          "max_seconds": 0.2992952000004152,
+          "exit_codes": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 0
+        },
+        "defective": {
+          "n": 5,
+          "median_seconds": 0.16594500000019252,
+          "min_seconds": 0.12951950000024226,
+          "max_seconds": 0.21219890000020314,
+          "exit_codes": [
+            3,
+            3,
+            3,
+            3,
+            3
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 3
+        }
+      }
+    },
+    "bore_reachability": {
+      "python": {
+        "clean": {
+          "n": 5,
+          "median_seconds": 3.986208499999975,
+          "min_seconds": 3.0692324999999983,
+          "max_seconds": 4.500886300000275,
+          "exit_codes": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 0
+        },
+        "defective": {
+          "n": 5,
+          "median_seconds": 3.4316452000002755,
+          "min_seconds": 2.7527611000000434,
+          "max_seconds": 5.0459389000002375,
+          "exit_codes": [
+            3,
+            3,
+            3,
+            3,
+            3
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 3
+        }
+      },
+      "rust": {
+        "clean": {
+          "n": 5,
+          "median_seconds": 0.19852820000005522,
+          "min_seconds": 0.15146969999977955,
+          "max_seconds": 0.24436869999999544,
+          "exit_codes": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 0
+        },
+        "defective": {
+          "n": 5,
+          "median_seconds": 0.19145790000038687,
+          "min_seconds": 0.13515770000003613,
+          "max_seconds": 0.21129049999990457,
+          "exit_codes": [
+            3,
+            3,
+            3,
+            3,
+            3
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 3
+        }
+      }
+    },
+    "motion_sweep": {
+      "python": {
+        "clean": {
+          "n": 5,
+          "median_seconds": 3.3161403999997674,
+          "min_seconds": 3.018601799999942,
+          "max_seconds": 4.16641699999991,
+          "exit_codes": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 0
+        },
+        "defective": {
+          "n": 5,
+          "median_seconds": 6.309227100000044,
+          "min_seconds": 4.408036899999843,
+          "max_seconds": 6.8690857000001415,
+          "exit_codes": [
+            3,
+            3,
+            3,
+            3,
+            3
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 3
+        }
+      },
+      "rust": {
+        "clean": {
+          "n": 5,
+          "median_seconds": 0.22521030000007158,
+          "min_seconds": 0.17466730000023745,
+          "max_seconds": 0.31854159999966214,
+          "exit_codes": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 0
+        },
+        "defective": {
+          "n": 5,
+          "median_seconds": 0.36616010000034294,
+          "min_seconds": 0.2747701000002962,
+          "max_seconds": 0.7254689000001235,
+          "exit_codes": [
+            3,
+            3,
+            3,
+            3,
+            3
+          ],
+          "verdicts_match": true,
+          "expected_exit_code": 3
+        }
+      }
+    }
+  },
+  "samples": [
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_dimensions.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 4.3287930000001325,
+      "exit_code": 0,
+      "stdout": "OK: ring.stl bbox [20.000, 20.000, 8.000] within [0.1096, 0.1096, 0.2325] mm (tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm)\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "clean",
+      "engine": "python",
+      "round": 1,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-dimensions",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 0.16195860000016182,
+      "exit_code": 0,
+      "stdout": "OK: ring.stl bbox [20.000, 20.000, 8.000] within [0.1096, 0.1096, 0.2325] mm (tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm)\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 1,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_dimensions.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bbox.scad"
+      ],
+      "seconds": 4.2173477000001185,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl bbox mismatch [tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm]:\n  - X: expected 19.000 mm, got 20.000 mm (diff 1.0000 mm > tol 0.0050 mm, longer than declared: only offset(delta) on a curve can make a part longer)\n  Hint: fix the model or the EXPECTED_BBOX declaration -- do not widen the\n  tolerance to make this pass. Use --abs-tol only for a part whose\n  declared bbox is deliberately a rounded nominal.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "defective",
+      "engine": "python",
+      "round": 1,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-dimensions",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bbox.scad"
+      ],
+      "seconds": 0.23299330000008922,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl bbox mismatch [tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm]:\n  - X: expected 19.000 mm, got 20.000 mm (diff 1.0000 mm > tol 0.0050 mm, longer than declared: only offset(delta) on a curve can make a part longer)\n  Hint: fix the model or the EXPECTED_BBOX declaration -- do not widen the\n  tolerance to make this pass. Use --abs-tol only for a part whose\n  declared bbox is deliberately a rounded nominal.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 1,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-dimensions",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bbox.scad"
+      ],
+      "seconds": 0.14732420000018465,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl bbox mismatch [tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm]:\n  - X: expected 19.000 mm, got 20.000 mm (diff 1.0000 mm > tol 0.0050 mm, longer than declared: only offset(delta) on a curve can make a part longer)\n  Hint: fix the model or the EXPECTED_BBOX declaration -- do not widen the\n  tolerance to make this pass. Use --abs-tol only for a part whose\n  declared bbox is deliberately a rounded nominal.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 2,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_dimensions.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bbox.scad"
+      ],
+      "seconds": 3.3645245000002433,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl bbox mismatch [tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm]:\n  - X: expected 19.000 mm, got 20.000 mm (diff 1.0000 mm > tol 0.0050 mm, longer than declared: only offset(delta) on a curve can make a part longer)\n  Hint: fix the model or the EXPECTED_BBOX declaration -- do not widen the\n  tolerance to make this pass. Use --abs-tol only for a part whose\n  declared bbox is deliberately a rounded nominal.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "defective",
+      "engine": "python",
+      "round": 2,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-dimensions",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 0.1364210000001549,
+      "exit_code": 0,
+      "stdout": "OK: ring.stl bbox [20.000, 20.000, 8.000] within [0.1096, 0.1096, 0.2325] mm (tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm)\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 2,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_dimensions.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 3.7136381999998775,
+      "exit_code": 0,
+      "stdout": "OK: ring.stl bbox [20.000, 20.000, 8.000] within [0.1096, 0.1096, 0.2325] mm (tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm)\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "clean",
+      "engine": "python",
+      "round": 2,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_dimensions.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 4.866254299999582,
+      "exit_code": 0,
+      "stdout": "OK: ring.stl bbox [20.000, 20.000, 8.000] within [0.1096, 0.1096, 0.2325] mm (tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm)\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "clean",
+      "engine": "python",
+      "round": 3,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-dimensions",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 0.23477959999991072,
+      "exit_code": 0,
+      "stdout": "OK: ring.stl bbox [20.000, 20.000, 8.000] within [0.1096, 0.1096, 0.2325] mm (tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm)\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 3,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_dimensions.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bbox.scad"
+      ],
+      "seconds": 4.329370899999958,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl bbox mismatch [tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm]:\n  - X: expected 19.000 mm, got 20.000 mm (diff 1.0000 mm > tol 0.0050 mm, longer than declared: only offset(delta) on a curve can make a part longer)\n  Hint: fix the model or the EXPECTED_BBOX declaration -- do not widen the\n  tolerance to make this pass. Use --abs-tol only for a part whose\n  declared bbox is deliberately a rounded nominal.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "defective",
+      "engine": "python",
+      "round": 3,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-dimensions",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bbox.scad"
+      ],
+      "seconds": 0.2524924999997893,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl bbox mismatch [tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm]:\n  - X: expected 19.000 mm, got 20.000 mm (diff 1.0000 mm > tol 0.0050 mm, longer than declared: only offset(delta) on a curve can make a part longer)\n  Hint: fix the model or the EXPECTED_BBOX declaration -- do not widen the\n  tolerance to make this pass. Use --abs-tol only for a part whose\n  declared bbox is deliberately a rounded nominal.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 3,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-dimensions",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bbox.scad"
+      ],
+      "seconds": 0.1294572000001608,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl bbox mismatch [tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm]:\n  - X: expected 19.000 mm, got 20.000 mm (diff 1.0000 mm > tol 0.0050 mm, longer than declared: only offset(delta) on a curve can make a part longer)\n  Hint: fix the model or the EXPECTED_BBOX declaration -- do not widen the\n  tolerance to make this pass. Use --abs-tol only for a part whose\n  declared bbox is deliberately a rounded nominal.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 4,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_dimensions.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bbox.scad"
+      ],
+      "seconds": 4.176685899999939,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl bbox mismatch [tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm]:\n  - X: expected 19.000 mm, got 20.000 mm (diff 1.0000 mm > tol 0.0050 mm, longer than declared: only offset(delta) on a curve can make a part longer)\n  Hint: fix the model or the EXPECTED_BBOX declaration -- do not widen the\n  tolerance to make this pass. Use --abs-tol only for a part whose\n  declared bbox is deliberately a rounded nominal.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "defective",
+      "engine": "python",
+      "round": 4,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-dimensions",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 0.24776939999992464,
+      "exit_code": 0,
+      "stdout": "OK: ring.stl bbox [20.000, 20.000, 8.000] within [0.1096, 0.1096, 0.2325] mm (tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm)\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 4,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_dimensions.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 3.691534099999899,
+      "exit_code": 0,
+      "stdout": "OK: ring.stl bbox [20.000, 20.000, 8.000] within [0.1096, 0.1096, 0.2325] mm (tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm)\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "clean",
+      "engine": "python",
+      "round": 4,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_dimensions.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 2.887768800000231,
+      "exit_code": 0,
+      "stdout": "OK: ring.stl bbox [20.000, 20.000, 8.000] within [0.1096, 0.1096, 0.2325] mm (tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm)\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "clean",
+      "engine": "python",
+      "round": 5,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-dimensions",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 0.17742040000030102,
+      "exit_code": 0,
+      "stdout": "OK: ring.stl bbox [20.000, 20.000, 8.000] within [0.1096, 0.1096, 0.2325] mm (tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm)\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 5,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_dimensions.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bbox.scad"
+      ],
+      "seconds": 3.58863859999974,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl bbox mismatch [tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm]:\n  - X: expected 19.000 mm, got 20.000 mm (diff 1.0000 mm > tol 0.0050 mm, longer than declared: only offset(delta) on a curve can make a part longer)\n  Hint: fix the model or the EXPECTED_BBOX declaration -- do not widen the\n  tolerance to make this pass. Use --abs-tol only for a part whose\n  declared bbox is deliberately a rounded nominal.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "defective",
+      "engine": "python",
+      "round": 5,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-dimensions",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bbox.scad"
+      ],
+      "seconds": 0.22440189999997529,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl bbox mismatch [tessellation bound, $fn=0 $fa=12 $fs=2 (OpenSCAD defaults ($fa=12, $fs=2) -- none declared); facets/axis [30, 30, 13], floor 0.005 mm]:\n  - X: expected 19.000 mm, got 20.000 mm (diff 1.0000 mm > tol 0.0050 mm, longer than declared: only offset(delta) on a curve can make a part longer)\n  Hint: fix the model or the EXPECTED_BBOX declaration -- do not widen the\n  tolerance to make this pass. Use --abs-tol only for a part whose\n  declared bbox is deliberately a rounded nominal.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "dimensions",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 5,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_features.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 3.26501989999997,
+      "exit_code": 0,
+      "stdout": "  OK: \u00d810 on Z at (0, 0, 0) [ring.scad:3] -- across-flats 9.995 mm (across corners 10.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "clean",
+      "engine": "python",
+      "round": 1,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-features",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 0.2992952000004152,
+      "exit_code": 0,
+      "stdout": "  OK: \u00d810 on Z at (0, 0, 0) [ring.scad:3] -- across-flats 9.995 mm (across corners 10.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 1,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_features.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-hole.scad"
+      ],
+      "seconds": 3.234180699999797,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl hole geometry:\n  - \u00d89 on Z at (0, 0, 0) [wrong-hole.scad:3]: across-flats 9.995 mm, expected 9.000 mm (off by +0.995 mm, tol 0.050 mm) -- Hint: fix the hole diameter/position in the part's .scad, or correct the EXPECTED_HOLE declaration\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "defective",
+      "engine": "python",
+      "round": 1,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-features",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-hole.scad"
+      ],
+      "seconds": 0.16594500000019252,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl hole geometry:\n  - \u00d89 on Z at (0, 0, 0) [wrong-hole.scad:3]: across-flats 9.995 mm, expected 9.000 mm (off by +0.995 mm, tol 0.050 mm) -- Hint: fix the hole diameter/position in the part's .scad, or correct the EXPECTED_HOLE declaration\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 1,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-features",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-hole.scad"
+      ],
+      "seconds": 0.21219890000020314,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl hole geometry:\n  - \u00d89 on Z at (0, 0, 0) [wrong-hole.scad:3]: across-flats 9.995 mm, expected 9.000 mm (off by +0.995 mm, tol 0.050 mm) -- Hint: fix the hole diameter/position in the part's .scad, or correct the EXPECTED_HOLE declaration\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 2,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_features.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-hole.scad"
+      ],
+      "seconds": 2.958382100000108,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl hole geometry:\n  - \u00d89 on Z at (0, 0, 0) [wrong-hole.scad:3]: across-flats 9.995 mm, expected 9.000 mm (off by +0.995 mm, tol 0.050 mm) -- Hint: fix the hole diameter/position in the part's .scad, or correct the EXPECTED_HOLE declaration\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "defective",
+      "engine": "python",
+      "round": 2,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-features",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 0.15504009999995105,
+      "exit_code": 0,
+      "stdout": "  OK: \u00d810 on Z at (0, 0, 0) [ring.scad:3] -- across-flats 9.995 mm (across corners 10.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 2,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_features.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 3.037159099999826,
+      "exit_code": 0,
+      "stdout": "  OK: \u00d810 on Z at (0, 0, 0) [ring.scad:3] -- across-flats 9.995 mm (across corners 10.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "clean",
+      "engine": "python",
+      "round": 2,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_features.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 2.723851300000206,
+      "exit_code": 0,
+      "stdout": "  OK: \u00d810 on Z at (0, 0, 0) [ring.scad:3] -- across-flats 9.995 mm (across corners 10.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "clean",
+      "engine": "python",
+      "round": 3,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-features",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 0.18465100000003076,
+      "exit_code": 0,
+      "stdout": "  OK: \u00d810 on Z at (0, 0, 0) [ring.scad:3] -- across-flats 9.995 mm (across corners 10.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 3,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_features.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-hole.scad"
+      ],
+      "seconds": 3.096426000000065,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl hole geometry:\n  - \u00d89 on Z at (0, 0, 0) [wrong-hole.scad:3]: across-flats 9.995 mm, expected 9.000 mm (off by +0.995 mm, tol 0.050 mm) -- Hint: fix the hole diameter/position in the part's .scad, or correct the EXPECTED_HOLE declaration\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "defective",
+      "engine": "python",
+      "round": 3,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-features",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-hole.scad"
+      ],
+      "seconds": 0.12951950000024226,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl hole geometry:\n  - \u00d89 on Z at (0, 0, 0) [wrong-hole.scad:3]: across-flats 9.995 mm, expected 9.000 mm (off by +0.995 mm, tol 0.050 mm) -- Hint: fix the hole diameter/position in the part's .scad, or correct the EXPECTED_HOLE declaration\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 3,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-features",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-hole.scad"
+      ],
+      "seconds": 0.15259680000008302,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl hole geometry:\n  - \u00d89 on Z at (0, 0, 0) [wrong-hole.scad:3]: across-flats 9.995 mm, expected 9.000 mm (off by +0.995 mm, tol 0.050 mm) -- Hint: fix the hole diameter/position in the part's .scad, or correct the EXPECTED_HOLE declaration\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 4,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_features.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-hole.scad"
+      ],
+      "seconds": 3.011634800000138,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl hole geometry:\n  - \u00d89 on Z at (0, 0, 0) [wrong-hole.scad:3]: across-flats 9.995 mm, expected 9.000 mm (off by +0.995 mm, tol 0.050 mm) -- Hint: fix the hole diameter/position in the part's .scad, or correct the EXPECTED_HOLE declaration\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "defective",
+      "engine": "python",
+      "round": 4,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-features",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 0.14785530000017388,
+      "exit_code": 0,
+      "stdout": "  OK: \u00d810 on Z at (0, 0, 0) [ring.scad:3] -- across-flats 9.995 mm (across corners 10.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 4,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_features.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 2.8850925000001553,
+      "exit_code": 0,
+      "stdout": "  OK: \u00d810 on Z at (0, 0, 0) [ring.scad:3] -- across-flats 9.995 mm (across corners 10.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "clean",
+      "engine": "python",
+      "round": 4,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_features.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 3.7570146999996723,
+      "exit_code": 0,
+      "stdout": "  OK: \u00d810 on Z at (0, 0, 0) [ring.scad:3] -- across-flats 9.995 mm (across corners 10.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "clean",
+      "engine": "python",
+      "round": 5,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-features",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.scad"
+      ],
+      "seconds": 0.17500190000009752,
+      "exit_code": 0,
+      "stdout": "  OK: \u00d810 on Z at (0, 0, 0) [ring.scad:3] -- across-flats 9.995 mm (across corners 10.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 5,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_features.py",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-hole.scad"
+      ],
+      "seconds": 2.5943402000002607,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl hole geometry:\n  - \u00d89 on Z at (0, 0, 0) [wrong-hole.scad:3]: across-flats 9.995 mm, expected 9.000 mm (off by +0.995 mm, tol 0.050 mm) -- Hint: fix the hole diameter/position in the part's .scad, or correct the EXPECTED_HOLE declaration\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "defective",
+      "engine": "python",
+      "round": 5,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-features",
+        "--stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl",
+        "--scad",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-hole.scad"
+      ],
+      "seconds": 0.20982299999968745,
+      "exit_code": 3,
+      "stdout": "FAIL: ring.stl hole geometry:\n  - \u00d89 on Z at (0, 0, 0) [wrong-hole.scad:3]: across-flats 9.995 mm, expected 9.000 mm (off by +0.995 mm, tol 0.050 mm) -- Hint: fix the hole diameter/position in the part's .scad, or correct the EXPECTED_HOLE declaration\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "features",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 5,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_bore_reachability.py",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 4.021680500000002,
+      "exit_code": 0,
+      "stdout": "OK: 1 declared bore(s) clear along their full path.\n",
+      "stderr": "<USER_HOME>\\AppData\\Local\\OpenSCAD-Codex\\venv\\Lib\\site-packages\\trimesh\\triangles.py:302: RuntimeWarning: invalid value encountered in divide\n  center_mass = integrated[1:4] / volume\n",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "clean",
+      "engine": "python",
+      "round": 1,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-bore-reachability",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 0.2413593999999648,
+      "exit_code": 0,
+      "stdout": "OK: 1 declared bore(s) clear along their full path.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 1,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_bore_reachability.py",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 3.4316452000002755,
+      "exit_code": 3,
+      "stdout": "FAIL:\n  - BLOCKED: 'axial' in ring.stl -- narrower than the declared diameter 10.4: a ray at radius 5.2 mm from the axis hits material before the seat -- Hint: extend the bore/pocket geometry in the part's .scad so material is removed along the whole declared path (or correct the bore's start/end in bores.json)\nFix at the source -- extend the bore/pocket geometry so material is actually removed along the whole declared path. Do not shorten the declared 'end' just to make this pass; 'end' is the real seat position the bearing/shaft/fastener needs to reach.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "defective",
+      "engine": "python",
+      "round": 1,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-bore-reachability",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 0.13515770000003613,
+      "exit_code": 3,
+      "stdout": "FAIL:\n  - BLOCKED: 'axial' in ring.stl -- narrower than the declared diameter 10.4: a ray at radius 5.2 mm from the axis hits material before the seat -- Hint: extend the bore/pocket geometry in the part's .scad so material is removed along the whole declared path (or correct the bore's start/end in bores.json)\nFix at the source -- extend the bore/pocket geometry so material is actually removed along the whole declared path. Do not shorten the declared 'end' just to make this pass; 'end' is the real seat position the bearing/shaft/fastener needs to reach.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 1,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-bore-reachability",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 0.19145790000038687,
+      "exit_code": 3,
+      "stdout": "FAIL:\n  - BLOCKED: 'axial' in ring.stl -- narrower than the declared diameter 10.4: a ray at radius 5.2 mm from the axis hits material before the seat -- Hint: extend the bore/pocket geometry in the part's .scad so material is removed along the whole declared path (or correct the bore's start/end in bores.json)\nFix at the source -- extend the bore/pocket geometry so material is actually removed along the whole declared path. Do not shorten the declared 'end' just to make this pass; 'end' is the real seat position the bearing/shaft/fastener needs to reach.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 2,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_bore_reachability.py",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 5.0459389000002375,
+      "exit_code": 3,
+      "stdout": "FAIL:\n  - BLOCKED: 'axial' in ring.stl -- narrower than the declared diameter 10.4: a ray at radius 5.2 mm from the axis hits material before the seat -- Hint: extend the bore/pocket geometry in the part's .scad so material is removed along the whole declared path (or correct the bore's start/end in bores.json)\nFix at the source -- extend the bore/pocket geometry so material is actually removed along the whole declared path. Do not shorten the declared 'end' just to make this pass; 'end' is the real seat position the bearing/shaft/fastener needs to reach.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "defective",
+      "engine": "python",
+      "round": 2,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-bore-reachability",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 0.24436869999999544,
+      "exit_code": 0,
+      "stdout": "OK: 1 declared bore(s) clear along their full path.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 2,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_bore_reachability.py",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 4.500886300000275,
+      "exit_code": 0,
+      "stdout": "OK: 1 declared bore(s) clear along their full path.\n",
+      "stderr": "<USER_HOME>\\AppData\\Local\\OpenSCAD-Codex\\venv\\Lib\\site-packages\\trimesh\\triangles.py:302: RuntimeWarning: invalid value encountered in divide\n  center_mass = integrated[1:4] / volume\n",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "clean",
+      "engine": "python",
+      "round": 2,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_bore_reachability.py",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 3.0692324999999983,
+      "exit_code": 0,
+      "stdout": "OK: 1 declared bore(s) clear along their full path.\n",
+      "stderr": "<USER_HOME>\\AppData\\Local\\OpenSCAD-Codex\\venv\\Lib\\site-packages\\trimesh\\triangles.py:302: RuntimeWarning: invalid value encountered in divide\n  center_mass = integrated[1:4] / volume\n",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "clean",
+      "engine": "python",
+      "round": 3,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-bore-reachability",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 0.1557250999999269,
+      "exit_code": 0,
+      "stdout": "OK: 1 declared bore(s) clear along their full path.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 3,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_bore_reachability.py",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 3.7400382999999238,
+      "exit_code": 3,
+      "stdout": "FAIL:\n  - BLOCKED: 'axial' in ring.stl -- narrower than the declared diameter 10.4: a ray at radius 5.2 mm from the axis hits material before the seat -- Hint: extend the bore/pocket geometry in the part's .scad so material is removed along the whole declared path (or correct the bore's start/end in bores.json)\nFix at the source -- extend the bore/pocket geometry so material is actually removed along the whole declared path. Do not shorten the declared 'end' just to make this pass; 'end' is the real seat position the bearing/shaft/fastener needs to reach.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "defective",
+      "engine": "python",
+      "round": 3,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-bore-reachability",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 0.19431759999997666,
+      "exit_code": 3,
+      "stdout": "FAIL:\n  - BLOCKED: 'axial' in ring.stl -- narrower than the declared diameter 10.4: a ray at radius 5.2 mm from the axis hits material before the seat -- Hint: extend the bore/pocket geometry in the part's .scad so material is removed along the whole declared path (or correct the bore's start/end in bores.json)\nFix at the source -- extend the bore/pocket geometry so material is actually removed along the whole declared path. Do not shorten the declared 'end' just to make this pass; 'end' is the real seat position the bearing/shaft/fastener needs to reach.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 3,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-bore-reachability",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 0.21129049999990457,
+      "exit_code": 3,
+      "stdout": "FAIL:\n  - BLOCKED: 'axial' in ring.stl -- narrower than the declared diameter 10.4: a ray at radius 5.2 mm from the axis hits material before the seat -- Hint: extend the bore/pocket geometry in the part's .scad so material is removed along the whole declared path (or correct the bore's start/end in bores.json)\nFix at the source -- extend the bore/pocket geometry so material is actually removed along the whole declared path. Do not shorten the declared 'end' just to make this pass; 'end' is the real seat position the bearing/shaft/fastener needs to reach.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 4,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_bore_reachability.py",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 2.9665587999998024,
+      "exit_code": 3,
+      "stdout": "FAIL:\n  - BLOCKED: 'axial' in ring.stl -- narrower than the declared diameter 10.4: a ray at radius 5.2 mm from the axis hits material before the seat -- Hint: extend the bore/pocket geometry in the part's .scad so material is removed along the whole declared path (or correct the bore's start/end in bores.json)\nFix at the source -- extend the bore/pocket geometry so material is actually removed along the whole declared path. Do not shorten the declared 'end' just to make this pass; 'end' is the real seat position the bearing/shaft/fastener needs to reach.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "defective",
+      "engine": "python",
+      "round": 4,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-bore-reachability",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 0.15146969999977955,
+      "exit_code": 0,
+      "stdout": "OK: 1 declared bore(s) clear along their full path.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 4,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_bore_reachability.py",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 3.986208499999975,
+      "exit_code": 0,
+      "stdout": "OK: 1 declared bore(s) clear along their full path.\n",
+      "stderr": "<USER_HOME>\\AppData\\Local\\OpenSCAD-Codex\\venv\\Lib\\site-packages\\trimesh\\triangles.py:302: RuntimeWarning: invalid value encountered in divide\n  center_mass = integrated[1:4] / volume\n",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "clean",
+      "engine": "python",
+      "round": 4,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_bore_reachability.py",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 3.194228000000294,
+      "exit_code": 0,
+      "stdout": "OK: 1 declared bore(s) clear along their full path.\n",
+      "stderr": "<USER_HOME>\\AppData\\Local\\OpenSCAD-Codex\\venv\\Lib\\site-packages\\trimesh\\triangles.py:302: RuntimeWarning: invalid value encountered in divide\n  center_mass = integrated[1:4] / volume\n",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "clean",
+      "engine": "python",
+      "round": 5,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-bore-reachability",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 0.19852820000005522,
+      "exit_code": 0,
+      "stdout": "OK: 1 declared bore(s) clear along their full path.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 5,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\check_bore_reachability.py",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 2.7527611000000434,
+      "exit_code": 3,
+      "stdout": "FAIL:\n  - BLOCKED: 'axial' in ring.stl -- narrower than the declared diameter 10.4: a ray at radius 5.2 mm from the axis hits material before the seat -- Hint: extend the bore/pocket geometry in the part's .scad so material is removed along the whole declared path (or correct the bore's start/end in bores.json)\nFix at the source -- extend the bore/pocket geometry so material is actually removed along the whole declared path. Do not shorten the declared 'end' just to make this pass; 'end' is the real seat position the bearing/shaft/fastener needs to reach.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "defective",
+      "engine": "python",
+      "round": 5,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "check-bore-reachability",
+        "--bores",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\wrong-bores.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\ring.stl"
+      ],
+      "seconds": 0.143195999999989,
+      "exit_code": 3,
+      "stdout": "FAIL:\n  - BLOCKED: 'axial' in ring.stl -- narrower than the declared diameter 10.4: a ray at radius 5.2 mm from the axis hits material before the seat -- Hint: extend the bore/pocket geometry in the part's .scad so material is removed along the whole declared path (or correct the bore's start/end in bores.json)\nFix at the source -- extend the bore/pocket geometry so material is actually removed along the whole declared path. Do not shorten the declared 'end' just to make this pass; 'end' is the real seat position the bearing/shaft/fastener needs to reach.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "bore_reachability",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 5,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\motion_sweep.py",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-clear.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 4.16641699999991,
+      "exit_code": 0,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  gear periodicity refused: minimum clearance requires the full range\n  PASS  'near_stop': 40 positions, worst clearance 0.040 mm at t=0.00deg (rotor.stl <-> stop.stl)\n\nOK: no interference or clearance violation at any sampled position.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "clean",
+      "engine": "python",
+      "round": 1,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "motion-sweep",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-clear.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 0.31854159999966214,
+      "exit_code": 0,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  PASS  'near_stop': 40 positions, worst clearance 0.040 mm at t=0.00deg (rotor.stl <-> stop.stl)\n\nOK: no interference or clearance violation at any sampled position.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 1,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\motion_sweep.py",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-full.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 6.8690857000001415,
+      "exit_code": 3,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  gear periodicity refused: minimum clearance requires the full range\n  FAIL  'near_stop': 94 positions\n    interference at t = 170.0..190.0deg (16 positions), e.g. rotor.stl <-> stop.stl\n    clearance below 0.03 mm at t = 169.5..169.5deg (1 positions); tightest -1.000 mm at t=170.00deg\n    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion\n\nFix at the source -- centre distance, backlash, or a layout position. Do not widen min_clearance_mm to make this pass.\nSampling caveat: a clash narrower than the step can be missed; lower --step-deg before concluding a design is clear.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "defective",
+      "engine": "python",
+      "round": 1,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "motion-sweep",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-full.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 0.2747701000002962,
+      "exit_code": 3,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  FAIL  'near_stop': 94 positions\n    interference at t = 170..190deg (16 positions), e.g. rotor.stl <-> stop.stl\n    clearance below 0.03 mm at t = 169.5..169.5deg (1 positions); tightest -1.000 mm at t=170.00deg\n    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion\n\nFix at the source -- centre distance, backlash, or a layout position. Do not widen min_clearance_mm to make this pass.\nSampling caveat: a clash narrower than the step can be missed; lower --step-deg before concluding a design is clear.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 1,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "motion-sweep",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-full.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 0.3379928999997901,
+      "exit_code": 3,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  FAIL  'near_stop': 94 positions\n    interference at t = 170..190deg (16 positions), e.g. rotor.stl <-> stop.stl\n    clearance below 0.03 mm at t = 169.5..169.5deg (1 positions); tightest -1.000 mm at t=170.00deg\n    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion\n\nFix at the source -- centre distance, backlash, or a layout position. Do not widen min_clearance_mm to make this pass.\nSampling caveat: a clash narrower than the step can be missed; lower --step-deg before concluding a design is clear.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 2,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\motion_sweep.py",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-full.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 5.049325699999827,
+      "exit_code": 3,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  gear periodicity refused: minimum clearance requires the full range\n  FAIL  'near_stop': 94 positions\n    interference at t = 170.0..190.0deg (16 positions), e.g. rotor.stl <-> stop.stl\n    clearance below 0.03 mm at t = 169.5..169.5deg (1 positions); tightest -1.000 mm at t=170.00deg\n    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion\n\nFix at the source -- centre distance, backlash, or a layout position. Do not widen min_clearance_mm to make this pass.\nSampling caveat: a clash narrower than the step can be missed; lower --step-deg before concluding a design is clear.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "defective",
+      "engine": "python",
+      "round": 2,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "motion-sweep",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-clear.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 0.17466730000023745,
+      "exit_code": 0,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  PASS  'near_stop': 40 positions, worst clearance 0.040 mm at t=0.00deg (rotor.stl <-> stop.stl)\n\nOK: no interference or clearance violation at any sampled position.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 2,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\motion_sweep.py",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-clear.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 4.165202700000009,
+      "exit_code": 0,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  gear periodicity refused: minimum clearance requires the full range\n  PASS  'near_stop': 40 positions, worst clearance 0.040 mm at t=0.00deg (rotor.stl <-> stop.stl)\n\nOK: no interference or clearance violation at any sampled position.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "clean",
+      "engine": "python",
+      "round": 2,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\motion_sweep.py",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-clear.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 3.018601799999942,
+      "exit_code": 0,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  gear periodicity refused: minimum clearance requires the full range\n  PASS  'near_stop': 40 positions, worst clearance 0.040 mm at t=0.00deg (rotor.stl <-> stop.stl)\n\nOK: no interference or clearance violation at any sampled position.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "clean",
+      "engine": "python",
+      "round": 3,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "motion-sweep",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-clear.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 0.22427949999973862,
+      "exit_code": 0,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  PASS  'near_stop': 40 positions, worst clearance 0.040 mm at t=0.00deg (rotor.stl <-> stop.stl)\n\nOK: no interference or clearance violation at any sampled position.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 3,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\motion_sweep.py",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-full.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 4.408036899999843,
+      "exit_code": 3,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  gear periodicity refused: minimum clearance requires the full range\n  FAIL  'near_stop': 94 positions\n    interference at t = 170.0..190.0deg (16 positions), e.g. rotor.stl <-> stop.stl\n    clearance below 0.03 mm at t = 169.5..169.5deg (1 positions); tightest -1.000 mm at t=170.00deg\n    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion\n\nFix at the source -- centre distance, backlash, or a layout position. Do not widen min_clearance_mm to make this pass.\nSampling caveat: a clash narrower than the step can be missed; lower --step-deg before concluding a design is clear.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "defective",
+      "engine": "python",
+      "round": 3,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "motion-sweep",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-full.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 0.6407415000003311,
+      "exit_code": 3,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  FAIL  'near_stop': 94 positions\n    interference at t = 170..190deg (16 positions), e.g. rotor.stl <-> stop.stl\n    clearance below 0.03 mm at t = 169.5..169.5deg (1 positions); tightest -1.000 mm at t=170.00deg\n    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion\n\nFix at the source -- centre distance, backlash, or a layout position. Do not widen min_clearance_mm to make this pass.\nSampling caveat: a clash narrower than the step can be missed; lower --step-deg before concluding a design is clear.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 3,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "motion-sweep",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-full.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 0.7254689000001235,
+      "exit_code": 3,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  FAIL  'near_stop': 94 positions\n    interference at t = 170..190deg (16 positions), e.g. rotor.stl <-> stop.stl\n    clearance below 0.03 mm at t = 169.5..169.5deg (1 positions); tightest -1.000 mm at t=170.00deg\n    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion\n\nFix at the source -- centre distance, backlash, or a layout position. Do not widen min_clearance_mm to make this pass.\nSampling caveat: a clash narrower than the step can be missed; lower --step-deg before concluding a design is clear.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 4,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\motion_sweep.py",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-full.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 6.565393399999721,
+      "exit_code": 3,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  gear periodicity refused: minimum clearance requires the full range\n  FAIL  'near_stop': 94 positions\n    interference at t = 170.0..190.0deg (16 positions), e.g. rotor.stl <-> stop.stl\n    clearance below 0.03 mm at t = 169.5..169.5deg (1 positions); tightest -1.000 mm at t=170.00deg\n    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion\n\nFix at the source -- centre distance, backlash, or a layout position. Do not widen min_clearance_mm to make this pass.\nSampling caveat: a clash narrower than the step can be missed; lower --step-deg before concluding a design is clear.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "defective",
+      "engine": "python",
+      "round": 4,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "motion-sweep",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-clear.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 0.29020040000023073,
+      "exit_code": 0,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  PASS  'near_stop': 40 positions, worst clearance 0.040 mm at t=0.00deg (rotor.stl <-> stop.stl)\n\nOK: no interference or clearance violation at any sampled position.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 4,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\motion_sweep.py",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-clear.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 3.3161403999997674,
+      "exit_code": 0,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  gear periodicity refused: minimum clearance requires the full range\n  PASS  'near_stop': 40 positions, worst clearance 0.040 mm at t=0.00deg (rotor.stl <-> stop.stl)\n\nOK: no interference or clearance violation at any sampled position.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "clean",
+      "engine": "python",
+      "round": 4,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\motion_sweep.py",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-clear.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 3.1598539000001438,
+      "exit_code": 0,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  gear periodicity refused: minimum clearance requires the full range\n  PASS  'near_stop': 40 positions, worst clearance 0.040 mm at t=0.00deg (rotor.stl <-> stop.stl)\n\nOK: no interference or clearance violation at any sampled position.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "clean",
+      "engine": "python",
+      "round": 5,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "motion-sweep",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-clear.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 0.22521030000007158,
+      "exit_code": 0,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  PASS  'near_stop': 40 positions, worst clearance 0.040 mm at t=0.00deg (rotor.stl <-> stop.stl)\n\nOK: no interference or clearance violation at any sampled position.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "clean",
+      "engine": "rust",
+      "round": 5,
+      "expected_exit_code": 0,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe",
+        "<TEMP>\\scad-pinned-oracle\\benchmark-upstream-3fa5f1f\\scad-modeler\\scripts\\motion_sweep.py",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-full.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 6.309227100000044,
+      "exit_code": 3,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  gear periodicity refused: minimum clearance requires the full range\n  FAIL  'near_stop': 94 positions\n    interference at t = 170.0..190.0deg (16 positions), e.g. rotor.stl <-> stop.stl\n    clearance below 0.03 mm at t = 169.5..169.5deg (1 positions); tightest -1.000 mm at t=170.00deg\n    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion\n\nFix at the source -- centre distance, backlash, or a layout position. Do not widen min_clearance_mm to make this pass.\nSampling caveat: a clash narrower than the step can be missed; lower --step-deg before concluding a design is clear.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "defective",
+      "engine": "python",
+      "round": 5,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    },
+    {
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "motion-sweep",
+        "--joints",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\motion-full.json",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\rotor.stl",
+        "<WORKSPACE>\\deliverables\\scad-rust-parity-benchmark\\fixtures\\stop.stl"
+      ],
+      "seconds": 0.36616010000034294,
+      "exit_code": 3,
+      "stdout": "NOTE: no \"static\" list in the joints file -- parts not named by a driver are treated as static without a check (declare \"static\" to enforce assignment).\nSweeping 1 motion(s) over 2 parts:\n  FAIL  'near_stop': 94 positions\n    interference at t = 170..190deg (16 positions), e.g. rotor.stl <-> stop.stl\n    clearance below 0.03 mm at t = 169.5..169.5deg (1 positions); tightest -1.000 mm at t=170.00deg\n    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion\n\nFix at the source -- centre distance, backlash, or a layout position. Do not widen min_clearance_mm to make this pass.\nSampling caveat: a clash narrower than the step can be missed; lower --step-deg before concluding a design is clear.\n",
+      "stderr": "",
+      "timed_out": false,
+      "case": "motion_sweep",
+      "variant": "defective",
+      "engine": "rust",
+      "round": 5,
+      "expected_exit_code": 3,
+      "verdict_match": true
+    }
+  ]
+}

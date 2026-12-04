@@ -1,7 +1,22 @@
 # scad-rust
 
-A Rust migration of the OpenSCAD assembly validation skill. The skill is in
-`scad-modeler/SKILL.md` and registers as `scad-rust`.
+A Rust migration of the OpenSCAD assembly validation skill. The assembly skill
+is in `scad-modeler/SKILL.md` and registers as `scad-modeler`.
+
+## Install the skill suite
+
+The suite includes `openscad-cad`, `scad-modeler`, and `openscad-organic`.
+Extract the native release for your platform and use the included executable
+when installing the skills from this checkout.
+
+```sh
+bash install.sh --bin /path/to/bin/scad-check --target "$HOME/.claude/skills"
+```
+
+Supported platforms are Linux and macOS. The installer
+preserves existing skill directories by default. It copies shared references
+alongside the skills. Add the installed `scad-modeler/bin` directory to PATH
+for direct commands from arbitrary projects.
 
 ## Validation workflow
 
@@ -14,7 +29,25 @@ the shared modeling workflow.
 
 ## Build and validate
 
-Build the release binary with the Rust toolchain defined in the workspace.
+Install Rust 1.98 or newer with Cargo and a native C/C++ toolchain.
+`manifold-csg-sys` uses Git and CMake to build Manifold from source. Keep
+`git`, `cmake`, and the compiler on `PATH`. The initial build needs network
+access to fetch Rust dependencies and the Manifold source.
+
+On Ubuntu or Debian, install the compiler and Make with `build-essential`.
+
+```sh
+sudo apt-get update
+sudo apt-get install build-essential cmake git
+```
+
+On macOS, install the Xcode Command Line Tools and use Homebrew for CMake.
+
+```sh
+xcode-select --install
+brew install cmake
+```
+
 Use an OpenSCAD CLI with the Manifold backend. Set `OPENSCAD` to its executable
 path if OpenSCAD is outside `PATH`. The validation commands require no Python
 interpreter.
@@ -29,25 +62,46 @@ scad-check check-rules --project-dir .
 scad-check validate parts/example.scad
 ```
 
-## Install a Windows x64 release
+## Install a Linux x64 release
 
-Save the Windows archive and its `.sha256` file in the same folder. Run the
-installer from PowerShell. It verifies the archive and returns the path to the
-installed executable under `%LOCALAPPDATA%\scad-check`.
-
-```powershell
-$scadCheck = & .\scad-modeler\rust\install-windows.ps1 -Archive .\scad-check-0.1.0-windows-x64.tar.gz
-& $scadCheck --version
-& $scadCheck validate --project-dir C:\path\to\cad-project --all
-```
-
-Windows validation uses a temporary ASCII alias for a Unicode project folder.
-With OpenSCAD 2026.06.04, use ASCII path components in the `use` and `include`
-directives inside that project.
-
-Keep the archive directory layout when extracting a Linux release and run
+The 0.2.0 x64 archive requires glibc 2.38 or newer and the system C++ runtime.
+Keep the archive directory layout when extracting the release and run
 `bin/scad-check` from that layout. For static FEA and modal analysis, make
 the Gmsh CLI available on `PATH` or set `GMSH` to its executable path.
+
+```sh
+sha256sum -c scad-check-0.2.0-linux-x64.tar.gz.sha256
+tar -xzf scad-check-0.2.0-linux-x64.tar.gz
+./scad-check-0.2.0-linux-x64/bin/scad-check --version
+```
+
+## Generate a portable GenKit project
+
+Use the requirements schema under `scad-modeler/gen/schema.json`. The
+generator places the required SCAD kit sources beside the generated model so
+the output directory can be moved as a unit.
+
+```sh
+scad-check emit-part requirements.json --check
+scad-check emit-part requirements.json --output project/part.scad
+```
+
+For `kind: "box_with_lid"`, use `--output project/assembly.scad` to generate
+the assembly, its two parts, and the corresponding joint and behavior
+declarations.
+
+## Drawing dimensions
+
+The drawing checker uses millimetres for mesh measurements and stack-up
+links. Set `"units": "in"` at the top level of `drawing.json` to display
+decimal inches in SVG and DXF. Drawing geometry remains in millimetres.
+With `"hole_dims": "ordinate"` on a part, grouped coordinates share a
+label and draw extension lines from their hole centres.
+Run `scad-check check-drawing` from the project directory. When running it
+from elsewhere, pass the drawing and build paths explicitly with `--drawing`
+and `--build-dir`.
+
+## STEP geometry
 
 Import closed STEP solids defined in millimetres with planar or cylindrical
 faces for mesh-based checks. For multi-solid imports, the solids' axis-aligned

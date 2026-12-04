@@ -13,21 +13,20 @@ pose**.
 
 ```bash
 cd scad-modeler/examples/gear_reduction
-bash ../../scripts/validate_scad.sh --all
+scad-check validate --all
 ```
 
-Expected: every part renders as one connected body, both declared 5mm bores
-measure correctly, the declared gear-mesh contact is checked against a real
-measured penetration depth (not a guess — see the comment in `joints.json`),
-and `motion_sweep.py` sweeps the full 360° rotation and confirms no
-unexpected interference anywhere in the cycle. Both parts declare their size and
+Each part renders as one connected body, both 5 mm bores measure correctly,
+and the centre-distance check agrees with BOSL2 at 38.845 mm. The motion
+sweep covers the full turn and finds 0.139 mm of minimum clearance across
+202 sampled positions. Both parts declare their size and
 through-holes, so `dimensions`, `topology` and `declarations` PASS. Exit code 0, ending in
 `All executed checks passed (...)`.
 
 Then, before treating it as done:
 
 ```bash
-python3 ../../scripts/check_rules.py --project-dir .
+scad-check check-rules --project-dir .
 ```
 
 ## What this demonstrates
@@ -49,16 +48,12 @@ python3 ../../scripts/check_rules.py --project-dir .
   gear module positioned through a plain (non-BOSL2-aware) `at()` can't
   otherwise see — read the comment at the top of the file for the full
   explanation.
-- **`joints.json`** — a declared `gear_mesh` contact whose
-  `expected_interference_mm` range and `multi_region_ok: true` flag were
-  both set from an *actual measurement* of this exact gear pair (see the
-  comment in the file), not guessed: real involute teeth interpenetrate
-  more deeply than a simple press-fit backlash range, and a standard
-  involute pair's contact ratio means more than one tooth pair is
-  legitimately in contact at once.
+- **`joints.json`** declares a module 1 gear mesh for the centre-distance
+  check. BOSL2 applies a profile shift to the 11-tooth pinion. The example
+  uses the resulting 38.8453 mm spacing and tooth phase from `params.scad`.
 - **The full validation chain** — connectivity, bore measurement,
   declared-contact penetration depth, multi-region contact detection, and
-  a full motion sweep, all wired into one `validate_scad.sh --all` call.
+  a full motion sweep, all wired into one `scad-check validate --all` call.
 
 ## What this deliberately skips
 

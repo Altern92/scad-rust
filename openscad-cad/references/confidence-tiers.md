@@ -109,16 +109,18 @@ right (meshing external gears turn opposite ways — a wrong sign sweeps a
 mechanism that does not exist), and the declared range must actually cover the
 motion the part will see in use.
 
-## Out of scope entirely — not a tier
+## Digital validation and physical calibration
 
-**Assembly sequence.** Whether a physical insertion path exists is unchecked. A
-mechanism can pass Tier 5 and still be impossible to put together.
+Report digital geometry and motion results alongside the calibration status
+of the machine and material. A passing digital clearance or sweep establishes
+the result for the evaluated geometry and tolerances.
 
-**Load, stress and stiffness.** No material data, so no calculation. A polymer
-gear rating without material properties is arithmetic dressed as engineering,
-and printed parts are anisotropic in a way generic values do not capture. If a
-task needs this, say the skills stop at geometry and name what is unverified —
-do not produce numbers that imply more.
+The assembly sequence check tests straight translations at the declared pose.
+Report the tested paths and poses. The analytical strength checks and optional
+linear static FEA evaluate declared loads, boundary conditions, and material
+properties under the applicable model assumptions. Report measured, skipped,
+and inconclusive results. Physical fit, strength, and stiffness require
+independent physical tests.
 
 ---
 

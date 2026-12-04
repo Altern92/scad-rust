@@ -1,5 +1,5 @@
 use scad_core::{ExitMap, Outcome, Verdict};
-use scad_mesh::{Containment, Point};
+use scad_mesh::{Containment, Mesh, Point};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -22,6 +22,7 @@ struct Attachment {
     point: Point,
     feature: String,
     min_material: Option<f64>,
+    tolerance: f64,
 }
 
 fn number(value: &Value) -> Option<f64> {
@@ -106,12 +107,18 @@ fn read_attachments(path: &Path) -> Result<Vec<Attachment>, String> {
                 .get("min_material_mm")
                 .and_then(number)
                 .filter(|value| *value != 0.0);
+            let tolerance = fields
+                .get("tol_mm")
+                .and_then(number)
+                .filter(|value| value.is_finite() && *value != 0.0)
+                .unwrap_or_else(|| min_material.unwrap_or(0.0).max(5.0));
             Ok(Attachment {
                 name,
                 part,
                 point,
                 feature,
                 min_material,
+                tolerance,
             })
         })
         .collect()
@@ -132,6 +139,65 @@ fn solid_ring(mesh: &Containment, [x, y, z]: Point, radius: f64) -> usize {
         .count()
 }
 
+fn is_locally_plain(mesh: &Containment, point: Point, tolerance: f64) -> bool {
+    const GRID: usize = 11;
+    let coordinates = |index: usize| [index / (GRID * GRID), index / GRID % GRID, index % GRID];
+    let mut bounds = [(GRID, 0); 3];
+    let mut solid = [false; GRID * GRID * GRID];
+    for (index, present) in solid.iter_mut().enumerate() {
+        let location = coordinates(index);
+        let sample = std::array::from_fn(|axis| {
+            point[axis] + (location[axis] as f64 / 5.0 - 1.0) * tolerance + 0.0137
+        });
+        *present = mesh.contains(sample);
+        if *present {
+            for (bound, coordinate) in bounds.iter_mut().zip(location) {
+                *bound = (bound.0.min(coordinate), bound.1.max(coordinate));
+            }
+        }
+    }
+    bounds[0].0 < GRID
+        && solid.iter().enumerate().all(|(index, present)| {
+            *present
+                || coordinates(index)
+                    .into_iter()
+                    .zip(bounds)
+                    .any(|(i, (lo, hi))| i < lo || i > hi)
+        })
+}
+
+// A plain cuboid remains a plain cuboid after rotation, even though its axis
+// aligned bounding box is larger than its volume. Identify the six planar
+// faces by their three unoriented normal directions.
+fn is_plain_box(mesh: &Mesh) -> bool {
+    let mut directions: Vec<Point> = Vec::new();
+    for face in &mesh.faces {
+        let [a, b, c] = face.map(|index| mesh.vertices[index as usize]);
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let mut n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let length = n.iter().map(|value| value * value).sum::<f64>().sqrt();
+        if !length.is_finite() || length <= 1.0e-12 {
+            continue;
+        }
+        n = n.map(|value| value / length);
+        if !directions
+            .iter()
+            .any(|old| old.iter().zip(n).map(|(a, b)| a * b).sum::<f64>().abs() > 1.0 - 1.0e-6)
+        {
+            directions.push(n);
+            if directions.len() > 3 {
+                return false;
+            }
+        }
+    }
+    directions.len() == 3 && mesh.topology().is_watertight
+}
+
 fn usage(message: String, lines: Vec<String>) -> Outcome {
     Outcome::new(Verdict::Usage(message.clone()), lines).with_stderr(vec![message])
 }
@@ -140,7 +206,11 @@ pub fn run(attachments: &Path, stls: &[PathBuf]) -> Outcome {
     run_with_assets(attachments, stls, None)
 }
 
-pub(crate) fn run_with_assets(attachments: &Path, stls: &[PathBuf], assets: Option<&crate::mesh_assets::MeshAssets>) -> Outcome {
+pub(crate) fn run_with_assets(
+    attachments: &Path,
+    stls: &[PathBuf],
+    assets: Option<&crate::mesh_assets::MeshAssets>,
+) -> Outcome {
     let entries = match read_attachments(attachments) {
         Ok(entries) => entries,
         Err(error) => return usage(error, vec![]),
@@ -157,7 +227,12 @@ pub(crate) fn run_with_assets(attachments: &Path, stls: &[PathBuf], assets: Opti
         } else {
             decoded = match scad_mesh::load(path) {
                 Ok(mesh) => mesh,
-                Err(error) => return usage(format!("ERROR: cannot load mesh {}: {error}", path.display()), vec![]),
+                Err(error) => {
+                    return usage(
+                        format!("ERROR: cannot load mesh {}: {error}", path.display()),
+                        vec![],
+                    );
+                }
             };
             &decoded
         };
@@ -178,7 +253,7 @@ pub(crate) fn run_with_assets(attachments: &Path, stls: &[PathBuf], assets: Opti
         let metrics = mesh.metrics();
         let bare = metrics.bounds.and_then(|[low, high]| {
             let bbox: f64 = low.into_iter().zip(high).map(|(a, b)| b - a).product();
-            (mesh.topology().is_volume && metrics.volume >= 0.995 * bbox)
+            (mesh.topology().is_volume && (metrics.volume >= 0.995 * bbox || is_plain_box(mesh)))
                 .then_some((metrics.volume, bbox))
         });
         meshes.insert(name, (index, bare));
@@ -239,20 +314,33 @@ pub(crate) fn run_with_assets(attachments: &Path, stls: &[PathBuf], assets: Opti
         if let Some((volume, bbox)) = bare {
             detail.push_str(&format!("; but {name} is a bare block ({volume:.0} of {bbox:.0} mm3 bounding box): no boss, hole or flange anywhere -- Hint: model the attachment feature the fastener goes through"));
         }
+        let no_feature =
+            inside && bare.is_none() && is_locally_plain(index, entry.point, entry.tolerance);
+        if no_feature {
+            let tolerance = crate::scad_render::significant(entry.tolerance, 6);
+            detail.push_str(&format!("; but only plain block material within {tolerance} mm of the point: no boss, hole or flange there (the part's feature is elsewhere) -- Hint: move the declared point onto the feature, model the feature at the point, or raise tol_mm if the feature is larger than that"));
+        }
+        let too_thin = ring.is_some_and(|solid| solid < 9);
         let point = format!("{:?}", entry.point);
         let status = if !inside {
             failures.push(format!("  - {} ({name}): no material at {point} -- the attachment feature is missing, was removed, or has drifted. A fastener cannot go through air.", entry.name));
             "FAIL"
-        } else if bare.is_some() || ring.is_some_and(|solid| solid < 9) {
-            let solid = ring.map_or_else(|| "None".to_owned(), |count| count.to_string());
+        } else if too_thin {
+            let solid = ring.unwrap_or_default();
             failures.push(format!("  - {} ({name}): material at {point} is too thin (ring only {solid} solid samples) -- likely a sliver, not a usable boss.", entry.name));
+            "FAIL"
+        } else if bare.is_some() || no_feature {
+            failures.push(format!(
+                "  - {} ({name}): material at {point} but no attachment feature there (see above).",
+                entry.name
+            ));
             "FAIL"
         } else {
             "PASS"
         };
         let hint = if !inside {
             " -- Hint: model the missing feature in the part, or correct the declared point in attachments.json (wrong coordinate system?)"
-        } else if status == "FAIL" {
+        } else if too_thin {
             " -- Hint: thicken the boss around the point, or lower min_material in attachments.json if the smaller ring is really enough"
         } else {
             ""
@@ -283,7 +371,8 @@ pub(crate) fn run_with_assets(attachments: &Path, stls: &[PathBuf], assets: Opti
 
 #[cfg(test)]
 mod tests {
-    use super::{EXIT_MAP, run};
+    use super::{EXIT_MAP, is_plain_box, run};
+    use scad_mesh::Mesh;
     use std::path::Path;
 
     #[test]
@@ -291,5 +380,41 @@ mod tests {
         let output = run(Path::new("unavailable/attachments.json"), &[]);
         assert_eq!(EXIT_MAP.code_for(&output.verdict), 4);
         assert!(output.stderr_lines[0].contains("cannot read attachments file"));
+    }
+
+    #[test]
+    fn rotated_plain_slab_is_still_classified_as_a_plain_box() {
+        let corners = [
+            [-2.0, -1.0, -0.5],
+            [2.0, -1.0, -0.5],
+            [2.0, 1.0, -0.5],
+            [-2.0, 1.0, -0.5],
+            [-2.0, -1.0, 0.5],
+            [2.0, -1.0, 0.5],
+            [2.0, 1.0, 0.5],
+            [-2.0, 1.0, 0.5],
+        ];
+        let vertices = corners
+            .into_iter()
+            .map(|[x, y, z]| {
+                let a = std::f64::consts::FRAC_PI_4;
+                [x * a.cos() - y * a.sin(), x * a.sin() + y * a.cos(), z]
+            })
+            .collect();
+        let faces = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        assert!(is_plain_box(&Mesh { vertices, faces }));
     }
 }

@@ -498,9 +498,7 @@ mod tests {
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
-            let n = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
+            let n = scad_core::unique_suffix();
             let p =
                 std::env::temp_dir().join(format!("scad-joint-graph-{}-{n}", std::process::id()));
             assert!(fs::create_dir_all(p.join("parts")).is_ok());

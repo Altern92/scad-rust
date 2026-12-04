@@ -105,6 +105,7 @@ struct Part {
 }
 
 impl Part {
+    #[allow(clippy::cast_possible_truncation)]
     fn build(mesh: Mesh, clearance: f64) -> Result<Self, String> {
         let bounds = mesh.metrics().bounds.ok_or("empty")?;
         let surface = QueryMesh::new(&mesh).map_err(|error| error.to_string())?;
@@ -283,6 +284,7 @@ enum SearchError {
 }
 
 impl Search<'_> {
+    #[allow(clippy::cast_possible_truncation)]
     fn can_leave(
         &self,
         moving: &str,

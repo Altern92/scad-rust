@@ -1,0 +1,51 @@
+{
+  "scope": "one fixed 20 x 20 x 8 mm SCAD coupon, native Windows CLI, fresh build directory per trial, three pairs with alternating order, no agent generation",
+  "binary_sha256": "0c7dbe95d5b1c44556c2225b6cc964ae6cb1bf8ba5b790cf1c9c5a1046ed8d32",
+  "scad": "// EXPECTED_BBOX: [20, 20, 8]\n// EXPECTED_THROUGH_HOLES: 1\n// EXPECTED_HOLE: [10, 10, 4, \"Z\", 8]\n// NO_JOINT: independent coupon\n// NO_RETENTION: independent coupon\ndifference() {\n    cube([20, 20, 8]);\n    translate([10, 10, -1]) cylinder(d=8, h=10, $fn=96);\n}\n",
+  "samples": {
+    "single": [
+      {
+        "trial": 1,
+        "seconds": 0.7705657000005885,
+        "exit": 0,
+        "coverage": "COVERAGE: 7 passed, 0 failed, 10 not-applicable, 0 inconclusive, 0 advisory (17 checks reported, single-part mode)."
+      },
+      {
+        "trial": 2,
+        "seconds": 0.6438741000001755,
+        "exit": 0,
+        "coverage": "COVERAGE: 7 passed, 0 failed, 10 not-applicable, 0 inconclusive, 0 advisory (17 checks reported, single-part mode)."
+      },
+      {
+        "trial": 3,
+        "seconds": 0.5980825999995432,
+        "exit": 0,
+        "coverage": "COVERAGE: 7 passed, 0 failed, 10 not-applicable, 0 inconclusive, 0 advisory (17 checks reported, single-part mode)."
+      }
+    ],
+    "all": [
+      {
+        "trial": 1,
+        "seconds": 0.5952863000002253,
+        "exit": 0,
+        "coverage": "COVERAGE: 8 passed, 0 failed, 25 not-applicable, 0 inconclusive, 1 advisory (34 checks reported)."
+      },
+      {
+        "trial": 2,
+        "seconds": 0.6070841000000655,
+        "exit": 0,
+        "coverage": "COVERAGE: 8 passed, 0 failed, 25 not-applicable, 0 inconclusive, 1 advisory (34 checks reported)."
+      },
+      {
+        "trial": 3,
+        "seconds": 0.6135216000002401,
+        "exit": 0,
+        "coverage": "COVERAGE: 8 passed, 0 failed, 25 not-applicable, 0 inconclusive, 1 advisory (34 checks reported)."
+      }
+    ]
+  },
+  "medians_seconds": {
+    "single": 0.6438741000001755,
+    "all": 0.6070841000000655
+  }
+}

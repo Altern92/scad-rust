@@ -1,0 +1,10 @@
+{
+  "name": "scad-rust",
+  "description": "Native Rust tools for OpenSCAD authoring and validation.",
+  "owner": { "name": "OpenSCAD CAD Skills" },
+  "plugins": [{
+    "name": "scad-rust",
+    "description": "Rust-powered OpenSCAD validation with three focused skills.",
+    "source": "./"
+  }]
+}

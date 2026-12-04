@@ -1,0 +1,196 @@
+{
+  "schema_version": 1,
+  "created_utc": "2026-12-03T06:53:58.009759+00:00",
+  "platform": "win32",
+  "python": "3.12.14 (main, Sep  1 2026, 14:17:39) [MSC v.1944 64 bit (AMD64)]",
+  "scripts": "<USER_HOME>\\.codex\\skills\\scad-modeler\\scripts",
+  "rust_exe": "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+  "rounds": 2,
+  "executed": true,
+  "records": [
+    {
+      "case": "clean",
+      "round": 1,
+      "phase": "cold",
+      "tool": "bash",
+      "order": [
+        "bash",
+        "rust"
+      ],
+      "command": [
+        "<SYSTEM>\\Git\\bin\\bash.exe",
+        "<USER_HOME>\\.codex\\skills\\scad-modeler\\scripts\\validate_scad.sh",
+        "--all"
+      ],
+      "cwd": "<TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r1\\bash\\project",
+      "started_utc": "2026-12-03T06:48:23.818397+00:00",
+      "elapsed_seconds": 105.6608425999998,
+      "exit_code": 0,
+      "stdout": "ENV python=<USER_HOME>\\AppData\\Local\\OpenSCAD-Codex\\venv\\Scripts\\python.exe\nCHECK_RESULT env=PASS\nOpenSCAD version 2026.06.04\nCHECK_RESULT analytic_bounds=SKIP\nCHECK_RESULT margin_provenance=SKIP\nOK: no use_param() declarations found -- nothing to check (opt-in, see SKILL.md \u00a72).\nCHECK_RESULT param_context=PASS\nPASS: scad_lint, 1 file(s), no computed-default or rounded-standard findings\nCHECK_RESULT scad_lint=PASS\nCHECK_RESULT assumptions=SKIP\nCHECK_RESULT service_envelope=SKIP\nCHECK_RESULT plan=SKIP\nSKIP: acceptance, no acceptance.json\nCHECK_RESULT acceptance=SKIP\nSKIP: 1 limit(s) not locked: no limits.lock. Show the user the limits (check_limits.py check lists them) and run approve --quote with their words.\nCHECK_RESULT limits=SKIP\n--- Validating parts/benchmark.scad -> build/benchmark.stl ---\nOK: 176K\nOK: benchmark.stl is 1 connected body (expected 1).\nOK: benchmark.stl bbox [30.000, 30.000, 8.000] within [0.0161, 0.0161, 0.0050] mm (tessellation bound, $fn=96 $fa=12 $fs=2 (parsed from benchmark.scad (or its includes)); facets/axis [96, 96, 96], floor 0.005 mm)\n  OK: \u00d818 on Z at (0, 0, 4) [benchmark.scad:3] -- across-flats 17.990 mm (across corners 18.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\nPASS: topology, 1 through-hole(s) (chi=0, components=1)\nCHECK_RESULT render=PASS\nCHECK_RESULT connectivity=PASS\nSKIP: joints, 1 printable part(s) -- a joint graph needs 2+\nCHECK_RESULT joints=SKIP\nCHECK_RESULT behavior=SKIP\n  -> no behavior.json: nothing checks that the assembled parts and purchased parts really touch, move without collision and stand. Copy templates/behavior.json to the project root.\nCHECK_RESULT bore_reachability=SKIP\nCHECK_RESULT attachment=SKIP\nCHECK_RESULT subfeature_overlap=SKIP\n  -> no part declares '// SUBFEATURES: a, b, c' (2+ names), so no sub-feature was compared. Add the line and give each name its own module; see templates/part_template.scad. Until then an overlap inside one part's own union() is invisible to every other check.\nCHECK_RESULT mechanics=SKIP\nCHECK_RESULT fasteners=SKIP\nSTRENGTH: nothing declared (no fasteners with \"insert\", no loads.json)\nCHECK_RESULT strength=SKIP\nSKIP stackup: no stackup.json (no tolerance chain declared)\nCHECK_RESULT stackup=SKIP\nSKIP metal: no metal_loads.json (no fatigue, bolted joint or weld case declared)\nCHECK_RESULT metal=SKIP\nSKIP relations: no relations.json (no relation between parts declared)\nCHECK_RESULT relations=SKIP\nSKIP dfm: no dfm.json (no metal process declared)\nCHECK_RESULT dfm=SKIP\nCHECK_RESULT step=SKIP\nCHECK_RESULT dimensions=PASS\nCHECK_RESULT features=PASS\nCHECK_RESULT topology=PASS\nCHECK_RESULT sensitivity=SKIP\nCHECK_RESULT proportions=SKIP\nCHECK_RESULT silhouette=SKIP\nCHECK_RESULT printability=ADVISORY\nCHECK_RESULT intake=SKIP\nCHECK_RESULT dependencies=SKIP\nCHECK_RESULT declarations=PASS\nCOVERAGE: 8 passed, 0 failed, 25 not-applicable, 0 inconclusive, 1 advisory (34 checks reported).\n  25 check(s) did not apply to this project -- each names the declaration or file it needs.\nrender: 0 of 1 renders reused from cache (SCAD_NO_CACHE=1 renders all)\nchecks: 0 of 4 per-part verdicts reused from cache (SCAD_NO_CACHE=1 reruns all)\n\nNEXT: <USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe <USER_HOME>/.codex/skills/scad-modeler/scripts/check_rules.py --project-dir .\n      This re-runs the pipeline above and reports every rule's verdict (including\n      MANUAL ones you must self-assess). It is not optional: a result nobody\n      re-ran is a result nobody checked.\nAll executed checks passed (8 passed, 25 not-applicable, 1 advisory).\n",
+      "stderr": "",
+      "finished_utc": "2026-12-03T06:50:09.478956+00:00"
+    },
+    {
+      "case": "clean",
+      "round": 1,
+      "phase": "cold",
+      "tool": "rust",
+      "order": [
+        "bash",
+        "rust"
+      ],
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "validate",
+        "--all",
+        "--project-dir",
+        "<TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r1\\rust\\project"
+      ],
+      "cwd": "<TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r1\\rust\\project",
+      "started_utc": "2026-12-03T06:50:09.535164+00:00",
+      "elapsed_seconds": 1.488258599999881,
+      "exit_code": 0,
+      "stdout": "ENV rust=<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe\nCHECK_RESULT env=PASS\nOpenSCAD version 2026.06.04\nCHECK_RESULT analytic_bounds=SKIP\n  -> no params.scad\nCHECK_RESULT margin_provenance=SKIP\n  -> no params.scad\nOK: no use_param() declarations found -- nothing to check (opt-in, see SKILL.md \u00a72).\nCHECK_RESULT param_context=PASS\nPASS: scad_lint, 1 file(s), no computed-default or rounded-standard findings\nCHECK_RESULT scad_lint=PASS\nCHECK_RESULT assumptions=SKIP\n  -> no calculations.md\nCHECK_RESULT service_envelope=SKIP\n  -> no service_envelope.md\nCHECK_RESULT plan=SKIP\n  -> no plan.md\nSKIP: acceptance, no acceptance.json\nCHECK_RESULT acceptance=SKIP\nSKIP: 1 limit(s) not locked: no limits.lock. Show the user the limits (check_limits.py check lists them) and run approve --quote with their words.\nCHECK_RESULT limits=SKIP\n--- Validating <TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r1\\rust\\project\\parts\\benchmark.scad -> <TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r1\\rust\\project\\build\\benchmark.stl ---\nOK: benchmark.stl is 1 connected body (expected 1).\nOK: benchmark.stl bbox [30.000, 30.000, 8.000] within [0.0161, 0.0161, 0.0050] mm (tessellation bound, $fn=96 $fa=12 $fs=2 (parsed from benchmark.scad (or its includes)); facets/axis [96, 96, 96], floor 0.005 mm)\n  OK: \u00d818 on Z at (0, 0, 4) [benchmark.scad:3] -- across-flats 17.990 mm (across corners 18.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\nPASS: topology, 1 through-hole(s) (chi=0, components=1)\nCHECK_RESULT render=PASS\nCHECK_RESULT connectivity=PASS\nSKIP: joints, 1 printable part(s) -- a joint graph needs 2+\nCHECK_RESULT joints=SKIP\nCHECK_RESULT behavior=SKIP\n  -> no behavior.json\nCHECK_RESULT bore_reachability=SKIP\n  -> no bores.json\nCHECK_RESULT attachment=SKIP\n  -> no attachments.json\nCHECK_RESULT subfeature_overlap=SKIP\nCHECK_RESULT mechanics=SKIP\n  -> no motion declared\nCHECK_RESULT fasteners=SKIP\n  -> no fasteners.json\nSTRENGTH: nothing declared (no fasteners with \"insert\", no loads.json)\nCHECK_RESULT strength=SKIP\nSKIP stackup: no stackup.json (no tolerance chain declared)\nCHECK_RESULT stackup=SKIP\nSKIP metal: no metal_loads.json (no fatigue, bolted joint or weld case declared)\nCHECK_RESULT metal=SKIP\nSKIP dfm: no dfm.json (no metal process declared)\nCHECK_RESULT dfm=SKIP\nSKIP fea: no fea.json\nCHECK_RESULT fea=SKIP\nSKIP relations: no relations.json (no relation between parts declared)\nCHECK_RESULT relations=SKIP\nCHECK_RESULT dimensions=PASS\nCHECK_RESULT features=PASS\nCHECK_RESULT topology=PASS\nCHECK_RESULT sensitivity=SKIP\nCHECK_RESULT proportions=SKIP\nCHECK_RESULT silhouette=SKIP\nOverhang: no downward-facing area at all -- nothing to flag.\nWall thickness: min 5.997 mm found across 768 sample(s) (0 below 0.80 mm threshold, 0 ray miss(es)).\nOK: no overhang or thin-wall violation found.\nCHECK_RESULT printability=ADVISORY\n  -> see the per-part printability findings\nCHECK_RESULT intake=SKIP\n  -> no design_manifest.json\nCHECK_RESULT dependencies=SKIP\n  -> on-demand analysis via scad-check check-dependencies\nCHECK_RESULT declarations=PASS\nCOVERAGE: 8 passed, 0 failed, 25 not-applicable, 0 inconclusive, 1 advisory (34 checks reported).\nNEXT: scad-check check-rules --project-dir .\nAll executed checks passed (8 passed, 25 not-applicable, 1 advisory).\n",
+      "stderr": "",
+      "finished_utc": "2026-12-03T06:50:11.022373+00:00"
+    },
+    {
+      "case": "clean",
+      "round": 1,
+      "phase": "warm",
+      "tool": "bash",
+      "order": [
+        "bash",
+        "rust"
+      ],
+      "command": [
+        "<SYSTEM>\\Git\\bin\\bash.exe",
+        "<USER_HOME>\\.codex\\skills\\scad-modeler\\scripts\\validate_scad.sh",
+        "--all"
+      ],
+      "cwd": "<TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r1\\bash\\project",
+      "started_utc": "2026-12-03T06:50:11.031624+00:00",
+      "elapsed_seconds": 68.34577510000008,
+      "exit_code": 0,
+      "stdout": "ENV python=<USER_HOME>\\AppData\\Local\\OpenSCAD-Codex\\venv\\Scripts\\python.exe\nCHECK_RESULT env=PASS\nOpenSCAD version 2026.06.04\nCHECK_RESULT analytic_bounds=SKIP\nCHECK_RESULT margin_provenance=SKIP\nOK: no use_param() declarations found -- nothing to check (opt-in, see SKILL.md \u00a72).\nCHECK_RESULT param_context=PASS\nPASS: scad_lint, 1 file(s), no computed-default or rounded-standard findings\nCHECK_RESULT scad_lint=PASS\nCHECK_RESULT assumptions=SKIP\nCHECK_RESULT service_envelope=SKIP\nCHECK_RESULT plan=SKIP\nSKIP: acceptance, no acceptance.json\nCHECK_RESULT acceptance=SKIP\nSKIP: 1 limit(s) not locked: no limits.lock. Show the user the limits (check_limits.py check lists them) and run approve --quote with their words.\nCHECK_RESULT limits=SKIP\n--- Validating parts/benchmark.scad -> build/benchmark.stl ---\nCACHED: build/benchmark.stl (inputs unchanged since its last render)\nOK: 176K\nVERDICT CACHED: check_connectivity.py on build/benchmark.stl (STL, .scad closure, checker code and args unchanged)\nOK: benchmark.stl is 1 connected body (expected 1).\nVERDICT CACHED: check_dimensions.py on build/benchmark.stl (STL, .scad closure, checker code and args unchanged)\nOK: benchmark.stl bbox [30.000, 30.000, 8.000] within [0.0161, 0.0161, 0.0050] mm (tessellation bound, $fn=96 $fa=12 $fs=2 (parsed from benchmark.scad (or its includes)); facets/axis [96, 96, 96], floor 0.005 mm)\nVERDICT CACHED: check_features.py on build/benchmark.stl (STL, .scad closure, checker code and args unchanged)\n  OK: \u00d818 on Z at (0, 0, 4) [benchmark.scad:3] -- across-flats 17.990 mm (across corners 18.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\nVERDICT CACHED: check_topology.py on build/benchmark.stl (STL, .scad closure, checker code and args unchanged)\nPASS: topology, 1 through-hole(s) (chi=0, components=1)\nCHECK_RESULT render=PASS\nCHECK_RESULT connectivity=PASS\nSKIP: joints, 1 printable part(s) -- a joint graph needs 2+\nCHECK_RESULT joints=SKIP\nCHECK_RESULT behavior=SKIP\n  -> no behavior.json: nothing checks that the assembled parts and purchased parts really touch, move without collision and stand. Copy templates/behavior.json to the project root.\nCHECK_RESULT bore_reachability=SKIP\nCHECK_RESULT attachment=SKIP\nCHECK_RESULT subfeature_overlap=SKIP\n  -> no part declares '// SUBFEATURES: a, b, c' (2+ names), so no sub-feature was compared. Add the line and give each name its own module; see templates/part_template.scad. Until then an overlap inside one part's own union() is invisible to every other check.\nCHECK_RESULT mechanics=SKIP\nCHECK_RESULT fasteners=SKIP\nSTRENGTH: nothing declared (no fasteners with \"insert\", no loads.json)\nCHECK_RESULT strength=SKIP\nSKIP stackup: no stackup.json (no tolerance chain declared)\nCHECK_RESULT stackup=SKIP\nSKIP metal: no metal_loads.json (no fatigue, bolted joint or weld case declared)\nCHECK_RESULT metal=SKIP\nSKIP relations: no relations.json (no relation between parts declared)\nCHECK_RESULT relations=SKIP\nSKIP dfm: no dfm.json (no metal process declared)\nCHECK_RESULT dfm=SKIP\nCHECK_RESULT step=SKIP\nCHECK_RESULT dimensions=PASS\nCHECK_RESULT features=PASS\nCHECK_RESULT topology=PASS\nCHECK_RESULT sensitivity=SKIP\nCHECK_RESULT proportions=SKIP\nCHECK_RESULT silhouette=SKIP\nCHECK_RESULT printability=ADVISORY\nCHECK_RESULT intake=SKIP\nCHECK_RESULT dependencies=SKIP\nCHECK_RESULT declarations=PASS\nCOVERAGE: 8 passed, 0 failed, 25 not-applicable, 0 inconclusive, 1 advisory (34 checks reported).\n  25 check(s) did not apply to this project -- each names the declaration or file it needs.\nrender: 1 of 1 renders reused from cache (SCAD_NO_CACHE=1 renders all)\nchecks: 4 of 4 per-part verdicts reused from cache (SCAD_NO_CACHE=1 reruns all)\n\nNEXT: <USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe <USER_HOME>/.codex/skills/scad-modeler/scripts/check_rules.py --project-dir .\n      This re-runs the pipeline above and reports every rule's verdict (including\n      MANUAL ones you must self-assess). It is not optional: a result nobody\n      re-ran is a result nobody checked.\nAll executed checks passed (8 passed, 25 not-applicable, 1 advisory).\n",
+      "stderr": "",
+      "finished_utc": "2026-12-03T06:51:19.378354+00:00"
+    },
+    {
+      "case": "clean",
+      "round": 1,
+      "phase": "warm",
+      "tool": "rust",
+      "order": [
+        "bash",
+        "rust"
+      ],
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "validate",
+        "--all",
+        "--project-dir",
+        "<TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r1\\rust\\project"
+      ],
+      "cwd": "<TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r1\\rust\\project",
+      "started_utc": "2026-12-03T06:51:19.388603+00:00",
+      "elapsed_seconds": 1.1288557000002584,
+      "exit_code": 0,
+      "stdout": "ENV rust=<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe\nCHECK_RESULT env=PASS\nOpenSCAD version 2026.06.04\nCHECK_RESULT analytic_bounds=SKIP\n  -> no params.scad\nCHECK_RESULT margin_provenance=SKIP\n  -> no params.scad\nOK: no use_param() declarations found -- nothing to check (opt-in, see SKILL.md \u00a72).\nCHECK_RESULT param_context=PASS\nPASS: scad_lint, 1 file(s), no computed-default or rounded-standard findings\nCHECK_RESULT scad_lint=PASS\nCHECK_RESULT assumptions=SKIP\n  -> no calculations.md\nCHECK_RESULT service_envelope=SKIP\n  -> no service_envelope.md\nCHECK_RESULT plan=SKIP\n  -> no plan.md\nSKIP: acceptance, no acceptance.json\nCHECK_RESULT acceptance=SKIP\nSKIP: 1 limit(s) not locked: no limits.lock. Show the user the limits (check_limits.py check lists them) and run approve --quote with their words.\nCHECK_RESULT limits=SKIP\n--- Validating <TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r1\\rust\\project\\parts\\benchmark.scad -> <TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r1\\rust\\project\\build\\benchmark.stl ---\nOK: benchmark.stl is 1 connected body (expected 1).\nOK: benchmark.stl bbox [30.000, 30.000, 8.000] within [0.0161, 0.0161, 0.0050] mm (tessellation bound, $fn=96 $fa=12 $fs=2 (parsed from benchmark.scad (or its includes)); facets/axis [96, 96, 96], floor 0.005 mm)\n  OK: \u00d818 on Z at (0, 0, 4) [benchmark.scad:3] -- across-flats 17.990 mm (across corners 18.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\nPASS: topology, 1 through-hole(s) (chi=0, components=1)\nCHECK_RESULT render=PASS\nCHECK_RESULT connectivity=PASS\nSKIP: joints, 1 printable part(s) -- a joint graph needs 2+\nCHECK_RESULT joints=SKIP\nCHECK_RESULT behavior=SKIP\n  -> no behavior.json\nCHECK_RESULT bore_reachability=SKIP\n  -> no bores.json\nCHECK_RESULT attachment=SKIP\n  -> no attachments.json\nCHECK_RESULT subfeature_overlap=SKIP\nCHECK_RESULT mechanics=SKIP\n  -> no motion declared\nCHECK_RESULT fasteners=SKIP\n  -> no fasteners.json\nSTRENGTH: nothing declared (no fasteners with \"insert\", no loads.json)\nCHECK_RESULT strength=SKIP\nSKIP stackup: no stackup.json (no tolerance chain declared)\nCHECK_RESULT stackup=SKIP\nSKIP metal: no metal_loads.json (no fatigue, bolted joint or weld case declared)\nCHECK_RESULT metal=SKIP\nSKIP dfm: no dfm.json (no metal process declared)\nCHECK_RESULT dfm=SKIP\nSKIP fea: no fea.json\nCHECK_RESULT fea=SKIP\nSKIP relations: no relations.json (no relation between parts declared)\nCHECK_RESULT relations=SKIP\nCHECK_RESULT dimensions=PASS\nCHECK_RESULT features=PASS\nCHECK_RESULT topology=PASS\nCHECK_RESULT sensitivity=SKIP\nCHECK_RESULT proportions=SKIP\nCHECK_RESULT silhouette=SKIP\nOverhang: no downward-facing area at all -- nothing to flag.\nWall thickness: min 5.997 mm found across 768 sample(s) (0 below 0.80 mm threshold, 0 ray miss(es)).\nOK: no overhang or thin-wall violation found.\nCHECK_RESULT printability=ADVISORY\n  -> see the per-part printability findings\nCHECK_RESULT intake=SKIP\n  -> no design_manifest.json\nCHECK_RESULT dependencies=SKIP\n  -> on-demand analysis via scad-check check-dependencies\nCHECK_RESULT declarations=PASS\nCOVERAGE: 8 passed, 0 failed, 25 not-applicable, 0 inconclusive, 1 advisory (34 checks reported).\nNEXT: scad-check check-rules --project-dir .\nAll executed checks passed (8 passed, 25 not-applicable, 1 advisory).\n",
+      "stderr": "",
+      "finished_utc": "2026-12-03T06:51:20.518011+00:00"
+    },
+    {
+      "case": "clean",
+      "round": 2,
+      "phase": "cold",
+      "tool": "rust",
+      "order": [
+        "rust",
+        "bash"
+      ],
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "validate",
+        "--all",
+        "--project-dir",
+        "<TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r2\\rust\\project"
+      ],
+      "cwd": "<TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r2\\rust\\project",
+      "started_utc": "2026-12-03T06:51:20.573494+00:00",
+      "elapsed_seconds": 1.461279999999988,
+      "exit_code": 0,
+      "stdout": "ENV rust=<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe\nCHECK_RESULT env=PASS\nOpenSCAD version 2026.06.04\nCHECK_RESULT analytic_bounds=SKIP\n  -> no params.scad\nCHECK_RESULT margin_provenance=SKIP\n  -> no params.scad\nOK: no use_param() declarations found -- nothing to check (opt-in, see SKILL.md \u00a72).\nCHECK_RESULT param_context=PASS\nPASS: scad_lint, 1 file(s), no computed-default or rounded-standard findings\nCHECK_RESULT scad_lint=PASS\nCHECK_RESULT assumptions=SKIP\n  -> no calculations.md\nCHECK_RESULT service_envelope=SKIP\n  -> no service_envelope.md\nCHECK_RESULT plan=SKIP\n  -> no plan.md\nSKIP: acceptance, no acceptance.json\nCHECK_RESULT acceptance=SKIP\nSKIP: 1 limit(s) not locked: no limits.lock. Show the user the limits (check_limits.py check lists them) and run approve --quote with their words.\nCHECK_RESULT limits=SKIP\n--- Validating <TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r2\\rust\\project\\parts\\benchmark.scad -> <TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r2\\rust\\project\\build\\benchmark.stl ---\nOK: benchmark.stl is 1 connected body (expected 1).\nOK: benchmark.stl bbox [30.000, 30.000, 8.000] within [0.0161, 0.0161, 0.0050] mm (tessellation bound, $fn=96 $fa=12 $fs=2 (parsed from benchmark.scad (or its includes)); facets/axis [96, 96, 96], floor 0.005 mm)\n  OK: \u00d818 on Z at (0, 0, 4) [benchmark.scad:3] -- across-flats 17.990 mm (across corners 18.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\nPASS: topology, 1 through-hole(s) (chi=0, components=1)\nCHECK_RESULT render=PASS\nCHECK_RESULT connectivity=PASS\nSKIP: joints, 1 printable part(s) -- a joint graph needs 2+\nCHECK_RESULT joints=SKIP\nCHECK_RESULT behavior=SKIP\n  -> no behavior.json\nCHECK_RESULT bore_reachability=SKIP\n  -> no bores.json\nCHECK_RESULT attachment=SKIP\n  -> no attachments.json\nCHECK_RESULT subfeature_overlap=SKIP\nCHECK_RESULT mechanics=SKIP\n  -> no motion declared\nCHECK_RESULT fasteners=SKIP\n  -> no fasteners.json\nSTRENGTH: nothing declared (no fasteners with \"insert\", no loads.json)\nCHECK_RESULT strength=SKIP\nSKIP stackup: no stackup.json (no tolerance chain declared)\nCHECK_RESULT stackup=SKIP\nSKIP metal: no metal_loads.json (no fatigue, bolted joint or weld case declared)\nCHECK_RESULT metal=SKIP\nSKIP dfm: no dfm.json (no metal process declared)\nCHECK_RESULT dfm=SKIP\nSKIP fea: no fea.json\nCHECK_RESULT fea=SKIP\nSKIP relations: no relations.json (no relation between parts declared)\nCHECK_RESULT relations=SKIP\nCHECK_RESULT dimensions=PASS\nCHECK_RESULT features=PASS\nCHECK_RESULT topology=PASS\nCHECK_RESULT sensitivity=SKIP\nCHECK_RESULT proportions=SKIP\nCHECK_RESULT silhouette=SKIP\nOverhang: no downward-facing area at all -- nothing to flag.\nWall thickness: min 5.997 mm found across 768 sample(s) (0 below 0.80 mm threshold, 0 ray miss(es)).\nOK: no overhang or thin-wall violation found.\nCHECK_RESULT printability=ADVISORY\n  -> see the per-part printability findings\nCHECK_RESULT intake=SKIP\n  -> no design_manifest.json\nCHECK_RESULT dependencies=SKIP\n  -> on-demand analysis via scad-check check-dependencies\nCHECK_RESULT declarations=PASS\nCOVERAGE: 8 passed, 0 failed, 25 not-applicable, 0 inconclusive, 1 advisory (34 checks reported).\nNEXT: scad-check check-rules --project-dir .\nAll executed checks passed (8 passed, 25 not-applicable, 1 advisory).\n",
+      "stderr": "",
+      "finished_utc": "2026-12-03T06:51:22.034851+00:00"
+    },
+    {
+      "case": "clean",
+      "round": 2,
+      "phase": "cold",
+      "tool": "bash",
+      "order": [
+        "rust",
+        "bash"
+      ],
+      "command": [
+        "<SYSTEM>\\Git\\bin\\bash.exe",
+        "<USER_HOME>\\.codex\\skills\\scad-modeler\\scripts\\validate_scad.sh",
+        "--all"
+      ],
+      "cwd": "<TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r2\\bash\\project",
+      "started_utc": "2026-12-03T06:51:22.089722+00:00",
+      "elapsed_seconds": 79.14092430000028,
+      "exit_code": 0,
+      "stdout": "ENV python=<USER_HOME>\\AppData\\Local\\OpenSCAD-Codex\\venv\\Scripts\\python.exe\nCHECK_RESULT env=PASS\nOpenSCAD version 2026.06.04\nCHECK_RESULT analytic_bounds=SKIP\nCHECK_RESULT margin_provenance=SKIP\nOK: no use_param() declarations found -- nothing to check (opt-in, see SKILL.md \u00a72).\nCHECK_RESULT param_context=PASS\nPASS: scad_lint, 1 file(s), no computed-default or rounded-standard findings\nCHECK_RESULT scad_lint=PASS\nCHECK_RESULT assumptions=SKIP\nCHECK_RESULT service_envelope=SKIP\nCHECK_RESULT plan=SKIP\nSKIP: acceptance, no acceptance.json\nCHECK_RESULT acceptance=SKIP\nSKIP: 1 limit(s) not locked: no limits.lock. Show the user the limits (check_limits.py check lists them) and run approve --quote with their words.\nCHECK_RESULT limits=SKIP\n--- Validating parts/benchmark.scad -> build/benchmark.stl ---\nOK: 176K\nOK: benchmark.stl is 1 connected body (expected 1).\nOK: benchmark.stl bbox [30.000, 30.000, 8.000] within [0.0161, 0.0161, 0.0050] mm (tessellation bound, $fn=96 $fa=12 $fs=2 (parsed from benchmark.scad (or its includes)); facets/axis [96, 96, 96], floor 0.005 mm)\n  OK: \u00d818 on Z at (0, 0, 4) [benchmark.scad:3] -- across-flats 17.990 mm (across corners 18.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\nPASS: topology, 1 through-hole(s) (chi=0, components=1)\nCHECK_RESULT render=PASS\nCHECK_RESULT connectivity=PASS\nSKIP: joints, 1 printable part(s) -- a joint graph needs 2+\nCHECK_RESULT joints=SKIP\nCHECK_RESULT behavior=SKIP\n  -> no behavior.json: nothing checks that the assembled parts and purchased parts really touch, move without collision and stand. Copy templates/behavior.json to the project root.\nCHECK_RESULT bore_reachability=SKIP\nCHECK_RESULT attachment=SKIP\nCHECK_RESULT subfeature_overlap=SKIP\n  -> no part declares '// SUBFEATURES: a, b, c' (2+ names), so no sub-feature was compared. Add the line and give each name its own module; see templates/part_template.scad. Until then an overlap inside one part's own union() is invisible to every other check.\nCHECK_RESULT mechanics=SKIP\nCHECK_RESULT fasteners=SKIP\nSTRENGTH: nothing declared (no fasteners with \"insert\", no loads.json)\nCHECK_RESULT strength=SKIP\nSKIP stackup: no stackup.json (no tolerance chain declared)\nCHECK_RESULT stackup=SKIP\nSKIP metal: no metal_loads.json (no fatigue, bolted joint or weld case declared)\nCHECK_RESULT metal=SKIP\nSKIP relations: no relations.json (no relation between parts declared)\nCHECK_RESULT relations=SKIP\nSKIP dfm: no dfm.json (no metal process declared)\nCHECK_RESULT dfm=SKIP\nCHECK_RESULT step=SKIP\nCHECK_RESULT dimensions=PASS\nCHECK_RESULT features=PASS\nCHECK_RESULT topology=PASS\nCHECK_RESULT sensitivity=SKIP\nCHECK_RESULT proportions=SKIP\nCHECK_RESULT silhouette=SKIP\nCHECK_RESULT printability=ADVISORY\nCHECK_RESULT intake=SKIP\nCHECK_RESULT dependencies=SKIP\nCHECK_RESULT declarations=PASS\nCOVERAGE: 8 passed, 0 failed, 25 not-applicable, 0 inconclusive, 1 advisory (34 checks reported).\n  25 check(s) did not apply to this project -- each names the declaration or file it needs.\nrender: 0 of 1 renders reused from cache (SCAD_NO_CACHE=1 renders all)\nchecks: 0 of 4 per-part verdicts reused from cache (SCAD_NO_CACHE=1 reruns all)\n\nNEXT: <USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe <USER_HOME>/.codex/skills/scad-modeler/scripts/check_rules.py --project-dir .\n      This re-runs the pipeline above and reports every rule's verdict (including\n      MANUAL ones you must self-assess). It is not optional: a result nobody\n      re-ran is a result nobody checked.\nAll executed checks passed (8 passed, 25 not-applicable, 1 advisory).\n",
+      "stderr": "",
+      "finished_utc": "2026-12-03T06:52:41.229626+00:00"
+    },
+    {
+      "case": "clean",
+      "round": 2,
+      "phase": "warm",
+      "tool": "rust",
+      "order": [
+        "rust",
+        "bash"
+      ],
+      "command": [
+        "<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe",
+        "validate",
+        "--all",
+        "--project-dir",
+        "<TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r2\\rust\\project"
+      ],
+      "cwd": "<TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r2\\rust\\project",
+      "started_utc": "2026-12-03T06:52:41.265703+00:00",
+      "elapsed_seconds": 2.0218715999999404,
+      "exit_code": 0,
+      "stdout": "ENV rust=<TEMP>\\scad-pinned-oracle\\windows-benchmark\\scad-check.exe\nCHECK_RESULT env=PASS\nOpenSCAD version 2026.06.04\nCHECK_RESULT analytic_bounds=SKIP\n  -> no params.scad\nCHECK_RESULT margin_provenance=SKIP\n  -> no params.scad\nOK: no use_param() declarations found -- nothing to check (opt-in, see SKILL.md \u00a72).\nCHECK_RESULT param_context=PASS\nPASS: scad_lint, 1 file(s), no computed-default or rounded-standard findings\nCHECK_RESULT scad_lint=PASS\nCHECK_RESULT assumptions=SKIP\n  -> no calculations.md\nCHECK_RESULT service_envelope=SKIP\n  -> no service_envelope.md\nCHECK_RESULT plan=SKIP\n  -> no plan.md\nSKIP: acceptance, no acceptance.json\nCHECK_RESULT acceptance=SKIP\nSKIP: 1 limit(s) not locked: no limits.lock. Show the user the limits (check_limits.py check lists them) and run approve --quote with their words.\nCHECK_RESULT limits=SKIP\n--- Validating <TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r2\\rust\\project\\parts\\benchmark.scad -> <TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r2\\rust\\project\\build\\benchmark.stl ---\nOK: benchmark.stl is 1 connected body (expected 1).\nOK: benchmark.stl bbox [30.000, 30.000, 8.000] within [0.0161, 0.0161, 0.0050] mm (tessellation bound, $fn=96 $fa=12 $fs=2 (parsed from benchmark.scad (or its includes)); facets/axis [96, 96, 96], floor 0.005 mm)\n  OK: \u00d818 on Z at (0, 0, 4) [benchmark.scad:3] -- across-flats 17.990 mm (across corners 18.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\nPASS: topology, 1 through-hole(s) (chi=0, components=1)\nCHECK_RESULT render=PASS\nCHECK_RESULT connectivity=PASS\nSKIP: joints, 1 printable part(s) -- a joint graph needs 2+\nCHECK_RESULT joints=SKIP\nCHECK_RESULT behavior=SKIP\n  -> no behavior.json\nCHECK_RESULT bore_reachability=SKIP\n  -> no bores.json\nCHECK_RESULT attachment=SKIP\n  -> no attachments.json\nCHECK_RESULT subfeature_overlap=SKIP\nCHECK_RESULT mechanics=SKIP\n  -> no motion declared\nCHECK_RESULT fasteners=SKIP\n  -> no fasteners.json\nSTRENGTH: nothing declared (no fasteners with \"insert\", no loads.json)\nCHECK_RESULT strength=SKIP\nSKIP stackup: no stackup.json (no tolerance chain declared)\nCHECK_RESULT stackup=SKIP\nSKIP metal: no metal_loads.json (no fatigue, bolted joint or weld case declared)\nCHECK_RESULT metal=SKIP\nSKIP dfm: no dfm.json (no metal process declared)\nCHECK_RESULT dfm=SKIP\nSKIP fea: no fea.json\nCHECK_RESULT fea=SKIP\nSKIP relations: no relations.json (no relation between parts declared)\nCHECK_RESULT relations=SKIP\nCHECK_RESULT dimensions=PASS\nCHECK_RESULT features=PASS\nCHECK_RESULT topology=PASS\nCHECK_RESULT sensitivity=SKIP\nCHECK_RESULT proportions=SKIP\nCHECK_RESULT silhouette=SKIP\nOverhang: no downward-facing area at all -- nothing to flag.\nWall thickness: min 5.997 mm found across 768 sample(s) (0 below 0.80 mm threshold, 0 ray miss(es)).\nOK: no overhang or thin-wall violation found.\nCHECK_RESULT printability=ADVISORY\n  -> see the per-part printability findings\nCHECK_RESULT intake=SKIP\n  -> no design_manifest.json\nCHECK_RESULT dependencies=SKIP\n  -> on-demand analysis via scad-check check-dependencies\nCHECK_RESULT declarations=PASS\nCOVERAGE: 8 passed, 0 failed, 25 not-applicable, 0 inconclusive, 1 advisory (34 checks reported).\nNEXT: scad-check check-rules --project-dir .\nAll executed checks passed (8 passed, 25 not-applicable, 1 advisory).\n",
+      "stderr": "",
+      "finished_utc": "2026-12-03T06:52:43.287686+00:00"
+    },
+    {
+      "case": "clean",
+      "round": 2,
+      "phase": "warm",
+      "tool": "bash",
+      "order": [
+        "rust",
+        "bash"
+      ],
+      "command": [
+        "<SYSTEM>\\Git\\bin\\bash.exe",
+        "<USER_HOME>\\.codex\\skills\\scad-modeler\\scripts\\validate_scad.sh",
+        "--all"
+      ],
+      "cwd": "<TEMP>\\scad-pinned-oracle\\pipeline-bench-4810f732ff1845608353ff53ae5690c0\\runs\\clean\\r2\\bash\\project",
+      "started_utc": "2026-12-03T06:52:43.294739+00:00",
+      "elapsed_seconds": 74.70949990000008,
+      "exit_code": 0,
+      "stdout": "ENV python=<USER_HOME>\\AppData\\Local\\OpenSCAD-Codex\\venv\\Scripts\\python.exe\nCHECK_RESULT env=PASS\nOpenSCAD version 2026.06.04\nCHECK_RESULT analytic_bounds=SKIP\nCHECK_RESULT margin_provenance=SKIP\nOK: no use_param() declarations found -- nothing to check (opt-in, see SKILL.md \u00a72).\nCHECK_RESULT param_context=PASS\nPASS: scad_lint, 1 file(s), no computed-default or rounded-standard findings\nCHECK_RESULT scad_lint=PASS\nCHECK_RESULT assumptions=SKIP\nCHECK_RESULT service_envelope=SKIP\nCHECK_RESULT plan=SKIP\nSKIP: acceptance, no acceptance.json\nCHECK_RESULT acceptance=SKIP\nSKIP: 1 limit(s) not locked: no limits.lock. Show the user the limits (check_limits.py check lists them) and run approve --quote with their words.\nCHECK_RESULT limits=SKIP\n--- Validating parts/benchmark.scad -> build/benchmark.stl ---\nCACHED: build/benchmark.stl (inputs unchanged since its last render)\nOK: 176K\nVERDICT CACHED: check_connectivity.py on build/benchmark.stl (STL, .scad closure, checker code and args unchanged)\nOK: benchmark.stl is 1 connected body (expected 1).\nVERDICT CACHED: check_dimensions.py on build/benchmark.stl (STL, .scad closure, checker code and args unchanged)\nOK: benchmark.stl bbox [30.000, 30.000, 8.000] within [0.0161, 0.0161, 0.0050] mm (tessellation bound, $fn=96 $fa=12 $fs=2 (parsed from benchmark.scad (or its includes)); facets/axis [96, 96, 96], floor 0.005 mm)\nVERDICT CACHED: check_features.py on build/benchmark.stl (STL, .scad closure, checker code and args unchanged)\n  OK: \u00d818 on Z at (0, 0, 4) [benchmark.scad:3] -- across-flats 17.990 mm (across corners 18.000 mm)\nOK: 1 declared hole(s) within 0.05 mm across-flats.\nVERDICT CACHED: check_topology.py on build/benchmark.stl (STL, .scad closure, checker code and args unchanged)\nPASS: topology, 1 through-hole(s) (chi=0, components=1)\nCHECK_RESULT render=PASS\nCHECK_RESULT connectivity=PASS\nSKIP: joints, 1 printable part(s) -- a joint graph needs 2+\nCHECK_RESULT joints=SKIP\nCHECK_RESULT behavior=SKIP\n  -> no behavior.json: nothing checks that the assembled parts and purchased parts really touch, move without collision and stand. Copy templates/behavior.json to the project root.\nCHECK_RESULT bore_reachability=SKIP\nCHECK_RESULT attachment=SKIP\nCHECK_RESULT subfeature_overlap=SKIP\n  -> no part declares '// SUBFEATURES: a, b, c' (2+ names), so no sub-feature was compared. Add the line and give each name its own module; see templates/part_template.scad. Until then an overlap inside one part's own union() is invisible to every other check.\nCHECK_RESULT mechanics=SKIP\nCHECK_RESULT fasteners=SKIP\nSTRENGTH: nothing declared (no fasteners with \"insert\", no loads.json)\nCHECK_RESULT strength=SKIP\nSKIP stackup: no stackup.json (no tolerance chain declared)\nCHECK_RESULT stackup=SKIP\nSKIP metal: no metal_loads.json (no fatigue, bolted joint or weld case declared)\nCHECK_RESULT metal=SKIP\nSKIP relations: no relations.json (no relation between parts declared)\nCHECK_RESULT relations=SKIP\nSKIP dfm: no dfm.json (no metal process declared)\nCHECK_RESULT dfm=SKIP\nCHECK_RESULT step=SKIP\nCHECK_RESULT dimensions=PASS\nCHECK_RESULT features=PASS\nCHECK_RESULT topology=PASS\nCHECK_RESULT sensitivity=SKIP\nCHECK_RESULT proportions=SKIP\nCHECK_RESULT silhouette=SKIP\nCHECK_RESULT printability=ADVISORY\nCHECK_RESULT intake=SKIP\nCHECK_RESULT dependencies=SKIP\nCHECK_RESULT declarations=PASS\nCOVERAGE: 8 passed, 0 failed, 25 not-applicable, 0 inconclusive, 1 advisory (34 checks reported).\n  25 check(s) did not apply to this project -- each names the declaration or file it needs.\nrender: 1 of 1 renders reused from cache (SCAD_NO_CACHE=1 renders all)\nchecks: 4 of 4 per-part verdicts reused from cache (SCAD_NO_CACHE=1 reruns all)\n\nNEXT: <USER_HOME>/AppData/Local/OpenSCAD-Codex/venv/Scripts/python.exe <USER_HOME>/.codex/skills/scad-modeler/scripts/check_rules.py --project-dir .\n      This re-runs the pipeline above and reports every rule's verdict (including\n      MANUAL ones you must self-assess). It is not optional: a result nobody\n      re-ran is a result nobody checked.\nAll executed checks passed (8 passed, 25 not-applicable, 1 advisory).\n",
+      "stderr": "",
+      "finished_utc": "2026-12-03T06:53:58.003889+00:00"
+    }
+  ]
+}

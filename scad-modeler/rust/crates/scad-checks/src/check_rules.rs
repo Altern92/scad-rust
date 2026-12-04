@@ -1,4 +1,6 @@
-use crate::{bore_reachability, check_assumptions, check_plan, check_service_envelope, intake, validate};
+use crate::{
+    bore_reachability, check_assumptions, check_plan, check_service_envelope, intake, validate,
+};
 use glob::glob;
 use regex::Regex;
 use scad_core::{Outcome, Verdict};
@@ -299,20 +301,7 @@ fn run_gate(
         native
     } else {
         // Project-defined shell gates are explicit extensions to the built-in checks.
-        // Use the PATH entry explicitly so Windows does not pick its WSL shim
-        // from System32 ahead of the Bash configured for the project.
-        let bash = if cfg!(windows) {
-            std::env::var_os("PATH")
-                .and_then(|paths| {
-                    std::env::split_paths(&paths)
-                        .map(|dir| dir.join("bash.exe"))
-                        .find(|candidate| candidate.is_file())
-                })
-                .unwrap_or_else(|| PathBuf::from("bash.exe"))
-        } else {
-            PathBuf::from("/bin/bash")
-        };
-        match Command::new(bash)
+        match Command::new("/bin/bash")
             .args(["-c", &command])
             .current_dir(project)
             .output()
@@ -508,7 +497,11 @@ fn run_rules(rules: Vec<Rule>, project: &Path, manifest: &Path, skill: &Path) ->
             && let Some(t) = r.tail.as_deref().filter(|t| !t.is_empty())
         {
             for line in t.lines() {
-                lines.push(format!("           {line}"));
+                if is_gate_verdict_line(line.trim_start()) {
+                    lines.push(format!("           | {line}"));
+                } else {
+                    lines.push(format!("           {line}"));
+                }
             }
         }
     }
@@ -575,9 +568,7 @@ mod tests {
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
-            let n = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
+            let n = scad_core::unique_suffix();
             let p = std::env::temp_dir().join(format!(
                 "scad-rules-{}-{n}-{}",
                 std::process::id(),
@@ -601,18 +592,9 @@ mod tests {
         assert!(fs::create_dir_all(p.path().join("parts")).is_ok());
         assert!(fs::write(p.path().join("parts/a.scad"), "cube(1);").is_ok());
         assert!(fs::write(p.path().join("joints.json"), r#"{"motion":[1]}"#).is_ok());
-        assert_eq!(
-            evaluate_applies("file_exists:missing,joints.json", p.path()).unwrap_or(false),
-            true
-        );
-        assert_eq!(
-            evaluate_applies("glob_min:1:parts/*.scad", p.path()).unwrap_or(false),
-            true
-        );
-        assert_eq!(
-            evaluate_applies("json_true:joints.json#motion", p.path()).unwrap_or(false),
-            true
-        );
+        assert!(evaluate_applies("file_exists:missing,joints.json", p.path()).unwrap_or(false));
+        assert!(evaluate_applies("glob_min:1:parts/*.scad", p.path()).unwrap_or(false));
+        assert!(evaluate_applies("json_true:joints.json#motion", p.path()).unwrap_or(false));
     }
     #[test]
     fn duplicate_ids_are_usage_manifest_error() {
@@ -675,6 +657,16 @@ mod tests {
         }
         let out = run_rules(rules, p.path(), Path::new("manifest"), p.path());
         assert_eq!(out.verdict, scad_core::Verdict::Fail);
+        assert!(
+            out.lines
+                .iter()
+                .any(|line| { line.trim_start() == "| CHECK_RESULT sample=INCONCLUSIVE" })
+        );
+        assert!(
+            !out.lines
+                .iter()
+                .any(|line| { super::is_gate_verdict_line(line.trim_start()) })
+        );
         for (name, _, status) in cases {
             assert!(
                 out.lines

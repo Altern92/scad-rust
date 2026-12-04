@@ -69,6 +69,7 @@ fn extract_path(
     path
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn build_paths(segments: impl Iterator<Item = [Point; 2]>) -> Option<Section> {
     let mut vertices = Vec::new();
     let mut by_point = HashMap::new();
