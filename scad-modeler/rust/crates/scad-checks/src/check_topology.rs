@@ -7,13 +7,11 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-extra: &[("none", 0)],
+    extra: &[("none", 0)],
 };
 
-static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^\s*//\s*EXPECTED_THROUGH_HOLES\s*:\s*([0-9]+)")
-        .unwrap_or_else(|error| panic!("invalid topology declaration expression: {error}"))
-});
+pub(crate) static DECLARATION: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"(?m)^\s*//\s*EXPECTED_THROUGH_HOLES\s*:\s*([0-9]+)"));
 
 fn usage(message: String) -> Outcome {
     Outcome::new(Verdict::Usage(message.clone()), Vec::new()).with_stderr(vec![message])
@@ -77,14 +75,22 @@ fn run_impl(stl: &Path, scad: &Path, shared: Option<&scad_mesh::Mesh>) -> Outcom
     } else {
         loaded = match scad_mesh::load(stl) {
             Ok(mesh) => mesh,
-            Err(error) => return usage(format!("ERROR: cannot load mesh {}: {error}", stl.display())),
+            Err(error) => {
+                return usage(format!(
+                    "ERROR: cannot load mesh {}: {error}",
+                    stl.display()
+                ));
+            }
         };
         &loaded
     };
     if mesh.faces.is_empty() {
         return Outcome::new(
             Verdict::Fail,
-            vec![format!("FAIL: topology, {} is empty -- Hint: make the part's .scad produce geometry (check its MODE/PART selection)", stl.display())],
+            vec![format!(
+                "FAIL: topology, {} is empty -- Hint: make the part's .scad produce geometry (check its MODE/PART selection)",
+                stl.display()
+            )],
         );
     }
     let topology = mesh.topology();

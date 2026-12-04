@@ -1,3 +1,5 @@
+#![allow(clippy::float_cmp)]
+
 use scad_mesh::{
     load,
     query::{QueryMesh, QueryPose},

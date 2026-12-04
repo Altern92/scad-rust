@@ -236,6 +236,7 @@ fn closest_pair(peg: &Part, hole: &Part) -> Result<Point, String> {
     best.map(|(point, _)| point)
         .ok_or_else(|| "peg has no sampleable surface".into())
 }
+#[allow(clippy::cast_possible_truncation)]
 fn area_near(a: &Part, b: &Part, d: f64) -> Result<f64, String> {
     let area = a.mesh.metrics().area;
     let n = ((area / 0.1) as usize).clamp(500, 30000);

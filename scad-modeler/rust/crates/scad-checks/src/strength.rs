@@ -16,7 +16,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-extra: &[("none", 2)],
+    extra: &[("none", 2)],
 };
 
 fn minus(a: Point, b: Point) -> Point {
@@ -410,6 +410,7 @@ struct LoadCase {
     explicit_shear: Option<f64>,
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
     let span = minus(case.at, case.support);
     let length = norm(span);
@@ -482,6 +483,7 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
     Ok(report)
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn column(entry: &Value, material: &Value, mesh: &Mesh) -> Result<CaseReport, String> {
     let start = read_vec(entry, "from")?;
     let end = read_vec(entry, "to")?;
@@ -905,7 +907,12 @@ fn measure(
 }
 
 pub fn run(project: &Path, fasteners: &Path, loads: &Path, paths: &[PathBuf]) -> Outcome {
-    run_positioned(project, fasteners, loads, (!paths.is_empty()).then_some(paths))
+    run_positioned(
+        project,
+        fasteners,
+        loads,
+        (!paths.is_empty()).then_some(paths),
+    )
 }
 
 pub(crate) fn run_positioned(

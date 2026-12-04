@@ -84,6 +84,7 @@ fn num(c: &Value, k: &str, pos: bool) -> Result<f64, String> {
     }
     Ok(x)
 }
+#[allow(clippy::float_cmp)]
 fn kf(c: &Value, tk: &str, qk: &str) -> Result<f64, String> {
     let kt = num(c, tk, true)?;
     Ok(if kt == 1.0 {
@@ -92,6 +93,7 @@ fn kf(c: &Value, tk: &str, qk: &str) -> Result<f64, String> {
         1.0 + num(c, qk, true)? * (kt - 1.0)
     })
 }
+#[allow(clippy::float_cmp)]
 fn fatigue(c: &Value) -> Result<(String, Vec<String>), String> {
     let n = nm(c);
     let mat = sv(c, "material", "None");

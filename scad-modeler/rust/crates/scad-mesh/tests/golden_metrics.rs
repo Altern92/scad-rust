@@ -1,3 +1,5 @@
+#![allow(clippy::panic)]
+
 use scad_mesh::{Mesh, load};
 use std::path::PathBuf;
 

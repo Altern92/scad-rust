@@ -8,7 +8,6 @@ RUST_TARGET_DIR="${CARGO_TARGET_DIR:-$RUST_DIR/target}"
 
 cargo build --manifest-path "$RUST_DIR/Cargo.toml" --target-dir "$RUST_TARGET_DIR" --release --locked
 name=scad-check
-if [[ -f "$RUST_TARGET_DIR/release/scad-check.exe" ]]; then name=scad-check.exe; fi
 mkdir -p "$MODEL_DIR/bin"
 staged="$(mktemp "$MODEL_DIR/bin/.$name.XXXXXX")"
 trap 'rm -f -- "$staged"' EXIT

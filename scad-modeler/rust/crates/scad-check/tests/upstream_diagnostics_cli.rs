@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use std::{env, fs, path::PathBuf, process::Command};
 
 struct Scratch(PathBuf);
@@ -64,11 +66,20 @@ fn attachment_requires_a_feature_near_the_declared_point() {
         "$fa=2; $fs=0.3; difference() { union() { cube([3,60,40], center=true); translate([4.5,20,15]) rotate([0,90,0]) cylinder(d=8,h=6,center=true); } translate([0,-20,10]) rotate([0,90,0]) cylinder(d=3.4,h=10,center=true); }",
     );
     let declarations = scratch.0.join("attachments.json");
-    for (point, exit) in [([0.0, -20.0, -12.0], 3), ([4.5, 20.0, 15.0], 0), ([0.0, -20.0, 13.0], 0)] {
-        fs::write(&declarations, serde_json::json!([{
-            "name": "panel_to_post", "part": "panel", "at": point,
-            "feature": "m3_boss", "min_material_mm": 2.0
-        }]).to_string()).unwrap();
+    for (point, exit) in [
+        ([0.0, -20.0, -12.0], 3),
+        ([4.5, 20.0, 15.0], 0),
+        ([0.0, -20.0, 13.0], 0),
+    ] {
+        fs::write(
+            &declarations,
+            serde_json::json!([{
+                "name": "panel_to_post", "part": "panel", "at": point,
+                "feature": "m3_boss", "min_material_mm": 2.0
+            }])
+            .to_string(),
+        )
+        .unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
             .args(["check-attachment", "--attachments"])
             .arg(&declarations)
@@ -78,7 +89,10 @@ fn attachment_requires_a_feature_near_the_declared_point() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert_eq!(output.status.code(), Some(exit), "{point:?}\n{stdout}");
         if exit == 3 {
-            assert!(stdout.contains("only plain block material within 5 mm"), "{stdout}");
+            assert!(
+                stdout.contains("only plain block material within 5 mm"),
+                "{stdout}"
+            );
         }
     }
 }
@@ -93,8 +107,18 @@ fn printability_uses_the_last_declared_bed() {
     render(&openscad, &scratch.0.join("part.scad"), &stl, "cube(20);\n");
     let result = Command::new(env!("CARGO_BIN_EXE_scad-check"))
         .args([
-            "check-printability", "--min-wall", "0", "--bed", "100", "100", "100", "--bed", "10",
-            "10", "10", "--stl",
+            "check-printability",
+            "--min-wall",
+            "0",
+            "--bed",
+            "100",
+            "100",
+            "100",
+            "--bed",
+            "10",
+            "10",
+            "10",
+            "--stl",
         ])
         .arg(stl)
         .output()

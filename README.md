@@ -13,7 +13,7 @@ when installing the skills from this checkout.
 bash install.sh --bin /path/to/bin/scad-check --target "$HOME/.claude/skills"
 ```
 
-In Git Bash on Windows, pass the path to `scad-check.exe`. The installer
+Supported platforms are Linux and macOS. The installer
 preserves existing skill directories by default. It copies shared references
 alongside the skills. Add the installed `scad-modeler/bin` directory to PATH
 for direct commands from arbitrary projects.
@@ -61,22 +61,6 @@ scad-check validate --all
 scad-check check-rules --project-dir .
 scad-check validate parts/example.scad
 ```
-
-## Install a Windows x64 release
-
-Save the Windows archive and its `.sha256` file in the same folder. Run the
-installer from PowerShell. It verifies the archive and returns the path to the
-installed executable under `%LOCALAPPDATA%\scad-check`.
-
-```powershell
-$scadCheck = & .\scad-modeler\rust\install-windows.ps1 -Archive .\scad-check-0.2.0-windows-x64.tar.gz
-& $scadCheck --version
-& $scadCheck validate --project-dir C:\path\to\cad-project --all
-```
-
-Windows validation uses a temporary ASCII alias for a Unicode project folder.
-With OpenSCAD 2026.06.04, use ASCII path components in the `use` and `include`
-directives inside that project.
 
 ## Install a Linux x64 release
 

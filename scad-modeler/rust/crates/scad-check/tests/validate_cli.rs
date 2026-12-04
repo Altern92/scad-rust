@@ -1,3 +1,5 @@
+#![allow(clippy::cast_possible_truncation, clippy::unwrap_used)]
+
 use serde_json::Value;
 use std::{
     env, fs,

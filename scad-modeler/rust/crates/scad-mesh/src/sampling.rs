@@ -12,6 +12,7 @@ impl SurfaceRng {
     const MULTIPLIER: u128 = 0x2360_ed05_1fc6_5da4_4385_df64_9fcc_f645;
     const INCREMENT: u128 = 0x418d_dadb_3af7_1a82_5881_33bc_4478_73a9;
 
+    #[allow(clippy::cast_possible_truncation)]
     fn word(&mut self) -> u64 {
         self.0 = self
             .0
@@ -39,6 +40,7 @@ impl ChoiceRng {
         }
     }
 
+    #[allow(clippy::cast_possible_truncation)]
     fn word32(&mut self) -> u32 {
         if let Some(word) = self.spare.take() {
             return word;
@@ -48,6 +50,7 @@ impl ChoiceRng {
         raw as u32
     }
 
+    #[allow(clippy::cast_possible_truncation)]
     fn inclusive(&mut self, maximum: usize) -> usize {
         if maximum == 0 {
             return 0;
@@ -191,6 +194,7 @@ pub fn sample_surface_with_faces_seed_zero(mesh: &Mesh, count: usize) -> Vec<Sur
 /// Draw up to `count` seed-zero samples using Trimesh's density rejection.
 /// A mesh with tightly clustered candidates can yield fewer than `count`.
 #[must_use]
+#[allow(clippy::cast_possible_truncation)]
 pub fn sample_surface_even_seed_zero(mesh: &Mesh, count: usize) -> Vec<SurfaceSample> {
     let Some(oversample) = count.checked_mul(3).filter(|count| *count > 0) else {
         return Vec::new();

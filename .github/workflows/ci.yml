@@ -9,6 +9,29 @@ env:
   MANIFOLD_CSG_NO_SCCACHE: "1"
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - run: cargo fmt --check --manifest-path scad-modeler/rust/Cargo.toml
+      - run: cargo clippy --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - run: cargo check --workspace --locked --manifest-path scad-modeler/rust/Cargo.toml
+
   rust:
     runs-on: ubuntu-latest
     env:
@@ -16,10 +39,13 @@ jobs:
       OPENSCADPATH: ${{ github.workspace }}/.ci-openscad-libraries
       SCAD_TEST_BOSL2: "1"
       SCAD_CHECK_BIN: ${{ github.workspace }}/scad-modeler/rust/target/release/scad-check
+      SCAD_TEST_REQUIRE_TOOLS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -53,7 +79,7 @@ jobs:
           path: .ci-openscad-libraries/BOSL2
           persist-credentials: false
       - name: Run locked workspace tests
-        run: xvfb-run -a cargo test --workspace --locked --manifest-path scad-modeler/rust/Cargo.toml
+        run: xvfb-run -a cargo test --workspace --release --locked --no-fail-fast --manifest-path scad-modeler/rust/Cargo.toml
       - name: Check CLI release build
         run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check
       - name: Check distribution metadata and fixtures
@@ -67,6 +93,7 @@ jobs:
     env:
       OPENSCADPATH: ${{ github.workspace }}/.ci-openscad-libraries
       SCAD_TEST_BOSL2: "1"
+      SCAD_TEST_REQUIRE_TOOLS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

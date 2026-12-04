@@ -182,7 +182,7 @@ fn smallest_eigenvector(mut a: [[f64; 3]; 3]) -> Point {
         let (p, q) = [(0, 1), (0, 2), (1, 2)]
             .into_iter()
             .max_by(|&(p, q), &(r, s)| a[p][q].abs().total_cmp(&a[r][s].abs()))
-            .unwrap();
+            .unwrap_or((0, 1)); // the array is non-empty
         if a[p][q].abs() < 1e-14 {
             break;
         }
@@ -214,7 +214,9 @@ fn smallest_eigenvector(mut a: [[f64; 3]; 3]) -> Point {
             row[q] = s * x + c * y;
         }
     }
-    let k = (0..3).min_by(|&i, &j| a[i][i].total_cmp(&a[j][j])).unwrap();
+    let k = (0..3)
+        .min_by(|&i, &j| a[i][i].total_cmp(&a[j][j]))
+        .unwrap_or(0); // the range is non-empty
     let axis = [v[0][k], v[1][k], v[2][k]];
     scale(axis, 1.0 / norm(axis))
 }
@@ -242,7 +244,7 @@ fn horizontal_arc(normals: &[Point]) -> bool {
         let reference = normals
             .iter()
             .min_by(|a, b| dot(**a, first).total_cmp(&dot(**b, first)))
-            .unwrap();
+            .unwrap_or(&first); // normals is non-empty here
         normals
             .iter()
             .map(|n| dot(*n, *reference).clamp(-1.0, 1.0).acos())

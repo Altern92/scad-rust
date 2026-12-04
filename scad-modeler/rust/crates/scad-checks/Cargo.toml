@@ -28,3 +28,6 @@ faer = { version = "=0.24.4", default-features = false, features = ["std", "spar
 
 [lib]
 path = "src/lib.rs"
+
+[lints]
+workspace = true

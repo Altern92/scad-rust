@@ -182,6 +182,7 @@ fn scad_paths(project: &Path, extras: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
+#[allow(clippy::float_cmp)]
 pub fn run(project: &Path, extras: &[PathBuf]) -> Outcome {
     if !project.is_dir() {
         return Outcome::new(Verdict::Usage("project directory not found".into()), vec![])

@@ -1,3 +1,5 @@
+#![allow(clippy::panic, clippy::unwrap_used)]
+
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -19,6 +21,19 @@ fn scratch(label: &str) -> Scratch {
     ));
     fs::create_dir_all(&path).unwrap();
     Scratch(path)
+}
+
+/// Skip when OpenSCAD is absent, unless SCAD_TEST_REQUIRE_TOOLS=1 (CI) turns the skip into a failure.
+fn openscad_missing() -> bool {
+    if env::var_os("OPENSCAD").is_some() {
+        return false;
+    }
+    assert!(
+        env::var_os("SCAD_TEST_REQUIRE_TOOLS").is_none_or(|value| value != "1"),
+        "OPENSCAD is not set and SCAD_TEST_REQUIRE_TOOLS=1"
+    );
+    eprintln!("skipping: OPENSCAD is not set");
+    true
 }
 
 fn render(scad: &Path) -> PathBuf {
@@ -51,8 +66,7 @@ fn cli(args: &[&Path]) -> Output {
 
 #[test]
 fn coarse_and_fine_regular_holes_report_resolution_interval() {
-    if env::var_os("OPENSCAD").is_none() {
-        eprintln!("skipping: OPENSCAD is not set");
+    if openscad_missing() {
         return;
     }
     let dir = scratch("feature");
@@ -146,8 +160,7 @@ fn coarse_and_fine_regular_holes_report_resolution_interval() {
 
 #[test]
 fn localized_seat_obstruction_fails_and_clean_or_stepped_bores_pass() {
-    if env::var_os("OPENSCAD").is_none() {
-        eprintln!("skipping: OPENSCAD is not set");
+    if openscad_missing() {
         return;
     }
     let dir = scratch("bore");
@@ -246,8 +259,7 @@ fn localized_seat_obstruction_fails_and_clean_or_stepped_bores_pass() {
 
 #[test]
 fn rotated_plain_slab_is_not_accepted_as_attachment_feature() {
-    if env::var_os("OPENSCAD").is_none() {
-        eprintln!("skipping: OPENSCAD is not set");
+    if openscad_missing() {
         return;
     }
     let dir = scratch("attachment");

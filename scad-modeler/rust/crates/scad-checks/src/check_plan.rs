@@ -197,8 +197,11 @@ pub fn run(plan_path: &Path, layout_path: Option<&Path>) -> Outcome {
     let plan_text = match fs::read_to_string(plan_path) {
         Ok(text) => text,
         Err(error) => {
-            return Outcome::new(Verdict::Inconclusive("read".into()), Vec::new())
-                .with_stderr(vec![format!("check_plan.py: error: could not read plan file: {error}")]);
+            return Outcome::new(Verdict::Inconclusive("read".into()), Vec::new()).with_stderr(
+                vec![format!(
+                    "check_plan.py: error: could not read plan file: {error}"
+                )],
+            );
         }
     };
     let lines: Vec<&str> = plan_text.lines().collect();

@@ -16,10 +16,8 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     extra: &[],
 };
 
-static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*([A-Za-z_$][\w$]*)\s*\(")
-        .unwrap_or_else(|error| panic!("invalid CSG identifier expression: {error}"))
-});
+pub(crate) static IDENTIFIER: LazyLock<Regex> =
+    LazyLock::new(|| crate::static_regex(r"^\s*([A-Za-z_$][\w$]*)\s*\("));
 
 type Matrix = [[f64; 4]; 4];
 const IDENTITY: Matrix = [

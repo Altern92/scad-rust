@@ -277,6 +277,7 @@ fn match_part<'a>(bores: &'a [Bore], stl_path: &Path) -> Vec<&'a Bore> {
         .collect()
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn sample_axis(start: Point, end: Point, step_mm: f64) -> Vec<Point> {
     let delta = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
     let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
@@ -427,6 +428,7 @@ const GAUGE_SECTIONS: usize = 96;
 const GAUGE_OVERLAP_THRESHOLD_MM3: f64 = 1.0e-6;
 const INFER_SECTIONS: usize = 72;
 
+#[allow(clippy::cast_possible_truncation)]
 fn cylinder_gauge(start: Point, direction: Point, length: f64, radius: f64) -> Mesh {
     let (a, b) = radial_axes(direction);
     let mut vertices = Vec::with_capacity(GAUGE_SECTIONS * 2 + 2);

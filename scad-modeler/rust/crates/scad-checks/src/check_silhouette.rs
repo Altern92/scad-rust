@@ -17,12 +17,13 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-extra: &[("none", 0)],
+    extra: &[("none", 0)],
 };
 const GRID: usize = 128;
-static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^[ \t]*//[ \t]*SILHOUETTE[ \t]*:[ \t]*(front|side|top)[ \t]+(\S+)[ \t]*>=[ \t]*([0-9.]+)")
-        .unwrap_or_else(|error| panic!("invalid silhouette declaration pattern: {error}"))
+pub(crate) static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+    crate::static_regex(
+        r"(?m)^[ \t]*//[ \t]*SILHOUETTE[ \t]*:[ \t]*(front|side|top)[ \t]+(\S+)[ \t]*>=[ \t]*([0-9.]+)",
+    )
 });
 
 #[derive(Clone, Debug)]
@@ -90,6 +91,7 @@ fn declarations(scad: &Path) -> Result<Vec<Declaration>, String> {
         .collect()
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn grid_from_mask(mask: &[bool], width: usize, height: usize) -> Option<[bool; GRID * GRID]> {
     let mut min_x = width;
     let mut min_y = height;

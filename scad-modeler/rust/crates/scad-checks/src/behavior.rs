@@ -30,16 +30,13 @@ const VOL_EPS: f64 = 0.01;
 const STOP_TOUCH: f64 = 0.05;
 const PIECE_MIN: f64 = 0.01;
 
-static SOURCE_TOKEN: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(
+pub(crate) static SOURCE_TOKEN: LazyLock<regex::Regex> = LazyLock::new(|| {
+    crate::static_regex(
         r#"\b(?:include|use)\b(?:\s|/\*[\s\S]*?\*/|//[^\r\n]*\r?\n)*<(?P<path>[^>]*)>|(?P<comment>//[^\r\n]*|/\*[\s\S]*?\*/)|"(?:\\[\s\S]|[^"\\])*""#,
     )
-    .expect("valid SCAD token pattern")
 });
-static EXTERNAL_CALL: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"\b(rands|text|textmetrics|import|surface)\s*\(")
-        .expect("valid SCAD call pattern")
-});
+pub(crate) static EXTERNAL_CALL: LazyLock<regex::Regex> =
+    LazyLock::new(|| crate::static_regex(r"\b(rands|text|textmetrics|import|surface)\s*\("));
 
 fn seeded_rands(arguments: &str) -> bool {
     let mut args = Vec::new();
@@ -72,9 +69,9 @@ fn seeded_rands(arguments: &str) -> bool {
 }
 
 fn cacheable_calls(source: &str) -> bool {
-    EXTERNAL_CALL.captures_iter(source).all(|call| {
-        &call[1] == "rands" && seeded_rands(&source[call.get(0).expect("matched call").end()..])
-    })
+    EXTERNAL_CALL
+        .captures_iter(source)
+        .all(|call| &call[1] == "rands" && seeded_rands(&source[call.get_match().end()..]))
 }
 
 fn usage(message: impl Into<String>) -> Outcome {
@@ -121,6 +118,7 @@ fn err_usage(path: &Path, e: impl std::fmt::Display) -> Outcome {
     usage(format!("cannot read {}: {e}", path.display()))
 }
 
+#[allow(clippy::result_large_err)]
 fn read_behavior(path: &Path) -> Result<Value, Outcome> {
     let bytes = fs::read(path).map_err(|e| err_usage(path, e))?;
     let d: Value = serde_json::from_slice(&bytes).map_err(|e| err_usage(path, e))?;
@@ -516,6 +514,7 @@ impl Renderer {
         Ok((mesh, String::new()))
     }
 }
+#[allow(clippy::cast_possible_truncation)]
 fn merge(meshes: Vec<Mesh>) -> Mesh {
     let mut out = Mesh::default();
     for m in meshes {
@@ -561,6 +560,7 @@ fn mesh_distance(a: &BodyMesh, b: &BodyMesh) -> Result<f64, String> {
     )
     .map_err(|error| error.to_string())
 }
+#[allow(clippy::result_large_err)]
 fn checked_measurement(
     result: Result<f64, impl std::fmt::Display>,
     context: impl FnOnce() -> String,
@@ -694,6 +694,7 @@ fn validate_pose_at(poses: &[Map<String, Value>], at: &Value) -> Option<Map<Stri
         })
         .cloned()
 }
+#[allow(clippy::needless_range_loop)]
 fn rank(mut a: Vec<Vec<f64>>, cols: usize) -> usize {
     if a.is_empty() {
         return 0;
@@ -985,14 +986,12 @@ fn parse_echoes(text: &str, names: &BTreeSet<String>) -> BTreeMap<String, f64> {
     for line in text.lines() {
         for token in line.split(',') {
             let token = token.trim().trim_start_matches("ECHO: ");
-            if let Some((n, v)) = token.split_once(" = ") {
-                if names.contains(n) {
-                    if let Ok(value) = v.trim().trim_end_matches(';').parse::<f64>() {
-                        if out.get(n).is_none_or(|old: &f64| value.abs() > old.abs()) {
-                            out.insert(n.to_string(), value);
-                        }
-                    }
-                }
+            if let Some((n, v)) = token.split_once(" = ")
+                && names.contains(n)
+                && let Ok(value) = v.trim().trim_end_matches(';').parse::<f64>()
+                && out.get(n).is_none_or(|old: &f64| value.abs() > old.abs())
+            {
+                out.insert(n.to_string(), value);
             }
         }
     }
@@ -1080,6 +1079,7 @@ fn loose_pieces(
         .map(|(i, m)| (i, m, names.clone()))
         .collect())
 }
+#[allow(clippy::cast_possible_truncation, clippy::result_large_err)]
 fn run_inner(
     project: &Path,
     behavior_file: &Path,
@@ -1444,19 +1444,19 @@ fn run_inner(
                     if arr(g.get("bodies")).iter().any(|v| name(v) == *n) {
                         continue;
                     }
-                    if let Some([lo, _]) = meshes[n].metrics.bounds {
-                        if lo[2] < gz - tol {
-                            add(
-                                "stands",
-                                n.clone(),
-                                gz - lo[2],
-                                format!(
-                                    "{n}: lowest point z={:.2} is {:.2} mm below the ground z={gz} at {ptxt} -- the assembly would rest on it, not on the ground bodies -- Hint: raise the body, or add it to ground.bodies if it really is a foot",
-                                    lo[2],
-                                    gz - lo[2]
-                                ),
-                            );
-                        }
+                    if let Some([lo, _]) = meshes[n].metrics.bounds
+                        && lo[2] < gz - tol
+                    {
+                        add(
+                            "stands",
+                            n.clone(),
+                            gz - lo[2],
+                            format!(
+                                "{n}: lowest point z={:.2} is {:.2} mm below the ground z={gz} at {ptxt} -- the assembly would rest on it, not on the ground bodies -- Hint: raise the body, or add it to ground.bodies if it really is a foot",
+                                lo[2],
+                                gz - lo[2]
+                            ),
+                        );
                     }
                 }
                 let mut total = 0.0;
@@ -1521,133 +1521,129 @@ fn run_inner(
     if typed && dofd.is_none() {
         fails.entry("kinematics").or_default().push("joints have a \"type\" but behavior.json has no \"dof\" -- declare the motions the mechanism must have (count, why, idle) -- Hint: add \"dof\" to behavior.json".into());
     }
-    if typed {
-        if let Some(dof) = dofd {
-            let mut moving: Vec<String> = names
+    if typed && let Some(dof) = dofd {
+        let mut moving: Vec<String> = names
+            .iter()
+            .filter(|n| !bodies[*n].get("static").is_some_and(truth))
+            .cloned()
+            .collect();
+        let note = if moving.len() == names.len() {
+            let fixed = moving.remove(0);
+            format!(" ({fixed} taken as the fixed world: no static body)")
+        } else {
+            String::new()
+        };
+        let scale = joints
+            .iter()
+            .filter_map(|j| j.get("at").and_then(Value::as_array))
+            .map(|a| {
+                point_dist(
+                    std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0)),
+                    [0.0; 3],
+                )
+            })
+            .fold(1.0, f64::max);
+        let matrix = dof_matrix(joints, &moving, scale);
+        let ndof = moving.len() * 6 - rank(matrix.clone(), moving.len() * 6);
+        let count = dof.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let idle = arr(dof.get("idle"));
+        let want = count + idle.len();
+        let why = arr(dof.get("why"))
+            .iter()
+            .map(name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!(
+            "DOF: computed {ndof}, declared {count} + {} idle ({why}) at {}{note}",
+            idle.len(),
+            pose_text(&dof_pose)
+        ));
+        let mut free = BTreeMap::new();
+        for (i, n) in moving.iter().enumerate() {
+            let sub: Vec<Vec<f64>> = matrix
                 .iter()
-                .filter(|n| !bodies[*n].get("static").is_some_and(truth))
-                .cloned()
+                .map(|r| r[i * 6..i * 6 + 6].to_vec())
                 .collect();
-            let note = if moving.len() == names.len() {
-                let fixed = moving.remove(0);
-                format!(" ({fixed} taken as the fixed world: no static body)")
-            } else {
-                String::new()
-            };
-            let scale = joints
+            free.insert(n.clone(), 6 - rank(sub, 6));
+        }
+        let mut idle_count = BTreeMap::<String, usize>::new();
+        for i in idle {
+            *idle_count.entry(s(i, "body").to_string()).or_default() += 1;
+        }
+        for (n, c) in &idle_count {
+            if !free.contains_key(n) {
+                fails.entry("kinematics").or_default().push(format!("dof.idle names {n}, but {n} is static (or the fixed world) -- it cannot move -- Hint: name the body that really spins idle, or drop the entry"));
+            } else if *c > free[n] {
+                fails.entry("kinematics").or_default().push(format!("dof.idle: {n} declared {c} idle DOF, but with every other body held it has {} -- the idle list hides a loose body elsewhere -- Hint: name the body that really moves, or constrain the loose one",free[n]));
+            }
+        }
+        if ndof > want {
+            let alone = free
                 .iter()
-                .filter_map(|j| j.get("at").and_then(Value::as_array))
-                .map(|a| {
-                    point_dist(
-                        std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0)),
-                        [0.0; 3],
+                .filter(|(_, k)| **k > 0)
+                .map(|(n, k)| {
+                    format!(
+                        "{n} ({k} DOF{})",
+                        if idle_count.contains_key(n) {
+                            " idle"
+                        } else {
+                            ""
+                        }
                     )
                 })
-                .fold(1.0, f64::max);
-            let matrix = dof_matrix(joints, &moving, scale);
-            let ndof = moving.len() * 6 - rank(matrix.clone(), moving.len() * 6);
-            let count = dof.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let idle = arr(dof.get("idle"));
-            let want = count + idle.len();
-            let why = arr(dof.get("why"))
-                .iter()
-                .map(name)
                 .collect::<Vec<_>>()
                 .join(", ");
-            lines.push(format!(
-                "DOF: computed {ndof}, declared {count} + {} idle ({why}) at {}{note}",
-                idle.len(),
-                pose_text(&dof_pose)
-            ));
-            let mut free = BTreeMap::new();
-            for (i, n) in moving.iter().enumerate() {
-                let sub: Vec<Vec<f64>> = matrix
+            fails.entry("kinematics").or_default().push(format!("{ndof} DOF > declared {want}: with every other body held, these still move: {} -- a joint is missing or too free -- Hint: constrain the listed body with a joint type, or declare the extra motion in dof.idle",if alone.is_empty(){"none alone (a chain is loose)"}else{&alone}));
+        } else if ndof < want {
+            fails.entry("kinematics").or_default().push(format!("{ndof} DOF < declared {want}: the mechanism locks -- the declared motion ({why}) is impossible with these joints -- Hint: free a joint (change its type) or lower dof.count"));
+        }
+        for j in joints {
+            let t = j.get("type").and_then(Value::as_str).unwrap_or("fixed");
+            if t == "fixed" {
+                continue;
+            }
+            for body in [s(j, "a"), s(j, "b")] {
+                let pieces = dof_meshes[body].mesh.split();
+                let substantial = pieces
                     .iter()
-                    .map(|r| r[i * 6..i * 6 + 6].to_vec())
-                    .collect();
-                free.insert(n.clone(), 6 - rank(sub, 6));
-            }
-            let mut idle_count = BTreeMap::<String, usize>::new();
-            for i in idle {
-                *idle_count.entry(s(i, "body").to_string()).or_default() += 1;
-            }
-            for (n, c) in &idle_count {
-                if !free.contains_key(n) {
-                    fails.entry("kinematics").or_default().push(format!("dof.idle names {n}, but {n} is static (or the fixed world) -- it cannot move -- Hint: name the body that really spins idle, or drop the entry"));
-                } else if *c > free[n] {
-                    fails.entry("kinematics").or_default().push(format!("dof.idle: {n} declared {c} idle DOF, but with every other body held it has {} -- the idle list hides a loose body elsewhere -- Hint: name the body that really moves, or constrain the loose one",free[n]));
-                }
-            }
-            if ndof > want {
-                let alone = free
-                    .iter()
-                    .filter(|(_, k)| **k > 0)
-                    .map(|(n, k)| {
-                        format!(
-                            "{n} ({k} DOF{})",
-                            if idle_count.contains_key(n) {
-                                " idle"
-                            } else {
-                                ""
-                            }
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                fails.entry("kinematics").or_default().push(format!("{ndof} DOF > declared {want}: with every other body held, these still move: {} -- a joint is missing or too free -- Hint: constrain the listed body with a joint type, or declare the extra motion in dof.idle",if alone.is_empty(){"none alone (a chain is loose)"}else{&alone}));
-            } else if ndof < want {
-                fails.entry("kinematics").or_default().push(format!("{ndof} DOF < declared {want}: the mechanism locks -- the declared motion ({why}) is impossible with these joints -- Hint: free a joint (change its type) or lower dof.count"));
-            }
-            for j in joints {
-                let t = j.get("type").and_then(Value::as_str).unwrap_or("fixed");
-                if t == "fixed" {
-                    continue;
-                }
-                for body in [s(j, "a"), s(j, "b")] {
-                    let pieces = dof_meshes[body].mesh.split();
-                    let substantial = pieces
-                        .iter()
-                        .filter(|piece| {
-                            piece.metrics().bounds.is_some_and(|[lo, hi]| {
-                                (0..3)
-                                    .map(|axis| hi[axis] - lo[axis])
-                                    .fold(f64::INFINITY, f64::min)
-                                    > PIECE_MIN
-                            })
+                    .filter(|piece| {
+                        piece.metrics().bounds.is_some_and(|[lo, hi]| {
+                            (0..3)
+                                .map(|axis| hi[axis] - lo[axis])
+                                .fold(f64::INFINITY, f64::min)
+                                > PIECE_MIN
                         })
-                        .count();
-                    if substantial > 1 {
-                        fails.entry("kinematics").or_default().push(format!(
+                    })
+                    .count();
+                if substantial > 1 {
+                    fails.entry("kinematics").or_default().push(format!(
                             "{body}: {} separate pieces in a {t} joint -- one rigid body per piece (studs that move with different parts are different bodies) -- Hint: split the pieces into separate bodies in behavior.json",
                             pieces.len()
                         ));
-                    }
                 }
-                let at: Point = j
-                    .get("at")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0))
-                    })
-                    .unwrap_or([0.0; 3]);
-                let (a, b) = (s(j, "a"), s(j, "b"));
-                let da = checked_measurement(point_mesh_distance(&dof_meshes[a], at), || {
-                    format!(
-                        "kinematics: anchor distance for {a} at {}",
-                        pose_text(&dof_pose)
-                    )
-                })?;
-                let db = checked_measurement(point_mesh_distance(&dof_meshes[b], at), || {
-                    format!(
-                        "kinematics: anchor distance for {b} at {}",
-                        pose_text(&dof_pose)
-                    )
-                })?;
-                let mut ds = [da, db];
-                ds.sort_by(f64::total_cmp);
-                if ds[0] > num(j.get("max_gap"), 0.0) || ds[1] > 5.0 {
-                    fails.entry("kinematics").or_default().push(format!("{} <-> {}: anchor ({}, {}, {}) is {:.2} mm from {} and {:.2} mm from {} at {} (want <= max_gap {} on one body, <= 5 mm on the other) -- the joint point is not on the parts -- Hint: correct the joint's \"at\" in behavior.json or move the parts to the anchor",s(j,"a"),s(j,"b"),crate::scad_render::general_six(at[0]),crate::scad_render::general_six(at[1]),crate::scad_render::general_six(at[2]),da,s(j,"a"),db,s(j,"b"),pose_text(&dof_pose),j.get("max_gap").unwrap_or(&Value::Null)));
-                }
+            }
+            let at: Point = j
+                .get("at")
+                .and_then(Value::as_array)
+                .map(|a| std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0)))
+                .unwrap_or([0.0; 3]);
+            let (a, b) = (s(j, "a"), s(j, "b"));
+            let da = checked_measurement(point_mesh_distance(&dof_meshes[a], at), || {
+                format!(
+                    "kinematics: anchor distance for {a} at {}",
+                    pose_text(&dof_pose)
+                )
+            })?;
+            let db = checked_measurement(point_mesh_distance(&dof_meshes[b], at), || {
+                format!(
+                    "kinematics: anchor distance for {b} at {}",
+                    pose_text(&dof_pose)
+                )
+            })?;
+            let mut ds = [da, db];
+            ds.sort_by(f64::total_cmp);
+            if ds[0] > num(j.get("max_gap"), 0.0) || ds[1] > 5.0 {
+                fails.entry("kinematics").or_default().push(format!("{} <-> {}: anchor ({}, {}, {}) is {:.2} mm from {} and {:.2} mm from {} at {} (want <= max_gap {} on one body, <= 5 mm on the other) -- the joint point is not on the parts -- Hint: correct the joint's \"at\" in behavior.json or move the parts to the anchor",s(j,"a"),s(j,"b"),crate::scad_render::general_six(at[0]),crate::scad_render::general_six(at[1]),crate::scad_render::general_six(at[2]),da,s(j,"a"),db,s(j,"b"),pose_text(&dof_pose),j.get("max_gap").unwrap_or(&Value::Null)));
             }
         }
     }
@@ -1895,14 +1891,12 @@ fn run_inner(
                 for line in text.lines() {
                     for token in line.split([',', '\n']) {
                         let token = token.trim().trim_start_matches("ECHO: ");
-                        if let Some((n, v)) = token.split_once(" = ") {
-                            if angle_names.contains(n) {
-                                if let Ok(x) = v.trim().trim_end_matches(';').parse::<f64>() {
-                                    if values.get(n).is_none_or(|old| x.abs() > old.abs()) {
-                                        values.insert(n.to_string(), x);
-                                    }
-                                }
-                            }
+                        if let Some((n, v)) = token.split_once(" = ")
+                            && angle_names.contains(n)
+                            && let Ok(x) = v.trim().trim_end_matches(';').parse::<f64>()
+                            && values.get(n).is_none_or(|old| x.abs() > old.abs())
+                        {
+                            values.insert(n.to_string(), x);
                         }
                     }
                 }
@@ -2109,11 +2103,7 @@ mod behavior_declaration_tests {
     use scad_core::Verdict;
     use scad_mesh::{Mesh, boolean};
     use sha2::{Digest, Sha256};
-    use std::{
-        collections::BTreeSet,
-        env, fs,
-        path::PathBuf,
-    };
+    use std::{collections::BTreeSet, env, fs, path::PathBuf};
 
     fn temp_file(json: &str) -> PathBuf {
         let stamp = scad_core::unique_suffix();
