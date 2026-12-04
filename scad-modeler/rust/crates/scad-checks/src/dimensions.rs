@@ -138,22 +138,48 @@ fn uses_offset_delta(path: &Path, seen: &mut Vec<PathBuf>) -> bool {
     })
 }
 
+/// Scalar assignments visible in `path`: its `include <...>` files first (recursively; `use` imports no
+/// variables), then its own; an assignment may be an arithmetic expression of earlier scalars.
+fn scalar_assignments(
+    path: &Path,
+    seen: &mut std::collections::HashSet<PathBuf>,
+    scalars: &mut std::collections::HashMap<String, f64>,
+) {
+    if !seen.insert(path.to_path_buf()) {
+        return;
+    }
+    let Ok(raw) = read_text(path) else { return };
+    let Ok(comments) = Regex::new(r"(?s)/\*.*?\*/|//[^\n]*") else {
+        return;
+    };
+    let txt = comments.replace_all(&raw, "").into_owned();
+    let (Ok(include), Ok(assign)) = (
+        Regex::new(r"^\s*include\s*<([^>]+)>"),
+        Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;=]+);"),
+    ) else {
+        return;
+    };
+    for line in txt.lines() {
+        if let Some(c) = include.captures(line) {
+            let child = path.parent().unwrap_or(Path::new(".")).join(&c[1]);
+            scalar_assignments(&child, seen, scalars);
+        } else {
+            for c in assign.captures_iter(line) {
+                if let Some(v) = eval_expr(&c[2], scalars) {
+                    scalars.insert(c[1].to_owned(), v);
+                }
+            }
+        }
+    }
+}
+
 fn eval_scalar(expr: &str, path: &Path) -> Option<f64> {
-    let raw = read_text(path).ok()?;
-    let txt = Regex::new(r"(?s)/\*.*?\*/|//[^\n]*")
-        .ok()?
-        .replace_all(&raw, "")
-        .into_owned();
-    let assign = Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([-0-9.eE+]+)\s*;").ok()?;
-    let scalars: std::collections::HashMap<String, f64> = assign
-        .captures_iter(&txt)
-        .filter_map(|c| {
-            Some((
-                c.get(1)?.as_str().to_owned(),
-                c.get(2)?.as_str().parse().ok()?,
-            ))
-        })
-        .collect();
+    let mut scalars = std::collections::HashMap::new();
+    scalar_assignments(path, &mut std::collections::HashSet::new(), &mut scalars);
+    eval_expr(expr, &scalars)
+}
+
+fn eval_expr(expr: &str, scalars: &std::collections::HashMap<String, f64>) -> Option<f64> {
     let token = Regex::new(
         r"[A-Za-z_][A-Za-z0-9_]*|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+\-]?[0-9]+)?|[()+*/\-]",
     )
@@ -781,5 +807,54 @@ mod tests {
         );
         let _ = fs::remove_dir_all(d);
         Ok(())
+    }
+
+    #[test]
+    fn minkowski_radius_forms_and_unsafe_scopes_are_covered() {
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/minkowski_radius_forms");
+        let cases = [
+            ("literal_arith.scad", 0.75, 16.0),
+            ("diameter.scad", 1.25, 24.0),
+            ("positional.scad", 1.5, 48.0),
+            ("scalar_arith.scad", 0.95, 20.0),
+            ("include_expr.scad", 0.75, 12.0),
+            ("global_fafs.scad", 1.0, 13.0),
+        ];
+        for (file, radius, facets) in cases {
+            let path = fixtures.join(file);
+            let got = minkowski_sphere_term(&path, facets, 12.0, 0.5);
+            let expected = 2.0 * radius * (1.0 - (std::f64::consts::PI / facets).cos());
+            assert!((got - expected).abs() < 1e-6, "{file}: {got} != {expected}");
+        }
+        for file in [
+            "skip_module_param.scad",
+            "skip_module_no_fn.scad",
+            "skip_function.scad",
+            "skip_use.scad",
+        ] {
+            assert_eq!(
+                minkowski_sphere_term(&fixtures.join(file), 0.0, 12.0, 0.5),
+                0.0,
+                "{file}"
+            );
+        }
+        let tessellation_cases =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tessellation_minkowski_sphere");
+        let expected = 2.0 * 1.25 * (1.0 - (std::f64::consts::PI / 24.0).cos());
+        let got = minkowski_sphere_term(
+            &tessellation_cases.join("case_minkowski.scad"),
+            0.0,
+            2.0,
+            0.3,
+        );
+        assert!((got - expected).abs() < 1e-4, "{got} != {expected}");
+        for file in ["case_plain.scad", "case_unresolvable.scad"] {
+            assert_eq!(
+                minkowski_sphere_term(&tessellation_cases.join(file), 0.0, 2.0, 0.3),
+                0.0,
+                "{file}"
+            );
+        }
     }
 }

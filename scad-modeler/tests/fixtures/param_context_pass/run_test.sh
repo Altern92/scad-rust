@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -uo pipefail
+
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-$HOME/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
 EXPECTED_EXIT=0
-python3 "$SCAD_MODELER_SCRIPTS/check_param_context.py" --project-dir .
+"$SCAD_CHECK_BIN" check-param-context --project-dir .
 actual=$?
 if [ "$actual" -eq "$EXPECTED_EXIT" ]; then
     exit 0

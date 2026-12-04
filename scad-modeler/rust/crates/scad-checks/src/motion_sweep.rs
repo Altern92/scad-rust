@@ -14,10 +14,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
-    thread,
-    time::{Duration, Instant},
+    process::Command,
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
 };
 
 pub const EXIT_MAP: ExitMap = ExitMap {
@@ -31,6 +33,10 @@ pub const EXIT_MAP: ExitMap = ExitMap {
 struct Part {
     path: PathBuf,
     mesh: Mesh,
+    query: QueryMesh,
+    bounds: Option<[[f64; 3]; 2]>,
+    volume: f64,
+    prepared: Result<boolean::PreparedSolid, String>,
 }
 
 fn usage(message: impl Into<String>) -> Outcome {
@@ -96,6 +102,186 @@ fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
     let n = norm(a);
     (n.is_finite() && n > 0.0).then(|| scale(a, 1.0 / n))
 }
+const APEX_TOL_MM: f64 = 0.1;
+
+type TipLine = (f64, f64, f64);
+fn norm2(a: [f64; 2]) -> f64 {
+    a[0].hypot(a[1])
+}
+fn tip_lines(mesh: &Mesh, point: [f64; 3], direction: [f64; 3]) -> Vec<TipLine> {
+    let mut pts: Vec<[f64; 2]> = mesh
+        .vertices
+        .iter()
+        .map(|v| {
+            let delta = sub(*v, point);
+            let t = dot(delta, direction);
+            let r = norm(sub(delta, scale(direction, t)));
+            [(t * 1e6).round() / 1e6, (r * 1e6).round() / 1e6]
+        })
+        .collect();
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    pts.dedup();
+    if pts.len() < 3 {
+        return Vec::new();
+    }
+    let turn = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let mut lower = Vec::new();
+    for p in &pts {
+        while lower.len() >= 2 && turn(lower[lower.len() - 2], lower[lower.len() - 1], *p) <= 0.0 {
+            lower.pop();
+        }
+        lower.push(*p);
+    }
+    let mut upper = Vec::new();
+    for p in pts.iter().rev() {
+        while upper.len() >= 2 && turn(upper[upper.len() - 2], upper[upper.len() - 1], *p) <= 0.0 {
+            upper.pop();
+        }
+        upper.push(*p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    let ring = lower;
+    let n = ring.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let k = (0..n)
+        .max_by(|i, j| ring[*i][1].total_cmp(&ring[*j][1]))
+        .unwrap_or(0);
+    let mut out = Vec::new();
+    for step in [1isize, -1] {
+        let at = |i: isize| ring[i.rem_euclid(n as isize) as usize];
+        let a = ring[k];
+        let mut j = (k as isize + step).rem_euclid(n as isize);
+        while norm2([at(j)[0] - a[0], at(j)[1] - a[1]]) < 1e-3 && j != k as isize {
+            j = (j + step).rem_euclid(n as isize);
+        }
+        let first = at(j);
+        let first_len = norm2([first[0] - a[0], first[1] - a[1]]).max(1e-12);
+        let u = [(first[0] - a[0]) / first_len, (first[1] - a[1]) / first_len];
+        loop {
+            let nj = (j + step).rem_euclid(n as isize);
+            let w = [at(nj)[0] - at(j)[0], at(nj)[1] - at(j)[1]];
+            let cross2 = u[0] * w[1] - u[1] * w[0];
+            let dot2 = u[0] * w[0] + u[1] * w[1];
+            let angle = cross2.atan2(dot2).to_degrees().abs();
+            if nj == k as isize || (norm2(w) >= 1e-3 && angle > 0.5) {
+                break;
+            }
+            j = nj;
+        }
+        let b = at(j);
+        let dx = b[0] - a[0];
+        let sl = if dx.abs() > 1e-9 {
+            (b[1] - a[1]) / dx
+        } else {
+            f64::INFINITY
+        };
+        let t0 = if sl.is_finite() && sl.abs() > 0.0 {
+            a[0] - a[1] / sl
+        } else {
+            f64::NAN
+        };
+        out.push((norm2([b[0] - a[0], b[1] - a[1]]), sl, t0));
+    }
+    out
+}
+fn bevel_apex(axis: GearAxis, part: &Mesh, reference: &Mesh) -> Result<[f64; 3], String> {
+    let rl: Vec<_> = tip_lines(reference, [0.0; 3], [0.0, 0.0, 1.0])
+        .into_iter()
+        .filter(|x| x.2.is_finite())
+        .collect();
+    let Some(&(l0, s0, z0)) = rl.iter().min_by(|a, b| a.2.abs().total_cmp(&b.2.abs())) else {
+        return Err("no tooth-tip line on the reference render".into());
+    };
+    let lines = tip_lines(part, axis.point, axis.dir);
+    let Some(&(l, sl, t0)) = lines
+        .iter()
+        .min_by(|a, b| (a.0 - l0).abs().total_cmp(&(b.0 - l0).abs()))
+    else {
+        return Err(format!(
+            "its tooth-tip line is 0.000 mm long, bevel_ref's {l0:.3} mm (not the same gear parameters)"
+        ));
+    };
+    if (l - l0).abs() > 0.02 * l0 + 0.01 || !t0.is_finite() {
+        return Err(format!(
+            "its tooth-tip line is {l:.3} mm long, bevel_ref's {l0:.3} mm (not the same gear parameters)"
+        ));
+    }
+    let sig = if sl * s0 > 0.0 { 1.0 } else { -1.0 };
+    Ok(add(axis.point, scale(axis.dir, t0 - sig * z0)))
+}
+fn valid_bevel_ref(value: Option<&str>) -> bool {
+    value.is_some_and(|s| {
+        let t = s.trim();
+        t.starts_with("bevel_gear")
+            && t["bevel_gear".len()..].trim_start().starts_with('(')
+            && t.ends_with(')')
+            && !t.contains(';')
+            && !has_named_assignment(t, "anchor")
+            && !has_named_assignment(t, "orient")
+    })
+}
+fn has_named_assignment(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(start, _)| {
+        let before = text[..start].chars().next_back();
+        let boundary = before.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        let tail = &text[start + name.len()..];
+        boundary && tail.trim_start().starts_with('=')
+    })
+}
+fn bevel_ref_usage(n1: &str, n2: &str) -> String {
+    format!(
+        "gear_mesh {n1}<->{n2}: \"bevel_ref\" must map both parts to a bevel_gear(...) call string without anchor/orient (the check adds anchor=\"apex\")"
+    )
+}
+static BEVEL_REFS: OnceLock<Mutex<BTreeMap<String, Result<Mesh, String>>>> = OnceLock::new();
+fn bosl2_bevel_ref(call: &str) -> Result<Mesh, String> {
+    let cache = BEVEL_REFS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Some(result) = cache.lock().map_err(|e| e.to_string())?.get(call).cloned() {
+        return result;
+    }
+    let (Some(open), Some(close)) = (call.find('('), call.rfind(')')) else {
+        return Err("invalid bevel_gear call".into());
+    };
+    let inner = call[open + 1..close].trim();
+    let result = (|| {
+        let scratch = crate::scad_render::Scratch::new().map_err(|e| e.to_string())?;
+        let src = scratch.join("bevel_ref.scad");
+        let out = scratch.join("bevel_ref.stl");
+        fs::write(&src,format!("include <BOSL2/std.scad>\ninclude <BOSL2/gears.scad>\nbevel_gear({inner}{}anchor=\"apex\");\n",if inner.is_empty(){""}else{", "})).map_err(|e|e.to_string())?;
+        let run = crate::process::run_with_timeout(
+            Command::new(crate::process::openscad())
+                .args(["--backend=Manifold", "-o"])
+                .arg(&out)
+                .arg(&src),
+            Duration::from_secs(300),
+        )
+        .map_err(|e| match e {
+            crate::process::RunError::Io(e) => e.to_string(),
+            crate::process::RunError::TimedOut => "OpenSCAD timed out".into(),
+        })?;
+        if !run.status.success() || !out.is_file() {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            return Err(stderr
+                .lines()
+                .map(str::trim)
+                .rfind(|s| !s.is_empty())
+                .unwrap_or("no STL (BOSL2 missing?)")
+                .to_owned());
+        }
+        scad_mesh::load(&out).map_err(|e| e.to_string())
+    })();
+    cache
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(call.to_owned(), result.clone());
+    result
+}
 fn py_num(v: f64) -> String {
     let mut s = format!("{v}");
     if !s.contains('.') && !s.contains('e') && !s.contains('E') {
@@ -104,8 +290,9 @@ fn py_num(v: f64) -> String {
     s
 }
 
-#[allow(clippy::type_complexity)]
-fn read_joints(path: &Path) -> Result<(Vec<Value>, Vec<Value>, Option<Vec<String>>), String> {
+type JointData = (Vec<Value>, Vec<Value>, Option<Vec<String>>);
+
+fn read_joints(path: &Path) -> Result<JointData, String> {
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("ERROR: cannot read joints file {}: {e}", path.display()))?;
     let value: Value = serde_json::from_str(&raw)
@@ -209,8 +396,7 @@ fn allowed_depth(c: Option<&Value>) -> f64 {
         .unwrap_or(0.05)
 }
 
-fn transform(mesh: &Mesh, d: &Value, t: f64) -> Result<Mesh, String> {
-    let mut out = mesh.clone();
+fn driver_pose(d: &Value, t: f64) -> Result<QueryPose, String> {
     let axis = unit(vec3(d.get("axis"), [0.0, 0.0, 1.0])).ok_or_else(|| {
         format!(
             "driver '{}' has a zero-length axis",
@@ -220,26 +406,22 @@ fn transform(mesh: &Mesh, d: &Value, t: f64) -> Result<Mesh, String> {
     let ratio = number(d.get("ratio"), 1.0);
     if string(d.get("type"), "revolute") == "prismatic" {
         let delta = scale(axis, ratio * t);
-        for p in &mut out.vertices {
-            *p = add(*p, delta)
-        }
-        return Ok(out);
+        return Ok(QueryPose::translation(delta[0], delta[1], delta[2]));
     }
     let theta = ratio * t.to_radians();
-    let (s, c) = theta.sin_cos();
     let origin = vec3(d.get("origin"), [0.0; 3]);
-    for p in &mut out.vertices {
-        let q = sub(*p, origin);
-        let rot = add(
-            add(scale(q, c), scale(cross(axis, q), s)),
-            scale(axis, dot(axis, q) * (1.0 - c)),
-        );
-        *p = add(origin, rot)
-    }
-    Ok(out)
-}
-fn query(mesh: &Mesh) -> Result<QueryMesh, String> {
-    QueryMesh::new(mesh).map_err(|e| e.to_string())
+    let rotation = scad_mesh::query::QueryRotation::from_axis_angle(
+        scad_mesh::query::QueryVector::new(axis[0], axis[1], axis[2]),
+        theta,
+    );
+    let rotated_origin =
+        rotation * scad_mesh::query::QueryVector::new(origin[0], origin[1], origin[2]);
+    let translation = scad_mesh::query::QueryVector::new(
+        origin[0] - rotated_origin.x,
+        origin[1] - rotated_origin.y,
+        origin[2] - rotated_origin.z,
+    );
+    Ok(QueryPose::from_parts(translation, rotation))
 }
 fn aabb(mesh: &Mesh) -> Option<[[f64; 3]; 2]> {
     mesh.metrics().bounds
@@ -248,45 +430,98 @@ fn overlap(a: [[f64; 3]; 2], b: [[f64; 3]; 2]) -> bool {
     (0..3).all(|i| a[0][i] <= b[1][i] && b[0][i] <= a[1][i])
 }
 
-fn pair_measure(a: &Mesh, b: &Mesh) -> Result<(f64, bool), String> {
-    let (Some(ba), Some(bb)) = (aabb(a), aabb(b)) else {
+fn pose_bounds(bounds: [[f64; 3]; 2], pose: &QueryPose) -> [[f64; 3]; 2] {
+    let mut out = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    for mask in 0..8 {
+        let point: [f64; 3] = std::array::from_fn(|axis| bounds[(mask >> axis) & 1][axis]);
+        let p = pose.transform_point(scad_mesh::query::QueryVector::new(
+            point[0], point[1], point[2],
+        ));
+        for axis in 0..3 {
+            out[0][axis] = out[0][axis].min(p[axis]);
+            out[1][axis] = out[1][axis].max(p[axis]);
+        }
+    }
+    out
+}
+
+fn pose_matrix(pose: &QueryPose) -> [f64; 12] {
+    let x = pose.rotation * scad_mesh::query::QueryVector::X;
+    let y = pose.rotation * scad_mesh::query::QueryVector::Y;
+    let z = pose.rotation * scad_mesh::query::QueryVector::Z;
+    [
+        x.x,
+        x.y,
+        x.z,
+        y.x,
+        y.y,
+        y.z,
+        z.x,
+        z.y,
+        z.z,
+        pose.translation.x,
+        pose.translation.y,
+        pose.translation.z,
+    ]
+}
+
+fn query(mesh: &Mesh) -> Result<QueryMesh, String> {
+    QueryMesh::new(mesh).map_err(|error| error.to_string())
+}
+
+fn pair_measure(
+    a: &Part,
+    pose_a: &QueryPose,
+    b: &Part,
+    pose_b: &QueryPose,
+) -> Result<(f64, bool), String> {
+    let (Some(ba), Some(bb)) = (
+        a.bounds.map(|b| pose_bounds(b, pose_a)),
+        b.bounds.map(|b| pose_bounds(b, pose_b)),
+    ) else {
         return Err("cannot measure bounds for an empty mesh".into());
     };
     if !overlap(ba, bb) {
-        let qa = query(a)?;
-        let qb = query(b)?;
-        return distance(&qa, &QueryPose::identity(), &qb, &QueryPose::identity())
+        return distance(&a.query, pose_a, &b.query, pose_b)
             .map(|d| (d, false))
             .map_err(|e| e.to_string());
     }
-    let inter =
-        boolean::intersection(a, b).map_err(|error| format!("cannot measure overlap: {error}"))?;
-    let qa = query(a)?;
-    let qb = query(b)?;
-    let hit = intersects(&qa, &QueryPose::identity(), &qb, &QueryPose::identity())
-        .map_err(|e| e.to_string())?;
+    let ma = a
+        .prepared
+        .as_ref()
+        .map_err(Clone::clone)?
+        .transformed(&pose_matrix(pose_a));
+    let mb = b
+        .prepared
+        .as_ref()
+        .map_err(Clone::clone)?
+        .transformed(&pose_matrix(pose_b));
+    let inter = boolean::intersection_prepared(&ma, &mb)
+        .map_err(|error| format!("cannot measure overlap: {error}"))?;
+    let hit = intersects(&a.query, pose_a, &b.query, pose_b).map_err(|e| e.to_string())?;
     let volume = inter.metrics().volume.abs();
     if !volume.is_finite() {
         return Err("intersection volume is not finite".into());
     }
     if hit || volume > 1e-8 {
         // Only penetration contributes here. A positive prediction also visits separated faces.
-        let contact_depth = contact(
-            &qa,
-            &QueryPose::identity(),
-            &qb,
-            &QueryPose::identity(),
-            0.0,
+        let contact_depth = contact(&a.query, pose_a, &b.query, pose_b, 0.0)
+            .map_err(|error| error.to_string())?
+            .map(|c| (-c.signed_distance).max(0.0))
+            .filter(|depth| *depth > 0.0);
+        let depth = crate::collisions::bounded_depth_geometry(
+            contact_depth,
+            Some(&inter),
+            a.volume,
+            Some(ba),
+            b.volume,
+            Some(bb),
         )
-        .map_err(|error| error.to_string())?
-        .map(|c| (-c.signed_distance).max(0.0))
-        .filter(|depth| *depth > 0.0);
-        let depth = crate::collisions::bounded_depth(contact_depth, Some(&inter), a, b)
-            .filter(|depth| depth.is_finite())
-            .ok_or("cannot measure penetration depth")?;
+        .filter(|depth| depth.is_finite())
+        .ok_or("cannot measure penetration depth")?;
         return Ok((depth, true));
     }
-    distance(&qa, &QueryPose::identity(), &qb, &QueryPose::identity())
+    distance(&a.query, pose_a, &b.query, pose_b)
         .map(|d| (d, false))
         .map_err(|e| e.to_string())
 }
@@ -438,27 +673,18 @@ fn bosl_echo(expression: &str) -> Result<f64, String> {
     let out = root.join("gear.echo");
     let result = (|| {
         fs::write(&src,format!("include <BOSL2/std.scad>\ninclude <BOSL2/gears.scad>\necho(P29_DIST={expression});\n")).map_err(|e|e.to_string())?;
-        let exe = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
-        let mut child = Command::new(exe)
-            .args(["-o"])
-            .arg(&out)
-            .arg(&src)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let started = Instant::now();
-        loop {
-            if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-                break;
-            }
-            if started.elapsed() >= Duration::from_secs(120) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("OpenSCAD timed out".into());
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
+        let run = crate::process::run_with_timeout(
+            Command::new(crate::process::openscad())
+                .args(["-o"])
+                .arg(&out)
+                .arg(&src),
+            Duration::from_secs(120),
+        )
+        .map_err(|error| match error {
+            crate::process::RunError::Io(error) => error.to_string(),
+            crate::process::RunError::TimedOut => "OpenSCAD timed out".into(),
+        })?;
+        let _ = run.status;
         let text = fs::read_to_string(&out)
             .map_err(|e| format!("no gear_dist echo (BOSL2 missing?): {e}"))?;
         for line in text.lines() {
@@ -829,6 +1055,87 @@ fn gear_axes(
                     ) {
                         notes.push(format!("WARNING: bevel gear_mesh {n1}<->{n2}: {warning}"));
                     }
+                    if let Some(refs) = c.get("bevel_ref") {
+                        let refs = refs.as_object();
+                        let calls = refs
+                            .and_then(|r| {
+                                r.iter()
+                                    .find(|(k, _)| k.eq_ignore_ascii_case(&n1))
+                                    .map(|(_, v)| v)
+                            })
+                            .and_then(Value::as_str);
+                        let call2 = refs
+                            .and_then(|r| {
+                                r.iter()
+                                    .find(|(k, _)| k.eq_ignore_ascii_case(&n2))
+                                    .map(|(_, v)| v)
+                            })
+                            .and_then(Value::as_str);
+                        if !valid_bevel_ref(calls) || !valid_bevel_ref(call2) {
+                            usage.push(bevel_ref_usage(&n1, &n2));
+                        } else if let (Some(pa), Some(pb)) = (parts.get(a.part), parts.get(b.part))
+                        {
+                            let (Some(call1), Some(call2)) = (calls, call2) else {
+                                continue;
+                            };
+                            let ref1 = match bosl2_bevel_ref(call1) {
+                                Ok(mesh) => mesh,
+                                Err(error) => {
+                                    notes.push(format!("NOT CHECKED: pitch-cone apex {n1}<->{n2} -- {call1} did not render ({error})"));
+                                    degraded = true;
+                                    continue;
+                                }
+                            };
+                            let ref2 = match bosl2_bevel_ref(call2) {
+                                Ok(mesh) => mesh,
+                                Err(error) => {
+                                    notes.push(format!("NOT CHECKED: pitch-cone apex {n1}<->{n2} -- {call2} did not render ({error})"));
+                                    degraded = true;
+                                    continue;
+                                }
+                            };
+                            match (
+                                bevel_apex(a, &pa.mesh, &ref1),
+                                bevel_apex(b, &pb.mesh, &ref2),
+                            ) {
+                                (Ok(apex1), Ok(apex2)) => {
+                                    let gap = norm(sub(apex1, apex2));
+                                    let w = sub(a.point, b.point);
+                                    let cosine = dot(a.dir, b.dir);
+                                    let den = 1.0 - cosine * cosine;
+                                    let s1 = (cosine * dot(b.dir, w) - dot(a.dir, w)) / den;
+                                    let s2 = (dot(b.dir, w) - cosine * dot(a.dir, w)) / den;
+                                    let intersection = scale(
+                                        add(
+                                            add(a.point, scale(a.dir, s1)),
+                                            add(b.point, scale(b.dir, s2)),
+                                        ),
+                                        0.5,
+                                    );
+                                    let off1 = dot(sub(apex1, intersection), a.dir);
+                                    let off2 = dot(sub(apex2, intersection), b.dir);
+                                    let offs = format!(
+                                        "'{n1}' {off1:+.3} mm along its axis, '{n2}' {off2:+.3} mm along its axis"
+                                    );
+                                    if gap > APEX_TOL_MM {
+                                        fail.push(format!("bevel apex {n1}<->{n2}: the pitch-cone apexes are {gap:.3} mm apart (limit {APEX_TOL_MM} mm; from the axes' intersection: {offs}) -- the cones do not roll on each other -- Hint: slide the gear that is off along its axis until its apex sits at the axes' intersection (BOSL2: place both with anchor=\"apex\" there)"));
+                                    } else {
+                                        notes.push(format!("OK: bevel apex {n1}<->{n2} apexes {gap:.3} mm apart ({offs})"));
+                                    }
+                                }
+                                (Err(why), _) => notes.push(format!(
+                                    "NOT CHECKED: pitch-cone apex of '{n1}' -- {why}"
+                                )),
+                                (_, Err(why)) => notes.push(format!(
+                                    "NOT CHECKED: pitch-cone apex of '{n2}' -- {why}"
+                                )),
+                            }
+                        } else {
+                            notes.push(format!("NOT CHECKED: pitch-cone apex {n1}<->{n2} -- a gear's axis was not measured from a single STL"));
+                        }
+                    } else {
+                        notes.push(format!("NOT CHECKED: pitch-cone apex {n1}<->{n2} -- declare \"bevel_ref\": {{part: \"bevel_gear(...)\"}} with every gear parameter the part was made with"));
+                    }
                 }
                 continue;
             }
@@ -964,19 +1271,28 @@ struct Pair {
     allow: Option<f64>,
     required: f64,
 }
+fn py_float_repr(value: f64) -> String {
+    let text = format!("{value}");
+    if !text.contains('.') && !text.contains('e') && !text.contains('E') {
+        format!("{text}.0")
+    } else {
+        text
+    }
+}
+
 fn evaluate(
     parts: &[Part],
     pairs: &[Pair],
-    transforms: &BTreeMap<usize, Mesh>,
+    transforms: &BTreeMap<usize, QueryPose>,
 ) -> Result<(f64, Option<usize>, Vec<usize>), String> {
     let mut worst = f64::INFINITY;
     let mut wp = None;
     let mut clashes = Vec::new();
     let mut margin = f64::INFINITY;
     for (pi, p) in pairs.iter().enumerate() {
-        let a = transforms.get(&p.a).unwrap_or(&parts[p.a].mesh);
-        let b = transforms.get(&p.b).unwrap_or(&parts[p.b].mesh);
-        let (d, hit) = pair_measure(a, b).map_err(|error| {
+        let pose_a = transforms.get(&p.a).unwrap_or(&QueryPose::IDENTITY);
+        let pose_b = transforms.get(&p.b).unwrap_or(&QueryPose::IDENTITY);
+        let (d, hit) = pair_measure(&parts[p.a], pose_a, &parts[p.b], pose_b).map_err(|error| {
             format!(
                 "{} <-> {}: {error}",
                 base(&parts[p.a].path),
@@ -1020,7 +1336,8 @@ impl From<String> for SweepError {
     }
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::neg_cmp_op_on_partial_ord)]
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn run_one(
     m: &Value,
     parts: &[Part],
@@ -1096,7 +1413,7 @@ fn run_one(
     }
     let original = (lo, hi);
     let step = override_step.unwrap_or_else(|| number(m.get("step_deg"), 2.0));
-    if !(step > 0.0) {
+    if step.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return Err(format!(
             "ERROR: motion '{id}': step_deg must be > 0 (got {})",
             py_num(step)
@@ -1137,10 +1454,10 @@ fn run_one(
         }
     }
     let steps = (((hi - lo) / step).ceil() as usize + 1).max(2);
-    let make_transforms = |t: f64| -> Result<BTreeMap<usize, Mesh>, String> {
+    let make_transforms = |t: f64| -> Result<BTreeMap<usize, QueryPose>, String> {
         resolved
             .iter()
-            .map(|(d, i)| transform(&parts[*i].mesh, d, t).map(|mesh| (*i, mesh)))
+            .map(|(d, i)| driver_pose(d, t).map(|pose| (*i, pose)))
             .collect()
     };
     let sample = |t: f64| -> Result<_, SweepError> {
@@ -1243,8 +1560,8 @@ fn run_one(
             if let (Some(start), Some(end)) = (clashes.first(), clashes.last()) {
                 lines.push(format!(
                     "    interference at t = {}..{}deg ({} positions), e.g. {}",
-                    start.0,
-                    end.0,
+                    py_float_repr(start.0),
+                    py_float_repr(end.0),
                     clashes.len(),
                     [
                         base(&parts[pairs[pi].a].path),
@@ -1257,7 +1574,7 @@ fn run_one(
         if !violations.is_empty()
             && let (Some(start), Some(end)) = (violations.first(), violations.last())
         {
-            lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg",number(m.get("min_clearance_mm"),0.0),start.0,end.0,violations.len(),worst.1,worst.0));
+            lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg",number(m.get("min_clearance_mm"),0.0),py_float_repr(start.0),py_float_repr(end.0),violations.len(),worst.1,worst.0));
         }
         lines.push("    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion".into())
     }
@@ -1365,7 +1682,21 @@ pub fn run(
         if mesh.faces.is_empty() {
             return usage(format!("ERROR: {} contains no geometry.", p.display()));
         }
-        if !mesh.topology().is_watertight {
+        let topology = mesh.topology();
+        let query = match QueryMesh::new(&mesh) {
+            Ok(query) => query,
+            Err(error) => {
+                return usage(format!(
+                    "ERROR: cannot build mesh query {}: {error}",
+                    p.display()
+                ));
+            }
+        };
+        let bounds = aabb(&mesh);
+        let volume = mesh.metrics().volume.abs();
+        let prepared = boolean::PreparedSolid::with_volume(&mesh, topology.is_volume)
+            .map_err(|e| e.to_string());
+        if !topology.is_watertight {
             prefix.push(format!(
                 "DEGRADED: {} is not watertight -- results unreliable.",
                 p.display()
@@ -1375,6 +1706,10 @@ pub fn run(
         parts.push(Part {
             path: p.clone(),
             mesh,
+            query,
+            bounds,
+            volume,
+            prepared,
         })
     }
     let (axis_fail, axis_notes, axis_degraded, axis_usage) =
@@ -1451,6 +1786,12 @@ pub fn run(
 mod tests {
     use super::*;
 
+    #[test]
+    fn sampled_angle_text_keeps_python_float_decimal() {
+        assert_eq!(py_float_repr(95.0), "95.0");
+        assert_eq!(py_float_repr(95.25), "95.25");
+    }
+
     fn cube(min: [f64; 3], max: [f64; 3]) -> Mesh {
         let vertices = vec![
             [min[0], min[1], min[2]],
@@ -1479,6 +1820,77 @@ mod tests {
         Mesh { vertices, faces }
     }
 
+    fn cone_mesh(axis: [f64; 3], shift: f64) -> Mesh {
+        // Two coaxial rings on a linear cone flank, enough to identify its apex.
+        let u = if axis[0].abs() > 0.5 {
+            [0.0, 1.0, 0.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let v = cross(axis, u);
+        let mut vertices = Vec::new();
+        for (t, r) in [(1.0, 0.5), (2.0, 2.0), (3.0, 3.0)] {
+            let center = scale(axis, t + shift);
+            for i in 0..16 {
+                let a = i as f64 * std::f64::consts::TAU / 16.0;
+                vertices.push(add(
+                    center,
+                    add(scale(u, r * a.cos()), scale(v, r * a.sin())),
+                ));
+            }
+        }
+        let mut faces = Vec::new();
+        for i in 0..16 {
+            let j = (i + 1) % 16;
+            faces.push([i as u32, j as u32, (j + 16) as u32]);
+            faces.push([i as u32, (j + 16) as u32, (i + 16) as u32]);
+        }
+        Mesh { vertices, faces }
+    }
+
+    #[test]
+    fn bevel_tip_lines_register_apex_and_reject_wrong_reference_size() {
+        let a = GearAxis {
+            point: [0.0; 3],
+            dir: [0.0, 0.0, 1.0],
+            teeth: 12.0,
+            measured: true,
+            part: 0,
+        };
+        let ma = cone_mesh(a.dir, 0.0);
+        let aa = bevel_apex(a, &ma, &ma).unwrap();
+        let coincident = cone_mesh(a.dir, 0.0);
+        let ab = bevel_apex(a, &coincident, &ma).unwrap();
+        assert!(norm(sub(aa, ab)) < 1e-9);
+        let slid = cone_mesh(a.dir, 1.0);
+        let gap = norm(sub(aa, bevel_apex(a, &slid, &ma).unwrap()));
+        assert!((gap - 1.0).abs() < 1e-9);
+        let wrong = cone_mesh(a.dir, 0.0);
+        let wrong_ref = Mesh {
+            vertices: wrong.vertices.iter().map(|p| scale(*p, 1.2)).collect(),
+            faces: wrong.faces.clone(),
+        };
+        assert!(
+            bevel_apex(a, &ma, &wrong_ref)
+                .unwrap_err()
+                .contains("not the same gear parameters")
+        );
+    }
+
+    #[test]
+    fn bevel_ref_anchor_orient_is_usage_error() {
+        assert!(valid_bevel_ref(Some("bevel_gear(teeth=12, mod=2)")));
+        assert!(!valid_bevel_ref(Some(
+            "bevel_gear(teeth=12, anchor=CENTER)"
+        )));
+        assert!(!valid_bevel_ref(Some("bevel_gear(teeth=12, orient=RIGHT)")));
+        assert_eq!(
+            bevel_ref_usage("b1", "b2"),
+            "gear_mesh b1<->b2: \"bevel_ref\" must map both parts to a bevel_gear(...) call string without anchor/orient (the check adds anchor=\"apex\")"
+        );
+    }
+
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
     #[allow(clippy::cast_possible_truncation)]
     fn hollow_box(
         min: [f64; 3],
@@ -1501,15 +1913,35 @@ mod tests {
         Mesh { vertices, faces }
     }
 
+    fn prepared_part(name: &str, mesh: Mesh) -> Part {
+        let topology = mesh.topology();
+        Part {
+            path: PathBuf::from(name),
+            query: QueryMesh::new(&mesh).unwrap(),
+            bounds: aabb(&mesh),
+            volume: mesh.metrics().volume.abs(),
+            prepared: boolean::PreparedSolid::with_volume(&mesh, topology.is_volume)
+                .map_err(|error| error.to_string()),
+            mesh,
+        }
+    }
+
     #[test]
     fn containment_detects_full_cube_overlap_but_preserves_cavity_clearance() {
         let cube_2mm = cube([4.0, 4.0, 4.0], [6.0, 6.0, 6.0]);
         let solid = cube([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
-        let (depth, collides) = pair_measure(&cube_2mm, &solid).expect("Manifold containment");
+        let part_a = prepared_part("a.stl", cube_2mm.clone());
+        let part_b = prepared_part("b.stl", solid);
+        let (depth, collides) =
+            pair_measure(&part_a, &QueryPose::IDENTITY, &part_b, &QueryPose::IDENTITY)
+                .expect("Manifold containment");
         assert!(collides);
         assert!(depth > 0.0, "depth={depth}");
         let shell = hollow_box([0.0; 3], [10.0; 3], [2.0; 3], [8.0; 3]);
-        let (clearance, collides) = pair_measure(&cube_2mm, &shell).expect("Manifold cavity query");
+        let shell = prepared_part("shell.stl", shell);
+        let (clearance, collides) =
+            pair_measure(&part_a, &QueryPose::IDENTITY, &shell, &QueryPose::IDENTITY)
+                .expect("Manifold cavity query");
         assert!(!collides, "cube sits entirely in the hollow cavity");
         assert!((clearance - 2.0).abs() < 1e-6, "clearance={clearance}");
         assert!(
@@ -1518,6 +1950,20 @@ mod tests {
                 .any(|w| w.contains("virtual teeth"))
         );
         assert!(bevel_undercut_warnings(24.0, 24.0, 90.0, 20.0).is_empty());
+    }
+
+    #[test]
+    fn pair_measure_uses_the_supplied_pose_for_queries_bounds_and_manifold() {
+        let moving = prepared_part("moving.stl", cube([0.0; 3], [1.0; 3]));
+        let fixed = prepared_part("fixed.stl", cube([1.5, 0.0, 0.0], [2.5, 1.0, 1.0]));
+        let (identity_distance, identity_hit) =
+            pair_measure(&moving, &QueryPose::IDENTITY, &fixed, &QueryPose::IDENTITY).unwrap();
+        assert!(!identity_hit);
+        assert!((identity_distance - 0.5).abs() < 1e-8);
+
+        let moved = QueryPose::translation(0.75, 0.0, 0.0);
+        let (_, moved_hit) = pair_measure(&moving, &moved, &fixed, &QueryPose::IDENTITY).unwrap();
+        assert!(moved_hit, "the translated part overlaps the fixed part");
     }
 
     #[test]

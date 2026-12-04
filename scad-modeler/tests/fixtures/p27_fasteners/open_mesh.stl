@@ -1,0 +1,9 @@
+solid deliberately_open
+  facet normal 0 0 1
+    outer loop
+      vertex 0 0 0
+      vertex 40 0 0
+      vertex 40 40 0
+    endloop
+  endfacet
+endsolid deliberately_open

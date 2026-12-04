@@ -10,7 +10,7 @@ r skin 'difference(){cube([20,20,20]); translate([-1,10,10]) rotate([0,90,0]) cy
 r pin 'difference(){cube([20,20,20]); translate([-1,10,10]) rotate([0,90,0]) cylinder(d=1,h=22,$fn=24);}'
 r open 'difference(){cube([20,20,20]); translate([-1,10,10]) rotate([0,90,0]) cylinder(d=8/cos(180/64),h=22,$fn=64);}'
 b() { echo '[{"name": "bore", "part": "'$1'", "start": [-5, 10, 10], "end": [18, 10, 10]'"$2"'}]' > $1.json
-      o=$(python3 "$SCAD_MODELER_SCRIPTS/check_bore_reachability.py" --bores $1.json $1.stl 2>&1); rc=$?; }
+      o=$("$SCAD_CHECK_BIN" check-bore-reachability --bores $1.json $1.stl 2>&1); rc=$?; }
 fail=0
 b skin ''; [ $rc -eq 3 ] && grep -q "BLOCKED" <<< "$o" || { echo "0.2 mm skin passed (rc $rc): $o"; fail=1; }
 b pin ', "diameter": 8'; [ $rc -eq 3 ] && grep -q "narrower than the declared diameter 8" <<< "$o" || { echo "Ø1 pinhole passed as Ø8 (rc $rc): $o"; fail=1; }

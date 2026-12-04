@@ -5,7 +5,7 @@
 # boolean intersection bounds the real depth: empty = touch, else <= its smallest extent.
 set -uo pipefail
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-C="$SCAD_MODELER_SCRIPTS/check_collisions.py"
+C="$SCAD_CHECK_BIN"
 box='difference(){ cube([60,40,30]); translate([2,2,2]) cube([56,36,30]); }'
 printf '%s\n' "$box" > "$tmp/b.scad"; openscad -q -o "$tmp/body.stl" "$tmp/b.scad"
 # screw holes in the lid matter: a plain slab gives depth 0, the holed lid gave 40.000
@@ -14,11 +14,11 @@ printf 'translate([0,0,29]) cube([60,40,1.5]);\n' > "$tmp/s.scad"; openscad -q -
 j='{"contacts":[{"pair":["body","%s"],"joint_type":"resting","expected_interference_mm":[0.0,0.05],"derivation":"lid rests on the rim","multi_region_ok":true}]}'
 printf "$j" lid > "$tmp/j1.json"; printf "$j" sunk > "$tmp/j2.json"
 
-out=$(python3 "$C" --expected-contacts "$tmp/j1.json" "$tmp/body.stl" "$tmp/lid.stl" 2>&1); rc=$?
+out=$("$C" check-collisions --expected-contacts "$tmp/j1.json" "$tmp/body.stl" "$tmp/lid.stl" 2>&1); rc=$?
 [ "$rc" -eq 0 ] || { echo "resting lid: exit $rc, want 0" >&2; echo "$out" >&2; exit 1; }
 
 # the bound must not hide a real overlap: lid sunk 1 mm into the walls
-out=$(python3 "$C" --expected-contacts "$tmp/j2.json" "$tmp/body.stl" "$tmp/sunk.stl" 2>&1); rc=$?
+out=$("$C" check-collisions --expected-contacts "$tmp/j2.json" "$tmp/body.stl" "$tmp/sunk.stl" 2>&1); rc=$?
 [ "$rc" -eq 3 ] || { echo "sunk lid: exit $rc, want 3" >&2; echo "$out" >&2; exit 1; }
 echo "$out" | grep -Eq 'penetration depth (is )?(0\.9[0-9]*|1\.0[0-9]*) mm' || { echo "sunk lid: depth not ~1 mm" >&2; echo "$out" >&2; exit 1; }
 exit 0

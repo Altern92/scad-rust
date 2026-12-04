@@ -9,6 +9,7 @@ use parry3d_f64::{
 use std::{error::Error, fmt};
 
 pub use parry3d_f64::math::Pose as QueryPose;
+pub use parry3d_f64::math::{Rotation as QueryRotation, Vector as QueryVector};
 
 #[derive(Debug)]
 pub enum QueryError {

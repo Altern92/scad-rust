@@ -7,6 +7,7 @@ on:
 
 env:
   MANIFOLD_CSG_NO_SCCACHE: "1"
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
 jobs:
   lint:
@@ -21,6 +22,8 @@ jobs:
           workspaces: scad-modeler/rust
       - run: cargo fmt --check --manifest-path scad-modeler/rust/Cargo.toml
       - run: cargo clippy --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
+      - run: cargo check --no-default-features --locked --manifest-path scad-modeler/rust/Cargo.toml
+      - run: cargo clippy --all-features --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
 
   msrv:
     runs-on: ubuntu-latest
@@ -32,6 +35,22 @@ jobs:
           workspaces: scad-modeler/rust
       - run: cargo check --workspace --locked --manifest-path scad-modeler/rust/Cargo.toml
 
+  occt:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - name: Run OpenCASCADE feature tests
+        run: cargo test --release --locked --features occt -p scad-checks -p scad-check --manifest-path scad-modeler/rust/Cargo.toml
+
   rust:
     runs-on: ubuntu-latest
     env:
@@ -39,16 +58,12 @@ jobs:
       OPENSCADPATH: ${{ github.workspace }}/.ci-openscad-libraries
       SCAD_TEST_BOSL2: "1"
       SCAD_CHECK_BIN: ${{ github.workspace }}/scad-modeler/rust/target/release/scad-check
-      SCAD_TEST_REQUIRE_TOOLS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: scad-modeler/rust
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
       - name: Install OpenSCAD snapshot and headless rendering dependencies
         run: |
           set -euo pipefail
@@ -65,12 +80,10 @@ jobs:
             libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
             libxcb-xfixes0 libxcb-xinerama0 libopengl0 libglvnd0 \
-            libgl1-mesa-dri xvfb
+            libgl1-mesa-dri xvfb gmsh
           ./openscad.AppImage --appimage-extract
           chmod +x scripts/openscad-ci.sh
           xvfb-run -a scripts/openscad-ci.sh --version
-      - name: Install organic example test dependencies
-        run: python3 -m pip install --user trimesh scipy
       - name: Install the pinned BOSL2 fixture library
         uses: actions/checkout@v4
         with:
@@ -78,14 +91,18 @@ jobs:
           ref: 8bf2408c2a5f5e10abfac93f9fb00d01739618ca
           path: .ci-openscad-libraries/BOSL2
           persist-credentials: false
+      - name: Check Rust formatting
+        run: cargo fmt --all --check --manifest-path scad-modeler/rust/Cargo.toml
+      - name: Run Clippy gates
+        run: cargo clippy --workspace --all-targets --release --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
       - name: Run locked workspace tests
-        run: xvfb-run -a cargo test --workspace --release --locked --no-fail-fast --manifest-path scad-modeler/rust/Cargo.toml
+        run: cargo test --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml
       - name: Check CLI release build
         run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check
-      - name: Check distribution metadata and fixtures
-        run: python3 scripts/check_distribution.py
-      - name: Render organic examples and negative controls
-        run: xvfb-run -a python3 openscad-organic/tests/check_examples.py
+      - name: Run shell fixture suite
+        env:
+          SCAD_TEST_REQUIRE_TOOLS: "1"
+        run: xvfb-run -a bash scad-modeler/tests/run_all.sh
 
   macos:
     # macOS clocks tick in microseconds; this job keeps parallel tests' scratch paths honest there.
@@ -93,7 +110,7 @@ jobs:
     env:
       OPENSCADPATH: ${{ github.workspace }}/.ci-openscad-libraries
       SCAD_TEST_BOSL2: "1"
-      SCAD_TEST_REQUIRE_TOOLS: "1"
+      SCAD_CHECK_BIN: ${{ github.workspace }}/scad-modeler/rust/target/release/scad-check
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -109,6 +126,7 @@ jobs:
       - name: Install verified OpenSCAD snapshot
         run: |
           set -euo pipefail
+          brew install gmsh
           ASSET=OpenSCAD-2026.06.04.dmg
           BASE=https://files.openscad.org/snapshots
           curl -fsSL -o "$RUNNER_TEMP/$ASSET" "$BASE/$ASSET"
@@ -124,3 +142,14 @@ jobs:
           echo "OPENSCAD=$BIN" >> "$GITHUB_ENV"
       - name: Run locked workspace tests
         run: cargo test --workspace --release --locked --no-fail-fast --manifest-path scad-modeler/rust/Cargo.toml
+      - name: Check Rust formatting
+        run: cargo fmt --all --check --manifest-path scad-modeler/rust/Cargo.toml
+      - name: Run Clippy gates
+        run: cargo clippy --workspace --all-targets --release --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
+      - name: Check CLI release build
+        run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check
+      - name: Run shell fixture suite
+        env:
+          SCAD_CHECK_BIN: ${{ github.workspace }}/scad-modeler/rust/target/release/scad-check
+          SCAD_TEST_REQUIRE_TOOLS: "1"
+        run: bash scad-modeler/tests/run_all.sh

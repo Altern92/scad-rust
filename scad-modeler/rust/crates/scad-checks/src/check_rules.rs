@@ -241,22 +241,17 @@ fn native_gate(command: &str, project: &Path) -> Option<GateOutput> {
         ))
     } else if matches!(
         command,
-        "python3 {skill_dir}/scripts/check_bore_reachability.py --bores {project_dir}/bores.json {project_dir}/build/*.stl"
-            | "scad-check check-bore-reachability --bores {project_dir}/bores.json {project_dir}/build/*.stl"
+        "scad-check check-bore-reachability --bores {project_dir}/bores.json {project_dir}/build/*.stl"
     ) {
         Some(outcome_gate(
             validate::check_bores_from_receipt(project),
             bore_reachability::EXIT_MAP,
         ))
-    } else if matches!(
-        command,
-        "python3 {skill_dir}/scripts/check_intake.py" | "scad-check check-intake"
-    ) {
+    } else if matches!(command, "scad-check check-intake") {
         Some(outcome_gate(intake::run(None, project), intake::EXIT_MAP))
     } else if matches!(
         command,
-        "python3 {skill_dir}/scripts/check_plan.py --plan {project_dir}/plan.md"
-            | "scad-check check-plan --plan {project_dir}/plan.md"
+        "scad-check check-plan --plan {project_dir}/plan.md"
     ) {
         Some(outcome_gate(
             check_plan::run(&project.join("plan.md"), None),
@@ -264,8 +259,7 @@ fn native_gate(command: &str, project: &Path) -> Option<GateOutput> {
         ))
     } else if matches!(
         command,
-        "python3 {skill_dir}/scripts/check_assumptions.py --calc {project_dir}/calculations.md"
-            | "scad-check check-assumptions --calc {project_dir}/calculations.md"
+        "scad-check check-assumptions --calc {project_dir}/calculations.md"
     ) {
         Some(outcome_gate(
             check_assumptions::run(&project.join("calculations.md")),
@@ -273,8 +267,7 @@ fn native_gate(command: &str, project: &Path) -> Option<GateOutput> {
         ))
     } else if matches!(
         command,
-        "python3 {skill_dir}/scripts/check_service_envelope.py --envelope {project_dir}/service_envelope.md"
-            | "scad-check check-service-envelope --envelope {project_dir}/service_envelope.md"
+        "scad-check check-service-envelope --envelope {project_dir}/service_envelope.md"
     ) {
         Some(outcome_gate(
             check_service_envelope::run(&project.join("service_envelope.md")),
@@ -561,6 +554,7 @@ pub fn run(project_dir: &Path, manifest_arg: Option<&Path>) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::{evaluate_applies, read_manifest, run_rules};
+    use regex::Regex;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -675,5 +669,27 @@ mod tests {
                 "{name}: {status}: {out:?}"
             );
         }
+    }
+
+    #[test]
+    fn manifest_success_patterns_accept_only_pass() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../rules_manifest.yaml");
+        let rules = read_manifest(&manifest).expect("repository rules manifest should parse");
+        let exact_pass = Regex::new(r"\ACHECK_RESULT [a-z_]+=PASS\z").expect("valid regex");
+        for rule in rules.iter().filter(|rule| rule.success.is_some()) {
+            let pattern = rule.success.as_deref().unwrap_or_default();
+            assert!(exact_pass.is_match(pattern), "{}: {pattern}", rule.id);
+        }
+        assert!(rules.iter().any(|rule| rule.success.is_some()));
+    }
+
+    #[test]
+    fn rust_native_gate_dispatch_does_not_require_an_interpreter() {
+        let p = Temp::new();
+        let gate = super::native_gate(
+            "scad-check check-plan --plan {project_dir}/plan.md",
+            p.path(),
+        );
+        assert!(gate.is_some(), "native Rust gate should dispatch directly");
     }
 }

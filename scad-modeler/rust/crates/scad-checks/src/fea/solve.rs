@@ -140,6 +140,7 @@ impl SparseBlock {
 }
 
 impl SparseCholesky {
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
     #[allow(clippy::cast_possible_truncation)]
     fn factor(matrix: &SparseBlock) -> Result<Option<Self>, String> {
         let dofs = matrix.rows.len().saturating_mul(3);
@@ -292,7 +293,10 @@ fn axpy(y: &mut [Point], a: f64, x: &[Point]) {
 fn block_multiply(m: &Block, v: Point) -> Point {
     std::array::from_fn(|i| (0..3).map(|j| m[i][j] * v[j]).sum())
 }
-#[allow(clippy::needless_range_loop)]
+#[allow(
+    clippy::needless_range_loop,
+    reason = "Indexing keeps the parallel numeric matrix and vector dimensions aligned."
+)]
 fn incomplete_cholesky(matrix: &SparseBlock) -> Option<IncompleteCholesky> {
     let dofs = matrix.rows.len().checked_mul(3)?;
     let mut values = vec![Vec::<(usize, f64)>::new(); dofs];
@@ -516,7 +520,10 @@ fn cg(
 }
 
 /// Assemble stiffness after homogeneous constraints and prepare a reusable solver.
-#[allow(clippy::needless_range_loop)]
+#[allow(
+    clippy::needless_range_loop,
+    reason = "Element block indices align the local stiffness matrix with cell node indices."
+)]
 pub(super) fn stiffness_matrix(
     mesh: &QuadraticMesh,
     young: f64,

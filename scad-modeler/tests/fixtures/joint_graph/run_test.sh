@@ -4,7 +4,7 @@
 # part of a multi-part project needs >= 1 joint: a joints.json contact or an
 # attachments.json entry (part or "to"), or `// NO_JOINT: <reason>`.
 set -uo pipefail
-J="$SCAD_MODELER_SCRIPTS/check_joint_graph.py"; V="$SCAD_MODELER_SCRIPTS/validate_scad.sh"
+J="$SCAD_CHECK_BIN"; V="$SCAD_MODELER_SCRIPTS/validate_scad.sh"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 die() { echo "$1" >&2; echo "${out:-}" >&2; exit 1; }
 P="$tmp/p"; mkdir -p "$P/parts"
@@ -13,18 +13,20 @@ printf '// PREVIEW_FILE: variants side by side\ncube(1);\n' > "$P/parts/preview_
 printf '{"contacts": [{"pair": ["a", "b"], "joint_type": "bolted"}]}\n' > "$P/joints.json"
 AB='{"name": "a_to_b", "part": "a", "to": "b", "at": [2,2,2], "feature": "m3"}, {"name": "b_to_a", "part": "b", "to": "a", "at": [2,2,2], "feature": "m3"}'
 printf '[{"name": "c_to_a", "part": "c", "to": "a", "at": [2,2,2], "feature": "m3"}, %s]\n' "$AB" > "$P/attachments.json"
-j() { (cd "$P" && python3 "$J" --project-dir . 2>&1); }
+j() { (cd "$P" && "$J" check-joint-graph --project-dir . 2>&1); }
 
 out=$(j); [ $? -eq 0 ] || die "all joined: not PASS"
 printf '[%s]\n' "$AB" > "$P/attachments.json"; out=$(j); rc=$?   # (2026-11-07: a, b keep a retention entry)
 [ "$rc" -eq 3 ] || die "c unjoined: exit $rc, want 3"
 grep -q <<< "$out" 'parts/c.scad' || die "c not named"
 grep -q <<< "$out" 'preview_x' && die "PREVIEW_FILE part counted"
-sed -i '' '1i\
+sed '1i\
 // NO_JOINT: loose tray, sits in the drawer
-' "$P/parts/c.scad"; out=$(j); [ $? -eq 0 ] || die "NO_JOINT with reason not accepted"
-sed -i '' 's#^// NO_JOINT: .*#// NO_JOINT:#' "$P/parts/c.scad"; out=$(j); [ $? -eq 3 ] || die "empty NO_JOINT reason accepted"
-sed -i '' '/^\/\/ NO_JOINT:/d' "$P/parts/c.scad"
+' "$P/parts/c.scad" > "$P/parts/c.tmp" && mv "$P/parts/c.tmp" "$P/parts/c.scad"
+out=$(j); [ $? -eq 0 ] || die "NO_JOINT with reason not accepted"
+sed 's#^// NO_JOINT: .*#// NO_JOINT:#' "$P/parts/c.scad" > "$P/parts/c.tmp" && mv "$P/parts/c.tmp" "$P/parts/c.scad"
+out=$(j); [ $? -eq 3 ] || die "empty NO_JOINT reason accepted"
+sed '/^\/\/ NO_JOINT:/d' "$P/parts/c.scad" > "$P/parts/c.tmp" && mv "$P/parts/c.tmp" "$P/parts/c.scad"
 rm "$P/joints.json"; out=$(j); [ $? -eq 3 ] || die "no joint files: not FAIL"
 out=$(cd "$P" && bash "$V" --all 2>&1)
 grep -q <<< "$out" '^CHECK_RESULT joints=FAIL' || die "validate: no joints=FAIL"

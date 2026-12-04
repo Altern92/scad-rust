@@ -1,6 +1,41 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::{env, fs, path::PathBuf, process::Command};
 
 struct Scratch(PathBuf);
+
+#[test]
+fn validate_schema_is_a_named_emit_part_check_with_exit_classes() {
+    let stamp = scad_core::unique_suffix();
+    let scratch =
+        Scratch(env::temp_dir().join(format!("scad-schema-{}-{stamp}", std::process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    let good = scratch.0.join("good.json");
+    let bad = scratch.0.join("bad.json");
+    fs::write(
+        &good,
+        r#"{"version":1,"kind":"plate","params":{"w":24,"d":16,"t":4},"source":{"brief":"valid test","date":"2026-12-03"}}"#,
+    )
+    .unwrap();
+    fs::write(&bad, r#"{"version":1,"kind":"unknown","params":{}}"#).unwrap();
+    let valid = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .arg("validate-schema")
+        .arg(&good)
+        .output()
+        .unwrap();
+    assert_eq!(
+        valid.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    let invalid = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .arg("validate-schema")
+        .arg(&bad)
+        .output()
+        .unwrap();
+    assert_eq!(invalid.status.code(), Some(4));
+}
 
 impl Drop for Scratch {
     fn drop(&mut self) {

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use scad_mesh::{Containment, load};
 use std::path::PathBuf;
 

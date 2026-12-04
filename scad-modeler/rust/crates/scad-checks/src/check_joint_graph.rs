@@ -125,7 +125,13 @@ fn length(vector: Point) -> f64 {
         .sqrt()
 }
 
-fn mesh_gap(left: &Mesh, right: &Mesh) -> Result<f64, String> {
+fn mesh_gap(
+    left: &Mesh,
+    left_path: &Path,
+    right: &Mesh,
+    right_path: &Path,
+    assets: Option<&crate::mesh_assets::MeshAssets>,
+) -> Result<f64, String> {
     let [a_min, a_max] = left.metrics().bounds.ok_or("empty positioned mesh")?;
     let [b_min, b_max] = right.metrics().bounds.ok_or("empty positioned mesh")?;
     let bounds_gap = length(std::array::from_fn(|i| {
@@ -135,8 +141,14 @@ fn mesh_gap(left: &Mesh, right: &Mesh) -> Result<f64, String> {
         return Ok(bounds_gap);
     }
     let mut best = f64::INFINITY;
-    for (source, target) in [(left, right), (right, left)] {
-        let query = QueryMesh::new(target).map_err(|error| error.to_string())?;
+    for (source, target, target_path) in [(left, right, right_path), (right, left, left_path)] {
+        let query = if let Some(assets) = assets {
+            assets
+                .query(target_path, target)
+                .map_err(|error| error.to_string())?
+        } else {
+            std::rc::Rc::new(QueryMesh::new(target).map_err(|error| error.to_string())?)
+        };
         let containment = if target.topology().is_watertight {
             Containment::new(target)
         } else {
@@ -243,6 +255,7 @@ fn contact_geometry(
     edges: &[(Value, Value)],
     positioned: &Path,
     behavior: Option<&Value>,
+    mut assets: Option<&mut crate::mesh_assets::MeshAssets>,
 ) -> Outcome {
     let stls: BTreeMap<_, _> = fs::read_dir(positioned)
         .into_iter()
@@ -254,7 +267,7 @@ fn contact_geometry(
         .collect();
     let bridges = PurchasedBridges::new(&stls, behavior);
     let mut seen = BTreeSet::new();
-    let mut meshes = BTreeMap::new();
+    let mut meshes: BTreeMap<String, std::rc::Rc<Mesh>> = BTreeMap::new();
     let mut info = Vec::new();
     let mut failures = Vec::new();
     let mut measured = 0;
@@ -284,7 +297,11 @@ fn contact_geometry(
             if let std::collections::btree_map::Entry::Vacant(slot) = meshes.entry(name.to_owned())
             {
                 let path = &stls[name];
-                match scad_mesh::load(path) {
+                match if let Some(assets) = assets.as_deref_mut() {
+                    assets.load(path)
+                } else {
+                    scad_mesh::load(path).map(std::rc::Rc::new)
+                } {
                     Ok(mesh) => {
                         slot.insert(mesh);
                     }
@@ -292,7 +309,13 @@ fn contact_geometry(
                 }
             }
         }
-        let gap = match mesh_gap(&meshes[left], &meshes[right]) {
+        let gap = match mesh_gap(
+            &meshes[left],
+            &stls[left],
+            &meshes[right],
+            &stls[right],
+            assets.as_deref(),
+        ) {
             Ok(gap) => gap,
             Err(error) => return usage(format!("cannot measure {left} <-> {right}: {error}")),
         };
@@ -322,6 +345,14 @@ fn contact_geometry(
 }
 
 pub fn run(project: &Path, geometry: Option<&Path>) -> Outcome {
+    run_with_assets(project, geometry, None)
+}
+
+pub(crate) fn run_with_assets(
+    project: &Path,
+    geometry: Option<&Path>,
+    assets: Option<&mut crate::mesh_assets::MeshAssets>,
+) -> Outcome {
     let mut built = BTreeSet::new();
     if let Ok(entries) = fs::read_dir(project.join("build")) {
         for entry in entries.flatten() {
@@ -391,7 +422,7 @@ pub fn run(project: &Path, geometry: Option<&Path>) -> Outcome {
     let (edges, singles, holders) = edges_and_holders(&joints, &attachments);
     if let Some(positioned) = geometry.filter(|path| !path.as_os_str().is_empty()) {
         let behavior = json(&project.join("behavior.json")).ok().flatten();
-        return contact_geometry(&edges, positioned, behavior.as_ref());
+        return contact_geometry(&edges, positioned, behavior.as_ref(), assets);
     }
     let hits = |label: &Value| -> Vec<String> {
         let name = string_value(label);

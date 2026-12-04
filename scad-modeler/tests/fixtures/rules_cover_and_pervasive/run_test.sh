@@ -16,6 +16,8 @@
 # appeared on a failing project, which is exactly where it matters most.
 set -uo pipefail
 
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-$HOME/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
+
 proj=$(mktemp -d)
 mkdir -p "$proj/parts"
 printf '%s\n' '\$fa = 2; \$fs = 0.3;' > "$proj/params.scad"
@@ -23,7 +25,7 @@ printf 'cube([10, 10, 10]);\n' > "$proj/parts/box.scad"
 # An empty manifest is enough to make SOME rules applicable while most are not.
 printf '{}\n' > "$proj/joints.json"
 
-( cd "$proj" && python3 "$SCAD_MODELER_SCRIPTS/check_rules.py" --project-dir . > out 2>&1 )
+( cd "$proj" && "$SCAD_CHECK_BIN" check-rules --project-dir . > out 2>&1 )
 code=$?
 out=$(cat "$proj/out")
 rm -rf "$proj"

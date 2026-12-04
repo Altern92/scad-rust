@@ -69,9 +69,12 @@ fn seeded_rands(arguments: &str) -> bool {
 }
 
 fn cacheable_calls(source: &str) -> bool {
-    EXTERNAL_CALL
-        .captures_iter(source)
-        .all(|call| &call[1] == "rands" && seeded_rands(&source[call.get_match().end()..]))
+    EXTERNAL_CALL.captures_iter(source).all(|call| {
+        let Some(matched) = call.get(0) else {
+            return false;
+        };
+        &call[1] == "rands" && seeded_rands(&source[matched.end()..])
+    })
 }
 
 fn usage(message: impl Into<String>) -> Outcome {
@@ -118,7 +121,10 @@ fn err_usage(path: &Path, e: impl std::fmt::Display) -> Outcome {
     usage(format!("cannot read {}: {e}", path.display()))
 }
 
-#[allow(clippy::result_large_err)]
+#[allow(
+    clippy::result_large_err,
+    reason = "Outcome is the structured diagnostic payload used by these internal APIs."
+)]
 fn read_behavior(path: &Path) -> Result<Value, Outcome> {
     let bytes = fs::read(path).map_err(|e| err_usage(path, e))?;
     let d: Value = serde_json::from_slice(&bytes).map_err(|e| err_usage(path, e))?;
@@ -232,7 +238,7 @@ fn read_behavior(path: &Path) -> Result<Value, Outcome> {
                     .is_empty()
             {
                 return Err(usage(format!(
-                    "{}: joint {}-{}: angle needs echo, max_deg and a non-empty source",
+                    "{}: joint {}-{}: angle needs max_deg and a non-empty source",
                     path.display(),
                     s(j, "a"),
                     s(j, "b")
@@ -432,10 +438,11 @@ impl Renderer {
             .ok()
             .filter(|v| !v.trim().is_empty())
             .or_else(|| {
-                let v = Command::new(env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into()))
-                    .arg("--version")
-                    .output()
-                    .ok()?;
+                let v = crate::process::run_with_timeout(
+                    Command::new(crate::process::openscad()).arg("--version"),
+                    crate::process::render_timeout(),
+                )
+                .ok()?;
                 v.status.success().then(|| {
                     format!(
                         "{}{}",
@@ -472,19 +479,23 @@ impl Renderer {
         if !output.is_file() {
             let tmp =
                 output.with_file_name(format!("{stem}.tmp.{}", if echo { "echo" } else { "stl" }));
-            let exe = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
-            let mut command = Command::new(exe);
+            let mut command = Command::new(crate::process::openscad());
             if !echo {
                 command.arg("--backend=Manifold");
             }
-            let run = command
-                .args(&args)
-                .arg("-o")
-                .arg(&tmp)
-                .arg(&file)
-                .current_dir(file.parent().unwrap_or(&self.project))
-                .output()
-                .map_err(|e| e.to_string())?;
+            let run = crate::process::run_with_timeout(
+                command
+                    .args(&args)
+                    .arg("-o")
+                    .arg(&tmp)
+                    .arg(&file)
+                    .current_dir(file.parent().unwrap_or(&self.project)),
+                crate::process::render_timeout(),
+            )
+            .map_err(|error| match error {
+                crate::process::RunError::Io(e) => e.to_string(),
+                crate::process::RunError::TimedOut => crate::process::timeout_message(),
+            })?;
             if !run.status.success() || !tmp.is_file() {
                 return Err(format!(
                     "{}\n{}",
@@ -514,6 +525,7 @@ impl Renderer {
         Ok((mesh, String::new()))
     }
 }
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
 #[allow(clippy::cast_possible_truncation)]
 fn merge(meshes: Vec<Mesh>) -> Mesh {
     let mut out = Mesh::default();
@@ -532,6 +544,7 @@ struct BodyMesh {
     mesh: Mesh,
     metrics: Metrics,
     query: OnceCell<Result<QueryMesh, String>>,
+    prepared: OnceCell<Result<boolean::PreparedSolid, String>>,
 }
 
 impl BodyMesh {
@@ -540,12 +553,20 @@ impl BodyMesh {
             metrics: mesh.metrics(),
             mesh,
             query: OnceCell::new(),
+            prepared: OnceCell::new(),
         }
     }
 
     fn query(&self) -> Result<&QueryMesh, String> {
         self.query
             .get_or_init(|| QueryMesh::new(&self.mesh).map_err(|error| error.to_string()))
+            .as_ref()
+            .map_err(String::clone)
+    }
+
+    fn prepared(&self) -> Result<&boolean::PreparedSolid, String> {
+        self.prepared
+            .get_or_init(|| boolean::PreparedSolid::new(&self.mesh).map_err(|e| e.to_string()))
             .as_ref()
             .map_err(String::clone)
     }
@@ -560,7 +581,14 @@ fn mesh_distance(a: &BodyMesh, b: &BodyMesh) -> Result<f64, String> {
     )
     .map_err(|error| error.to_string())
 }
-#[allow(clippy::result_large_err)]
+
+fn mesh_intersection(a: &BodyMesh, b: &BodyMesh) -> Result<Mesh, String> {
+    boolean::intersection_prepared(a.prepared()?, b.prepared()?).map_err(|error| error.to_string())
+}
+#[allow(
+    clippy::result_large_err,
+    reason = "Outcome is the structured diagnostic payload used by these internal APIs."
+)]
 fn checked_measurement(
     result: Result<f64, impl std::fmt::Display>,
     context: impl FnOnce() -> String,
@@ -603,6 +631,70 @@ fn render_body(
         pieces.push(m);
     }
     Ok(merge(pieces))
+}
+
+type PoseBodyRender = (String, Result<Mesh, String>);
+
+fn render_pose_bodies(
+    renderer: &Renderer,
+    jobs: Vec<(String, Value, Map<String, Value>, bool)>,
+) -> Result<Vec<PoseBodyRender>, String> {
+    if jobs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workers = crate::process::render_jobs().max(1).min(jobs.len());
+    let mut batches = (0..workers).map(|_| Vec::new()).collect::<Vec<_>>();
+    for (index, job) in jobs.into_iter().enumerate() {
+        batches[index % workers].push((index, job));
+    }
+    let mut indexed_results = Vec::with_capacity(batches.len());
+    std::thread::scope(|scope| {
+        let handles = batches
+            .into_iter()
+            .map(|batch| {
+                let project = renderer.project.clone();
+                let scad = renderer.scad.clone();
+                let extra = renderer.extra.clone();
+                scope.spawn(move || {
+                    let mut worker = Renderer::new(&project, scad, extra)?;
+                    Ok::<_, String>(
+                        batch
+                            .into_iter()
+                            .map(|(index, (name, spec, pose, is_static))| {
+                                (
+                                    index,
+                                    name.clone(),
+                                    render_body(&mut worker, &spec, &pose, is_static),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(batch)) => indexed_results.extend(batch),
+                Ok(Err(error)) => indexed_results.push((usize::MAX, String::new(), Err(error))),
+                Err(_) => indexed_results.push((
+                    usize::MAX,
+                    String::new(),
+                    Err("behavior render worker panicked".into()),
+                )),
+            }
+        }
+    });
+    indexed_results.sort_by_key(|(index, _, _)| *index);
+    if let Some((_, _, Err(error))) = indexed_results
+        .iter()
+        .find(|(_, _, result)| result.is_err())
+    {
+        return Err(error.clone());
+    }
+    Ok(indexed_results
+        .into_iter()
+        .map(|(_, name, result)| (name, result))
+        .collect())
 }
 fn combos(keys: &[String], axes: &[Vec<Value>]) -> Vec<Map<String, Value>> {
     if keys.is_empty() {
@@ -694,7 +786,6 @@ fn validate_pose_at(poses: &[Map<String, Value>], at: &Value) -> Option<Map<Stri
         })
         .cloned()
 }
-#[allow(clippy::needless_range_loop)]
 fn rank(mut a: Vec<Vec<f64>>, cols: usize) -> usize {
     if a.is_empty() {
         return 0;
@@ -717,8 +808,8 @@ fn rank(mut a: Vec<Vec<f64>>, cols: usize) -> usize {
         }
         a.swap(row, pivot);
         let divisor = a[row][col];
-        for j in col..cols {
-            a[row][j] /= divisor;
+        for value in a[row].iter_mut().skip(col) {
+            *value /= divisor;
         }
         for i in 0..a.len() {
             if i != row {
@@ -1079,7 +1170,12 @@ fn loose_pieces(
         .map(|(i, m)| (i, m, names.clone()))
         .collect())
 }
-#[allow(clippy::cast_possible_truncation, clippy::result_large_err)]
+#[allow(
+    clippy::result_large_err,
+    reason = "Outcome is the structured diagnostic payload used by these internal APIs."
+)]
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
 fn run_inner(
     project: &Path,
     behavior_file: &Path,
@@ -1279,19 +1375,32 @@ fn run_inner(
     for pose in &poses {
         let ptxt = pose_text(pose);
         let mut meshes = BTreeMap::new();
-        for n in &names {
-            let spec = &bodies[n];
-            let is_static = spec.get("static").is_some_and(truth);
-            if let Some(body) = static_cache.get(n) {
-                meshes.insert(n.clone(), Rc::clone(body));
-                continue;
-            }
-            let m=render_body(&mut renderer,spec,pose,is_static).map_err(|e|fail(vec![format!("FAIL render: a body did not render, nothing about it is known -- Hint: fix the OpenSCAD error below in the body's scad / render parameters in behavior.json:\n{e}"),"BEHAVIOR: render failure".into()]))?;
+        let jobs = names
+            .iter()
+            .filter_map(|name| {
+                let spec = &bodies[name];
+                let is_static = spec.get("static").is_some_and(truth);
+                (!is_static || !static_cache.contains_key(name))
+                    .then(|| (name.clone(), spec.clone(), pose.clone(), is_static))
+            })
+            .collect::<Vec<_>>();
+        for (name, result) in render_pose_bodies(&renderer, jobs).map_err(|error| {
+            fail(vec![format!("FAIL render: a body did not render, nothing about it is known -- Hint: fix the OpenSCAD error below in the body's scad / render parameters in behavior.json:\n{error}"), "BEHAVIOR: render failure".into()])
+        })? {
+            let m = result.map_err(|error| {
+                fail(vec![format!("FAIL render: a body did not render, nothing about it is known -- Hint: fix the OpenSCAD error below in the body's scad / render parameters in behavior.json:\n{error}"), "BEHAVIOR: render failure".into()])
+            })?;
+            let is_static = bodies[&name].get("static").is_some_and(truth);
             let body = Rc::new(BodyMesh::new(m));
             if is_static {
-                static_cache.insert(n.clone(), Rc::clone(&body));
+                static_cache.insert(name.clone(), Rc::clone(&body));
             }
-            meshes.insert(n.clone(), body);
+            meshes.insert(name, body);
+        }
+        for n in &names {
+            if let Some(body) = static_cache.get(n) {
+                meshes.entry(n.clone()).or_insert_with(|| Rc::clone(body));
+            }
         }
         if *pose == dof_pose {
             dof_meshes = meshes.clone();
@@ -1320,7 +1429,7 @@ fn run_inner(
             if bounds_overlap(meshes[a].metrics.bounds, meshes[b].metrics.bounds) {
                 let limit = num(j.get("max_overlap_mm3"), VOL_EPS);
                 let overlap = checked_measurement(
-                    boolean::intersection(&meshes[a].mesh, &meshes[b].mesh)
+                    mesh_intersection(&meshes[a], &meshes[b])
                         .map(|mesh| mesh.metrics().volume.abs()),
                     || format!("moves: joint overlap for {a} <-> {b} at {ptxt}"),
                 )?;
@@ -1377,7 +1486,7 @@ fn run_inner(
                 })?;
                 if bounds_overlap(meshes[a].metrics.bounds, meshes[b].metrics.bounds) {
                     let vol = checked_measurement(
-                        boolean::intersection(&meshes[a].mesh, &meshes[b].mesh)
+                        mesh_intersection(&meshes[a], &meshes[b])
                             .map(|mesh| mesh.metrics().volume.abs()),
                         || format!("moves: overlap for {a} <-> {b} at {ptxt}"),
                     )?;

@@ -1,0 +1,50 @@
+name: Release archives
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  MANIFOLD_CSG_NO_SCCACHE: "1"
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create a draft pre-release from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --draft --prerelease \
+              --title "scad-check ${GITHUB_REF_NAME#v}" --notes-file CHANGELOG.md
+
+  build:
+    needs: draft
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x64
+          - os: macos-latest
+            platform: macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build scad-check
+        run: cargo build --release --locked -p scad-check --manifest-path scad-modeler/rust/Cargo.toml
+      - name: Package and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          bin=scad-modeler/rust/target/release/scad-check
+          test "$("$bin" --version)" = "scad-check $version"
+          archive=$(bash scripts/package-release.sh "$bin" "$version" "${{ matrix.platform }}" dist)
+          gh release upload "$GITHUB_REF_NAME" "$archive" "$archive.sha256" --clobber

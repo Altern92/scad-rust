@@ -931,9 +931,36 @@ pub(crate) fn run_positioned(
 
 #[cfg(test)]
 mod tests {
-    use super::{EXIT_MAP, read_vec, run};
+    use super::{Contour, EXIT_MAP, SectionPiece, contour_terms, read_vec, run};
+    use scad_geom2d::Ring;
     use serde_json::json;
+    use std::f64::consts::PI;
     use std::path::Path;
+
+    fn transformed_contour(points: &[[f64; 2]], angle: f64, offset: [f64; 2]) -> Contour {
+        let (sin, cos) = angle.sin_cos();
+        let mut points: Vec<_> = points
+            .iter()
+            .map(|[x, y]| [x * cos - y * sin + offset[0], x * sin + y * cos + offset[1]])
+            .collect();
+        if points.first() != points.last()
+            && let Some(first) = points.first().copied()
+        {
+            points.push(first);
+        }
+        let ring = Ring::new(points.clone()).expect("closed section ring");
+        Contour { points, ring }
+    }
+
+    fn principal_moments(terms: [f64; 6]) -> [f64; 2] {
+        let [area, mx, my, ixx, iyy, ixy] = terms;
+        let sxx = ixx - mx * mx / area;
+        let syy = iyy - my * my / area;
+        let sxy = ixy - mx * my / area;
+        let radius = ((sxx - syy) / 2.0).hypot(sxy);
+        let mean = (sxx + syy) / 2.0;
+        [mean - radius, mean + radius]
+    }
 
     #[test]
     fn invalid_load_vector_is_a_usage_error() {
@@ -945,5 +972,55 @@ mod tests {
             &[],
         );
         assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 2);
+    }
+
+    #[test]
+    fn measured_section_area_and_principal_moments_match_closed_forms_after_rigid_poses() {
+        // Keep 20 deterministic shape/pose cases for both rectangles and annuli.
+        for i in 0..20 {
+            let width = 1.0 + f64::from((i * 719 % 2900) as u16) / 100.0;
+            let height = 1.0 + f64::from((i * 1103 % 2900) as u16) / 100.0;
+            let angle = f64::from(i * 47 % 180) * PI / 180.0;
+            let dx = f64::from(i * 37 % 101) - 50.0;
+            let dy = f64::from(i * 61 % 101) - 50.0;
+            let rect = transformed_contour(
+                &[[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]],
+                angle,
+                [dx, dy],
+            );
+            let terms = contour_terms(&rect);
+            assert!((terms[0] - width * height).abs() <= 0.02 * width * height);
+            let mut expected = [width * height.powi(3) / 12.0, height * width.powi(3) / 12.0];
+            expected.sort_by(f64::total_cmp);
+            let got = principal_moments(terms);
+            for (measured, closed_form) in got.into_iter().zip(expected) {
+                assert!((measured - closed_form).abs() <= 0.02 * closed_form);
+            }
+
+            let outer_d = 4.0 + f64::from(i * 173 % 3600) / 100.0;
+            let inner_d = outer_d * (0.2 + 0.6 * f64::from(i * 13 % 100) / 100.0);
+            let circle = |diameter: f64| {
+                let points: Vec<_> = (0..=512)
+                    .map(|step| {
+                        let theta = 2.0 * PI * f64::from(step) / 512.0;
+                        [diameter * 0.5 * theta.cos(), diameter * 0.5 * theta.sin()]
+                    })
+                    .collect();
+                transformed_contour(&points, angle, [dx, dy])
+            };
+            let outer = circle(outer_d);
+            let inner = circle(inner_d);
+            let piece = SectionPiece {
+                exterior: &outer,
+                holes: vec![&inner],
+            };
+            let terms = piece.terms();
+            let expected_area = PI * (outer_d.powi(2) - inner_d.powi(2)) / 4.0;
+            let expected_moment = PI * (outer_d.powi(4) - inner_d.powi(4)) / 64.0;
+            assert!((terms[0] - expected_area).abs() <= 0.02 * expected_area);
+            for measured in principal_moments(terms) {
+                assert!((measured - expected_moment).abs() <= 0.02 * expected_moment);
+            }
+        }
     }
 }

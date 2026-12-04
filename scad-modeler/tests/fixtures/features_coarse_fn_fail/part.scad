@@ -1,4 +1,4 @@
-// Proves check_features.py catches the inscribed-polygon failure it exists for:
+// Proves check-features catches the inscribed-polygon failure it exists for:
 // a hole that is correct across CORNERS but undersized ACROSS FLATS, because
 // OpenSCAD built the circle as a coarse polygon with its vertices on the ideal
 // circle. A bounding-box check cannot see this, and a render looks fine.

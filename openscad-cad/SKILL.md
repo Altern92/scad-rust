@@ -103,7 +103,7 @@ reliable — warn the user about load-bearing threads at M3 or below.
 One validation path, from the part's directory (scripts live in the `scad-modeler` skill):
 
 ```bash
-scad-check validate PROJECT_DIR --part part.scad
+scad-check validate --project-dir PROJECT_DIR part.scad
 ```
 
 - Read the CLI's validation result. Report the part done only after a run on
@@ -124,11 +124,11 @@ scad-check validate PROJECT_DIR --part part.scad
 - Part from a drawing: write `EXPECTED_VOLUME` as a formula from the drawing's own numbers (box minus each
   hole and pocket). A wrong hole or a missing pocket changes the volume while the bbox stays right.
 
-- Measuring an STL yourself: `.../scad-modeler/scripts/stl_extent.py`, never an inline parser.
-- Printability (advisory, judge each finding):
-  `$(bash .../scad-modeler/scripts/resolve_python.sh --print) .../scad-modeler/scripts/check_printability.py --stl build/part.stl`
-- Fit-critical hole (press fit, bearing, insert, snap) and no calibration profile **measured today**
-  (`doctor.py` says `stale`/`none`; filament changes with spool and moisture, so the coupon is printed and
+- Measure an STL with `scad-check stl-extent build/part.stl`.
+- Printability (advisory, judge each finding): run `scad-check check-printability --help` for the
+  supported STL options, then use `scad-check check-printability` on the exported mesh.
+- Fit-critical hole (press fit, bearing, insert, snap) and no calibration profile measured today
+  (`scad-check env-gate` reports environment status; filament changes with spool and moisture, so the coupon is printed and
   measured before each print, in that material): **propose a calibration coupon first** (`calibration_coupon()`, `references/patterns.scad`
   Pattern 5). Use `true_hole()` (Pattern 0) for round fit-critical holes.
 - Name the confidence tier in the final response (`references/confidence-tiers.md`).

@@ -9,24 +9,25 @@
 #
 # 2. The next command lived 600 lines into SKILL.md. An agent skipped it: it ran
 #    one checker by hand, called the work done, and shipped a part that
-#    check_connectivity.py fails immediately. Documentation is remembered or not;
+#    check_connectivity fails immediately. Documentation is remembered or not;
 #    the last line of output is read.
 #
 # The state file also records a hash per source, so "this was validated" can be
 # told apart from "this was validated before someone edited params.scad".
 set -uo pipefail
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-$HOME/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
 
 proj=$(mktemp -d)
 mkdir -p "$proj/parts"
 printf '%s\n' '$fa = 2; $fs = 0.3;' > "$proj/params.scad"
 printf 'cube([10, 10, 10]);\n' > "$proj/parts/box.scad"
 
-out=$( cd "$proj" && bash "$SCAD_MODELER_SCRIPTS/validate_scad.sh" --all 2>&1 )
+out=$( cd "$proj" && "$SCAD_CHECK_BIN" validate --all 2>&1 )
 code=$?
 
 # --- 1. the next command is named in the output -----------------------------
-grep -q <<< "$out" "check_rules.py --project-dir" || {
-    echo "the run does not name check_rules.py -- the next step is invisible:" >&2
+grep -q <<< "$out" "scad-check check-rules --project-dir" || {
+    echo "the run does not name scad-check check-rules -- the next step is invisible:" >&2
     echo "$out" | tail -6 >&2
     rm -rf "$proj"; exit 1; }
 
@@ -36,49 +37,17 @@ state="$proj/build/.validation_state.json"
     echo "no build/.validation_state.json -- the run left no trace:" >&2
     rm -rf "$proj"; exit 1; }
 
-python3 - "$state" "$proj" "$code" <<'PY' || { rm -rf "$proj"; exit 1; }
-import json, sys
-
-state, proj, code = sys.argv[1], sys.argv[2], int(sys.argv[3])
-d = json.load(open(state))
-fails = []
-
-for key in ("when", "mode", "verdict", "coverage", "sources"):
-    if key not in d:
-        fails.append("missing key: " + key)
-
-if fails:
-    print("state file is incomplete: " + ", ".join(fails), file=sys.stderr)
-    sys.exit(1)
-
-# The verdict must agree with the exit code -- a PASS recorded for a failing
-# run would be worse than no record at all.
-want = "PASS" if code == 0 else "FAIL"
-if d["verdict"] != want:
-    fails.append("verdict %s but exit code %d" % (d["verdict"], code))
-
-# Sources must be hashed, not merely listed -- a path with no digest cannot
-# answer "has this changed since?".
-sources = d["sources"]
-if not sources:
-    fails.append("no sources recorded")
-for path, digest in sources.items():
-    if len(digest) != 64:
-        fails.append("bad digest for %s" % path)
-
-# The coverage counts must add up to something -- all zeros means the run
-# reported nothing, which is the failure mode this whole skill exists to stop.
-cov = d["coverage"]
-if sum(cov.values()) == 0:
-    fails.append("coverage is all zeros")
-
-if fails:
-    print("state file problems:", file=sys.stderr)
-    for f in fails:
-        print("  " + f, file=sys.stderr)
-    sys.exit(1)
-print("ok  trace written: %s, %d source(s) hashed" % (d["verdict"], len(sources)))
-PY
+for key in when mode verdict coverage sources; do
+    grep -Eq "\"$key\"[[:space:]]*:" "$state" || {
+        echo "state file is incomplete: missing key: $key" >&2; rm -rf "$proj"; exit 1; }
+done
+if [ "$code" -eq 0 ]; then want=PASS; else want=FAIL; fi
+grep -Eq "\"verdict\"[[:space:]]*:[[:space:]]*\"$want\"" "$state" || {
+    echo "state verdict disagrees with exit code $code" >&2; rm -rf "$proj"; exit 1; }
+grep -Eq '"[^" ]+"[[:space:]]*:[[:space:]]*"[0-9a-f]{64}"' "$state" || {
+    echo "no 64-character source digest recorded" >&2; rm -rf "$proj"; exit 1; }
+grep -Eq '"(passed|failed|not_applicable|inconclusive|advisory)"[[:space:]]*:[[:space:]]*[1-9][0-9]*' "$state" || {
+    echo "coverage is all zeros" >&2; rm -rf "$proj"; exit 1; }
 
 rm -rf "$proj"
 exit 0

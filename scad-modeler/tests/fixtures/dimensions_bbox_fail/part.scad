@@ -1,4 +1,4 @@
-// Reproduction of the failure mode check_dimensions.py exists to catch:
+// Reproduction of the failure mode check-dimensions exists to catch:
 // geometry that renders, compiles, and *looks* right but is the wrong size.
 // Here the outer width comes from a hardcoded literal instead of the declared
 // width parameter -- a units slip / parameter that didn't thread through.

@@ -42,7 +42,7 @@ If it can become a check, make it one. A line without a check is a reminder; a c
   part. The new part gets its own fasteners (holes in the part, tapped or nut in the host).
   — check: `fasteners` (head) once declared; manual ray/section per hole — source: Big_CNC Z motor
   mount 2026-11-13, INC-2026-11-13-02
-- **A part built outside parts/*.scad (a trimesh/Python script on an imported assembly) still goes
+- **A part imported from an external mesh or assembly still goes
   into fasteners.json and the collision/motion checks.** Otherwise R-22 never sees it. — check:
   `check_fasteners` `mounts` (export to build/positioned/, declare part → host; no screw = FAIL)
   — source: INC-2026-11-13-02
@@ -120,7 +120,7 @@ If it can become a check, make it one. A line without a check is a reminder; a c
   swept with the part it is screwed to.** A cup left out of the model hid a sealed insert pocket and a binding joint,
   and the corner looked like it floated. — check: nearest-neighbour scan of the assembly (every part touches its
   neighbour) + sweep pair cup vs the part it pivots on; read the connectivity cavity note — source: esp32_rc_modelis
-  front_axle_v4 2026-11-18, INC-2026-11-18-01. Now automated: behavior.json + check_behavior.py (gate `behavior`, R-24).
+  front_axle_v4 2026-11-18, INC-2026-11-18-01. Now automated: behavior.json + scad-check check-behavior (gate `behavior`, R-24).
 - A mirrored side (left corner, second arm) is posed by its own linkage solution, never by copying the driven side's
   angle: a servo bar turns the two wheels to different angles. — check: behavior.json poses both sides (HOLDS keeps
   every tie-rod cup on its ball at every pose) — source: front_axle_v4 2026-11-18, INC-2026-11-18-03
@@ -129,16 +129,16 @@ If it can become a check, make it one. A line without a check is a reminder; a c
   — check: behavior.json joint motor <-> wall with max_gap 0.05 — source: rear_axle_v4 2026-11-18, INC-2026-11-18-04
 - A heat-set insert hole is NOT the insert's OD: M3 x 5.7 (OD 4.6) needs a 4.0 hole (4.2 in CAD for a printed hole),
   blind depth >= insert length + 1 mm, wall >= 1.6 mm around the OD. Cutting `d=ins_d` (= knurl OD) leaves nothing to grip.
-  — check: `strength` gate (check_strength.py, R-25; declare `insert` in fasteners.json) — source: esp32_rc front/rear_axle_v4 2026-11-18, INC-2026-11-18-07
+  — check: `strength` gate (scad-check check-strength, R-25; declare `insert` in fasteners.json) — source: esp32_rc front/rear_axle_v4 2026-11-18, INC-2026-11-18-07
 - A ball joint's tilt at full bump/steer must stay within the purchased rod end's swing (RC M3 cups ~±15° ◇, no datasheet value);
   computing the angle (`ub_mis`) is not checking it. — check: `behavior` gate KINEMATICS, joint `angle` {echo, max_deg, source} — source: front_axle_v4 ub_mis 22.8°
 - A gate limit (max_gap, max_deg, clearance, safety, BBOX_TOL, a NO_* opt-out) is the user's decision, not a knob:
   editing it until the gate passes hides the defect it was set to catch (2026-11-18: a 15 deg ball limit picked by the agent,
-  25 in params.scad). — check: `limits` gate (check_limits.py, limits.lock, R-26); estimate limits print OPEN QUESTION
+  25 in params.scad). — check: `limits` gate (scad-check check-limits, limits.lock, R-26); estimate limits print OPEN QUESTION
 - A declaration is a claim, not a proof: "shelf attached to base" passed every gate with the shelf 110 mm in the air,
   because joints were checked only as names and a point inside the part's own mesh (Fable audit 2026-11-19).
   — check: `contact_geometry` gate (positioned meshes ≤ 1 mm), `behavior` lists every printed part (P26)
 - One body that is several separate shells (all ball studs of a corner as one `balls` vitamin) proves no joint: "balls <-> upright"
   passed with the upper ball 5 mm off its lug, because any one ball touching was enough (user caught it 2026-11-20, vehicle_v4:
   "the upright must hang on 3 points"). Give each ball, rod end and pin its own body and its own joint. — check: manual
-  (planned P28: `check_behavior.py` FAILs a joint body whose mesh has more than one shell unless declared `multi_shell`)
+  (planned P28: `scad-check check-behavior` FAILs a joint body whose mesh has more than one shell unless declared `multi_shell`)

@@ -409,7 +409,7 @@ pub(super) fn check(source: &str, volume: f64, fn_: f64, fa: f64, fs: f64) -> (V
         });
         let basis = tolerance.map_or_else(
             || "exact facet formula, float noise only".to_owned(),
-            |pct| format!("declared {pct}%"),
+            |pct| format!("declared {}%", crate::scad_render::general_six(pct)),
         );
         if (volume - want).abs() > tol {
             lines.push(format!("FAIL: volume {volume:.3} mm3, formula `{expr}` = {want:.3} mm3 (diff {:+.3} > tol {tol:.3}, {basis}) -- a hole, pocket, wall or length differs from the drawing -- Hint: find the feature whose size differs (compare the bbox, then each hole and pocket) and fix the model or the formula, never the tolerance", volume - want));
@@ -434,14 +434,16 @@ pub(super) fn check(source: &str, volume: f64, fn_: f64, fa: f64, fs: f64) -> (V
         );
         let basis = mass_tolerance.map_or_else(
             || "from the declared decimals".to_string(),
-            |pct| format!("declared {pct}%"),
+            |pct| format!("declared {}%", crate::scad_render::general_six(pct)),
         );
         if (mass - grams).abs() > tol {
-            lines.push(format!("FAIL: mass {mass:.3} g ({volume:.1} mm3 x {density} g/cm3), declared {declared} g (diff {:+.3} > {tol} g, {basis}) -- Hint: a size differs from the drawing, or the density is not the material's; fix the model, not the mass", mass - grams));
+            lines.push(format!("FAIL: mass {mass:.3} g ({volume:.1} mm3 x {} g/cm3), declared {declared} g (diff {:+.3} > {} g, {basis}) -- Hint: a size differs from the drawing, or the density is not the material's; fix the model, not the mass", crate::scad_render::general_six(density), mass - grams, crate::scad_render::general_six(tol)));
             failed = true;
         } else {
             lines.push(format!(
-                "OK: mass {mass:.3} g = declared {declared} g at {density} g/cm3 (tol {tol} g)"
+                "OK: mass {mass:.3} g = declared {declared} g at {} g/cm3 (tol {}, {basis})",
+                crate::scad_render::general_six(density),
+                crate::scad_render::general_six(tol)
             ));
         }
     }
@@ -519,5 +521,18 @@ mod tests {
         let (lines, failed) = check("// EXPECTED_VOLUME: 200", 100.0, 0.0, 12.0, 2.0);
         assert!(failed);
         assert!(lines[0].contains("a hole, pocket, wall or length differs"));
+    }
+
+    #[test]
+    fn declared_tolerance_uses_python_compact_float_format() {
+        let (lines, failed) = check(
+            "// EXPECTED_MASS: 2.95 @ 1.24\n// EXPECTED_MASS_TOL: 1%",
+            2_379.0,
+            0.0,
+            12.0,
+            2.0,
+        );
+        assert!(!failed);
+        assert!(lines[0].contains("declared 1%"), "{}", lines[0]);
     }
 }

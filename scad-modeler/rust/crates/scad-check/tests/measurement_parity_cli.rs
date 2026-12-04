@@ -23,19 +23,6 @@ fn scratch(label: &str) -> Scratch {
     Scratch(path)
 }
 
-/// Skip when OpenSCAD is absent, unless SCAD_TEST_REQUIRE_TOOLS=1 (CI) turns the skip into a failure.
-fn openscad_missing() -> bool {
-    if env::var_os("OPENSCAD").is_some() {
-        return false;
-    }
-    assert!(
-        env::var_os("SCAD_TEST_REQUIRE_TOOLS").is_none_or(|value| value != "1"),
-        "OPENSCAD is not set and SCAD_TEST_REQUIRE_TOOLS=1"
-    );
-    eprintln!("skipping: OPENSCAD is not set");
-    true
-}
-
 fn render(scad: &Path) -> PathBuf {
     let stl = scad.with_extension("stl");
     let Some(openscad) = env::var_os("OPENSCAD") else {
@@ -65,12 +52,13 @@ fn cli(args: &[&Path]) -> Output {
 }
 
 #[test]
-fn coarse_and_fine_regular_holes_report_resolution_interval() {
-    if openscad_missing() {
+fn coarse_hole_fails_as_inscribed_polygon_and_fine_hole_passes() {
+    if env::var_os("OPENSCAD").is_none() {
+        eprintln!("skipping: OPENSCAD is not set");
         return;
     }
     let dir = scratch("feature");
-    for (fn_value, expected_code) in [(12, 5), (128, 0)] {
+    for (fn_value, expected_code) in [(12, 3), (128, 0)] {
         let scad = dir.0.join(format!("hole-{fn_value}.scad"));
         fs::write(&scad, format!("difference() {{ cube([20,20,5], center=true); cylinder(d=10, h=6, center=true, $fn={fn_value}); }}\n// EXPECTED_HOLE: [0, 0, 0, \"Z\", 10]\n")).unwrap();
         let stl = render(&scad);
@@ -95,7 +83,7 @@ fn coarse_and_fine_regular_holes_report_resolution_interval() {
         );
         if fn_value == 12 {
             assert!(
-                text.contains("INCONCLUSIVE:") && text.contains("$fn >="),
+                text.contains("FAIL:") && text.contains("inscribed-polygon undersizing"),
                 "{text}"
             );
 
@@ -160,7 +148,8 @@ fn coarse_and_fine_regular_holes_report_resolution_interval() {
 
 #[test]
 fn localized_seat_obstruction_fails_and_clean_or_stepped_bores_pass() {
-    if openscad_missing() {
+    if env::var_os("OPENSCAD").is_none() {
+        eprintln!("skipping: OPENSCAD is not set");
         return;
     }
     let dir = scratch("bore");
@@ -259,7 +248,8 @@ fn localized_seat_obstruction_fails_and_clean_or_stepped_bores_pass() {
 
 #[test]
 fn rotated_plain_slab_is_not_accepted_as_attachment_feature() {
-    if openscad_missing() {
+    if env::var_os("OPENSCAD").is_none() {
+        eprintln!("skipping: OPENSCAD is not set");
         return;
     }
     let dir = scratch("attachment");

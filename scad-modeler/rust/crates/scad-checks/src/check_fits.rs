@@ -26,8 +26,8 @@ const SEAT_STEP: f64 = 0.1;
 const SEAT_LIMIT: f64 = 200.0;
 
 struct Part {
-    mesh: Mesh,
-    query: QueryMesh,
+    mesh: std::rc::Rc<Mesh>,
+    query: std::rc::Rc<QueryMesh>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -500,6 +500,16 @@ pub fn run(
     joints: Option<&Path>,
     options: FitOptions,
 ) -> Outcome {
+    run_with_assets(project_dir, positioned, joints, options, None)
+}
+
+pub(crate) fn run_with_assets(
+    project_dir: &Path,
+    positioned: Option<&Path>,
+    joints: Option<&Path>,
+    options: FitOptions,
+    mut assets: Option<&mut crate::mesh_assets::MeshAssets>,
+) -> Outcome {
     let positioned = positioned
         .map(Path::to_path_buf)
         .unwrap_or_else(|| project_dir.join("build/positioned"));
@@ -626,12 +636,20 @@ pub fn run(
     }
     let mut parts = BTreeMap::new();
     for (name, path) in paths {
-        let mesh = match scad_mesh::load(&path) {
+        let mesh = match if let Some(assets) = assets.as_deref_mut() {
+            assets.load(&path)
+        } else {
+            scad_mesh::load(&path).map(std::rc::Rc::new)
+        } {
             Ok(m) if !m.faces.is_empty() => m,
             Ok(_) => return usage(format!("{}: STL is empty or invalid", path.display())),
             Err(e) => return usage(format!("{}: {e}", path.display())),
         };
-        let query = match QueryMesh::new(&mesh) {
+        let query = match if let Some(assets) = assets.as_deref() {
+            assets.query(&path, &mesh)
+        } else {
+            QueryMesh::new(&mesh).map(std::rc::Rc::new)
+        } {
             Ok(q) => q,
             Err(e) => return usage(format!("{}: {e}", path.display())),
         };
@@ -749,6 +767,46 @@ mod tests {
         assert!((g6.1 - 9.995).abs() < 1e-12);
         assert!(iso_range("u6", 25.0).is_err());
         assert!(iso_range("H7", 3.0).is_err());
+    }
+
+    #[test]
+    fn verified_iso_286_cells_match_the_pinned_printed_table() {
+        let sizes = [4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 25.0, 30.0];
+        let groups = [0usize, 0, 0, 1, 1, 2, 2, 3, 3, 3];
+        let table: [(&str, &[(i32, i32)]); 14] = [
+            ("H7", &[(12, 0), (15, 0), (18, 0), (21, 0)]),
+            ("H8", &[(18, 0), (22, 0), (27, 0), (33, 0)]),
+            ("H9", &[(30, 0), (36, 0), (43, 0), (52, 0)]),
+            ("H11", &[(75, 0), (90, 0), (110, 0), (130, 0)]),
+            ("g6", &[(-4, -12), (-5, -14), (-6, -17), (-7, -20)]),
+            ("h6", &[(0, -8), (0, -9), (0, -11), (0, -13)]),
+            ("k6", &[(9, 1), (10, 1), (12, 1), (15, 2)]),
+            ("p6", &[(20, 12), (24, 15), (29, 18), (35, 22)]),
+            (
+                "c11",
+                &[(-70, -145), (-80, -170), (-95, -205), (-110, -240)],
+            ),
+            ("d9", &[(-30, -60), (-40, -76), (-50, -93), (-65, -117)]),
+            ("f7", &[(-10, -22), (-13, -28), (-16, -34), (-20, -41)]),
+            ("n6", &[(16, 8), (19, 10), (23, 12), (28, 15)]),
+            ("s6", &[(27, 19), (32, 23), (39, 28), (48, 35)]),
+            ("u6", &[(31, 23), (37, 28), (44, 33)]),
+        ];
+        let mut cells = 0;
+        for (class, rows) in table {
+            for (size, group) in sizes.into_iter().zip(groups) {
+                let Some(&(max_um, min_um)) = rows.get(group) else {
+                    continue;
+                };
+                let (low, high) = iso_range(class, size).expect("verified table cell");
+                assert!((low - (size + f64::from(min_um) / 1000.0)).abs() < 1e-12);
+                assert!((high - (size + f64::from(max_um) / 1000.0)).abs() < 1e-12);
+                cells += 1;
+            }
+        }
+        assert_eq!(cells, 137);
+        assert!(iso_range("u6", 20.0).is_err());
+        assert!(iso_range("c11", 40.0).is_err());
     }
 
     #[test]

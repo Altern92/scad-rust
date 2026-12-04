@@ -20,12 +20,15 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export SCAD_MODELER_SCRIPTS="$SCRIPT_DIR/../scripts"
-
-# Same interpreter and env gate as validate_scad.sh (P1, 2026-11-01): without the
-# mesh libraries this suite reported 32 "failed" checkers that were all one missing module.
-. "$SCAD_MODELER_SCRIPTS/resolve_python.sh"
-gate_dir=$(mktemp -d)   # empty project: gate checks modules + OpenSCAD only
-python3 "$SCAD_MODELER_SCRIPTS/env_gate.py" --project-dir "$gate_dir"; gate_rc=$?
+SCAD_CHECK_BIN="${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-$SCRIPT_DIR/../rust/target}/release/scad-check}"
+export SCAD_CHECK_BIN
+# Fixtures call plain `openscad`; when the renderer is given only as $OPENSCAD (CI), expose it under that name.
+if [ -n "${OPENSCAD:-}" ] && [ -x "$OPENSCAD" ]; then
+    shim_dir=$(mktemp -d); ln -s "$OPENSCAD" "$shim_dir/openscad"; export PATH="$shim_dir:$PATH"
+fi
+gate_dir=$(mktemp -d)
+"$SCAD_CHECK_BIN" env-gate --project-dir "$gate_dir"
+gate_rc=$?
 rmdir "$gate_dir"
 [ "$gate_rc" -eq 0 ] || exit 5
 

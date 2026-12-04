@@ -426,6 +426,15 @@ mod tests {
     }
 
     #[test]
+    fn reads_ascii_pgm_reference_images() {
+        let path = std::env::temp_dir().join(format!("scad-check-{}.pgm", std::process::id()));
+        std::fs::write(&path, b"P2\n2 2\n255\n0 255\n255 0\n").unwrap();
+        let grid = reference_grid(&path).unwrap().unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(grid.iter().any(|pixel| *pixel));
+    }
+
+    #[test]
     fn projected_triangle_union_uses_view_axes_and_strict_interior() {
         let tri = Triangle {
             a: [0.0, 0.0],

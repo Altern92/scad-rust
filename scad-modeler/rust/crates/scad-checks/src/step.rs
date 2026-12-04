@@ -348,13 +348,13 @@ fn load_step_solids(source: &str) -> Result<(bool, Vec<ImportedSolid>), String> 
                     .iter()
                     .copied()
                     .find(|candidate| candidate != child_id && references.contains(candidate));
-                if records
-                    .iter()
-                    .any(|record| record.name == "REPRESENTATION_RELATIONSHIP")
-                    && references.contains(child_id)
-                    && let Some(parent) = parent_id
-                {
-                    assembly_roots.insert(parent);
+                if let Some(parent_id) = parent_id.filter(|_| {
+                    records
+                        .iter()
+                        .any(|record| record.name == "REPRESENTATION_RELATIONSHIP")
+                        && references.contains(child_id)
+                }) {
+                    assembly_roots.insert(parent_id);
                     let transform_id = records.iter()
                         .filter(|record| record.name == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
                         .flat_map(|record| referenced_entities(&record.parameter))
@@ -588,6 +588,7 @@ fn compressed_shell_is_closed(shell: &CompressedShell<Point3, Curve3D, StepSurfa
     seen.into_iter().all(|value| value)
 }
 
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
 #[allow(clippy::cast_possible_truncation)]
 fn shell_mesh(
     shell: &CompressedShell<Point3, Curve3D, StepSurface>,
@@ -734,7 +735,28 @@ fn imported_step_mesh(
     path: &Path,
 ) -> Result<(usize, usize, bool, scad_mesh::Mesh, String), String> {
     let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
-    let (units_are_mm, solids) = load_step_solids(&source)?;
+    let (units_are_mm, solids) = match load_step_solids(&source) {
+        Ok(imported) => imported,
+        Err(error) => {
+            #[cfg(feature = "occt")]
+            if error.to_ascii_lowercase().contains("unsupported")
+                || error.to_ascii_lowercase().contains("surface")
+                || error.to_ascii_lowercase().contains("entity")
+            {
+                return import_occt_mesh(path);
+            }
+            #[cfg(not(feature = "occt"))]
+            if error.to_ascii_lowercase().contains("unsupported")
+                || error.to_ascii_lowercase().contains("surface")
+                || error.to_ascii_lowercase().contains("entity")
+            {
+                return Err(format!(
+                    "{error}; rebuild scad-check with --features occt to read this STEP"
+                ));
+            }
+            return Err(error);
+        }
+    };
     if solids.is_empty() {
         return Ok((
             0,
@@ -758,6 +780,12 @@ fn imported_step_mesh(
         declared_faces_match &=
             imported.declared_faces == imported.shell.faces.len() && imported.declared_faces > 0;
         supported_analytic_geometry &= metrics_supported_shell(&imported.shell);
+        if units_are_mm && !metrics_supported_shell(&imported.shell) {
+            #[cfg(feature = "occt")]
+            return import_occt_mesh(path);
+            #[cfg(not(feature = "occt"))]
+            return Err("STEP uses an unsupported surface/entity; rebuild scad-check with --features occt to read this STEP".to_owned());
+        }
         valid_topology &= compressed_shell_is_closed(&imported.shell);
         let (mut mesh, metrics, converged) = shell_metrics_and_mesh(&imported.shell)?;
         apply_transform(&mut mesh, imported.transform)?;
@@ -793,9 +821,173 @@ fn imported_step_mesh(
     Ok((solid_count, faces, proven, combined, details))
 }
 
+#[cfg(feature = "occt")]
+// OCCT coordinates are quantized to 10 µm keys for boundary-vertex welding.
+#[cfg_attr(feature = "occt", allow(clippy::cast_possible_truncation))]
+fn occt_tessellate(
+    shape: &opencascade::primitives::Shape,
+    deflection: f64,
+) -> Result<scad_mesh::Mesh, String> {
+    let triangles = shape
+        .mesh_with_tolerance(deflection)
+        .map_err(|error| format!("OpenCASCADE STEP triangulation failed: {error}"))?;
+    // OCCT stores a separate triangulation per face. Weld matching boundary
+    // vertices so the closed-shell check sees shared edges across faces.
+    let mut vertex_ids = HashMap::<[i64; 3], u32>::new();
+    let mut vertices = Vec::new();
+    let mut faces_indexed = Vec::with_capacity(triangles.indices.len() / 3);
+    for triangle in triangles.indices.as_chunks::<3>().0 {
+        let mut face = [0; 3];
+        for (slot, &index) in triangle.iter().enumerate() {
+            let point = triangles.vertices[index];
+            let key = [point.x, point.y, point.z].map(|value| (value * 100_000.0).round() as i64);
+            let next_id = u32::try_from(vertices.len())
+                .map_err(|_| "OpenCASCADE mesh exceeds the vertex index limit".to_owned())?;
+            let id = *vertex_ids.entry(key).or_insert_with(|| {
+                vertices.push([point.x, point.y, point.z]);
+                next_id
+            });
+            face[slot] = id;
+        }
+        if face[0] != face[1] && face[1] != face[2] && face[2] != face[0] {
+            faces_indexed.push(face);
+        }
+    }
+    let mesh = scad_mesh::Mesh {
+        vertices,
+        faces: faces_indexed,
+    };
+    Ok(mesh)
+}
+
+#[cfg(feature = "occt")]
+fn occt_brep_volume(path: &Path) -> Result<f64, String> {
+    use opencascade_sys::{
+        b_rep_g_prop::BRepGProp,
+        g_prop::GProps_new,
+        if_select::IFSelect_ReturnStatus,
+        message::Message_ProgressRange_new,
+        step_control::{STEPControl_Reader_new, one_shape_step, read_step},
+    };
+
+    let mut reader = STEPControl_Reader_new();
+    let status = read_step(reader.pin_mut(), path.to_string_lossy().into_owned());
+    if status != IFSelect_ReturnStatus::IFSelect_RetDone {
+        return Err("OpenCASCADE STEP volume reader rejected the file".to_owned());
+    }
+    reader.pin_mut().TransferRoots(&Message_ProgressRange_new());
+    let shape = one_shape_step(&reader);
+    if shape.IsNull() {
+        return Err("OpenCASCADE STEP contains no shape".to_owned());
+    }
+    let mut properties = GProps_new();
+    BRepGProp::VolumeProperties(&shape, properties.pin_mut(), true, false, false);
+    let volume = properties.Mass().abs();
+    if !volume.is_finite() || volume <= 0.0 {
+        return Err("OpenCASCADE STEP contains no closed solid volume".to_owned());
+    }
+    Ok(volume)
+}
+
+#[cfg(feature = "occt")]
+fn occt_max_normal_deviation(
+    shape: &opencascade::primitives::Shape,
+    deflection: f64,
+) -> Result<f64, String> {
+    let mut maximum = 0.0_f64;
+    for face in shape.faces() {
+        let face_shape = opencascade::primitives::Shape::from(&face);
+        let mesh = face_shape
+            .mesh_with_tolerance(deflection)
+            .map_err(|error| format!("OpenCASCADE angular check failed: {error}"))?;
+        for triangle in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(|index| mesh.vertices[index]);
+            let facet_normal = (b - a).cross(c - a);
+            if facet_normal.length_squared() <= f64::EPSILON {
+                continue;
+            }
+            let facet_normal = facet_normal.normalize();
+            // Vertices on singularities (for example a cone apex) do not have
+            // a unique surface normal; sample several interior points instead.
+            for point in [
+                (a + b + c) / 3.0,
+                a * 0.6 + b * 0.2 + c * 0.2,
+                a * 0.2 + b * 0.6 + c * 0.2,
+                a * 0.2 + b * 0.2 + c * 0.6,
+            ] {
+                let surface_normal = face.normal_at(point).normalize();
+                let dot = surface_normal.dot(facet_normal).abs().clamp(0.0, 1.0);
+                maximum = maximum.max(dot.acos());
+            }
+        }
+    }
+    Ok(maximum)
+}
+
+#[cfg(feature = "occt")]
+fn import_occt_mesh(path: &Path) -> Result<(usize, usize, bool, scad_mesh::Mesh, String), String> {
+    let shape = opencascade::primitives::Shape::read_step(path)
+        .map_err(|error| format!("OpenCASCADE STEP import failed: {error}"))?;
+    let faces = shape.faces().count();
+    if faces == 0 {
+        return Err("OpenCASCADE STEP shape contains no faces".to_owned());
+    }
+    let brep_volume = occt_brep_volume(path)?;
+    let mut mesh = occt_tessellate(&shape, 0.01)?;
+    let mut converged = false;
+    let mut last_volume_error = f64::INFINITY;
+    let mut last_angle_error = f64::INFINITY;
+    // Refine until tessellated volume agrees with exact GProp B-rep volume.
+    for deflection in [0.003, 0.001, 0.0003, 0.0001] {
+        let refined = occt_tessellate(&shape, deflection)?;
+        let volume = refined.metrics().volume;
+        last_volume_error = (volume - brep_volume).abs() / brep_volume;
+        last_angle_error = occt_max_normal_deviation(&shape, deflection)?;
+        if volume.is_finite()
+            && volume > 0.0
+            && last_volume_error <= 0.005
+            && last_angle_error <= 0.1
+        {
+            mesh = refined;
+            converged = true;
+            break;
+        }
+        mesh = refined;
+    }
+    if !converged {
+        return Err(format!(
+            "OpenCASCADE triangulation did not meet 0.5% B-rep volume and 0.1 rad surface-normal bounds (volume error {last_volume_error:.5}, normal error {last_angle_error:.5} rad)"
+        ));
+    }
+    let topology = mesh.topology();
+    let metrics = mesh.metrics();
+    if !topology.is_volume || !metrics.volume.is_finite() || metrics.volume <= 0.0 {
+        return Err(format!(
+            "OpenCASCADE STEP shape is not a closed solid (watertight={}, winding={}, volume={})",
+            topology.is_watertight, topology.is_winding_consistent, metrics.volume
+        ));
+    }
+    Ok((
+        topology.body_count,
+        faces,
+        true,
+        mesh,
+        "OpenCASCADE triangulated STEP solid".to_owned(),
+    ))
+}
+
 fn inspect_step(path: &Path) -> Result<(usize, usize, bool, Metrics, String), String> {
     let (solids, faces, proven, mesh, details) = imported_step_mesh(path)?;
-    Ok((solids, faces, proven, mesh.metrics(), details))
+    let metrics = mesh.metrics();
+    #[cfg(feature = "occt")]
+    let metrics = if details == "OpenCASCADE triangulated STEP solid" {
+        let mut metrics = metrics;
+        metrics.volume = occt_brep_volume(path)?;
+        metrics
+    } else {
+        metrics
+    };
+    Ok((solids, faces, proven, metrics, details))
 }
 
 /// Re-import a STEP file, compare its geometry with the corresponding STL,
@@ -958,7 +1150,9 @@ pub fn import_step_stl(input: &Path, output: &Path) -> io::Result<()> {
         )
     })?;
     let result = (|| {
-        let mut file = staging_file.ok_or_else(|| io::Error::other("no reserved staging file"))?;
+        let Some(mut file) = staging_file.take() else {
+            return Err(io::Error::other("reserved STL staging file disappeared"));
+        };
         scad_mesh::write_stl(&mut file, &mesh)?;
         file.flush()?;
         file.sync_all()?;
@@ -1130,7 +1324,6 @@ mod tests {
         let vertex = builder::vertex(Point3::new(origin[0], origin[1], origin[2]));
         let edge = builder::tsweep(&vertex, Vector3::unit_x() * size[0]);
         let face = builder::tsweep(&edge, Vector3::unit_y() * size[1]);
-
         builder::tsweep(&face, Vector3::unit_z() * size[2])
     }
 
@@ -1397,6 +1590,103 @@ mod tests {
         let _ = fs::remove_file(path);
         let _ = fs::remove_file(stl);
         let _ = fs::remove_file(roundtrip);
+        Ok(())
+    }
+
+    #[cfg(feature = "occt")]
+    #[test]
+    fn occt_imports_sphere_and_cone_and_rejects_mismatched_stl() -> io::Result<()> {
+        use opencascade::primitives::Shape as OcctShape;
+
+        let suffix = format!("{}-occt", std::process::id());
+        let sphere_step = std::env::temp_dir().join(format!("scad-step-{suffix}-sphere.step"));
+        let sphere_stl = std::env::temp_dir().join(format!("scad-step-{suffix}-sphere.stl"));
+        let sphere = OcctShape::sphere(10.0).build();
+        sphere.write_step(&sphere_step).map_err(io::Error::other)?;
+
+        let sphere_brep_volume = occt_brep_volume(&sphere_step).map_err(io::Error::other)?;
+        let analytic_sphere_volume = 4.0 * std::f64::consts::PI * 10.0_f64.powi(3) / 3.0;
+        assert!(
+            (sphere_brep_volume - analytic_sphere_volume).abs() / analytic_sphere_volume < 0.01
+        );
+        import_step_stl(&sphere_step, &sphere_stl)?;
+        let sphere_mesh = scad_mesh::load(&sphere_stl)?;
+        assert!(
+            (sphere_mesh.metrics().volume - analytic_sphere_volume).abs() / analytic_sphere_volume
+                < 0.01,
+            "sphere mesh volume {} differs from analytic volume {analytic_sphere_volume}",
+            sphere_mesh.metrics().volume
+        );
+        assert_eq!(run(&sphere_step, &sphere_stl).verdict, Verdict::Pass);
+
+        let different_shape_stl = std::env::temp_dir().join(format!("scad-step-{suffix}-box.stl"));
+        let box_mesh = scad_mesh::Mesh {
+            vertices: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [0.0, 1.0, 1.0],
+            ],
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        };
+        scad_mesh::write_stl(&mut fs::File::create(&different_shape_stl)?, &box_mesh)?;
+        assert_eq!(
+            run(&sphere_step, &different_shape_stl).verdict,
+            Verdict::Fail
+        );
+
+        let cone_step = std::env::temp_dir().join(format!("scad-step-{suffix}-cone.step"));
+        let cone_stl = std::env::temp_dir().join(format!("scad-step-{suffix}-cone.stl"));
+        let cone = OcctShape::cone()
+            .bottom_radius(10.0)
+            .top_radius(0.0)
+            .height(20.0)
+            .build();
+        cone.write_step(&cone_step).map_err(io::Error::other)?;
+        let cone_brep_volume = occt_brep_volume(&cone_step).map_err(io::Error::other)?;
+        let analytic_cone_volume = std::f64::consts::PI * 10.0_f64.powi(2) * 20.0 / 3.0;
+        assert!((cone_brep_volume - analytic_cone_volume).abs() / analytic_cone_volume < 0.01);
+        import_step_stl(&cone_step, &cone_stl)?;
+        let cone_mesh = scad_mesh::load(&cone_stl)?;
+        assert!(
+            (cone_mesh.metrics().volume - analytic_cone_volume).abs() / analytic_cone_volume < 0.01,
+            "cone mesh volume {} differs from analytic volume {analytic_cone_volume}",
+            cone_mesh.metrics().volume
+        );
+        assert_eq!(run(&cone_step, &cone_stl).verdict, Verdict::Pass);
+
+        let garbage = std::env::temp_dir().join(format!("scad-step-{suffix}-garbage.step"));
+        fs::write(&garbage, "not a STEP document")?;
+        assert!(import_mesh(&garbage).is_err());
+        assert_eq!(run(&garbage, &sphere_stl).verdict, Verdict::Fail);
+
+        for path in [
+            sphere_step,
+            sphere_stl,
+            different_shape_stl,
+            cone_step,
+            cone_stl,
+            garbage,
+        ] {
+            let _ = fs::remove_file(path);
+        }
         Ok(())
     }
 

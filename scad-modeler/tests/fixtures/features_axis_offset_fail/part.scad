@@ -1,8 +1,8 @@
-// Proves check_features.py catches a hole whose diameter AND centre shifted
+// Proves check-features catches a hole whose diameter AND centre shifted
 // together (inset = d/2 + wall_min): the distance from the OLD axis point to
 // the NEAR wall stays d_old/2 = 2.75 mm even when an M5 (5.5) hole is replaced
 // by M6 (6.6) shifted by +0.55 mm. Measuring only poly.exterior.distance(probe)
-// passed this (audit 2026-11-02 §5 #3, found by geom_mutation.py on bracket_l).
+// passed this (audit 2026-11-02 §5 #3, found by geometry mutation tool on bracket_l).
 
 $fn = 64;
 

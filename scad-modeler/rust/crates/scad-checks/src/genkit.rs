@@ -148,6 +148,7 @@ fn ok(message: String) -> Outcome {
 fn num(p: &Value, k: &str) -> f64 {
     p.get(k).and_then(Value::as_f64).unwrap_or(0.0)
 }
+// Compare to truncation to choose the integer formatting branch after rounding.
 #[allow(clippy::float_cmp)]
 fn fmt(n: f64) -> String {
     let rounded = (n * 10_000.0).round() / 10_000.0;
@@ -226,6 +227,7 @@ fn hole_d(v: &Value, holes: &BTreeMap<String, f64>) -> Result<f64, String> {
         .copied()
         .ok_or_else(|| format!("hole designation {s:?} not found in kit/lib.scad"))
 }
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
 #[allow(clippy::cast_possible_truncation)]
 fn generate(doc: &Value, label: &str, kit: Option<&Path>, include: &str) -> Result<String, String> {
     let kind = doc["kind"].as_str().ok_or("kind must be a string")?;
@@ -483,7 +485,7 @@ fn composite_files(
         ));
     }
     let box_call = spec("box")
-        .ok_or("missing box spec")?
+        .ok_or_else(|| "missing box generator spec".to_owned())?
         .order
         .iter()
         .filter_map(|k| box_p.get(*k).map(|v| (*k, v)))
@@ -494,7 +496,7 @@ fn composite_files(
         .collect::<Vec<_>>()
         .join(", ");
     let lid_call = spec("lid")
-        .ok_or("missing lid spec")?
+        .ok_or_else(|| "missing lid generator spec".to_owned())?
         .order
         .iter()
         .filter_map(|k| lid_p.get(*k).map(|v| (*k, v)))

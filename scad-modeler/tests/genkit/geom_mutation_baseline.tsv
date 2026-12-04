@@ -1,7 +1,7 @@
 # Known geometric blind spots: mutants that change geometry (or a no-op parameter)
 # while keeping the original // EXPECTED_* declarations, and pass single-part gates.
 # Every line MUST carry a reason. If a gate is later tightened and kills one of
-# these, geom_mutation.py reports it so the line can be removed.
+# these, geom_mutation.sh reports it so the line can be removed.
 # fixture	param	mutation	reason
 box	corner_r	+0.2mm	outer fillet radius does not change bbox, hole count, or genus
 box	corner_r	x0.6	outer fillet radius does not change bbox, hole count, or genus

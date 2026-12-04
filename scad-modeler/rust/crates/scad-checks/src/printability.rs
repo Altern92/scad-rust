@@ -1,3 +1,4 @@
+use rayon::prelude::*;
 use scad_core::{ExitMap, Outcome, Verdict};
 use scad_mesh::{
     Containment, Mesh, Point,
@@ -405,6 +406,7 @@ fn report_bed_contact(mesh: &Mesh, faces: &[Face], up: Point, eps: f64, lines: &
     ));
 }
 
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
 #[allow(clippy::cast_possible_truncation)]
 fn print_bodies(mesh: &Mesh) -> (Vec<Mesh>, Vec<(Mesh, f64)>) {
     let (mut solids, cavities): (Vec<_>, Vec<_>) = mesh
@@ -515,8 +517,17 @@ fn inplace_gaps(solids: &[Mesh], near: f64) -> Vec<(f64, usize, usize, Point)> {
     gaps
 }
 
-#[allow(clippy::cast_possible_truncation)]
 fn thickest_section(mesh: &Mesh, max_thick: f64) -> Option<(f64, Point, f64)> {
+    thickest_section_with_mode(mesh, max_thick, true)
+}
+
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
+fn thickest_section_with_mode(
+    mesh: &Mesh,
+    max_thick: f64,
+    parallel: bool,
+) -> Option<(f64, Point, f64)> {
     let [lo, hi] = bounds(mesh)?;
     let extents = sub(hi, lo);
     let volume = extents.into_iter().product::<f64>();
@@ -530,26 +541,40 @@ fn thickest_section(mesh: &Mesh, max_thick: f64) -> Option<(f64, Point, f64)> {
     }
     let containment = Containment::new(mesh)?;
     let query = QueryMesh::new(mesh).ok()?;
+    let count = dims[0] * dims[1] * dims[2];
+    let voxel = |linear: usize| -> Result<Option<(f64, Point)>, ()> {
+        let iz = linear % dims[2];
+        let iy = (linear / dims[2]) % dims[1];
+        let ix = linear / (dims[1] * dims[2]);
+        let point = [
+            lo[0] + (ix as f64 + 0.5) * pitch,
+            lo[1] + (iy as f64 + 0.5) * pitch,
+            lo[2] + (iz as f64 + 0.5) * pitch,
+        ];
+        if !containment.contains(point) {
+            return Ok(None);
+        }
+        let hit = query
+            .closest_point(&QueryPose::IDENTITY, point, false, None)
+            .map_err(|_| ())?;
+        let hit = hit.ok_or(())?;
+        Ok(Some((2.0 * norm(sub(hit.point, point)), point)))
+    };
+    let results: Vec<_> = if !parallel || count < 2_000 {
+        (0..count).map(voxel).collect()
+    } else {
+        (0..count)
+            .into_par_iter()
+            .with_min_len(256)
+            .map(voxel)
+            .collect()
+    };
     let mut thickest = (0.0, [0.0; 3]);
-    for ix in 0..dims[0] {
-        for iy in 0..dims[1] {
-            for iz in 0..dims[2] {
-                let point = [
-                    lo[0] + (ix as f64 + 0.5) * pitch,
-                    lo[1] + (iy as f64 + 0.5) * pitch,
-                    lo[2] + (iz as f64 + 0.5) * pitch,
-                ];
-                if !containment.contains(point) {
-                    continue;
-                }
-                let hit = query
-                    .closest_point(&QueryPose::IDENTITY, point, false, None)
-                    .ok()??;
-                let diameter = 2.0 * norm(sub(hit.point, point));
-                if diameter > thickest.0 {
-                    thickest = (diameter, point);
-                }
-            }
+    for result in results {
+        if let Some((diameter, point)) = result.ok()?
+            && diameter > thickest.0
+        {
+            thickest = (diameter, point);
         }
     }
     Some((thickest.0, thickest.1, pitch))
@@ -641,6 +666,7 @@ fn is_cardinal_extrusion(mesh: &Mesh) -> bool {
 /// Approximate whether a cavity core can be reached by a spherical drain of `diameter`.
 /// Grid uncertainty is handled conservatively: routes use the smaller clearance radius,
 /// while a reported trapped core must exceed the larger one.
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
 #[allow(clippy::cast_possible_truncation)]
 fn restricted_drain(
     mesh: &Mesh,
@@ -686,8 +712,6 @@ fn restricted_drain(
         owned_query = built;
         &owned_query
     };
-    let mut eligible = vec![false; count];
-    let mut trapped = vec![false; count];
     let index = |x: usize, y: usize, z: usize| (x * dims[1] + y) * dims[2] + z;
     let point = |x: usize, y: usize, z: usize| {
         [
@@ -697,30 +721,42 @@ fn restricted_drain(
         ]
     };
     let margin = 3.0_f64.sqrt() * pitch;
-    for x in 0..dims[0] {
-        for y in 0..dims[1] {
-            for z in 0..dims[2] {
-                let p = point(x, y, z);
-                if contains.contains(p) {
-                    continue;
-                }
-                let i = index(x, y, z);
-                match query.closest_point(&QueryPose::IDENTITY, p, false, Some(radius + margin)) {
-                    Ok(Some(hit)) => {
-                        let distance = norm(sub(hit.point, p));
-                        eligible[i] = distance >= radius - margin;
-                        trapped[i] = distance >= radius + margin;
-                    }
-                    // A bounded query has ample-clearance evidence when it finds no
-                    // surface within the limit; this is not missing coverage.
-                    Ok(None) => {
-                        eligible[i] = true;
-                        trapped[i] = true;
-                    }
-                    Err(_) => return (None, true),
-                }
-            }
+    let voxel = |i: usize| -> Result<(bool, bool), ()> {
+        let z = i % dims[2];
+        let y = (i / dims[2]) % dims[1];
+        let x = i / (dims[1] * dims[2]);
+        let p = point(x, y, z);
+        if contains.contains(p) {
+            return Ok((false, false));
         }
+        match query.closest_point(&QueryPose::IDENTITY, p, false, Some(radius + margin)) {
+            Ok(Some(hit)) => {
+                let distance = norm(sub(hit.point, p));
+                Ok((distance >= radius - margin, distance >= radius + margin))
+            }
+            // A bounded query has ample-clearance evidence when it finds no
+            // surface within the limit; this is not missing coverage.
+            Ok(None) => Ok((true, true)),
+            Err(_) => Err(()),
+        }
+    };
+    let results: Vec<_> = if count < 2_000 {
+        (0..count).map(voxel).collect()
+    } else {
+        (0..count)
+            .into_par_iter()
+            .with_min_len(256)
+            .map(voxel)
+            .collect()
+    };
+    let mut eligible = vec![false; count];
+    let mut trapped = vec![false; count];
+    for (i, result) in results.into_iter().enumerate() {
+        let Ok((can_reach, is_trapped)) = result else {
+            return (None, true);
+        };
+        eligible[i] = can_reach;
+        trapped[i] = is_trapped;
     }
     let mut reached = vec![false; count];
     let mut queue = std::collections::VecDeque::new();
@@ -853,7 +889,10 @@ pub fn run(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "These independent contract and solver inputs mirror the call-site data model."
+)]
 pub fn run_with_options(
     stl: &Path,
     axis: Point,
@@ -877,7 +916,10 @@ pub fn run_with_options(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "These independent contract and solver inputs mirror the call-site data model."
+)]
 pub(crate) fn run_with_assets(
     stl: &Path,
     axis: Point,
@@ -1283,6 +1325,7 @@ mod tests {
     }
 
     #[test]
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
     #[allow(clippy::cast_possible_truncation)]
     fn process_defaults_and_trapped_cavity_detection() {
         assert_eq!(PrintProcess::Fdm.default_gap(), 0.5);
@@ -1302,6 +1345,7 @@ mod tests {
     }
 
     #[test]
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
     #[allow(clippy::cast_possible_truncation)]
     fn restricted_drain_detects_unreachable_core_and_accepts_open_convex_volume() {
         let outer = cube([0.0; 3], [20.0; 3], false);
@@ -1360,5 +1404,13 @@ mod tests {
         assert!((gaps[0].0 - 0.4).abs() < 1e-6);
         let (thick, _, _) = thickest_section(&left, 4.0).expect("closed cube has a thick section");
         assert!(thick > 1.5);
+    }
+
+    #[test]
+    fn voxel_pass_is_identical_sequentially_and_in_parallel() {
+        let mesh = cube([0.0; 3], [2.0; 3], false);
+        let sequential = super::thickest_section_with_mode(&mesh, 4.0, false);
+        let parallel = super::thickest_section_with_mode(&mesh, 4.0, true);
+        assert_eq!(sequential, parallel);
     }
 }

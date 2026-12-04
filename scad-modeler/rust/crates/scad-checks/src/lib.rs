@@ -1,3 +1,5 @@
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+
 pub mod acceptance;
 pub mod assembly_sequence;
 pub mod attachment;
@@ -38,9 +40,11 @@ pub mod metal_dfm;
 pub mod metal_strength;
 pub mod motion_sweep;
 pub mod printability;
+mod process;
 pub mod receipt_sign;
 pub mod scad_lint;
 mod scad_render;
+pub mod slicer_oracle;
 pub mod step;
 pub mod stl_extent;
 pub mod strength;
@@ -48,7 +52,6 @@ pub mod subfeature_overlap;
 pub mod validate;
 pub mod validation_log;
 mod volume_formula;
-
 /// Compile a regex literal that is fixed at build time. The one allowed panic
 /// site for static patterns; `every_static_regex_compiles` forces each of them.
 #[allow(clippy::expect_used)]

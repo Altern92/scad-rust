@@ -6,7 +6,7 @@ MODEL_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 RUST_DIR="$MODEL_DIR/rust"
 RUST_TARGET_DIR="${CARGO_TARGET_DIR:-$RUST_DIR/target}"
 
-cargo build --manifest-path "$RUST_DIR/Cargo.toml" --target-dir "$RUST_TARGET_DIR" --release --locked
+cargo build --manifest-path "$RUST_DIR/Cargo.toml" --target-dir "$RUST_TARGET_DIR" --release --locked --offline
 name=scad-check
 mkdir -p "$MODEL_DIR/bin"
 staged="$(mktemp "$MODEL_DIR/bin/.$name.XXXXXX")"

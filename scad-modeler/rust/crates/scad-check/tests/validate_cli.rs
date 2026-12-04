@@ -46,6 +46,252 @@ impl Drop for Project {
     }
 }
 
+#[test]
+fn validate_output_is_identical_for_one_and_four_render_workers() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let project = Project::new();
+    fs::write(project.0.join("parts/alpha.scad"), "cube(10);\n").unwrap();
+    fs::write(
+        project.0.join("parts/beta.scad"),
+        "translate([12,0,0]) cube(8);\n",
+    )
+    .unwrap();
+    let run = |jobs: &str| {
+        project
+            .binary()
+            .env("OPENSCAD", &openscad)
+            .env("SCAD_RENDER_JOBS", jobs)
+            // both runs must render; a cache hit on the second run would change its output
+            .env("SCAD_NO_CACHE", "1")
+            .args(["validate", "--all"])
+            .output()
+            .unwrap()
+    };
+    let sequential = run("1");
+    let parallel = run("4");
+    assert_eq!(sequential.status.code(), parallel.status.code());
+    assert_eq!(sequential.stdout, parallel.stdout);
+}
+
+#[test]
+#[cfg(unix)]
+fn validate_reuses_render_and_per_checker_verdict_caches() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = Project::new();
+    let mesh = project.0.join("mesh.stl");
+    let vertices = [
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [1., 1., 0.],
+        [0., 1., 0.],
+        [0., 0., 1.],
+        [1., 0., 1.],
+        [1., 1., 1.],
+        [0., 1., 1.],
+    ];
+    let faces = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let mut stl = String::from("solid cube\n");
+    for face in faces {
+        stl.push_str("facet normal 0 0 1\nouter loop\n");
+        for index in face {
+            let [x, y, z] = vertices[index];
+            stl.push_str(&format!("vertex {x} {y} {z}\n"));
+        }
+        stl.push_str("endloop\nendfacet\n");
+    }
+    stl.push_str("endsolid cube\n");
+    fs::write(&mesh, stl).unwrap();
+    let fake = project.0.join("openscad-stub");
+    fs::write(&fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version cache-test'; exit 0; fi\nout=\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=$2; shift 2; else shift; fi; done\ncp \"$FAKE_MESH\" \"$out\"\n") .unwrap();
+    let mut permissions = fs::metadata(&fake).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&fake, permissions).unwrap();
+    fs::write(
+        project.0.join("parts/cache_part.scad"),
+        "// EXPECTED_BBOX: [1, 1, 1]\n// EXPECTED_THROUGH_HOLES: 0\ninclude <../dims.scad>\ncube(1);\n",
+    )
+    .unwrap();
+    fs::write(project.0.join("dims.scad"), "W=1;\n").unwrap();
+    let run = || {
+        project
+            .binary()
+            .env("OPENSCAD", &fake)
+            .env("FAKE_MESH", &mesh)
+            .args(["validate", "--all"])
+            .output()
+            .unwrap()
+    };
+    let first = run();
+    let first_out = String::from_utf8_lossy(&first.stdout);
+    assert!(!first_out.contains("CACHED:"), "{first_out}");
+    let second = run();
+    let second_out = String::from_utf8_lossy(&second.stdout);
+    assert_eq!(first.status.code(), second.status.code(), "{second_out}");
+    assert!(
+        second_out
+            .contains("CACHED: build/cache_part.stl (inputs unchanged since its last render)"),
+        "{second_out}"
+    );
+    assert!(
+        second_out.contains("VERDICT CACHED: check_connectivity.py on build/cache_part.stl"),
+        "{second_out}"
+    );
+    assert!(
+        second_out.contains("render: 1 of 1 renders reused from cache"),
+        "{second_out}"
+    );
+    fs::write(project.0.join("dims.scad"), "W=2;\n").unwrap();
+    let include_edit = run();
+    let include_out = String::from_utf8_lossy(&include_edit.stdout);
+    assert!(!include_out.contains("CACHED:"), "{include_out}");
+    assert!(
+        include_out.contains("render: 0 of 1 renders reused from cache"),
+        "{include_out}"
+    );
+    fs::remove_file(project.0.join("build/cache_part.stl")).unwrap();
+    let deleted_stl = run();
+    let deleted_out = String::from_utf8_lossy(&deleted_stl.stdout);
+    assert!(
+        !deleted_out.contains("CACHED: build/cache_part.stl"),
+        "{deleted_out}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn validate_uses_positioned_stls_for_fasteners_without_assembly() {
+    let project = Project::new();
+    fs::create_dir_all(project.0.join("build/positioned")).unwrap();
+    fs::write(
+        project.0.join("parts/blk.scad"),
+        "// NO_BBOX: test block\n// NO_THROUGH_HOLES_CHECK: test block\n// NO_JOINT: test block\n// NO_RETENTION: test block\ncube(4);\n",
+    )
+    .unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/fixtures/fasteners_mount_unfastened_fail/fasteners.json");
+    fs::copy(fixture, project.0.join("fasteners.json")).unwrap();
+    // Both meshes are valid but sit well away from the declared screw path.
+    let vertices = [
+        [100., 100., 100.],
+        [101., 100., 100.],
+        [101., 101., 100.],
+        [100., 101., 100.],
+        [100., 100., 101.],
+        [101., 100., 101.],
+        [101., 101., 101.],
+        [100., 101., 101.],
+    ];
+    let faces = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let mut stl = String::from("solid block\n");
+    for face in faces {
+        stl.push_str(" facet normal 0 0 1\n  outer loop\n");
+        for index in face {
+            let [x, y, z] = vertices[index];
+            stl.push_str(&format!("   vertex {x} {y} {z}\n"));
+        }
+        stl.push_str("  endloop\n endfacet\n");
+    }
+    stl.push_str("endsolid block\n");
+    fs::write(project.0.join("build/positioned/leg.stl"), &stl).unwrap();
+    fs::write(project.0.join("build/positioned/plate.stl"), &stl).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let fake = project.0.join("openscad");
+        fs::write(
+            &fake,
+            "#!/bin/sh\n[ \"$1\" = \"--version\" ] && { echo 'OpenSCAD version 2021.01'; exit 0; }\nexit 1\n",
+        )
+        .unwrap();
+        let mut permissions = fs::metadata(&fake).unwrap().permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(&fake, permissions).unwrap();
+    }
+
+    let mut command = project.binary();
+    command.args(["validate", "--all"]);
+    #[cfg(unix)]
+    command.env("OPENSCAD", project.0.join("openscad"));
+    let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("CHECK_RESULT fasteners=FAIL")
+            && stdout.contains(
+                "FAIL mount leg -> plate: no declared fastener goes through it into plate"
+            ),
+        "{stdout}\n{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn validate_reports_cli_render_timeout_and_non_pass_exit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = Project::new();
+    let fake = project.0.join("slow-openscad");
+    fs::write(
+        &fake,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version 2021.01'; exit 0; fi\nexec sleep 30\n",
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&fake).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&fake, permissions).unwrap();
+    fs::write(project.0.join("parts/slow.scad"), "cube(10);\n").unwrap();
+
+    let output = project
+        .binary()
+        .env("OPENSCAD", &fake)
+        .env("SCAD_RENDER_TIMEOUT_S", "1")
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.contains("timed out after 1 seconds")
+            || stderr.contains("timed out after 1 seconds"),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        output.status.code() == Some(1),
+        "exit code: {:?}\n{stdout}\n{stderr}",
+        output.status.code()
+    );
+}
+
 fn verify_success(output: &Output) -> String {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -194,7 +440,7 @@ if (requested("insert")) translate([4, 4, 4]) cube(2);
     .unwrap();
     let report = validate();
     assert!(
-        report.contains("a positioned part has the assembly's geometry"),
+        report.contains("MODE/PART switch did not take effect"),
         "{report}"
     );
     assert!(
@@ -420,7 +666,10 @@ if (MODE != "part") translate([40, 0, 0]) cube(10);
         "{stdout}"
     );
     assert!(!stdout.contains("CHECK_RESULT collisions=PASS"), "{stdout}");
-    assert!(stdout.contains("no positioned STL for: c"), "{stdout}");
+    assert!(
+        stdout.contains("positioned render failed or was empty for: c"),
+        "{stdout}"
+    );
 }
 
 #[test]

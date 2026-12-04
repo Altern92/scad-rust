@@ -281,7 +281,10 @@ pub fn run(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "These independent contract and solver inputs mirror the call-site data model."
+)]
 pub fn run_with_options(
     project: &Path,
     declaration: &Path,
@@ -327,7 +330,10 @@ pub(crate) fn run_with_artifacts(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "These independent contract and solver inputs mirror the call-site data model."
+)]
 fn run_internal(
     project: &Path,
     declaration: &Path,
@@ -841,6 +847,7 @@ fn check_drawing_stackup(
     Ok(fails)
 }
 
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
 #[allow(clippy::cast_possible_truncation)]
 fn rendered_dimensions(
     spec: Option<&Value>,
@@ -1719,6 +1726,7 @@ fn projected(mesh: &scad_mesh::Mesh, h: usize, v: usize) -> MultiPolygon<f64> {
 /// Project the solid retained on the negative side of an axis aligned cut.
 /// Clipping each triangle before projection keeps geometry behind the cut
 /// available for section-view outlines without requiring a mesh boolean.
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
 #[allow(clippy::cast_possible_truncation)]
 fn retained_mesh(
     mesh: &scad_mesh::Mesh,
@@ -1906,7 +1914,10 @@ fn append_dxf_polyline(dxf: &mut String, layer: &str, points: &[(f64, f64)]) {
     }
 }
 
-#[allow(clippy::if_same_then_else, clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "These independent contract and solver inputs mirror the call-site data model."
+)]
 fn make_orthographic(
     part: &str,
     mesh: &scad_mesh::Mesh,
@@ -2040,11 +2051,7 @@ fn make_orthographic(
             let r = hole.diameter / 2.0;
             let top = hi[2] - 0.1;
             for (layer, hcenter, xbase) in [("FRONT", probe[0], 40.0), ("SIDE", probe[1], 360.0)] {
-                let (x0, x1) = if layer == "FRONT" {
-                    (xbase + hcenter - r, xbase + hcenter + r)
-                } else {
-                    (xbase + hcenter - r, xbase + hcenter + r)
-                };
+                let (x0, x1) = (xbase + hcenter - r, xbase + hcenter + r);
                 let y0 = 420.0 - front_y + bottom;
                 let y1 = 420.0 - front_y + top;
                 for x in [x0, x1] {
@@ -2112,11 +2119,41 @@ fn make_orthographic(
     }
     if ordinate {
         let bounds = mesh.metrics().bounds.unwrap_or([[0.0; 3]; 2]);
-        let origins = [
-            (40.0 + bounds[0][0], front_y - bounds[0][2]),
-            (40.0 + bounds[0][0], top_y - bounds[0][1]),
-            (360.0 + bounds[0][1], front_y - bounds[0][2]),
-        ];
+        // One "0" per (view, axis) row that has ordinate hole dimensions, as the Python reference draws.
+        let mut rows = std::collections::BTreeSet::new();
+        for (key, _) in dims.iter() {
+            for member in key.split('+') {
+                let Some((hole_id, axis)) = member.rsplit_once('_') else {
+                    continue;
+                };
+                let Some(index) = hole_id
+                    .strip_prefix('H')
+                    .and_then(|n| n.parse::<usize>().ok())
+                else {
+                    continue;
+                };
+                if let (Some(hole), true) = (
+                    index.checked_sub(1).and_then(|i| holes.get(i)),
+                    matches!(axis, "X" | "Y" | "Z"),
+                ) {
+                    rows.insert((hole.axis, axis.to_string()));
+                }
+            }
+        }
+        let origins = rows.iter().map(|(view, axis)| {
+            let (h, v, ox, oy) = match view {
+                1 => (0, 2, 40.0, front_y),
+                0 => (1, 2, 360.0, front_y),
+                _ => (0, 1, 40.0, top_y),
+            };
+            let horizontal = ["X", "Y", "Z"][h] == axis.as_str();
+            let (x, y) = (ox + bounds[0][h], oy - bounds[0][v]);
+            if horizontal {
+                (x, y + 8.0)
+            } else {
+                (x - 8.0, y)
+            }
+        });
         for (x, y) in origins {
             svg.push_str(&format!(
                 "<text x=\"{x}\" y=\"{y}\" data-ordinate-origin=\"true\">0</text>"
@@ -2974,6 +3011,7 @@ mod tests {
     }
 
     #[test]
+    // Numeric values are bounded by the validated geometry and sampling limits in this routine.
     #[allow(clippy::cast_possible_truncation)]
     fn circular_hole_dimensions_are_measured_from_mesh_section() {
         let mut mesh = scad_mesh::Mesh::default();

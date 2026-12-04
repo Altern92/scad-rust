@@ -89,7 +89,7 @@ internal features from rendered views; the CAD benchmarks that exist
 moved accuracy 64.6% → 68.2% — real but small. Treat the render as a sanity
 layer, never as a gate. Anything dimensional needs a number: an `assert()` in
 the model, or the STL-side checks in the `scad-modeler` skill
-(`check_dimensions.py` for the envelope, `check_features.py` for bores; both run
+(`scad-check check-dimensions` for the envelope, `scad-check check-features` for bores; both run
 by `validate_scad.sh part.scad`, §4.5).
 
 ## 2. Commands
@@ -336,7 +336,7 @@ report would be about the part.
 Advisory only, not a gate (judge each finding yourself):
 
 ```bash
-$(bash .../scripts/resolve_python.sh --print) .../scripts/check_printability.py --stl build/part.stl
+$(bash .../scripts/); .../scad-check check-printability --stl build/part.stl
 ```
 
 Declare what they should verify, in the `.scad` file itself. `EXPECTED_BBOX` and
@@ -359,11 +359,11 @@ The same run lints the source: a rounded standard (`44.5` for 1U's 44.45) or a n
 default that another call computes fails `scad_lint`.
 
 Measuring an STL yourself (a quick extent, a sanity number)? Use
-`scripts/stl_extent.py` from scad-modeler, never an inline parser: OpenSCAD writes ASCII
+`scad-check stl-extent` from scad-modeler, never an inline parser: OpenSCAD writes ASCII
 STL by default, and a binary-only parser read its header as a triangle count and
 silently returned nothing (INCIDENTS.json 2026-09-08).
 
-`check_printability.py` (added 2026-08-22) checks something neither of the
+`scad-check check-printability` (added 2026-08-22) checks something neither of the
 above does: whether the resulting geometry can actually be printed on FDM,
 independent of whether it's dimensionally correct — unsupported overhang
 (face-normal vs. build axis, default flags past 45° from vertical) and
@@ -378,7 +378,7 @@ distinct from a genuine flat panel reading).
 **Before finalizing any fit-critical hole (press fit, bearing bore, threaded
 insert, snap fit — anything where the actual printed size, not the CAD
 number, decides whether it works) when no calibration profile exists
-(`doctor.py` reports `calibration_status` other than `ok`: none, invalid, or `stale` = not measured
+(`scad-check env-gate` reports `calibration_status` other than `ok`: none, invalid, or `stale` = not measured
 today -- the maintainer prints and measures the coupon before each print, 2026-11-28), proactively PROPOSE
 printing a calibration coupon first — do not wait to be asked.** Confirmed
 gap (INCIDENTS.json, 2026-08-21): across a real multi-part project, the model
@@ -448,7 +448,7 @@ Graph navigates elsewhere; here grep navigates, file confirms — D48.)
   the code "looks right" syntactically.
 - If something was actually wrong this session — not a routine addition, a
   bug, a false pass, an inaccurate claim caught by cross-checking — register an
-  entry in `../INCIDENTS.json` before finishing (via `python3 ../scad-modeler/scripts/incidents.py add --title ... --where ... --symptom ... --root-cause ... --fix ...`).
+  entry in `../INCIDENTS.json` before finishing (via `scad-check incidents add --title ... --where ... --symptom ... --root-cause ... --fix ...`).
   Raw data for a later pattern-review pass, not something to analyze now.
 
 ## Reference files

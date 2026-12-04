@@ -1,4 +1,4 @@
-#![allow(clippy::float_cmp)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use scad_mesh::{
     load,
@@ -29,7 +29,7 @@ fn golden_ray_matches_trimesh_intersections() {
         let origin = [values[0], values[1], values[2]];
         let direction = [values[3], values[4], values[5]];
         let maximum = values[6];
-        let expected_hit = values[7] == 1.0;
+        let expected_hit = values[7] > 0.5;
         let hit = query
             .cast_ray(&QueryPose::IDENTITY, origin, direction, maximum)
             .unwrap();

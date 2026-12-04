@@ -8,16 +8,15 @@
 #    L 120 K 1: lambda 103.9 -> Euler pi^2 E I / L^2 = 51.2 N; K 0.5: 204.7 N; L 20: lambda 17.3 -> Johnson
 #    A (sy - sy^2 lambda^2 / (4 pi^2 E)) = 420.8 N. 4x8 strut: I_min 8*4^3/12 = 42.67 -> 102.4 N (I_max would give 409.4).
 set -uo pipefail
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-/Users/gytismiliauskas/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; mkdir -p "$t/build/positioned"
-C="$SCAD_MODELER_SCRIPTS/check_strength.py"
-python3 - "$t/build/positioned" <<'PY'
-import sys, trimesh
-d = sys.argv[1]
-trimesh.creation.box(bounds=[[-2, -2, 0], [2, 2, 120]]).export(f"{d}/strut_long.stl")
-trimesh.creation.box(bounds=[[-2, -2, 0], [2, 2, 20]]).export(f"{d}/strut_short.stl")
-trimesh.creation.box(bounds=[[-2, -4, 0], [2, 4, 120]]).export(f"{d}/strut_rect.stl")   # I_min 42.67, I_max 170.67
-trimesh.creation.box(bounds=[[-2, -2, 0], [2, 2, 50]]).export(f"{d}/strut_cut.stl")   # stops 70 mm short
-PY
+C="check-strength"
+OPENSCAD=${OPENSCAD:-openscad}
+for spec in 'strut_long 4 4 120' 'strut_short 4 4 20' 'strut_rect 4 8 120' 'strut_cut 4 4 50'; do
+    set -- $spec
+    printf 'translate([-2,-%s,0]) cube([4, %s, %s]);\n' "$(( $3 / 2 ))" "$3" "$4" > "$t/$1.scad"
+    "$OPENSCAD" -o "$t/build/positioned/$1.stl" "$t/$1.scad" >/dev/null 2>&1 || exit 1
+done
 S='"length_mm": %s, "thickness_mm": 1.5, "width_mm": 5, "deflection_mm": 1.2, "E_mpa": 2000'
 snap() { printf '{"name": "%s", "type": "snap", '"$S"'%s}' "$1" "$2" "$3"; }
 col() { printf '{"name": "%s", "type": "column", "part": "%s", "from": [0,0,0], "to": [0,0,%s], "force_N": %s, "K": %s, "E_mpa": 3500, "material": "PLA Basic", "safety": 1}' "$1" "$2" "$3" "$4" "$5"; }
@@ -37,7 +36,7 @@ cat > "$t/loads.json" <<J
  $(col col_rect strut_rect 120 150 1)
 ]}
 J
-o=$(python3 "$C" --project-dir "$t" 2>&1); r=$?
+o=$("$SCAD_CHECK_BIN" "$C" --project-dir "$t" 2>&1); r=$?
 [ "$r" -eq 3 ] || { echo "expected exit 3, got $r"; echo "$o"; exit 1; }
 want=("OK   snap snap_ok: strain 0.0120 (allow 0.0200), force 3.00 N, mate 3.18 N"
       "FAIL snap snap_short: strain 0.0422 (allow 0.0200)" "strain 0.0422 > 0.0200"
@@ -55,11 +54,14 @@ want=("OK   snap snap_ok: strain 0.0120 (allow 0.0200), force 3.00 N, mate 3.18 
 for w in "${want[@]}"; do grep -qF <<< "$o" "$w" || { echo "missing: $w"; echo "$o"; exit 1; }; done
 grep -q <<< "$o" "solid section assumed" || { echo "column must print the solid-section assumption"; echo "$o"; exit 1; }
 # usage errors are exit 4, never a pass
-bad() { python3 - "$t/loads.json" "$1" <<'P'
-import json, sys; p, k = sys.argv[1], sys.argv[2]; d = json.load(open(p)); c = dict(d["cases"][0] if k.startswith("s") else d["cases"][6])
-{"s_h": lambda: c.update(thickness_mm=0), "s_mu": lambda: c.pop("friction"), "c_k": lambda: c.update(K=0), "c_f": lambda: c.update(force_N=-5)}[k]()
-d["cases"] = [c]; json.dump(d, open(p + ".bad", "w"))
-P
-python3 "$C" --project-dir "$t" --loads loads.json.bad >/dev/null 2>&1; echo $?; }
+bad() {
+    case "$1" in
+        s_h) printf '%s\n' '{"cases":[{"name":"bad","type":"snap","length_mm":15,"thickness_mm":0,"width_mm":5,"deflection_mm":1.2,"E_mpa":2000,"max_strain":0.02}]}' ;;
+        s_mu) printf '%s\n' '{"cases":[{"name":"bad","type":"snap","length_mm":15,"thickness_mm":1.5,"width_mm":5,"deflection_mm":1.2,"E_mpa":2000,"max_strain":0.02,"lead_angle_deg":30}]}' ;;
+        c_k) printf '%s\n' '{"cases":[{"name":"bad","type":"column","part":"strut_long","from":[0,0,0],"to":[0,0,120],"force_N":60,"K":0,"E_mpa":3500,"material":"PLA Basic","safety":1}]}' ;;
+        c_f) printf '%s\n' '{"cases":[{"name":"bad","type":"column","part":"strut_long","from":[0,0,0],"to":[0,0,120],"force_N":-5,"K":1,"E_mpa":3500,"material":"PLA Basic","safety":1}]}' ;;
+    esac > "$t/loads.json.bad"
+    "$SCAD_CHECK_BIN" "$C" --project-dir "$t" --loads loads.json.bad >/dev/null 2>&1; echo $?
+}
 for k in s_h s_mu c_k c_f; do r=$(bad $k); [ "$r" -eq 4 ] || { echo "$k: expected exit 4, got $r"; exit 1; }; done
 exit 0

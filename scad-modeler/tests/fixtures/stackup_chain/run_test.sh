@@ -7,8 +7,9 @@
 #    t 0.0105 + 0.0065 = 0.0170 -> min 0.007, max 0.041 (= the ISO H7/g6 clearance range at 20 mm).
 #  asym: a 10 +0.15/+0.35 (mid 10.25, t 0.10), b 10 +-0.10 -> mid 0.250, worst 0.050 .. 0.450.
 set -uo pipefail
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-/Users/gytismiliauskas/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
-C="$SCAD_MODELER_SCRIPTS/check_stackup.py"
+C="check-stackup"
 ax() { printf '{"name": "%s", "method": "%s", "min_gap_mm": 0%s, "links": [{"name": "housing", "nominal_mm": 40.30, "sign": 1, "tol_mm": %s}, {"name": "bearing_a", "nominal_mm": 10, "sign": -1, "tol_mm": %s}, {"name": "spacer", "nominal_mm": 20, "sign": -1, "tol_mm": %s}, {"name": "bearing_b", "nominal_mm": 10, "sign": -1, "tol_mm": %s}]}' "$1" "$2" "$3" "$4" "$4" "$4" "$4"; }
 cat > "$t/stackup.json" <<J
 {"chains": [
@@ -23,7 +24,7 @@ cat > "$t/stackup.json" <<J
    {"name": "b", "nominal_mm": 10, "sign": -1, "dev_mm": [-0.1, 0.1]}]}
 ]}
 J
-o=$(python3 "$C" --project-dir "$t" 2>&1); r=$?
+o=$("$SCAD_CHECK_BIN" "$C" --project-dir "$t" 2>&1); r=$?
 [ "$r" -eq 3 ] || { echo "expected exit 3, got $r"; echo "$o"; exit 1; }
 want=("FAIL chain axial_tight: mid 0.300, worst -0.300 .. 0.900, RSS 0.000 .. 0.600 (min 0, worst case)"
       "gap -0.300 < min 0"
@@ -36,20 +37,23 @@ want=("FAIL chain axial_tight: mid 0.300, worst -0.300 .. 0.900, RSS 0.000 .. 0.
       "STACKUP: 7 chain(s), 3 failure(s)")
 for w in "${want[@]}"; do grep -qF <<< "$o" "$w" || { echo "missing: $w"; echo "$o"; exit 1; }; done
 # no stackup.json: nothing to check (exit 2, SKIP), never a pass that hides a chain
-o=$(python3 "$C" --project-dir "$t/none" 2>&1); r=$?
+o=$("$SCAD_CHECK_BIN" "$C" --project-dir "$t/none" 2>&1); r=$?
 [ "$r" -eq 2 ] && grep -q '^SKIP' <<< "$o" || { echo "no file: expected exit 2 + SKIP, got $r: $o"; exit 1; }
 # usage errors: exit 4
-bad() { python3 - "$t/stackup.json" "$1" <<'P'
-import json, sys; p, k = sys.argv[1], sys.argv[2]; d = json.load(open(p)); c = d["chains"][0]; l = c["links"][0]
-{"notol": lambda: l.pop("tol_mm"), "sign": lambda: l.update(sign=2), "iso": lambda: l.update(iso="Z9"), "two": lambda: l.update(dev_mm=[0, 1])}[k]()
-d["chains"] = [c]; json.dump(d, open(p + ".bad", "w"))
-P
-python3 "$C" --project-dir "$t" --stackup stackup.json.bad >/dev/null 2>&1; echo $?; }
+bad() {
+    case "$1" in
+        notol) printf '%s\n' '{"chains":[{"name":"bad","links":[{"name":"a","nominal_mm":10,"sign":1}]}]}' ;;
+        sign) printf '%s\n' '{"chains":[{"name":"bad","links":[{"name":"a","nominal_mm":10,"sign":2,"tol_mm":0.1}]}]}' ;;
+        iso) printf '%s\n' '{"chains":[{"name":"bad","links":[{"name":"a","nominal_mm":10,"sign":1,"iso":"Z9"}]}]}' ;;
+        two) printf '%s\n' '{"chains":[{"name":"bad","links":[{"name":"a","nominal_mm":10,"sign":1,"tol_mm":0.1,"dev_mm":[0,1]}]}]}' ;;
+    esac > "$t/stackup.json.bad"
+    "$SCAD_CHECK_BIN" "$C" --project-dir "$t" --stackup stackup.json.bad >/dev/null 2>&1; echo $?
+}
 for k in notol sign iso two; do r=$(bad $k); [ "$r" -eq 4 ] || { echo "$k: expected exit 4, got $r"; exit 1; }; done
 [ -n "${SCAD_MUTANT_INNER:-}" ] && exit 0
 # wired: validate_scad.sh --all runs it and says FAIL for a chain that can bind
 mkdir -p "$t/v/parts"; printf '%s\n' '$fa = 2; $fs = 0.3;' > "$t/v/params.scad"; printf 'cube([10, 10, 10]);\n' > "$t/v/parts/box.scad"
 echo '{"chains": [{"name": "c", "links": [{"name": "a", "nominal_mm": 10, "sign": 1, "tol_mm": 0.2}, {"name": "b", "nominal_mm": 10, "sign": -1, "tol_mm": 0.2}]}]}' > "$t/v/stackup.json"
-o=$(cd "$t/v" && bash "$SCAD_MODELER_SCRIPTS/validate_scad.sh" --all 2>&1)
+o=$(cd "$t/v" && "$SCAD_CHECK_BIN" validate --all 2>&1)
 grep -q 'CHECK_RESULT stackup=FAIL' <<< "$o" || { echo "validate: stackup.json not checked:"; grep -E 'CHECK_RESULT|chain' <<< "$o"; exit 1; }
 exit 0

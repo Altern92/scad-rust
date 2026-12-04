@@ -162,7 +162,10 @@ fn rotate(vectors: &[Vec<Point>], rotation: &[Vec<f64>]) -> Vec<Vec<Point>> {
         })
         .collect()
 }
-#[allow(clippy::needless_range_loop)]
+#[allow(
+    clippy::needless_range_loop,
+    reason = "Indexing keeps the parallel numeric matrix and vector dimensions aligned."
+)]
 fn jacobi(mut a: Vec<Vec<f64>>) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
     let n = a.len();
     let mut vectors = vec![vec![0.0; n]; n];
@@ -219,7 +222,6 @@ fn jacobi(mut a: Vec<Vec<f64>>) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
     }
     Err("modal Rayleigh-Ritz eigensolve did not converge".into())
 }
-#[allow(clippy::approx_constant)]
 fn solve_matrix(
     mesh: &QuadraticMesh,
     young: f64,
@@ -239,6 +241,13 @@ fn solve_matrix(
     if k < modes {
         return Err("modal model has fewer free DOFs than requested modes".into());
     }
+    // Seed offset is deliberately close to sqrt(2), but is a fixed deterministic seed.
+    #[allow(
+        clippy::approx_constant,
+        reason = "This is a fixed deterministic seed offset, not a computed square root."
+    )]
+    const MODAL_SEED_OFFSET: f64 = 1.41421356237;
+
     // Deterministic independent starting fields; M-orthogonalized before use.
     let mut vectors = (0..k)
         .map(|mode| {
@@ -249,7 +258,7 @@ fn solve_matrix(
                             0.0
                         } else {
                             let phase = (node as f64 + 1.0)
-                                * (mode as f64 + 1.41421356237)
+                                * (mode as f64 + MODAL_SEED_OFFSET)
                                 * (c as f64 + 1.73205080757);
                             phase.sin() + 0.37 * (phase * 0.61803398875).cos()
                         }
@@ -332,7 +341,10 @@ fn solve_matrix(
 }
 
 /// Mesh and solve one modal level. A capped mesh returns `frequencies_hz: None`.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "These independent contract and solver inputs mirror the call-site data model."
+)]
 pub(crate) fn solve_level(
     stl: &std::path::Path,
     step: f64,

@@ -20,7 +20,7 @@ The skill must know what moves before it can verify it. This taxonomy defines ev
 | Subtype | Description | What Must Be Planned | Geometry Rules |
 |---------|-------------|---------------------|----------------|
 | **Gear pair (spur/helical/bevel)** | Two meshing gears, external (opposite rotation) or internal (same direction) | Axis of each gear, center distance, teeth count, module/pressure angle, backlash, drive direction sign | • Center distance = `(T1+T2)*module/2` for standard spur (exact); use `gear_dist()` from BOSL2 once profile shift applies<br>• External mesh: one gear's ratio is **negative** in motion manifest<br>• Internal mesh: same-direction rotation (both positive)<br>• Backlash ≥ 0.1mm for FDM at module ≥ 1.0 |
-| **Lever/arm pivot** | Rigid body rotates about fixed pin/bearing | Pivot axis, pin diameter, arm length, angular travel range, stops (mechanical or soft) | • Pin bore clearance per fit table (§2)<br>• Stops modeled as separate geometry if physical<br>• Travel envelope cleared against all static parts via `motion_sweep.py` |
+| **Lever/arm pivot** | Rigid body rotates about fixed pin/bearing | Pivot axis, pin diameter, arm length, angular travel range, stops (mechanical or soft) | • Pin bore clearance per fit table (§2)<br>• Stops modeled as separate geometry if physical<br>• Travel envelope cleared against all static parts via `scad-check motion-sweep` |
 | **Hinge** | Two bodies rotate relative to each other around shared pin | Hinge axis, pin length/diameter, leaf thickness, angular range | • Pin interfaces with both leaves (two clearances)<br>• Pin extends beyond leaf interface by ≥ 1mm on each end (retention)<br>• No undercuts that trap pin during assembly |
 | **Knob/dial** | User-operated rotary input | Axis, grip diameter, travel limits, detent locations (if any) | • Grip clearance from surrounding parts ≥ 5mm (finger space)<br>• Detent notches modelled as negative space in mating part |
 
@@ -78,16 +78,16 @@ These clearances are measured on **printed parts**, not CAD models. The skill ad
 | **Layer lines** (stair-stepping) | Effective bore diameter oscillates ±0.1× layer_height | Print circular bores in XY plane (horizontal), not vertical. If vertical bore unavoidable, add +0.1mm to CAD diameter per 0.2mm layer height |
 | **Nozzle diameter tolerance** | All features biased toward smaller internal / larger external by up to ±0.025mm | Calibrate nozzle actual vs. nominal; adjust global clearance in params.scad |
 
-Calibration profiles (per printer/material/settings) should be stored and loaded by `doctor.py` — see `openscad-cad/references/confidence-tiers.md`. Without calibration, the skill uses conservative defaults from the table above and flags `PATIKRINTI` on every fit dimension.
+Calibration profiles (per printer/material/settings) should be stored and loaded by `scad-check env-gate` — see `openscad-cad/references/confidence-tiers.md`. Without calibration, the skill uses conservative defaults from the table above and flags `PATIKRINTI` on every fit dimension.
 
 ### 2.2 Interference Detection Pipeline
 
 **Static pose** (already implemented):
 1. Render every part positioned via `MODE="part"` (see SKILL.md §5)
-2. Run `check_collisions.py --min-clearance X --expected-contacts joints.json`
+2. Run `scad-check check-collisions --min-clearance X --expected-contacts joints.json`
 3. Verdicts: **pass** (gap ≥ min-clearance or declared contact in range), **degraded** (non-watertight mesh, can't measure), **fail** (undeclared overlap or gap too small)
 
-**Dynamic sweep** (motion_sweep.py):
+**Dynamic sweep** (scad-check motion-sweep):
 - Triggered when the design manifest contains a `motion` block (see §3)
 - Sweeps each driver through its declared range at the given step resolution
 - Gear periodicity collapse: if all drivers are revolute with tooth counts that share a common period, sweep collapses to **one tooth pitch** (e.g., 18° for 20-tooth gear instead of 360°) — 20× speedup
@@ -95,7 +95,7 @@ Calibration profiles (per printer/material/settings) should be stored and loaded
 - Exempt contacts (press fits) declared in `joints.json` are skipped
 - Output: worst-case clearance value and the position where it occurs
 
-**Making motion_sweep automatic**: The trigger is the existence of a `motion` block in the design manifest (`design_manifest.json`, see §3). `validate_scad.sh --all` already auto-discovers `joints.json`; extending it to also look for `design_manifest.json.motion` and launch `motion_sweep.py` is a single conditional in the shell script. The motion block supplies everything needed: axes, ranges, ratios (with correct signs for opposite-rotation meshes), and tooth counts for periodicity detection.
+**Making motion_sweep automatic**: The trigger is the existence of a `motion` block in the design manifest (`design_manifest.json`, see §3). `validate_scad.sh --all` already auto-discovers `joints.json`; extending it to also look for `design_manifest.json.motion` and launch `scad-check motion-sweep` is a single conditional in the shell script. The motion block supplies everything needed: axes, ranges, ratios (with correct signs for opposite-rotation meshes), and tooth counts for periodicity detection.
 
 **Limitation**: Sampling, not proof. A clash narrower than the step interval can hide between samples unless it falls within the refinement window. Lower `--step-deg` before finalizing a design. Never widen `min_clearance` to make a failure disappear.
 
@@ -124,16 +124,16 @@ Standard bearings (608, 608ZZ, 6000, 6001, etc.) are modelled using NopSCADlib v
 
 **Corrected 2026-08-19** (built and tested this session, replacing an
 earlier draft of this section): the motion declaration this taxonomy feeds
-lives in **`joints.json`**, the same file `check_collisions.py` already
+lives in **`joints.json`**, the same file `scad-check check-collisions` already
 reads for intentional-contact declarations — not a separate
 `design_manifest.json.motion` block. Two earlier drafts of this reference
 set (this file and `intake_and_analysis.md`) each independently proposed a
 `design_manifest.json.motion` trigger with mutually incompatible schemas,
-and neither matched `motion_sweep.py`'s actual, already-working interface.
+and neither matched `scad-check motion-sweep`'s actual, already-working interface.
 `design_manifest.json.motion.has_kinematics` (see `intake_and_analysis.md`
 §1) still exists as a coarse **intake-time** flag — "will this design need
 motion planning at all" — but the detailed per-joint declaration that
-actually drives `motion_sweep.py` is `joints.json`'s `motion` array,
+actually drives `scad-check motion-sweep` is `joints.json`'s `motion` array,
 extended from the plain contacts list:
 
 ```json
@@ -159,7 +159,7 @@ extended from the plain contacts list:
 }
 ```
 
-See `motion_sweep.py`'s own docstring for the full field reference (`ratio`
+See `scad-check motion-sweep`'s own docstring for the full field reference (`ratio`
 sign convention, `teeth` for periodicity collapse, `prismatic` drivers). The
 taxonomy in §1 maps a mechanism type to which of these fields matter; it
 does not define its own separate schema.
@@ -173,10 +173,10 @@ when present:
    the per-part STLs the main loop produces are in local coordinates
    (SKILL.md §4) and are not valid inputs for cross-part interference
    checking.
-2. Runs `check_collisions.py --expected-contacts joints.json` against those
+2. Runs `scad-check check-collisions --expected-contacts joints.json` against those
    positioned STLs — the static-pose precondition (a sweep over geometry
    that already collides at rest is meaningless).
-3. Runs `motion_sweep.py --joints joints.json` against the same STLs.
+3. Runs `scad-check motion-sweep --joints joints.json` against the same STLs.
 
 Tested end-to-end against a real two-part synthetic gear assembly: a clean
 tangent case passes; a deliberately-broken deep-overlap case fails with a

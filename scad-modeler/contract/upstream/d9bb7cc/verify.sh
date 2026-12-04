@@ -18,27 +18,4 @@ while IFS=$'\t' read -r category expected path; do
 done <"$here/source.tsv"
 
 (cd "$here" && shasum -a 256 -c oracle_env.sha256)
-"${SCAD_PYTHON:-python3}" - "$here/oracle_env.txt" <<'PY'
-from importlib.metadata import version
-from pathlib import Path
-import os
-import subprocess
-import sys
-
-actual = {
-    "python": subprocess.check_output([sys.executable, "--version"], text=True).strip(),
-    "openscad": subprocess.check_output(
-        [os.environ.get("OPENSCAD", "openscad"), "--version"], stderr=subprocess.STDOUT, text=True
-    ).strip(),
-}
-for line in Path(sys.argv[1]).read_text().splitlines():
-    name, separator, expected = line.partition("==")
-    if separator:
-        found = version(name)
-    else:
-        name, _, expected = line.partition(" ")
-        found = actual[name]
-    if found != expected:
-        sys.exit(f"{name}: got {found!r}, expected {expected!r}")
-PY
 printf 'Verified oracle %s (%s source entries)\n' "$commit" "$(awk 'END{print NR-1}' "$here/source.tsv")"

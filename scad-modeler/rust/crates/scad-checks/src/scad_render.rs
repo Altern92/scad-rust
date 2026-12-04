@@ -1,11 +1,9 @@
 use std::{
-    env,
-    fs::{self, File},
-    io,
+    env, fs, io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::atomic::{AtomicUsize, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 static NEXT_SCRATCH: AtomicUsize = AtomicUsize::new(0);
@@ -38,32 +36,6 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn openscad() -> PathBuf {
-    if let Some(executable) = env::var_os("OPENSCAD").filter(|exe| !exe.is_empty()) {
-        return PathBuf::from(executable);
-    }
-    if let Some(paths) = env::var_os("PATH") {
-        for dir in env::split_paths(&paths) {
-            let path = dir.join("openscad");
-            if !path.is_file() {
-                continue;
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if !path
-                    .metadata()
-                    .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
-                {
-                    continue;
-                }
-            }
-            return path;
-        }
-    }
-    PathBuf::from("/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD")
 }
 
 fn trim_fraction(value: &str) -> &str {
@@ -119,31 +91,21 @@ impl Scratch {
         timeout: Duration,
     ) -> Result<(), RenderError> {
         let stderr = self.join("stderr.txt");
-        let log = File::create(&stderr)?;
-        let mut command = Command::new(openscad());
+        let mut command = Command::new(crate::process::openscad());
         command.arg("-q");
         if let Some(define) = define {
             command.args(["-D", define]);
         }
-        let mut child = command
-            .args(["-o"])
-            .arg(destination)
-            .arg(scad)
-            .stdout(Stdio::null())
-            .stderr(log)
-            .spawn()?;
-        let started = Instant::now();
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if started.elapsed() >= timeout {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(RenderError::TimedOut);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        let output = crate::process::run_with_timeout(
+            command.args(["-o"]).arg(destination).arg(scad),
+            timeout,
+        )
+        .map_err(|error| match error {
+            crate::process::RunError::Io(error) => RenderError::Io(error),
+            crate::process::RunError::TimedOut => RenderError::TimedOut,
+        })?;
+        fs::write(&stderr, &output.stderr)?;
+        let status = output.status;
         if !status.success() || !destination.is_file() {
             let text = fs::read_to_string(stderr).unwrap_or_default();
             let tail = text.trim();

@@ -4,6 +4,8 @@
 # overlap; names are now the exact sub-feature names. A10: a declared SUBFEATURE whose solo render is empty
 # (typo in the dispatch) was only a stderr warning, and the remaining two passed the run.
 set -uo pipefail
+
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-$HOME/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
 OPENSCAD=${OPENSCAD:-openscad}
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; cd "$t"
 echo 'cube(10);' > a.scad; echo 'translate([5,0,0]) cube(10);' > b.scad
@@ -12,9 +14,9 @@ echo 'cube(10);' > a.scad; echo 'translate([5,0,0]) cube(10);' > b.scad
 echo '[{"pair": ["seat", "tower"], "reason": "seat blends into tower"}]' > wrong.json
 echo '[{"pair": ["bearing_seat", "cradle"], "reason": "seat blends into cradle"}]' > right.json
 fail=0
-python3 "$SCAD_MODELER_SCRIPTS/check_subfeature_overlap.py" --exempt wrong.json motor_tower__cradle.stl motor_tower__bearing_seat.stl >o 2>&1; r=$?
+"$SCAD_CHECK_BIN" check-subfeature-overlap --exempt wrong.json motor_tower__cradle.stl motor_tower__bearing_seat.stl >o 2>&1; r=$?
 [ $r -eq 3 ] || { echo "A9: substring exemption hid the overlap (rc $r): $(cat o)"; fail=1; }
-python3 "$SCAD_MODELER_SCRIPTS/check_subfeature_overlap.py" --exempt right.json motor_tower__cradle.stl motor_tower__bearing_seat.stl >o 2>&1; r=$?
+"$SCAD_CHECK_BIN" check-subfeature-overlap --exempt right.json motor_tower__cradle.stl motor_tower__bearing_seat.stl >o 2>&1; r=$?
 [ $r -eq 0 ] || { echo "A9: exact exemption not honoured (rc $r): $(cat o)"; fail=1; }
 mkdir parts; printf '%s\n' '$fa = 2; $fs = 0.3;' > params.scad
 cat > parts/p.scad <<'S'

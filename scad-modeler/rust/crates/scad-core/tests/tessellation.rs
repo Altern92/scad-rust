@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use scad_core::tessellation::{across_flats_deficit, bbox_error_bound, fragments_for_r};
 
 #[test]

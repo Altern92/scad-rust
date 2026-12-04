@@ -11,8 +11,9 @@
 #    L0 30, L1 25, L2 15: F1 = 12.10 N, F2 = 36.30 N; C = 8, Wahl K = 31/28 + 0.615/8 = 1.1840;
 #    tau = K 8 F2 D / (pi d^3) = 1.1840 * 2323.2 / pi = 875.6 MPa (max_shear_mpa 900 OK, 800 FAIL); L2 9 < Ls 10 = coil bind FAIL.
 set -uo pipefail
+SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-/Users/gytismiliauskas/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
-C="$SCAD_MODELER_SCRIPTS/check_strength.py"
+C="check-strength"
 cat > "$t/loads.json" <<'J'
 {"cases": [
  {"name": "hollow_fail", "type": "shaft", "od_mm": 10, "id_mm": 6, "torque_Nmm": 2000, "moment_Nmm": 1000, "axis": [1,0,0], "material": "PETG Basic", "safety": 2.0, "shear_mpa": 30},
@@ -24,7 +25,7 @@ cat > "$t/loads.json" <<'J'
  {"name": "spring_bind", "type": "spring", "wire_d_mm": 1, "mean_d_mm": 8, "active_coils": 8, "total_coils": 10, "free_length_mm": 30, "installed_length_mm": 25, "working_length_mm": 9, "G_mpa": 79300, "max_shear_mpa": 900}
 ]}
 J
-o=$(python3 "$C" --project-dir "$t" 2>&1); r=$?
+o=$("$SCAD_CHECK_BIN" "$C" --project-dir "$t" 2>&1); r=$?
 [ "$r" -eq 3 ] || { echo "expected exit 3, got $r"; echo "$o"; exit 1; }
 want=("FAIL shaft hollow_fail: D 10 d 6, tau 11.70 MPa, sigma 11.70 MPa, von Mises 23.41 MPa (allow 21.5, X-Y; shear allow 15.0)"
       "OK   shaft hollow_ok: D 10 d 4, tau 10.45 MPa, sigma 10.45 MPa, von Mises 20.91 MPa (allow 21.5, X-Y"
@@ -36,9 +37,7 @@ want=("FAIL shaft hollow_fail: D 10 d 6, tau 11.70 MPa, sigma 11.70 MPa, von Mis
       "STRENGTH: 0 insert(s), 7 load case(s), 5 failure(s)")   # spring_bind: coil bind + overstress
 for w in "${want[@]}"; do grep -qF <<< "$o" "$w" || { echo "missing: $w"; echo "$o"; exit 1; }; done
 # a bore at least the outside diameter is a usage error, never a pass
-python3 - "$t/loads.json" <<'P'
-import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["cases"] = [dict(d["cases"][0], id_mm=10)]; json.dump(d, open(p, "w"))
-P
-python3 "$C" --project-dir "$t" >/dev/null 2>&1; r=$?
+sed 's/"id_mm": 6/"id_mm": 10/' "$t/loads.json" > "$t/loads.tmp"; mv "$t/loads.tmp" "$t/loads.json"
+"$SCAD_CHECK_BIN" "$C" --project-dir "$t" >/dev/null 2>&1; r=$?
 [ "$r" -eq 4 ] || { echo "id >= od: expected exit 4, got $r"; exit 1; }
 exit 0
