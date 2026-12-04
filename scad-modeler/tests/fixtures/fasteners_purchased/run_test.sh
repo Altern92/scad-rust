@@ -24,7 +24,7 @@ run '{'"$scr"'}'
 run '{"purchased":{"tab":{"MODE":"vit","VIT":"nosuch"}},'"$scr"'}'
 [ $r -eq 2 ] && grep -q "tab" <<< "$o" || { echo "AC-22c: failed purchased render not rc 2 (rc $r): $o" >&2; fail=1; }
 run '{"purchased":{"tab":{"MODE; x":"vit"}},'"$scr"'}'
-[ $r -eq 2 ] || { echo "AC-22c: bad -D key accepted (rc $r): $o" >&2; fail=1; }
+[ $r -eq 4 ] || { echo "AC-22c: bad -D key accepted (rc $r): $o" >&2; fail=1; }
 run '{"purchased":{"tab":{"VIT":["tab"]}},'"$scr"'}'
-[ $r -eq 2 ] || { echo "AC-22c: list value accepted (rc $r): $o" >&2; fail=1; }
+[ $r -eq 4 ] || { echo "AC-22c: list value accepted (rc $r): $o" >&2; fail=1; }
 exit $fail
