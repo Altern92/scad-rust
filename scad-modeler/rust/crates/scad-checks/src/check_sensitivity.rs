@@ -1,7 +1,15 @@
 use crate::scad_render::{RenderError, Scratch, general_six};
 use regex::Regex;
+use scad_core::model::PartId;
+use scad_core::record::{EvidenceClass, Geometry, Judged, Parametric, Record};
 use scad_core::{ExitMap, Outcome, Verdict, markers};
-use std::{collections::HashSet, fs, path::Path, sync::LazyLock, time::Duration};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+    time::Duration,
+};
 
 pub const EXIT_MAP: ExitMap = ExitMap {
     pass: 0,
@@ -108,6 +116,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     };
     let parent = scad.parent().unwrap_or_else(|| Path::new("."));
     let mut includes = Vec::new();
+    let mut include_paths = Vec::new();
     for capture in INCLUDE.captures_iter(&source) {
         let relative = capture.extract::<1>().1[0];
         let path = parent.join(relative);
@@ -116,8 +125,11 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
                 Ok(source) => includes.push(source),
                 Err(failure) => return error(failure),
             }
+            include_paths.push(path);
         }
     }
+    let stl_sha256 = crate::validate::hash(stl);
+    let mut records = Vec::new();
     let scratch = match Scratch::new() {
         Ok(scratch) => scratch,
         Err(failure) => return error(failure),
@@ -157,6 +169,14 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
         {
             failures.push(format!("{name}: {} -> {} left bbox and volume unchanged -- the part does not use {name} (a hard-coded number where {name} was meant?) -- Hint: use {name} in the geometry in place of the literal",
                 general_six(value), general_six(changed)));
+            let sources: Vec<&Path> = std::iter::once(scad)
+                .chain(include_paths.iter().map(PathBuf::as_path))
+                .collect();
+            records.extend(
+                fail_record(scad, stl, stl_sha256.as_ref(), name, value, &sources)
+                    .to_value()
+                    .ok(),
+            );
         }
     }
     if failures.is_empty() {
@@ -169,14 +189,64 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
             )],
         )
     } else {
-        Outcome::new(
+        let outcome = Outcome::new(
             Verdict::Fail,
             failures
                 .into_iter()
                 .map(|failure| format!("FAIL: sensitivity, {}: {failure}", scad.display()))
                 .collect(),
-        )
+        );
+        Outcome {
+            json: Some(serde_json::json!({ "records": records })),
+            ..outcome
+        }
     }
+}
+
+/// The FAIL record for a parameter the part ignores, with its parametric diagnostic: the part
+/// itself plus the parts beside it that use the parameter (dependencies::affected). No allowed
+/// range: re-rendering only shows that the geometry does not follow the parameter.
+fn fail_record(
+    scad: &Path,
+    stl: &Path,
+    stl_sha256: Option<&String>,
+    name: &str,
+    value: f64,
+    sources: &[&Path],
+) -> Record {
+    let parent = scad.parent().unwrap_or_else(|| Path::new("."));
+    let stem = |path: &Path| path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
+    let mut parts: BTreeSet<String> = stem(scad).into_iter().collect();
+    for source in sources {
+        parts.extend(crate::dependencies::affected(source, name, Some(parent)).unwrap_or_default());
+    }
+    // An included parameter file that defines the name is not a part that depends on it.
+    for include in sources.iter().filter(|source| **source != scad) {
+        if let Some(stem) = stem(include) {
+            parts.remove(&stem);
+        }
+    }
+    let mut record = Record::new(
+        format!("{} SENSITIVE_TO[{name}]", scad.display()),
+        "sensitivity",
+        env!("CARGO_PKG_VERSION"),
+        Judged::Fail,
+        EvidenceClass::Measured,
+    );
+    record.derived_from.geometry = vec![Geometry {
+        path: stl.display().to_string(),
+        sha256: stl_sha256.cloned(),
+        repaired: false,
+    }];
+    record.derived_from.solver = Some("OpenSCAD re-render at value x1.5".into());
+    record.parametric = Some(Parametric {
+        parameter: name.to_owned(),
+        value: Some(value),
+        allowed: None,
+        dependent_parts: parts.into_iter().map(PartId).collect(),
+        declared_by: format!("// SENSITIVE_TO in {}", scad.display()),
+    });
+    record
 }
 
 #[cfg(test)]
