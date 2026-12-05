@@ -26,6 +26,18 @@ jobs:
       - run: cargo check --no-default-features --locked --manifest-path scad-modeler/rust/Cargo.toml
       - run: cargo clippy --all-features --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
 
+  deny:
+    # Licences, RustSec advisories and sources; policy in scad-modeler/rust/deny.toml.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: scad-modeler/rust/Cargo.toml
+          arguments: --all-features
+          command: check
+          command-arguments: licenses advisories sources
+
   msrv:
     runs-on: ubuntu-latest
     steps:
