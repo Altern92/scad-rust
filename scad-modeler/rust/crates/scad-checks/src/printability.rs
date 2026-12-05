@@ -1530,6 +1530,13 @@ mod tests {
         );
         assert!(super::is_cardinal_extrusion(&extruded_square_frame()));
         assert!(!super::is_cardinal_extrusion(&hollow));
+        // Convexity skips the drain grid, so an inside-out (negative volume) hollow must not pass as convex.
+        let inverted = |mesh: &Mesh| Mesh {
+            vertices: mesh.vertices.clone(),
+            faces: mesh.faces.iter().map(|[a, b, c]| [*a, *c, *b]).collect(),
+        };
+        assert!(super::is_convex(&outer) && super::is_convex(&inverted(&outer)));
+        assert!(!super::is_convex(&hollow) && !super::is_convex(&inverted(&hollow)));
     }
 
     #[test]

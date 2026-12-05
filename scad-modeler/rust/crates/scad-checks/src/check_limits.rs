@@ -994,6 +994,117 @@ mod tests {
         );
     }
 
+    // H4 (bundle A): dropping an approved opt-out tightens the checks; it is not a removal.
+    #[test]
+    fn removing_an_approved_opt_out_passes() {
+        let p = seeded("optoutgone");
+        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Pass);
+        assert!(
+            fs::write(
+                p.path().join("parts/a.scad"),
+                "// EXPECTED_BBOX_TOL: 0.01\n"
+            )
+            .is_ok()
+        );
+        let o = check(p.path(), false);
+        assert_eq!(o.verdict, Verdict::Pass, "{:?}", o.lines);
+    }
+
+    // H4 (bundle A): limits read from .scad text: a coarser $fs or $fn, a changed
+    // MARGIN_EXCLUDES_OK argument and a new volume or mass tolerance each fail.
+    #[test]
+    fn scad_declared_limits_fail_when_loosened() {
+        let base = "// EXPECTED_BBOX_TOL: 0.01\n// NO_JOINT: single\n// MARGIN_EXCLUDES_OK: wall\n$fn = 64;\n$fs = 0.5;\n";
+        for (edit, key) in [
+            (("$fs = 0.5;", "$fs = 2;"), "$fs"),
+            (("$fn = 64;", "$fn = 16;"), "$fn"),
+            (
+                ("MARGIN_EXCLUDES_OK: wall", "MARGIN_EXCLUDES_OK: rib"),
+                "MARGIN_EXCLUDES_OK:rib",
+            ),
+            (
+                ("// NO_JOINT", "// EXPECTED_VOLUME_TOL: 5 %\n// NO_JOINT"),
+                "EXPECTED_VOLUME_TOL",
+            ),
+            (
+                ("// NO_JOINT", "// EXPECTED_MASS_TOL: 5 %\n// NO_JOINT"),
+                "EXPECTED_MASS_TOL",
+            ),
+        ] {
+            let p = seeded("scadlimits");
+            assert!(fs::write(p.path().join("parts/a.scad"), base).is_ok());
+            assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Pass);
+            assert!(fs::write(p.path().join("parts/a.scad"), base.replace(edit.0, edit.1)).is_ok());
+            let o = check(p.path(), false);
+            assert_eq!(o.verdict, Verdict::Fail, "{key}: {:?}", o.lines);
+            assert!(
+                o.lines
+                    .iter()
+                    .any(|l| l.starts_with("FAIL") && l.contains(key)),
+                "{key}: {:?}",
+                o.lines
+            );
+        }
+    }
+
+    // H4 (bundle A): a press fit's axis is pinned whether it is named by type or by
+    // interference_mm; turning it is a different check.
+    #[test]
+    fn press_fit_axis_is_locked_for_a_typed_case() {
+        let p = seeded("pressaxis");
+        let loads = |axis: &str| {
+            fs::write(p.path().join("loads.json"), format!(r#"{{"cases":[{{"name":"fit","type":"press_fit","axis":{axis},"force_N":[0,0,-10]}}]}}"#)).is_ok()
+        };
+        assert!(loads("[0,0,1]"));
+        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Pass);
+        assert!(loads("[1,0,0]"));
+        let o = check(p.path(), false);
+        assert_eq!(o.verdict, Verdict::Fail, "{:?}", o.lines);
+        assert!(o.lines.iter().any(|l| l.contains(".axis")), "{:?}", o.lines);
+    }
+
+    // H4 (bundle A): writing out the implicit default is no change; changing it is.
+    #[test]
+    fn explicit_load_case_default_matches_the_implicit_one() {
+        let p = seeded("explicitdefault");
+        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Pass);
+        let loads = |extra: &str| {
+            fs::write(p.path().join("loads.json"), format!(r#"{{"cases":[{{"name":"load","force_N":[0,0,-10],"source":"estimate: verify"{extra}}}]}}"#)).is_ok()
+        };
+        assert!(loads(r#","material":"PETG Basic","print_up":[0,0,1]"#));
+        let o = check(p.path(), false);
+        assert_eq!(o.verdict, Verdict::Pass, "{:?}", o.lines);
+        assert!(loads(r#","print_up":[1,0,0]"#));
+        let o = check(p.path(), false);
+        assert_eq!(o.verdict, Verdict::Fail, "{:?}", o.lines);
+    }
+
+    // H4 (bundle A): `default_for` returning None, or the comparison against it flipped, let a
+    // new, unlocked limit looser than the approved default pass.
+    #[test]
+    fn new_limit_looser_than_its_approved_default_fails_and_a_tighter_one_passes() {
+        let p = seeded("newdefault");
+        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Pass);
+        let behavior = |overlap: f64| {
+            fs::write(p.path().join("behavior.json"), format!(r#"{{"joints":[{{"a":"arm","b":"base","max_gap":0.3,"why":"measured"}},{{"a":"arm","b":"lid","max_gap":0.3,"max_overlap_mm3":{overlap},"why":"pressed"}}],"clearance":{{"default":0.0}},"ground":{{"tol":0.5}}}}"#)).is_ok()
+        };
+        // A new joint's overlap allowance above the 0.01 mm3 default fails; at or below it passes.
+        assert!(behavior(0.5));
+        let o = check(p.path(), false);
+        assert_eq!(o.verdict, Verdict::Fail, "{:?}", o.lines);
+        assert!(
+            o.lines
+                .iter()
+                .any(|l| l.contains("max_overlap_mm3")
+                    && l.contains("looser than the approved default")),
+            "{:?}",
+            o.lines
+        );
+        assert!(behavior(0.01));
+        let o = check(p.path(), false);
+        assert_eq!(o.verdict, Verdict::Pass, "{:?}", o.lines);
+    }
+
     #[test]
     fn looser_duplicate_row_cannot_hide_behind_the_locked_one() {
         let p = seeded("dup");

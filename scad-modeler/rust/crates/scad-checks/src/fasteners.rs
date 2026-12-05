@@ -1485,6 +1485,10 @@ mod tests {
             8.,
         );
         assert!(
+            errors.is_empty(),
+            "modeled nut is not checked against itself: {errors:?}"
+        );
+        assert!(
             !errors.iter().any(|e| e.contains("nut blocked")),
             "modeled nut must not collide with itself: {errors:?}"
         );
@@ -1629,6 +1633,16 @@ mod tests {
             mount_count(&json!({"part":"part", "on":"host"}), &[fastener], &[narrow]),
             Some(1)
         );
+        let elsewhere = json!({"name":"s", "start":[10,10,0], "axis":[0,0,1], "d":2, "length":2, "into":"host"});
+        let narrow = positioned("part", cube([1.6, -0.1, 0.3], [1.8, 0.1, 1.7]));
+        assert_eq!(
+            mount_count(
+                &json!({"part":"part", "on":"host"}),
+                &[elsewhere],
+                &[narrow]
+            ),
+            Some(0)
+        );
     }
 
     #[test]
@@ -1638,6 +1652,139 @@ mod tests {
         let just_outside = vec![make("a", 0.), make("b", 1.8 + CROSS_MARGIN + 1e-6)];
         assert_eq!(crossings(&just_inside).len(), 1);
         assert!(crossings(&just_outside).is_empty());
+    }
+
+    /// One 3 mm screw down the Z axis through a lid (hole r 1.85, z -3..0) into a base
+    /// (pilot r 1.15). Each rule fails on its own defect and passes once the defect is fixed.
+    #[test]
+    fn screw_rules_each_fail_on_their_defect_and_pass_when_fixed() {
+        let plate = |name: &str, hole: f64, bottom: f64, top: f64| {
+            positioned(
+                name,
+                revolved(
+                    &[(15., bottom), (15., top), (hole, top), (hole, bottom)],
+                    64,
+                ),
+            )
+        };
+        let lid = || plate("lid", 1.85, -3., 0.);
+        let base = || plate("base", 1.15, -12., -3.);
+        let screw = |extra: Value| {
+            let mut f = json!({"name": "s", "start": [0, 0, 0], "axis": [0, 0, -1],
+                "d": 3, "head_d": 6, "head_h": 2, "length": 10});
+            for (k, v) in extra.as_object().unwrap() {
+                f[k] = v.clone();
+            }
+            f
+        };
+        let errors = |f: Value,
+                      meshes: &[(String, std::rc::Rc<Mesh>, Containment)],
+                      inserts: &Value| { check_one(&f, meshes, inserts).0 };
+        let fails = |errs: Vec<String>, needle: &str| {
+            assert!(
+                errs.iter().any(|e| e.contains(needle)),
+                "want {needle:?}: {errs:?}"
+            );
+        };
+        let none = Value::Null;
+        // position_tol on a through bolt (no thread): F + T over the whole length
+        let through = |tol: f64| screw(json!({"length": 3, "position_tol": tol}));
+        assert_eq!(errors(through(0.6), &[lid()], &none), Vec::<String>::new());
+        fails(
+            errors(through(0.8), &[lid()], &none),
+            "clearance hole under F + T = 3.800",
+        );
+        // position_tol on a screw into a part: F + 2T over the clearance hole
+        let fixed =
+            |tol: f64| screw(json!({"into": "base", "thread_from": 3, "position_tol": tol}));
+        assert_eq!(
+            errors(fixed(0.3), &[lid(), base()], &none),
+            Vec::<String>::new()
+        );
+        fails(
+            errors(fixed(0.4), &[lid(), base()], &none),
+            "clearance hole under F + 2T = 3.800",
+        );
+        // the tip meets a floor under a short pilot
+        let short = || plate("base", 1.15, -8., -3.);
+        let floor = || positioned("floor", cuboid([-15., -15., -12.], [15., 15., -8.]));
+        let tapped =
+            |length: f64| screw(json!({"into": "base", "thread_from": 3, "length": length}));
+        assert_eq!(
+            errors(tapped(5.), &[lid(), short(), floor()], &none),
+            Vec::<String>::new()
+        );
+        fails(
+            errors(tapped(10.), &[lid(), short(), floor()], &none),
+            "screw bottoms out",
+        );
+        // nothing under the head, unless declared external; nothing around the shank
+        let raised = screw(json!({"start": [0, 0, 1], "length": 4}));
+        fails(
+            errors(raised.clone(), &[lid()], &none),
+            "head seats on nothing",
+        );
+        let mut external = raised;
+        external["seat_external"] = json!("interface screw");
+        assert!(
+            !errors(external, &[lid()], &none)
+                .iter()
+                .any(|e| e.contains("seats on nothing"))
+        );
+        fails(
+            errors(through(0.), &[], &none),
+            "shank passes through no part",
+        );
+        // a heat-set insert longer than the screw reaches
+        let inserts = json!({"M3x4": {"L": 4}});
+        let insert =
+            |length: f64| screw(json!({"insert": "M3x4", "thread_from": 3, "length": length}));
+        assert_eq!(
+            errors(insert(7.5), &[lid(), base()], &inserts),
+            Vec::<String>::new()
+        );
+        fails(
+            errors(insert(5.), &[lid(), base()], &inserts),
+            "< insert length 4 mm",
+        );
+        // aluminium needs 2 d of thread
+        let alu = |length: f64| {
+            screw(
+                json!({"into": "base", "thread_from": 3, "length": length, "into_material": "aluminium"}),
+            )
+        };
+        assert_eq!(
+            errors(alu(9.5), &[lid(), base()], &none),
+            Vec::<String>::new()
+        );
+        fails(
+            errors(alu(7.), &[lid(), base()], &none),
+            "< 2 d = 6.0 mm (aluminium",
+        );
+    }
+
+    #[test]
+    fn nut_dimensions_reject_negative_or_flat_nuts_and_empty_nut_part() {
+        let nut = |extra: Value| {
+            let mut f = json!({"name": "n", "d": 3, "nut_d": 5.5, "nut_at": 2, "nut_h": 2.4});
+            for (k, v) in extra.as_object().unwrap() {
+                f[k] = v.clone();
+            }
+            nut_dimensions(&f)
+        };
+        assert_eq!(nut(json!({"nut_at": 0})), Ok(Some((0., 2.4))));
+        assert_eq!(nut(json!({"nut_part": "hex"})), Ok(Some((2., 2.4))));
+        for bad in [
+            json!({"nut_at": -1}),
+            json!({"nut_h": 0}),
+            json!({"nut_h": -1}),
+            json!({"d": 0}),
+            json!({"d": -3}),
+            json!({"nut_part": ""}),
+            json!({"nut_part": 7}),
+        ] {
+            assert!(nut(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[allow(clippy::cast_possible_truncation)]
