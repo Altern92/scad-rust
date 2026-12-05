@@ -6,6 +6,7 @@
 use crate::check_fits::push_record;
 use crate::scad_render::significant;
 use scad_core::formula;
+use scad_core::model::Model;
 use scad_core::record::{EvidenceClass, Geometry, Judged, Measured, Record, Sense, Source};
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{Mesh, load};
@@ -154,6 +155,16 @@ fn body_path(project: &Path, build: &Path, part: &str) -> PathBuf {
     } else {
         // `build` is already resolved against the project directory.
         build.join("positioned").join(format!("{part}.stl"))
+    }
+}
+fn resolve_dynamic_part(
+    model: &Model,
+    name: &str,
+) -> Result<String, scad_core::model::ResolveError> {
+    if name.ends_with(".stl") {
+        Ok(name.to_owned())
+    } else {
+        crate::model::resolve_part_or_name(model, name)
     }
 }
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -351,13 +362,15 @@ fn judge_modal(
 
 /// Evaluate dynamics.json. Relative input paths are resolved under project_dir.
 pub fn run(project_dir: &Path, build_dir: &Path, dynamics_file: &Path) -> Outcome {
-    run_with_artifacts(project_dir, build_dir, dynamics_file, None)
+    let model = crate::model::instances(project_dir, None);
+    run_with_artifacts(project_dir, build_dir, dynamics_file, &model, None)
 }
 
 pub(crate) fn run_with_artifacts(
     project_dir: &Path,
     build_dir: &Path,
     dynamics_file: &Path,
+    model: &Model,
     stls: Option<&[PathBuf]>,
 ) -> Outcome {
     let project = project_dir;
@@ -431,7 +444,11 @@ pub(crate) fn run_with_artifacts(
             Ok(x) => x,
             Err(e) => return usage(e),
         };
-        let path = body_path(project, &build, part);
+        let resolved = match resolve_dynamic_part(model, part) {
+            Ok(part) => part,
+            Err(error) => return usage(format!("{}: {error}", file.display())),
+        };
+        let path = body_path(project, &build, &resolved);
         if !current_input(&path, stls) {
             return Outcome::new(
                 Verdict::Inconclusive(INCONCLUSIVE.into()),
@@ -489,7 +506,7 @@ pub(crate) fn run_with_artifacts(
             vec!["uniform density from dynamics.json, closed consistently wound mesh".into()];
         r.derived_from.solver = Some("signed tetrahedra (mass properties)".into());
         records.push(r);
-        bodies.insert(part.to_owned(), (body, geometry));
+        bodies.insert(resolved, (body, geometry));
     }
     if !bodies.is_empty() {
         let mass: f64 = bodies.values().map(|(b, _)| b.mass).sum();
@@ -520,8 +537,12 @@ pub(crate) fn run_with_artifacts(
         let mut selected = Vec::new();
         for p in parts {
             let p = p.as_str().unwrap_or("");
-            match bodies.get(p) {
-                Some((b, g)) => selected.push((p, *b, g.clone())),
+            let p = match resolve_dynamic_part(model, p) {
+                Ok(part) => part,
+                Err(error) => return usage(format!("{}: {error}", file.display())),
+            };
+            match bodies.get_key_value(&p) {
+                Some((name, (b, g))) => selected.push((name.as_str(), *b, g.clone())),
                 None => {
                     return usage(format!(
                         "axis {name}: parts [{p}] are not declared in bodies (each needs a density)"
@@ -673,6 +694,10 @@ pub(crate) fn run_with_artifacts(
     for c in &modals {
         match modal_validate(c) {
             Ok(part) => {
+                let part = match resolve_dynamic_part(model, &part) {
+                    Ok(part) => part,
+                    Err(error) => return usage(format!("{}: {error}", file.display())),
+                };
                 let path = if part.ends_with(".stl") {
                     project.join(&part)
                 } else {
@@ -1037,6 +1062,8 @@ mod tests {
             std::env::temp_dir().join(format!("scad-dyn-rec-{}", scad_core::unique_suffix()));
         let stl = "solid t\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 0 40 0\nvertex 50 0 0\nendloop\nendfacet\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 50 0 0\nvertex 0 0 30\nendloop\nendfacet\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 0 0 30\nvertex 0 40 0\nendloop\nendfacet\nfacet normal 0 0 0\nouter loop\nvertex 50 0 0\nvertex 0 40 0\nvertex 0 0 30\nendloop\nendfacet\nendsolid t\n";
         fs::create_dir_all(&root).unwrap_or_default();
+        fs::create_dir_all(root.join("parts")).unwrap_or_default();
+        fs::write(root.join("parts/arm.stl.scad"), "cube(1);").unwrap_or_default();
         fs::write(root.join("arm.stl"), stl).unwrap_or_default();
         fs::write(root.join("dynamics.json"), spec.to_string()).unwrap_or_default();
         root
@@ -1081,6 +1108,56 @@ mod tests {
             Some(64)
         );
         assert_eq!(records[2]["verdict"], "FAIL");
+    }
+
+    #[test]
+    fn dynamics_rejects_case_ambiguous_part_names_but_accepts_exact_name() {
+        let root =
+            std::env::temp_dir().join(format!("scad-dyn-name-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(root.join("parts")).unwrap();
+        fs::create_dir_all(root.join("build")).unwrap();
+        let model = scad_core::model::Model {
+            parts: ["Arm", "arm"]
+                .into_iter()
+                .map(|name| scad_core::model::Part {
+                    id: scad_core::model::PartId(name.into()),
+                    scad: root.join(format!("parts/{name}.scad")),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let spec = serde_json::json!({"bodies": [{"part":"ARM", "density_kg_m3":1000}]});
+        fs::write(root.join("dynamics.json"), spec.to_string()).unwrap();
+        let ambiguous = run_with_artifacts(
+            &root,
+            Path::new("build"),
+            Path::new("dynamics.json"),
+            &model,
+            None,
+        );
+        assert!(
+            matches!(ambiguous.verdict, Verdict::Usage(_)),
+            "{ambiguous:?}"
+        );
+        assert!(ambiguous.stderr_lines.join("\n").contains("ambiguous"));
+
+        fs::write(
+            root.join("dynamics.json"),
+            spec.to_string().replace("ARM", "arm"),
+        )
+        .unwrap();
+        let exact = run_with_artifacts(
+            &root,
+            Path::new("build"),
+            Path::new("dynamics.json"),
+            &model,
+            None,
+        );
+        assert!(
+            !exact.stderr_lines.join("\n").contains("ambiguous"),
+            "{exact:?}"
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

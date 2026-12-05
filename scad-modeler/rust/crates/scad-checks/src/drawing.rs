@@ -8,6 +8,7 @@
 use crate::fit_limits;
 use geo::{Area, BooleanOps, Coord, LineString, MultiLineString, MultiPolygon, Polygon};
 use regex::Regex;
+use scad_core::model::Model;
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use serde_json::Value;
 use std::{
@@ -295,6 +296,7 @@ pub fn run_with_options(
     check_only: bool,
     tolerance: f64,
 ) -> Outcome {
+    let model = crate::model::instances(project, None);
     run_internal(
         project,
         declaration,
@@ -305,6 +307,7 @@ pub fn run_with_options(
         check_only,
         tolerance,
         None,
+        &model,
     )
 }
 
@@ -316,6 +319,7 @@ pub(crate) fn run_with_artifacts(
     declaration: &Path,
     build: &Path,
     stls: &[PathBuf],
+    model: &Model,
 ) -> Outcome {
     run_internal(
         project,
@@ -327,6 +331,7 @@ pub(crate) fn run_with_artifacts(
         false,
         0.05,
         Some(stls),
+        model,
     )
 }
 
@@ -344,6 +349,7 @@ fn run_internal(
     check_only: bool,
     tolerance: f64,
     current_stls: Option<&[PathBuf]>,
+    model: &Model,
 ) -> Outcome {
     if !tolerance.is_finite() || tolerance < 0.0 {
         return usage("drawing tolerance must be a non-negative finite number");
@@ -389,6 +395,14 @@ fn run_internal(
             }
         },
     };
+    let mut resolved_targets = Vec::with_capacity(targets.len());
+    for name in &targets {
+        match crate::model::resolve_part_or_name(model, name) {
+            Ok(part) => resolved_targets.push(part),
+            Err(error) => return usage(format!("{}: {error}", declaration.display())),
+        }
+    }
+    let targets = resolved_targets;
     let all_parts = part.is_none();
     let mut all_lines = Vec::new();
     let mut unsupported = false;
@@ -421,7 +435,10 @@ fn run_internal(
         {
             return usage(format!("{part}: hole_dims must be \"ordinate\""));
         }
-        let holes_path = project.join("parts").join(format!("{part}.scad"));
+        let holes_path = match crate::model::resolve_part_or_name(model, part) {
+            Ok(resolved) => project.join("parts").join(format!("{resolved}.scad")),
+            Err(error) => return usage(format!("{}: {error}", declaration.display())),
+        };
         let hole_decls = match read_hole_declarations(&holes_path) {
             Ok(h) => h,
             Err(e) => return usage(e),
@@ -2666,6 +2683,71 @@ mod tests {
         HoleDecl, check_drawing_stackup, csv_cell, decode_dxf_text, dimension_labels,
         gate_basic_dims, measure_hole_dimensions, read_dxf_dims, rendered_dimensions, run,
     };
+
+    #[test]
+    fn drawing_name_resolution_uses_exact_match_and_rejects_ambiguous_names() {
+        let root =
+            std::env::temp_dir().join(format!("drawing-name-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&root).unwrap();
+        let decl = root.join("drawing.json");
+        fs::write(&decl, r#"{"parts":{"ARM":{}}}"#).unwrap();
+        let model = scad_core::model::Model {
+            parts: ["Arm", "arm"]
+                .into_iter()
+                .map(|name| scad_core::model::Part {
+                    id: scad_core::model::PartId(name.into()),
+                    scad: root.join(format!("{name}.scad")),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let ambiguous = super::run_internal(
+            &root,
+            &decl,
+            &root.join("build"),
+            None,
+            false,
+            false,
+            false,
+            0.05,
+            None,
+            &model,
+        );
+        assert!(matches!(ambiguous.verdict, scad_core::Verdict::Usage(_)));
+        assert!(ambiguous.stderr_lines.join("\n").contains("ambiguous"));
+
+        fs::write(&decl, r#"{"parts":{"arm":{}}}"#).unwrap();
+        let exact = super::run_internal(
+            &root,
+            &decl,
+            &root.join("build"),
+            None,
+            false,
+            false,
+            false,
+            0.05,
+            None,
+            &model,
+        );
+        assert!(!exact.stderr_lines.join("\n").contains("ambiguous"));
+        assert_eq!(model.resolve_part("arm").unwrap().id.0, "arm");
+
+        fs::write(&decl, r#"{"parts":{"ghost":{}}}"#).unwrap();
+        let missing = super::run_internal(
+            &root,
+            &decl,
+            &root.join("build"),
+            None,
+            false,
+            false,
+            false,
+            0.05,
+            None,
+            &model,
+        );
+        assert!(matches!(missing.verdict, scad_core::Verdict::Usage(_)));
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn legacy_ansi_1252_dxf_decodes_dimension_text_without_loss() {

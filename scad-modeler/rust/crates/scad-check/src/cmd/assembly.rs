@@ -36,8 +36,9 @@ impl CheckBehavior {
             behavior,
             defines,
         } = self;
+        let model = scad_checks::model::instances(&project_dir, None);
         CliOutput::from_outcome(
-            behavior::run(&project_dir, &behavior, &defines),
+            behavior::run(&project_dir, &behavior, &model, &defines),
             behavior::EXIT_MAP,
         )
     }
