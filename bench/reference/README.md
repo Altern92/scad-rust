@@ -80,3 +80,20 @@ axis lies between the pilot radius 1.25 and the standoff radius. For the point 1
 axis that gives 5 + 3 + 6 = 14 with radius 3 and 2 + 0 + 4 = 6 with radius 1.75 (`ring()` in
 `reference_values.py`); fewer than 9 is FAIL.
 
+### gear_reduction (`scad-modeler/examples/gear_reduction`, used in place)
+
+Module 1, 11-tooth pinion and 66-tooth spur, 20° pressure angle, Ø5 bores, `$fa = 2`, `$fs = 0.3`.
+Watched: render, connectivity, behavior, collisions, mechanics, dimensions, features, topology,
+sensitivity.
+
+| Case | Change | Target check | Expected verdicts (others PASS) | Reference value | Formula |
+|---|---|---|---|---|---|
+| `ok` | none | - | all PASS | centre distance 38.845 mm; bore across-flats 4.991 | below; 5·cos(180°/53), 53 = ceil(min(360/2, 2.5·2π/0.3)) fragments |
+| `centre_distance_textbook` | centre distance m(z1 + z2)/2 | mechanics | mechanics, collisions, behavior FAIL | centre 38.500 mm (−0.345) | (11 + 66)/2 |
+| `phase_wrong` | `spur_spin` −90 (tooth faces tooth) | collisions | collisions, behavior, mechanics, dimensions FAIL; assembly_sequence INCONCLUSIVE | centre 38.845 (unchanged) | turning the spur half a pitch also swaps its x/y tooth-tip extent, so its declared bbox FAILs |
+| `ratio_wrong` | spur driver ratio −0.16667 → −0.2 | mechanics | mechanics FAIL | ratio error −0.0333 | −0.2 + 11/66; the spur drifts 0.033° per pinion degree out of mesh |
+
+Centre distance with the pinion's profile shift: x1 = 1 − z1·sin²20°/2 = 0.3566 (BOSL2 shifts
+pinions under 17.1 teeth), x2 = 0; inv αw = inv 20° + 2·tan 20°·(x1 + x2)/(z1 + z2), solved by
+Newton; a = m(z1 + z2)/2 · cos 20° / cos αw = 38.8453 mm.
+

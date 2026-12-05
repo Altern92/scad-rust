@@ -67,6 +67,23 @@ out += [("enclosure/lid_lip_interferes", "pen_depth", -gap),
         ("enclosure/standoff_wall_thin", "standoff_wall", (3.5 - 2.5) / 2),
         ("enclosure/standoff_wall_thin", "ring", ring(1.6, 0.75, 2.5 / 2, 3.5 / 2))]
 
+# --- gear_reduction (m 1, 11T / 66T, 20 deg) ---
+a0 = radians(20)
+z1, z2 = 11, 66
+zmin = 2 / sin(a0) ** 2                                          # undercut limit, 17.1 teeth
+x1 = max(0.0, 1 - z1 / zmin)                                     # BOSL2 auto profile shift
+x2 = max(0.0, 1 - z2 / zmin)
+target = inv(a0) + 2 * tan(a0) * (x1 + x2) / (z1 + z2)
+aw = a0
+for _ in range(50):                                              # Newton on inv(aw) = target
+    aw -= (inv(aw) - target) / tan(aw) ** 2
+a = (z1 + z2) / 2 * cos(a0) / cos(aw)
+out += [("gear/*", "profile_shift_pinion", x1),
+        ("gear/ok", "centre", a),
+        ("gear/ok", "bore_af", across_flats(5, fragments(2.5, fa=2, fs=0.3))),
+        ("gear/centre_distance_textbook", "centre", (z1 + z2) / 2),
+        ("gear/centre_distance_textbook", "centre_error", (z1 + z2) / 2 - a),
+        ("gear/ratio_wrong", "declared_vs_true_ratio", -0.2 + z1 / z2)]
 
 assert fragments(2.5, fa=2, fs=0.3) == 53 and ring(5, 0.75, 0, 10) == 18 and ring(5, 0.75, 9, 10) == 0  # self-check
 for case, key, value in out:
