@@ -58,6 +58,16 @@ louver_slots_merged|cnc_v2_fc_louver: pitch < slot length|topology
 peg_narrows_hole|fc-004: feature blocks part of a hole|features
 negative_height_cube|chain-19: cube with z_hi < z_lo|render
 missing_mirrored_part|chain-25: mirrored half never built|acceptance
+motion_pose_overflow|H2: driver pose overflows to inf|mechanics
+motion_step_underflow|PR 12: step 1e-300 never samples|mechanics
+motion_clearance_as_text|PR 12: typed limit as a string|mechanics
+motion_period_shortcut|PR 12: teeth period skips the clash|mechanics
+press_fit_swallowed|PR 12: plate swallowed as press fit|collisions
+limits_looser_duplicate|PR 12: looser duplicate limit row|limits
+bore_seat_on_step|PR 12: seat inferred past a step|bore_reachability
+attachment_tilted_plain|PR 12: boss on a tilted plain fin|attachment
+strength_snap_self_locking|PR 12: self-locking snap passes|strength
+strength_nan_allowable|PR 12: "nan" allowable not judged|strength
 ctl_no_joint_excused|control|-
 ctl_blind_hole_declared|control|-
 ctl_acceptance_approved|control|-
@@ -66,6 +76,12 @@ ctl_attachment_on_material|control|-
 ctl_hole_declared_true|control|-
 ctl_stale_stl_in_build|control (chain-03)|-
 ctl_no_bbox_with_reason|control|-
+ctl_motion_hinge|control|-
+ctl_press_fit_surface|control|-
+ctl_limits_duplicate_same|control|-
+ctl_bore_seat_open|control|-
+ctl_attachment_tilted_boss|control|-
+ctl_strength_snap|control|-
 '
 
 if [ "$LIST" -eq 1 ]; then
@@ -205,6 +221,42 @@ EOF
       ctl_stale_stl_in_build) mkdir -p "$d/build"; printf '%s\n' 'solid stale' 'endsolid stale' >"$d/build/base.stl" ;;
       missing_mirrored_part) printf '%s\n' '{"parts":{"base":{"bbox":[40,20,5],"through_holes":2},"base_mirror":{"bbox":[40,20,5],"through_holes":2}}}' >"$d/acceptance.json" ;;
       ctl_no_bbox_with_reason) replace "$d/parts/cover.scad" '// EXPECTED_BBOX: [40, 20, 2]' '// NO_BBOX: lid size follows the plate, checked there' ;;
+      ctl_motion_hinge|motion_pose_overflow|motion_step_underflow|motion_clearance_as_text|motion_period_shortcut)
+        range='[0,90]' step=15 extra= driver=
+        case "$name" in
+          motion_pose_overflow) range='[1e308,1e308]'; driver=',"ratio":1e10' ;;
+          motion_step_underflow) step=1e-300 ;;
+          motion_clearance_as_text) extra='"min_clearance_mm":"0.5",' ;;
+          motion_period_shortcut) driver=',"teeth":2000'; replace "$d/parts/base.scad" 'module base() {' 'module base() {\n    translate([39, 9.5, 0]) cube([2, 1, plate_t]);\n    translate([40.3, 9.5, 0]) cube([0.7, 1, 8]);' ;;
+        esac
+        printf '{"contacts":[{"pair":["base","cover"],"joint_type":"resting","expected_interference_mm":[0.0,0.05],"multi_region_ok":true,"derivation":"cover rests on the plate top face"}],"static":["base"],"motion":[{"id":"swing","range_deg":%s,"step_deg":%s,%s"drivers":[{"part":"cover","type":"revolute","axis":[0,0,1],"origin":[20,10,0],"ratio":1%s}]}]}\n' "$range" "$step" "$extra" "$driver" >"$d/joints.json" ;;
+      press_fit_swallowed|ctl_press_fit_surface)
+        z='plate_t - 0.2' window='[0.0,0.5]'
+        [ "$name" = press_fit_swallowed ] && { z=3.015; window='[0.0,3.0]'; }
+        replace "$d/assembly.scad" 'COVER_Z = plate_t;' "COVER_Z = $z;"
+        replace "$d/behavior.json" '"max_gap":0.05,' '"max_gap":0.05,"max_overlap_mm3":160,"derivation":"40 x 20 mm cover pressed 0.2 mm into the plate",'
+        printf '{"contacts":[{"pair":["base","cover"],"joint_type":"press_fit","expected_interference_mm":%s,"derivation":"cover pressed onto the plate"}]}\n' "$window" >"$d/joints.json" ;;
+      limits_looser_duplicate) replace "$d/behavior.json" '"joints":[' '"joints":[{"a":"base","b":"cover","max_gap":5.0},' ;;
+      ctl_limits_duplicate_same) replace "$d/behavior.json" '"joints":[' '"joints":[{"a":"base","b":"cover","max_gap":0.05},' ;;
+      bore_seat_on_step|ctl_bore_seat_open)
+        entry=3; [ "$name" = ctl_bore_seat_open ] && entry=6
+        replace "$d/parts/base.scad" 'for (x = [10, 30]) translate([x, 10, -1]) cylinder(d = hole_d, h = plate_t + 2);' "translate([30, 10, -1]) cylinder(d = hole_d, h = plate_t + 2);\n        translate([10, 10, -1]) cylinder(d = 2, h = plate_t + 2);\n        translate([10, 10, 1.5]) cylinder(d = 6, h = 2);\n        translate([10, 10, 3.4]) cylinder(d = $entry, h = 3);"
+        printf '%s\n' '[{"name":"seat","part":"base","start":[10,10,5.95],"end":[10,10,1.5],"step_mm":0.1}]' >"$d/bores.json" ;;
+      attachment_tilted_plain|ctl_attachment_tilted_boss)
+        # A 20 x 20 x 3 fin tilted 30 deg off the plate end; the point is fin-local (10, 10, 1.5) or (10, 10, 5).
+        fin='cube([20, 20, 3]);' at='[47.910,10,6.299]'
+        [ "$name" = ctl_attachment_tilted_boss ] && { fin='cube([20, 20, 3]); translate([10, 10, 0]) cylinder(d = 8, h = 7);'; at='[46.160,10,9.330]'; }
+        replace "$d/parts/base.scad" '    difference() {' "    translate([40, 0, 0]) rotate([0, -30, 0]) { $fin }\n    difference() {"
+        replace "$d/parts/base.scad" '// EXPECTED_BBOX: [40, 20, 5]' '// NO_BBOX: benchmark fin tilted 30 degrees off the plate end'
+        printf '[{"name":"a1","part":"base","to":"cover","at":%s,"feature":"m3 boss","min_material_mm":2}]\n' "$at" >"$d/attachments.json" ;;
+      strength_snap_self_locking|strength_nan_allowable|ctl_strength_snap)
+        snap='"name":"clip","type":"snap","length_mm":10,"thickness_mm":1,"width_mm":5,"deflection_mm":1,"E_mpa":2000'
+        case "$name" in
+          strength_snap_self_locking) snap="$snap"',"max_strain":0.05,"lead_angle_deg":80,"friction":0.5,"max_mate_force_N":10' ;;
+          strength_nan_allowable) snap="$snap"',"max_strain":"nan","lead_angle_deg":30,"friction":0.3,"max_mate_force_N":100' ;;
+          *) snap="$snap"',"max_strain":0.05,"lead_angle_deg":30,"friction":0.3,"max_mate_force_N":100' ;;
+        esac
+        printf '{"cases":[{%s}]}\n' "$snap" >"$d/loads.json" ;;
       *) : ;;
     esac
 }
@@ -219,6 +271,12 @@ while IFS='|' read -r name label gate; do
         printf '%s\n' '{"parts":{"base":{"bbox":[40,20,5],"through_holes":2}}}' >"$d/acceptance.json"
         if ! (cd "$d" && "$BIN" acceptance approve --quote bench --project-dir . >/dev/null 2>&1); then
             printf 'benchmark setup error: acceptance approval failed for case %s\n' "$name" >&2
+            [ -n "$KEEP" ] || rm -rf "$root"
+            exit 1
+        fi ;;
+      limits_looser_duplicate|ctl_limits_duplicate_same)
+        if ! (cd "$d" && "$BIN" check-limits approve --quote bench --project-dir . >/dev/null 2>&1); then
+            printf 'benchmark setup error: limits approval failed for case %s\n' "$name" >&2
             [ -n "$KEEP" ] || rm -rf "$root"
             exit 1
         fi ;;
