@@ -104,7 +104,9 @@ defect with no false alarm on the clean controls.
 
 **Hardening (gate items):**
 
-- [ ] **H1 Validated numbers at the input boundary** — one parser layer used by every JSON/CLI reader, instead of the
+- [x] **H1 Validated numbers at the input boundary** (PR #15, 2026-12-05: `scad_core::num`, 28 CLI flags with a
+  clap `value_parser`, fixture `h1_number_boundary` fails on the old binary; open: fastener mount `min` integer, overflow
+  in SCAD marker comments, `null` keeps its default meaning in three fields) — one parser layer used by every JSON/CLI reader, instead of the
   per-checker `NaN` guards added in the adversarial review. Two steps kept apart: *syntactic* (a finite number of the
   right JSON type) for every field, then *physical* range per field (`PositiveF64` for a diameter, `Angle0To90` for an
   overhang; a signed offset or position may be negative). Done when: `grep` finds no raw `as_f64()` on user input
