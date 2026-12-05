@@ -69,6 +69,7 @@ fn sweep_record(
     verdict: Judged,
     samples: usize,
     step: Option<f64>,
+    swept_deg: Option<[f64; 2]>,
     min_clearance: Option<f64>,
     limit: f64,
     joints: &Path,
@@ -81,6 +82,10 @@ fn sweep_record(
         env!("CARGO_PKG_VERSION"),
         verdict,
         EvidenceClass::Sampled,
+    );
+    record.resolve = swept_deg.map_or(
+        Value::Null,
+        |range| json!({"motion_id": id, "swept_deg": range}),
     );
     record.assumptions.push(format!(
         "finite pose sampling: {samples} sampled poses{}",
@@ -1994,6 +1999,9 @@ pub fn run(
                     judged,
                     usize::try_from(out["samples"].as_u64().unwrap_or(0)).unwrap_or(0),
                     out["step_deg"].as_f64(),
+                    out["swept_deg"].as_array().and_then(|range| {
+                        Some([range.first()?.as_f64()?, range.get(1)?.as_f64()?])
+                    }),
                     Some(clearance),
                     out["min_clearance_required_mm"].as_f64().unwrap_or(0.0),
                     joints,
@@ -2010,6 +2018,7 @@ pub fn run(
                     &string(m.get("id"), "motion"),
                     Judged::Inconclusive,
                     0,
+                    None,
                     None,
                     None,
                     0.0,
@@ -2081,6 +2090,7 @@ mod tests {
                 verdict,
                 8,
                 Some(2.0),
+                Some([0.0, 10.0]),
                 Some(clearance),
                 0.5,
                 &joints,
@@ -2110,6 +2120,7 @@ mod tests {
             Judged::Pass,
             8,
             Some(2.0),
+            Some([0.0, 10.0]),
             Some(1.25),
             0.5,
             &joints,
