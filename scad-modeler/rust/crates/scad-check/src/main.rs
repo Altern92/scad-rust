@@ -73,7 +73,7 @@ struct Cli {
     result_json: Option<PathBuf>,
 }
 
-const RESULT_SCHEMA_VERSION: &str = "0.1";
+const RESULT_SCHEMA_VERSION: &str = "0.2";
 
 #[derive(Debug, Subcommand)]
 enum Command {
