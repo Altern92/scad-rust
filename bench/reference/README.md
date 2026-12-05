@@ -55,3 +55,28 @@ Not expressible: a hole that is too close to the edge but does not break out (li
 and the required edge distance). validate has no edge-distance check; only the breakout is caught,
 through the through-hole count.
 
+### enclosure (`enclosure/`)
+
+Base 68 × 48 × 22 mm (wall 2, floor 2, 2 mm gap round a 60 × 40 × 1.6 board), four Ø6 standoffs
+5 mm high with Ø2.5 × 4 mm pilot holes under the board's Ø3.2 holes (3.5 mm from each board
+corner), a 20 × 15 × 10 mm component on the board, a lid with a 1.5 mm locating lip 0.2 mm inside
+the walls. `relations.json` declares two board holes coaxial with their standoffs;
+`attachments.json` declares the board screw at 1.6 mm from the standoff axis with
+`min_material_mm` 1.5. `$fn = 48`.
+Watched: render, connectivity, plan, joints, behavior, attachment, collisions, relations,
+dimensions, features, topology, sensitivity.
+
+| Case | Change | Target check | Expected verdicts (others PASS) | Reference value | Formula |
+|---|---|---|---|---|---|
+| `ok` | none | - | all PASS | base x 68.000; coaxial offset 0; ring 14/18; component to lid 3.4 mm | 60 + 2·2 + 2·2; same hole list; ring count below; 22 − (2 + 5 + 1.6 + 10) |
+| `lid_lip_interferes` | `lip_gap` 0.2 → −0.3 (sign flipped) | collisions | collisions FAIL, behavior FAIL, assembly_sequence INCONCLUSIVE | penetration 0.300 mm; overlap 97.74 mm³ | −`lip_gap`; (64.6·44.6 − 64·44)·1.5 |
+| `standoff_misses_hole` | standoffs 0.5 mm off in x | relations | relations FAIL, attachment FAIL | coaxial offset 0.500 mm | 0.5; the screw point is then 1.1 mm from the axis, inside the Ø2.5 pilot (air) |
+| `connector_hits_lid` | `part_h` 10 → 14 | analytic_bounds | analytic_bounds, render, connectivity, behavior FAIL; attachment, collisions, relations INCONCLUSIVE; dimensions, features, topology, sensitivity SKIP | component to lid −0.6 mm | 22 − (2 + 5 + 1.6 + 14); the `params.scad` assert stops every render |
+| `standoff_wall_thin` | `standoff_d` 6 → 3.5 | attachment | attachment FAIL | wall 0.5 mm; ring 6/18 | (3.5 − 2.5)/2; ring count below |
+
+Ring count: the attachment check samples 6 points at r = `min_material_mm`/2 = 0.75 mm round the
+point in each of the XY, XZ and YZ planes; a sample is solid when its distance from the standoff
+axis lies between the pilot radius 1.25 and the standoff radius. For the point 1.6 mm from the
+axis that gives 5 + 3 + 6 = 14 with radius 3 and 2 + 0 + 4 = 6 with radius 1.75 (`ring()` in
+`reference_values.py`); fewer than 9 is FAIL.
+

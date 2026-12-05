@@ -51,6 +51,22 @@ out += [("plate/corner_hole_breaks_edge", "corner_ligament", lig),
 out += [("plate/bolt_circle_wrong_pcd", "bolt_offset", (30 - 28) / 2),
         ("plate/plate_too_thin", "bbox_z", 3.0)]
 
+# --- enclosure (board 60 x 40 x 1.6, gap 2, wall 2, $fn = 48) ---
+inner = (60 + 2 * 2, 40 + 2 * 2)
+out += [("enclosure/ok", "base_bbox_x", inner[0] + 2 * 2),
+        ("enclosure/ok", "coax_offset", 0.0),
+        ("enclosure/ok", "component_to_lid", 22 - (2 + 5 + 1.6 + 10)),
+        ("enclosure/ok", "ring", ring(1.6, 0.75, 2.5 / 2, 6 / 2))]
+gap = -0.3                                                       # lip_gap with the sign flipped
+lip = (inner[0] - 2 * gap, inner[1] - 2 * gap)
+out += [("enclosure/lid_lip_interferes", "pen_depth", -gap),
+        ("enclosure/lid_lip_interferes", "overlap", (lip[0] * lip[1] - inner[0] * inner[1]) * 1.5),
+        ("enclosure/standoff_misses_hole", "coax_offset", 0.5),
+        ("enclosure/standoff_misses_hole", "screw_point_to_axis", 1.6 - 0.5),  # < pilot radius 1.25: in the hole
+        ("enclosure/connector_hits_lid", "component_to_lid", 22 - (2 + 5 + 1.6 + 14)),
+        ("enclosure/standoff_wall_thin", "standoff_wall", (3.5 - 2.5) / 2),
+        ("enclosure/standoff_wall_thin", "ring", ring(1.6, 0.75, 2.5 / 2, 3.5 / 2))]
+
 
 assert fragments(2.5, fa=2, fs=0.3) == 53 and ring(5, 0.75, 0, 10) == 18 and ring(5, 0.75, 9, 10) == 0  # self-check
 for case, key, value in out:

@@ -1,0 +1,3 @@
+{"contacts":[
+ {"pair":["base","board"],"joint_type":"resting","expected_interference_mm":[0.0,0.05],"multi_region_ok":true,"derivation":"board rests on the four standoff tops"},
+ {"pair":["base","lid"],"joint_type":"resting","expected_interference_mm":[0.0,0.05],"multi_region_ok":true,"derivation":"lid rests on the wall tops, lip inside with 0.2 mm gap"}]}
