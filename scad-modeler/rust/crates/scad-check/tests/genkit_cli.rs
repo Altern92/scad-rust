@@ -212,3 +212,43 @@ fn genkit_emits_a_portable_box_with_lid_composite_and_bundles_nested_kit_files()
         "relative kit include must survive relocation: {include_path}"
     );
 }
+
+#[test]
+fn genkit_bad_input_is_exit_4_without_panic_and_writes_nothing() {
+    let stamp = scad_core::unique_suffix();
+    let scratch =
+        Scratch(env::temp_dir().join(format!("scad-genkit-bad-{}-{stamp}", std::process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    let project = scratch.0.join("project");
+    for (name, body) in [
+        ("array", r"[1, 2]"),
+        (
+            "nan",
+            r#"{"version":1,"kind":"plate","params":{"w":NaN,"d":16,"t":4}}"#,
+        ),
+        ("kind_number", r#"{"version":1,"kind":7,"params":{}}"#),
+        (
+            "kind_unknown",
+            r#"{"version":1,"kind":"gearbox","params":{}}"#,
+        ),
+        // lip 40 mm into a 30 mm box with a 2.4 mm floor: rejected before any file is written
+        (
+            "deep_lip",
+            r#"{"version":1,"kind":"box_with_lid","params":{"w":80,"d":60,"h":30,"lip":40},"source":{"brief":"lip test","date":"2026-12-04"}}"#,
+        ),
+    ] {
+        let requirements = scratch.0.join(format!("{name}.json"));
+        fs::write(&requirements, body).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .arg("emit-part")
+            .arg(&requirements)
+            .arg("--output")
+            .arg(project.join("assembly.scad"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(4), "{name}: {stderr}");
+        assert!(!stderr.contains("panicked"), "{name}: {stderr}");
+        assert!(!project.exists(), "{name}: wrote output before rejecting");
+    }
+}

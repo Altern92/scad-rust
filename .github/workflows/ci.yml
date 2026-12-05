@@ -100,6 +100,8 @@ jobs:
         run: cargo test --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml
       - name: Check CLI release build
         run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check && bash scripts/check-links.sh scad-modeler/rust/target/release/scad-check
+      - name: Install from the checkout ships tracked files only
+        run: bash scripts/test_install.sh
       - name: Run shell fixture suite
         env:
           SCAD_TEST_REQUIRE_TOOLS: "1"

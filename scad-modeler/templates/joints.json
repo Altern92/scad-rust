@@ -28,7 +28,7 @@
 
   "motion": [
     {
-      "_comment": "'ratio' is this part's motion per unit of the sweep parameter. Meshing external gears turn OPPOSITE ways, so one ratio is negative -- getting that sign wrong is the easy mistake and produces a sweep that proves nothing. Give 'teeth' on every revolute driver and the sweep collapses to one tooth pitch; omit it to force the full range.",
+      "_comment": "'ratio' is this part's motion per unit of the sweep parameter. Meshing external gears turn OPPOSITE ways, so one ratio is negative -- getting that sign wrong is the easy mistake and produces a sweep that proves nothing. Give 'teeth' on every revolute driver and the sweep collapses to one tooth pitch, but only when no clearance is required: a positive min_clearance_mm (here 0.3, or a pair's own) always sweeps the full range, because the 0.1 mm symmetry test cannot see a smaller bump. Omit 'teeth' to force the full range.",
       "id": "gear_train",
       "drivers": [
         {"part": "gear_1", "type": "revolute",
