@@ -196,6 +196,12 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The limit keys a project's declarations produce (tests compare them with model IDs).
+#[cfg(test)]
+pub(crate) fn inventory_keys(project: &Path) -> Result<Vec<String>, String> {
+    inventory(project).map(|result| result.limits.keys().cloned().collect())
+}
+
 fn inventory(project: &Path) -> Result<InventoryResult, String> {
     let mut out = InventoryResult::default();
     let b = load(project, "behavior.json")?.unwrap_or_else(|| json!({}));
@@ -294,7 +300,7 @@ fn inventory(project: &Path) -> Result<InventoryResult, String> {
 
     let loads = load(project, "loads.json")?.unwrap_or(Value::Null);
     for c in rows(&loads, "cases") {
-        let k = format!("loads.json cases[{}]", get_str(c, "name"));
+        let k = crate::model::case_key("loads.json", c);
         let source = get(c, "source").and_then(Value::as_str).unwrap_or("");
         put(
             &mut out.limits,
@@ -400,7 +406,7 @@ fn inventory(project: &Path) -> Result<InventoryResult, String> {
     }
     let joints = load(project, "joints.json")?.unwrap_or_else(|| json!({}));
     for m in rows(&joints, "motion") {
-        let k = format!("joints.json motion[{}]", get_str(m, "id"));
+        let k = crate::model::motion_key(m);
         put(
             &mut out.limits,
             &mut out.questions,
@@ -481,12 +487,8 @@ fn inventory(project: &Path) -> Result<InventoryResult, String> {
                 &mut out.limits,
                 &mut out.questions,
                 format!(
-                    "joints.json contacts[{}].min_clearance_mm",
-                    rows(c, "pair")
-                        .iter()
-                        .map(|v| v.as_str().unwrap_or(""))
-                        .collect::<Vec<_>>()
-                        .join("|")
+                    "{}.min_clearance_mm",
+                    crate::model::contact_key(rows(c, "pair"))
                 ),
                 Some(min),
                 None,
@@ -499,16 +501,12 @@ fn inventory(project: &Path) -> Result<InventoryResult, String> {
             .filter(|a| a.len() == 2)
             .cloned()
             .unwrap_or_else(|| vec![json!(0.0), json!(0.0)]);
-        let pk = rows(c, "pair")
-            .iter()
-            .map(|v| v.as_str().unwrap_or(""))
-            .collect::<Vec<_>>()
-            .join("|");
+        let pk = crate::model::contact_key(rows(c, "pair"));
         for (idx, suffix, dir) in [(0, "lo", "min"), (1, "hi", "max")] {
             put(
                 &mut out.limits,
                 &mut out.questions,
-                format!("joints.json contacts[{pk}].expected_interference_mm[{suffix}]"),
+                format!("{pk}.expected_interference_mm[{suffix}]"),
                 range.get(idx),
                 None,
                 dir,

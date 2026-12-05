@@ -78,6 +78,32 @@ fn rows<'a>(value: &'a Value, key: &str) -> &'a [Value] {
         .map_or(&[], Vec::as_slice)
 }
 
+/// Shared declaration keys: check_limits writes these into limits.lock and the model uses them
+/// as IDs, so both must stay byte-identical. A missing or non-string name prints as `None`.
+fn name_or_none(entry: &Value, key: &str) -> String {
+    entry
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("None")
+        .to_owned()
+}
+
+/// `joints.json contacts[a|b]` (non-string names print empty).
+pub fn contact_key(pair: &[Value]) -> String {
+    let names: Vec<&str> = pair.iter().map(|v| v.as_str().unwrap_or("")).collect();
+    format!("joints.json contacts[{}]", names.join("|"))
+}
+
+/// `joints.json motion[id]`.
+pub fn motion_key(motion: &Value) -> String {
+    format!("joints.json motion[{}]", name_or_none(motion, "id"))
+}
+
+/// `<file> cases[name]`, e.g. `loads.json cases[c1]`.
+pub fn case_key(file: &str, case: &Value) -> String {
+    format!("{file} cases[{}]", name_or_none(case, "name"))
+}
+
 fn text(value: &Value) -> String {
     value
         .as_str()
@@ -90,15 +116,14 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
     let mut model = instances(project, positioned);
     let joints = declaration(project, "joints.json")?;
     for contact in rows(&joints, "contacts") {
-        let Some([a, b]) = contact
-            .get("pair")
-            .and_then(Value::as_array)
-            .and_then(|pair| <&[Value; 2]>::try_from(pair.as_slice()).ok())
-        else {
+        let Some(pair) = contact.get("pair").and_then(Value::as_array) else {
             continue;
         };
+        let Ok([a, b]) = <&[Value; 2]>::try_from(pair.as_slice()) else {
+            continue;
+        };
+        let id = contact_key(pair);
         let (a, b) = (text(a), text(b));
-        let id = format!("joints.json contacts[{a}|{b}]");
         model.check_name(id.clone(), &a);
         model.check_name(id.clone(), &b);
         model.joints.push(Joint {
@@ -111,10 +136,7 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
     }
     if joints.is_object() {
         for motion in rows(&joints, "motion") {
-            let id = format!(
-                "joints.json motion[{}]",
-                motion.get("id").map_or_else(String::new, text)
-            );
+            let id = motion_key(motion);
             model.scenarios.push(Scenario {
                 id: ScenarioId(id),
                 kind: ScenarioKind::Motion,
@@ -142,8 +164,7 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
     ] {
         let loads = declaration(project, file)?;
         for case in rows(&loads, "cases") {
-            let name = case.get("name").map_or_else(String::new, text);
-            let id = format!("{file} cases[{name}]");
+            let id = case_key(file, case);
             if let Some(part) = case.get("part").and_then(Value::as_str) {
                 model.check_name(format!("{id}.part"), part);
             }
@@ -254,6 +275,40 @@ mod tests {
         assert_eq!(m.bodies.len(), 2);
         assert_eq!(m.bodies[1].instances, vec![InstanceId("lid".into())]);
         assert!(m.dangling.is_empty(), "{:?}", m.dangling);
+    }
+
+    #[test]
+    fn model_ids_are_the_check_limits_keys() {
+        let mut files = GENKIT.to_vec();
+        files.push((
+            "joints.json",
+            r#"{"contacts":[{"pair":["box","lid"],"min_clearance_mm":0.1}],"motion":[{"id":"hinge","min_clearance_mm":0.2}]}"#,
+        ));
+        files.push((
+            "loads.json",
+            r#"{"cases":[{"name":"c1","part":"box","safety":2}]}"#,
+        ));
+        let p = project(&files);
+        let m = import(&p.0, None).unwrap();
+        let mut ids: Vec<String> = m.joints.iter().map(|j| j.id.0.clone()).collect();
+        ids.extend(m.scenarios.iter().map(|s| s.id.0.clone()));
+        let limits = crate::check_limits::inventory_keys(&p.0).unwrap();
+        for id in &ids {
+            assert!(
+                limits.iter().any(|k| k.starts_with(&format!("{id}."))),
+                "{id} not in {limits:?}"
+            );
+        }
+        assert_eq!(ids.len(), 3);
+        // Golden: the limits.lock key spellings from before the shared key functions (AC-8).
+        for key in [
+            "joints.json contacts[box|lid].min_clearance_mm",
+            "joints.json contacts[box|lid].expected_interference_mm[lo]",
+            "joints.json motion[hinge].min_clearance_mm",
+            "loads.json cases[c1].safety",
+        ] {
+            assert!(limits.iter().any(|k| k == key), "{key} not in {limits:?}");
+        }
     }
 
     #[test]
