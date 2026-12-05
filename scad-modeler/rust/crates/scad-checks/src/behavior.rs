@@ -1,5 +1,6 @@
 //! Assembly behavior gate: render the declared pose grid and check holding,
 //! clearance, ground support, stops, and joint mobility.
+use scad_core::model::Model;
 use scad_core::{Outcome, Verdict, num};
 use scad_mesh::{
     Containment, Mesh, Metrics, Point, boolean, load,
@@ -1217,6 +1218,7 @@ fn loose_pieces(
 fn run_inner(
     project: &Path,
     behavior_file: &Path,
+    model: &Model,
     extra: &[(String, String)],
 ) -> Result<Outcome, Outcome> {
     let bp = if behavior_file.is_absolute() {
@@ -1231,6 +1233,17 @@ fn run_inner(
         .ok_or_else(|| usage("behavior bodies missing"))?;
     let joints = arr(d.get("joints"));
     let names: Vec<String> = bodies.keys().cloned().collect();
+    for spec in bodies.values() {
+        for render in arr(spec.get("render")) {
+            let part = s(render, "PART").trim_matches('"');
+            if !part.is_empty()
+                && s(render, "MODE").trim_matches('"') != "assembly"
+                && let Err(error) = crate::model::resolve_part_or_name(model, part)
+            {
+                return Err(usage(format!("{}: {error}", bp.display())));
+            }
+        }
+    }
     let ground = d.get("ground").filter(|x| !x.is_null());
     let clearance = d.get("clearance").unwrap_or(&Value::Null);
     let default_clear = num(clearance.get("default"), 0.0);
@@ -2243,9 +2256,10 @@ fn run_inner(
 pub fn run(
     project_dir: &Path,
     behavior_file: &Path,
+    model: &Model,
     extra_defines: &[(String, String)],
 ) -> Outcome {
-    run_inner(project_dir, behavior_file, extra_defines).unwrap_or_else(|e| e)
+    run_inner(project_dir, behavior_file, model, extra_defines).unwrap_or_else(|e| e)
 }
 
 #[cfg(test)]
@@ -2255,6 +2269,38 @@ mod behavior_declaration_tests {
     use scad_mesh::{Mesh, boolean};
     use sha2::{Digest, Sha256};
     use std::{collections::BTreeSet, env, fs, path::PathBuf};
+
+    #[test]
+    fn behavior_render_names_reject_ambiguous_parts_and_exact_names_resolve() {
+        let root = env::temp_dir().join(format!("behavior-name-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("behavior.json");
+        let model = scad_core::model::Model {
+            parts: ["Arm", "arm"]
+                .into_iter()
+                .map(|name| scad_core::model::Part {
+                    id: scad_core::model::PartId(name.into()),
+                    scad: root.join(format!("{name}.scad")),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        fs::write(&file, r#"{"bodies":{"body":{"render":[{"PART":"ARM"}]}}}"#).unwrap();
+        let ambiguous = super::run(&root, &file, &model, &[]);
+        assert!(
+            matches!(ambiguous.verdict, Verdict::Usage(_)),
+            "{ambiguous:?}"
+        );
+        assert!(ambiguous.stderr_lines.join("\n").contains("ambiguous"));
+
+        fs::write(&file, r#"{"bodies":{"body":{"render":[{"PART":"arm"}]}}}"#).unwrap();
+        let exact = super::run(&root, &file, &model, &[]);
+        assert!(
+            !exact.stderr_lines.join("\n").contains("ambiguous"),
+            "{exact:?}"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
 
     fn temp_file(json: &str) -> PathBuf {
         let stamp = scad_core::unique_suffix();

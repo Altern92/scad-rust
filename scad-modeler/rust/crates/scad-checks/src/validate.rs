@@ -63,6 +63,7 @@ impl Status {
 
 struct Validation<'a> {
     project: &'a Path,
+    model: scad_core::model::Model,
     build: PathBuf,
     openscad: OsString,
     backend: String,
@@ -901,7 +902,7 @@ impl Validation<'_> {
         if behavior.is_file() {
             self.check(
                 "behavior",
-                crate::behavior::run(project, &behavior, &[]),
+                crate::behavior::run(project, &behavior, &self.model, &[]),
                 Status::Inconclusive,
             );
         } else if project.join("assembly.scad").is_file() && printable >= 2 {
@@ -991,6 +992,7 @@ impl Validation<'_> {
                     &project.join("drawing.json"),
                     &self.build,
                     stls,
+                    &self.model,
                 ),
                 Status::Inconclusive,
             );
@@ -1002,6 +1004,7 @@ impl Validation<'_> {
                     project,
                     &self.build,
                     &project.join("dynamics.json"),
+                    &self.model,
                     Some(stls),
                 ),
                 Status::Inconclusive,
@@ -2208,6 +2211,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         .unwrap_or(Value::Null);
     let mut run = Validation {
         project: &project,
+        model: crate::model::instances(&project, None),
         build,
         openscad: openscad.clone(),
         backend: env_string("BACKEND", "Manifold"),

@@ -10,6 +10,11 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+thread_local! {
+    static BUILD_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn files(dir: &Path, extension: &str) -> Vec<PathBuf> {
     let mut files: Vec<_> = fs::read_dir(dir)
         .into_iter()
@@ -34,6 +39,8 @@ fn stem(path: &Path) -> String {
 /// Parts (`parts/*.scad`) and instances: the given positioned STL paths (used as they are),
 /// else `build/positioned/*.stl`. No declaration is read, so this cannot fail.
 pub fn instances(project: &Path, positioned: Option<&[PathBuf]>) -> Model {
+    #[cfg(test)]
+    BUILD_COUNT.with(|count| count.set(count.get() + 1));
     let mut model = Model {
         parts: files(&project.join("parts"), "scad")
             .into_iter()
@@ -58,6 +65,63 @@ pub fn instances(project: &Path, positioned: Option<&[PathBuf]>) -> Model {
         });
     }
     model
+}
+
+/// Use the shared model for ambiguity detection when it knows a part, while preserving
+/// checker-specific legacy lookup for names outside the model's assembly inventory.
+pub(crate) fn resolve_part_or_name(
+    model: &Model,
+    name: &str,
+) -> Result<String, scad_core::model::ResolveError> {
+    match model.resolve_part(name) {
+        Ok(part) => Ok(part.id.0.clone()),
+        Err(scad_core::model::ResolveError::Missing(_)) => Ok(name.to_owned()),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reset_build_count() {
+    BUILD_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn build_count() -> usize {
+    BUILD_COUNT.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+mod build_count_tests {
+    use super::*;
+
+    #[test]
+    fn one_model_build_is_shared_without_checker_rebuilds() {
+        let root = std::env::temp_dir().join(format!("model-once-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("parts")).unwrap();
+        fs::write(root.join("parts/Arm.scad"), "cube(1);").unwrap();
+        reset_build_count();
+        let model = instances(&root, None);
+        assert_eq!(build_count(), 1);
+        assert_eq!(model.resolve_part("Arm").unwrap().id.0, "Arm");
+        let _ = crate::behavior::run(&root, Path::new("missing-behavior.json"), &model, &[]);
+        let _ = crate::drawing::run_with_artifacts(
+            &root,
+            Path::new("drawing.json"),
+            &root.join("build"),
+            &[],
+            &model,
+        );
+        let _ = crate::dynamics::run_with_artifacts(
+            &root,
+            Path::new("build"),
+            Path::new("dynamics.json"),
+            &model,
+            None,
+        );
+        assert_eq!(build_count(), 1);
+        let _ = fs::remove_dir_all(root);
+    }
 }
 
 fn declaration(project: &Path, name: &str) -> Result<Value, String> {
