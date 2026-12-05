@@ -131,6 +131,8 @@ validacijai", "scad-rust plano auditas 2026-12-03", "Repozitorijos funkcionalumo
 
 ## Literature (title and abstract checked against the PDF, 2026-12-05)
 
+Full review with themes, verification marks and a reference list: [`docs/literature-review.md`](docs/literature-review.md).
+
 - Singh, Dubey, Amador Herrera — *CADEngBench: It Looks Like CAD, but Does It Work?* arXiv 2608.09296 (2026).
   300 parametric parts / 600 tasks with B-rep validity, DFM, parameter perturbation, functional edits and CalculiX FEA;
   150 assembly pairs with joint grounding and kinematics.
