@@ -1293,29 +1293,14 @@ fn render(
     __rewrite_preflight: bool,
 ) -> io::Result<(Rendered, String)> {
     let cache_enabled = env::var("SCAD_NO_CACHE").as_deref() != Ok("1");
-    let cache_file = dest
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join(".cache")
-        .join(dest.file_name().unwrap_or_default());
+    let cache_file = render_record(dest);
     let cache_key = render_cache_key(project, source, backend, defines);
     if cache_enabled
         && let Some(key) = cache_key.as_deref()
-        && let Ok(saved) = fs::read_to_string(&cache_file)
+        && render_record_matches(&cache_file, key, dest)
     {
-        let mut lines = saved.lines();
-        if lines.next() == Some(key)
-            && fs::read(dest).ok().is_some_and(|bytes| {
-                let digest = format!("{:x}", Sha256::digest(bytes));
-                lines.next() == Some(digest.as_str())
-            })
-        {
-            let saved_log =
-                fs::read_to_string(cache_file.with_extension("log")).unwrap_or_default();
-            if fs::metadata(dest).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
-                return Ok((Rendered::Geometry, format!("\u{0}CACHE_HIT\n{saved_log}")));
-            }
-        }
+        let saved_log = fs::read_to_string(cache_file.with_extension("log")).unwrap_or_default();
+        return Ok((Rendered::Geometry, format!("\u{0}CACHE_HIT\n{saved_log}")));
     }
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
@@ -1359,16 +1344,11 @@ fn render(
             let _ = fs::remove_file(&staged);
             return Err(error);
         }
-        if cache_enabled && let Some(key) = cache_key {
-            if let Some(parent) = cache_file.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Ok(bytes) = fs::read(dest) {
-                let record = format!("{key}\n{:x}\n", Sha256::digest(bytes));
-                if fs::write(&cache_file, record).is_ok() {
-                    let _ = fs::write(cache_file.with_extension("log"), &log);
-                }
-            }
+        if cache_enabled
+            && let Some(key) = cache_key
+            && write_render_record(&cache_file, &key, dest)
+        {
+            let _ = fs::write(cache_file.with_extension("log"), &log);
         }
         return Ok((Rendered::Geometry, log));
     }
@@ -1386,7 +1366,37 @@ fn render(
 /// match missed dependencies. A match in a comment that names no file only turns caching off.
 const SCAD_DEPENDENCY: &str = r"\b(?:include|use)\s*<([^>]+)>";
 
-fn render_cache_key(
+/// Render cache record of `dest`: `.cache/<file name>` beside it, holding the cache key and the
+/// SHA-256 of the mesh, so a replaced or truncated mesh is never reused.
+pub(crate) fn render_record(dest: &Path) -> PathBuf {
+    dest.parent()
+        .unwrap_or(Path::new("."))
+        .join(".cache")
+        .join(dest.file_name().unwrap_or_default())
+}
+
+pub(crate) fn render_record_matches(record: &Path, key: &str, dest: &Path) -> bool {
+    let Ok(saved) = fs::read_to_string(record) else {
+        return false;
+    };
+    let mut lines = saved.lines();
+    lines.next() == Some(key)
+        && fs::read(dest).is_ok_and(|bytes| {
+            !bytes.is_empty()
+                && lines.next() == Some(format!("{:x}", Sha256::digest(bytes)).as_str())
+        })
+}
+
+pub(crate) fn write_render_record(record: &Path, key: &str, dest: &Path) -> bool {
+    if let Some(parent) = record.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::read(dest).is_ok_and(|bytes| {
+        fs::write(record, format!("{key}\n{:x}\n", Sha256::digest(bytes))).is_ok()
+    })
+}
+
+pub(crate) fn render_cache_key(
     project: &Path,
     source: &Path,
     backend: &str,
@@ -1410,8 +1420,17 @@ fn openscad_identity() -> Option<&'static [u8]> {
             )
             .ok()
             .filter(|output| output.status.success())?;
-            let binary = fs::canonicalize(&exe).and_then(fs::read).unwrap_or_default();
-            Some([version.stdout, version.stderr, Sha256::digest(binary).to_vec()].concat())
+            let binary = fs::canonicalize(&exe)
+                .and_then(fs::read)
+                .unwrap_or_default();
+            Some(
+                [
+                    version.stdout,
+                    version.stderr,
+                    Sha256::digest(binary).to_vec(),
+                ]
+                .concat(),
+            )
         })
         .as_deref()
 }
