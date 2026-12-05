@@ -5,8 +5,8 @@ This file is the single list of open work. Each item is closed in the commit tha
 **Direction (replanned 2026-12-05).** scad-rust is an evidence engine for engineering designs, not a CAD editor. The
 order is: make the existing verdicts hard to fool (v1.0.x), give every check one shared model of parts, requirements
 and evidence (v1.1), make that usable by AI agents and CI (v1.2), then add new physics and standards on top
-(v1.3 and later). A version starts only when the one before it has its gate items closed; ideas under v2.0 are not
-commitments.
+(v1.3 and later). A version starts only when the one before it has its gate items closed. This file holds only
+concrete, finishable work up to v1.2; the longer direction (v1.3+, ideas, entry gates) is in `VISION.md`.
 
 ## 0. Ground rules
 
@@ -73,8 +73,8 @@ commitments.
 
 ## 3. v1.0.x — make the existing verdicts hard to fool
 
-Gate to leave v1.0.x: the three "hardening" items below are closed and the planted-defect benchmark still gives
-35/35 recall and 0/9 false alarms.
+Gate to leave v1.0.x: the "hardening" items below are closed and the planted-defect benchmark catches every planted
+defect with no false alarm on the clean controls.
 
 - [x] **A/B instrument** (PR #8, 2026-12-05) — `bench/ab_compare.sh --a BIN --b BIN PROJECT...` diffs normalised
   `CHECK_RESULT` lines and exit codes (0 same, 3 differ, 2 not run, 4 usage); fixture `ab_compare` with a negative
@@ -99,20 +99,27 @@ Gate to leave v1.0.x: the three "hardening" items below are closed and the plant
 
 **Hardening (gate items):**
 
-- [ ] **H1 Validated numbers at the input boundary** — one parser layer (`FiniteF64`, `PositiveF64`, `NonNegF64`,
-  `Angle0To90` or equivalent) used by every JSON/CLI reader, instead of the per-checker `NaN` guards added in the
-  adversarial review. Done when: `grep` finds no raw `as_f64()` on user input outside that layer; the leftover metal
-  fields (`kd`, `tau_*`, `load_min_N`, `reliability`) are covered; one fixture per reader feeds `NaN`, `inf`, a negative
-  and a wrong JSON type and gets exit 4.
+- [ ] **H1 Validated numbers at the input boundary** — one parser layer used by every JSON/CLI reader, instead of the
+  per-checker `NaN` guards added in the adversarial review. Two steps kept apart: *syntactic* (a finite number of the
+  right JSON type) for every field, then *physical* range per field (`PositiveF64` for a diameter, `Angle0To90` for an
+  overhang; a signed offset or position may be negative). Done when: `grep` finds no raw `as_f64()` on user input
+  outside that layer; the leftover metal fields (`kd`, `tau_*`, `load_min_N`, `reliability`) are covered; one fixture
+  per reader feeds `NaN`, `inf`, a wrong JSON type and an out-of-range value and gets exit 4, and a valid negative
+  offset still passes.
 - [ ] **H2 Property and fuzz tests** — `proptest` (stable Rust) on the parsers and the geometry entry points
   (STL reader, `limits.lock`, `joints.json`, motion paths): no panic, no exit 1, no PASS on non-finite input.
   `cargo-fuzz` needs nightly, so it runs as an optional local or scheduled job, not in the merge gate.
 - [ ] **H3 Cache and dependency attacks** — tests that the render/verdict cache cannot serve a stale PASS:
   edited `use<>` chain, swapped library under the same path, changed `-D` value, changed OpenSCAD binary, clock skew,
   truncated cache entry. Each attack ends in a cache miss or exit 2/5, never a reused PASS.
+- [ ] **H4 False-PASS mutants are mandatory** — among the R2 survivors, every mutant that can turn a FAIL into a PASS
+  (verdict comparisons, limits, early returns in collisions, motion-sweep, fasteners, printability drain, check-limits)
+  is killed by a test or written down as equivalent with a reason. The other survivors stay optional (below).
+- [ ] **Benchmark grows** — every confirmed false PASS (adversarial review, user incident) becomes a planted defect in
+  `bench/`; the gate is "all planted defects caught, no false alarm on the clean controls", not a fixed 35/35.
 - [ ] **Open from the adversarial review** — a cavity behind a neck narrower than 3.5 mm (closed T-slot, captive
   pocket) is now flagged: calibrate on real parts; motion-sweep declared contacts do not apply the 25 % swallowed-part
-  rule (moved to v1.3, M5).
+  rule (moved to `VISION.md`, v1.3).
 
 **Optional (only if time is left before v1.1):**
 
@@ -132,12 +139,18 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   Instance, Feature, Material, Joint, LoadCase, Requirement and Evidence. Fasteners, strength, relations and collisions
   use the same part list; same bbox but different geometry told apart by symmetric-difference volume. The existing
   JSON declarations (`joints.json`, `limits.lock`, `attachments.json`, `behavior.json`, load files) are imported into
-  it; their formats do not change in this step. No new physics here.
+  it; their formats do not change in this step. No new physics here. Load cases are modelled as a general `Scenario`
+  (operating state: loads, temperature, motion range, assembly/maintenance state) so later checks need no new type.
+- [ ] **Reference projects** (start now, grow with every version) — in `bench/reference/`: the existing
+  `examples/gear_reduction` plus a parametric plate and an electronics enclosure with lid, each with a correct version,
+  deliberately broken variants, independently computed reference values and the expected verdict per check. Every
+  later feature adds or extends a reference project; a separate repository only if size demands it.
 - [ ] **Units in types** — `Length`, `Angle`, `Force`, `Stress`, ... as newtypes at the model boundary, introduced
   checker by checker while P65 touches them; mm and N stay the stored units.
 - [ ] **P64 Measurement uncertainty (was: mesh-resolution interval)** — every measured value carries an interval
   (facet error from `$fn`, voxel pitch, sampling step). An interval that straddles the limit gives exit 5 and names what
-  would resolve it (the `$fn`, pitch or step needed).
+  would resolve it (the `$fn`, pitch or step needed). Each interval is marked *proven bound* (e.g. chord error of a
+  known `$fn`) or *empirical estimate*; only a proven bound may support a PASS close to a limit.
 - [ ] **P66 Validation Record v2** — per result: checker version, input geometry hash, OpenSCAD version, `libs.lock`
   hash, environment, measured value with its uncertainty, limit, verdict. A missing hash is an error. Schema
   documented and versioned.
@@ -159,11 +172,17 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   with a schema file and a compatibility test; `CHECK_RESULT` lines stay for humans.
 - [ ] **MCP interface** — `scad-check mcp` over stdio with JSON schemas for validate, measure, emit-part, check-rules,
   coverage; returns the result schema above, no free-text parsing.
+- [ ] **Parametric diagnostics** — a FAIL in the result schema names the parameter that controls it, its allowed range
+  and the parts that depend on it (from `check_sensitivity` and the P65 model). This is the input a later automatic
+  repair needs (`VISION.md`, v1.3).
 - [ ] **Sandboxed validator** (was: Docker validator) — test-only image with scad-check, OpenSCAD, pinned BOSL2, Gmsh;
-  no network, CPU/RAM/process limits, read-only file system. Its receipts are the independent proof the release gate
-  can require.
-- [ ] **Incremental validation** — a dependency graph from inputs (files, `-D` values, libraries) to checks, so a change
-  reruns only what depends on it; correctness is checked against a full run (A/B instrument).
+  no network, CPU/RAM/process limits, read-only inputs and tools with one isolated writable scratch directory. The
+  signing key lives only inside the validator and is never readable by the agent; the trust chain (who holds the key,
+  how a receipt is checked) is documented. Its receipts are the independent proof the release gate can require.
+- [ ] **Incremental validation with geometric diff** — `scad-check diff A B`: added/removed material, changed holes,
+  mass, inertia and part positions between two versions; a dependency graph from inputs (files, `-D` values,
+  libraries, diff) to checks, so a change reruns only what depends on it; correctness is checked against a full run
+  (A/B instrument).
 - [ ] **Stable CLI/API** — commands, exit codes and the result schema frozen under semver; breaking changes only in a
   major version.
 - [ ] **R10 CI time** — check that `rust-cache` hits; measure how much of the compile is Manifold.
@@ -172,71 +191,6 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   FAIL/INCONCLUSIVE, never PASS.
 - [ ] **P68 Short path for one part** — measure first (median 37 commands / 17 min per part), then a short
   `SKILL.md` router with a reading budget and a CI test that every command it names exists in `scad-check --help`.
-
-## 6. v1.3 — mechanisms
-
-- [ ] **M1 Continuous collision detection** — time of impact by conservative advancement between sweep samples
-  (`parry3d` is already a dependency of `scad-mesh`; FCL as a reference for test cases). When a collision cannot be
-  excluded between samples the verdict is INCONCLUSIVE, not PASS.
-- [ ] **M2 Kinematic graph** — joints with degrees of freedom, closed loops detected, under/over-constrained
-  assemblies reported.
-- [ ] **M3 Assembly path** — can each part reach its place along a declared or searched path without collision.
-- [ ] **M4 Tool access** — screwdriver/hex key/wrench envelope reaches each fastener.
-- [ ] **M5 Swallowed declared contacts** — motion-sweep applies the 25 % swallowed-part rule to declared contacts, as
-  `collisions` already does.
-
-## 7. v1.4 — physics with evidence
-
-- [ ] **Materials database** — every value with a cited source and an uncertainty; no value without a source (the
-  P31 rule). Printed parts get orthotropic values.
-- [ ] **Load cases and combinations** — named load cases from the model; combinations checked, worst case reported.
-- [ ] **FEA verification** — analytic benchmarks (beam, plate with hole, pressure vessel) in CI; a FEA result requires
-  a mesh-convergence series (decreasing mesh sizes), otherwise exit 5. Verification, convergence and validation are
-  reported as separate items.
-- [ ] **External solver adapters** — CalculiX first, behind the same result schema; missing solver = exit 2.
-- [ ] **Orthotropic FEA for printed parts** — after the materials database.
-
-## 8. v1.5 — standards and exchange
-
-- [ ] **STEP AP242 with PMI** — read tolerances and annotations; export a smooth B-rep through OCCT (the "STEP export"
-  idea from Later).
-- [ ] **GD&T checks** on the PMI read above.
-- [ ] **NIST test models** as a benchmark for STEP/PMI reading.
-
-## 9. v1.6 — manufacturing
-
-- [ ] **Manufacturing profiles** — fdm/sla/sls/CNC rule sets as data, versioned.
-- [ ] **Slicer and G-code gate** — slice with a pinned slicer and check the G-code (supports, bridges, first layer)
-  against the profile.
-- [ ] **3D diagnostic viewer** — reads the Validation Record and colours failing places; computes nothing itself.
-
-## 10. v2.0 — ideas, not commitments
-
-- Parametric optimisation over checked designs (search only among variants that pass the gate).
-- Distributed validation — only after measuring that single-machine runs are the bottleneck.
-- Metrology import (measured part vs model).
-- **P57** drawing parity rest; **P31** creep/relaxation once a cited data source exists.
-
-## 11. After v2.0 — ideas from the Obsidian vault (not commitments)
-
-Collected 2026-12-05 from the vault notes "scad-rust GPU CAE vizija", "Rust crate'ai 3D validacijai" and
-"scad-rust plano auditas 2026-12-03". Each idea has an entry gate; nothing starts before its gate is measured.
-
-| Idea | Entry gate |
-|---|---|
-| **SDF / voxel whole-part audit** (`scad-sdf`) — finds undeclared problems: thin walls, closed cavities, blocked channels, small gaps, unreachable faces. First on the CPU (`rayon`) | P65 done; at least 3 real incidents that declarations missed |
-| **Monte Carlo tolerances** on `check_stackup` — expected scrap rate, most sensitive dimensions | `check_stackup` has unit tests and a source of real deviation data exists |
-| **Printability 2.0** — search over many print orientations (supports, bridges, weak layers, material) | manufacturing profiles (v1.6) exist |
-| **Modal analysis** (`scad-modal`) — natural frequencies of motor mounts, robot arms, drives | FEA verification set (v1.4) green on Linux and macOS |
-| **Thermal** (`scad-thermal`) — temperature, thermal expansion, gap change in use | same as modal; a real project needs it |
-| **GPU compute backend** (`scad-compute` with `-cpu` reference, `-wgpu`, `-cuda`) — shared BVH and buffers for one validation session; GPU only as a conservative pre-filter, final verdict on the CPU in f64 | a CPU version of the check exists and takes > 10 s on a real model |
-| **Automatic repair** (`scad-repair`) — the agent applies fixes from structured FAIL hints | P83 hint fields stable; P68 shows the agent fixes ≥ 80 % of FAILs in ≤ 2 tries |
-| **Parametric diagnostics** — a FAIL names the parameter that controls it (`check_sensitivity`) | result schema (v1.2) stable |
-| **Component library** with source and reliability tag per part | P65 done; stable release |
-| **Reference project: parametric electronics enclosure with lid** — GenKit template + `examples/` project checked end to end (locked joints, FAIL tied to a parameter, export and report of the same version) | Validation Record v2 and P83 done |
-| **Published crates** — `scad-decl` (`// EXPECTED_*` parser), `mesh-invariants` (watertight, components, genus, volume), `scad-gates`; contribute to `mesh-repair` upstream instead of copying it. Acceptance criteria MI-01…MI-20 are in the vault note | stable API (v1.2); registry check that the niche is still empty |
-| **Viewer as a product** — the read-only viewer (v1.6) with licence, platforms and price | the viewer has real users; ownership of the Rust code clarified |
-| **CFD** (Lattice Boltzmann), **topology optimisation**, **parameter optimiser** | separate products; only for a concrete project with analytic benchmarks (see Not in scope) |
 
 ## Done
 
