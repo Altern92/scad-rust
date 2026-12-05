@@ -1,0 +1,13 @@
+# Volume of a cone (faceted: pyramid frustum). Copied from docs/formulas.md; not frozen.
+id = "MASS-005"
+equation = "V = 1/3 pi r^2 h (ideal cone); faceted cone(r1, r2, h[, n]) = h/3 (A1 + A2 + sqrt(A1 A2)), A_k = A(r_k, n), n from max(r1, r2)"
+source = "OpenStax, Calculus Volume 1 (Strang, Herman et al.), sec. 6.2 'Determining Volumes by Slicing', read online: Example 6.6 'Deriving the Formula for the Volume of a Pyramid' V = 1/3 A h, and the cone formula V = 1/3 pi r^2 h in 'Volume and the Slicing Method'. The frustum form is derived here from the pyramid formula: two similar pyramids of heights H and H - h with A2 / A1 = ((H - h) / H)^2 give V = (A1 H - A2 (H - h)) / 3 = h/3 (A1 + A2 + sqrt(A1 A2)). Faceted form used by the code: OpenSCAD regular n-gon area A(r, n) = n/2 r^2 sin(2 pi / n), n from NUM-003 or given explicitly. Recomputed in the test: cone(5, 2.5, 6, 6) equals the hexagonal pyramid of height 12 minus its similar top of height 6 (to 1e-12), and cone(5, 0, 12, 100000) reaches pi 25 x 12 / 3 to < 1e-8"
+source_status = "verified"
+source_url = "https://openstax.org/books/calculus-volume-1/pages/6-2-determining-volumes-by-slicing"
+discrepancy = "The frustum (two-radius) form is derived from the source's pyramid formula, not quoted"
+assumptions = ["similar end sections (same n-gon), straight sides"]
+validity = "r1, r2 >= 0, max(r1, r2) > 0, h finite, 1 <= n <= 100000"
+units = "mm, mm3"
+code = "scad-checks volume_formula (cone, sphere slabs)"
+reference_test = "formula_mass_002_004_005_reference_faceted_and_ideal_volumes"
+negative_test = "formula_mass_002_004_005_negative_ideal_volume_is_not_the_faceted_mesh"

@@ -5,7 +5,10 @@
 //! evaluation or variable lookup is performed.
 
 use regex::Regex;
-use scad_core::tessellation;
+use scad_core::record::{EvidenceClass, Geometry, Judged, Measured, Record, Sense, Source};
+use scad_core::{Outcome, formula, tessellation};
+use serde_json::Value;
+use std::path::Path;
 use std::sync::LazyLock;
 
 const REL_TOL: f64 = 1e-5;
@@ -344,15 +347,111 @@ fn captured(re: &Regex, line: &str, group: usize) -> Option<String> {
     re.captures(line)?.get(group).map(|m| m.as_str().to_owned())
 }
 
-#[allow(clippy::cast_possible_truncation)]
+/// Registry formulas behind an EXPECTED_VOLUME expression: the mesh volume (MASS-011) and the
+/// faceted primitives it names (cyl: prism MASS-002, cone: frustum MASS-005, sphere: stacked
+/// frusta MASS-004/005), with OpenSCAD fragment counts (NUM-003).
+fn volume_formulas(expr: &str) -> Vec<&'static str> {
+    let names: Vec<String> = tokenize(expr)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|t| match t {
+            Token::Name(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    let has = |n: &str| names.iter().any(|x| x == n);
+    let mut ids = vec![formula::MASS_011];
+    if has("cyl") {
+        ids.push(formula::MASS_002);
+    }
+    if has("sphere") {
+        ids.push(formula::MASS_004);
+    }
+    if has("cone") || has("sphere") {
+        ids.push(formula::MASS_005);
+    }
+    if ["circle", "cyl", "cone", "sphere"].iter().any(|n| has(n)) {
+        ids.push(formula::NUM_003);
+    }
+    ids
+}
+
+/// Where a declaration's records come from: the rendered mesh and the SCAD that declares it.
+struct Trace {
+    geometry: Geometry,
+    scad: Source,
+}
+
+impl Trace {
+    fn record(&self, key: &str, verdict: Judged) -> Record {
+        let mut r = Record::new(
+            format!("{} {key}", self.scad.name),
+            "volume_formula",
+            env!("CARGO_PKG_VERSION"),
+            verdict,
+            EvidenceClass::Measured,
+        );
+        r.derived_from.geometry = vec![self.geometry.clone()];
+        r.derived_from.solver = Some("signed tetrahedra (mesh volume)".into());
+        r.derived_from.requirement_source = Some(self.scad.clone());
+        r
+    }
+}
+
+fn deviation(value: f64, unit: &str, limit: f64) -> Option<Measured> {
+    (value.is_finite() && limit.is_finite()).then(|| Measured {
+        value,
+        unit: unit.into(),
+        uncertainty: None,
+        limit,
+        sense: Sense::AtMost,
+    })
+}
+
+/// Append records to an outcome's `json.records` (another checker may already have put some).
+pub(super) fn attach(mut outcome: Outcome, records: &[Value]) -> Outcome {
+    if records.is_empty() {
+        return outcome;
+    }
+    let json = outcome
+        .json
+        .get_or_insert_with(|| serde_json::json!({ "records": [] }));
+    if let Some(list) = json["records"].as_array_mut() {
+        list.extend(records.iter().cloned());
+    } else {
+        json["records"] = Value::Array(records.to_vec());
+    }
+    outcome
+}
+
+/// Check the EXPECTED_VOLUME / EXPECTED_MASS declarations of `scad` against the mesh volume of
+/// `stl`: report lines, whether any failed, and their Validation Records.
+#[allow(clippy::cast_possible_truncation, clippy::too_many_arguments)]
 pub(super) fn check(
-    part: &str,
+    stl: &Path,
+    scad: &Path,
     source: &str,
     volume: f64,
     fn_: f64,
     fa: f64,
     fs: f64,
-) -> (Vec<String>, bool) {
+) -> (Vec<String>, bool, Vec<Value>) {
+    let part = stl.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let trace = Trace {
+        geometry: Geometry {
+            path: stl.display().to_string(),
+            sha256: crate::validate::hash(stl),
+            repaired: false,
+        },
+        scad: Source {
+            name: scad
+                .file_name()
+                .map_or_else(|| scad.to_string_lossy(), |n| n.to_string_lossy())
+                .into_owned(),
+            sha256: crate::validate::hash(scad),
+        },
+    };
+    let mut records = Vec::new();
     let mut volumes = Vec::new();
     let mut masses = Vec::new();
     let mut tolerance = None;
@@ -394,19 +493,27 @@ pub(super) fn check(
     let mut lines = Vec::new();
     let mut failed = false;
     for line in malformed {
+        records.push(trace.record(&format!("declaration[{line}]"), Judged::Fail));
         lines.push(format!("FAIL: cannot read declaration `{line}` -- Hint: write // EXPECTED_VOLUME: <formula in mm3>, // EXPECTED_VOLUME_TOL: <p>%, // EXPECTED_MASS: <g> @ <g/cm3>, // EXPECTED_MASS_TOL: <p>%"));
         failed = true;
     }
     for expr in volumes {
+        let mut record = trace.record(&format!("EXPECTED_VOLUME[{expr}]"), Judged::Fail);
+        record.formulas = volume_formulas(&expr);
         let want = match evaluate(&expr, fn_, fa, fs) {
             Ok(want) => want,
             Err(error) => {
+                records.push(record);
                 lines.push(format!("FAIL: cannot read EXPECTED_VOLUME `{expr}`: {error} -- Hint: write the formula with literal numbers (copy them from the drawing), e.g. 40*30*10 - cyl(3, 10)"));
                 failed = true;
                 continue;
             }
         };
         if PI_MARKER.is_match(&expr) && tolerance.is_none() {
+            record.assumptions.push(
+                "PI: an ideal circle, never the faceted mesh, and no tolerance declared".into(),
+            );
+            records.push(record);
             lines.push(format!("FAIL: EXPECTED_VOLUME `{expr}` of {part} uses PI, an ideal circle the faceted mesh never has (it is {volume:.3} mm3 against {want:.3} mm3) -- Hint: write circle/cyl/cone/sphere for the exact faceted volume, or declare // EXPECTED_VOLUME_TOL: <p>% with the facet loss you accept"));
             failed = true;
             continue;
@@ -418,6 +525,14 @@ pub(super) fn check(
             || "exact facet formula, float noise only".to_owned(),
             |pct| format!("declared {}%", crate::scad_render::general_six(pct)),
         );
+        record.assumptions.push(format!("tolerance: {basis}"));
+        record.measured = deviation((volume - want).abs(), "mm^3", tol);
+        record.verdict = if (volume - want).abs() > tol {
+            Judged::Fail
+        } else {
+            Judged::Pass
+        };
+        records.push(record);
         if (volume - want).abs() > tol {
             lines.push(format!("FAIL: volume {volume:.3} mm3 of {part}, formula `{expr}` = {want:.3} mm3 (diff {:+.3} mm3 > tol {tol:.3} mm3, {basis}) -- a hole, pocket, wall or length differs from the drawing -- Hint: find the feature whose size differs (compare the bbox, then each hole and pocket) and fix the model or the formula, never the tolerance", volume - want));
             failed = true;
@@ -430,7 +545,20 @@ pub(super) fn check(
     for (declared, decimals, density) in masses {
         let grams = declared.parse::<f64>().unwrap_or(f64::NAN);
         let mass = volume / 1000.0 * density;
+        let mut record = trace.record(
+            &format!("EXPECTED_MASS[{declared} @ {density}]"),
+            Judged::Fail,
+        );
+        record.formulas = vec![formula::MASS_007, formula::MASS_011];
+        record.derived_from.material_source = Some(Source {
+            name: format!(
+                "{} EXPECTED_MASS density {density} g/cm3 (declared)",
+                trace.scad.name
+            ),
+            sha256: trace.scad.sha256.clone(),
+        });
         if !grams.is_finite() || !density.is_finite() || density <= 0.0 || !mass.is_finite() {
+            records.push(record);
             lines.push(format!("FAIL: invalid mass declaration for {part}: {declared} g at {density} g/cm3; expected finite mass and positive density -- Hint: write // EXPECTED_MASS: <g> @ <g/cm3> with a positive density"));
             failed = true;
             continue;
@@ -443,6 +571,14 @@ pub(super) fn check(
             || "from the declared decimals".to_string(),
             |pct| format!("declared {}%", crate::scad_render::general_six(pct)),
         );
+        record.assumptions.push(format!("tolerance: {basis}"));
+        record.measured = deviation((mass - grams).abs(), "g", tol);
+        record.verdict = if (mass - grams).abs() > tol {
+            Judged::Fail
+        } else {
+            Judged::Pass
+        };
+        records.push(record);
         if (mass - grams).abs() > tol {
             lines.push(format!("FAIL: mass {mass:.3} g of {part} ({volume:.1} mm3 x {} g/cm3), declared {declared} g (diff {:+.3} > {} g, {basis}) -- Hint: a size differs from the drawing, or the density is not the material's; fix the model, not the mass", crate::scad_render::general_six(density), mass - grams, crate::scad_render::general_six(tol)));
             failed = true;
@@ -454,12 +590,41 @@ pub(super) fn check(
             ));
         }
     }
-    (lines, failed)
+    // A PASS without a traceable record (missing hash) must not pass: dimensions has no
+    // inconclusive exit code, so it blocks the PASS (exit 3) with an INCONCLUSIVE line.
+    let mut values = Vec::new();
+    for record in &records {
+        if let Err(message) = crate::check_fits::push_record(record, &mut values) {
+            lines.push(message);
+            failed = true;
+        }
+    }
+    (lines, failed, values)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// check() on scratch p.stl / p.scad files so the records carry real digests.
+    fn traced(src: &str, volume: f64) -> (Vec<String>, bool, Vec<Value>) {
+        let root =
+            std::env::temp_dir().join(format!("scad-vol-rec-{}", scad_core::unique_suffix()));
+        std::fs::create_dir_all(&root).unwrap_or_default();
+        std::fs::write(root.join("p.stl"), "solid p\nendsolid p\n").unwrap_or_default();
+        std::fs::write(root.join("p.scad"), src).unwrap_or_default();
+        let result = check(
+            &root.join("p.stl"),
+            &root.join("p.scad"),
+            src,
+            volume,
+            0.0,
+            12.0,
+            2.0,
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        result
+    }
 
     #[test]
     fn evaluates_arithmetic_and_faceted_primitives() {
@@ -514,7 +679,7 @@ mod tests {
     #[test]
     fn reports_volume_and_mass_declarations() {
         let src = "// EXPECTED_VOLUME: 2*3*4\n// EXPECTED_MASS: 0.03 @ 1.25";
-        let (lines, failed) = check("p.stl", src, 24.0, 0.0, 12.0, 2.0);
+        let (lines, failed, _) = traced(src, 24.0);
         assert!(!failed);
         assert_eq!(lines.len(), 2);
         assert!(lines[0].starts_with("OK: volume 24.000"));
@@ -523,31 +688,138 @@ mod tests {
 
     #[test]
     fn pi_needs_tolerance_and_volume_mismatch_fails() {
-        let (_, missing_tolerance) = check(
-            "p.stl",
-            "// EXPECTED_VOLUME: PI*2^2*10",
-            125.0,
-            0.0,
-            12.0,
-            2.0,
-        );
+        let (_, missing_tolerance, _) = traced("// EXPECTED_VOLUME: PI*2^2*10", 125.0);
         assert!(missing_tolerance);
-        let (lines, failed) = check("p.stl", "// EXPECTED_VOLUME: 200", 100.0, 0.0, 12.0, 2.0);
+        let (lines, failed, _) = traced("// EXPECTED_VOLUME: 200", 100.0);
         assert!(failed);
         assert!(lines[0].contains("a hole, pocket, wall or length differs"));
     }
 
     #[test]
     fn declared_tolerance_uses_python_compact_float_format() {
-        let (lines, failed) = check(
-            "p.stl",
+        let (lines, failed, _) = traced(
             "// EXPECTED_MASS: 2.95 @ 1.24\n// EXPECTED_MASS_TOL: 1%",
             2_379.0,
+        );
+        assert!(!failed);
+        assert!(lines[0].contains("declared 1%"), "{}", lines[0]);
+    }
+
+    // Formula registry MASS-002/004/005 reference: the faceted primitives are a prism A h and
+    // a pyramid frustum h/3 (A1 + A2 + sqrt(A1 A2)) of the regular n-gon A = n/2 r^2 sin(2 pi/n);
+    // as n grows they reach the ideal pi r^2 h, 4/3 pi r^3 and 1/3 pi r^2 h (OpenStax Calculus 1,
+    // sec. 6.2).
+    #[test]
+    fn formula_mass_002_004_005_reference_faceted_and_ideal_volumes() {
+        use std::f64::consts::PI;
+        let eval = |e: &str| evaluate(e, 0.0, 12.0, 2.0).unwrap_or(f64::NAN);
+        let rel = |a: f64, b: f64| ((a - b) / b).abs();
+        // Prism of a hexagon: A = 6/2 r^2 sin 60 deg.
+        let hex = 3.0 * 25.0 * (PI / 3.0).sin();
+        assert!(rel(eval("cyl(5, 10, 6)"), hex * 10.0) < 1e-12);
+        // Pyramid (cone to a point) is A h / 3; a frustum is the difference of two similar pyramids.
+        assert!(rel(eval("cone(5, 0, 12, 6)"), hex * 12.0 / 3.0) < 1e-12);
+        let small = 3.0 * 6.25 * (PI / 3.0).sin(); // r = 2.5: the pyramid cut at half height
+        assert!(
+            rel(
+                eval("cone(5, 2.5, 6, 6)"),
+                hex * 12.0 / 3.0 - small * 6.0 / 3.0
+            ) < 1e-12
+        );
+        // Ideal limits.
+        assert!(rel(eval("cyl(5, 10, 100000)"), PI * 25.0 * 10.0) < 1e-8);
+        assert!(rel(eval("cone(5, 0, 12, 100000)"), PI * 25.0 * 12.0 / 3.0) < 1e-8);
+        assert!(rel(eval("sphere(5, 100000)"), 4.0 / 3.0 * PI * 125.0) < 1e-6);
+    }
+
+    #[test]
+    fn formula_mass_002_004_005_negative_ideal_volume_is_not_the_faceted_mesh() {
+        use std::f64::consts::PI;
+        let (_, failed, _) = traced("// EXPECTED_VOLUME: cyl(5, 10, 6)", PI * 25.0 * 10.0);
+        assert!(
+            failed,
+            "an ideal cylinder volume passed a hexagonal prism formula"
+        );
+        let (_, failed, _) = traced("// EXPECTED_VOLUME: sphere(5, 8)", 4.0 / 3.0 * PI * 125.0);
+        assert!(failed);
+    }
+
+    const SRC: &str = "// EXPECTED_VOLUME: 2*3*4\n// EXPECTED_VOLUME: cyl(1, 2, 6)\n// EXPECTED_MASS: 0.03 @ 1.25";
+
+    #[test]
+    fn volume_records_are_measured_schema_valid_and_traced() {
+        let (_, failed, records) = traced(SRC, 24.0);
+        assert!(failed, "cyl(1, 2, 6) != 24");
+        assert_eq!(records.len(), 3);
+        assert!(crate::records_schema_valid("check-dimensions", &records));
+        let r = &records[0];
+        assert_eq!(r["id"], "p.scad EXPECTED_VOLUME[2*3*4]");
+        assert_eq!(r["check"], "volume_formula");
+        assert_eq!(r["verdict"], "PASS");
+        assert_eq!(r["evidence_class"], "MEASURED");
+        assert_eq!(r["formulas"], serde_json::json!(["MASS-011"]));
+        assert_eq!(r["measured"]["unit"], "mm^3");
+        assert_eq!(r["measured"]["sense"], "at_most");
+        let g = &r["derived_from"]["geometry"][0];
+        assert_eq!(g["sha256"].as_str().map(str::len), Some(64));
+        assert_eq!(records[1]["verdict"], "FAIL");
+        assert_eq!(
+            records[1]["formulas"],
+            serde_json::json!(["MASS-011", "MASS-002", "NUM-003"])
+        );
+        let m = &records[2];
+        assert_eq!(m["formulas"], serde_json::json!(["MASS-007", "MASS-011"]));
+        assert_eq!(
+            m["derived_from"]["material_source"]["sha256"],
+            r["derived_from"]["requirement_source"]["sha256"]
+        );
+    }
+
+    #[test]
+    fn volume_pass_without_geometry_hash_never_passes() {
+        // Paths that do not exist: no digest, so the PASS cannot be traced.
+        let (lines, failed, records) = check(
+            Path::new("missing/p.stl"),
+            Path::new("missing/p.scad"),
+            "// EXPECTED_VOLUME: 2*3*4",
+            24.0,
             0.0,
             12.0,
             2.0,
         );
-        assert!(!failed);
-        assert!(lines[0].contains("declared 1%"), "{}", lines[0]);
+        assert!(failed && records.is_empty());
+        assert!(
+            lines[1].starts_with("INCONCLUSIVE: volume_formula: no validation record"),
+            "{lines:?}"
+        );
+        // A FAIL stays a FAIL and adds no line.
+        let (lines, failed, _) = check(
+            Path::new("missing/p.stl"),
+            Path::new("missing/p.scad"),
+            "// EXPECTED_VOLUME: 200",
+            24.0,
+            0.0,
+            12.0,
+            2.0,
+        );
+        assert!(failed && lines.len() == 1);
+    }
+
+    #[test]
+    fn volume_and_mass_records_of_one_scad_are_not_independent() {
+        let trace = Trace {
+            geometry: Geometry {
+                path: "p.stl".into(),
+                sha256: Some("a".repeat(64)),
+                repaired: false,
+            },
+            scad: Source {
+                name: "p.scad".into(),
+                sha256: Some("b".repeat(64)),
+            },
+        };
+        let a = trace.record("EXPECTED_VOLUME[1]", Judged::Pass);
+        let b = trace.record("EXPECTED_MASS[1 @ 1]", Judged::Pass);
+        assert!(!scad_core::record::independent(&a, &b));
     }
 }
