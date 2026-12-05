@@ -1,0 +1,13 @@
+# Inertia tensor. Copied from docs/formulas.md; not frozen.
+id = "MASS-013"
+equation = "I = integral over V of rho [[y2+z2, -xy, -xz], [-xy, x2+z2, -yz], [-xz, -yz, x2+y2]] dV; per signed tetrahedron (origin, a, b, c) of volume V_t: integral x_i x_j dV = V_t / 20 (s_i s_j + a_i a_j + b_i b_j + c_i c_j), s = a + b + c"
+source = "Brian Mirtich, 'Fast and Accurate Computation of Polyhedral Mass Properties', journal of graphics tools 1(2):31-50, 1996 (author's PostScript copy read), eq. (3) inertia tensor J = [[Ixx, -Ixy, -Ixz], [-Iyx, Iyy, -Iyz], [-Izx, -Izy, Izz]] and eqs. (6-11) Ixx = rho integral (y2 + z2) dV, Ixy = rho integral xy dV, etc. The per-tetrahedron second-moment expression used by the code is not in Mirtich (it is the standard tetrahedron moment, e.g. F. Tonon, J. Math. Stat. 1(1), 2004, not opened here); it is checked against Mirtich Table 1 for the tetrahedron hull of the origin, 5i, 4j, 3k: Tx2 = 25, Ty2 = 16, Tz2 = 9, Txy = 10, Tyz = 6, Tzx = 7.5. Recomputed with V_t = 10, s = (5, 4, 3): Tx2 = 10/20 (25 + 25) = 25, Txy = 10/20 (20 + 0) = 10, Tyz = 10/20 x 12 = 6, Tzx = 10/20 x 15 = 7.5"
+source_status = "verified"
+source_url = "https://people.eecs.berkeley.edu/~jfc/mirtich/massProps.html"
+discrepancy = "The tetrahedron second-moment form itself is not stated by Mirtich; only its results are checked against his Table 1"
+assumptions = ["uniform density", "closed, consistently wound mesh; integrated about the centre of mass"]
+validity = "closed oriented mesh"
+units = "kg m2 (mesh mm, rho kg/m3, scale 1e-15)"
+code = "scad-checks dynamics::mass_props"
+reference_test = "formula_mass_011_014_reference_mirtich_tetrahedron"
+negative_test = "formula_mass_011_014_negative_open_or_flat_mesh_is_rejected"

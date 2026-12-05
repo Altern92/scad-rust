@@ -1,0 +1,12 @@
+# Volume centroid. Copied from docs/formulas.md; not frozen.
+id = "MASS-012"
+equation = "V_i = det(a_i, b_i, c_i) / 6; c = (1 / (4 V)) sum_i V_i (a_i + b_i + c_i)"
+source = "Brian Mirtich, 'Fast and Accurate Computation of Polyhedral Mass Properties', journal of graphics tools 1(2):31-50, 1996 (author's PostScript copy read), eq. (5): centre of mass r = (1/m) sum rho_i (integral x dV, integral y dV, integral z dV); integrals Tx, Ty, Tz eq. (19-21). The code sums the first moments of the signed tetrahedra (centroid (a + b + c) / 4 with the origin as fourth vertex). Reference: Mirtich Table 1 tetrahedron Tx = 12.5, Ty = 10, Tz = 7.5 with T1 = 10, so r = (1.25, 1, 0.75); recomputed as the vertex mean (5 + 0 + 0 + 0) / 4 = 1.25, 4 / 4 = 1, 3 / 4 = 0.75"
+source_status = "verified"
+source_url = "https://people.eecs.berkeley.edu/~jfc/mirtich/massProps.html"
+assumptions = ["homogeneous body: volume centroid = centre of mass", "closed, consistently wound mesh"]
+validity = "V != 0"
+units = "mm"
+code = "scad-checks dynamics::mass_props"
+reference_test = "formula_mass_011_014_reference_mirtich_tetrahedron"
+negative_test = "formula_mass_011_014_negative_open_or_flat_mesh_is_rejected"

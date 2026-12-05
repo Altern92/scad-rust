@@ -112,15 +112,15 @@ fn parametric(
 
 /// A record that cannot be written (missing hash) turns a PASS into INCONCLUSIVE; a FAIL or
 /// INCONCLUSIVE keeps its verdict (the record is then omitted).
-fn push_record(record: &Record, records: &mut Vec<Value>) -> Result<(), String> {
+pub(crate) fn push_record(record: &Record, records: &mut Vec<Value>) -> Result<(), String> {
     match record.to_value() {
         Ok(value) => {
             records.push(value);
             Ok(())
         }
         Err(error) if record.verdict == Judged::Pass => Err(format!(
-            "INCONCLUSIVE: fits: no validation record for {} ({error:?}): the result is not traceable",
-            record.id
+            "INCONCLUSIVE: {}: no validation record for {} ({error:?}): the result is not traceable",
+            record.check, record.id
         )),
         Err(_) => Ok(()),
     }
