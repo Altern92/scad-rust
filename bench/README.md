@@ -12,6 +12,16 @@ A full run needs OpenSCAD and BOSL2 at the reference identity `92d697c` (as reco
 
 The benchmark prints observed results. Results must be measured by running it in an environment with the required tools; do not copy or infer results from reference reports.
 
+## Comparing two CLI builds
+
+Run `bench/ab_compare.sh --a BIN_A --b BIN_B PROJECT_DIR...` to validate each project
+against both binaries in separate fresh copies. It compares normalized `CHECK_RESULT`
+lines and exit codes, prints a unified diff for mismatches, and exits 0 when all match,
+3 when any differ, 2 when a project cannot be run, or 4 for usage errors. The shell
+fixture at `scad-modeler/tests/fixtures/ab_compare/run_test.sh` covers identical and
+deliberately modified binaries; set `SCAD_CHECK_BIN` or `CARGO_TARGET_DIR` to select
+the debug build used by that fixture.
+
 Exit expectations follow `scad-modeler/contract/exit_map.tsv` and the Rust CLI contract: reference FAIL exit 1 maps to Rust FAIL exit 3; reference INCONCLUSIVE exit 2 maps to Rust INCONCLUSIVE exit 5; the environment gate's reference exit 5 maps to Rust exit 5. Controls require PASS exit 0. Defect cases must also contain the matching `CHECK_RESULT <gate>=<STATUS>` line. The validator currently returns legacy aggregate codes 1 for FAIL and 2 for INCONCLUSIVE; the benchmark normalizes those observed outcomes to the CLI contract (3 and 5) before scoring. The `env=FAIL` case uses the environment gate's mapped exit 5.
 
 ## Changes from the 2026-11-01 reference run
