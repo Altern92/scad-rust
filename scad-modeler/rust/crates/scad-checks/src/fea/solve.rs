@@ -830,4 +830,84 @@ mod tests {
         );
         Ok(())
     }
+
+    /// 40 x 4 x 4 mm steel cantilever, 10 x 2 x 2 cubes of six tetrahedra each.
+    fn cantilever() -> Result<QuadraticMesh, String> {
+        let (nx, ny, nz) = (10, 2, 2);
+        let id = |i: usize, j: usize, k: usize| (k * (ny + 1) + j) * (nx + 1) + i;
+        let mut points = Vec::new();
+        for k in 0..=nz {
+            for j in 0..=ny {
+                for i in 0..=nx {
+                    points.push([4.0 * i as f64, 2.0 * j as f64, 2.0 * k as f64]);
+                }
+            }
+        }
+        let mut cells = Vec::new();
+        for k in 0..nz {
+            for j in 0..ny {
+                for i in 0..nx {
+                    let v = [
+                        id(i, j, k),
+                        id(i + 1, j, k),
+                        id(i + 1, j + 1, k),
+                        id(i, j + 1, k),
+                        id(i, j, k + 1),
+                        id(i + 1, j, k + 1),
+                        id(i + 1, j + 1, k + 1),
+                        id(i, j + 1, k + 1),
+                    ];
+                    for [a, b] in [[1, 2], [2, 3], [3, 7], [7, 4], [4, 5], [5, 1]] {
+                        cells.push([v[0], v[a], v[b], v[6]]);
+                    }
+                }
+            }
+        }
+        QuadraticMesh::from_linear(Tetrahedra { points, cells }, 100_000)
+            .map_err(|n| format!("unexpected dof count {n}"))
+    }
+
+    /// H5 metamorphic relations of linear statics: doubling the load doubles the deflection and
+    /// the stress (relative 1e-6, solver tolerance 1e-8); reversing it keeps the magnitudes and
+    /// flips the field, so F and -F applied together leave no displacement (1e-6 of |u(F)|).
+    #[test]
+    fn linear_load_scaling_and_reversal() -> Result<(), String> {
+        let mesh = cantilever()?;
+        let fixed = [serde_json::json!({"plane":"x","at":0.0,"dof":"xyz"})];
+        let load = |f: f64| serde_json::json!({"plane":"x","at":40.0,"force_N":[0.0,0.0,f]});
+        let solve = |loads: &[Value]| level(&mesh, 210_000.0, 0.3, &fixed, loads, 0.0);
+        let base = solve(&[load(-100.0)])?;
+        assert!(base.displacement > 1e-3, "u={}", base.displacement);
+        let rel = |a: f64, b: f64| (a - b).abs() / b.abs();
+        let double = solve(&[load(-200.0)])?;
+        assert!(
+            rel(double.displacement, 2.0 * base.displacement) < 1e-6,
+            "u2={}",
+            double.displacement
+        );
+        assert!(
+            rel(double.stress, 2.0 * base.stress) < 1e-6,
+            "s2={}",
+            double.stress
+        );
+        let reversed = solve(&[load(100.0)])?;
+        assert!(
+            rel(reversed.displacement, base.displacement) < 1e-6,
+            "u-={}",
+            reversed.displacement
+        );
+        assert!(
+            rel(reversed.stress, base.stress) < 1e-6,
+            "s-={}",
+            reversed.stress
+        );
+        assert_eq!(reversed.displacement_at, base.displacement_at);
+        let both = solve(&[load(-100.0), load(100.0)])?;
+        assert!(
+            both.displacement <= 1e-6 * base.displacement,
+            "u+-={}",
+            both.displacement
+        );
+        Ok(())
+    }
 }

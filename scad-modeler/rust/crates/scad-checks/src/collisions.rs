@@ -362,13 +362,14 @@ pub(crate) fn bounded_depth_geometry(
     }
     let pieces = inter.split();
     let mut measured = Vec::new();
+    let mut mean_thickness = 0.0_f64;
     for piece in pieces {
         let metrics = piece.metrics();
-        if metrics.volume.abs() <= 1e-6
-            || 2.0 * metrics.volume.abs() / metrics.area.max(1e-9) < 0.01
-        {
+        let thickness = 2.0 * metrics.volume.abs() / metrics.area.max(1e-9);
+        if metrics.volume.abs() <= 1e-6 || thickness < 0.01 {
             continue;
         }
+        mean_thickness = mean_thickness.max(thickness);
         if let Some(depth) = piece_depth(&piece) {
             measured.push(depth);
         } else if let Some(extents) = metrics.bounds.map(extents) {
@@ -379,7 +380,10 @@ pub(crate) fn bounded_depth_geometry(
     let capped = depth
         .filter(|depth| *depth > 1e-8)
         .unwrap_or(geometric)
-        .min(geometric.max(depth.unwrap_or(0.0)));
+        .min(geometric.max(depth.unwrap_or(0.0)))
+        // The contact depth is per triangle pair: off-axis it reads ~0 on a deep overlap. The
+        // overlap piece's mean thickness 2V/A is frame-independent and never above its width.
+        .max(mean_thickness);
     let intersection_volume = inter.metrics().volume.abs();
     let (small, big, small_volume) = if volume_a <= volume_b {
         (bounds_a, bounds_b, volume_a)
@@ -1307,5 +1311,56 @@ mod tests {
             "{text}"
         );
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn declared_window_holds_when_the_assembly_is_rotated() {
+        // H5 finding: rotated off-axis, the parry contact depth of a 3 mm plate overlap read
+        // 0.000 mm and a press fit declared at 0-0.5 mm passed (volume 15 % of a part, under the
+        // 25 % swallowed-part rule). The overlap thickness must not depend on the frame.
+        let n = 14.0_f64.sqrt();
+        let (x, y, z) = (1.0 / n, 2.0 / n, 3.0 / n);
+        for degrees in [0.0_f64, 5.0, 37.0] {
+            let (s, c) = degrees.to_radians().sin_cos();
+            let k = 1.0 - c;
+            let r = [
+                [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+                [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+                [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
+            ];
+            let dir = std::env::temp_dir().join(format!(
+                "scad-collisions-rotated-{}-{}",
+                std::process::id(),
+                degrees.to_bits()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            let mut paths = Vec::new();
+            for (name, z0) in [("a", 0.0), ("b", 17.0)] {
+                let mesh = box_mesh(100.0, 100.0, 20.0, |p| {
+                    let p = [p[0], p[1], p[2] + z0];
+                    std::array::from_fn(|i| r[i][0] * p[0] + r[i][1] * p[1] + r[i][2] * p[2])
+                });
+                let path = dir.join(format!("{name}.stl"));
+                scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+                paths.push(path);
+            }
+            let joints = dir.join("joints.json");
+            fs::write(
+                &joints,
+                r#"{"contacts": [{"pair": ["a", "b"], "joint_type": "press_fit", "expected_interference_mm": [0, 0.5], "derivation": "test"}]}"#,
+            )
+            .unwrap();
+            let out = run(&paths, 0.0, Some(&joints), false, 0.2, 0.5);
+            let text = all_lines(&out);
+            assert!(
+                matches!(out.verdict, Verdict::Fail),
+                "{degrees} deg: {text}"
+            );
+            assert!(
+                text.contains("DECLARED INTERFERENCE OUT OF RANGE"),
+                "{degrees} deg: {text}"
+            );
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 }
