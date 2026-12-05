@@ -55,3 +55,61 @@ fn unwritable_result_json_path_is_a_usage_error() {
     assert_eq!(output.status.code(), Some(4));
     assert!(String::from_utf8_lossy(&output.stderr).contains("--result-json"));
 }
+
+// G2: stl-extent (argv bypass) accepts --result-json; data.extents carries the numbers, stdout
+// stays byte-identical, and a partial failure keeps the files measured before it.
+#[test]
+fn stl_extent_result_json_has_extents_and_same_stdout() {
+    let dir = std::env::temp_dir().join(format!("scad-stl-extent-json-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let stl = dir.join("tri.stl");
+    std::fs::write(
+        &stl,
+        "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 2 0 0\nvertex 0 3 4\nendloop\nendfacet\nendsolid t\n",
+    )
+    .unwrap();
+    let out = dir.join("r.json");
+    let (stl_s, out_s) = (stl.to_str().unwrap(), out.to_str().unwrap());
+    let plain = run(&["stl-extent", stl_s]);
+    let flagged = run(&["stl-extent", stl_s, "--result-json", out_s]);
+    assert_eq!(plain.stdout, flagged.stdout);
+    assert_eq!(plain.status.code(), Some(0));
+    assert_eq!(flagged.status.code(), Some(0));
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../schema/result.schema.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&doc), "{doc:#}");
+    assert_eq!(doc["command"], "stl-extent");
+    assert_eq!(doc["verdict"], "PASS");
+    let e = &doc["data"]["extents"][0];
+    assert_eq!(
+        (
+            e["path"].as_str(),
+            e["x"].as_f64(),
+            e["y"].as_f64(),
+            e["z"].as_f64()
+        ),
+        (Some(stl_s), Some(2.0), Some(3.0), Some(4.0))
+    );
+    // `=` form, then a missing second file: FAIL exit 3 with the first file's extents kept.
+    let missing = dir.join("missing.stl");
+    let failed = run(&[
+        "stl-extent",
+        &format!("--result-json={out_s}"),
+        stl_s,
+        missing.to_str().unwrap(),
+    ]);
+    assert_eq!(failed.status.code(), Some(3));
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(doc["verdict"], "FAIL");
+    assert_eq!(doc["data"]["extents"].as_array().map(Vec::len), Some(1));
+    // Commands without measurements carry no data key.
+    run(&["version", "--result-json", out_s]);
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert!(doc.get("data").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
