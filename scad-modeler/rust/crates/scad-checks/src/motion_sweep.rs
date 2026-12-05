@@ -3,6 +3,7 @@
 //! The implementation intentionally owns no CLI parsing. `scad-check` calls
 //! [`run`] and maps its [`Outcome`] through [`EXIT_MAP`].
 
+use scad_core::model::resolve_name;
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
     Mesh, boolean,
@@ -433,10 +434,18 @@ fn expand(motions: &[Value]) -> Vec<Value> {
         })
         .collect()
 }
+/// The STL a declared name selects (scad_core::model::resolve_name: exact stem wins, else one
+/// case-insensitive match); none when unknown or ambiguous.
 fn match_part(paths: &[PathBuf], name: &str) -> Option<PathBuf> {
-    let n = name.to_lowercase();
-    let hits: Vec<_> = paths.iter().filter(|p| stem(p) == n).cloned().collect();
-    (hits.len() == 1).then(|| hits[0].clone())
+    let stems: Vec<String> = paths.iter().map(|p| exact_stem(p)).collect();
+    let found = resolve_name(stems.iter().map(String::as_str), name).ok()?;
+    paths.iter().find(|p| exact_stem(p) == found).cloned()
+}
+fn exact_stem(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default()
+        .to_owned()
 }
 fn declared<'a>(contacts: &'a [Value], a: &Path, b: &Path) -> Option<&'a Value> {
     let (a, b) = (stem(a), stem(b));
@@ -1775,8 +1784,11 @@ pub fn run(
     }
     let mut prefix = Vec::new();
     if let Some(static_names) = &static_names {
-        let mut assigned: BTreeSet<String> =
-            static_names.iter().map(|s| s.to_lowercase()).collect();
+        // The STLs that "static" and the drivers resolve to (same rule as match_part).
+        let mut assigned: BTreeSet<PathBuf> = static_names
+            .iter()
+            .filter_map(|s| match_part(stls, s))
+            .collect();
         for m in &motions {
             for d in m
                 .get("drivers")
@@ -1785,15 +1797,12 @@ pub fn run(
                 .flatten()
             {
                 let p = string(d.get("part"), "");
-                if !p.is_empty() {
-                    assigned.insert(p.to_lowercase());
+                if let Some(path) = match_part(stls, &p) {
+                    assigned.insert(path);
                 }
             }
         }
-        let loose: Vec<_> = stls
-            .iter()
-            .filter(|p| !assigned.contains(&stem(p)))
-            .collect();
+        let loose: Vec<_> = stls.iter().filter(|p| !assigned.contains(*p)).collect();
         let dead: Vec<_> = static_names
             .iter()
             .filter(|n| match_part(stls, n).is_none())
@@ -2107,6 +2116,32 @@ mod tests {
                 .map_err(|error| error.to_string()),
             mesh,
         }
+    }
+
+    #[test]
+    fn static_entry_resolves_exactly_when_stems_differ_only_in_case() {
+        // Two directories: a case-insensitive file system cannot hold Arm.stl and arm.stl.
+        let dir =
+            std::env::temp_dir().join(format!("scad-motion-dup-{}", scad_core::unique_suffix()));
+        let stls: Vec<PathBuf> = [("a/Arm", 0.0), ("b/arm", 100.0), ("c/base", 200.0)]
+            .iter()
+            .map(|(name, x)| {
+                let path = dir.join(format!("{name}.stl"));
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let mesh = cube([*x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]);
+                scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+                path
+            })
+            .collect();
+        let joints = dir.join("joints.json");
+        fs::write(&joints, r#"{"static": ["arm", "base"], "motion": [{"id": "m", "range_deg": [0, 10], "step_deg": 5,
+            "drivers": [{"part": "Arm", "type": "prismatic", "axis": [0, 0, 1], "ratio": 1.0}]}]}"#).unwrap();
+        let out = run(&joints, &stls, None, None);
+        let _ = fs::remove_dir_all(&dir);
+        let text = format!("{out:?}");
+        assert!(!text.contains("static entry"), "{text}");
+        assert!(!text.contains("unassigned part"), "{text}");
+        assert_eq!(out.verdict, Verdict::Pass, "{text}");
     }
 
     #[test]
