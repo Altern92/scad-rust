@@ -1798,9 +1798,14 @@ fn same_assembly_geometry(
             continue;
         }
         let part_prepared = assets.prepared(path, &part).map_err(io::Error::other)?;
-        let common = scad_mesh::boolean::intersection_prepared(&full_prepared, &part_prepared)
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        if (full_volume + part_volume - 2.0 * common.metrics().volume.abs()).abs() <= tolerance {
+        let difference = scad_mesh::boolean::symmetric_difference_volume(
+            &full_prepared,
+            full_volume,
+            &part_prepared,
+            part_volume,
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        if difference.abs() <= tolerance {
             return Ok(true);
         }
     }

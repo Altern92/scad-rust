@@ -1,4 +1,5 @@
 //! Positioned fastener path, engagement, mounting, and host-hole checks.
+use scad_core::model::{ResolveError, resolve_name};
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::boolean::intersection;
 use scad_mesh::{Containment, Mesh, Point, sampling};
@@ -18,6 +19,12 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     usage: 4,
     extra: &[("unknown insert", 4), ("unknown into_material", 4)],
 };
+
+/// Whether declared `name` selects the mesh `stem`: the exact stem, else the one
+/// case-insensitive match (shared rule, scad_core::model::resolve_name).
+fn selects(meshes: &[(String, std::rc::Rc<Mesh>, Containment)], name: &str, stem: &str) -> bool {
+    resolve_name(meshes.iter().map(|m| m.0.as_str()), name).is_ok_and(|found| found == stem)
+}
 
 fn usage(message: impl Into<String>) -> Outcome {
     let message = message.into();
@@ -300,7 +307,7 @@ fn check_one(
     }
     let tgt: Vec<_> = meshes
         .iter()
-        .filter(|(n, _, _)| into.is_some_and(|x| n.eq_ignore_ascii_case(x)))
+        .filter(|(n, _, _)| into.is_some_and(|x| selects(meshes, x, n)))
         .collect();
     let p2 = 2. * pitch(f);
     if !tgt.is_empty() && bottom.is_none_or(|b| b >= l - 0.3) {
@@ -399,7 +406,7 @@ fn check_nut(
     let nut_name = text(f, "nut_part");
     let matches: Vec<_> = meshes
         .iter()
-        .filter(|(name, _, _)| nut_name.is_some_and(|want| name.eq_ignore_ascii_case(want)))
+        .filter(|(name, _, _)| nut_name.is_some_and(|want| selects(meshes, want, name)))
         .collect();
     let mut errors = Vec::new();
     if nut_name.is_some() && matches.len() != 1 {
@@ -652,7 +659,7 @@ fn mount_count(
     let on = text(m, "on")?;
     let pm: Vec<_> = meshes
         .iter()
-        .filter(|(n, _, _)| n.eq_ignore_ascii_case(part))
+        .filter(|(n, _, _)| selects(meshes, part, n))
         .collect();
     if pm.is_empty() {
         return None;
@@ -713,11 +720,11 @@ fn covered_host_holes(
     };
     let ps: Vec<_> = meshes
         .iter()
-        .filter(|(n, _, _)| n.eq_ignore_ascii_case(part))
+        .filter(|(n, _, _)| selects(meshes, part, n))
         .collect();
     let hs: Vec<_> = meshes
         .iter()
-        .filter(|(n, _, _)| n.eq_ignore_ascii_case(on))
+        .filter(|(n, _, _)| selects(meshes, on, n))
         .collect();
     if ps.len() != 1 || hs.is_empty() {
         return vec![];
@@ -1271,6 +1278,19 @@ pub(crate) fn run_with_assets(
             mesh,
             q,
         ));
+    }
+    // Case-only duplicate STLs would make a declared name pick either part: refuse them.
+    let declared = fs
+        .iter()
+        .flat_map(|f| [text(f, "into"), text(f, "nut_part")])
+        .chain(mounts.iter().flat_map(|m| [text(m, "part"), text(m, "on")]))
+        .flatten();
+    for name in declared {
+        if let Err(error @ ResolveError::Ambiguous(..)) =
+            resolve_name(meshes.iter().map(|m| m.0.as_str()), name)
+        {
+            return usage(format!("fasteners.json: {error}"));
+        }
     }
     let mut lines = Vec::new();
     let mut nbad = 0;
@@ -1870,6 +1890,31 @@ mod tests {
         fs::write(dir.join("fasteners.json"), fasteners.to_string()).unwrap();
         let out = run(&dir, Path::new("fasteners.json"), &stls);
         (dir, out)
+    }
+
+    #[test]
+    fn case_only_duplicate_host_stls_are_an_ambiguous_usage_error() {
+        // Two directories: a case-insensitive file system cannot hold Frame.stl and frame.stl.
+        let dir =
+            std::env::temp_dir().join(format!("scad-fasteners-dup-{}", scad_core::unique_suffix()));
+        let mut stls = Vec::new();
+        for (name, lo) in [("a/Frame", 0.0), ("b/frame", 40.0), ("c/bracket", 80.0)] {
+            let path = dir.join(format!("{name}.stl"));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mesh = cuboid([lo, 0.0, 0.0], [lo + 10.0, 10.0, 10.0]);
+            scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+            stls.push(path);
+        }
+        let screw = json!({"name": "s1", "start": [5, 5, 12], "axis": [0, 0, -1], "d": 3, "length": 8, "into": "FRAME"});
+        fs::write(
+            dir.join("fasteners.json"),
+            json!({"fasteners": [screw]}).to_string(),
+        )
+        .unwrap();
+        let out = run(&dir, Path::new("fasteners.json"), &stls);
+        let _ = fs::remove_dir_all(dir);
+        assert_eq!(EXIT_MAP.code_for(&out.verdict), 4, "{out:?}");
+        assert!(out.stderr_lines.join(" ").contains("ambiguous"), "{out:?}");
     }
 
     #[test]

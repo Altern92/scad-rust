@@ -1,0 +1,398 @@
+//! Builds the engineering model (`scad_core::model`) of a project directory: parts, positioned
+//! instances and the declarations that name them. JSON formats are read as they are.
+use scad_core::model::{
+    Body, BodyId, Instance, InstanceId, Joint, JointId, Model, Part, PartId, Scenario, ScenarioId,
+    ScenarioKind,
+};
+use scad_mesh::Mesh;
+use scad_mesh::boolean::{PreparedSolid, symmetric_difference_volume};
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn files(dir: &Path, extension: &str) -> Vec<PathBuf> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Parts (`parts/*.scad`) and instances: the given positioned STL paths (used as they are),
+/// else `build/positioned/*.stl`. No declaration is read, so this cannot fail.
+pub fn instances(project: &Path, positioned: Option<&[PathBuf]>) -> Model {
+    let mut model = Model {
+        parts: files(&project.join("parts"), "scad")
+            .into_iter()
+            .map(|scad| Part {
+                id: PartId(stem(&scad)),
+                scad,
+            })
+            .collect(),
+        ..Model::default()
+    };
+    let stls = positioned.map_or_else(
+        || files(&project.join("build/positioned"), "stl"),
+        <[PathBuf]>::to_vec,
+    );
+    for stl in stls {
+        let id = stem(&stl);
+        let part = model.resolve_part(&id).ok().map(|p| p.id.clone());
+        model.instances.push(Instance {
+            id: InstanceId(id),
+            part,
+            stl,
+        });
+    }
+    model
+}
+
+fn declaration(project: &Path, name: &str) -> Result<Value, String> {
+    let path = project.join(name);
+    if !path.is_file() {
+        return Ok(Value::Null);
+    }
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `key` of an object, or the whole value when it is already a list.
+fn rows<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+    value
+        .get(key)
+        .unwrap_or(value)
+        .as_array()
+        .map_or(&[], Vec::as_slice)
+}
+
+/// Shared declaration keys: check_limits writes these into limits.lock and the model uses them
+/// as IDs, so both must stay byte-identical. A missing or non-string name prints as `None`.
+fn name_or_none(entry: &Value, key: &str) -> String {
+    entry
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("None")
+        .to_owned()
+}
+
+/// `joints.json contacts[a|b]` (non-string names print empty).
+pub fn contact_key(pair: &[Value]) -> String {
+    let names: Vec<&str> = pair.iter().map(|v| v.as_str().unwrap_or("")).collect();
+    format!("joints.json contacts[{}]", names.join("|"))
+}
+
+/// `joints.json motion[id]`.
+pub fn motion_key(motion: &Value) -> String {
+    format!("joints.json motion[{}]", name_or_none(motion, "id"))
+}
+
+/// `<file> cases[name]`, e.g. `loads.json cases[c1]`.
+pub fn case_key(file: &str, case: &Value) -> String {
+    format!("{file} cases[{}]", name_or_none(case, "name"))
+}
+
+fn text(value: &Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
+}
+
+/// The whole model: [`instances`] plus joints, bodies, scenarios and the `dangling` names in
+/// joints/relations/loads/fasteners. A declaration that is not valid JSON is a usage error.
+pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, String> {
+    let mut model = instances(project, positioned);
+    let joints = declaration(project, "joints.json")?;
+    for contact in rows(&joints, "contacts") {
+        let Some(pair) = contact.get("pair").and_then(Value::as_array) else {
+            continue;
+        };
+        let Ok([a, b]) = <&[Value; 2]>::try_from(pair.as_slice()) else {
+            continue;
+        };
+        let id = contact_key(pair);
+        let (a, b) = (text(a), text(b));
+        model.check_name(id.clone(), &a);
+        model.check_name(id.clone(), &b);
+        model.joints.push(Joint {
+            id: JointId(id),
+            a,
+            b,
+            source: "joints.json".into(),
+            raw: contact.clone(),
+        });
+    }
+    if joints.is_object() {
+        for motion in rows(&joints, "motion") {
+            let id = motion_key(motion);
+            model.scenarios.push(Scenario {
+                id: ScenarioId(id),
+                kind: ScenarioKind::Motion,
+                raw: motion.clone(),
+            });
+        }
+    }
+    let behavior = declaration(project, "behavior.json")?;
+    if let Some(bodies) = behavior.get("bodies").and_then(Value::as_object) {
+        for name in bodies.keys() {
+            let instances = model
+                .resolve(name)
+                .map(|i| i.id.clone())
+                .into_iter()
+                .collect();
+            model.bodies.push(Body {
+                id: BodyId(name.clone()),
+                instances,
+            });
+        }
+    }
+    for (file, kind) in [
+        ("loads.json", ScenarioKind::Load),
+        ("metal_loads.json", ScenarioKind::Metal),
+    ] {
+        let loads = declaration(project, file)?;
+        for case in rows(&loads, "cases") {
+            let id = case_key(file, case);
+            if let Some(part) = case.get("part").and_then(Value::as_str) {
+                model.check_name(format!("{id}.part"), part);
+            }
+            model.scenarios.push(Scenario {
+                id: ScenarioId(id),
+                kind,
+                raw: case.clone(),
+            });
+        }
+    }
+    let relations = declaration(project, "relations.json")?;
+    for (i, relation) in rows(&relations, "relations").iter().enumerate() {
+        for part in relation
+            .get("parts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            model.check_name(format!("relations.json relations[{i}].parts"), part);
+        }
+    }
+    let fasteners = declaration(project, "fasteners.json")?;
+    for (i, fastener) in rows(&fasteners, "fasteners").iter().enumerate() {
+        if let Some(host) = fastener.get("insert_in").and_then(Value::as_str) {
+            model.check_name(format!("fasteners.json [{i}].insert_in"), host);
+        }
+    }
+    Ok(model)
+}
+
+/// Whether two meshes are the same solid.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Geometry {
+    Same,
+    Different,
+    /// The boolean could not run; never read as "different".
+    Inconclusive(String),
+}
+
+/// Same solid when the symmetric difference is within 1e-6 of the larger volume (at least
+/// 1 mm^3), the tolerance validate.rs uses for its MODE/PART tripwire.
+pub fn same_geometry(a: &Mesh, b: &Mesh) -> Geometry {
+    let (va, vb) = (a.metrics().volume.abs(), b.metrics().volume.abs());
+    let tolerance = 1e-6 * va.max(vb).max(1.0);
+    let difference = PreparedSolid::new(a).and_then(|pa| {
+        let pb = PreparedSolid::new(b)?;
+        symmetric_difference_volume(&pa, va, &pb, vb)
+    });
+    match difference {
+        Ok(d) if d.abs() <= tolerance => Geometry::Same,
+        Ok(_) => Geometry::Different,
+        Err(error) => Geometry::Inconclusive(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scad_core::model::ResolveError;
+
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn project(files: &[(&str, &str)]) -> Temp {
+        let root = std::env::temp_dir().join(format!("scad-model-{}", scad_core::unique_suffix()));
+        for (name, body) in files {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        Temp(root)
+    }
+
+    /// The genkit box_with_lid output (genkit.rs composite_files) after a build.
+    const GENKIT: &[(&str, &str)] = &[
+        ("parts/box.scad", "cube(1);\n"),
+        ("parts/lid.scad", "cube(1);\n"),
+        ("build/positioned/box.stl", ""),
+        ("build/positioned/lid.stl", ""),
+        (
+            "joints.json",
+            r#"{"contacts":[{"pair":["box","lid"],"joint_type":"touching","expected_interference_mm":[0.0,0.0]}]}"#,
+        ),
+        (
+            "behavior.json",
+            r#"{"bodies":{"box":{"render":[{"MODE":"part","PART":"box"}]},"lid":{"render":[{"MODE":"part","PART":"lid"}]}},"joints":[{"a":"box","b":"lid","max_gap":0.05}]}"#,
+        ),
+    ];
+
+    #[test]
+    fn genkit_project_imports_two_instances_one_joint_no_dangling() {
+        let p = project(GENKIT);
+        let m = import(&p.0, None).unwrap();
+        assert_eq!(m.parts.len(), 2);
+        assert_eq!(m.instances.len(), 2);
+        assert_eq!(
+            m.instances[0].part,
+            Some(PartId("box".into())),
+            "{:?}",
+            m.instances
+        );
+        assert_eq!(m.joints.len(), 1);
+        assert_eq!(m.joints[0].id.0, "joints.json contacts[box|lid]");
+        assert_eq!(m.bodies.len(), 2);
+        assert_eq!(m.bodies[1].instances, vec![InstanceId("lid".into())]);
+        assert!(m.dangling.is_empty(), "{:?}", m.dangling);
+    }
+
+    #[test]
+    fn model_ids_are_the_check_limits_keys() {
+        let mut files = GENKIT.to_vec();
+        files.push((
+            "joints.json",
+            r#"{"contacts":[{"pair":["box","lid"],"min_clearance_mm":0.1}],"motion":[{"id":"hinge","min_clearance_mm":0.2}]}"#,
+        ));
+        files.push((
+            "loads.json",
+            r#"{"cases":[{"name":"c1","part":"box","safety":2}]}"#,
+        ));
+        let p = project(&files);
+        let m = import(&p.0, None).unwrap();
+        let mut ids: Vec<String> = m.joints.iter().map(|j| j.id.0.clone()).collect();
+        ids.extend(m.scenarios.iter().map(|s| s.id.0.clone()));
+        let limits = crate::check_limits::inventory_keys(&p.0).unwrap();
+        for id in &ids {
+            assert!(
+                limits.iter().any(|k| k.starts_with(&format!("{id}."))),
+                "{id} not in {limits:?}"
+            );
+        }
+        assert_eq!(ids.len(), 3);
+        // Golden: the limits.lock key spellings from before the shared key functions (AC-8).
+        for key in [
+            "joints.json contacts[box|lid].min_clearance_mm",
+            "joints.json contacts[box|lid].expected_interference_mm[lo]",
+            "joints.json motion[hinge].min_clearance_mm",
+            "loads.json cases[c1].safety",
+        ] {
+            assert!(limits.iter().any(|k| k == key), "{key} not in {limits:?}");
+        }
+    }
+
+    #[test]
+    fn ghost_names_are_dangling() {
+        let mut files = GENKIT.to_vec();
+        files.push(("loads.json", r#"{"cases":[{"name":"c1","part":"ghost"}]}"#));
+        files.push((
+            "relations.json",
+            r#"{"relations":[{"type":"parallel","parts":["box","ghost"]}]}"#,
+        ));
+        files.push(("fasteners.json", r#"[{"insert":"M3","insert_in":"ghost"}]"#));
+        let p = project(&files);
+        let m = import(&p.0, None).unwrap();
+        let sources: Vec<_> = m.dangling.iter().map(|d| d.source.as_str()).collect();
+        assert_eq!(
+            sources,
+            [
+                "loads.json cases[c1].part",
+                "relations.json relations[0].parts",
+                "fasteners.json [0].insert_in"
+            ]
+        );
+        assert!(
+            m.dangling
+                .iter()
+                .all(|d| d.name == "ghost" && d.error == ResolveError::Missing("ghost".into()))
+        );
+        assert_eq!(m.scenarios.len(), 1);
+    }
+
+    #[test]
+    fn malformed_declaration_is_a_usage_error() {
+        let mut files = GENKIT.to_vec();
+        files.push(("loads.json", "{"));
+        let p = project(&files);
+        let err = import(&p.0, None).unwrap_err();
+        assert!(err.contains("loads.json"), "{err}");
+    }
+
+    fn cube(size: f64, offset: f64) -> Mesh {
+        let v = |x: f64, y: f64, z: f64| [x * size + offset, y * size, z * size];
+        Mesh {
+            vertices: vec![
+                v(0., 0., 0.),
+                v(1., 0., 0.),
+                v(1., 1., 0.),
+                v(0., 1., 0.),
+                v(0., 0., 1.),
+                v(1., 0., 1.),
+                v(1., 1., 1.),
+                v(0., 1., 1.),
+            ],
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        }
+    }
+
+    #[test]
+    fn same_geometry_same_different_and_inconclusive() {
+        assert_eq!(
+            same_geometry(&cube(10.0, 0.0), &cube(10.0, 0.0)),
+            Geometry::Same
+        );
+        assert_eq!(
+            same_geometry(&cube(10.0, 0.0), &cube(10.0, 0.5)),
+            Geometry::Different
+        );
+        let mut broken = cube(10.0, 0.0);
+        broken.faces.pop();
+        assert!(matches!(
+            same_geometry(&broken, &cube(10.0, 0.0)),
+            Geometry::Inconclusive(_)
+        ));
+    }
+}
