@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://scad-rust.local/tests.schema.json",
   "title": "scad-check project tests (scad_tests.json)",
-  "description": "Requirements that point at existing validate checks. No limits, thresholds, expressions or commands: limits stay in joints.json/loads.json under limits.lock. require/applies/exception are untrusted text that never changes a verdict.",
+  "description": "Requirements that point at existing validate checks. Only coaxial carries angle and offset tolerances; other limits stay in joints.json/loads.json under limits.lock. require/applies/exception are untrusted text that never changes a verdict.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "requirements"],
@@ -29,6 +29,8 @@
         "applies": {"$ref": "#/$defs/text"},
         "exception": {"$ref": "#/$defs/text"},
         "min_evidence": {"$ref": "#/$defs/evidence"},
+        "angle_tolerance_deg": {"type": "number", "minimum": 0},
+        "offset_tolerance_mm": {"type": "number", "minimum": 0},
         "select": {
           "type": "object",
           "additionalProperties": false,
@@ -40,7 +42,11 @@
             "parts": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string", "minLength": 1}}
           }
         }
-      }
+      },
+      "allOf": [
+        {"if": {"properties": {"select": {"properties": {"check": {"const": "coaxial"}}}}}, "then": {"required": ["angle_tolerance_deg", "offset_tolerance_mm"], "properties": {"select": {"required": ["parts"]}}}},
+        {"if": {"properties": {"select": {"properties": {"check": {"const": "coaxial"}}}}}, "else": {"not": {"anyOf": [{"required": ["angle_tolerance_deg"]}, {"required": ["offset_tolerance_mm"]}]}}}
+      ]
     },
     "profile": {
       "type": "object",

@@ -31,6 +31,7 @@ const SCHEMA: &str = include_str!("../../../../schema/tests.schema.json");
 
 /// The CHECK_RESULT names validate announces; `select.check` must be one of them.
 pub const CHECKS: &[&str] = &[
+    "coaxial",
     "env",
     "analytic_bounds",
     "margin_provenance",
@@ -98,13 +99,21 @@ pub fn evidence_rank(name: &str) -> usize {
         .unwrap_or(EVIDENCE.len() - 1)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Requirement {
     pub id: String,
     pub check: String,
     /// The one record ID selected, or `None` for every record of the check.
     pub record_id: Option<String>,
     pub min_evidence: Option<String>,
+    pub coaxial: Option<Coaxial>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Coaxial {
+    pub parts: [String; 2],
+    pub angle_tolerance_deg: f64,
+    pub offset_tolerance_mm: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,7 +123,7 @@ pub struct Profile {
     pub min_evidence: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Spec {
     pub requirements: Vec<Requirement>,
     pub profiles: BTreeMap<String, Profile>,
@@ -223,10 +232,35 @@ pub fn load(project: &Path, file: &Path) -> Result<Spec, String> {
                 CHECKS.join(", ")
             ));
         }
+        let coaxial = if check == "coaxial" {
+            let parts = entry["select"]["parts"]
+                .as_array()
+                .ok_or_else(|| format!("{id}: coaxial requires select.parts"))?;
+            let names = parts
+                .iter()
+                .map(|p| resolve(&model, p.as_str().unwrap_or_default()).map(str::to_owned))
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(Coaxial {
+                parts: [names[0].clone(), names[1].clone()],
+                angle_tolerance_deg: entry["angle_tolerance_deg"]
+                    .as_f64()
+                    .ok_or_else(|| format!("{id}: coaxial requires angle_tolerance_deg"))?,
+                offset_tolerance_mm: entry["offset_tolerance_mm"]
+                    .as_f64()
+                    .ok_or_else(|| format!("{id}: coaxial requires offset_tolerance_mm"))?,
+            })
+        } else {
+            None
+        };
         requirements.push(Requirement {
-            record_id: select(&id, check, &entry["select"], &model)?,
+            record_id: if check == "coaxial" {
+                None
+            } else {
+                select(&id, check, &entry["select"], &model)?
+            },
             check: check.to_owned(),
             min_evidence: entry["min_evidence"].as_str().map(str::to_owned),
+            coaxial,
             id,
         });
     }
@@ -350,6 +384,146 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
         .collect()
 }
 
+fn evaluated_matrix(
+    project: &Path,
+    requirements: &[&Requirement],
+    records: &[Value],
+) -> (Vec<Row>, Vec<String>) {
+    let mut rows = Vec::new();
+    let mut lines = Vec::new();
+    for requirement in requirements {
+        if requirement.coaxial.is_some() {
+            let (row, line) = coaxial_row(project, requirement);
+            rows.push(row);
+            lines.push(line);
+        } else {
+            rows.extend(matrix(&[*requirement], records));
+        }
+    }
+    (rows, lines)
+}
+
+fn driver_axis(project: &Path, part: &str) -> Option<([f64; 3], [f64; 3])> {
+    let joints: Value =
+        serde_json::from_slice(&fs::read(project.join("joints.json")).ok()?).ok()?;
+    let mut found = Vec::new();
+    for driver in joints.get("motion")?.as_array()?.iter().flat_map(|m| {
+        m.get("drivers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+    }) {
+        let Some(driver_part) = driver.get("part").and_then(Value::as_str) else {
+            continue;
+        };
+        if !driver_part.eq_ignore_ascii_case(part)
+            || driver
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind != "revolute")
+        {
+            continue;
+        }
+        let vec3 = |key: &str| -> Option<[f64; 3]> {
+            let a = driver.get(key)?.as_array()?;
+            let v = [
+                a.first()?.as_f64()?,
+                a.get(1)?.as_f64()?,
+                a.get(2)?.as_f64()?,
+            ];
+            v.iter().all(|n| n.is_finite()).then_some(v)
+        };
+        let axis = vec3("axis")?;
+        let origin = vec3("origin")?;
+        let norm = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+        if norm <= f64::EPSILON {
+            return None;
+        }
+        found.push(([axis[0] / norm, axis[1] / norm, axis[2] / norm], origin));
+    }
+    match found.as_slice() {
+        [axis] => Some(*axis),
+        _ => None,
+    }
+}
+
+fn coaxial_row(project: &Path, req: &Requirement) -> (Row, String) {
+    let Some(data) = req.coaxial.as_ref() else {
+        return (
+            Row {
+                id: req.id.clone(),
+                verdict: Covered::Unverified,
+                evidence: None,
+                records: vec![],
+            },
+            format!(
+                "REQUIREMENT {} UNVERIFIED: coaxial specification is incomplete",
+                req.id
+            ),
+        );
+    };
+    let [a, b] = &data.parts;
+    let unverified = || {
+        (
+            Row {
+                id: req.id.clone(),
+                verdict: Covered::Unverified,
+                evidence: None,
+                records: vec![],
+            },
+            format!(
+                "REQUIREMENT {} UNVERIFIED: axis for '{}' or '{}' could not be found",
+                req.id, a, b
+            ),
+        )
+    };
+    let (Some((u, p)), Some((v, q))) = (driver_axis(project, a), driver_axis(project, b)) else {
+        return unverified();
+    };
+    let dot = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2])
+        .abs()
+        .clamp(0.0, 1.0);
+    let angle = dot.acos().to_degrees();
+    let cross = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let cross_norm = (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt();
+    let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+    let offset = if cross_norm <= 1e-12 {
+        let along = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
+        ((d[0] - along * u[0]).powi(2)
+            + (d[1] - along * u[1]).powi(2)
+            + (d[2] - along * u[2]).powi(2))
+        .sqrt()
+    } else {
+        (d[0] * cross[0] + d[1] * cross[1] + d[2] * cross[2]).abs() / cross_norm
+    };
+    let pass = angle <= data.angle_tolerance_deg && offset <= data.offset_tolerance_mm;
+    let verdict = if pass { Covered::Pass } else { Covered::Fail };
+    let line = format!(
+        "REQUIREMENT {} {}: axes '{}' and '{}' angle {:.4} deg (limit {:.4} deg), offset {:.4} mm (limit {:.4} mm)",
+        req.id,
+        verdict.label(),
+        a,
+        b,
+        angle,
+        data.angle_tolerance_deg,
+        offset,
+        data.offset_tolerance_mm
+    );
+    (
+        Row {
+            id: req.id.clone(),
+            verdict,
+            evidence: pass.then(|| "MEASURED".into()),
+            records: vec![],
+        },
+        line,
+    )
+}
+
 /// The records of the current signed `--all` receipt made by this checker version.
 pub fn receipt_records(project: &Path) -> Result<(Value, Vec<Value>), String> {
     let receipt = crate::validate::current_receipt(project)?;
@@ -423,8 +597,21 @@ pub fn coverage(project: &Path, file: &Path) -> Outcome {
         Ok((_, records)) => records,
         Err(reason) => return not_checked(&reason),
     };
-    let rows = matrix(&spec.requirements.iter().collect::<Vec<_>>(), &records);
+    let (rows, requirement_lines) = evaluated_matrix(
+        project,
+        &spec.requirements.iter().collect::<Vec<_>>(),
+        &records,
+    );
     let (verdict, mut lines, json) = report(&rows);
+    for line in requirement_lines {
+        let id = line.split_whitespace().nth(1).unwrap_or_default();
+        if let Some(slot) = lines
+            .iter_mut()
+            .find(|existing| existing.starts_with(&format!("REQUIREMENT {id} ")))
+        {
+            *slot = line;
+        }
+    }
     lines.push(if verdict == Verdict::Pass {
         "STATUS: PROPOSED_COMPLETE (a human release needs scad-check release-gate)".into()
     } else {
@@ -633,8 +820,17 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
             .filter_map(|id| spec.requirements.iter().find(|r| &r.id == id))
             .collect(),
     };
-    let rows = matrix(&selected, &records);
+    let (rows, requirement_lines) = evaluated_matrix(project, &selected, &records);
     let (verdict, mut lines, json) = report(&rows);
+    for line in requirement_lines {
+        let id = line.split_whitespace().nth(1).unwrap_or_default();
+        if let Some(slot) = lines
+            .iter_mut()
+            .find(|existing| existing.starts_with(&format!("REQUIREMENT {id} ")))
+        {
+            *slot = line;
+        }
+    }
     if verdict != Verdict::Pass {
         return blocked(verdict, lines, "coverage", Some(json));
     }
@@ -858,7 +1054,63 @@ pub(crate) mod tests {
             check: check.into(),
             record_id: record.map(str::to_owned),
             min_evidence: None,
+            coaxial: None,
         }
+    }
+
+    fn coaxial_req() -> Requirement {
+        Requirement {
+            id: "AXES".into(),
+            check: "coaxial".into(),
+            record_id: None,
+            min_evidence: None,
+            coaxial: Some(Coaxial {
+                parts: ["board".into(), "lid".into()],
+                angle_tolerance_deg: 0.1,
+                offset_tolerance_mm: 0.2,
+            }),
+        }
+    }
+
+    #[test]
+    fn coaxial_requirement_passes_fails_offset_and_unverifies_missing_axis() {
+        let spec = load_with(
+            r#"{"schema":1,"requirements":[{"id":"AXES","require":"axes align","select":{"check":"coaxial","parts":["board","lid"]},"angle_tolerance_deg":0.1,"offset_tolerance_mm":0.2}]}"#,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(spec.requirements[0].check, "coaxial");
+        let joint_file = |offset: f64| {
+            serde_json::json!({"motion": [{"drivers": [
+                {"part": "board", "axis": [0, 0, 1], "origin": [0, 0, 0]},
+                {"part": "lid", "axis": [0, 0, 1], "origin": [offset, 0, 0]}
+            ]}]})
+            .to_string()
+        };
+        let req = coaxial_req();
+        let pass = project(&[("joints.json", &joint_file(0.0))]);
+        let (row, line) = coaxial_row(&pass.0, &req);
+        assert_eq!(row.verdict, Covered::Pass);
+        assert!(line.contains("board") && line.contains("lid"), "{line}");
+
+        let fail = project(&[("joints.json", &joint_file(2.0))]);
+        let (row, line) = coaxial_row(&fail.0, &req);
+        assert_eq!(row.verdict, Covered::Fail);
+        assert!(
+            line.contains("offset 2.0000 mm (limit 0.2000 mm)"),
+            "{line}"
+        );
+
+        let missing = project(&[(
+            "joints.json",
+            r#"{"motion":[{"drivers":[{"part":"board","axis":[0,0,1],"origin":[0,0,0]}]}]}"#,
+        )]);
+        let (row, line) = coaxial_row(&missing.0, &req);
+        assert_eq!(row.verdict, Covered::Unverified);
+        assert!(
+            line.contains("axis for 'board' or 'lid' could not be found"),
+            "{line}"
+        );
     }
 
     // AC-1 / AC-6 and the PASS path, one blocking condition at a time.

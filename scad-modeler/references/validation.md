@@ -591,8 +591,12 @@ diameter flipping 4.60 / 4.65 with orientation (INC-2026-11-18-10).
 ## Project tests, coverage and the release gate (`scad_tests.json`, NEXT.md [F], added 2026-12-05)
 
 A project test file (default `scad_tests.json`, schema `schema/tests.schema.json`) lists requirements;
-each points at a check that `validate --all` already runs. Nothing new is computed and the file holds
-no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, and any extra key
+each points at a check that `validate --all` already runs. The `coaxial` requirement is the one
+direct geometric comparison: its `select.parts` names two parts, and `angle_tolerance_deg` plus
+`offset_tolerance_mm` on the requirement give the limits. It reads each part's explicit revolute
+driver `axis` and `origin` from `joints.json` motion drivers, compares axes as unoriented lines,
+and reports UNVERIFIED if either unique axis is missing. No other requirement kind carries limits:
+their thresholds stay in `joints.json` / `loads.json` under `limits.lock`, and any extra key
 (`min_clearance_mm`, `limits`, ...) is a schema error, exit 4.
 
 ```json
@@ -607,6 +611,9 @@ no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, 
   (none or two → exit 4); `select.id` names a joint or scenario exactly (`loads.json cases[c1]`). With
   neither, every record of the check counts. `require`, `applies` and `exception` are untrusted text:
   never printed, never change a verdict.
+- `select.check: "coaxial"` requires `select.parts: [a, b]`, `angle_tolerance_deg`, and
+  `offset_tolerance_mm`. Both parts must have exactly one valid revolute driver axis and origin in
+  `joints.json`; PASS requires both measured angle and shortest axis offset to meet their limits.
 - `scad-check coverage [file]` reads the records in the **signed** `--all` receipt (`records`). A receipt
   that is unsigned, edited, from a single-part run or another checker version, or older than any
   source, declaration or rendered STL is `COVERAGE_MATRIX: NOT CHECKED`, exit 2. Per requirement:
