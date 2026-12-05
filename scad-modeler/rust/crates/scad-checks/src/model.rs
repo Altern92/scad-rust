@@ -31,7 +31,7 @@ fn stem(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Parts (`parts/*.scad`) and instances: the given positioned STLs (relative to `project`),
+/// Parts (`parts/*.scad`) and instances: the given positioned STL paths (used as they are),
 /// else `build/positioned/*.stl`. No declaration is read, so this cannot fail.
 pub fn instances(project: &Path, positioned: Option<&[PathBuf]>) -> Model {
     let mut model = Model {
@@ -46,7 +46,7 @@ pub fn instances(project: &Path, positioned: Option<&[PathBuf]>) -> Model {
     };
     let stls = positioned.map_or_else(
         || files(&project.join("build/positioned"), "stl"),
-        |paths| paths.iter().map(|path| project.join(path)).collect(),
+        <[PathBuf]>::to_vec,
     );
     for stl in stls {
         let id = stem(&stl);

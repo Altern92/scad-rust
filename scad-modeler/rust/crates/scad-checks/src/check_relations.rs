@@ -1,3 +1,5 @@
+use scad_core::model::{Model, ResolveError};
+use scad_core::units::{Angle, Length};
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
     Mesh, Point,
@@ -82,6 +84,10 @@ fn number(rel: &Value, key: &str, default: f64) -> Result<f64, String> {
         Some(v) => num::finite(v, key).and_then(|x| num::nonneg(x, key)),
     }
 }
+/// A distance tolerance in mm (default 0.05).
+fn length(rel: &Value, key: &str) -> Result<Length, String> {
+    Length::new(number(rel, key, 0.05)?)
+}
 fn parse_parts(rel: &Value) -> Result<[String; 2], String> {
     let typ = rel.get("type").and_then(Value::as_str).unwrap_or("None");
     let p = rel
@@ -101,33 +107,27 @@ fn parse_parts(rel: &Value) -> Result<[String; 2], String> {
 }
 fn mesh(
     name: &str,
-    pos: &Path,
-    paths: Option<&[PathBuf]>,
+    model: &Model,
+    pos: Option<&Path>,
     cache: &mut HashMap<String, Mesh>,
 ) -> Result<Mesh, String> {
-    if let Some(m) = cache.get(name) {
+    // pos is the scanned build/positioned directory; None when this run passed its STLs.
+    let instance = model.resolve(name).map_err(|error| match (error, pos) {
+        (ResolveError::Missing(_), None) => {
+            format!("no positioned part '{name}' produced by this run")
+        }
+        (ResolveError::Missing(_), Some(pos)) => format!(
+            "no positioned part '{name}' ({}; run validate_scad.sh --all)",
+            pos.join(format!("{name}.stl")).display()
+        ),
+        (error, _) => error.to_string(),
+    })?;
+    if let Some(m) = cache.get(&instance.id.0) {
         return Ok(m.clone());
     }
-    let filename = format!("{name}.stl");
-    let path = match paths {
-        Some(paths) => paths
-            .iter()
-            .find(|path| {
-                path.file_name()
-                    .is_some_and(|file| file == filename.as_str())
-            })
-            .cloned()
-            .ok_or_else(|| format!("no positioned part '{name}' produced by this run"))?,
-        None => pos.join(filename),
-    };
-    if !path.is_file() {
-        return Err(format!(
-            "no positioned part '{name}' ({}; run validate_scad.sh --all)",
-            path.display()
-        ));
-    }
-    let m = scad_mesh::load(&path).map_err(|e| format!("cannot load {}: {e}", path.display()))?;
-    cache.insert(name.to_owned(), m.clone());
+    let path = &instance.stl;
+    let m = scad_mesh::load(path).map_err(|e| format!("cannot load {}: {e}", path.display()))?;
+    cache.insert(instance.id.0.clone(), m.clone());
     Ok(m)
 }
 #[derive(Clone)]
@@ -517,18 +517,24 @@ fn directed_deviation(source: &Mesh, target: &Mesh) -> Result<f64, String> {
 fn check(
     rel: &Value,
     cache: &mut HashMap<String, Mesh>,
-    pos: &Path,
-    paths: Option<&[PathBuf]>,
+    model: &Model,
+    pos: Option<&Path>,
 ) -> Result<(String, String, Vec<String>), String> {
     let typ = rel.get("type").and_then(Value::as_str).ok_or_else(|| {
         "unknown relation type None (coaxial, coplanar, parallel, perpendicular, symmetric)"
             .to_owned()
     })?;
     let parts = parse_parts(rel)?;
-    let ma = mesh(&parts[0], pos, paths, cache)?;
-    let mb = mesh(&parts[1], pos, paths, cache)?;
+    let ma = mesh(&parts[0], model, pos, cache)?;
+    let mb = mesh(&parts[1], model, pos, cache)?;
     let tag = format!("{typ} {} ~ {}", parts[0], parts[1]);
-    let adeg = num::in_range(number(rel, "angle_deg", 0.5)?, "angle_deg", 0.0, 90.0)?;
+    let adeg = Angle::new(num::in_range(
+        number(rel, "angle_deg", 0.5)?,
+        "angle_deg",
+        0.0,
+        90.0,
+    )?)?
+    .get();
     if ["coplanar", "parallel", "perpendicular"].contains(&typ) {
         let ns = rel.get("normals");
         if typ == "coplanar"
@@ -567,7 +573,7 @@ fn check(
         let fb = pick_face(&mb, &parts[1], nb)?;
         let ang = angle(fa.n, fb.n);
         if typ == "coplanar" {
-            let tol = number(rel, "tol_mm", 0.05)?;
+            let tol = length(rel, "tol_mm")?.get();
             let off =
                 fb.c.sub(fa.c)
                     .dot(fa.n)
@@ -605,7 +611,7 @@ fn check(
         let near = rel.get("near");
         let ca = cylinder_features(&ma, &parts[0], ax, near)?;
         let cb = cylinder_features(&mb, &parts[1], ax, near)?;
-        let tol = number(rel, "offset_mm", 0.05)?;
+        let tol = length(rel, "offset_mm")?.get();
         let ang = angle(ca.axis, cb.axis);
         let off = off_line(cb.point, ca.point, ca.axis).max(off_line(ca.point, cb.point, cb.axis));
         let head = format!(
@@ -648,7 +654,7 @@ fn check(
             *v = x.sub(n.mul(2.0 * x.sub(p).dot(n))).0;
         }
         let dev = directed_deviation(&mir, &mb)?.max(directed_deviation(&mb, &mir)?);
-        let tol = number(rel, "tol_mm", 0.05)?;
+        let tol = length(rel, "tol_mm")?.get();
         let head = format!("deviation {dev:.3} mm (tol {} mm)", fmt(tol));
         let out = if dev > tol {
             vec![format!(
@@ -721,11 +727,13 @@ pub(crate) fn run_positioned(
         );
     }
     let pos = project_dir.join("build").join("positioned");
+    let model = crate::model::instances(project_dir, paths);
+    let pos = paths.is_none().then_some(pos.as_path());
     let mut cache = HashMap::new();
     let mut lines = Vec::new();
     let mut failures = 0;
     for rel in rels {
-        match check(rel, &mut cache, &pos, paths) {
+        match check(rel, &mut cache, &model, pos) {
             Ok((tag, head, out)) => {
                 lines.push(format!(
                     "{} {tag}: {head}",
@@ -754,4 +762,90 @@ pub(crate) fn run_positioned(
         },
         lines,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A 20 x 20 x 2 mm plate at height `z`, so the largest flat face is unambiguous.
+    fn plate(path: &Path, z: f64) {
+        let v = |x: f64, y: f64, h: f64| [x * 20.0, y * 20.0, z + h * 2.0];
+        let mesh = Mesh {
+            vertices: vec![
+                v(0., 0., 0.),
+                v(1., 0., 0.),
+                v(1., 1., 0.),
+                v(0., 1., 0.),
+                v(0., 0., 1.),
+                v(1., 0., 1.),
+                v(1., 1., 1.),
+                v(0., 1., 1.),
+            ],
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        };
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = fs::File::create(path).unwrap();
+        scad_mesh::write_stl(&mut file, &mesh).unwrap();
+    }
+
+    /// A project with relations.json declaring `parts` parallel, and these positioned STLs
+    /// (relative to the project; separate directories allow case-only duplicates on macOS).
+    fn run_case(parts: [&str; 2], stls: &[&str]) -> Outcome {
+        let root = Temp(
+            std::env::temp_dir().join(format!("scad-relations-{}", scad_core::unique_suffix())),
+        );
+        let rel = serde_json::json!({"relations": [{"type": "parallel", "parts": parts}]});
+        fs::create_dir_all(&root.0).unwrap();
+        fs::write(root.0.join("relations.json"), rel.to_string()).unwrap();
+        let paths: Vec<PathBuf> = stls.iter().map(|s| root.0.join(s)).collect();
+        for (i, path) in paths.iter().enumerate() {
+            plate(path, 10.0 * i as f64);
+        }
+        run_positioned(&root.0, Path::new("relations.json"), Some(&paths))
+    }
+
+    #[test]
+    fn case_differing_name_resolves_to_the_positioned_part() {
+        let o = run_case(["arm", "base"], &["a/Arm.stl", "b/base.stl"]);
+        assert_eq!(o.verdict, Verdict::Pass, "{o:?}");
+        assert!(o.lines[0].starts_with("OK   parallel arm ~ base"), "{o:?}");
+    }
+
+    #[test]
+    fn case_only_duplicates_are_an_ambiguous_usage_error() {
+        let o = run_case(["ARM", "base"], &["a/Arm.stl", "b/arm.stl", "c/base.stl"]);
+        assert_eq!(EXIT_MAP.code_for(&o.verdict), 4, "{o:?}");
+        assert!(o.stderr_lines[0].contains("ambiguous"), "{o:?}");
+    }
+
+    #[test]
+    fn ghost_part_is_a_usage_error() {
+        let o = run_case(["ghost", "base"], &["b/base.stl"]);
+        assert_eq!(EXIT_MAP.code_for(&o.verdict), 4, "{o:?}");
+        assert!(
+            o.stderr_lines[0].contains("no positioned part 'ghost'"),
+            "{o:?}"
+        );
+    }
 }
