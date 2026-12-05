@@ -469,11 +469,26 @@ fn driver_pose(d: &Value, t: f64) -> Result<QueryPose, String> {
         )
     })?;
     let ratio = number(d.get("ratio"), 1.0);
-    if string(d.get("type"), "revolute") == "prismatic" {
-        let delta = scale(axis, ratio * t);
+    let prismatic = string(d.get("type"), "revolute") == "prismatic";
+    let motion = if prismatic {
+        ratio * t
+    } else {
+        ratio * t.to_radians()
+    };
+    // Finite ratio and angle can still overflow; a NaN pose measures nothing and must not PASS.
+    if !motion.is_finite() {
+        return Err(format!(
+            "driver '{}' ratio {} x t={} overflows to a non-finite pose",
+            string(d.get("part"), "?"),
+            py_num(ratio),
+            py_num(t)
+        ));
+    }
+    if prismatic {
+        let delta = scale(axis, motion);
         return Ok(QueryPose::translation(delta[0], delta[1], delta[2]));
     }
-    let theta = ratio * t.to_radians();
+    let theta = motion;
     let origin = vec3(d.get("origin"), [0.0; 3]);
     let rotation = scad_mesh::query::QueryRotation::from_axis_angle(
         scad_mesh::query::QueryVector::new(axis[0], axis[1], axis[2]),
