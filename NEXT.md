@@ -217,6 +217,27 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
 - Metrology import (measured part vs model).
 - **P57** drawing parity rest; **P31** creep/relaxation once a cited data source exists.
 
+## 11. After v2.0 — ideas from the Obsidian vault (not commitments)
+
+Collected 2026-12-05 from the vault notes "scad-rust GPU CAE vizija", "Rust crate'ai 3D validacijai" and
+"scad-rust plano auditas 2026-12-03". Each idea has an entry gate; nothing starts before its gate is measured.
+
+| Idea | Entry gate |
+|---|---|
+| **SDF / voxel whole-part audit** (`scad-sdf`) — finds undeclared problems: thin walls, closed cavities, blocked channels, small gaps, unreachable faces. First on the CPU (`rayon`) | P65 done; at least 3 real incidents that declarations missed |
+| **Monte Carlo tolerances** on `check_stackup` — expected scrap rate, most sensitive dimensions | `check_stackup` has unit tests and a source of real deviation data exists |
+| **Printability 2.0** — search over many print orientations (supports, bridges, weak layers, material) | manufacturing profiles (v1.6) exist |
+| **Modal analysis** (`scad-modal`) — natural frequencies of motor mounts, robot arms, drives | FEA verification set (v1.4) green on Linux and macOS |
+| **Thermal** (`scad-thermal`) — temperature, thermal expansion, gap change in use | same as modal; a real project needs it |
+| **GPU compute backend** (`scad-compute` with `-cpu` reference, `-wgpu`, `-cuda`) — shared BVH and buffers for one validation session; GPU only as a conservative pre-filter, final verdict on the CPU in f64 | a CPU version of the check exists and takes > 10 s on a real model |
+| **Automatic repair** (`scad-repair`) — the agent applies fixes from structured FAIL hints | P83 hint fields stable; P68 shows the agent fixes ≥ 80 % of FAILs in ≤ 2 tries |
+| **Parametric diagnostics** — a FAIL names the parameter that controls it (`check_sensitivity`) | result schema (v1.2) stable |
+| **Component library** with source and reliability tag per part | P65 done; stable release |
+| **Reference project: parametric electronics enclosure with lid** — GenKit template + `examples/` project checked end to end (locked joints, FAIL tied to a parameter, export and report of the same version) | Validation Record v2 and P83 done |
+| **Published crates** — `scad-decl` (`// EXPECTED_*` parser), `mesh-invariants` (watertight, components, genus, volume), `scad-gates`; contribute to `mesh-repair` upstream instead of copying it. Acceptance criteria MI-01…MI-20 are in the vault note | stable API (v1.2); registry check that the niche is still empty |
+| **Viewer as a product** — the read-only viewer (v1.6) with licence, platforms and price | the viewer has real users; ownership of the Rust code clarified |
+| **CFD** (Lattice Boltzmann), **topology optimisation**, **parameter optimiser** | separate products; only for a concrete project with analytic benchmarks (see Not in scope) |
+
 ## Done
 
 - [x] macOS test temp-dir collisions: `scad_core::unique_suffix()` (`e0dbf4e`); macOS CI job added.
