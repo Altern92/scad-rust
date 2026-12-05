@@ -1,6 +1,6 @@
 name: Nightly CI
 
-# Clippy, feature combinations and release-mode workspace tests on main. Runs on the nights
+# Clippy and feature combinations on main (release tests run in ci-fast.yml on every push to main). Runs on the nights
 # without a full CI run (ci-full.yml: Mon/Wed/Fri). Policy: docs/ci-policy.md.
 on:
   schedule:
@@ -25,4 +25,3 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
       - run: cargo clippy --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
       - run: cargo check --no-default-features --locked --manifest-path scad-modeler/rust/Cargo.toml
-      - run: cargo test --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml
