@@ -1293,29 +1293,14 @@ fn render(
     __rewrite_preflight: bool,
 ) -> io::Result<(Rendered, String)> {
     let cache_enabled = env::var("SCAD_NO_CACHE").as_deref() != Ok("1");
-    let cache_file = dest
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join(".cache")
-        .join(dest.file_name().unwrap_or_default());
+    let cache_file = render_record(dest);
     let cache_key = render_cache_key(project, source, backend, defines);
     if cache_enabled
         && let Some(key) = cache_key.as_deref()
-        && let Ok(saved) = fs::read_to_string(&cache_file)
+        && render_record_matches(&cache_file, key, dest)
     {
-        let mut lines = saved.lines();
-        if lines.next() == Some(key)
-            && fs::read(dest).ok().is_some_and(|bytes| {
-                let digest = format!("{:x}", Sha256::digest(bytes));
-                lines.next() == Some(digest.as_str())
-            })
-        {
-            let saved_log =
-                fs::read_to_string(cache_file.with_extension("log")).unwrap_or_default();
-            if fs::metadata(dest).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
-                return Ok((Rendered::Geometry, format!("\u{0}CACHE_HIT\n{saved_log}")));
-            }
-        }
+        let saved_log = fs::read_to_string(cache_file.with_extension("log")).unwrap_or_default();
+        return Ok((Rendered::Geometry, format!("\u{0}CACHE_HIT\n{saved_log}")));
     }
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
@@ -1359,16 +1344,11 @@ fn render(
             let _ = fs::remove_file(&staged);
             return Err(error);
         }
-        if cache_enabled && let Some(key) = cache_key {
-            if let Some(parent) = cache_file.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Ok(bytes) = fs::read(dest) {
-                let record = format!("{key}\n{:x}\n", Sha256::digest(bytes));
-                if fs::write(&cache_file, record).is_ok() {
-                    let _ = fs::write(cache_file.with_extension("log"), &log);
-                }
-            }
+        if cache_enabled
+            && let Some(key) = cache_key
+            && write_render_record(&cache_file, &key, dest)
+        {
+            let _ = fs::write(cache_file.with_extension("log"), &log);
         }
         return Ok((Rendered::Geometry, log));
     }
@@ -1382,23 +1362,77 @@ fn render(
     Ok((status, log))
 }
 
-fn render_cache_key(
+/// `include <f>` / `use <f>` anywhere on a line: OpenSCAD reads them after code too, so a line-start
+/// match missed dependencies. A match in a comment that names no file only turns caching off.
+const SCAD_DEPENDENCY: &str = r"\b(?:include|use)\s*<([^>]+)>";
+
+/// Render cache record of `dest`: `.cache/<file name>` beside it, holding the cache key and the
+/// SHA-256 of the mesh, so a replaced or truncated mesh is never reused.
+pub(crate) fn render_record(dest: &Path) -> PathBuf {
+    dest.parent()
+        .unwrap_or(Path::new("."))
+        .join(".cache")
+        .join(dest.file_name().unwrap_or_default())
+}
+
+pub(crate) fn render_record_matches(record: &Path, key: &str, dest: &Path) -> bool {
+    let Ok(saved) = fs::read_to_string(record) else {
+        return false;
+    };
+    let mut lines = saved.lines();
+    lines.next() == Some(key)
+        && fs::read(dest).is_ok_and(|bytes| {
+            !bytes.is_empty()
+                && lines.next() == Some(format!("{:x}", Sha256::digest(bytes)).as_str())
+        })
+}
+
+pub(crate) fn write_render_record(record: &Path, key: &str, dest: &Path) -> bool {
+    if let Some(parent) = record.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::read(dest).is_ok_and(|bytes| {
+        fs::write(record, format!("{key}\n{:x}\n", Sha256::digest(bytes))).is_ok()
+    })
+}
+
+pub(crate) fn render_cache_key(
     project: &Path,
     source: &Path,
     backend: &str,
     defines: &[String],
 ) -> Option<String> {
-    let version = Command::new(crate::process::openscad())
-        .arg("--version")
-        .output()
-        .ok()?;
-    render_cache_key_for_version(
-        project,
-        source,
-        backend,
-        defines,
-        &[version.stdout, version.stderr].concat(),
-    )
+    render_cache_key_for_version(project, source, backend, defines, openscad_identity()?)
+}
+
+/// `--version` output plus the SHA-256 of the binary, so a different OpenSCAD at the same path
+/// misses the caches even when it prints the same version. Computed once per process.
+/// shortcut: hashes only the executable file, not the libraries it loads; hash those if a
+/// library-only OpenSCAD update ever keeps both the version and the executable.
+fn openscad_identity() -> Option<&'static [u8]> {
+    static IDENTITY: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    IDENTITY
+        .get_or_init(|| {
+            let exe = crate::process::openscad();
+            let version = crate::process::run_with_timeout(
+                Command::new(&exe).arg("--version"),
+                crate::process::render_timeout(),
+            )
+            .ok()
+            .filter(|output| output.status.success())?;
+            let binary = fs::canonicalize(&exe)
+                .and_then(fs::read)
+                .unwrap_or_default();
+            Some(
+                [
+                    version.stdout,
+                    version.stderr,
+                    Sha256::digest(binary).to_vec(),
+                ]
+                .concat(),
+            )
+        })
+        .as_deref()
 }
 
 fn render_cache_key_for_version(
@@ -1420,7 +1454,7 @@ fn render_cache_key_for_version(
         }
         hash.update(path.to_string_lossy().as_bytes());
         hash.update(&bytes);
-        let include = Regex::new(r"(?m)^\s*(?:include|use)\s*<([^>]+)>").ok()?;
+        let include = Regex::new(SCAD_DEPENDENCY).ok()?;
         for capture in include.captures_iter(&text) {
             let child = path.parent()?.join(capture.get(1)?.as_str());
             walk(&child, seen, hash)?;
@@ -1431,6 +1465,8 @@ fn render_cache_key_for_version(
     walk(source, &mut BTreeSet::new(), &mut hash)?;
     hash.update(backend.as_bytes());
     for define in defines {
+        // length prefix: ["W=1", "0"] and ["W=10"] must not share a key
+        hash.update((define.len() as u64).to_le_bytes());
         hash.update(define.as_bytes());
     }
     for name in [
@@ -1460,7 +1496,7 @@ fn verdict_cache_key(name: &str, stl: &Path, source: &Path) -> Option<String> {
         hash.update(canonical.to_string_lossy().as_bytes());
         hash.update(&bytes);
         let text = String::from_utf8_lossy(&bytes);
-        let re = Regex::new(r"(?m)^\s*(?:include|use)\s*<([^>]+)>").ok()?;
+        let re = Regex::new(SCAD_DEPENDENCY).ok()?;
         for capture in re.captures_iter(&text) {
             source_hash(
                 &canonical.parent()?.join(capture.get(1)?.as_str()),
@@ -1471,6 +1507,8 @@ fn verdict_cache_key(name: &str, stl: &Path, source: &Path) -> Option<String> {
         Some(())
     }
     source_hash(source, &mut BTreeSet::new(), &mut hash)?;
+    // check_sensitivity and others render with OpenSCAD themselves
+    hash.update(openscad_identity().unwrap_or_default());
     hash.update(env!("CARGO_PKG_VERSION").as_bytes());
     fn hash_code(path: &Path, hash: &mut Sha256) -> Option<()> {
         for entry in fs::read_dir(path).ok()? {
@@ -1554,8 +1592,8 @@ fn has_dynamic_render_input(text: &str) -> bool {
 #[allow(clippy::items_after_test_module)]
 mod render_cache_tests {
     use super::{
-        has_dynamic_render_input, outcome_from_json, outcome_to_json, render_cache_key_for_version,
-        verdict_cache_key,
+        Rendered, has_dynamic_render_input, outcome_from_json, outcome_to_json, render,
+        render_cache_key_for_version, verdict_cache_key,
     };
     use scad_core::{Outcome, Verdict};
     use std::fs;
@@ -1617,6 +1655,18 @@ mod render_cache_tests {
         .ok_or("key was unexpectedly unavailable")?;
         assert_ne!(key, define_change);
         assert_ne!(key, version_change);
+        let split_define = render_cache_key_for_version(
+            &root,
+            &source,
+            "Manifold",
+            &["W=1".into(), "0".into()],
+            b"OpenSCAD test",
+        )
+        .ok_or("key was unexpectedly unavailable")?;
+        assert_ne!(
+            key, split_define,
+            "[\"W=1\", \"0\"] must not share the key of [\"W=10\"]"
+        );
         fs::write(&include, "W=12;\n")?;
         let dependency_change = render_cache_key_for_version(
             &root,
@@ -1638,6 +1688,47 @@ mod render_cache_tests {
             )
             .is_none()
         );
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    /// H3 attack 3: the same source rendered to the same mesh path with a changed `-D` value must
+    /// render again: the fresh mesh FAILs its declared bbox where the cached one PASSed.
+    #[test]
+    fn changed_define_is_a_render_cache_miss() -> Result<(), Box<dyn std::error::Error>> {
+        if std::env::var_os("OPENSCAD").is_none() || std::env::var_os("SCAD_NO_CACHE").is_some() {
+            return Ok(());
+        }
+        let root = std::env::temp_dir().join(format!(
+            "render-define-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        fs::create_dir_all(&root)?;
+        let source = root.join("plate.scad");
+        let dest = root.join("build/plate.stl");
+        fs::write(
+            &source,
+            "// EXPECTED_BBOX: [20, 10, 5]\nW = 20;\ncube([W, 10, 5]);\n",
+        )?;
+        let pass = ["W=20".to_owned()];
+        let verdict =
+            || crate::dimensions::run(&dest, &source, None, None, None, None, None, 0.005);
+        let (cold, _) = render("Manifold", &root, &source, &dest, &pass, false)?;
+        assert!(matches!(cold, Rendered::Geometry));
+        let (_, warm) = render("Manifold", &root, &source, &dest, &pass, false)?;
+        assert!(
+            warm.starts_with("\u{0}CACHE_HIT\n"),
+            "warm render was not a cache hit"
+        );
+        assert_eq!(verdict().verdict, Verdict::Pass);
+        let (changed, log) = render("Manifold", &root, &source, &dest, &["W=30".into()], false)?;
+        assert!(matches!(changed, Rendered::Geometry));
+        assert!(
+            !log.starts_with("\u{0}CACHE_HIT\n"),
+            "changed -D served from the cache"
+        );
+        assert_eq!(verdict().verdict, Verdict::Fail);
         let _ = fs::remove_dir_all(root);
         Ok(())
     }

@@ -4,9 +4,9 @@ use scad_mesh::boolean::intersection;
 use scad_mesh::{Containment, Mesh, Point, sampling};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::{env, fs};
 
 const STEP: f64 = 0.5;
 const N: usize = 12;
@@ -924,42 +924,6 @@ fn leaky(mesh: &Mesh) -> bool {
     }
     counts.values().any(|n| n % 2 == 1)
 }
-fn latest_input(root: &Path) -> std::time::SystemTime {
-    let mut latest = std::time::UNIX_EPOCH;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                if p.file_name().and_then(|x| x.to_str()) != Some("build") {
-                    stack.push(p)
-                }
-                continue;
-            }
-            let ext = p
-                .extension()
-                .and_then(|x| x.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let data = [
-                "stl", "dxf", "svg", "off", "3mf", "obj", "amf", "dat", "png",
-            ]
-            .contains(&ext.as_str());
-            if !(ext == "scad" || data)
-                || p.file_name().and_then(|x| x.to_str()) == Some("fasteners.json")
-            {
-                continue;
-            }
-            if let Ok(t) = fs::metadata(&p).and_then(|m| m.modified()) {
-                latest = latest.max(t);
-            }
-        }
-    }
-    latest
-}
 fn render(
     project: &Path,
     names: &[String],
@@ -972,22 +936,44 @@ fn render(
     }
     let dest = project.join(outdir);
     fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-    let newest = latest_input(project);
+    let cache = env::var("SCAD_NO_CACHE").as_deref() != Ok("1");
     let mut out = Vec::new();
     for name in names {
         let stl = dest.join(format!("{name}.stl"));
         let explicit = defs.is_some();
-        let sidecar = dest.join(format!("{name}.D.json"));
-        let sidecar_matches = if let Some(v) = defs.and_then(|x| x.get(name)) {
-            read_json(&sidecar).ok().as_ref() == Some(v)
+        let mut defines = Vec::new();
+        if let Some(vals) = defs.and_then(|x| x.get(name)).and_then(Value::as_object) {
+            for (k, v) in vals {
+                let rendered = match v {
+                    Value::String(s) => serde_json::to_string(s).unwrap_or_default(),
+                    _ => v.to_string(),
+                };
+                defines.push(format!("{k}={rendered}"));
+            }
         } else {
-            !explicit
+            defines.push(format!(
+                "MODE={}",
+                serde_json::to_string("part").unwrap_or_default()
+            ));
+            defines.push(format!(
+                "PART={}",
+                serde_json::to_string(name).unwrap_or_default()
+            ));
+        }
+        // content-keyed like validate's renders: mtimes lie under clock skew
+        let flags = if explicit {
+            "Manifold binstl hardwarnings"
+        } else {
+            "Manifold binstl"
         };
-        let fresh = fs::metadata(&stl)
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| t >= newest)
-            && sidecar_matches;
-        if fresh {
+        let key = cache
+            .then(|| crate::validate::render_cache_key(project, &assembly, flags, &defines))
+            .flatten();
+        let record = crate::validate::render_record(&stl);
+        if key
+            .as_deref()
+            .is_some_and(|key| crate::validate::render_record_matches(&record, key, &stl))
+        {
             out.push(stl);
             continue;
         }
@@ -996,24 +982,8 @@ fn render(
         if explicit {
             cmd.arg("--hardwarnings");
         }
-        let vals = defs.and_then(|x| x.get(name)).and_then(Value::as_object);
-        if let Some(vals) = vals {
-            for (k, v) in vals {
-                let rendered = match v {
-                    Value::String(s) => serde_json::to_string(s).unwrap_or_default(),
-                    _ => v.to_string(),
-                };
-                cmd.arg("-D").arg(format!("{k}={rendered}"));
-            }
-        } else {
-            cmd.arg("-D").arg(format!(
-                "MODE={}",
-                serde_json::to_string("part").unwrap_or_default()
-            ));
-            cmd.arg("-D").arg(format!(
-                "PART={}",
-                serde_json::to_string(name).unwrap_or_default()
-            ));
+        for define in &defines {
+            cmd.arg("-D").arg(define);
         }
         let status = crate::process::run_with_timeout(
             cmd.arg("-o")
@@ -1028,12 +998,10 @@ fn render(
         })?;
         if !status.status.success() {
             let _ = fs::remove_file(&stl);
-            let _ = fs::remove_file(&sidecar);
             return Err(format!("instances failed to render: {}", stl.display()));
         }
-        if let Some(v) = vals {
-            fs::write(&sidecar, serde_json::to_vec(v).unwrap_or_default())
-                .map_err(|e| e.to_string())?;
+        if let Some(key) = key {
+            crate::validate::write_render_record(&record, &key, &stl);
         }
         out.push(stl);
     }
