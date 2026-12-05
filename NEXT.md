@@ -21,6 +21,11 @@ concrete, finishable work up to v1.2; the longer direction (v1.3+, ideas, entry 
   `scad-modeler/tests/run_all.sh` with non-Rust runtimes unavailable, GitHub CI green on Linux and macOS.
 - Big files (`validate.rs`, `motion_sweep.rs`, `step.rs`) are split only in a PR that already changes them for a
   feature or fix, never as a refactor on its own.
+- **Independent evidence (common-cause rule).** When one AI writes the model, its requirements, the expected values and
+  the tests, all can share one wrong assumption. A reference value must come from a source the model's author did not
+  produce: a human-approved requirement, an analytic formula, an independent library or solver, an external reference
+  model, a manufacturer datasheet or a measurement. Part of the benchmark stays hidden from agents that change the
+  checkers.
 
 ### Not in scope (decided 2026-12-04, extended 2026-12-05)
 
@@ -109,6 +114,15 @@ defect with no false alarm on the clean controls.
 - [ ] **H2 Property and fuzz tests** — `proptest` (stable Rust) on the parsers and the geometry entry points
   (STL reader, `limits.lock`, `joints.json`, motion paths): no panic, no exit 1, no PASS on non-finite input.
   `cargo-fuzz` needs nightly, so it runs as an optional local or scheduled job, not in the merge gate.
+- [ ] **H5 Metamorphic tests** — relations that must hold without a known exact answer, each within a stated tolerance:
+  moving or rotating the whole assembly does not change collisions or pair distances; swapping bodies A and B does not
+  change the collision verdict; reordering triangles does not change volume or topology; scaling by k scales volume by
+  k³; raising `$fn` on a cylinder moves the measured diameter toward the analytic value; an unrelated extra body does
+  not change an existing pair's distance; in linear FEA, doubling the load doubles the deflection and reversing it
+  flips the sign. Done when each relation is a test on at least one real fixture and a mutant that breaks it is caught.
+- [ ] **H6 Licence audit** — `cargo deny check` (licences, advisories, sources) in CI; a list of C/C++ libraries and
+  external programs (Manifold, OCCT under `--features occt`, OpenSCAD, Gmsh) with their licences, per feature set, for
+  what the release archives actually ship. A technical inventory, not legal advice.
 - [ ] **H3 Cache and dependency attacks** — tests that the render/verdict cache cannot serve a stale PASS:
   edited `use<>` chain, swapped library under the same path, changed `-D` value, changed OpenSCAD binary, clock skew,
   truncated cache entry. Each attack ends in a cache miss or exit 2/5, never a reused PASS.
@@ -116,7 +130,9 @@ defect with no false alarm on the clean controls.
   (verdict comparisons, limits, early returns in collisions, motion-sweep, fasteners, printability drain, check-limits)
   is killed by a test or written down as equivalent with a reason. The other survivors stay optional (below).
 - [ ] **Benchmark grows** — every confirmed false PASS (adversarial review, user incident) becomes a planted defect in
-  `bench/`; the gate is "all planted defects caught, no false alarm on the clean controls", not a fixed 35/35.
+  `bench/`; the gate is "all planted defects caught, no false alarm on the clean controls", not a fixed 35/35. Some
+  planted defects are kept outside the repository (hidden set) and run before a release, so checker changes cannot be
+  tuned to the known cases.
 - [ ] **Open from the adversarial review** — a cavity behind a neck narrower than 3.5 mm (closed T-slot, captive
   pocket) is now flagged: calibrate on real parts; motion-sweep declared contacts do not apply the 25 % swallowed-part
   rule (moved to `VISION.md`, v1.3).
@@ -145,15 +161,30 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   `examples/gear_reduction` plus a parametric plate and an electronics enclosure with lid, each with a correct version,
   deliberately broken variants, independently computed reference values and the expected verdict per check. Every
   later feature adds or extends a reference project; a separate repository only if size demands it.
-- [ ] **Units in types** — `Length`, `Angle`, `Force`, `Stress`, ... as newtypes at the model boundary, introduced
-  checker by checker while P65 touches them; mm and N stay the stored units.
+- [ ] **Units and frames in types** — `Length`, `Angle`, `Force`, `Stress`, ... as newtypes at the model boundary,
+  introduced checker by checker while P65 touches them; mm and N stay the stored units. Points carry their frame
+  (part-local vs assembly/world, with an explicit transform) so a local coordinate cannot be compared with a world one.
+  Inner geometry and solver loops keep plain `f64`.
+- [ ] **Project tests** — `scad-check test <file>`: a small declarative file in which a human or agent composes the
+  existing checks for one project (`min_clearance` between named bodies, `coaxial`, motion range, max deflection,
+  expected direction of a parameter's effect), each with a requirement ID. Each requirement says what is required, when
+  it applies, which features it selects and any documented exception (the Requirement–Applicability–Selection–Exception
+  structure from Lee et al. 2026). No shell commands, no file writes, and the test file cannot change locked limits.
+  It is the input of the coverage matrix below. Idea from CADTests (Mallis et al. 2026), which uses mutation score to
+  judge test suites, as R2 does here.
 - [ ] **P64 Measurement uncertainty (was: mesh-resolution interval)** — every measured value carries an interval
   (facet error from `$fn`, voxel pitch, sampling step). An interval that straddles the limit gives exit 5 and names what
   would resolve it (the `$fn`, pitch or step needed). Each interval is marked *proven bound* (e.g. chord error of a
   known `$fn`) or *empirical estimate*; only a proven bound may support a PASS close to a limit.
 - [ ] **P66 Validation Record v2** — per result: checker version, input geometry hash, OpenSCAD version, `libs.lock`
   hash, environment, measured value with its uncertainty, limit, verdict. A missing hash is an error. Schema
-  documented and versioned.
+  documented and versioned. Each result also states its **evidence class**, kept apart from the verdict: `PROVEN`
+  (holds in a stated mathematical model), `BOUNDED` (measured with a proven error bound), `MEASURED`, `SIMULATED`,
+  `SAMPLED` (finite set of poses or points), `ESTIMATED` (simplified engineering model), `HEURISTIC` (a sign of a likely
+  problem), `UNKNOWN`; plus its severity, applicability and the assumptions used (rigid bodies, nominal temperature).
+  FEA results report code verification, solution verification, validation and uncertainty separately
+  (NASA-STD-7009B); a FEA PASS does not claim all four. A release profile can require a minimum evidence class per
+  requirement.
 - [ ] **Requirement coverage matrix** — `scad-check coverage`: each requirement → the checks that ran on it → verdict.
   A requirement with no check is listed as unverified, and the overall result can never be PASS while one is.
 - [ ] **P76 Approval status** — checksum state and human approval shown apart; a changed spec, geometry hash or
@@ -171,7 +202,9 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
 - [ ] **Result schema** (first) — one stable JSON result format (from the Validation Record v2) for every command,
   with a schema file and a compatibility test; `CHECK_RESULT` lines stay for humans.
 - [ ] **MCP interface** — `scad-check mcp` over stdio with JSON schemas for validate, measure, emit-part, check-rules,
-  coverage; returns the result schema above, no free-text parsing.
+  coverage; returns the result schema above, no free-text parsing. Tool annotations (`readOnlyHint`,
+  `destructiveHint`) are hints, not access control: the server itself refuses to change acceptance limits, approve
+  exceptions or sign evidence.
 - [ ] **Parametric diagnostics** — a FAIL in the result schema names the parameter that controls it, its allowed range
   and the parts that depend on it (from `check_sensitivity` and the P65 model). This is the input a later automatic
   repair needs (`VISION.md`, v1.3).
@@ -185,6 +218,11 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   (A/B instrument).
 - [ ] **Stable CLI/API** — commands, exit codes and the result schema frozen under semver; breaking changes only in a
   major version.
+- [ ] **External benchmark subset** — a few dozen cases taken from public sets, each with its source, licence and an
+  independently known expected result: CADEngBench (parametric edits, joints, CalculiX FEA), CADTestBench (executable
+  requirement tests), BenchCAD (106 industrial part families, CC-BY-4.0), Thingi10K (broken meshes: no panic, no false
+  PASS). These sets are Python/CadQuery-based, so only exported STL/STEP files and expected results come in, never
+  Python. Large sets run on a schedule, not in the merge gate.
 - [ ] **R10 CI time** — check that `rust-cache` hits; measure how much of the compile is Manifold.
 - [ ] **R12 Spike: pure-Rust Manifold** (`larsbrubaker/manifold-rust`) — switch only if all tests pass,
   `mesh_boolean.tsv` matches, and CI or install gets measurably simpler; map its `NotClosed`/`Cancelled` errors to
