@@ -111,6 +111,11 @@ jobs:
         run: xvfb-run -a bash bench/pipeline_bench.sh
       - name: Run reference projects
         run: xvfb-run -a bash bench/reference/run.sh
+      # public-dataset subset (bench/external/README.md): ~3 MB fetched by hash, no secrets, < 1 min
+      - name: Run external benchmark subset
+        env:
+          SCAD_BENCH_DATA: ${{ runner.temp }}/datasets
+        run: sh bench/external/fetch.sh && sh bench/external/run.sh
 
   macos:
     # macOS clocks tick in microseconds; this job keeps parallel tests' scratch paths honest there.
