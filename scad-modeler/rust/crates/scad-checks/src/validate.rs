@@ -1465,6 +1465,8 @@ fn render_cache_key_for_version(
     walk(source, &mut BTreeSet::new(), &mut hash)?;
     hash.update(backend.as_bytes());
     for define in defines {
+        // length prefix: ["W=1", "0"] and ["W=10"] must not share a key
+        hash.update((define.len() as u64).to_le_bytes());
         hash.update(define.as_bytes());
     }
     for name in [
@@ -1653,6 +1655,18 @@ mod render_cache_tests {
         .ok_or("key was unexpectedly unavailable")?;
         assert_ne!(key, define_change);
         assert_ne!(key, version_change);
+        let split_define = render_cache_key_for_version(
+            &root,
+            &source,
+            "Manifold",
+            &["W=1".into(), "0".into()],
+            b"OpenSCAD test",
+        )
+        .ok_or("key was unexpectedly unavailable")?;
+        assert_ne!(
+            key, split_define,
+            "[\"W=1\", \"0\"] must not share the key of [\"W=10\"]"
+        );
         fs::write(&include, "W=12;\n")?;
         let dependency_change = render_cache_key_for_version(
             &root,
