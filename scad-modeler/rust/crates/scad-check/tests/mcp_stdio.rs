@@ -112,7 +112,16 @@ fn handshake_tools_list_and_jsonrpc_errors() {
     let tools = r[1]["result"]["tools"].as_array().unwrap();
     let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort_unstable();
-    assert_eq!(names, ["check_rules", "emit_part", "measure", "validate"]);
+    assert_eq!(
+        names,
+        [
+            "check_rules",
+            "coverage",
+            "emit_part",
+            "measure",
+            "validate"
+        ]
+    );
     let result_schema: Value = serde_json::from_str(RESULT_SCHEMA).unwrap();
     for tool in tools {
         let input = &tool["inputSchema"];
@@ -137,6 +146,14 @@ fn handshake_tools_list_and_jsonrpc_errors() {
     assert!(!input("validate").is_valid(&json!({"part": "a.scad", "all": true})));
     assert!(!input("validate").is_valid(&json!({"part": "--result-json=/x"})));
     assert!(!input("measure").is_valid(&json!({"stls": []})));
+    assert!(input("coverage").is_valid(&json!({})));
+    assert!(input("coverage").is_valid(&json!({"file": "scad_tests.json"})));
+    assert!(!input("coverage").is_valid(&json!({"file": "-bad.json"})));
+    let coverage_tool = tools.iter().find(|t| t["name"] == "coverage").unwrap();
+    assert_eq!(coverage_tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(coverage_tool["annotations"]["destructiveHint"], false);
+    assert_eq!(coverage_tool["annotations"]["idempotentHint"], true);
+    assert_eq!(coverage_tool["annotations"]["openWorldHint"], false);
     assert!(!input("emit_part").is_valid(&json!({"requirements": "r.json", "quote": "x"})));
 
     assert_eq!(r[2]["result"], json!({}));
@@ -323,6 +340,23 @@ fn measure_and_validate_return_schema_valid_envelopes() {
     assert_eq!(s.responses[2]["result"]["isError"], false);
 }
 
+#[test]
+fn coverage_returns_a_schema_valid_envelope() {
+    let root = Root::new();
+    std::fs::write(
+        root.0.join("scad_tests.json"),
+        r#"{"schema":1,"requirements":[{"id":"box","require":"box works","select":{"check":"dimensions"}}]}"#,
+    )
+    .unwrap();
+    let s = session(&root.0, &[call(1, "coverage", json!({}))], &[]);
+    let result = envelope(&s.responses[0]);
+    assert_eq!(result["command"], "coverage");
+    assert_eq!(result["verdict"], "NOT_APPLICABLE");
+    assert!(result["untrusted"]["stdout"].as_array().is_some());
+    assert_eq!(s.responses[0]["result"]["isError"], false);
+    assert!(s.stderr.contains("spawn coverage"), "{}", s.stderr);
+}
+
 // AC-4: names of approving/signing/limit commands are unknown tools (-32602, name not echoed),
 // nothing is spawned and the locks keep their bytes.
 #[test]
@@ -444,6 +478,16 @@ fn injected_arguments_are_invalid_and_spawn_nothing() {
             "check_rules",
             json!({"manifest": outside_rel}),
             "outside the project root",
+        ),
+        (
+            "coverage",
+            json!({"file": outside_rel}),
+            "outside the project root",
+        ),
+        (
+            "coverage",
+            json!({"file": "-scad_tests.json"}),
+            "must not start with '-'",
         ),
         (
             "emit_part",

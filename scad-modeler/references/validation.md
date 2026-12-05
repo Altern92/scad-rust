@@ -1,6 +1,21 @@
 <!-- RAG-passport: file=references/validation.md | skill=scad-modeler | applies_to=[validation, gates, connectivity, bbox, holes, collisions, motion, bores, subfeature-overlap, printability, stackup] | version=2026-09-11 | source=split from SKILL.md section 7 (progressive disclosure, RAG T3) -->
 # Validation cycle — full reference
 
+## Result JSON and `joints.json` fit parameters
+
+The hidden global `--result-json <path>` option writes the command's structured result
+envelope to the given path. It is intentionally omitted from individual command help;
+the MCP server uses it to capture child results without parsing human-readable output.
+
+For `joints.json` contacts, optional `param` names the `params.scad` scalar that controls
+the fit. Optional `gain` is the declared linear change in clearance, in millimetres per
+unit of that parameter. `check-fits` reports the current parameter value, dependent parts,
+and the estimated parameter interval satisfying the declared clearance target and
+tolerance. The interval follows `|C + gain * (p - value) - want| <= tol`; `gain` must be
+finite and nonzero. These fields are diagnostic only: the estimate is marked ESTIMATED
+and does not change the fit verdict. Without a readable value, measured clearance, or
+valid gain, the allowed interval is omitted.
+
 Moved out of `SKILL.md` §7 on 2026-09-11 (progressive disclosure: the run order and
 what each gate catches stays in SKILL.md; the reasoning history, exact declaration
 fields, tolerances and edge cases live here). **Nothing was removed** — this is the

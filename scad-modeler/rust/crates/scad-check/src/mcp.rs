@@ -39,7 +39,7 @@ pub(crate) struct Tool {
     argv: fn(&Map<String, Value>, &Path) -> Argv,
 }
 
-pub(crate) const TOOLS: [Tool; 4] = [
+pub(crate) const TOOLS: [Tool; 5] = [
     Tool {
         name: "validate",
         subcommand: "validate",
@@ -63,6 +63,14 @@ pub(crate) const TOOLS: [Tool; 4] = [
         read_only: true,
         input: check_rules_input,
         argv: check_rules_argv,
+    },
+    Tool {
+        name: "coverage",
+        subcommand: "coverage",
+        description: "Report requirement coverage from `scad_tests.json` (or `file`) inside the project root.",
+        read_only: true,
+        input: coverage_input,
+        argv: coverage_argv,
     },
     Tool {
         name: "emit_part",
@@ -107,6 +115,13 @@ fn measure_input() -> Value {
 fn check_rules_input() -> Value {
     schema(
         json!({"manifest": path_arg("rule manifest inside the project root")}),
+        &[],
+    )
+}
+
+fn coverage_input() -> Value {
+    schema(
+        json!({"file": path_arg("project test file inside the project root (default scad_tests.json)")}),
         &[],
     )
 }
@@ -285,6 +300,16 @@ fn check_rules_argv(args: &Map<String, Value>, root: &Path) -> Argv {
         argv.push(inside(root, Some(manifest))?.into());
     }
     Ok(argv)
+}
+
+fn coverage_argv(args: &Map<String, Value>, root: &Path) -> Argv {
+    only(args, &["file"])?;
+    let file = args
+        .get("file")
+        .cloned()
+        .unwrap_or_else(|| Value::String("scad_tests.json".into()));
+    let file = inside(root, Some(&file))?;
+    Ok(vec!["--project-dir".into(), root.into(), file.into()])
 }
 
 fn emit_part_argv(args: &Map<String, Value>, root: &Path) -> Argv {
@@ -599,7 +624,13 @@ mod tests {
         let names: Vec<_> = TOOLS.iter().map(|t| t.subcommand).collect();
         assert_eq!(
             names,
-            ["validate", "stl-extent", "check-rules", "emit-part"]
+            [
+                "validate",
+                "stl-extent",
+                "check-rules",
+                "coverage",
+                "emit-part"
+            ]
         );
         for tool in &TOOLS {
             assert!(
