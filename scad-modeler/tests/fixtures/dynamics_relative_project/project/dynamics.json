@@ -1,0 +1,1 @@
+{"bodies": [{"part": "blk", "density_kg_m3": 1240}], "axes": [{"name": "l", "type": "linear", "parts": ["blk"], "accel_m_s2": 2, "load_N": 5, "friction_N": 1, "motor_force_N": 100, "safety": 2}]}

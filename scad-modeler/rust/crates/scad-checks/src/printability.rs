@@ -948,8 +948,29 @@ pub(crate) fn run_with_assets(
         return usage("error: --build-axis must be a nonzero finite vector".into());
     }
     let layer = options.layer.unwrap_or(0.2);
-    if !layer.is_finite() || layer <= 0.0 {
-        return usage("error: --layer must be finite and positive".into());
+    if !layer.is_finite() || layer < 0.01 {
+        return usage("error: --layer must be finite and at least 0.01 mm".into());
+    }
+    // A NaN threshold makes every `<` comparison false and silently passes the check.
+    if !(0.0..=90.0).contains(&overhang_deg) {
+        return usage(
+            "error: --overhang-deg must be between 0 and 90 (90 turns the check off)".into(),
+        );
+    }
+    if !nozzle.is_finite() || nozzle <= 0.0 {
+        return usage("error: --nozzle-d must be finite and positive".into());
+    }
+    if min_wall.is_some_and(|value| !value.is_finite() || value < 0.0) {
+        return usage("error: --min-wall must be finite and nonnegative".into());
+    }
+    if !baseplate_eps.is_finite() || baseplate_eps < 0.0 {
+        return usage("error: --baseplate-eps must be finite and nonnegative".into());
+    }
+    if options
+        .bed
+        .is_some_and(|bed| bed.iter().any(|v| !v.is_finite() || *v <= 0.0))
+    {
+        return usage("error: --bed values must be finite and positive".into());
     }
     let decoded;
     let mesh = if let Some(mesh) = assets.and_then(|assets| assets.get(stl)) {
@@ -1251,6 +1272,37 @@ mod tests {
         let written = std::fs::write(&path, triangle);
         assert!(written.is_ok());
         let degraded = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05);
+        // NaN/out-of-range thresholds silently disabled checks before (adversarial review 2026-12-05).
+        let bad = [
+            (f64::NAN, 0.4, None, 0.05),
+            (90.5, 0.4, None, 0.05),
+            (-1.0, 0.4, None, 0.05),
+            (45.0, f64::NAN, None, 0.05),
+            (45.0, 0.0, None, 0.05),
+            (45.0, 0.4, Some(f64::NAN), 0.05),
+            (45.0, 0.4, Some(-1.0), 0.05),
+            (45.0, 0.4, None, f64::NAN),
+        ];
+        for (deg, nozzle, wall, eps) in bad {
+            let r = super::run(&path, [0.0, 0.0, 1.0], deg, nozzle, wall, 1500, eps);
+            assert!(
+                matches!(r.verdict, Verdict::Usage(_)),
+                "{deg} {nozzle} {wall:?} {eps} must be a usage error"
+            );
+        }
+        let bed = super::PrintabilityOptions {
+            bed: Some([f64::INFINITY, 200.0, 200.0]),
+            ..Default::default()
+        };
+        let r = super::run_with_options(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05, bed);
+        assert!(matches!(r.verdict, Verdict::Usage(_)), "infinite bed");
+        // A 1e-300 mm layer used to loop for ever over layer slices.
+        let thin = super::PrintabilityOptions {
+            layer: Some(1e-300),
+            ..Default::default()
+        };
+        let r = super::run_with_options(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05, thin);
+        assert!(matches!(r.verdict, Verdict::Usage(_)), "sub-0.01 mm layer");
         let removed = std::fs::remove_file(&path);
         assert!(removed.is_ok());
         assert!(matches!(degraded.verdict, Verdict::Degraded(_)));
