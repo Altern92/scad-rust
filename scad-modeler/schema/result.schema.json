@@ -10,7 +10,8 @@
     "command": {"type": "string", "minLength": 1},
     "exit_code": {"type": "integer"},
     "verdict": {"enum": ["PASS", "FAIL", "INCONCLUSIVE", "DEGRADED", "NOT_APPLICABLE", "USAGE", null]},
-    "records": {"type": "array", "items": {"$ref": "#/$defs/record"}}
+    "records": {"type": "array", "items": {"$ref": "#/$defs/record"}},
+    "requirements": {"type": "array", "items": {"$ref": "#/$defs/requirement"}}
   },
   "$defs": {
     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
@@ -30,6 +31,16 @@
         "hi": {"type": "number"},
         "bound": {"enum": ["proven", "empirical"]},
         "basis": {"type": "string"}
+      }
+    },
+    "requirement": {
+      "type": "object",
+      "required": ["id", "verdict", "evidence_class", "records"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "verdict": {"enum": ["PASS", "FAIL", "INCONCLUSIVE", "UNVERIFIED"]},
+        "evidence_class": {"enum": ["PROVEN", "BOUNDED", "MEASURED", "SIMULATED", "SAMPLED", "ESTIMATED", "HEURISTIC", "UNKNOWN", null]},
+        "records": {"type": "array", "items": {"type": "string"}}
       }
     },
     "record": {

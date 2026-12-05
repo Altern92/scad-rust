@@ -1023,10 +1023,14 @@ impl Validation<'_> {
         );
     }
 
-    /// Validation Records for --result-json (never stdout or the receipt): the checker's own
-    /// records per CHECK_RESULT line, else one synthesized record (UNKNOWN, or HEURISTIC for an
-    /// advisory) with the verdict of the line and the rendered STL hashes as its geometry.
+    /// Validation Records for --result-json and the `--all` receipt (never stdout): the checker's
+    /// own records per CHECK_RESULT line, else one synthesized record (UNKNOWN, or HEURISTIC for
+    /// an advisory) with the verdict of the line and the rendered STL hashes as its geometry.
     fn attach_records(&mut self, artifacts: Option<&Map<String, Value>>) {
+        self.output.json = Some(json!({ "records": self.records(artifacts) }));
+    }
+
+    fn records(&self, artifacts: Option<&Map<String, Value>>) -> Vec<Value> {
         use scad_core::record::{Environment, EvidenceClass, Geometry, Judged, Record};
         let geometry: Vec<Geometry> = artifacts
             .into_iter()
@@ -1042,12 +1046,12 @@ impl Validation<'_> {
             libs_lock_sha256: hash(&self.project.join("libs.lock")),
         };
         let mut records = Vec::new();
-        for (check, status, claimed) in std::mem::take(&mut self.announced) {
+        for (check, status, claimed) in &self.announced {
             if !claimed.is_empty() {
-                records.extend(claimed);
+                records.extend(claimed.iter().cloned());
                 continue;
             }
-            let (verdict, class) = match status {
+            let (verdict, class) = match *status {
                 Status::Skip => (Judged::NotApplicable, EvidenceClass::Unknown),
                 Status::Pass => (Judged::Pass, EvidenceClass::Unknown),
                 Status::Advisory => (Judged::Advisory, EvidenceClass::Heuristic),
@@ -1066,7 +1070,7 @@ impl Validation<'_> {
             // Snapshot digests are always present, so this cannot be a MissingHash.
             records.extend(record.to_value().ok());
         }
-        records.append(&mut self.pending_records);
+        records.extend(self.pending_records.iter().cloned());
         for record in &mut records {
             let env = &mut record["environment"];
             if env["openscad"].is_null() {
@@ -1076,7 +1080,7 @@ impl Validation<'_> {
                 env["libs_lock_sha256"] = json!(environment.libs_lock_sha256);
             }
         }
-        self.output.json = Some(json!({ "records": records }));
+        records
     }
 
     fn finish(
@@ -1148,6 +1152,8 @@ impl Validation<'_> {
                 }
             }
             record["skill"] = json!(concat!("scad-rust-", env!("CARGO_PKG_VERSION")));
+            // Requirement coverage reads verdicts only from signed records.
+            record["records"] = json!(self.records(rendered_artifacts.as_ref()));
             record["limits_locked"] =
                 json!(self.project.join("limits.lock").is_file() || prior_locked);
         } else if previous["mode"] == "--all" {
@@ -1984,6 +1990,24 @@ fn full_source_snapshot(
 }
 
 fn trusted_rendered_stls(project: &Path, build: &Path) -> Result<Vec<PathBuf>, &'static str> {
+    verified_receipt(project, build).map(|(_, paths)| paths)
+}
+
+/// The signed `--all` receipt, checked current against SCAD sources, project declarations and
+/// rendered STLs, read under the build lock. Any doubt is an error (fail closed).
+pub fn current_receipt(project: &Path) -> Result<Value, String> {
+    let project = canonical(project).map_err(|_| "project directory is unavailable".to_owned())?;
+    let build = project.join(env_string("BUILD_DIR", "build"));
+    if !build.is_dir() {
+        return Err("no validation artifacts".into());
+    }
+    let _lock = lock_build(&build).map_err(|_| "cannot lock validation artifacts".to_owned())?;
+    verified_receipt(&project, &build)
+        .map(|(record, _)| record)
+        .map_err(str::to_owned)
+}
+
+fn verified_receipt(project: &Path, build: &Path) -> Result<(Value, Vec<PathBuf>), &'static str> {
     let record: Value = fs::read(build.join(".validation_state.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -2020,7 +2044,7 @@ fn trusted_rendered_stls(project: &Path, build: &Path) -> Result<Vec<PathBuf>, &
         }
         paths.push(path);
     }
-    Ok(paths)
+    Ok((record, paths))
 }
 
 /// Read and measure the signed run's artifacts under the same lock as validation.

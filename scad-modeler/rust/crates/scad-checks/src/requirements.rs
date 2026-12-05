@@ -4,6 +4,7 @@
 //! cannot change or loosen what limits.lock protects (schema `additionalProperties: false`).
 use scad_core::model::{Joint, Model, resolve_name};
 use scad_core::record::EvidenceClass;
+use scad_core::{ExitMap, Outcome, Verdict};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +12,21 @@ use std::fs;
 use std::path::Path;
 
 pub const DEFAULT_FILE: &str = "scad_tests.json";
+/// FAIL 3, usage 4, INCONCLUSIVE 5; not checked, unverified, below the evidence minimum or
+/// unapproved 2. An unknown reason falls back to fail (3).
+pub const EXIT_MAP: ExitMap = ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: Some(2),
+    usage: 4,
+    extra: &[
+        ("inconclusive", 5),
+        ("not-checked", 2),
+        ("unverified", 2),
+        ("evidence", 2),
+        ("unapproved", 2),
+    ],
+};
 const SCHEMA: &str = include_str!("../../../../schema/tests.schema.json");
 
 /// The CHECK_RESULT names validate announces; `select.check` must be one of them.
@@ -242,6 +258,183 @@ pub fn load(project: &Path, file: &Path) -> Result<Spec, String> {
     })
 }
 
+pub(crate) fn usage(message: &str) -> Outcome {
+    Outcome::new(Verdict::Usage(message.to_owned()), vec![])
+        .with_stderr(vec![format!("ERROR: {message}")])
+}
+
+/// Coverage verdict of one requirement, ordered by severity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Covered {
+    Pass,
+    Unverified,
+    Inconclusive,
+    Fail,
+}
+
+impl Covered {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pass => "PASS",
+            Self::Unverified => "UNVERIFIED",
+            Self::Inconclusive => "INCONCLUSIVE",
+            Self::Fail => "FAIL",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub id: String,
+    pub verdict: Covered,
+    /// Weakest evidence class of the PASS/ADVISORY records; only for a PASS.
+    pub evidence: Option<String>,
+    pub records: Vec<String>,
+}
+
+/// One row per requirement: any FAIL record is FAIL; else any INCONCLUSIVE (or unknown verdict)
+/// is INCONCLUSIVE; else no PASS record (none, or only NOT_APPLICABLE/ADVISORY) is UNVERIFIED.
+pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
+    requirements
+        .iter()
+        .map(|req| {
+            let matched: Vec<&Value> = records
+                .iter()
+                .filter(|r| {
+                    r["check"] == req.check.as_str()
+                        && req
+                            .record_id
+                            .as_ref()
+                            .is_none_or(|id| r["id"] == id.as_str())
+                })
+                .collect();
+            let verdicts: Vec<&str> = matched
+                .iter()
+                .map(|r| r["verdict"].as_str().unwrap_or_default())
+                .collect();
+            let verdict = if verdicts.contains(&"FAIL") {
+                Covered::Fail
+            } else if verdicts
+                .iter()
+                .any(|v| !["PASS", "NOT_APPLICABLE", "ADVISORY"].contains(v))
+            {
+                Covered::Inconclusive
+            } else if !verdicts.contains(&"PASS") {
+                Covered::Unverified
+            } else {
+                Covered::Pass
+            };
+            let evidence = (verdict == Covered::Pass)
+                .then(|| {
+                    matched
+                        .iter()
+                        .filter(|r| r["verdict"] != "NOT_APPLICABLE")
+                        .map(|r| {
+                            EVIDENCE
+                                [evidence_rank(r["evidence_class"].as_str().unwrap_or_default())]
+                        })
+                        .max_by_key(|class| evidence_rank(class.as_str()))
+                })
+                .flatten()
+                .map(|class| class.as_str().to_owned());
+            Row {
+                id: req.id.clone(),
+                verdict,
+                evidence,
+                records: matched
+                    .iter()
+                    .map(|r| r["id"].as_str().unwrap_or_default().to_owned())
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// The records of the current signed `--all` receipt made by this checker version.
+pub fn receipt_records(project: &Path) -> Result<(Value, Vec<Value>), String> {
+    let receipt = crate::validate::current_receipt(project)?;
+    if receipt["skill"] != concat!("scad-rust-", env!("CARGO_PKG_VERSION")) {
+        return Err("the receipt was made by another checker version".into());
+    }
+    let records = receipt["records"]
+        .as_array()
+        .cloned()
+        .ok_or("the receipt has no validation records")?;
+    Ok((receipt, records))
+}
+
+fn not_checked(reason: &str) -> Outcome {
+    Outcome::new(
+        Verdict::NotApplicable("not-checked".into()),
+        vec![format!(
+            "COVERAGE_MATRIX: NOT CHECKED ({reason}). Run scad-check validate --all."
+        )],
+    )
+}
+
+/// The matrix as stdout lines, the overall verdict and the --result-json rows.
+fn report(rows: &[Row]) -> (Verdict, Vec<String>, Value) {
+    let mut lines: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            format!(
+                "REQUIREMENT {} {} evidence={} records={}",
+                r.id,
+                r.verdict.label(),
+                r.evidence.as_deref().unwrap_or("-"),
+                r.records.len()
+            )
+        })
+        .collect();
+    let count = |c| rows.iter().filter(|r| r.verdict == c).count();
+    lines.push(format!(
+        "COVERAGE_MATRIX: {} pass, {} fail, {} inconclusive, {} unverified of {} requirement(s)",
+        count(Covered::Pass),
+        count(Covered::Fail),
+        count(Covered::Inconclusive),
+        count(Covered::Unverified),
+        rows.len()
+    ));
+    let verdict = match rows.iter().map(|r| r.verdict).max() {
+        Some(Covered::Fail) => Verdict::Fail,
+        Some(Covered::Inconclusive) => Verdict::Inconclusive("inconclusive".into()),
+        Some(Covered::Unverified) | None => Verdict::NotApplicable("unverified".into()),
+        Some(Covered::Pass) => Verdict::Pass,
+    };
+    let json = Value::Array(
+        rows.iter()
+            .map(|r| {
+                serde_json::json!({"id": r.id, "verdict": r.verdict.label(),
+                    "evidence_class": r.evidence, "records": r.records})
+            })
+            .collect(),
+    );
+    (verdict, lines, json)
+}
+
+/// `scad-check coverage`: requirement -> records -> verdict. Only an all-PASS matrix exits 0,
+/// and it says `PROPOSED_COMPLETE`: COMPLETE is the release gate's word alone.
+pub fn coverage(project: &Path, file: &Path) -> Outcome {
+    let spec = match load(project, file) {
+        Ok(spec) => spec,
+        Err(e) => return usage(&e),
+    };
+    let records = match receipt_records(project) {
+        Ok((_, records)) => records,
+        Err(reason) => return not_checked(&reason),
+    };
+    let rows = matrix(&spec.requirements.iter().collect::<Vec<_>>(), &records);
+    let (verdict, mut lines, json) = report(&rows);
+    lines.push(if verdict == Verdict::Pass {
+        "STATUS: PROPOSED_COMPLETE (a human release needs scad-check release-gate)".into()
+    } else {
+        "STATUS: INCOMPLETE".into()
+    });
+    let mut outcome = Outcome::new(verdict, lines);
+    outcome.json = Some(serde_json::json!({"requirements": json}));
+    outcome
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -409,5 +602,98 @@ pub(crate) mod tests {
         assert!(evidence_rank("PROVEN") < evidence_rank("MEASURED"));
         assert!(evidence_rank("MEASURED") < evidence_rank("HEURISTIC"));
         assert_eq!(evidence_rank("bogus"), evidence_rank("UNKNOWN"));
+    }
+
+    fn rec(id: &str, check: &str, verdict: &str, class: &str) -> Value {
+        serde_json::json!({"id": id, "check": check, "verdict": verdict, "evidence_class": class})
+    }
+
+    fn req(id: &str, check: &str, record: Option<&str>) -> Requirement {
+        Requirement {
+            id: id.into(),
+            check: check.into(),
+            record_id: record.map(str::to_owned),
+            min_evidence: None,
+        }
+    }
+
+    // AC-1 / AC-6 and the PASS path, one blocking condition at a time.
+    #[test]
+    fn matrix_ranks_fail_over_inconclusive_over_unverified_and_passes_only_with_a_pass_record() {
+        let fit = "joints.json contact[board|lid]";
+        let r1 = req("R1", "fits", Some(fit));
+        let r2 = req("R2", "relations", None);
+        let verdict = |records: &[Value]| report(&matrix(&[&r1, &r2], records)).0;
+        let pass = [
+            rec(fit, "fits", "PASS", "BOUNDED"),
+            rec("validate relations", "relations", "PASS", "UNKNOWN"),
+        ];
+        assert_eq!(verdict(&pass), Verdict::Pass);
+        let rows = matrix(&[&r1, &r2], &pass);
+        assert_eq!(rows[0].evidence.as_deref(), Some("BOUNDED"));
+        assert_eq!(rows[1].evidence.as_deref(), Some("UNKNOWN"));
+        // Remove R2's record: UNVERIFIED (exit 2), never PASS.
+        assert_eq!(
+            verdict(&pass[..1]),
+            Verdict::NotApplicable("unverified".into())
+        );
+        assert_eq!(EXIT_MAP.code_for(&verdict(&pass[..1])), 2);
+        // NOT_APPLICABLE-only or ADVISORY-only is not a PASS.
+        for v in ["NOT_APPLICABLE", "ADVISORY"] {
+            let records = [
+                pass[0].clone(),
+                rec("validate relations", "relations", v, "HEURISTIC"),
+            ];
+            assert_eq!(
+                verdict(&records),
+                Verdict::NotApplicable("unverified".into()),
+                "{v}"
+            );
+        }
+        // A record of another pair or check does not cover R1.
+        let other = [
+            rec("joints.json contact[a|b]", "fits", "PASS", "BOUNDED"),
+            rec(fit, "collisions", "PASS", "BOUNDED"),
+            pass[1].clone(),
+        ];
+        assert_eq!(verdict(&other), Verdict::NotApplicable("unverified".into()));
+        // INCONCLUSIVE (or an unknown verdict) beats UNVERIFIED; FAIL beats everything.
+        for v in ["INCONCLUSIVE", "MAYBE"] {
+            let records = [
+                pass[0].clone(),
+                rec("validate relations", "relations", v, "UNKNOWN"),
+            ];
+            assert_eq!(EXIT_MAP.code_for(&verdict(&records)), 5, "{v}");
+        }
+        let records = [rec(fit, "fits", "FAIL", "BOUNDED")];
+        assert_eq!(verdict(&records), Verdict::Fail);
+        assert_eq!(EXIT_MAP.code_for(&verdict(&records)), 3);
+        let records = [
+            rec(fit, "fits", "PASS", "BOUNDED"),
+            rec("validate relations", "relations", "PASS", "UNKNOWN"),
+            rec("validate relations", "relations", "FAIL", "UNKNOWN"),
+        ];
+        assert_eq!(verdict(&records), Verdict::Fail);
+        // No requirements at all is not a PASS.
+        assert_eq!(report(&[]).0, Verdict::NotApplicable("unverified".into()));
+    }
+
+    #[test]
+    fn evidence_is_the_weakest_pass_or_advisory_record() {
+        let r = req("R1", "strength", None);
+        let records = [
+            rec("loads.json cases[a]", "strength", "PASS", "PROVEN"),
+            rec("loads.json cases[b]", "strength", "ADVISORY", "ESTIMATED"),
+            rec(
+                "loads.json cases[c]",
+                "strength",
+                "NOT_APPLICABLE",
+                "UNKNOWN",
+            ),
+        ];
+        let rows = matrix(&[&r], &records);
+        assert_eq!(rows[0].verdict, Covered::Pass);
+        assert_eq!(rows[0].evidence.as_deref(), Some("ESTIMATED"));
+        assert_eq!(rows[0].records.len(), 3);
     }
 }

@@ -15,6 +15,7 @@ use scad_checks::metal_dfm;
 use scad_checks::metal_strength;
 use scad_checks::printability;
 use scad_checks::receipt_sign;
+use scad_checks::requirements;
 use scad_checks::strength;
 use scad_checks::subfeature_overlap;
 use scad_checks::{
@@ -498,6 +499,13 @@ enum Command {
         #[arg(long, default_value = ".")]
         project_dir: PathBuf,
     },
+    /// Requirement coverage matrix of a project test file from the signed validate --all receipt.
+    Coverage {
+        /// Project test file (default <project-dir>/scad_tests.json).
+        file: Option<PathBuf>,
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+    },
     /// Verify that declared bore paths are open through the matching STL parts.
     CheckBoreReachability {
         #[arg(long)]
@@ -626,6 +634,8 @@ struct CliOutput {
     /// Verdict name and Validation Records for `--result-json`; only `from_outcome` sets them.
     verdict: Option<&'static str>,
     records: Vec<serde_json::Value>,
+    /// Requirement coverage rows (coverage, test, release-gate) for `--result-json`.
+    requirements: Option<serde_json::Value>,
 }
 
 impl CliOutput {
@@ -676,21 +686,30 @@ impl CliOutput {
                 record
             })
             .collect();
+        let requirements = outcome
+            .json
+            .as_ref()
+            .and_then(|json| json.get("requirements"))
+            .cloned();
         Self {
             stdout,
             stderr,
             exit_code,
             verdict,
             records,
+            requirements,
         }
     }
 
     /// The `--result-json` envelope (scad-modeler/schema/result.schema.json); never on stdout.
     fn write_result(&self, path: &std::path::Path, command: &str) -> std::io::Result<()> {
-        let doc = serde_json::json!({
+        let mut doc = serde_json::json!({
             "schema_version": RESULT_SCHEMA_VERSION, "command": command,
             "exit_code": self.exit_code, "verdict": self.verdict, "records": self.records,
         });
+        if let Some(rows) = &self.requirements {
+            doc["requirements"] = rows.clone();
+        }
         std::fs::write(path, format!("{doc:#}\n"))
     }
 }
@@ -1552,6 +1571,7 @@ fn run(cli: Cli) -> CliOutput {
                 ("env-gate", env_gate::EXIT_MAP),
                 ("incidents", incidents::EXIT_MAP),
                 ("stl-extent", stl_extent::EXIT_MAP),
+                ("coverage", requirements::EXIT_MAP),
                 ("validation-log", VALIDATION_LOG_EXIT),
             ];
             for (name, map) in commands {
@@ -2007,6 +2027,13 @@ fn run(cli: Cli) -> CliOutput {
             acceptance::run(&action, &project_dir, quote.as_deref()),
             acceptance::EXIT_MAP,
         ),
+        Command::Coverage { file, project_dir } => {
+            let file = file.unwrap_or_else(|| project_dir.join(requirements::DEFAULT_FILE));
+            CliOutput::from_outcome(
+                requirements::coverage(&project_dir, &file),
+                requirements::EXIT_MAP,
+            )
+        }
         Command::CheckDependencies {
             scad,
             all,
