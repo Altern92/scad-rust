@@ -72,6 +72,25 @@ pub(crate) fn records_schema_valid(command: &str, records: &[serde_json::Value])
     jsonschema::validator_for(&schema).is_ok_and(|v| v.is_valid(&doc))
 }
 
+/// The records of an outcome, each checked against `schema/result.schema.json` (P66 golden).
+#[cfg(test)]
+pub(crate) fn schema_valid_records(outcome: &scad_core::Outcome) -> Vec<serde_json::Value> {
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../schema/result.schema.json"))
+            .unwrap_or_default();
+    let records = outcome
+        .json
+        .as_ref()
+        .and_then(|json| json["records"].as_array().cloned())
+        .unwrap_or_default();
+    let doc = serde_json::json!({"schema_version": "0.1", "command": "test", "exit_code": 0, "verdict": "PASS", "records": records});
+    assert!(
+        jsonschema::validator_for(&schema).is_ok_and(|v| v.is_valid(&doc)),
+        "records do not validate: {doc:#}"
+    );
+    records
+}
+
 #[cfg(test)]
 mod static_regex_tests {
     use std::sync::LazyLock;

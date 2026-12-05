@@ -173,7 +173,23 @@ impl Validation<'_> {
             .and_then(|json| json.get("records"))
             .and_then(Value::as_array)
         {
-            self.pending_records.extend(records.iter().cloned());
+            // Checkers name their inputs as given (absolute here); records keep project-relative paths.
+            let relative = |value: &mut Value| {
+                if let Some(path) = value.as_str().map(Path::new)
+                    && let Ok(rest) = path.strip_prefix(self.project)
+                {
+                    *value = json!(rest.to_string_lossy());
+                }
+            };
+            for mut record in records.iter().cloned() {
+                if let Some(geometry) = record["derived_from"]["geometry"].as_array_mut() {
+                    geometry.iter_mut().for_each(|g| relative(&mut g["path"]));
+                }
+                if record["derived_from"]["requirement_source"].is_object() {
+                    relative(&mut record["derived_from"]["requirement_source"]["name"]);
+                }
+                self.pending_records.push(record);
+            }
         }
         let status = match outcome.verdict {
             Verdict::Pass => Status::Pass,

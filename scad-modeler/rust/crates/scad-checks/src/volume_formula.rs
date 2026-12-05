@@ -590,13 +590,12 @@ pub(super) fn check(
             ));
         }
     }
-    // A PASS without a traceable record (missing hash) must not pass: dimensions has no
-    // inconclusive exit code, so it blocks the PASS (exit 3) with an INCONCLUSIVE line.
+    // A PASS without a traceable record (missing hash) must not pass: its `INCONCLUSIVE:` line
+    // makes check-dimensions INCONCLUSIVE (exit 5).
     let mut values = Vec::new();
     for record in &records {
         if let Err(message) = crate::check_fits::push_record(record, &mut values) {
             lines.push(message);
-            failed = true;
         }
     }
     (lines, failed, values)
@@ -787,7 +786,7 @@ mod tests {
             12.0,
             2.0,
         );
-        assert!(failed && records.is_empty());
+        assert!(!failed && records.is_empty());
         assert!(
             lines[1].starts_with("INCONCLUSIVE: volume_formula: no validation record"),
             "{lines:?}"

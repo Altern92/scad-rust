@@ -1,6 +1,7 @@
 //! Round-fit measurement, verified ISO 286 classes, and undeclared proximity.
 use crate::{check_features::containing_contour, fit_limits};
 use scad_core::model::ResolveError;
+pub(crate) use scad_core::record::push as push_record;
 use scad_core::record::{
     Bound, EvidenceClass, Geometry, Interval, Judged, Parametric, Record, Sense, Source, judge,
 };
@@ -108,22 +109,6 @@ fn parametric(
             .as_ref()
             .map_or_else(|| "joints.json".to_owned(), |source| source.name.clone()),
     })
-}
-
-/// A record that cannot be written (missing hash) turns a PASS into INCONCLUSIVE; a FAIL or
-/// INCONCLUSIVE keeps its verdict (the record is then omitted).
-pub(crate) fn push_record(record: &Record, records: &mut Vec<Value>) -> Result<(), String> {
-    match record.to_value() {
-        Ok(value) => {
-            records.push(value);
-            Ok(())
-        }
-        Err(error) if record.verdict == Judged::Pass => Err(format!(
-            "INCONCLUSIVE: {}: no validation record for {} ({error:?}): the result is not traceable",
-            record.check, record.id
-        )),
-        Err(_) => Ok(()),
-    }
 }
 
 fn fit_record(

@@ -2,8 +2,12 @@
 
 use crate::volume_formula;
 use regex::Regex;
-use scad_core::{Outcome, Verdict, tessellation};
+use scad_core::record::{
+    Bound, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense, Source,
+};
+use scad_core::{Outcome, Verdict, formula, tessellation};
 use scad_mesh;
+use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,8 +16,72 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[],
+    extra: &[("gauge", 5)],
 };
+
+/// Relative allowance for double rounding in OpenSCAD's vertex arithmetic (translate, rotate,
+/// sin/cos): far above a few ulp, far below any modelled feature.
+const NUMERIC_REL: f64 = 1e-9;
+
+/// What every dimensions record of one STL is derived from.
+struct Origin {
+    name: String,
+    geometry: Geometry,
+    requirement: Source,
+}
+
+impl Origin {
+    fn new(stl: &Path, scad: &Path) -> Self {
+        Self {
+            name: stl
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_owned(),
+            geometry: Geometry {
+                path: stl.display().to_string(),
+                sha256: crate::validate::hash(stl),
+                repaired: false,
+            },
+            requirement: Source {
+                name: scad.display().to_string(),
+                sha256: crate::validate::hash(scad),
+            },
+        }
+    }
+
+    fn record(&self, what: &str, verdict: Judged, class: EvidenceClass) -> Record {
+        let mut record = Record::new(
+            format!("dimensions {} {what}", self.name),
+            "dimensions",
+            env!("CARGO_PKG_VERSION"),
+            verdict,
+            class,
+        );
+        record.derived_from.geometry = vec![self.geometry.clone()];
+        record.derived_from.solver = Some("scad-mesh bbox".into());
+        record.derived_from.requirement_source = Some(self.requirement.clone());
+        record
+    }
+
+    /// A FAIL with no measurement (unreadable declaration, volume): keeps validate from showing
+    /// only the passing records of a failed check.
+    fn failed(&self, what: &str, outcome: Outcome) -> Outcome {
+        let mut records = Vec::new();
+        let _ = scad_core::record::push(
+            &self.record(what, Judged::Fail, EvidenceClass::Unknown),
+            &mut records,
+        );
+        with_records(outcome, records)
+    }
+}
+
+fn with_records(outcome: Outcome, records: Vec<Value>) -> Outcome {
+    Outcome {
+        json: Some(json!({ "records": records })),
+        ..outcome
+    }
+}
 #[cfg(test)]
 const FLOOR: f64 = 0.005;
 
@@ -50,6 +118,27 @@ fn declaration(path: &Path, name: &str, count: usize) -> Result<Option<Vec<f64>>
             .get(0)
             .map_or_else(|| name.to_owned(), |m| m.as_str().to_owned())),
     }
+}
+
+/// Half a unit in the last printed decimal of each EXPECTED_BBOX value: `67.95` states the
+/// extent only to +-0.005 mm. An exponent form or an unreadable line gives 0 (taken as exact).
+fn declared_resolution(path: &Path) -> [f64; 3] {
+    let text = read_text(path).unwrap_or_default();
+    let Ok(re) = Regex::new(r"(?m)^[ \t]*//[ \t]*EXPECTED_BBOX[ \t]*:[ \t]*\[([^\]]*)\]") else {
+        return [0.0; 3];
+    };
+    let Some(list) = re.captures(&text).and_then(|c| c.get(1)) else {
+        return [0.0; 3];
+    };
+    let mut out = [0.0; 3];
+    for (slot, token) in out.iter_mut().zip(list.as_str().split(',')) {
+        let token = token.trim();
+        if !token.contains(['e', 'E']) {
+            let places = token.split_once('.').map_or(0, |(_, frac)| frac.len());
+            *slot = 0.5 * 10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX));
+        }
+    }
+    out
 }
 
 fn parsed_vars(path: &Path) -> (f64, f64, f64, String) {
@@ -458,31 +547,32 @@ fn run_impl(
         Ok(v) => v,
         Err(e) => return usage(format!("cannot read SCAD file {}: {e}", scad.display())),
     };
+    let origin = Origin::new(stl, scad);
     if !bad.is_empty() {
-        return Outcome::new(Verdict::Fail, bad.into_iter().map(|l| format!("FAIL: cannot read declaration `{l}` in {} -- write it as the documented form (numbers, not placeholders); an unreadable declaration is not a measured one -- Hint: write the declaration with literal numbers, e.g. // EXPECTED_BBOX: [40, 20, 10]", scad.display())).collect());
+        return origin.failed("declaration", Outcome::new(Verdict::Fail, bad.into_iter().map(|l| format!("FAIL: cannot read declaration `{l}` in {} -- write it as the documented form (numbers, not placeholders); an unreadable declaration is not a measured one -- Hint: write the declaration with literal numbers, e.g. // EXPECTED_BBOX: [40, 20, 10]", scad.display())).collect()));
     }
     let expected = match declaration(scad, "EXPECTED_BBOX", 3) {
         Ok(Some(v)) => match <[f64; 3]>::try_from(v) {
             Ok(a) => Some(a),
             Err(_) => {
-                return Outcome::new(
+                return origin.failed("declaration", Outcome::new(
                     Verdict::Fail,
                     vec![format!(
                         "FAIL: cannot read declaration in {} -- write it as the documented form (numbers, not placeholders); an unreadable declaration is not a measured one -- Hint: write the declaration with literal numbers, e.g. // EXPECTED_BBOX: [40, 20, 10]",
                         scad.display()
                     )],
-                );
+                ));
             }
         },
         Ok(None) => None,
         Err(msg) => {
-            return Outcome::new(
+            return origin.failed("declaration", Outcome::new(
                 Verdict::Fail,
                 vec![format!(
                     "FAIL: cannot read declaration `{msg}` in {} -- write it as the documented form (numbers, not placeholders); an unreadable declaration is not a measured one -- Hint: write the declaration with literal numbers, e.g. // EXPECTED_BBOX: [40, 20, 10]",
                     scad.display()
                 )],
-            );
+            ));
         }
     };
     let scad_source = match read_text(scad) {
@@ -528,18 +618,17 @@ fn run_impl(
         };
     let (mut lines, volume_failed, volume_records) =
         volume_formula::check(stl, scad, &scad_source, metrics.volume.abs(), fn_, fa, fs);
+    // Only volume_formula has written lines so far; its INCONCLUSIVE line is an untraceable PASS.
+    let volume_inconclusive = lines.iter().any(|l| l.starts_with("INCONCLUSIVE:"));
     let Some(expected) = expected else {
-        return volume_formula::attach(
-            Outcome::new(
-                if volume_failed {
-                    Verdict::Fail
-                } else {
-                    Verdict::Pass
-                },
-                lines,
-            ),
-            &volume_records,
-        );
+        let verdict = if volume_failed {
+            Verdict::Fail
+        } else if volume_inconclusive {
+            Verdict::Inconclusive("gauge".into())
+        } else {
+            Verdict::Pass
+        };
+        return volume_formula::attach(Outcome::new(verdict, lines), &volume_records);
     };
     let actual: [f64; 3] = std::array::from_fn(|i| max[i] - min[i]);
     let flat = abs_tol.is_some() || rel_tol.is_some();
@@ -556,6 +645,15 @@ fn run_impl(
                 .unwrap_or(f64::INFINITY)
                 .max(floor)
                 + mink
+        })
+    };
+    // P64: the part of each tolerance that is a proven bound (NUM-001 tessellation and
+    // minkowski terms, or the flat tolerance the user declared); the 0.005 mm floor is empirical.
+    let mut proven = if flat {
+        tolerances
+    } else {
+        expected.map(|e| {
+            tessellation::bbox_error_bound(e, fn_, fa, fs).map_or(0.0, |bound| bound + mink)
         })
     };
     let mut basis;
@@ -594,6 +692,7 @@ fn run_impl(
             );
             let looser: Vec<_> = (0..3).filter(|&i| declared[i] > tolerances[i]).collect();
             tolerances = std::array::from_fn(|i| declared[i].min(tolerances[i]).max(floor));
+            proven = std::array::from_fn(|i| declared[i].max(0.0).min(proven[i]));
             basis = label;
             if !looser.is_empty() {
                 lines.push(format!(
@@ -607,16 +706,25 @@ fn run_impl(
         }
     }
     let mut over = [floor; 3];
+    let mut over_proven = [0.0; 3];
     if !flat && uses_offset_delta(scad, &mut Vec::new()) {
-        over = std::array::from_fn(|i| {
-            tessellation::fragments_for_r(expected[i].abs() / 2.0, fn_, fa, fs).map_or(floor, |n| {
-                floor
-                    + expected[i].abs()
-                        * ((std::f64::consts::PI / f64::from(n)).cos().recip() - 1.0)
+        over_proven = std::array::from_fn(|i| {
+            tessellation::fragments_for_r(expected[i].abs() / 2.0, fn_, fa, fs).map_or(0.0, |n| {
+                expected[i].abs() * ((std::f64::consts::PI / f64::from(n)).cos().recip() - 1.0)
             })
         });
+        over = over_proven.map(|o| floor + o);
     }
+    let scale = min
+        .iter()
+        .chain(max.iter())
+        .fold(1.0_f64, |m, v| m.max(v.abs()));
+    let numeric = NUMERIC_REL * scale;
+    let resolution = declared_resolution(scad);
+    let name = origin.name.as_str();
     let mut errors = Vec::new();
+    let mut inconclusive = Vec::new();
+    let mut records = Vec::new();
     for i in 0..3 {
         let diff = (actual[i] - expected[i]).abs();
         let mut tol = if flat || actual[i] <= expected[i] {
@@ -626,6 +734,79 @@ fn run_impl(
         };
         if !flat && actual[i] < expected[i] {
             tol += floor;
+        }
+        let axis = "XYZ".chars().nth(i).unwrap_or('?');
+        let limit = if flat {
+            tol
+        } else if actual[i] > expected[i] {
+            (over_proven[i] + numeric + resolution[i]).min(tol)
+        } else {
+            (proven[i] + numeric + resolution[i]).min(tol)
+        };
+        let judged = if diff > tol {
+            Judged::Fail
+        } else if diff <= limit {
+            Judged::Pass
+        } else {
+            Judged::Inconclusive
+        };
+        let uncertainty = if judged == Judged::Pass || tol <= limit {
+            Interval {
+                lo: diff,
+                hi: diff,
+                bound: Bound::Proven,
+                basis: "exact extent of the STL vertices".into(),
+            }
+        } else {
+            Interval {
+                lo: diff - (tol - limit),
+                hi: diff,
+                bound: Bound::Empirical,
+                basis: format!(
+                    "up to {:.4} mm may be numeric noise (the empirical {floor} mm floor)",
+                    tol - limit
+                ),
+            }
+        };
+        let class = if flat {
+            EvidenceClass::Measured
+        } else {
+            uncertainty.evidence_class()
+        };
+        let mut record = origin.record(&axis.to_string(), judged, class);
+        record.formulas = if flat {
+            vec![formula::NUM_007]
+        } else {
+            vec![formula::NUM_001, formula::NUM_007]
+        };
+        record.assumptions = vec![
+            if flat {
+                "declared flat tolerance (--abs-tol / --rel-tol), not a derived bound".to_owned()
+            } else {
+                format!("every curve is tessellated with {basis}")
+            },
+            format!("numeric allowance {NUMERIC_REL} x the largest coordinate for double rounding"),
+            format!(
+                "the declared {:?} mm states the extent to +-{} mm (its last printed decimal)",
+                expected[i], resolution[i]
+            ),
+        ];
+        record.measured = Some(Measured {
+            value: diff,
+            unit: "mm".into(),
+            uncertainty: Some(uncertainty),
+            limit,
+            sense: Sense::AtMost,
+        });
+        if judged == Judged::Inconclusive {
+            record.resolve = json!({"axis": axis.to_string(), "declare_mm": actual[i]});
+            inconclusive.push(format!(
+                "INCONCLUSIVE: {name} {axis}: extent {:.4} mm differs from the declared {:.4} mm by {diff:.4} mm, more than the proven bound {limit:.4} mm and within only the empirical {floor} mm floor -- Hint: fix the model, or declare the exact extent in EXPECTED_BBOX, then recheck",
+                actual[i], expected[i]
+            ));
+        }
+        if let Err(message) = scad_core::record::push(&record, &mut records) {
+            inconclusive.push(message);
         }
         if diff > tol {
             errors.push(format!(
@@ -643,7 +824,6 @@ fn run_impl(
             ));
         }
     }
-    let name = stl.file_name().and_then(|s| s.to_str()).unwrap_or("");
     if !errors.is_empty() {
         lines.push(format!("FAIL: {name} bbox mismatch [{basis}]:"));
         lines.extend(errors.into_iter().map(|error| format!("  - {error}")));
@@ -652,14 +832,31 @@ fn run_impl(
             "  tolerance to make this pass. Use --abs-tol only for a part whose".to_owned(),
             "  declared bbox is deliberately a rounded nominal.".to_owned(),
         ]);
+    } else if !inconclusive.is_empty() || volume_inconclusive {
+        lines.extend(inconclusive);
+        if !volume_failed {
+            return volume_formula::attach(
+                with_records(
+                    Outcome::new(Verdict::Inconclusive("gauge".into()), lines),
+                    records,
+                ),
+                &volume_records,
+            );
+        }
     } else if !volume_failed {
         lines.push(format!(
             "OK: {name} bbox [{:.3}, {:.3}, {:.3}] within [{:.4}, {:.4}, {:.4}] mm ({basis})",
             actual[0], actual[1], actual[2], tolerances[0], tolerances[1], tolerances[2]
         ));
-        return volume_formula::attach(Outcome::new(Verdict::Pass, lines), &volume_records);
+        return volume_formula::attach(
+            with_records(Outcome::new(Verdict::Pass, lines), records),
+            &volume_records,
+        );
     }
-    volume_formula::attach(Outcome::new(Verdict::Fail, lines), &volume_records)
+    volume_formula::attach(
+        with_records(Outcome::new(Verdict::Fail, lines), records),
+        &volume_records,
+    )
 }
 
 fn declared_tolerance(path: &Path) -> Result<Option<[f64; 3]>, String> {
@@ -1076,6 +1273,173 @@ mod tests {
         // tightened below the floor: the floor wins, plus the shorter-side floor
         assert_eq!(x_tol(&out), Some(format!("{:.4}", 2.0 * FLOOR)));
         let _ = fs::remove_dir_all(d);
+        Ok(())
+    }
+
+    // P66 (E9): one record per axis; the NUM-001 tessellation bound is proven, so BOUNDED.
+    #[test]
+    fn bbox_records_are_bounded_and_schema_valid() -> Result<(), Box<dyn std::error::Error>> {
+        let d = temp();
+        let (scad, stl) = (d.join("part.scad"), d.join("part.stl"));
+        fs::write(&scad, "$fn = 8;\n// EXPECTED_BBOX: [40, 20, 10]\n")?;
+        write_box(&stl, 40.0, 20.0, 10.0)?;
+        let out = run(&stl, &scad, None, None, None, None, None, FLOOR);
+        assert_eq!(out.verdict, Verdict::Pass);
+        let records = crate::schema_valid_records(&out);
+        assert_eq!(records.len(), 3, "{records:#?}");
+        for (r, axis) in records.iter().zip(["X", "Y", "Z"]) {
+            assert_eq!(r["id"], format!("dimensions part.stl {axis}"));
+            assert_eq!(r["check"], "dimensions");
+            assert_eq!(r["verdict"], "PASS");
+            assert_eq!(r["evidence_class"], "BOUNDED");
+            assert_eq!(r["formulas"], json!(["NUM-001", "NUM-007"]));
+            assert_eq!(r["measured"]["uncertainty"]["bound"], "proven");
+            assert_eq!(r["measured"]["sense"], "at_most");
+            let sha = r["derived_from"]["geometry"][0]["sha256"].as_str();
+            assert_eq!(sha.map(str::len), Some(64));
+            assert!(r["derived_from"]["requirement_source"]["sha256"].is_string());
+        }
+        // A flat --abs-tol is a declared limit, not a derived bound: MEASURED.
+        let flat = run(&stl, &scad, None, None, None, Some(0.1), None, FLOOR);
+        let flat = crate::schema_valid_records(&flat);
+        assert!(flat.iter().all(|r| r["evidence_class"] == "MEASURED"));
+        // A FAIL carries its record too, so validate never shows only passing records.
+        write_box(&stl, 50.0, 20.0, 10.0)?;
+        let fail = run(&stl, &scad, None, None, None, None, None, FLOOR);
+        assert_eq!(fail.verdict, Verdict::Fail);
+        assert_eq!(crate::schema_valid_records(&fail)[0]["verdict"], "FAIL");
+        // An unreadable declaration is a FAIL record without a measurement.
+        fs::write(&scad, "// EXPECTED_BBOX: [40, 20]\n")?;
+        let bad = run(&stl, &scad, None, None, None, None, None, FLOOR);
+        let bad = crate::schema_valid_records(&bad);
+        assert_eq!(bad[0]["id"], "dimensions part.stl declaration");
+        assert_eq!(bad[0]["verdict"], "FAIL");
+        let _ = fs::remove_dir_all(d);
+        Ok(())
+    }
+
+    // P64 tightening (E9): the old code PASSed both deviations (the 0.005 mm floor covered them,
+    // shown by running this test on the old run_impl); only that empirical floor supports them, so
+    // they are INCONCLUSIVE, exit 5. Numeric noise inside the proven allowance still passes.
+    #[test]
+    fn deviation_covered_only_by_the_empirical_floor_is_inconclusive()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let d = temp();
+        let (scad, stl) = (d.join("part.scad"), d.join("part.stl"));
+        fs::write(&scad, "$fn = 8;\n// EXPECTED_BBOX: [40.000, 20, 10]\n")?;
+        let bound =
+            tessellation::bbox_error_bound(40.0, 8.0, 12.0, 2.0).map_err(|e| format!("{e:?}"))?;
+        for x in [40.003, 40.0 - bound - 0.003] {
+            write_box(&stl, x, 20.0, 10.0)?;
+            let out = run(&stl, &scad, None, None, None, None, None, FLOOR);
+            assert_eq!(
+                out.verdict,
+                Verdict::Inconclusive("gauge".into()),
+                "{x}: {out:?}"
+            );
+            assert_eq!(EXIT_MAP.code_for(&out.verdict), 5);
+            assert!(
+                !out.lines.iter().any(|l| l.starts_with("OK:")),
+                "{:?}",
+                out.lines
+            );
+            assert!(
+                out.lines
+                    .iter()
+                    .any(|l| l.starts_with("INCONCLUSIVE: part.stl X:")
+                        && l.contains("EXPECTED_BBOX")),
+                "{:?}",
+                out.lines
+            );
+            let records = crate::schema_valid_records(&out);
+            let r = &records[0];
+            assert_eq!(r["verdict"], "INCONCLUSIVE");
+            assert_eq!(r["evidence_class"], "MEASURED");
+            assert_eq!(r["measured"]["uncertainty"]["bound"], "empirical");
+            assert_eq!(r["resolve"]["declare_mm"].as_f64(), Some(x));
+            assert_eq!(records[1]["verdict"], "PASS");
+        }
+        write_box(&stl, 40.000_000_000_001, 20.0, 10.0)?;
+        let noise = run(&stl, &scad, None, None, None, None, None, FLOOR);
+        assert_eq!(noise.verdict, Verdict::Pass, "{noise:?}");
+        // A declaration printed to fewer places states the extent only that far: `40.00` is
+        // +-0.005 mm, which covers 40.003 (a rounded nominal such as `67.95` for gear tips).
+        fs::write(&scad, "$fn = 8;\n// EXPECTED_BBOX: [40.00, 20, 10]\n")?;
+        write_box(&stl, 40.003, 20.0, 10.0)?;
+        let rounded = run(&stl, &scad, None, None, None, None, None, FLOOR);
+        assert_eq!(rounded.verdict, Verdict::Pass, "{rounded:?}");
+        assert_eq!(
+            crate::schema_valid_records(&rounded)[0]["evidence_class"],
+            "BOUNDED"
+        );
+        assert_eq!(declared_resolution(&scad), [0.005, 0.5, 0.5]);
+        let _ = fs::remove_dir_all(d);
+        Ok(())
+    }
+
+    // P66 MissingHash: a geometry without a digest never yields a PASS.
+    #[test]
+    fn record_without_geometry_hash_is_inconclusive_not_pass() {
+        let origin = Origin::new(Path::new("missing.stl"), Path::new("missing.scad"));
+        assert_eq!(origin.geometry.sha256, None);
+        let mut records = Vec::new();
+        let error = scad_core::record::push(
+            &origin.record("X", Judged::Pass, EvidenceClass::Bounded),
+            &mut records,
+        )
+        .unwrap_err();
+        assert!(
+            error.starts_with("INCONCLUSIVE: dimensions:") && records.is_empty(),
+            "{error}"
+        );
+        // A FAIL stays a FAIL: a missing record never lifts a verdict.
+        let fail = origin.record("X", Judged::Fail, EvidenceClass::Bounded);
+        assert_eq!(scad_core::record::push(&fail, &mut records), Ok(()));
+    }
+
+    // P66 MissingHash end to end: an STL that cannot be hashed (unreadable) never PASSes; the
+    // bbox and the volume declaration are both untraceable, so exit 5, not 0 and not 3.
+    #[cfg(unix)]
+    #[test]
+    fn unhashable_stl_makes_bbox_and_volume_inconclusive() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp();
+        let (scad, stl) = (d.join("part.scad"), d.join("part.stl"));
+        fs::write(
+            &scad,
+            "$fn = 8;\n// EXPECTED_BBOX: [40, 20, 10]\n// EXPECTED_VOLUME: 40*20*10\n",
+        )?;
+        write_box(&stl, 40.0, 20.0, 10.0)?;
+        let mesh = scad_mesh::load(&stl)?;
+        fs::set_permissions(&stl, fs::Permissions::from_mode(0o000))?;
+        if crate::validate::hash(&stl).is_some() {
+            return Ok(()); // running as root: the file stays readable
+        }
+        let out = run_with_mesh(&stl, &scad, None, None, None, None, None, FLOOR, &mesh);
+        let _ = fs::set_permissions(&stl, fs::Permissions::from_mode(0o644));
+        let _ = fs::remove_dir_all(d);
+        assert_eq!(
+            out.verdict,
+            Verdict::Inconclusive("gauge".into()),
+            "{out:?}"
+        );
+        assert_eq!(EXIT_MAP.code_for(&out.verdict), 5);
+        assert!(
+            out.lines
+                .iter()
+                .any(|l| l.starts_with("INCONCLUSIVE: dimensions:")),
+            "{:?}",
+            out.lines
+        );
+        assert!(
+            out.lines
+                .iter()
+                .any(|l| l.starts_with("INCONCLUSIVE: volume_formula:")),
+            "{:?}",
+            out.lines
+        );
+        assert!(crate::schema_valid_records(&out).is_empty());
         Ok(())
     }
 }
