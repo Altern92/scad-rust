@@ -619,6 +619,13 @@ no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, 
   measured `swept_deg`; requirement coverage passes only when that interval covers the declared range
   and the sweep record passes without collision. A short sweep or collision fails with the motion ID
   and reached versus required range. A missing motion, range, or measured interval stays UNVERIFIED.
+- A parameter-direction requirement selects one `fits` record by `select.id` and sets
+  `select.direction` to `increase` or `decrease`. The fit's `parametric.gain` is the declared
+  change in clearance per parameter unit; optional `gain_uncertainty` is copied from that fit
+  declaration into the record. A gain whose uncertainty interval has the requested sign passes;
+  an interval with the opposite sign fails; an interval containing zero, missing gain or
+  uncertainty data, or a missing record is UNVERIFIED. A FAIL record always remains FAIL, including
+  when its gain data is missing. Direction adds no numeric threshold to `scad_tests.json`.
 - `scad-check coverage [file]` reads the records in the **signed** `--all` receipt (`records`). A receipt
   that is unsigned, edited, from a single-part run or another checker version, or older than any
   source, declaration or rendered STL is `COVERAGE_MATRIX: NOT CHECKED`, exit 2. Per requirement:

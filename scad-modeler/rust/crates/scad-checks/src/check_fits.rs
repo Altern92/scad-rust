@@ -48,9 +48,9 @@ struct RecordContext<'a> {
 }
 
 /// Diagnostic only (NEXT.md [G] Parametric diagnostics): a fit's declared `"param"` and the
-/// parts that depend on it (dependencies::affected over params.scad and parts/*.scad). An
-/// allowed range needs a declared `"gain"` (mm of clearance per unit of the parameter): a linear
-/// estimate from an AI declaration, so ESTIMATED. Never changes a verdict.
+/// parts that depend on it (dependencies::affected over params.scad and parts/*.scad). A declared
+/// `"gain"` (mm of clearance per unit of the parameter) and optional `"gain_uncertainty"` are carried
+/// as declared data; an allowed range derived from gain remains ESTIMATED. Never changes a fit verdict.
 fn parametric(
     fit: &Value,
     ctx: &RecordContext,
@@ -89,10 +89,14 @@ fn parametric(
     let gain = fit
         .get("gain")
         .and_then(Value::as_f64)
-        .filter(|gain| gain.is_finite() && *gain != 0.0);
+        .filter(|gain| gain.is_finite());
+    let gain_uncertainty = fit
+        .get("gain_uncertainty")
+        .and_then(Value::as_f64)
+        .filter(|uncertainty| uncertainty.is_finite() && *uncertainty >= 0.0);
     // |C + gain * (p - value) - want| <= tol, solved for p.
     let allowed = match (clearance, value, gain) {
-        (Some((c, want, tol)), Some(value), Some(gain)) => {
+        (Some((c, want, tol)), Some(value), Some(gain)) if gain != 0.0 => {
             let a = value + (want - tol - c) / gain;
             let b = value + (want + tol - c) / gain;
             Some((a.min(b), a.max(b)))
@@ -102,6 +106,8 @@ fn parametric(
     Some(Parametric {
         parameter: name.to_owned(),
         value,
+        gain,
+        gain_uncertainty,
         allowed,
         dependent_parts,
         declared_by: ctx
@@ -591,9 +597,7 @@ fn measure_fit(
         };
         let mut record = fit_record(peg, hole, pn, hn, judged, EvidenceClass::Measured, ctx);
         record.formulas = vec![formula::TOL_001, formula::TOL_002];
-        if judged != Judged::Pass {
-            record.parametric = parametric(fit, ctx, None);
-        }
+        record.parametric = parametric(fit, ctx, None);
         if let Some((_, _, _, d, lo, hi)) = band.first().filter(|_| bad.is_empty()) {
             let (limit, sense) = if d < lo {
                 (*lo, Sense::AtLeast)
@@ -696,9 +700,7 @@ fn measure_fit(
             .map_or(EvidenceClass::Measured, Interval::evidence_class);
         let mut record = fit_record(peg, hole, pn, hn, judged, class, ctx);
         record.formulas = vec![formula::TOL_004, formula::NUM_001, formula::NUM_007];
-        if judged != Judged::Pass {
-            record.parametric = parametric(fit, ctx, Some((c, want, tol)));
-        }
+        record.parametric = parametric(fit, ctx, Some((c, want, tol)));
         record.measured = Some(scad_core::record::Measured {
             value: error,
             unit: "mm".into(),
@@ -1485,7 +1487,7 @@ mod tests {
     }
 
     #[test]
-    fn passing_fit_and_malformed_param_carry_no_parametric_field() {
+    fn passing_fit_carries_gain_and_malformed_param_carries_no_parametric_field() {
         let pass = fit_case_with(
             128,
             10.2,
@@ -1495,7 +1497,20 @@ mod tests {
             &PARAM_FILES,
         );
         assert_eq!(pass.verdict, Verdict::Pass, "{pass:?}");
-        assert!(record(&pass).get("parametric").is_none());
+        assert_eq!(record(&pass)["parametric"]["gain"], 1.0);
+        assert_eq!(record(&pass)["parametric"]["gain_uncertainty"], Value::Null);
+        let with_uncertainty = fit_case_with(
+            128,
+            10.2,
+            10.0,
+            r#""clearance_mm":0.2,"param":"lid_gap","gain":1.0,"gain_uncertainty":0.1"#,
+            0.05,
+            &PARAM_FILES,
+        );
+        assert_eq!(
+            record(&with_uncertainty)["parametric"]["gain_uncertainty"],
+            0.1
+        );
         let odd = fit_case_with(
             128,
             10.2,

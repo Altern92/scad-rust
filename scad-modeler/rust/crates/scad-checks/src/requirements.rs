@@ -106,6 +106,8 @@ pub struct Requirement {
     /// The one record ID selected, or `None` for every record of the check.
     pub record_id: Option<String>,
     pub min_evidence: Option<String>,
+    /// Expected sign of a selected fit's declared gain.
+    pub direction: Option<String>,
     /// The protected range for a motion-sweep requirement, copied from joints.json.
     pub motion_range: Option<[f64; 2]>,
 }
@@ -246,6 +248,7 @@ pub fn load(project: &Path, file: &Path) -> Result<Spec, String> {
             record_id: select(&id, check, &entry["select"], &model)?,
             check: check.to_owned(),
             min_evidence: entry["min_evidence"].as_str().map(str::to_owned),
+            direction: entry["select"]["direction"].as_str().map(str::to_owned),
             motion_range: if check == "motion-sweep" {
                 entry["select"]["id"]
                     .as_str()
@@ -370,6 +373,30 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                                     })
                                     .is_none()
                         })));
+            let direction_fail = req.direction.as_deref().is_some_and(|expected| {
+                matched.iter().any(|r| {
+                    if r["verdict"] == "FAIL" {
+                        return true;
+                    }
+                    let gain = r["parametric"]["gain"].as_f64();
+                    let uncertainty = r["parametric"]["gain_uncertainty"].as_f64();
+                    matches!((expected, gain, uncertainty),
+                        ("increase", Some(gain), Some(u)) if gain + u < 0.0)
+                        || matches!((expected, gain, uncertainty),
+                            ("decrease", Some(gain), Some(u)) if gain - u > 0.0)
+                })
+            });
+            let direction_unverified = req.direction.is_some()
+                && !direction_fail
+                && (matched.is_empty()
+                    || matched.iter().any(|r| {
+                        let gain = r["parametric"]["gain"].as_f64();
+                        let uncertainty = r["parametric"]["gain_uncertainty"].as_f64();
+                        match (gain, uncertainty, req.direction.as_deref()) {
+                            (Some(gain), Some(u), Some("increase" | "decrease")) => gain.abs() <= u,
+                            _ => true,
+                        }
+                    }));
             let detail =
                 if req.check == "motion-sweep" && (range_short || verdicts.contains(&"FAIL")) {
                     matched.iter().find_map(|r| {
@@ -388,16 +415,14 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                     None
                 };
             // FAIL first: a missing protected range must never hide a failing sweep.
-            let verdict = if verdicts.contains(&"FAIL") || range_short {
+            let verdict = if verdicts.contains(&"FAIL") || range_short || direction_fail {
                 Covered::Fail
-            } else if range_unverified {
-                Covered::Unverified
             } else if verdicts
                 .iter()
                 .any(|v| !["PASS", "NOT_APPLICABLE", "ADVISORY"].contains(v))
             {
                 Covered::Inconclusive
-            } else if !verdicts.contains(&"PASS") {
+            } else if range_unverified || direction_unverified || !verdicts.contains(&"PASS") {
                 Covered::Unverified
             } else {
                 Covered::Pass
@@ -848,6 +873,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn parameter_direction_requires_a_selected_fits_record() {
+        let spec = load_with(
+            &one(
+                r#"{"check":"fits","id":"joints.json contacts[lid|board]","direction":"increase"}"#,
+            ),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            spec.requirements[0].record_id.as_deref(),
+            Some("joints.json contact[board|lid]")
+        );
+        assert_eq!(spec.requirements[0].direction.as_deref(), Some("increase"));
+
+        let error = load_with(
+            &one(
+                r#"{"check":"collisions","id":"joints.json contacts[lid|board]","direction":"increase"}"#,
+            ),
+            &[],
+        )
+        .unwrap_err();
+        assert!(error.contains("schema"), "{error}");
+    }
+
+    #[test]
     fn motion_sweep_requirement_checks_measured_range_and_missing_motion_is_unverified() {
         let requirement = Requirement {
             id: "REQ-MOTION".into(),
@@ -855,6 +905,7 @@ pub(crate) mod tests {
             record_id: Some("motion sweep hinge".into()),
             min_evidence: None,
             motion_range: Some([0.0, 90.0]),
+            direction: None,
         };
         let record = |verdict: &str, range: Option<Value>| {
             let mut value = serde_json::json!({
@@ -900,6 +951,70 @@ pub(crate) mod tests {
         assert_eq!(
             matrix(&[&missing_range], &[collided])[0].verdict,
             Covered::Fail
+        );
+    }
+
+    #[test]
+    fn parameter_direction_uses_gain_uncertainty_and_fail_precedes_missing_data() {
+        let requirement = Requirement {
+            id: "REQ-DIRECTION".into(),
+            check: "fits".into(),
+            record_id: Some("joints.json contact[board|lid]".into()),
+            min_evidence: None,
+            direction: Some("increase".into()),
+            motion_range: None,
+        };
+        let record = |verdict: &str, gain: Option<f64>, uncertainty: Option<f64>| {
+            let mut value = serde_json::json!({
+                "id": "joints.json contact[board|lid]", "check": "fits", "verdict": verdict,
+                "evidence_class": "MEASURED", "parametric": {}
+            });
+            if let Some(gain) = gain {
+                value["parametric"]["gain"] = serde_json::json!(gain);
+            }
+            if let Some(uncertainty) = uncertainty {
+                value["parametric"]["gain_uncertainty"] = serde_json::json!(uncertainty);
+            }
+            value
+        };
+
+        let positive = record("PASS", Some(0.5), Some(0.1));
+        assert_eq!(
+            matrix(&[&requirement], &[positive])[0].verdict,
+            Covered::Pass
+        );
+
+        let negative = record("PASS", Some(-0.5), Some(0.1));
+        assert_eq!(
+            matrix(&[&requirement], &[negative])[0].verdict,
+            Covered::Fail
+        );
+
+        let near_zero = record("PASS", Some(0.05), Some(0.1));
+        assert_eq!(
+            matrix(&[&requirement], &[near_zero])[0].verdict,
+            Covered::Unverified
+        );
+
+        let missing = record("PASS", None, None);
+        assert_eq!(
+            matrix(&[&requirement], std::slice::from_ref(&missing))[0].verdict,
+            Covered::Unverified
+        );
+        assert_eq!(matrix(&[&requirement], &[])[0].verdict, Covered::Unverified);
+
+        // An existing failure remains a failure even when its direction data is absent.
+        let failed_without_gain = record("FAIL", None, None);
+        assert_eq!(
+            matrix(&[&requirement], &[failed_without_gain])[0].verdict,
+            Covered::Fail
+        );
+
+        // Missing direction data cannot downgrade an inconclusive checker record.
+        let inconclusive_without_gain = record("INCONCLUSIVE", None, None);
+        assert_eq!(
+            matrix(&[&requirement], &[inconclusive_without_gain])[0].verdict,
+            Covered::Inconclusive
         );
     }
 
@@ -1005,6 +1120,7 @@ pub(crate) mod tests {
             check: check.into(),
             record_id: record.map(str::to_owned),
             min_evidence: None,
+            direction: None,
             motion_range: None,
         }
     }

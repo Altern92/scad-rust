@@ -135,6 +135,8 @@ fn parametric_data_and_untrusted_fields_validate_and_are_optional() {
     record.parametric = Some(Parametric {
         parameter: "lid_gap".into(),
         value: Some(0.2),
+        gain: Some(1.0),
+        gain_uncertainty: None,
         allowed: Some((0.1, 0.3)),
         dependent_parts: vec![PartId("lid".into())],
         declared_by: "joints.json".into(),

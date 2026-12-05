@@ -242,6 +242,8 @@ fn fail_record(
     record.parametric = Some(Parametric {
         parameter: name.to_owned(),
         value: Some(value),
+        gain: None,
+        gain_uncertainty: None,
         allowed: None,
         dependent_parts: parts.into_iter().map(PartId).collect(),
         declared_by: format!("// SENSITIVE_TO in {}", scad.display()),

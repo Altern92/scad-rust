@@ -32,7 +32,8 @@
         "select": {
           "type": "object",
           "allOf": [
-            {"if": {"properties": {"check": {"const": "motion-sweep"}}, "required": ["check"]}, "then": {"required": ["id"]}}
+            {"if": {"properties": {"check": {"const": "motion-sweep"}}, "required": ["check"]}, "then": {"required": ["id"]}},
+            {"if": {"required": ["direction"]}, "then": {"properties": {"check": {"const": "fits"}}, "required": ["check", "id"]}}
           ],
           "additionalProperties": false,
           "required": ["check"],
@@ -40,6 +41,7 @@
           "properties": {
             "check": {"type": "string", "minLength": 1},
             "id": {"type": "string", "minLength": 1, "description": "Exact joint or scenario ID; coaxial requirements select the joints.json contacts[a|b] record here; motion-sweep requirements select a joints.json motion by its id."},
+            "direction": {"enum": ["increase", "decrease"], "description": "Expected sign of the selected fits record's parametric gain."},
             "parts": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string", "minLength": 1}}
           }
         }

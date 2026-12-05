@@ -180,6 +180,10 @@ pub const DECLARED_GAIN_BASIS: &str = "declared gain: an AI declaration, not evi
 pub struct Parametric {
     pub parameter: String,
     pub value: Option<f64>,
+    /// Declared change in the measured quantity per unit of the parameter.
+    pub gain: Option<f64>,
+    /// Absolute uncertainty on `gain`, when provided by the source.
+    pub gain_uncertainty: Option<f64>,
     /// Parameter range `[lo, hi]` estimated from a declared gain; ESTIMATED, never evidence.
     pub allowed: Option<(f64, f64)>,
     pub dependent_parts: Vec<crate::model::PartId>,
@@ -191,6 +195,8 @@ impl Parametric {
         json!({
             "parameter": self.parameter,
             "value": self.value,
+            "gain": self.gain,
+            "gain_uncertainty": self.gain_uncertainty,
             "allowed": self.allowed.map(|(lo, hi)| json!({
                 "lo": lo, "hi": hi, "basis": DECLARED_GAIN_BASIS, "evidence_class": "ESTIMATED",
             })),

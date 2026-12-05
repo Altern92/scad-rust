@@ -118,11 +118,13 @@
         },
         "parametric": {
           "type": "object",
-          "description": "Diagnostic only: the parameter that controls this result. Never changes a verdict.",
-          "required": ["parameter", "value", "allowed", "dependent_parts", "declared_by"],
+          "description": "Declared parameter-effect data. It does not change checker verdicts; scad_tests.json may use its gain and uncertainty for parameter-direction coverage.",
+          "required": ["parameter", "value", "gain", "gain_uncertainty", "allowed", "dependent_parts", "declared_by"],
           "properties": {
             "parameter": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "x-untrusted": true},
             "value": {"type": ["number", "null"]},
+            "gain": {"type": ["number", "null"]},
+            "gain_uncertainty": {"type": ["number", "null"], "minimum": 0},
             "allowed": {"oneOf": [{"type": "null"}, {
               "type": "object",
               "required": ["lo", "hi", "basis", "evidence_class"],
