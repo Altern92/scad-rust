@@ -506,6 +506,13 @@ enum Command {
         #[arg(long, default_value = ".")]
         project_dir: PathBuf,
     },
+    /// Run validate --all, then the requirement coverage matrix of a project test file.
+    Test {
+        /// Project test file (default <project-dir>/scad_tests.json).
+        file: Option<PathBuf>,
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+    },
     /// Verify that declared bore paths are open through the matching STL parts.
     CheckBoreReachability {
         #[arg(long)]
@@ -1572,6 +1579,7 @@ fn run(cli: Cli) -> CliOutput {
                 ("incidents", incidents::EXIT_MAP),
                 ("stl-extent", stl_extent::EXIT_MAP),
                 ("coverage", requirements::EXIT_MAP),
+                ("test", requirements::EXIT_MAP),
                 ("validation-log", VALIDATION_LOG_EXIT),
             ];
             for (name, map) in commands {
@@ -2031,6 +2039,13 @@ fn run(cli: Cli) -> CliOutput {
             let file = file.unwrap_or_else(|| project_dir.join(requirements::DEFAULT_FILE));
             CliOutput::from_outcome(
                 requirements::coverage(&project_dir, &file),
+                requirements::EXIT_MAP,
+            )
+        }
+        Command::Test { file, project_dir } => {
+            let file = file.unwrap_or_else(|| project_dir.join(requirements::DEFAULT_FILE));
+            CliOutput::from_outcome(
+                requirements::test(&project_dir, &file),
                 requirements::EXIT_MAP,
             )
         }

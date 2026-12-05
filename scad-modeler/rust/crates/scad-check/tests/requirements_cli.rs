@@ -346,3 +346,35 @@ fn every_announced_check_name_is_selectable() {
         );
     }
 }
+
+// F3: `test` validates first, so a fresh project goes straight to a matrix; a validate that
+// cannot run is NOT CHECKED even with an older, still-current receipt on disk.
+#[test]
+fn test_command_validates_then_reports_coverage() {
+    let p = Project::new();
+    let spec = p.spec(&tests_file(&[LINT, RENDER], ""));
+    let out = p.run(&["test", &spec]);
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
+    let text = stdout(&out);
+    assert!(text.contains("CHECK_RESULT scad_lint=PASS"), "{text}");
+    assert!(text.contains("STATUS: PROPOSED_COMPLETE"), "{text}");
+    assert!(!says_complete(&out));
+    let out = p.run(&["test", &p.spec(&tests_file(&[LINT, STRENGTH], ""))]);
+    assert_eq!(code(&out), 2, "{}", stdout(&out));
+
+    let spec = p.spec(&tests_file(&[LINT], ""));
+    assert_eq!(code(&p.run(&["coverage", &spec])), 0);
+    let no_openscad = p
+        .binary()
+        .env("OPENSCAD", p.root.join("missing-openscad"))
+        .args(["test", &spec])
+        .output()
+        .unwrap();
+    assert_eq!(code(&no_openscad), 2, "{}", stdout(&no_openscad));
+    assert!(stdout(&no_openscad).contains("NOT CHECKED (validate --all could not run)"));
+    assert!(!stdout(&no_openscad).contains("PROPOSED_COMPLETE"));
+    // A bad file is a usage error before anything renders.
+    let bad = p.run(&["test", &p.spec("{}")]);
+    assert_eq!(code(&bad), 4);
+    assert!(bad.stdout.is_empty());
+}

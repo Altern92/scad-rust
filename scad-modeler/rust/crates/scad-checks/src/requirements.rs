@@ -435,6 +435,23 @@ pub fn coverage(project: &Path, file: &Path) -> Outcome {
     outcome
 }
 
+/// `scad-check test`: validate --all, then the coverage matrix of its fresh receipt. A validate
+/// that could not run (no OpenSCAD, bad project) is NOT CHECKED even if an older receipt exists.
+pub fn test(project: &Path, file: &Path) -> Outcome {
+    if let Err(e) = load(project, file) {
+        return usage(&e);
+    }
+    let validation = crate::validate::run(project, None);
+    let mut outcome = if matches!(validation.verdict, Verdict::Usage(_)) {
+        not_checked("validate --all could not run")
+    } else {
+        coverage(project, file)
+    };
+    outcome.lines = [validation.lines, outcome.lines].concat();
+    outcome.stderr_lines = [validation.stderr_lines, outcome.stderr_lines].concat();
+    outcome
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
