@@ -387,10 +387,11 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                 } else {
                     None
                 };
-            let verdict = if range_unverified {
-                Covered::Unverified
-            } else if verdicts.contains(&"FAIL") || range_short {
+            // FAIL first: a missing protected range must never hide a failing sweep.
+            let verdict = if verdicts.contains(&"FAIL") || range_short {
                 Covered::Fail
+            } else if range_unverified {
+                Covered::Unverified
             } else if verdicts
                 .iter()
                 .any(|v| !["PASS", "NOT_APPLICABLE", "ADVISORY"].contains(v))
@@ -892,6 +893,13 @@ pub(crate) mod tests {
         assert_eq!(
             matrix(&[&missing_range], &[pass])[0].verdict,
             Covered::Unverified
+        );
+
+        // A missing range never hides a FAIL: a colliding sweep stays FAIL.
+        let collided = record("FAIL", Some(serde_json::json!([0.0, 30.0])));
+        assert_eq!(
+            matrix(&[&missing_range], &[collided])[0].verdict,
+            Covered::Fail
         );
     }
 
