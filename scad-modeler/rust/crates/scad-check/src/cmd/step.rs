@@ -1,0 +1,103 @@
+//! STEP interchange: check-step, import-step, export-step.
+
+use super::positive_arg;
+use crate::output::CliOutput;
+use scad_checks::step;
+use scad_core::Outcome;
+use std::path::PathBuf;
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct CheckStep {
+    #[arg(long)]
+    step: PathBuf,
+    #[arg(long)]
+    stl: PathBuf,
+}
+
+impl CheckStep {
+    pub(crate) fn run(self) -> CliOutput {
+        let Self { step, stl } = self;
+        CliOutput::from_outcome(step::run(&step, &stl), step::EXIT_MAP)
+    }
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct ImportStep {
+    #[arg(long)]
+    step: PathBuf,
+    #[arg(long)]
+    output: PathBuf,
+}
+
+impl ImportStep {
+    pub(crate) fn run(self) -> CliOutput {
+        let Self {
+            step: input,
+            output,
+        } = self;
+        let outcome = match step::import_step_stl(&input, &output) {
+            Ok(()) => Outcome::new(
+                scad_core::Verdict::Pass,
+                vec![format!("STL {}", output.display())],
+            ),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::InvalidData
+                    && error.to_string().starts_with("INCONCLUSIVE:") =>
+            {
+                Outcome::new(
+                    scad_core::Verdict::Inconclusive("step-occt-failure".to_owned()),
+                    vec![],
+                )
+                .with_stderr(vec![error.to_string()])
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                Outcome::new(scad_core::Verdict::Fail, vec![])
+                    .with_stderr(vec![format!("FAIL STEP import: {error}")])
+            }
+            Err(error) => Outcome::new(scad_core::Verdict::Usage(error.to_string()), vec![])
+                .with_stderr(vec![format!("ERROR: {error}")]),
+        };
+        CliOutput::from_outcome(outcome, step::EXIT_MAP)
+    }
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct ExportStep {
+    #[arg(long)]
+    output: PathBuf,
+    #[arg(long, conflicts_with = "box_mm", required_unless_present = "box_mm")]
+    stl: Option<PathBuf>,
+    #[arg(
+        long,
+        value_delimiter = ',',
+        num_args = 3,
+        allow_negative_numbers = true,
+        value_parser = positive_arg
+    )]
+    box_mm: Vec<f64>,
+}
+
+impl ExportStep {
+    pub(crate) fn run(self) -> CliOutput {
+        let Self {
+            output,
+            stl,
+            box_mm,
+        } = self;
+        let result = match stl {
+            Some(input) => step::export_stl_step(&input, &output),
+            None => <[f64; 3]>::try_from(box_mm)
+                .map_err(|_| std::io::Error::other("--box-mm needs x,y,z dimensions"))
+                .and_then(|size| step::export_box_step(&output, size)),
+        };
+        let outcome = match result {
+            Ok(()) => Outcome::new(
+                scad_core::Verdict::Pass,
+                vec![format!("STEP {}", output.display())],
+            ),
+            Err(error) => Outcome::new(scad_core::Verdict::Usage(error.to_string()), vec![])
+                .with_stderr(vec![format!("ERROR: {error}")]),
+        };
+        CliOutput::from_outcome(outcome, step::EXIT_MAP)
+    }
+}

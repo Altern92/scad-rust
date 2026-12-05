@@ -349,7 +349,7 @@ fn timeout() -> Duration {
 /// An envelope the server writes itself (rejected arguments, timeouts, crashes).
 fn failure(command: &str, exit_code: i32, verdict: &str, line: &str) -> Value {
     json!({
-        "schema_version": crate::RESULT_SCHEMA_VERSION, "command": command,
+        "schema_version": crate::output::RESULT_SCHEMA_VERSION, "command": command,
         "exit_code": exit_code, "verdict": verdict, "records": [],
         "untrusted": {"stdout": [], "stderr": [line]},
     })
