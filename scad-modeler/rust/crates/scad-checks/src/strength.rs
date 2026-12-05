@@ -1,5 +1,6 @@
 mod analytic;
 
+use scad_core::model::{Model, ResolveError};
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_geom2d::{Point as PlanePoint, Ring};
 use scad_mesh::{Containment, Mesh, Point};
@@ -643,13 +644,36 @@ fn positioned(project: &Path) -> Vec<PathBuf> {
 }
 
 fn selected_mesh<'a>(
+    model: &Model,
     meshes: &'a BTreeMap<String, Mesh>,
     name: &str,
     field: &str,
 ) -> Result<&'a Mesh, String> {
-    meshes.get(name).ok_or_else(|| {
-        format!("{field} '{name}' matches 0 positioned STL(s) [] -- want exactly one")
-    })
+    let matches = |found: &[String]| {
+        format!(
+            "{field} '{name}' matches {} positioned STL(s) [{}] -- want exactly one",
+            found.len(),
+            found.join(", ")
+        )
+    };
+    match model.resolve(name) {
+        Ok(instance) => meshes.get(&instance.id.0).ok_or_else(|| matches(&[])),
+        Err(ResolveError::Ambiguous(_, found)) => Err(matches(&found)),
+        Err(ResolveError::Missing(_)) => Err(matches(&[])),
+    }
+}
+
+/// A case's `part` must name a positioned STL or a `parts/*.scad`, even when the formula
+/// ignores the mesh: a load on a part that does not exist never passes.
+fn declared_part(model: &Model, entry: &Value, name: &str) -> Result<(), String> {
+    let Some(part) = entry.get("part").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    match model.resolve(part) {
+        Ok(_) => Ok(()),
+        Err(ResolveError::Missing(_)) if model.resolve_part(part).is_ok() => Ok(()),
+        Err(error) => Err(format!("load {name}: part: {error}")),
+    }
 }
 
 struct CaseReport {
@@ -746,6 +770,7 @@ fn measure(
         );
         return Ok(Verdict::Fail);
     }
+    let model = crate::model::instances(project, Some(&paths));
     let mut meshes = BTreeMap::new();
     for path in paths {
         let name = path
@@ -781,7 +806,7 @@ fn measure(
                     "{name}: \"insert\" needs \"insert_in\" (the part the insert is melted into)"
                 )
             })?;
-        let mesh = selected_mesh(&meshes, host, "insert_in")?;
+        let mesh = selected_mesh(&model, &meshes, host, "insert_in")?;
         let index = indices
             .entry(host)
             .or_insert_with(|| Containment::new(mesh))
@@ -825,6 +850,9 @@ fn measure(
             }
         }
         let kind = entry.get("type").and_then(Value::as_str);
+        if !matches!(kind, None | Some("column")) {
+            declared_part(&model, entry, name)?;
+        }
         let material = entry
             .get("material")
             .and_then(Value::as_str)
@@ -883,7 +911,7 @@ fn measure(
                     .get("part")
                     .and_then(Value::as_str)
                     .ok_or_else(|| format!("case {name}: missing field 'part'"))?;
-                let mesh = selected_mesh(&meshes, part, &format!("load {name}: part"))?;
+                let mesh = selected_mesh(&model, &meshes, part, &format!("load {name}: part"))?;
                 let mat = spec()?;
                 if kind == Some("column") {
                     (
@@ -1069,5 +1097,37 @@ mod tests {
                 assert!((measured - expected_moment).abs() <= 0.02 * expected_moment);
             }
         }
+    }
+
+    /// A project with one passing screw_pullout case naming `part`, plus these files.
+    fn pullout_naming(part: &str, files: &[&str]) -> i32 {
+        let root =
+            std::env::temp_dir().join(format!("scad-strength-{}", scad_core::unique_suffix()));
+        for file in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "cube(1);\n").unwrap();
+        }
+        let case = json!({"name": "pull_ok", "type": "screw_pullout", "part": part, "thread_d_mm": 3, "pitch_mm": 0.5, "engagement_mm": 6, "force_N": 100, "shear_mpa": 10, "material": "PETG Basic"});
+        std::fs::write(
+            root.join("loads.json"),
+            json!({"cases": [case]}).to_string(),
+        )
+        .unwrap();
+        let outcome = run(
+            &root,
+            Path::new("fasteners.json"),
+            Path::new("loads.json"),
+            &[],
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        EXIT_MAP.code_for(&outcome.verdict)
+    }
+
+    #[test]
+    fn load_case_naming_an_unregistered_part_is_a_usage_error() {
+        assert_eq!(pullout_naming("ghost", &["parts/bracket.scad"]), 4);
+        // A real part that is not built yet is not dangling: the formula still runs.
+        assert_eq!(pullout_naming("Bracket", &["parts/bracket.scad"]), 0);
     }
 }
