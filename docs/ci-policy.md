@@ -12,9 +12,9 @@ showing it can fail.
 | Tier | When | Workflow | What runs | Blocks |
 | --- | --- | --- | --- | --- |
 | T0 local | while coding | — | `cargo fmt`, `cargo check`, tests of the module you changed | nothing |
-| T1 per PR | every PR to `main` (not docs-only) | `ci-fast.yml` | fmt, `cargo check --all-targets`, `cargo test --workspace --release`, Linux | that PR's merge |
+| T1 per PR | every PR to `main` (not docs-only) | `ci-fast.yml` | fmt, workspace tests with `cargo nextest run --release --profile ci` (all but the slow tests in §8), doc tests, Linux | that PR's merge |
 | T1 deps | PR that touches `Cargo.toml`, `Cargo.lock`, `deny.toml`, toolchain | `ci-deps.yml` | `cargo deny check licenses advisories sources` (all features), MSRV 1.98 | that PR's merge |
-| T2 nightly | Tue, Thu, Sat, Sun 01:17 UTC | `ci-nightly.yml` | clippy `-D warnings`, `--no-default-features` (workspace tests already run by `ci-fast.yml` on each push to `main`) | nothing (reviewed) |
+| T2 nightly | Tue, Thu, Sat, Sun 01:17 UTC | `ci-nightly.yml` | clippy `-D warnings`, `--no-default-features`, the slow tests of §8 (nextest profile `heavy`; the other workspace tests already run by `ci-fast.yml` on each push to `main`) | nothing (reviewed) |
 | T3 full | Mon, Wed, Fri 01:37 UTC; on demand | `ci-full.yml` | full matrix: lint incl. `--all-features`, Linux + macOS tests, OpenSCAD and BOSL2 fixtures, seeded-defect benchmark and reference projects (Linux), Gmsh, OCCT, install test | nothing (reviewed); moves `last-verified` |
 | T4 weekly | Saturday 02:07 UTC; on demand | `ci-weekly.yml` | `ci-deps.yml` + `cargo-mutants --in-diff` on the last 8 days of Rust changes | nothing (reviewed) |
 | T5 release | tag `v*` | `release.yml` | calls `ci-full.yml` and `ci-deps.yml` on the tagged commit, then builds archives | the release |
@@ -84,8 +84,26 @@ saved by pull-request runs, so `main`'s caches were evicted and PRs started cold
 
 - Self-hosted runners on the planned build machines: the repository is public, so runners must be isolated and must not
   run untrusted PRs; to be decided when the machines exist.
-- `cargo-nextest`, test sharding, `#[ignore]`-marked heavy tests: when T1 or T3 time is measured to need it.
+- Test sharding, `#[ignore]`-marked heavy tests: when T1 or T3 time is measured to need it.
 - `sccache`: CI sets `MANIFOLD_CSG_NO_SCCACHE=1`; find out why before benchmarking sccache for the C++ build.
 - Prebuilt Docker images (GHCR), cached OpenSCAD/BOSL2 downloads (28–49 s, scheduled runs only), shared remote
   compiler cache, speculative builds of `agent/*` branches: after the warm cache is measured on PRs.
 - Fuzzing (`cargo-fuzz`, nightly Rust): optional local job, see H2 in `NEXT.md`.
+
+## 8. Tests outside the merge gate
+
+`ci-fast.yml` runs the workspace tests with `cargo-nextest` (profile `ci` in `scad-modeler/rust/.config/nextest.toml`:
+no fail-fast, no retries, so a flaky test fails instead of being hidden) and the doc tests with `cargo test --doc`, which
+nextest does not run (the `compile_fail` guard in `scad-core/src/frame.rs` is one). The profile's `default-filter` leaves
+out the tests below; they run in `ci-nightly.yml` (profile `heavy`, same list) and in `ci-full.yml` (`cargo test
+--workspace`, which ignores nextest filters). To run them locally: `cargo nextest run --release --profile heavy`.
+
+| Test (`scad-checks`) | Time on a GitHub runner (PR #38) | Fast FAIL-path test kept in the gate |
+| --- | --- | --- |
+| `printability::tests::restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control` | 225 s | `printability::tests::restricted_drain_detects_unreachable_core_and_accepts_open_convex_volume` (sealed cavity is trapped), `upstream_diagnostics_cli::printability_narrow_drain_process_controls_match_upstream_p80` |
+| `printability::tests::restricted_drain_finds_thin_cavity_behind_pinhole_but_not_open_groove` | 31 s | same |
+| `printability::tests::restricted_drain_never_passes_vents_under_three_and_a_half_mm` | 29 s | same |
+
+A change to the restricted-drain voxel route (`printability.rs`) can turn a FAIL into a PASS, so rule 5 of §3 applies:
+run `cargo nextest run --release --profile heavy` locally before merging it. Add a test here only with its measured
+time, and keep one fast test of the same checker that exercises the FAIL path in the gate.
