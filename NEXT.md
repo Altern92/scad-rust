@@ -216,7 +216,10 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   problem), `UNKNOWN`; plus its severity, applicability and the assumptions used (rigid bodies, nominal temperature).
   FEA results report code verification, solution verification, validation and uncertainty separately
   (NASA-STD-7009B); a FEA PASS does not claim all four. A release profile can require a minimum evidence class per
-  requirement.
+  requirement. Each result also lists what it was **derived from** (geometry artifact hash, solver, material source,
+  requirement source); two results count as independent evidence only if they share none of these.
+  Geometry that was repaired or healed on import is a new artifact with its own hash, never the original: a PASS that
+  needed repair is INCONCLUSIVE unless the profile allows that repair class with a measured maximum deviation.
 - [ ] `[F]` **Requirement coverage matrix** — `scad-check coverage`: each requirement → the checks that ran on it → verdict.
   A requirement with no check is listed as unverified, and the overall result can never be PASS while one is.
 - [ ] `[F]` **P76 Approval status** — checksum state and human approval shown apart; a changed spec, geometry hash or
@@ -224,7 +227,8 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
 - [ ] `[F]` **Release gate** — `scad-check release-gate --profile <name>`: fail-closed (any FAIL, INCONCLUSIVE, not checked
   or unapproved required item blocks). The agent `stop_gate` hook stays fail-open; the two are documented apart.
   Note in the docs: HMAC receipts are not independent proof while the agent runs with the same OS rights as the
-  checker; independent proof is the sandboxed validator (v1.2).
+  checker; independent proof is the sandboxed validator (v1.2). An agent can only report `PROPOSED_COMPLETE`;
+  `COMPLETE` is issued by the release gate when the coverage matrix is closed.
 - [ ] `[C]` **P79 Bevel undercut** — WARN when z/cosγ < 2/sin²α; fixture with a 12-tooth bevel.
 - [ ] `[C]` **P82 Examples vs joint-overlap rule** — every example validates; `max_overlap_mm3` values derived.
 - [ ] `[C]` **P83 Hint wording** — each FAIL hint names the part, measured vs required value, and how to fix.
@@ -236,7 +240,8 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
 - [ ] `[G]` **MCP interface** — `scad-check mcp` over stdio with JSON schemas for validate, measure, emit-part, check-rules,
   coverage; returns the result schema above, no free-text parsing. Tool annotations (`readOnlyHint`,
   `destructiveHint`) are hints, not access control: the server itself refuses to change acceptance limits, approve
-  exceptions or sign evidence.
+  exceptions or sign evidence. Text from inputs (part names, comments, PMI, BOM, file contents) comes back only in
+  fields marked untrusted data, never as instructions or free-text hints.
 - [ ] `[G]` **Parametric diagnostics** — a FAIL in the result schema names the parameter that controls it, its allowed range
   and the parts that depend on it (from `check_sensitivity` and the P65 model). This is the input a later automatic
   repair needs (`VISION.md`, v1.3).
@@ -244,6 +249,8 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   no network, CPU/RAM/process limits, read-only inputs and tools with one isolated writable scratch directory. The
   signing key lives only inside the validator and is never readable by the agent; the trust chain (who holds the key,
   how a receipt is checked) is documented. Its receipts are the independent proof the release gate can require.
+  Before rendering, inputs are checked against a **complexity budget** (triangles, CSG depth, components, boolean
+  operations, motion samples, parser nesting); over budget is exit 5 with the limit named, not a timeout.
 - [ ] `[I]` **Incremental validation with geometric diff** — `scad-check diff A B`: added/removed material, changed holes,
   mass, inertia and part positions between two versions; a dependency graph from inputs (files, `-D` values,
   libraries, diff) to checks, so a change reruns only what depends on it; correctness is checked against a full run
