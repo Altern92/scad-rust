@@ -7,7 +7,10 @@ use scad_core::model::resolve_name;
 use scad_core::record::{
     Environment, EvidenceClass, Geometry, Judged, Measured, Record, Sense, Source,
 };
-use scad_core::{ExitMap, Outcome, Verdict, num};
+use scad_core::{
+    ExitMap, Outcome, Verdict, num,
+    units::{Angle, Length},
+};
 use scad_mesh::{
     Mesh, boolean,
     query::{QueryMesh, QueryPose, contact, distance, intersects},
@@ -149,6 +152,15 @@ fn sweep_record(
 }
 fn number(v: Option<&Value>, default: f64) -> f64 {
     v.and_then(Value::as_f64).unwrap_or(default)
+}
+fn motion_angle(v: Option<&Value>, default: f64) -> f64 {
+    Angle::new(number(v, default)).map_or(default, Angle::get)
+}
+fn motion_length(v: Option<&Value>, default: f64) -> f64 {
+    Length::new(number(v, default)).map_or(default, Length::get)
+}
+fn motion_origin(v: Option<&Value>) -> [f64; 3] {
+    vec3(v, [0.0; 3]).map(|value| Length::new(value).map_or(0.0, Length::get))
 }
 /// A numeric field of the wrong JSON type is a usage error, not a silent default (absent is fine).
 fn typed_fields(contacts: &[Value], motions: &[Value]) -> Result<(), String> {
@@ -586,7 +598,7 @@ fn driver_pose(d: &Value, t: f64) -> Result<QueryPose, String> {
         return Ok(QueryPose::translation(delta[0], delta[1], delta[2]));
     }
     let theta = motion;
-    let origin = vec3(d.get("origin"), [0.0; 3]);
+    let origin = motion_origin(d.get("origin"));
     let rotation = scad_mesh::query::QueryRotation::from_axis_angle(
         scad_mesh::query::QueryVector::new(axis[0], axis[1], axis[2]),
         theta,
@@ -807,7 +819,8 @@ fn periodicity(m: &Value) -> Option<f64> {
 }
 
 fn clearance_requires_full_range(m: &Value, pairs: &[Pair]) -> bool {
-    number(m.get("min_clearance_mm"), 0.0) > 0.0 || pairs.iter().any(|pair| pair.required > 0.0)
+    motion_length(m.get("min_clearance_mm"), 0.0) > 0.0
+        || pairs.iter().any(|pair| pair.required > 0.0)
 }
 /// Largest symmetry deviation the period shortcut accepts at all (mm).
 const SYMMETRY_TOL_MM: f64 = 0.01;
@@ -846,7 +859,7 @@ fn transform_point(p: [f64; 3], d: &Value, t: f64) -> Result<[f64; 3], String> {
     }
     let theta = number(d.get("ratio"), 1.0) * t.to_radians();
     let (s, c) = theta.sin_cos();
-    let origin = vec3(d.get("origin"), [0.0; 3]);
+    let origin = motion_origin(d.get("origin"));
     let q = sub(p, origin);
     Ok(add(
         origin,
@@ -1061,7 +1074,7 @@ fn gear_axes(
             let name = string(d.get("part"), "");
             let key = name.to_lowercase();
             let dir = unit(vec3(d.get("axis"), [0.0, 0.0, 1.0])).unwrap_or([0.0, 0.0, 1.0]);
-            let origin = vec3(d.get("origin"), [0.0; 3]);
+            let origin = motion_origin(d.get("origin"));
             let Some(path) = match_part(paths, &name) else {
                 notes.push(format!(
                     "NOT CHECKED: axis of '{name}' -- no single STL named like it"
@@ -1537,7 +1550,7 @@ fn run_one(
     parts: &[Part],
     paths: &[PathBuf],
     contacts: &[Value],
-    override_step: Option<f64>,
+    override_step: Option<Angle>,
     lines: &mut Vec<String>,
 ) -> Result<(Value, f64), SweepError> {
     let id = string(m.get("id"), "motion");
@@ -1580,12 +1593,12 @@ fn run_one(
                 allow: c.map(|c| allowed_depth(Some(c))),
                 required: c
                     .map(|c| {
-                        number(
+                        motion_length(
                             c.get("min_clearance_mm"),
-                            number(m.get("min_clearance_mm"), 0.0),
+                            motion_length(m.get("min_clearance_mm"), 0.0),
                         )
                     })
-                    .unwrap_or_else(|| number(m.get("min_clearance_mm"), 0.0)),
+                    .unwrap_or_else(|| motion_length(m.get("min_clearance_mm"), 0.0)),
             })
         }
     }
@@ -1594,19 +1607,13 @@ fn run_one(
         return Ok((json!({"id":m.get("id"),"pass":true,"samples":0}), f64::NAN));
     }
     let range = m.get("range_deg").and_then(Value::as_array);
-    let mut lo = range
-        .and_then(|v| v.first())
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    let mut hi = range
-        .and_then(|v| v.get(1))
-        .and_then(Value::as_f64)
-        .unwrap_or(360.0);
+    let mut lo = motion_angle(range.and_then(|v| v.first()), 0.0);
+    let mut hi = motion_angle(range.and_then(|v| v.get(1)), 360.0);
     if lo > hi {
         std::mem::swap(&mut lo, &mut hi)
     }
     let original = (lo, hi);
-    let step = override_step.unwrap_or_else(|| number(m.get("step_deg"), 2.0));
+    let step = override_step.map_or_else(|| motion_angle(m.get("step_deg"), 2.0), Angle::get);
     if !step.is_finite() || step <= 0.0 {
         return Err(format!(
             "ERROR: motion '{id}': step_deg must be > 0 (got {})",
@@ -1628,7 +1635,7 @@ fn run_one(
     let stops = m.get("stops");
     if let Some(s) = stops {
         let ends = s.get("ends").and_then(Value::as_array);
-        let within = number(s.get("within_deg"), 0.0);
+        let within = motion_angle(s.get("within_deg"), 0.0);
         if ends.is_none_or(|e| {
             e.is_empty()
                 || e.iter()
@@ -1729,7 +1736,7 @@ fn run_one(
     if let Some(s) = stops
         && let Some(ends) = s.get("ends").and_then(Value::as_array)
     {
-        let within = number(s.get("within_deg"), 0.0);
+        let within = motion_angle(s.get("within_deg"), 0.0);
         for end in ends {
             let high = end.as_str() == Some("high");
             let edge = if high { original.1 } else { original.0 };
@@ -1770,7 +1777,7 @@ fn run_one(
     } else {
         json!((worst.1 * 10000.0).round() / 10000.0)
     };
-    let out = json!({"id":m.get("id"),"pass":ok,"samples":results.len(),"swept_deg":[lo,hi],"step_deg":step,"min_clearance_required_mm":number(m.get("min_clearance_mm"),0.0),"worst":{"t_deg":(worst.0*10000.0).round()/10000.0,"clearance_mm":clearance,"pair":worst_pair,"interfering":worst.1<0.0},"clash_t_deg":clashes.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"violation_t_deg":violations.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"stop_failures":stop_fail});
+    let out = json!({"id":m.get("id"),"pass":ok,"samples":results.len(),"swept_deg":[lo,hi],"step_deg":step,"min_clearance_required_mm":motion_length(m.get("min_clearance_mm"),0.0),"worst":{"t_deg":(worst.0*10000.0).round()/10000.0,"clearance_mm":clearance,"pair":worst_pair,"interfering":worst.1<0.0},"clash_t_deg":clashes.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"violation_t_deg":violations.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"stop_failures":stop_fail});
     if ok {
         lines.push(format!(
             "  PASS  '{id}': {} positions, worst clearance {:.3} mm at t={:.2}deg ({})",
@@ -1808,7 +1815,7 @@ fn run_one(
         if !violations.is_empty()
             && let (Some(start), Some(end)) = (violations.first(), violations.last())
         {
-            lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg ({}), required >= {} mm",number(m.get("min_clearance_mm"),0.0),py_float_repr(start.0),py_float_repr(end.0),violations.len(),worst.1,worst.0,worst_pair.as_ref().map(|p| p.join(" <-> ")).unwrap_or_default(),worst.2.map_or(number(m.get("min_clearance_mm"), 0.0), |pi| pairs[pi].required)));
+            lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg ({}), required >= {} mm",number(m.get("min_clearance_mm"),0.0),py_float_repr(start.0),py_float_repr(end.0),violations.len(),worst.1,worst.0,worst_pair.as_ref().map(|p| p.join(" <-> ")).unwrap_or_default(),worst.2.map_or(motion_length(m.get("min_clearance_mm"), 0.0), |pi| pairs[pi].required)));
         }
         lines.push("    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion".into())
     }
@@ -1823,6 +1830,10 @@ pub fn run(
     step_override: Option<f64>,
     json_output: Option<&Path>,
 ) -> Outcome {
+    let step_override = match step_override.map(Angle::new).transpose() {
+        Ok(step) => step,
+        Err(error) => return usage(format!("ERROR: --step-deg {error}")),
+    };
     if stls.len() < 2 {
         return usage("Need at least 2 STL files.");
     }
@@ -2062,6 +2073,22 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_boundary_keeps_degrees_and_millimetres_typed() {
+        assert_eq!(
+            motion_angle(Some(&json!(90.0)), 0.0),
+            Angle::new(90.0).unwrap().get()
+        );
+        assert_eq!(
+            motion_length(Some(&json!(2.5)), 0.0),
+            Length::new(2.5).unwrap().get()
+        );
+        assert_eq!(
+            motion_origin(Some(&json!([1.0, 2.0, 3.0]))),
+            [1.0, 2.0, 3.0]
+        );
+    }
 
     #[test]
     fn motion_sweep_records_are_sampled_and_traceable() {
