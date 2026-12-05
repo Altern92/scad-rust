@@ -666,7 +666,16 @@ impl CliOutput {
             .and_then(|json| json.get("records"))
             .and_then(serde_json::Value::as_array)
             .cloned()
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut record| {
+                // checker_version is the binary's version, not the library crate's.
+                if let Some(object) = record.as_object_mut() {
+                    object.insert("checker_version".into(), env!("CARGO_PKG_VERSION").into());
+                }
+                record
+            })
+            .collect();
         Self {
             stdout,
             stderr,

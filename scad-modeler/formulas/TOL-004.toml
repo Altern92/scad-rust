@@ -1,0 +1,10 @@
+# Nominal diametral clearance. Copied from docs/formulas.md; not frozen.
+id = "TOL-004"
+equation = "C = D - d"
+source = "ISO 286, as cited in docs/formulas.md F07 TOL-004; edition and clause not verified"
+assumptions = ["ideal cylindrical surfaces, form errors ignored (docs/formulas.md TOL-001-008 example)", "D and d are the measured section diameters (median of 24 rays) of the hole and peg meshes"]
+validity = "round hole and peg measured along a common axis"
+units = "mm"
+code = "scad-checks check_fits::measure_fit (clearance_mm fits)"
+reference_test = "formula_tol_004_reference_clearance_fit"
+negative_test = "formula_tol_004_negative_wrong_clearance_fails"

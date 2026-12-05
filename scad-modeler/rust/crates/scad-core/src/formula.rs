@@ -7,6 +7,7 @@ pub const NUM_003: &str = "NUM-003";
 pub const NUM_007: &str = "NUM-007";
 pub const TOL_001: &str = "TOL-001";
 pub const TOL_002: &str = "TOL-002";
+pub const TOL_004: &str = "TOL-004";
 pub const BOLT_010: &str = "BOLT-010";
 pub const BEAM_012: &str = "BEAM-012";
 pub const BEAM_015: &str = "BEAM-015";

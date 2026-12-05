@@ -1812,7 +1812,7 @@ fn same_assembly_geometry(
     Ok(false)
 }
 
-fn hash(path: &Path) -> Option<String> {
+pub(crate) fn hash(path: &Path) -> Option<String> {
     let mut file = File::open(path).ok()?;
     let mut digest = Sha256::new();
     let mut buffer = [0; 32768];
