@@ -1,4 +1,5 @@
 use scad_core::{ExitMap, Outcome, Verdict};
+use scad_mesh::query::{QueryMesh, QueryPose};
 use scad_mesh::{Containment, Mesh, Point};
 use serde_json::Value;
 use std::{
@@ -221,6 +222,30 @@ fn local_frame(mesh: &Mesh, point: Point, reach: f64) -> [Point; 3] {
     [axes[0], axes[1], axes[2]]
 }
 
+// The frame of the face nearest the point (its normal and two in-plane axes). Faces of other
+// features inside the `local_frame` reach but outside the sampled cube send that frame to the
+// world grid, where a tilted plain slab no longer looks plain.
+fn nearest_face_frame(mesh: &Mesh, point: Point) -> Option<[Point; 3]> {
+    let surface = QueryMesh::new(mesh)
+        .ok()?
+        .closest_point(&QueryPose::IDENTITY, point, false, None)
+        .ok()??
+        .point;
+    let n: Point = std::array::from_fn(|axis| point[axis] - surface[axis]);
+    let length = dot(n, n).sqrt();
+    (length > 1.0e-9).then(|| {
+        let n = n.map(|value| value / length);
+        let e = if n[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let u = cross(n, e);
+        let u = u.map(|value| value / dot(u, u).sqrt());
+        [n, u, cross(n, u)]
+    })
+}
+
 fn is_locally_plain(mesh: &Containment, frame: [Point; 3], point: Point, tolerance: f64) -> bool {
     const GRID: usize = 11;
     let coordinates = |index: usize| [index / (GRID * GRID), index / GRID % GRID, index % GRID];
@@ -390,14 +415,14 @@ pub(crate) fn run_with_assets(
         if let Some((volume, bbox)) = bare {
             detail.push_str(&format!("; but {name} is a bare block ({volume:.0} of {bbox:.0} mm3 bounding box): no boss, hole or flange anywhere -- Hint: model the attachment feature the fastener goes through"));
         }
+        let plain_in = |frame| is_locally_plain(index, frame, entry.point, entry.tolerance);
         let no_feature = inside
             && bare.is_none()
-            && is_locally_plain(
-                index,
-                local_frame(mesh, entry.point, entry.tolerance * 3.0_f64.sqrt()),
+            && (plain_in(local_frame(
+                mesh,
                 entry.point,
-                entry.tolerance,
-            );
+                entry.tolerance * 3.0_f64.sqrt(),
+            )) || nearest_face_frame(mesh, entry.point).is_some_and(plain_in));
         if no_feature {
             let tolerance = crate::scad_render::significant(entry.tolerance, 6);
             detail.push_str(&format!("; but only plain block material within {tolerance} mm of the point: no boss, hole or flange there (the part's feature is elsewhere) -- Hint: move the declared point onto the feature, model the feature at the point, or raise tol_mm if the feature is larger than that"));
@@ -505,5 +530,88 @@ mod tests {
             [3, 4, 7],
         ];
         assert!(is_plain_box(&Mesh { vertices, faces }));
+    }
+
+    /// A closed box: `origin` plus non-negative multiples of the three edge vectors.
+    fn boxed(origin: [f64; 3], edges: [[f64; 3]; 3], mesh: &mut Mesh) {
+        let base = u32::try_from(mesh.vertices.len()).unwrap_or(u32::MAX);
+        for corner in 0..8 {
+            let pick = [corner & 1, corner >> 1 & 1, corner >> 2 & 1];
+            mesh.vertices.push(std::array::from_fn(|axis| {
+                origin[axis]
+                    + (0..3)
+                        .map(|k| f64::from(pick[k]) * edges[k][axis])
+                        .sum::<f64>()
+            }));
+        }
+        for [a, b, c] in [
+            [0, 2, 1],
+            [1, 2, 3],
+            [4, 5, 6],
+            [5, 7, 6],
+            [0, 1, 4],
+            [1, 5, 4],
+            [2, 6, 3],
+            [3, 6, 7],
+            [0, 4, 2],
+            [2, 4, 6],
+            [1, 3, 5],
+            [3, 7, 5],
+        ] {
+            mesh.faces.push([base + a, base + b, base + c]);
+        }
+    }
+
+    // 2026-12-05 benchmark: a 20 x 20 x 3 fin tilted 30 deg, an m3 boss declared on its plain
+    // face. A world-aligned face 8 mm away (outside the 5 mm sample cube, inside the sqrt(3)
+    // reach) made the frame fall back to the world grid, and the plain slab passed as a feature.
+    #[test]
+    fn tilted_plain_fin_is_plain_even_with_an_axis_aligned_face_nearby() {
+        let (s, c) = 30.0_f64.to_radians().sin_cos();
+        let mut mesh = Mesh {
+            vertices: Vec::new(),
+            faces: Vec::new(),
+        };
+        boxed(
+            [40.0, 0.0, 0.0],
+            [
+                [20.0 * c, 0.0, 20.0 * s],
+                [0.0, 20.0, 0.0],
+                [-3.0 * s, 0.0, 3.0 * c],
+            ],
+            &mut mesh,
+        );
+        boxed(
+            [44.0, 16.0, -4.0],
+            [[8.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 4.0]],
+            &mut mesh,
+        );
+        let dir = std::env::temp_dir().join(format!("scad-attachment-fin-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let stl = dir.join("base.stl");
+        assert!(
+            std::fs::File::create(&stl)
+                .is_ok_and(|mut f| scad_mesh::write_stl(&mut f, &mesh).is_ok())
+        );
+        let json = dir.join("attachments.json");
+        // fin-local (10, 10, 1.5): mid-face, mid-thickness
+        let at = [40.0 + 10.0 * c - 1.5 * s, 10.0, 10.0 * s + 1.5 * c];
+        assert!(std::fs::write(&json, format!(r#"[{{"name":"a1","part":"base","at":[{},{},{}],"feature":"m3 boss","min_material_mm":2}}]"#, at[0], at[1], at[2])).is_ok());
+        let output = run(&json, &[stl]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            output.verdict,
+            scad_core::Verdict::Fail,
+            "{:?}",
+            output.lines
+        );
+        assert!(
+            output
+                .lines
+                .iter()
+                .any(|l| l.contains("only plain block material")),
+            "{:?}",
+            output.lines
+        );
     }
 }

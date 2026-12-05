@@ -191,10 +191,11 @@ proptest! {
         let limits = lock["limits"].as_object_mut().unwrap();
         let mut keys: Vec<String> = limits.keys().cloned().collect();
         keys.push("unknown".into());
-        let mut non_finite = false;
+        // A later entry can overwrite an earlier one: judge the values that end up in the lock.
+        let mut finite_by_key = std::collections::BTreeMap::new();
         for (index, value, dir) in &entries {
             let Some((text, finite)) = value else { continue };
-            non_finite |= !finite;
+            finite_by_key.insert(index.get(&keys).clone(), *finite);
             let value = match text.as_str() {
                 "null" => serde_json::Value::Null,
                 "\"0.3\"" => serde_json::json!("0.3"),
@@ -207,7 +208,7 @@ proptest! {
         let text = serde_json::to_string(&lock).unwrap().replace("\"@", "").replace("@\"", "");
         p.write("limits.lock", &text);
         let outcome = check_limits::check(p.path(), false);
-        if non_finite {
+        if finite_by_key.values().any(|finite| !finite) {
             prop_assert!(not_pass(&outcome.verdict), "PASS with a non-finite lock entry {text}: {outcome:?}");
         }
     }

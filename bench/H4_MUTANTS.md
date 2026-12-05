@@ -1,0 +1,156 @@
+# H4: mutants that could turn a FAIL into a PASS
+
+Measured 2026-12-05 on `agent/bundle-a` (base 138c3f0 plus the H5 commit) with cargo-mutants
+27.1.0, one file at a time (`--file crates/scad-checks/src/<file>.rs`). Line:column positions
+are those of that tree; later commits move the lines.
+
+## How a survivor was judged
+
+1. **cargo-mutants** runs only the Rust tests. Its `missed` mutants were then re-run in a private
+   copy of the worktree against the scad-checks lib tests, `prop_inputs`, `metamorphic` and the
+   checker's shell fixtures (which cargo-mutants does not run). A mutant any of these fails is
+   **killed by the existing suite**.
+2. A mutant that survived that and can make a FAIL verdict PASS got a new test. The test is
+   shown failing on that mutant (single-mutant run).
+3. The rest are **equivalent** for the verdict, with the reason below:
+   *boundary* (differs only at an exact float equality), *stricter* (can only add failures),
+   *report-only* (changes a NOTE/WARN/count line, never the verdict), *speed only* (skips a
+   shortcut and computes exactly), *usage-only* (input validation: USAGE vs accepted, no FAIL
+   involved), or *dead code*.
+4. **Open**: neither killed nor shown equivalent.
+
+## Summary
+
+| File | cargo-mutants caught / missed / unviable / timeout | Killed by existing suite | Killed by new test | Equivalent | Open |
+|---|---|---|---|---|---|
+| check_limits.rs | 33 / 56 / 4 / 0 | 34 | 7 | 15 | 0 |
+| collisions.rs | 106 / 82 / 10 / 0 | 24 | 15 (11 in pass 2, 4 after it) | 41 | 2 |
+| fasteners.rs | 120 / 109 / 3 / 2 | 2 of 4 re-run | see table | see table | rest not re-run |
+| motion_sweep.rs | 47 / 152 / 4 / 0 | 51 of 71 re-run | 5 | 15 | 81 not re-run / not triaged |
+| printability.rs | run stopped at 35 / 171 (6 / 21 / 0 / 0 at the last full read) | 0 | 3 | 18 | rest not run |
+
+The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
+(mutant outputs and kill logs) was wiped by a restart before the last results were read. What is
+listed below is what was measured before that. The "not re-run" mutants are not claimed either
+way.
+
+## check_limits.rs
+
+New tests: `removing_an_approved_opt_out_passes`, `scad_declared_limits_fail_when_loosened`,
+`press_fit_axis_is_locked_for_a_typed_case`, `explicit_load_case_default_matches_the_implicit_one`,
+`new_limit_looser_than_its_approved_default_fails_and_a_tighter_one_passes`.
+
+| Mutant | Status |
+|---|---|
+| 328:39 `==`→`!=` in inventory | killed by new test (explicit default load case) |
+| 360:51 `==`→`!=`, 361:13 `\|\|`→`&&` in inventory | killed by new test (press-fit axis) |
+| 592:30, 611:31 `==`→`!=` in inventory | killed by new test (`$fs`/`$fn`, MARGIN_EXCLUDES_OK argument) |
+| 652:5 default_for → `Some(1.0)`; 665:9, 666:9 `\|\|`→`&&` | killed by new test (new limit looser than its default; volume/mass tolerance) |
+| 773:20 `==`→`!=` in check | stricter: every removed key still fails; only a removed opt-out flag differs, and the mutant fails it. (`removing_an_approved_opt_out_passes` was meant to kill it and does not: its project removes no locked flag.) |
+| 121:13 `&&`→`\|\|` in put | report-only: OPEN QUESTION detection; questions are printed and never change the verdict |
+| 257:21 `&&`→`\|\|` in inventory | equivalent: an empty or non-object behavior.json also records clearance.default; an extra inventory key only adds a comparison |
+| 386:24 `>`→`>=` in inventory | equivalent: differs only for a zero force vector, whose magnitude stays locked as force_N (min) |
+| 749:15 `<`→`<=` in check | report-only: adds the "approved before schema" OPEN QUESTION line |
+| 789:32 `>`→`>=`, 789:69 `<`→`<=`, 810:37 `>`→`>=`, 810:75 `<`→`<=` | boundary, stricter: fails a value exactly at the approved one ±1e-9; never passes a looser one |
+| 797:21, 797:27, 797:34 | report-only: which keys get a "NOTE: tightened" line |
+| 824:26, 824:51, 824:58 | report-only: the "N new (unlocked)" count in the summary line |
+
+## collisions.rs
+
+New tests: `declared_contact_region_rules_each_fail_and_pass_on_their_own_geometry`,
+`compact_rotated_overlap_reports_its_least_thickness`, the rotated blocks in
+`piece_depth_measures_true_thickness_of_a_tilted_slab`,
+`declared_press_fit_that_does_not_touch_is_missing_interference`,
+`open_part_is_degraded_apart_and_fails_when_it_overlaps`.
+
+| Mutant | Status |
+|---|---|
+| 253:53 `>`→`<` in piece_depth | killed by new test (rotated 3×5×8 block) |
+| 11 mutants in pass 2, among them 311 (×2), 319 `&&`→`\|\|` and delete `!`, 322 `<`→`>`, 440 | killed by new test (region rules) |
+| 696:23 `>`→`<`, 696:32 delete `!` | killed by new test (press fit that does not touch) |
+| 862:17 `\|\|`→`&&` in run_with_assets | killed by new test (open part DEGRADED) |
+| 253:53 `>`→`>=` | boundary: face grouping at dot exactly 0.99 |
+| 253:53 `>`→`==` | equivalent for convex overlap pieces (split coplanar groups cast the same rays). **Open** for a non-convex piece with ~0 contact depth |
+| 273:17 `<`→`<=` | boundary: group area exactly 10 % of the largest |
+| 273:17 `<`→`==` | equivalent for convex pieces (small facet groups only add ray candidates ≥ the least thickness). **Open** for non-convex pieces with ~0 contact depth |
+| 294:31 `>`→`>=` | boundary: ray hit at exactly 1e-4 mm |
+| 299:22 `>`→`>=` | equivalent: every inward ray from a closed piece hits its far side; pieces under 1e-6 mm³ or 0.01 mm are dropped first |
+| 319:56 `>=`→`<` | equivalent for the verdict: drops small instead of large non-volume pieces; watertight intersections are closed volumes, an open part makes the run DEGRADED first |
+| 322:25 `<`→`==` / `<=` | stricter (sub-floor slivers become extra regions) / boundary 0.5 mm³ |
+| 369:54 `<`→`<=` | boundary: thickness exactly 0.01 mm |
+| 381:32 `>`→`>=` / `==` | boundary / stricter or equal: the geometric depth replaces the contact depth; it is an upper bound floored by 2V/A |
+| 394:25 `>`→`>=` | stricter: a zero-volume part is never swallowed |
+| 488:67 `>`→`==` / `>=` | equivalent: far-pair skip; a far pair measured anyway is above every tolerance |
+| 521:60 `>`→`>=` / 522:55 `>`→`>=` | boundary: depth 1e-8 / volume 1e-6 |
+| 521:60 `>`→`==` | equivalent: a working boolean still flags the volume; without one the pair fails as CANDIDATE TOUCH (new open-part test) |
+| 529:58 `!=`→`==` | report-only: wording of the overlap-volume suffix |
+| 547:30 `<`→`<=`, 547:44 `>`→`>=` | boundary, stricter: window edges |
+| 623:31 `>`→`>=` | stricter or equal: zero-width window already failed any depth |
+| 633:43, 633:59 `>`→`>=` | boundary, stricter: 25 % rule at equality |
+| 660, 666, 678, 679 (14 mutants) | dead code: the volume-only fallback after `if let Some(depth)`; bounded_depth_geometry always returns Some when the intersection exists |
+| 708:48, 708:55 | report-only: sign of a printed 0.000 gap |
+| 714:47 `>`→`>=` | equivalent: distances are never negative here |
+
+## fasteners.rs
+
+New tests: `screw_rules_each_fail_on_their_defect_and_pass_when_fixed` (position_tol F+T and
+F+2T, bottoming out, head seat, empty space, insert length, aluminium engagement),
+`nut_dimensions_reject_negative_or_flat_nuts_and_empty_nut_part`, a zero-count case in
+`mount_count_uses_half_diameter_plus_clearance_margin`, and an `errors.is_empty()` assertion for
+a modeled nut checked against itself.
+
+The kill pass reached 4 of 109 survivors before it was stopped for these tests: 154:5 (inside →
+`vec![]`) and 228:12 (delete `!`) are killed by the fixtures `fasteners_head_cross_fail` and
+`fasteners_mount_covers_host_hole_fail`.
+
+Single-mutant runs, each failing a new test: 260:12 `>`→`==` (no position_tol check), 261 `\|\|`→`&&` (a screw into a part checked as a free bolt), 262 `!=`→`==` (a free bolt with thread_from 0 skips the check), 283 `>`→`==` and 289 `<`→`>` (bottoming out unreported), 319 `&&`→`\|\|`, 325 delete `!`, 352 `<`→`>` (insert length), 363 `<`→`>` (aluminium engagement), 414 `!=`→`==` (modeled nut checked against itself), 554 `<`→`==` (negative nut_at accepted), 570 delete `!` (empty nut_part accepted), 651 mount_count → `Some(1)`. The sibling operators on the same lines (for example 260 `<`, 283 `<`, 289 `==`, 352 `==`/`>`, 363 `==`/`>`, 554:28 and 554:44 `\|\|`→`&&`, 570:39) fail the same assertions but were not run one by one.
+
+| Mutant | Status |
+|---|---|
+| 260:12 `>`→`>=` | equivalent: position_tol 0 repeats the shank check at r = d/2 |
+| 262:28 `\|\|`→`&&` | stricter: checks a longer span |
+| 283:18 `>`→`>=` | equivalent for the verdict: "bottoms out" instead of "no pilot", both FAIL |
+| 289:43 `<`→`<=`, 352:27 `<`→`<=`, 363:38 `<`→`<=`, 372:23, 425:23, 465:17, 611:24, 639:20 | boundary |
+| 306 (all) | report-only: tapped-hole WARN line |
+| 357:9, 359:58 | stricter: the engagement rule runs in more cases |
+| 365 (all) | report-only: plastic engagement is a WARN |
+| 443:46 | stricter: only an axis along X changes; the ring is then NaN and the nut has no seat (FAIL) |
+| 563:27, 563:45 | equivalent: differ only for non-finite numbers, which JSON cannot hold |
+| 617:10, 620:17 | equivalent: at t exactly 0 or 1 the recomputed s is the same optimum |
+| covered_host_holes (722–873, 25 mutants), run_with_assets (1065–1363, 32 mutants) | not re-run: the pass for them was lost in the restart. The run_with_assets mutants at 1065–1311 are input validation (USAGE vs accepted); 1363 is the verdict and is covered by the fasteners pass/fail fixtures, but that was not re-measured here |
+
+## motion_sweep.rs
+
+New test: `declared_allowance_belongs_to_its_own_pair_and_odd_drivers_get_no_shortcut`.
+
+| Mutant | Status |
+|---|---|
+| 452:17 / 452:39 `&&`→`\|\|` in declared | killed by new test (an allowance declared for a/b leaked to a/c and b/c) |
+| 456:5 allowed_depth → 1.0 | killed by new test |
+| 670:30 `\|\|`→`&&` in sign_failures | killed by new test (gear mesh with one ratio 0) |
+| 688:25 `\|\|`→`&&` in periodicity | killed by new test (prismatic driver gets no period shortcut) |
+| 102 (3 mutants) | usage-only: profile_shift "auto" validation |
+| 510:5, 510:39 | equivalent: AABB prefilter; a wider prefilter only measures more pairs exactly |
+| 514:5 (3 constant bounds) | equivalent: equal constant boxes always overlap, so every pair is measured |
+| 586:22 `>`→`>=` | boundary: overlap volume exactly 1e-8 |
+| 591:36 (3 mutants) | stricter or equal: geometric depth replaces the contact depth (as collisions 381) |
+| 672:31, 672:45 | equivalent: differ only for a zero ratio, which line 670 reports |
+| 699:9 `<`→`<=` | boundary: period mismatch exactly 1e-6 |
+| 714 onwards (evaluate, run_one, run; 116 mutants) | 81 not re-run or not triaged when the pass was lost; the evaluate return-value mutants were killed by the fixtures as far as the pass got |
+
+## printability.rs
+
+cargo-mutants needed `profile.dev.opt-level=3` (the dev-profile baseline timed out on the drain
+tests). The run was lost at 35 of 171 mutants.
+
+New assertions in `restricted_drain_detects_unreachable_core_and_accepts_open_convex_volume`:
+an inside-out (negative volume) hollow is not convex, an inside-out cube is.
+
+| Mutant | Status |
+|---|---|
+| 603:66 `<`→`==` / `>`, 603:84 `<`→`==` in is_convex | killed by new test (the convex shortcut skips the drain grid, so a false "convex" would PASS a trapped cavity) |
+| 586:5 → false, 587:15, 587:78 (3), 603:30, 603:42 (2), 603:72, 603:84 `>` | speed only: never convex, the full drain grid runs |
+| 587:22 `\|\|`→`&&` | equivalent: differs only for a zero-volume mesh or one over the 20M size cap |
+| 603:24 `>`→`>=`, 603:66 `<`→`<=` | equivalent: volume exactly 0 already returned false |
+| 603:84 `<`→`<=` | boundary: vertex exactly -tolerance behind a face |
+| 627:44, 627:90 (4) in is_cardinal_extrusion | equivalent: the vertex scan is only an early exit; the face loop alone proves a constant section |

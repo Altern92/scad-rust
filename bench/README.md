@@ -37,3 +37,36 @@ project predated rules added later, so this port updates it and two cases:
 - `unknown_part_in_dispatch` now expects `render=FAIL`: the misspelled dispatch name reaches
   `assert(false, ...)`, so the assembly does not render. Both implementations report that FAIL, which
   is stricter than the old `collisions=INCONCLUSIVE`.
+
+## Confirmed false PASSes (added 2026-12-05)
+
+Every false PASS confirmed by the adversarial review (PR #12) and by the H2 property tests
+(PR #21) that the validate pipeline can express is a planted defect with a clean control.
+Each defect PASSed its named gate on the v1.0.0 release binary; each control is green on both.
+
+| Defect | Gate | Control |
+|---|---|---|
+| `motion_pose_overflow`: `range_deg` 1e308 with `ratio` 1e10 (H2) | mechanics | `ctl_motion_hinge` |
+| `motion_step_underflow`: `step_deg` 1e-300 | mechanics | `ctl_motion_hinge` |
+| `motion_clearance_as_text`: `"min_clearance_mm": "0.5"` | mechanics | `ctl_motion_hinge` |
+| `motion_period_shortcut`: `teeth` 2000 hides a stop beside the swing | mechanics | `ctl_motion_hinge` |
+| `press_fit_swallowed`: cover sunk 1.985 mm into the plate, window 0-3 mm | collisions | `ctl_press_fit_surface` (0.2 mm) |
+| `limits_looser_duplicate`: looser `max_gap` row before the locked one | limits | `ctl_limits_duplicate_same` |
+| `bore_seat_on_step`: seat depth inferred past a 3 mm step | bore_reachability | `ctl_bore_seat_open` |
+| `attachment_tilted_plain`: m3 boss declared on a plain fin tilted 30 deg | attachment | `ctl_attachment_tilted_boss` |
+| `strength_snap_self_locking`: lead 80 deg, friction 0.5, mate limit 10 N | strength | `ctl_strength_snap` |
+| `strength_nan_allowable`: `"max_strain": "nan"` | strength | `ctl_strength_snap` |
+
+`attachment_tilted_plain` also PASSed on main before this change: a world-aligned face of the
+plate 8 mm from the point (outside the 5 mm sample cube) sent the local frame back to the world
+grid. `attachment.rs` now also tries the frame of the nearest face.
+
+Not expressible here, covered by shell fixtures and unit tests instead:
+
+- NaN or out-of-range CLI thresholds (`--min-clearance nan`, `--overhang-deg nan`, `--layer 1e-300`):
+  validate passes its own fixed values. `h1_number_boundary`.
+- Printability drain (vents under 3.5 mm, thin cavity behind a pinhole): printability is ADVISORY
+  in validate, so it cannot fail the pipeline. `printability_drain_resolution`, `printability_small_vent`.
+- `stl-extent` on an empty or NaN STL: validate never passes such a mesh to it. `stl_extent::tests::rejects_empty_and_non_finite_geometry`.
+- `check-dynamics` with a relative `--project-dir`: a usage bug, not a false PASS. `dynamics_relative_project`.
+- Strength beam spans of 1e12 mm (hang): `strength_invalid_inputs`.

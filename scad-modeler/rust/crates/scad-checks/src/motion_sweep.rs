@@ -2175,6 +2175,24 @@ mod tests {
     }
 
     #[test]
+    fn declared_allowance_belongs_to_its_own_pair_and_odd_drivers_get_no_shortcut() {
+        let contacts = vec![json!({"pair": ["a", "b"], "expected_interference_mm": [0.0, 0.2]})];
+        let p = |n: &str| PathBuf::from(format!("{n}.stl"));
+        assert!(declared(&contacts, &p("b"), &p("a")).is_some());
+        assert!(declared(&contacts, &p("a"), &p("c")).is_none());
+        assert!(declared(&contacts, &p("c"), &p("b")).is_none());
+        assert!(declared(&contacts, &p("b"), &p("c")).is_none());
+        assert!((allowed_depth(contacts.first()) - 0.21).abs() < 1e-12);
+        assert!((allowed_depth(Some(&json!({"pair": ["a", "b"]}))) - 0.05).abs() < 1e-12);
+        let zero =
+            vec![json!({"id":"g","drivers":[{"part":"a","ratio":0.0},{"part":"b","ratio":0.5}]})];
+        let external = vec![json!({"joint_type":"gear_mesh","pair":["a","b"]})];
+        assert_eq!(sign_failures(&external, &zero).len(), 1);
+        let slide = json!({"drivers":[{"type":"prismatic","teeth":20,"ratio":1.0}]});
+        assert_eq!(periodicity(&slide), None);
+    }
+
+    #[test]
     fn gear_period_requires_agreeing_tooth_pitch() {
         let same = json!({"drivers":[{"type":"revolute","teeth":20,"ratio":1.0},{"type":"revolute","teeth":40,"ratio":-0.5}]});
         assert_eq!(periodicity(&same), Some(18.0));

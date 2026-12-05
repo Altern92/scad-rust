@@ -362,13 +362,14 @@ pub(crate) fn bounded_depth_geometry(
     }
     let pieces = inter.split();
     let mut measured = Vec::new();
+    let mut mean_thickness = 0.0_f64;
     for piece in pieces {
         let metrics = piece.metrics();
-        if metrics.volume.abs() <= 1e-6
-            || 2.0 * metrics.volume.abs() / metrics.area.max(1e-9) < 0.01
-        {
+        let thickness = 2.0 * metrics.volume.abs() / metrics.area.max(1e-9);
+        if metrics.volume.abs() <= 1e-6 || thickness < 0.01 {
             continue;
         }
+        mean_thickness = mean_thickness.max(thickness);
         if let Some(depth) = piece_depth(&piece) {
             measured.push(depth);
         } else if let Some(extents) = metrics.bounds.map(extents) {
@@ -379,7 +380,10 @@ pub(crate) fn bounded_depth_geometry(
     let capped = depth
         .filter(|depth| *depth > 1e-8)
         .unwrap_or(geometric)
-        .min(geometric.max(depth.unwrap_or(0.0)));
+        .min(geometric.max(depth.unwrap_or(0.0)))
+        // The contact depth is per triangle pair: off-axis it reads ~0 on a deep overlap. The
+        // overlap piece's mean thickness 2V/A is frame-independent and never above its width.
+        .max(mean_thickness);
     let intersection_volume = inter.metrics().volume.abs();
     let (small, big, small_volume) = if volume_a <= volume_b {
         (bounds_a, bounds_b, volume_a)
@@ -1180,6 +1184,27 @@ mod tests {
         assert_eq!(dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]), 32.0);
         let got = bounded_depth_geometry(None, Some(&slab), 1e6, None, 2e6, None).unwrap();
         assert!((got - 2.0).abs() < 1e-3, "bounded {got}");
+        // H4 (bundle A): three different extents turned off every axis; the least is 3 mm.
+        let n = 14.0_f64.sqrt();
+        let (x, y, z) = (1.0 / n, 2.0 / n, 3.0 / n);
+        let (s, c) = 37.0_f64.to_radians().sin_cos();
+        let k = 1.0 - c;
+        let r = [
+            [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+            [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+            [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
+        ];
+        for (dims, least) in [
+            ([8.0, 5.0, 3.0], 3.0),
+            ([3.0, 8.0, 5.0], 3.0),
+            ([5.0, 3.0, 8.0], 3.0),
+        ] {
+            let block = box_mesh(dims[0], dims[1], dims[2], |p| {
+                std::array::from_fn(|i| r[i][0] * p[0] + r[i][1] * p[1] + r[i][2] * p[2])
+            });
+            let depth = piece_depth(&block).unwrap();
+            assert!((depth - least).abs() < 1e-3, "{dims:?}: depth {depth}");
+        }
     }
 
     #[test]
@@ -1237,6 +1262,167 @@ mod tests {
 
     fn all_lines(out: &Outcome) -> String {
         out.lines.join("\n") + "\n" + &out.stderr_lines.join("\n")
+    }
+
+    // H4 (bundle A): a press fit that never touches fails (`lo > 0.0` flipped or the
+    // `!unverified` guard dropped let it pass).
+    #[test]
+    fn declared_press_fit_that_does_not_touch_is_missing_interference() {
+        let (dir, paths) = boxes(&[
+            ("a", [0., 0., 0.], [10., 10., 10.]),
+            ("b", [11., 0., 0.], [10., 10., 10.]),
+        ]);
+        let joints = dir.join("joints.json");
+        fs::write(&joints, r#"{"contacts": [{"pair": ["a", "b"], "joint_type": "press_fit", "expected_interference_mm": [0.5, 2.0], "derivation": "test"}]}"#).unwrap();
+        let out = run(&paths, 0.0, Some(&joints), false, 0.2, 0.5);
+        let all = all_lines(&out);
+        assert!(matches!(out.verdict, Verdict::Fail), "{all}");
+        assert!(all.contains("MISSING INTERFERENCE"), "{all}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    // H4 (bundle A): an open (not watertight) part is never a PASS: apart it is DEGRADED
+    // (`degraded || pair_degraded` turned into `&&` passed it), overlapping it fails on the
+    // distance test (an open mesh has no overlap volume).
+    #[test]
+    fn open_part_is_degraded_apart_and_fails_when_it_overlaps() {
+        for (x, fail) in [(11.0, false), (9.0, true)] {
+            let (dir, paths) = boxes(&[
+                ("a", [0., 0., 0.], [10., 10., 10.]),
+                ("b", [x, 0., 0.], [10., 10., 10.]),
+            ]);
+            let mut open = scad_mesh::load(&paths[1]).unwrap();
+            open.faces.drain(2..4); // the top face: the side entering `a` stays closed
+            scad_mesh::write_stl(&mut fs::File::create(&paths[1]).unwrap(), &open).unwrap();
+            let out = run(&paths, 0.0, None, false, 0.2, 0.5);
+            let all = all_lines(&out);
+            if fail {
+                // No boolean for an open mesh, and parry reads the crossing as zero depth: the pair
+                // falls through to the distance test, gap 0, an undeclared touch.
+                assert!(matches!(out.verdict, Verdict::Fail), "{all}");
+                assert!(all.contains("CANDIDATE INTENTIONAL TOUCH"), "{all}");
+            } else {
+                assert!(matches!(out.verdict, Verdict::Degraded(_)), "{all}");
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    type BoxSpec<'a> = (&'a str, &'a [([f64; 3], [f64; 3])]);
+
+    /// Write meshes (each a union of disjoint boxes `(min, size)`) as named parts.
+    fn multi_boxes(specs: &[BoxSpec<'_>], joints: &str) -> (PathBuf, Vec<PathBuf>, PathBuf) {
+        let (dir, _) = boxes(&[]);
+        let paths = specs
+            .iter()
+            .map(|(name, pieces)| {
+                let mut mesh = Mesh {
+                    vertices: Vec::new(),
+                    faces: Vec::new(),
+                };
+                for (min, size) in *pieces {
+                    let piece = box_mesh(size[0], size[1], size[2], |p| {
+                        [p[0] + min[0], p[1] + min[1], p[2] + min[2]]
+                    });
+                    let base = u32::try_from(mesh.vertices.len()).unwrap();
+                    mesh.vertices.extend(piece.vertices);
+                    mesh.faces
+                        .extend(piece.faces.iter().map(|f| f.map(|i| i + base)));
+                }
+                let path = dir.join(format!("{name}.stl"));
+                scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+                path
+            })
+            .collect();
+        let path = dir.join("joints.json");
+        fs::write(&path, joints).unwrap();
+        (dir, paths, path)
+    }
+
+    // H4 (bundle A): with the overlap regions dropped (`intersection_regions` -> None or empty)
+    // forbidden_regions, expected_bounds and the single-region rule never fired, so a declared
+    // press fit hid an unrelated second overlap.
+    #[test]
+    fn declared_contact_region_rules_each_fail_and_pass_on_their_own_geometry() {
+        let a: &[([f64; 3], [f64; 3])] = &[([0., 0., 0.], [20., 10., 10.])];
+        // b: two pins, each 1 mm into a's top face, 10 mm apart
+        let b: &[([f64; 3], [f64; 3])] =
+            &[([2., 3., 9.], [4., 4., 6.]), ([14., 3., 9.], [4., 4., 6.])];
+        let window = r#""pair": ["a", "b"], "joint_type": "press_fit", "expected_interference_mm": [0, 2], "derivation": "test""#;
+        for (extra, verdict_fail, text) in [
+            ("", true, "MULTIPLE DISJOINT CONTACT REGIONS"),
+            (
+                r#", "multi_region_ok": true"#,
+                false,
+                "OK (intentional press_fit)",
+            ),
+            (
+                r#", "multi_region_ok": true, "forbidden_regions": [[[13, 0, 0], [19, 10, 10]]]"#,
+                true,
+                "CONTACT IN FORBIDDEN REGION",
+            ),
+            (
+                r#", "multi_region_ok": true, "expected_bounds": [[0, 0, 8], [8, 10, 10]]"#,
+                true,
+                "UNAUTHORIZED CONTACT REGION",
+            ),
+            (
+                r#", "multi_region_ok": true, "expected_bounds": [[0, 0, 8], [20, 10, 10]]"#,
+                false,
+                "2 contact region(s)",
+            ),
+        ] {
+            let (dir, paths, joints) = multi_boxes(
+                &[("a", a), ("b", b)],
+                &format!(r#"{{"contacts": [{{{window}{extra}}}]}}"#),
+            );
+            let out = run(&paths, 0.0, Some(&joints), false, 0.2, 0.5);
+            let all = all_lines(&out);
+            assert_eq!(
+                matches!(out.verdict, Verdict::Fail),
+                verdict_fail,
+                "{extra}: {all}"
+            );
+            assert!(all.contains(text), "{extra}: {all}");
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    // H4 (bundle A): a compact 3 x 4 x 4 mm overlap turned off-axis. Its mean thickness 2V/A is
+    // 1.2 mm, so the reported depth rests on `piece_depth` (3 mm): a weaker piece depth would let
+    // the 0-2 mm press fit pass.
+    #[test]
+    fn compact_rotated_overlap_reports_its_least_thickness() {
+        let n = 14.0_f64.sqrt();
+        let (x, y, z) = (1.0 / n, 2.0 / n, 3.0 / n);
+        let (s, c) = 37.0_f64.to_radians().sin_cos();
+        let k = 1.0 - c;
+        let r = [
+            [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+            [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+            [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
+        ];
+        let (dir, _) = boxes(&[]);
+        let mut paths = Vec::new();
+        for (name, o) in [("a", [0.0, 0.0, 0.0]), ("b", [7.0, 6.0, 6.0])] {
+            let mesh = box_mesh(10.0, 10.0, 10.0, |p| {
+                let p = [p[0] + o[0], p[1] + o[1], p[2] + o[2]];
+                std::array::from_fn(|i| r[i][0] * p[0] + r[i][1] * p[1] + r[i][2] * p[2])
+            });
+            let path = dir.join(format!("{name}.stl"));
+            scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+            paths.push(path);
+        }
+        let joints = dir.join("joints.json");
+        fs::write(&joints, r#"{"contacts": [{"pair": ["a", "b"], "joint_type": "press_fit", "expected_interference_mm": [0, 2], "derivation": "test"}]}"#).unwrap();
+        let out = run(&paths, 0.0, Some(&joints), false, 0.2, 0.5);
+        let all = all_lines(&out);
+        assert!(matches!(out.verdict, Verdict::Fail), "{all}");
+        assert!(
+            all.contains("DECLARED INTERFERENCE OUT OF RANGE") && all.contains("depth is 3.0"),
+            "{all}"
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1307,5 +1493,56 @@ mod tests {
             "{text}"
         );
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn declared_window_holds_when_the_assembly_is_rotated() {
+        // H5 finding: rotated off-axis, the parry contact depth of a 3 mm plate overlap read
+        // 0.000 mm and a press fit declared at 0-0.5 mm passed (volume 15 % of a part, under the
+        // 25 % swallowed-part rule). The overlap thickness must not depend on the frame.
+        let n = 14.0_f64.sqrt();
+        let (x, y, z) = (1.0 / n, 2.0 / n, 3.0 / n);
+        for degrees in [0.0_f64, 5.0, 37.0] {
+            let (s, c) = degrees.to_radians().sin_cos();
+            let k = 1.0 - c;
+            let r = [
+                [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+                [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+                [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
+            ];
+            let dir = std::env::temp_dir().join(format!(
+                "scad-collisions-rotated-{}-{}",
+                std::process::id(),
+                degrees.to_bits()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            let mut paths = Vec::new();
+            for (name, z0) in [("a", 0.0), ("b", 17.0)] {
+                let mesh = box_mesh(100.0, 100.0, 20.0, |p| {
+                    let p = [p[0], p[1], p[2] + z0];
+                    std::array::from_fn(|i| r[i][0] * p[0] + r[i][1] * p[1] + r[i][2] * p[2])
+                });
+                let path = dir.join(format!("{name}.stl"));
+                scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+                paths.push(path);
+            }
+            let joints = dir.join("joints.json");
+            fs::write(
+                &joints,
+                r#"{"contacts": [{"pair": ["a", "b"], "joint_type": "press_fit", "expected_interference_mm": [0, 0.5], "derivation": "test"}]}"#,
+            )
+            .unwrap();
+            let out = run(&paths, 0.0, Some(&joints), false, 0.2, 0.5);
+            let text = all_lines(&out);
+            assert!(
+                matches!(out.verdict, Verdict::Fail),
+                "{degrees} deg: {text}"
+            );
+            assert!(
+                text.contains("DECLARED INTERFERENCE OUT OF RANGE"),
+                "{degrees} deg: {text}"
+            );
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 }
