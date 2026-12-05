@@ -439,6 +439,9 @@ fn spawn(subcommand: &'static str, argv: Vec<OsString>, root: &Path, tmp: &Path)
             .arg("--result-json")
             .arg(tmp.join("result.json"))
             .current_dir(root)
+            // Never the real receipt key (SCAD_RECEIPT_KEY or the ~/.config fallback): a
+            // throwaway key in the scratch dir, so a receipt from an MCP call never verifies.
+            .env("SCAD_RECEIPT_KEY", tmp.join("receipt.key"))
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(stderr)
@@ -585,6 +588,14 @@ mod tests {
 
     #[test]
     fn registry_never_names_an_approving_signing_or_lock_writing_command() {
+        // The forbidden list names real commands (bundle F's approval and release-gate too).
+        let cli = <crate::Cli as clap::CommandFactory>::command();
+        for name in FORBIDDEN {
+            assert!(
+                cli.find_subcommand(name).is_some(),
+                "{name} is not a command"
+            );
+        }
         let names: Vec<_> = TOOLS.iter().map(|t| t.subcommand).collect();
         assert_eq!(
             names,

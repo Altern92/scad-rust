@@ -621,3 +621,47 @@ fn input_text_only_in_untrusted_fields_and_without_control_characters() {
     // The walker itself can fail: the phrase in a free field is caught.
     assert!(!x_untrusted("/command") && !x_untrusted("/records/0/check"));
 }
+
+// The MCP child never signs with the server's receipt key: a receipt written through MCP does
+// not verify, while the same validate run directly does (positive control).
+#[test]
+fn mcp_validate_never_signs_with_the_real_receipt_key() {
+    let root = Root::new();
+    let (fake, mesh) = stub_openscad(&root);
+    std::fs::write(
+        root.0.join("parts/box.scad"),
+        "// EXPECTED_BBOX: [1, 1, 1]\n// EXPECTED_THROUGH_HOLES: 0\ncube(1);\n",
+    )
+    .unwrap();
+    let key = root.0.join("real-receipt.key");
+    std::fs::write(&key, "ab".repeat(32)).unwrap();
+    let receipt = root.0.join("build/.validation_state.json");
+    let verify = || {
+        Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args(["receipt-sign", "verify"])
+            .arg(&receipt)
+            .env("SCAD_RECEIPT_KEY", &key)
+            .status()
+            .unwrap()
+            .code()
+    };
+    let mut env = validate_env(&root, &fake, &mesh);
+    env.retain(|(name, _)| *name != "SCAD_RECEIPT_KEY");
+    env.push(("SCAD_RECEIPT_KEY", key.as_path()));
+    let s = session(&root.0, &[call(1, "validate", json!({"all": true}))], &env);
+    envelope(&s.responses[0]);
+    assert!(receipt.is_file(), "validate wrote no receipt: {}", s.stderr);
+    assert_eq!(
+        verify(),
+        Some(1),
+        "a receipt from an MCP call verified with the real key"
+    );
+    // Positive control: the same validate outside MCP signs with the real key.
+    let mut direct = Command::new(env!("CARGO_BIN_EXE_scad-check"));
+    direct.current_dir(&root.0).args(["validate", "--all"]);
+    for (name, value) in &env {
+        direct.env(name, value);
+    }
+    direct.output().unwrap();
+    assert_eq!(verify(), Some(0), "the positive control did not sign");
+}
