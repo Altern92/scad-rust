@@ -1,0 +1,91 @@
+# CI/CD policy: development first, batch verification later
+
+*Adopted 5 December 2026. Applies to humans and AI agents working on this repository.*
+
+Routine development must not wait for the full test matrix. Fast checks gate every pull request; the expensive checks
+run on a schedule against `main`; a release is built only after the full matrix passes for the exact release commit.
+What does not change: a check that did not run is never reported as passed, and every new gate needs a negative case
+showing it can fail.
+
+## 1. Tiers
+
+| Tier | When | Workflow | What runs | Blocks |
+| --- | --- | --- | --- | --- |
+| T0 local | while coding | — | `cargo fmt`, `cargo check`, tests of the module you changed | nothing |
+| T1 per PR | every PR to `main` (not docs-only) | `ci-fast.yml` | fmt, `cargo check --all-targets`, `cargo test --workspace --release`, Linux | that PR's merge |
+| T1 deps | PR that touches `Cargo.toml`, `Cargo.lock`, `deny.toml`, toolchain | `ci-deps.yml` | `cargo deny check licenses advisories sources` (all features), MSRV 1.98 | that PR's merge |
+| T2 nightly | Tue, Thu, Sat, Sun 01:17 UTC | `ci-nightly.yml` | clippy `-D warnings`, `--no-default-features`, release-mode workspace tests | nothing (reviewed) |
+| T3 full | Mon, Wed, Fri 01:37 UTC; on demand | `ci-full.yml` | full matrix: lint incl. `--all-features`, Linux + macOS tests, OpenSCAD and BOSL2 fixtures, Gmsh, OCCT, install test | nothing (reviewed); moves `last-verified` |
+| T4 weekly | Saturday 02:07 UTC; on demand | `ci-weekly.yml` | `ci-deps.yml` + `cargo-mutants --in-diff` on the last 8 days of Rust changes | nothing (reviewed) |
+| T5 release | tag `v*` | `release.yml` | calls `ci-full.yml` and `ci-deps.yml` on the tagged commit, then builds archives | the release |
+
+Scheduled times are approximate: GitHub may delay scheduled runs. Docs-only PRs (`docs/**`, `NEXT.md`, `VISION.md`,
+`README.md`, `CHANGELOG.md`, `HANDOFF.md`, `.planning/**`, `bench/**/*.md`) run no CI. Skill Markdown (`SKILL.md`,
+`references/`) ships with the install and is checked like code.
+
+There is one CI run per PR: `ci-fast.yml` runs on `pull_request` only, not on `push`, and a newer commit on the same PR
+cancels the older run.
+
+## 2. `main` and `last-verified`
+
+`main` is the development branch and may contain commits that only passed T1. The tag `last-verified` points to the
+newest `main` commit that passed the full matrix (T3); `ci-full.yml` moves it after a green scheduled or manual run on
+`main`. For real use, install from `last-verified` or from a release, not from an arbitrary `main` commit:
+
+```bash
+git fetch --tags && git checkout last-verified
+```
+
+## 3. Rules for agents
+
+1. Do not run the full suite after every change. Run formatting, `cargo check` and the tests of the code you touched,
+   aiming for under a minute locally.
+2. Do not wait for scheduled checks before starting the next independent task.
+3. Keep commits small and independently revertible.
+4. Do not repeat another agent's full test procedure unless investigating a specific failure.
+5. A change that can turn a FAIL into a PASS (verdict comparisons, limits, parsers, cache invalidation, requirement
+   interpretation) needs a targeted regression test that fails on the old code, and the maintainer re-runs it before
+   merge. Other changes are merged on a green T1.
+6. Never report a skipped, cancelled or not-run check as passed.
+7. Agents do not edit `NEXT.md`, `VISION.md` or `CHANGELOG.md`, do not push to `main` and do not create tags.
+
+## 4. When a scheduled run fails
+
+| Failure | Action |
+| --- | --- |
+| Compilation error, false PASS, wrong engineering result, security advisory | fix first; stop merging into the affected component until fixed |
+| Failing unit test or fixture, macOS-only failure | issue in the backlog, assigned to a quality pass; unrelated work continues |
+| Clippy warning, formatting | fixed in the next maintenance PR |
+| Surviving mutant | added to the test backlog (R2 / H4 rules in `NEXT.md`) |
+| Failed release verification | no release |
+
+`last-verified` does not move while T3 is red.
+
+## 5. Release
+
+A tag `v*` runs `release.yml`: `ci-full.yml` and `ci-deps.yml` on the tagged commit, then a draft pre-release from
+`CHANGELOG.md` and archives for `linux-x64` and `macos-arm64` (binary version must match the tag; `check-links.sh`;
+SHA-256 file). A human publishes the draft. A stale or cancelled run of another commit does not count.
+
+## 6. Warm start (cache policy)
+
+Measured on 5 December 2026: with a warm dependency cache, compilation is short (clippy 17 s, MSRV check 12 s on the
+old full CI); most of the full matrix is test execution (fixture suite 470 s on Linux and 607 s on macOS, workspace tests
+210–299 s, OCCT 335 s). The repository's Actions cache held 12 GB against GitHub's 10 GB limit, mostly ~500 MB entries
+saved by pull-request runs, so `main`'s caches were evicted and PRs started cold.
+
+- Every `Swatinem/rust-cache` step saves only on `main` (`save-if`). PRs restore `main`'s cache and save nothing.
+- `ci-fast.yml` also runs on every push to `main` (not docs-only). That run refreshes the dependency cache the next PR
+  restores, and tests the merged result.
+- CI tools come as prebuilt binaries (`taiki-e/install-action`), not `cargo install`.
+- A cache only saves build time. It never replaces running the tests on the exact commit.
+
+## 7. Not adopted yet
+
+- Self-hosted runners on the planned build machines: the repository is public, so runners must be isolated and must not
+  run untrusted PRs; to be decided when the machines exist.
+- `cargo-nextest`, test sharding, `#[ignore]`-marked heavy tests: when T1 or T3 time is measured to need it.
+- `sccache`: CI sets `MANIFOLD_CSG_NO_SCCACHE=1`; find out why before benchmarking sccache for the C++ build.
+- Prebuilt Docker images (GHCR), cached OpenSCAD/BOSL2 downloads (28–49 s, scheduled runs only), shared remote
+  compiler cache, speculative builds of `agent/*` branches: after the warm cache is measured on PRs.
+- Fuzzing (`cargo-fuzz`, nightly Rust): optional local job, see H2 in `NEXT.md`.

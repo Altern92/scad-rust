@@ -1,32 +1,21 @@
-name: Rust and package checks
+name: Full CI
 
+# Full matrix (Linux, macOS, OpenSCAD, Gmsh, OCCT, all/no-default features). Not run per PR:
+# scheduled Mon/Wed/Fri, on demand, and called by release.yml for the exact release commit.
+# Policy: docs/ci-policy.md.
 on:
-  push:
-    paths-ignore:  # project docs only; skill .md files ship with the install, so they stay checked
-      - "docs/**"
-      - ".planning/**"
-      - "NEXT.md"
-      - "VISION.md"
-      - "HANDOFF.md"
-      - "CHANGELOG.md"
-      - "README.md"
-      - "bench/**/*.md"
-  pull_request:
-    paths-ignore:
-      - "docs/**"
-      - ".planning/**"
-      - "NEXT.md"
-      - "VISION.md"
-      - "HANDOFF.md"
-      - "CHANGELOG.md"
-      - "README.md"
-      - "bench/**/*.md"
+  schedule:
+    - cron: "37 1 * * 1,3,5"
   workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: full-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   MANIFOLD_CSG_NO_SCCACHE: "1"
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
-  LZMA_API_STATIC: "1"  # lzma-sys would otherwise link Homebrew xz on macOS
 
 jobs:
   lint:
@@ -39,32 +28,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: scad-modeler/rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
       - run: cargo fmt --check --manifest-path scad-modeler/rust/Cargo.toml
       - run: cargo clippy --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
       - run: cargo check --no-default-features --locked --manifest-path scad-modeler/rust/Cargo.toml
       - run: cargo clippy --all-features --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
-
-  deny:
-    # Licences, RustSec advisories and sources; policy in scad-modeler/rust/deny.toml.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          manifest-path: scad-modeler/rust/Cargo.toml
-          arguments: --all-features
-          command: check
-          command-arguments: licenses advisories sources
-
-  msrv:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.98
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: scad-modeler/rust
-      - run: cargo check --workspace --locked --manifest-path scad-modeler/rust/Cargo.toml
 
   occt:
     strategy:
@@ -79,6 +47,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: scad-modeler/rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
       - name: Run OpenCASCADE feature tests
         run: cargo test --release --locked --features occt -p scad-checks -p scad-check --manifest-path scad-modeler/rust/Cargo.toml
 
@@ -95,6 +64,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: scad-modeler/rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
       - name: Install OpenSCAD snapshot and headless rendering dependencies
         run: |
           set -euo pipefail
@@ -150,6 +120,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: scad-modeler/rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
       - uses: actions/checkout@v4
         with:
           repository: BelfrySCAD/BOSL2
@@ -186,3 +157,16 @@ jobs:
           SCAD_CHECK_BIN: ${{ github.workspace }}/scad-modeler/rust/target/release/scad-check
           SCAD_TEST_REQUIRE_TOOLS: "1"
         run: bash scad-modeler/tests/run_all.sh
+
+  mark-verified:
+    # Moves the `last-verified` tag to the commit that just passed the full matrix on main.
+    needs: [lint, occt, rust, macos]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git tag -f last-verified "$GITHUB_SHA"
+          git push -f origin refs/tags/last-verified
