@@ -14,6 +14,7 @@
 #
 # Usage: bash tests/run_all.sh
 #        SCAD_FIXTURE_SHARD=k/n bash tests/run_all.sh   (run every n-th fixture from k; genkit in shard 0)
+#        SCAD_FIXTURE_SKIP_SLOW=1 skips fixtures with a SLOW file (ci-fast; ci-full runs them)
 #
 # Not wired into validate_scad.sh -- this tests the SKILL's own scripts,
 # not a user's project. Run it after changing any checker in scripts/.
@@ -51,6 +52,10 @@ for dir in "$SCRIPT_DIR"/fixtures/*/; do
     fi
     index=$((index + 1))
     [ $((index % shard_n)) -eq "$shard_k" ] || continue
+    if [ "${SCAD_FIXTURE_SKIP_SLOW:-0}" = 1 ] && [ -f "$dir/SLOW" ]; then
+        echo "SKIP (slow, runs in ci-full): $name"
+        continue
+    fi
     echo "--- $name ---"
     if (cd "$dir" && bash run_test.sh); then
         echo "PASS: $name"
