@@ -1,0 +1,143 @@
+{
+  "measured": "2026-12-05",
+  "script": "bench/p68/measure.sh",
+  "source": "11 local Claude Code transcripts of the skill bench runs (2026-11-28 and 2026-11-30); c* = CSWA question runs, t* = one-assembly part tasks. Aggregate counts only, no transcript text.",
+  "claim_checked": "NEXT.md P68 says median 37 commands / 17 min per part; no source for it exists in the repo. Measured part-task medians: 33 tool calls (10 Bash, 7 checker calls), 166 s wall time.",
+  "caveats": [
+    "Runs predate the scad-check CLI: checker_calls counts validate_scad.sh / check_*.py as well.",
+    "SKILL.md loaded through the Skill tool is not a Read tool call, so doc_bytes_read undercounts.",
+    "Wall time = first to last transcript timestamp, including model time."
+  ],
+  "all": {
+    "runs": 11,
+    "median_tool_calls": 9,
+    "median_bash_calls": 6,
+    "median_scad_check_calls": 0,
+    "median_checker_calls": 4,
+    "median_doc_bytes_read": 0,
+    "median_wall_s": 71,
+    "total_wall_s": 1454
+  },
+  "part_tasks": {
+    "runs": 7,
+    "median_tool_calls": 33,
+    "median_bash_calls": 10,
+    "median_scad_check_calls": 0,
+    "median_checker_calls": 7,
+    "median_doc_bytes_read": 0,
+    "median_wall_s": 166,
+    "total_wall_s": 1402
+  },
+  "runs": [
+    {
+      "case": "c1-cswa-toolblock-q3",
+      "tool_calls": 1,
+      "bash_calls": 1,
+      "scad_check_calls": 0,
+      "checker_calls": 0,
+      "doc_reads": 0,
+      "doc_bytes_read": 0,
+      "wall_s": 46
+    },
+    {
+      "case": "c2-cswa-toolblock-q4",
+      "tool_calls": 0,
+      "bash_calls": 0,
+      "scad_check_calls": 0,
+      "checker_calls": 0,
+      "doc_reads": 0,
+      "doc_bytes_read": 0,
+      "wall_s": 2
+    },
+    {
+      "case": "c3-cswa-toolblock-q5",
+      "tool_calls": 0,
+      "bash_calls": 0,
+      "scad_check_calls": 0,
+      "checker_calls": 0,
+      "doc_reads": 0,
+      "doc_bytes_read": 0,
+      "wall_s": 2
+    },
+    {
+      "case": "c4-cswa-toolblock-q6",
+      "tool_calls": 0,
+      "bash_calls": 0,
+      "scad_check_calls": 0,
+      "checker_calls": 0,
+      "doc_reads": 0,
+      "doc_bytes_read": 0,
+      "wall_s": 2
+    },
+    {
+      "case": "t1-m10-tapped",
+      "tool_calls": 33,
+      "bash_calls": 10,
+      "scad_check_calls": 0,
+      "checker_calls": 7,
+      "doc_reads": 0,
+      "doc_bytes_read": 0,
+      "wall_s": 166
+    },
+    {
+      "case": "t2-position-tol",
+      "tool_calls": 7,
+      "bash_calls": 3,
+      "scad_check_calls": 0,
+      "checker_calls": 3,
+      "doc_reads": 0,
+      "doc_bytes_read": 0,
+      "wall_s": 58
+    },
+    {
+      "case": "t3-gear-m1",
+      "tool_calls": 43,
+      "bash_calls": 21,
+      "scad_check_calls": 0,
+      "checker_calls": 7,
+      "doc_reads": 0,
+      "doc_bytes_read": 0,
+      "wall_s": 233
+    },
+    {
+      "case": "t4-four-gear",
+      "tool_calls": 75,
+      "bash_calls": 26,
+      "scad_check_calls": 0,
+      "checker_calls": 11,
+      "doc_reads": 0,
+      "doc_bytes_read": 0,
+      "wall_s": 458
+    },
+    {
+      "case": "t5-iso-fits",
+      "tool_calls": 13,
+      "bash_calls": 7,
+      "scad_check_calls": 0,
+      "checker_calls": 6,
+      "doc_reads": 0,
+      "doc_bytes_read": 0,
+      "wall_s": 84
+    },
+    {
+      "case": "t6-bolt-length",
+      "tool_calls": 9,
+      "bash_calls": 6,
+      "scad_check_calls": 0,
+      "checker_calls": 4,
+      "doc_reads": 0,
+      "doc_bytes_read": 0,
+      "wall_s": 71
+    },
+    {
+      "case": "t7-bearing-fits",
+      "tool_calls": 59,
+      "bash_calls": 24,
+      "scad_check_calls": 0,
+      "checker_calls": 13,
+      "doc_reads": 1,
+      "doc_bytes_read": 2781,
+      "wall_s": 332
+    }
+  ]
+}
