@@ -46,8 +46,10 @@ if ! ssh "$HOST" "$REMOTE_PATH; docker image inspect $TAG >/dev/null 2>&1"; then
 fi
 
 echo "== syncing $REF ($SHA) to $HOST:~/$SRC" >&2
+# tar -m: files get the extraction time. git archive stamps them with the commit time, so with
+# the shared target volume cargo would keep a newer build of another commit as fresh.
 git -C "$ROOT" archive --format=tar "$SHA" \
-  | ssh "$HOST" "rm -rf ~/$SRC && mkdir -p ~/$SRC ~/scad-rust-runner/out && tar -xf - -C ~/$SRC"
+  | ssh "$HOST" "rm -rf ~/$SRC && mkdir -p ~/$SRC ~/scad-rust-runner/out && tar -xmf - -C ~/$SRC"
 
 CMD="$(printf '%q ' "$@")"
 echo "== running on $HOST (cpus $CPUS, memory $MEMORY): $CMD" >&2
