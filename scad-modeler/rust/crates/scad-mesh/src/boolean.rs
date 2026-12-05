@@ -117,6 +117,18 @@ pub fn intersection_prepared(
     Ok(Mesh { vertices, faces })
 }
 
+/// Volume of A xor B as |A| + |B| - 2|A ∩ B|; zero for identical solids. The volumes are the
+/// callers' already-measured magnitudes of the meshes behind `left` and `right`.
+pub fn symmetric_difference_volume(
+    left: &PreparedSolid,
+    left_volume: f64,
+    right: &PreparedSolid,
+    right_volume: f64,
+) -> Result<f64, CsgError> {
+    let common = intersection_prepared(left, right)?.metrics().volume.abs();
+    Ok(left_volume.abs() + right_volume.abs() - 2.0 * common)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,5 +156,74 @@ mod tests {
         assert!(prepared_right.is_volume());
         let actual = intersection_prepared(&prepared_left, &prepared_right).unwrap();
         assert!((actual.metrics().volume.abs() - expected.metrics().volume.abs()).abs() < 1e-8);
+    }
+
+    /// Closed surface of a set of 2 mm voxels on a 5x5x5 grid (shared vertices, no T-junctions).
+    fn voxels(filled: impl Fn([usize; 3]) -> bool) -> Mesh {
+        let inside = |v: [i64; 3]| {
+            v.iter().all(|&c| (0..5).contains(&c))
+                && filled(v.map(|c| usize::try_from(c).unwrap_or(0)))
+        };
+        let mut mesh = Mesh::default();
+        let mut index = std::collections::HashMap::new();
+        let mut vertex = |p: [i64; 3], mesh: &mut Mesh| {
+            *index.entry(p).or_insert_with(|| {
+                mesh.vertices.push(p.map(|c| 2.0 * c as f64));
+                u32::try_from(mesh.vertices.len() - 1).unwrap_or(0)
+            })
+        };
+        for x in 0..5 {
+            for y in 0..5 {
+                for z in 0..5 {
+                    let v = [x, y, z];
+                    if !inside(v) {
+                        continue;
+                    }
+                    for axis in 0..3 {
+                        for side in [0, 1] {
+                            let mut n = v;
+                            n[axis] += if side == 1 { 1 } else { -1 };
+                            if inside(n) {
+                                continue;
+                            }
+                            let (u, w) = ((axis + 1) % 3, (axis + 2) % 3);
+                            let corner = |du: i64, dw: i64| {
+                                let mut p = v;
+                                p[axis] += side;
+                                p[u] += du;
+                                p[w] += dw;
+                                p
+                            };
+                            let q = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)]
+                                .map(|p| vertex(p, &mut mesh));
+                            let (a, b) = if side == 1 { (1, 3) } else { (3, 1) };
+                            mesh.faces.push([q[0], q[a], q[2]]);
+                            mesh.faces.push([q[0], q[2], q[b]]);
+                        }
+                    }
+                }
+            }
+        }
+        mesh
+    }
+
+    #[test]
+    fn symmetric_difference_of_cubes_notched_at_different_corners_is_16_mm3() {
+        // Same bbox and volume (992 mm^3); the 8 mm^3 notches sit at opposite corners.
+        let a = voxels(|v| v != [0, 0, 0]);
+        let b = voxels(|v| v != [4, 4, 4]);
+        let (va, vb) = (a.metrics().volume, b.metrics().volume);
+        assert!(
+            (va - 992.0).abs() < 1e-9 && (vb - 992.0).abs() < 1e-9,
+            "{va} {vb}"
+        );
+        let (pa, pb) = (
+            PreparedSolid::new(&a).unwrap(),
+            PreparedSolid::new(&b).unwrap(),
+        );
+        let diff = symmetric_difference_volume(&pa, va, &pb, vb).unwrap();
+        assert!((diff - 16.0).abs() < 1e-3, "{diff}");
+        let same = symmetric_difference_volume(&pa, va, &pa, va).unwrap();
+        assert!(same.abs() < 1e-3, "{same}");
     }
 }
