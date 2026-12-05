@@ -80,5 +80,11 @@ jobs:
           ref: 8bf2408c2a5f5e10abfac93f9fb00d01739618ca
           path: .ci-openscad-libraries/BOSL2
           persist-credentials: false
-      # release: geometry tests in debug took over 15 min cold (run 47497502205); release tests ~3.5 min warm
-      - run: cargo test --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f  # v2.90.6
+        with:
+          tool: cargo-nextest
+      # release: geometry tests in debug took over 15 min cold (run 47497502205)
+      # nextest runs test binaries in parallel; profile `ci` in scad-modeler/rust/.config/nextest.toml
+      - run: cargo nextest run --workspace --release --locked --profile ci --manifest-path scad-modeler/rust/Cargo.toml
+      # nextest skips doc tests (incl. the compile_fail guard in scad-core/src/frame.rs)
+      - run: cargo test --doc --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml

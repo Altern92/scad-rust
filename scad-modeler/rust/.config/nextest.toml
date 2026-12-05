@@ -1,0 +1,7 @@
+# cargo-nextest profiles. Policy: docs/ci-policy.md.
+# Doc tests do not run under nextest; CI runs them with `cargo test --doc`.
+
+[profile.ci]
+# Report every failure, never retry: a retry would hide a flaky test.
+fail-fast = false
+retries = 0
