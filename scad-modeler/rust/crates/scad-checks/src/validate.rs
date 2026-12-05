@@ -1392,17 +1392,28 @@ fn render_cache_key(
     backend: &str,
     defines: &[String],
 ) -> Option<String> {
-    let version = Command::new(crate::process::openscad())
-        .arg("--version")
-        .output()
-        .ok()?;
-    render_cache_key_for_version(
-        project,
-        source,
-        backend,
-        defines,
-        &[version.stdout, version.stderr].concat(),
-    )
+    render_cache_key_for_version(project, source, backend, defines, openscad_identity()?)
+}
+
+/// `--version` output plus the SHA-256 of the binary, so a different OpenSCAD at the same path
+/// misses the caches even when it prints the same version. Computed once per process.
+/// shortcut: hashes only the executable file, not the libraries it loads; hash those if a
+/// library-only OpenSCAD update ever keeps both the version and the executable.
+fn openscad_identity() -> Option<&'static [u8]> {
+    static IDENTITY: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    IDENTITY
+        .get_or_init(|| {
+            let exe = crate::process::openscad();
+            let version = crate::process::run_with_timeout(
+                Command::new(&exe).arg("--version"),
+                crate::process::render_timeout(),
+            )
+            .ok()
+            .filter(|output| output.status.success())?;
+            let binary = fs::canonicalize(&exe).and_then(fs::read).unwrap_or_default();
+            Some([version.stdout, version.stderr, Sha256::digest(binary).to_vec()].concat())
+        })
+        .as_deref()
 }
 
 fn render_cache_key_for_version(
@@ -1475,6 +1486,8 @@ fn verdict_cache_key(name: &str, stl: &Path, source: &Path) -> Option<String> {
         Some(())
     }
     source_hash(source, &mut BTreeSet::new(), &mut hash)?;
+    // check_sensitivity and others render with OpenSCAD themselves
+    hash.update(openscad_identity().unwrap_or_default());
     hash.update(env!("CARGO_PKG_VERSION").as_bytes());
     fn hash_code(path: &Path, hash: &mut Sha256) -> Option<()> {
         for entry in fs::read_dir(path).ok()? {
