@@ -29,16 +29,16 @@ pub(crate) static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-struct Hole {
-    xyz: [f64; 3],
-    axis: usize,
-    diameter: f64,
-    depth: Option<f64>,
-    line: usize,
+pub(crate) struct Hole {
+    pub(crate) xyz: [f64; 3],
+    pub(crate) axis: usize,
+    pub(crate) diameter: f64,
+    pub(crate) depth: Option<f64>,
+    pub(crate) line: usize,
 }
 
 impl Hole {
-    fn parse(capture: regex::Captures<'_>, line: usize) -> Option<Self> {
+    pub(crate) fn parse(capture: regex::Captures<'_>, line: usize) -> Option<Self> {
         let [x, y, z, axis, d] = [1, 2, 3, 4, 5].map(|index| &capture[index]);
         let axis = match axis {
             "X" | "x" => 0,
@@ -92,7 +92,7 @@ pub(crate) fn containing_contour(
     Ok((polygon, depth))
 }
 
-fn measure(mesh: &Mesh, hole: &Hole) -> Result<[f64; 3], &'static str> {
+pub(crate) fn measure(mesh: &Mesh, hole: &Hole) -> Result<[f64; 3], &'static str> {
     let mut normal = [0.0; 3];
     normal[hole.axis] = 1.0;
     let axis = match hole.axis {
