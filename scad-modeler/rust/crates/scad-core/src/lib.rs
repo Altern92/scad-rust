@@ -1,6 +1,7 @@
 pub mod markers;
 pub mod num;
 pub mod tessellation;
+pub mod units;
 
 /// Semantic result of a checker, independent of its process exit convention.
 #[derive(Clone, Debug, Eq, PartialEq)]
