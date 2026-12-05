@@ -4,6 +4,9 @@
 //! [`run`] and maps its [`Outcome`] through [`EXIT_MAP`].
 
 use scad_core::model::resolve_name;
+use scad_core::record::{
+    Environment, EvidenceClass, Geometry, Judged, Measured, Record, Sense, Source,
+};
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
     Mesh, boolean,
@@ -11,6 +14,7 @@ use scad_mesh::{
     sampling::sample_surface_seed_zero,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -58,6 +62,90 @@ fn base(path: &Path) -> String {
         .and_then(|v| v.to_str())
         .unwrap_or_default()
         .to_owned()
+}
+#[allow(clippy::too_many_arguments)]
+fn sweep_record(
+    id: &str,
+    verdict: Judged,
+    samples: usize,
+    step: Option<f64>,
+    min_clearance: Option<f64>,
+    limit: f64,
+    joints: &Path,
+    stls: &[PathBuf],
+) -> Record {
+    let project = joints.parent().unwrap_or_else(|| Path::new("."));
+    let mut record = Record::new(
+        format!("motion sweep {id}"),
+        "motion-sweep",
+        env!("CARGO_PKG_VERSION"),
+        verdict,
+        EvidenceClass::Sampled,
+    );
+    record.assumptions.push(format!(
+        "finite pose sampling: {samples} sampled poses{}",
+        step.map_or_else(String::new, |step| format!(" at step size {step} deg"))
+    ));
+    record
+        .assumptions
+        .push("a clash narrower than the sampling step can be missed between sampled poses".into());
+    record.derived_from.solver = Some("scad-mesh motion sweep".into());
+    record.derived_from.requirement_source = fs::read(joints).ok().map(|bytes| Source {
+        name: joints
+            .strip_prefix(project)
+            .unwrap_or(joints)
+            .display()
+            .to_string(),
+        sha256: Some(format!("{:x}", Sha256::digest(bytes))),
+    });
+    let mut missing = Vec::new();
+    record.derived_from.geometry = stls
+        .iter()
+        .filter_map(|path| {
+            let name = path
+                .strip_prefix(project)
+                .unwrap_or(path)
+                .display()
+                .to_string();
+            match crate::validate::hash(path) {
+                Some(sha256) => Some(Geometry {
+                    path: name,
+                    sha256: Some(sha256),
+                    repaired: false,
+                }),
+                None => {
+                    missing.push(name);
+                    None
+                }
+            }
+        })
+        .collect();
+    if !missing.is_empty() {
+        record.verdict = Judged::Inconclusive;
+        record.assumptions.push(format!(
+            "input geometry hash unavailable for: {}",
+            missing.join(", ")
+        ));
+    }
+    record.environment = Environment {
+        openscad: Command::new(crate::process::openscad())
+            .arg("--version")
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned()),
+        libs_lock_sha256: crate::validate::hash(&project.join("libs.lock")),
+    };
+    if let Some(clearance) = min_clearance.filter(|value| value.is_finite()) {
+        record.measured = Some(Measured {
+            value: clearance,
+            unit: "mm".into(),
+            uncertainty: None,
+            limit,
+            sense: Sense::AtLeast,
+        });
+    }
+    record
 }
 fn number(v: Option<&Value>, default: f64) -> f64 {
     v.and_then(Value::as_f64).unwrap_or(default)
@@ -1451,7 +1539,7 @@ fn run_one(
     contacts: &[Value],
     override_step: Option<f64>,
     lines: &mut Vec<String>,
-) -> Result<Value, SweepError> {
+) -> Result<(Value, f64), SweepError> {
     let id = string(m.get("id"), "motion");
     let drivers = m
         .get("drivers")
@@ -1503,7 +1591,7 @@ fn run_one(
     }
     if pairs.is_empty() {
         lines.push(format!("  '{id}': nothing to check -- every pair involving a moving part is a declared contact."));
-        return Ok(json!({"id":m.get("id"),"pass":true,"samples":0}));
+        return Ok((json!({"id":m.get("id"),"pass":true,"samples":0}), f64::NAN));
     }
     let range = m.get("range_deg").and_then(Value::as_array);
     let mut lo = range
@@ -1724,7 +1812,7 @@ fn run_one(
         }
         lines.push("    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion".into())
     }
-    Ok(out)
+    Ok((out, worst.1))
 }
 
 /// Run the motion sweep for positioned STL files. Mesh queries use the same
@@ -1889,18 +1977,46 @@ pub fn run(
         parts.len()
     ));
     let mut outs = Vec::new();
+    let mut records = Vec::new();
     let mut failed = false;
     let mut unverified = false;
     for m in &motions {
         match run_one(m, &parts, stls, &contacts, step_override, &mut lines) {
-            Ok(out) => {
+            Ok((out, clearance)) => {
                 failed |= out["pass"] == false;
+                let judged = if out["pass"] == true {
+                    Judged::Pass
+                } else {
+                    Judged::Fail
+                };
+                let record = sweep_record(
+                    &string(m.get("id"), "motion"),
+                    judged,
+                    usize::try_from(out["samples"].as_u64().unwrap_or(0)).unwrap_or(0),
+                    out["step_deg"].as_f64(),
+                    Some(clearance),
+                    out["min_clearance_required_mm"].as_f64().unwrap_or(0.0),
+                    joints,
+                    stls,
+                );
+                let _ = scad_core::record::push(&record, &mut records);
                 outs.push(out);
             }
             Err(SweepError::Usage(error)) => return usage(error),
             Err(SweepError::Geometry(error)) => {
                 unverified = true;
                 lines.push(format!("  INCONCLUSIVE: {error}"));
+                let record = sweep_record(
+                    &string(m.get("id"), "motion"),
+                    Judged::Inconclusive,
+                    0,
+                    None,
+                    None,
+                    0.0,
+                    joints,
+                    stls,
+                );
+                let _ = scad_core::record::push(&record, &mut records);
                 outs.push(json!({
                     "id": m.get("id"), "pass": false, "status": "INCONCLUSIVE", "reason": error,
                 }));
@@ -1916,24 +2032,99 @@ pub fn run(
     if failed {
         lines.push("\nFix at the source -- centre distance, backlash, or a layout position. Do not widen min_clearance_mm to make this pass.".into());
         lines.push("Sampling caveat: a clash narrower than the step can be missed; lower --step-deg before concluding a design is clear.".into());
-        return fail(lines);
+        return Outcome {
+            json: Some(json!({"records": records})),
+            ..Outcome::new(Verdict::Fail, lines)
+        };
     }
     if unverified {
-        return Outcome::new(Verdict::Degraded("mesh-query-unreliable".into()), lines);
+        return Outcome {
+            json: Some(json!({"records": records})),
+            ..Outcome::new(Verdict::Degraded("mesh-query-unreliable".into()), lines)
+        };
     }
     if degraded {
         lines.push(
             "\nDEGRADED: no failures, but a mesh was not watertight. Treat as not checked.".into(),
         );
-        return Outcome::new(Verdict::Degraded("non-watertight-mesh".into()), lines);
+        return Outcome {
+            json: Some(json!({"records": records})),
+            ..Outcome::new(Verdict::Degraded("non-watertight-mesh".into()), lines)
+        };
     }
     lines.push("\nOK: no interference or clearance violation at any sampled position.".into());
-    Outcome::new(Verdict::Pass, lines)
+    Outcome {
+        json: Some(json!({"records": records})),
+        ..Outcome::new(Verdict::Pass, lines)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_sweep_records_are_sampled_and_traceable() {
+        let dir =
+            std::env::temp_dir().join(format!("scad-motion-record-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let joints = dir.join("joints.json");
+        let stl = dir.join("part.stl");
+        fs::write(&joints, "{}").unwrap();
+        fs::write(&stl, "mesh bytes").unwrap();
+
+        for (verdict, expected, clearance) in
+            [(Judged::Pass, "PASS", 1.25), (Judged::Fail, "FAIL", 0.25)]
+        {
+            let record = sweep_record(
+                "test-motion",
+                verdict,
+                8,
+                Some(2.0),
+                Some(clearance),
+                0.5,
+                &joints,
+                std::slice::from_ref(&stl),
+            );
+            let value = record.to_value().unwrap();
+            assert_eq!(value["verdict"], expected);
+            assert_eq!(value["evidence_class"], "SAMPLED");
+            assert_eq!(value["checker_version"], env!("CARGO_PKG_VERSION"));
+            assert!(value["derived_from"]["geometry"][0]["sha256"].is_string());
+            assert!(value["derived_from"]["requirement_source"]["sha256"].is_string());
+            assert_eq!(value["derived_from"]["solver"], "scad-mesh motion sweep");
+            assert_eq!(value["measured"]["value"], clearance);
+            assert_eq!(value["measured"]["limit"], 0.5);
+            assert!(
+                value["assumptions"][0]
+                    .as_str()
+                    .unwrap()
+                    .contains("8 sampled poses")
+            );
+            assert!(value["assumptions"][0].as_str().unwrap().contains("2 deg"));
+            assert!(value["environment"]["os"].is_string());
+        }
+
+        let missing = sweep_record(
+            "missing-hash",
+            Judged::Pass,
+            8,
+            Some(2.0),
+            Some(1.25),
+            0.5,
+            &joints,
+            &[dir.join("missing.stl")],
+        );
+        let value = missing.to_value().unwrap();
+        assert_eq!(value["verdict"], "INCONCLUSIVE");
+        assert!(
+            value["assumptions"][2]
+                .as_str()
+                .unwrap()
+                .contains("missing.stl")
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn scalar_helpers_preserve_exact_arithmetic_and_float_spelling() {
