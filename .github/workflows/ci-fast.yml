@@ -111,6 +111,7 @@ jobs:
       SCAD_TEST_REQUIRE_TOOLS: "1"
       SCAD_CHECK_BIN: ${{ github.workspace }}/scad-modeler/rust/target/release/scad-check
       SCAD_FIXTURE_SHARD: ${{ matrix.shard }}/4
+      SCAD_FIXTURE_SKIP_SLOW: "1"  # docs/ci-policy.md §8
     steps:
       - uses: actions/checkout@v4
       - name: Install OpenSCAD snapshot and headless rendering dependencies

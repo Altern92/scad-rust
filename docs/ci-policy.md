@@ -103,6 +103,7 @@ out the tests below; they run in `ci-nightly.yml` (profile `heavy`, same list) a
 | `printability::tests::restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control` | 225 s | `printability::tests::restricted_drain_detects_unreachable_core_and_accepts_open_convex_volume` (sealed cavity is trapped), `upstream_diagnostics_cli::printability_narrow_drain_process_controls_match_upstream_p80` |
 | `printability::tests::restricted_drain_finds_thin_cavity_behind_pinhole_but_not_open_groove` | 31 s | same |
 | `printability::tests::restricted_drain_never_passes_vents_under_three_and_a_half_mm` | 29 s | same |
+| fixture `printability_small_vent` (`SLOW` file; ci-fast sets `SCAD_FIXTURE_SKIP_SLOW=1`) | 627 s (PR #53; drain inside/outside classification) | fixture `printability_drain_resolution` |
 
 A change to the restricted-drain voxel route (`printability.rs`) can turn a FAIL into a PASS, so rule 5 of §3 applies:
 run `cargo nextest run --release --profile heavy` locally before merging it. Add a test here only with its measured
