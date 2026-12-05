@@ -38,6 +38,10 @@ env:
 jobs:
   fast:
     runs-on: ubuntu-latest
+    env:
+      OPENSCAD: ${{ github.workspace }}/scripts/openscad-ci.sh
+      OPENSCADPATH: ${{ github.workspace }}/.ci-openscad-libraries
+      SCAD_TEST_BOSL2: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -48,5 +52,33 @@ jobs:
           workspaces: scad-modeler/rust
           save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
       - run: cargo fmt --all --check --manifest-path scad-modeler/rust/Cargo.toml
+      # workspace tests render fixtures with OpenSCAD (e.g. scad-mesh golden_section)
+      - name: Install OpenSCAD snapshot and headless rendering dependencies
+        run: |
+          set -euo pipefail
+          ASSET=OpenSCAD-2026.06.04-x86_64.AppImage
+          BASE=https://files.openscad.org/snapshots
+          curl -fsSL -o openscad.AppImage "$BASE/$ASSET"
+          curl -fsSL -o openscad.AppImage.sha256 "$BASE/$ASSET.sha256"
+          EXPECTED=$(awk '{print $1}' openscad.AppImage.sha256)
+          ACTUAL=$(sha256sum openscad.AppImage | awk '{print $1}')
+          test -n "$EXPECTED" && test "$EXPECTED" = "$ACTUAL"
+          chmod +x openscad.AppImage
+          sudo apt-get update
+          sudo apt-get install -y libfuse2t64 libegl1 libgl1 libglx-mesa0 \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xfixes0 libxcb-xinerama0 libopengl0 libglvnd0 \
+            libgl1-mesa-dri xvfb gmsh
+          ./openscad.AppImage --appimage-extract
+          chmod +x scripts/openscad-ci.sh
+          xvfb-run -a scripts/openscad-ci.sh --version
+      - name: Install the pinned BOSL2 fixture library
+        uses: actions/checkout@v4
+        with:
+          repository: BelfrySCAD/BOSL2
+          ref: 8bf2408c2a5f5e10abfac93f9fb00d01739618ca
+          path: .ci-openscad-libraries/BOSL2
+          persist-credentials: false
       # release: geometry tests in debug took over 15 min cold (run 47497502205); release tests ~3.5 min warm
       - run: cargo test --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml
