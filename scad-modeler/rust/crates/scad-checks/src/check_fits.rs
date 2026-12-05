@@ -69,10 +69,8 @@ fn fit_record(
     class: EvidenceClass,
     ctx: &RecordContext,
 ) -> Record {
-    let mut pair = [pn, hn];
-    pair.sort_unstable();
     let mut record = Record::new(
-        format!("joints.json contact[{}|{}]", pair[0], pair[1]),
+        crate::model::fits_record_id(pn, hn),
         "fits",
         env!("CARGO_PKG_VERSION"),
         judged,
