@@ -2,6 +2,7 @@ mod analytic;
 
 use scad_core::model::{Model, ResolveError};
 use scad_core::record::{EvidenceClass, Judged, Record, Source};
+use scad_core::units::{Force, Length, Stress};
 use scad_core::{ExitMap, Outcome, Verdict, formula, num};
 use scad_geom2d::{Point as PlanePoint, Ring};
 use scad_mesh::{Containment, Mesh, Point};
@@ -416,25 +417,32 @@ const OPTIONAL_NUMBERS: [&str; 10] = [
 const MAX_STATIONS: usize = 10_000;
 
 struct LoadCase {
-    support: Point,
-    at: Point,
-    force: Point,
+    support: [Length; 3],
+    at: [Length; 3],
+    force: [Force; 3],
     up: Point,
     safety: f64,
     reach: f64,
-    xy_mpa: f64,
-    z_mpa: f64,
-    shear: f64,
+    xy_mpa: Stress,
+    z_mpa: Stress,
+    shear: Stress,
     explicit_shear: Option<f64>,
 }
 
 #[allow(clippy::cast_possible_truncation)]
 fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
-    let span = minus(case.at, case.support);
+    let support = case.support.map(Length::get);
+    let at = case.at.map(Length::get);
+    let force = case.force.map(Force::get);
+    let span = minus(at, support);
     let length = norm(span);
     let axis = unit(span).ok_or_else(|| "support and load point must differ".to_owned())?;
     let z_dir = dot(axis, case.up).abs() >= 30_f64.to_radians().cos();
-    let strength = if z_dir { case.z_mpa } else { case.xy_mpa };
+    let strength = if z_dir {
+        case.z_mpa.get()
+    } else {
+        case.xy_mpa.get()
+    };
     let allow = strength / case.safety;
     let layer = if z_dir { "Z" } else { "X-Y" };
     let nst = ((length - 1e-6).ceil() as usize).clamp(10, MAX_STATIONS);
@@ -442,13 +450,13 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
     let mut worst = None::<(f64, usize, f64)>;
     let mut gaps = 0;
     let mut first_gap = None;
-    let transverse = norm(minus(case.force, scale(axis, dot(case.force, axis))));
+    let transverse = norm(minus(force, scale(axis, dot(force, axis))));
     let mut shear: f64 = 0.0;
     for station in 0..nst {
         let fraction = inset + station as f64 * ((1.0 - inset) - inset) / (nst - 1) as f64;
-        let centre = add(case.support, scale(span, fraction));
+        let centre = add(support, scale(span, fraction));
         let measured = Plane::new(centre, axis)
-            .and_then(|plane| section_stress(mesh, &plane, case.at, case.force, case.reach));
+            .and_then(|plane| section_stress(mesh, &plane, at, force, case.reach));
         if let Some((stress, area, _)) = measured {
             shear = shear.max(1.5 * transverse / area);
             if worst.is_none_or(|row| stress > row.0) {
@@ -468,7 +476,7 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
     if let Some(point @ [x, y, z]) = first_gap {
         failures.push(format!(
             "no material at {gaps}/{nst} station(s), first {:.1} mm from the support [{x:.1}, {y:.1}, {z:.1}] -- the part does not connect the support to the load -- Hint: join the part so material runs from the support to the load point, or correct their coordinates in loads.json",
-            norm(minus(point, case.support))
+            norm(minus(point, support))
         ));
     }
     if let Some((stress, station, area)) = worst.filter(|row| row.0 > allow) {
@@ -488,10 +496,10 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
     );
     let mut report = CaseReport::new(format!(
         "{description}, shear {shear:.1} MPa (allow {:.1})",
-        case.shear
+        case.shear.get()
     ));
     report.failures = failures;
-    if shear > case.shear {
+    if shear > case.shear.get() {
         let rule = if let Some(given) = case.explicit_shear {
             format!("shear_mpa {given} / safety {:?}", case.safety)
         } else {
@@ -501,7 +509,7 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
                 case.safety
             )
         };
-        report.add(case.explicit_shear.is_some(), format!("shear {shear:.1} MPa > {:.1} MPa = {rule} -- Hint: enlarge the web/section, or lower the shear load in loads.json", case.shear));
+        report.add(case.explicit_shear.is_some(), format!("shear {shear:.1} MPa > {:.1} MPa = {rule} -- Hint: enlarge the web/section, or lower the shear load in loads.json", case.shear.get()));
     }
     Ok(report)
 }
@@ -591,6 +599,24 @@ fn read_vec(entry: &Value, name: &str) -> Result<Point, String> {
     let [x, y, z]: &[Value; 3] = values.as_slice().try_into().map_err(|_| problem())?;
     let real = |value: &Value| num::finite(value, name).map_err(|e| format!("{}: {e}", problem()));
     Ok([real(x)?, real(y)?, real(z)?])
+}
+
+fn read_lengths(entry: &Value, name: &str) -> Result<[Length; 3], String> {
+    read_vec(entry, name)?
+        .map(Length::new)
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?
+        .try_into()
+        .map_err(|_| format!("{name} must be [x, y, z]"))
+}
+
+fn read_forces(entry: &Value, name: &str) -> Result<[Force; 3], String> {
+    read_vec(entry, name)?
+        .map(Force::new)
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?
+        .try_into()
+        .map_err(|_| format!("{name} must be [x, y, z]"))
 }
 
 /// Defaulted read; a present but bad value is rejected earlier (`OPTIONAL_NUMBERS`, safety, reach).
@@ -1022,15 +1048,15 @@ fn measure(
                     let safety = number(entry, "safety", 2.0);
                     let (shear, _) = analytic::shear_limit(entry, mat, safety)?;
                     let case = LoadCase {
-                        support: read_vec(entry, "support")?,
-                        at: read_vec(entry, "at")?,
-                        force: read_vec(entry, "force_N")?,
+                        support: read_lengths(entry, "support")?,
+                        at: read_lengths(entry, "at")?,
+                        force: read_forces(entry, "force_N")?,
                         up: unit(up).ok_or("print_up cannot be zero")?,
                         safety,
                         reach: number(entry, "reach", 30.0),
-                        xy_mpa: required_number(mat, "xy_mpa")?,
-                        z_mpa: required_number(mat, "z_mpa")?,
-                        shear,
+                        xy_mpa: Stress::new(required_number(mat, "xy_mpa")?)?,
+                        z_mpa: Stress::new(required_number(mat, "z_mpa")?)?,
+                        shear: Stress::new(shear)?,
                         explicit_shear: analytic::real(entry, "shear_mpa"),
                     };
                     (
