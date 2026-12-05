@@ -1,5 +1,5 @@
 {
-  "_comment": "Joint declarations for scad-check check-collisions and motion-sweep. Part names match STL filename stems exactly, ignoring case, so 'bearing_608' matches 'build/bearing_608.stl'. Delete this _comment and replace the examples. The older bare-list form (contacts only, no motion) is still accepted.",
+  "_comment": "Joint declarations for scad-check check-collisions, motion-sweep and coaxial requirement checks. Part names match STL filename stems exactly, ignoring case, so 'bearing_608' matches 'build/bearing_608.stl'. Optional contact.coaxial declares {axis, angle_tol_deg, offset_tol_mm}; these tolerances are protected by limits.lock and selected from scad_tests.json by the joint ID. Delete this _comment and replace the examples. The older bare-list form (contacts only, no motion) is still accepted.",
   "static": ["frame", "home_sensor"],
   "_static_comment": "P21: once 'static' exists, every STL must be named by a driver ('part' or a group 'parts': [...]) or listed here, else motion_sweep FAILs before sweeping. A machine axis is one driver with \"parts\": [every part it carries]; parts within one group are not checked against each other.",
 

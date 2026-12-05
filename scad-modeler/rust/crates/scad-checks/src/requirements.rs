@@ -743,6 +743,15 @@ pub(crate) mod tests {
             Some("joints.json contacts[lid|board]")
         );
         let spec = load_with(
+            &one(r#"{"check":"relations","id":"joints.json contacts[lid|board]"}"#),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            spec.requirements[0].record_id.as_deref(),
+            Some("joints.json contacts[lid|board]")
+        );
+        let spec = load_with(
             &one(r#"{"check":"strength","id":"loads.json cases[c1]"}"#),
             &[],
         )

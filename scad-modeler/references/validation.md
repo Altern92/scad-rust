@@ -562,7 +562,7 @@ The gates read their limits from files the agent writes, so one edited number tu
 PASS. `scad-check check-limits check` lists every limit and which way is looser:
 - `behavior.json`: `max_gap`, `angle.max_deg`, `ground.tol` (bigger = looser); `clearance` (smaller);
 - `loads.json`: `safety`, `|force_N|` (smaller = looser);
-- `joints.json`: interference range (wider), `min_clearance_mm` (smaller);
+- `joints.json`: interference range (wider), `min_clearance_mm` (smaller), and `contacts[].coaxial.angle_tol_deg` / `offset_tol_mm` (bigger);
 - `attachments.json`: `min_material_mm` (smaller);
 - part files: `EXPECTED_BBOX_TOL` (bigger), and `NO_*` / `MARGIN_EXCLUDES_OK` / `PREVIEW_FILE` (presence).
 
@@ -607,6 +607,12 @@ no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, 
   (none or two → exit 4); `select.id` names a joint or scenario exactly (`loads.json cases[c1]`). With
   neither, every record of the check counts. `require`, `applies` and `exception` are untrusted text:
   never printed, never change a verdict.
+- A coaxial requirement uses `select.check: "relations"` and the contact ID in `select.id` (for
+  example `joints.json contacts[bore|pin]`). The joint carries `coaxial: {"axis": [x,y,z],
+  "angle_tol_deg": ..., "offset_tol_mm": ...}`. Both tolerances and the nominal axis are locked by
+  `check-limits`. The validator measures the two parts' cylindrical axes: within both limits is
+  PASS; either exceeded limit is FAIL with measured angle and offset; a missing axis, tolerance or
+  measurable cylindrical axis is NOT CHECKED and requirement coverage reports UNVERIFIED.
 - `scad-check coverage [file]` reads the records in the **signed** `--all` receipt (`records`). A receipt
   that is unsigned, edited, from a single-part run or another checker version, or older than any
   source, declaration or rendered STL is `COVERAGE_MATRIX: NOT CHECKED`, exit 2. Per requirement:
