@@ -559,13 +559,12 @@ pub fn run(requirements: &Path, output: Option<&Path>, kit_root: Option<&Path>) 
     }
     fn check_finite(value: &Value, path: &str) -> Result<(), String> {
         match value {
-            Value::Number(number) => match number.as_f64() {
-                Some(n) if n.is_finite() => Ok(()),
-                _ => Err(format!(
+            Value::Number(_) => scad_core::num::finite(value, path).map(drop).map_err(|_| {
+                format!(
                     "expected a finite number at {}",
                     if path.is_empty() { "<root>" } else { path }
-                )),
-            },
+                )
+            }),
             Value::Array(values) => values
                 .iter()
                 .enumerate()

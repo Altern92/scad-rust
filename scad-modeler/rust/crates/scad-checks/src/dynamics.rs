@@ -4,7 +4,7 @@
 //! modal analysis uses the native tetrahedral FEA backend.
 
 use crate::scad_render::significant;
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{Mesh, load};
 use serde_json::Value;
 use std::{
@@ -37,20 +37,8 @@ fn usage(message: impl Into<String>) -> Outcome {
         .with_stderr(vec![format!("ERROR: {message}")])
 }
 fn vec3(v: Option<&Value>, key: &str, name: &str) -> Result<[f64; 3], String> {
-    let a = v
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("{name}: {key} needs [x, y, z]"))?;
-    if a.len() != 3 {
-        return Err(format!("{name}: {key} needs [x, y, z]"));
-    }
-    let mut out = [0.0; 3];
-    for (i, x) in a.iter().enumerate() {
-        out[i] = x
-            .as_f64()
-            .filter(|n| n.is_finite())
-            .ok_or_else(|| format!("{name}: {key} values must be finite numbers"))?;
-    }
-    Ok(out)
+    num::finite_array::<3>(v.unwrap_or(&Value::Null), key)
+        .map_err(|e| format!("{name}: {key} needs [x, y, z]: {e}"))
 }
 fn number(
     v: &Value,
@@ -64,16 +52,15 @@ fn number(
             format!("{name}: missing or bad {key} (no default: take it from the datasheet)")
         });
     };
-    let n = value.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
-        format!("{name}: missing or bad {key} (no default: take it from the datasheet)")
+    let n = num::finite(value, key).map_err(|e| {
+        format!("{name}: missing or bad {key} (no default: take it from the datasheet): {e}")
     })?;
-    if n < 0.0 || (!zero_ok && n == 0.0) {
-        return Err(format!(
-            "{name}: {key} must be {}",
-            if zero_ok { ">= 0" } else { "> 0" }
-        ));
+    if zero_ok {
+        num::nonneg(n, key)
+    } else {
+        num::positive(n, key)
     }
-    Ok(n)
+    .map_err(|e| format!("{name}: {e}"))
 }
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     (0..3).map(|i| a[i] * b[i]).sum()
@@ -194,7 +181,7 @@ fn modal_validate(c: &Value) -> Result<String, String> {
     number(c, "E_mpa", name, false, None)?;
     number(c, "density_kg_m3", name, false, None)?;
     number(c, "min_freq_hz", name, false, None)?;
-    let nu = c.get("nu").and_then(Value::as_f64).unwrap_or(-1.0);
+    let nu = num::finite(&c["nu"], "nu").map_err(|e| format!("modal {name}: {e}"))?;
     if !(0.0..0.5).contains(&nu) {
         return Err(format!("modal {name}: nu must be in [0, 0.5)"));
     }
@@ -203,9 +190,11 @@ fn modal_validate(c: &Value) -> Result<String, String> {
         .and_then(Value::as_array)
         .ok_or_else(|| format!("modal {name}: h_mm needs >= 3 mesh levels (coarse to fine)"))?;
     if hs.len() < 3
-        || hs
-            .iter()
-            .any(|h| h.as_f64().is_none_or(|v| !v.is_finite() || v <= 0.0))
+        || hs.iter().any(|h| {
+            num::finite(h, "h_mm")
+                .and_then(|v| num::positive(v, "h_mm"))
+                .is_err()
+        })
     {
         return Err(format!(
             "modal {name}: h_mm needs >= 3 positive mesh levels (coarse to fine)"

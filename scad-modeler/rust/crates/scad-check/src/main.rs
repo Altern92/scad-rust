@@ -116,7 +116,7 @@ enum Command {
     MotionSweep {
         #[arg(long)]
         joints: PathBuf,
-        #[arg(long)]
+        #[arg(long, value_parser = finite_arg)]
         step_deg: Option<f64>,
         #[arg(long = "json")]
         json_output: Option<PathBuf>,
@@ -211,7 +211,7 @@ enum Command {
         stl: PathBuf,
         #[arg(long)]
         scad: PathBuf,
-        #[arg(long, default_value_t = 0.05, allow_negative_numbers = true)]
+        #[arg(long, default_value_t = 0.05, allow_negative_numbers = true, value_parser = nonneg_arg)]
         tol: f64,
     },
     /// Compare projected mesh outlines with declared reference silhouettes.
@@ -237,6 +237,7 @@ enum Command {
             long,
             default_value_t = 0.5,
             allow_negative_numbers = true,
+            value_parser = nonneg_arg,
             help = "Fail above this overlap volume (default 0.5 mm^3)"
         )]
         max_overlap_mm3: f64,
@@ -255,15 +256,15 @@ enum Command {
     },
     /// Check positioned meshes for interference and minimum clearance.
     CheckCollisions {
-        #[arg(long, default_value_t = 0.0)]
+        #[arg(long, default_value_t = 0.0, value_parser = finite_arg)]
         min_clearance: f64,
         #[arg(long)]
         expected_contacts: Option<PathBuf>,
         #[arg(long)]
         strict: bool,
-        #[arg(long, default_value_t = 0.05)]
+        #[arg(long, default_value_t = 0.05, value_parser = finite_arg)]
         touch_tolerance: f64,
-        #[arg(long, default_value_t = 0.2)]
+        #[arg(long, default_value_t = 0.2, value_parser = finite_arg)]
         near_miss_tolerance: f64,
         stls: Vec<PathBuf>,
     },
@@ -282,13 +283,13 @@ enum Command {
         positioned: Option<PathBuf>,
         #[arg(long)]
         joints: Option<PathBuf>,
-        #[arg(long, default_value_t = 0.05)]
+        #[arg(long, default_value_t = 0.05, value_parser = finite_arg)]
         tol: f64,
-        #[arg(long = "meas-tol", default_value_t = 0.01)]
+        #[arg(long = "meas-tol", default_value_t = 0.01, value_parser = finite_arg)]
         meas_tol: f64,
-        #[arg(long, default_value_t = 0.3)]
+        #[arg(long, default_value_t = 0.3, value_parser = finite_arg)]
         near: f64,
-        #[arg(long = "min-area", default_value_t = 1.0)]
+        #[arg(long = "min-area", default_value_t = 1.0, value_parser = finite_arg)]
         min_area: f64,
         #[arg(long)]
         strict: bool,
@@ -301,9 +302,9 @@ enum Command {
         positioned: Option<PathBuf>,
         #[arg(long)]
         exceptions: Option<PathBuf>,
-        #[arg(long, default_value_t = 0.05, allow_negative_numbers = true)]
+        #[arg(long, default_value_t = 0.05, allow_negative_numbers = true, value_parser = nonneg_arg)]
         clearance: f64,
-        #[arg(long, default_value_t = 60.0, allow_negative_numbers = true)]
+        #[arg(long, default_value_t = 60.0, allow_negative_numbers = true, value_parser = positive_arg)]
         time_budget: f64,
     },
     /// Check fatigue, bolted joints and weld strength.
@@ -340,7 +341,7 @@ enum Command {
         third_angle: bool,
         #[arg(long)]
         check_only: bool,
-        #[arg(long, default_value_t = 0.05)]
+        #[arg(long, default_value_t = 0.05, value_parser = finite_arg)]
         tol: f64,
     },
     /// Generate a portable OpenSCAD part from a GenKit requirements JSON file.
@@ -395,7 +396,8 @@ enum Command {
             long,
             value_delimiter = ',',
             num_args = 3,
-            allow_negative_numbers = true
+            allow_negative_numbers = true,
+            value_parser = positive_arg
         )]
         box_mm: Vec<f64>,
     },
@@ -405,25 +407,25 @@ enum Command {
         stl: PathBuf,
         #[arg(long, default_value = "0,0,1")]
         build_axis: String,
-        #[arg(long, num_args = 3, value_names = ["X", "Y", "Z"], allow_negative_numbers = true)]
+        #[arg(long, num_args = 3, value_names = ["X", "Y", "Z"], allow_negative_numbers = true, value_parser = finite_arg)]
         bed: Vec<f64>,
-        #[arg(long)]
+        #[arg(long, value_parser = finite_arg)]
         layer: Option<f64>,
-        #[arg(long, default_value_t = 45.0)]
+        #[arg(long, default_value_t = 45.0, value_parser = finite_arg)]
         overhang_deg: f64,
-        #[arg(long, default_value_t = 0.4)]
+        #[arg(long, default_value_t = 0.4, value_parser = finite_arg)]
         nozzle_d: f64,
-        #[arg(long)]
+        #[arg(long, value_parser = finite_arg)]
         min_wall: Option<f64>,
         #[arg(long, default_value_t = 1500)]
         wall_samples: usize,
-        #[arg(long, default_value_t = 0.05)]
+        #[arg(long, default_value_t = 0.05, value_parser = finite_arg)]
         baseplate_eps: f64,
         #[arg(long, default_value = "fdm", value_parser = ["fdm", "sla", "sls"])]
         process: String,
-        #[arg(long)]
+        #[arg(long, value_parser = finite_arg)]
         inplace_gap: Option<f64>,
-        #[arg(long)]
+        #[arg(long, value_parser = finite_arg)]
         max_thick: Option<f64>,
     },
     /// Compare printability with support generated by an optional external slicer.
@@ -450,17 +452,17 @@ enum Command {
         stl: PathBuf,
         #[arg(long, required = true)]
         scad: PathBuf,
-        #[arg(long = "fn")]
+        #[arg(long = "fn", value_parser = nonneg_arg)]
         fn_: Option<f64>,
-        #[arg(long)]
+        #[arg(long, value_parser = positive_arg)]
         fa: Option<f64>,
-        #[arg(long)]
+        #[arg(long, value_parser = positive_arg)]
         fs: Option<f64>,
-        #[arg(long)]
+        #[arg(long, value_parser = nonneg_arg)]
         abs_tol: Option<f64>,
-        #[arg(long)]
+        #[arg(long, value_parser = nonneg_arg)]
         rel_tol: Option<f64>,
-        #[arg(long, default_value_t = 0.005)]
+        #[arg(long, default_value_t = 0.005, value_parser = nonneg_arg)]
         floor: f64,
     },
     /// Check or approve protected validation limits.
@@ -645,6 +647,18 @@ impl CliOutput {
             exit_code,
         }
     }
+}
+
+/// Numeric flags: syntax (finite) for all, range where the flag has no check further in. A clap
+/// error exits 4 for every command.
+fn finite_arg(text: &str) -> Result<f64, String> {
+    scad_core::num::parse_finite(text)
+}
+fn nonneg_arg(text: &str) -> Result<f64, String> {
+    finite_arg(text).and_then(|x| scad_core::num::nonneg(x, "value"))
+}
+fn positive_arg(text: &str) -> Result<f64, String> {
+    finite_arg(text).and_then(|x| scad_core::num::positive(x, "value"))
 }
 
 fn behavior_define(definition: &str) -> Result<(String, String), String> {
@@ -1111,8 +1125,9 @@ fn doctor(json: bool) -> CliOutput {
                         || !doc["holes"].as_array().is_some_and(|hs| {
                             !hs.is_empty()
                                 && hs.iter().all(|h| {
-                                    h["nominal"].as_f64().is_some()
-                                        && h["measured"].as_f64().is_some()
+                                    scad_core::num::finite(&h["nominal"], "nominal").is_ok()
+                                        && scad_core::num::finite(&h["measured"], "measured")
+                                            .is_ok()
                                 })
                         }) =>
                 {

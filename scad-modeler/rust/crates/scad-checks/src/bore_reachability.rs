@@ -1,4 +1,4 @@
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
     Containment, Mesh, Point, boolean,
     query::{QueryMesh, QueryPose},
@@ -87,12 +87,7 @@ fn usage(message: String) -> Outcome {
 }
 
 fn number(value: &Value) -> Option<f64> {
-    match value {
-        Value::Number(value) => value.as_f64(),
-        Value::String(value) => value.parse().ok(),
-        Value::Bool(value) => Some(if *value { 1.0 } else { 0.0 }),
-        _ => None,
-    }
+    num::finite(value, "").ok()
 }
 
 fn point(value: &Value) -> Option<Point> {
@@ -239,8 +234,8 @@ fn parse_bores(path: &Path) -> Result<Vec<Bore>, Box<Outcome>> {
         }
         let diameter = match fields.get("diameter") {
             None | Some(Value::Null) => None,
-            Some(value) => match value.as_f64() {
-                Some(diameter) if diameter.is_finite() && diameter > 0.02 => Some(diameter),
+            Some(value) => match number(value) {
+                Some(diameter) if diameter > 0.02 => Some(diameter),
                 _ => {
                     return Err(Box::new(usage(format!(
                         "ERROR: bore '{}' diameter must be finite and above 0.02 mm",
@@ -249,7 +244,17 @@ fn parse_bores(path: &Path) -> Result<Vec<Bore>, Box<Outcome>> {
                 }
             },
         };
-        let step_mm = fields.get("step_mm").and_then(number).unwrap_or(0.25);
+        let step_mm = match num::optional(fields.get("step_mm"), "step_mm")
+            .and_then(|x| x.map(|x| num::positive(x, "step_mm")).transpose())
+        {
+            Ok(step) => step.unwrap_or(0.25),
+            Err(e) => {
+                return Err(Box::new(usage(format!(
+                    "ERROR: bore '{}' {e}",
+                    python_string(&fields["name"])
+                ))));
+            }
+        };
         bores.push(Bore {
             name: fields["name"].clone(),
             part: python_string(&fields["part"]),

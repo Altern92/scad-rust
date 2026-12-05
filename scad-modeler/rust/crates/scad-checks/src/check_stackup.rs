@@ -16,10 +16,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
 const EPS: f64 = 1e-9;
 
 fn number(value: &Value) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_str()?.trim().parse().ok())
-        .filter(|number| number.is_finite())
+    scad_core::num::finite(value, "").ok()
 }
 
 fn name(value: &Value) -> &str {

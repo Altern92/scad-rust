@@ -3,7 +3,7 @@ mod mesh;
 pub(crate) mod modal;
 mod solve;
 
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::Point;
 use serde_json::Value;
 use std::{
@@ -30,16 +30,11 @@ enum Region {
 }
 
 fn finite(value: &Value) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_str()?.parse().ok())
-        .filter(|x| x.is_finite())
+    num::finite(value, "").ok()
 }
 
 fn positive(value: &Value, key: &str) -> Result<f64, String> {
-    finite(&value[key])
-        .filter(|number| *number > 0.0)
-        .ok_or_else(|| format!("{key} must be a positive finite number"))
+    num::finite(&value[key], key).and_then(|x| num::positive(x, key))
 }
 
 fn point(value: &Value) -> Option<Point> {

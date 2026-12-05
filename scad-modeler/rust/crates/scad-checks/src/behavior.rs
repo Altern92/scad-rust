@@ -1,6 +1,6 @@
 //! Assembly behavior gate: render the declared pose grid and check holding,
 //! clearance, ground support, stops, and joint mobility.
-use scad_core::{Outcome, Verdict};
+use scad_core::{Outcome, Verdict, num};
 use scad_mesh::{
     Containment, Mesh, Metrics, Point, boolean, load,
     query::{self, QueryMesh, QueryPose},
@@ -171,9 +171,11 @@ fn read_behavior(path: &Path) -> Result<Value, Outcome> {
                 )));
             }
         }
-        if j.get("max_gap").and_then(Value::as_f64).is_none() {
+        if let Err(e) =
+            num::finite(&j["max_gap"], "max_gap").and_then(|x| num::nonneg(x, "max_gap"))
+        {
             return Err(usage(format!(
-                "{}: joint {}-{} has no max_gap",
+                "{}: joint {}-{} has no max_gap: {e}",
                 path.display(),
                 s(j, "a"),
                 s(j, "b")
@@ -183,14 +185,16 @@ fn read_behavior(path: &Path) -> Result<Value, Outcome> {
         let max_overlap = if overlap.is_null() {
             VOL_EPS
         } else {
-            overlap.as_f64().filter(|x| *x >= 0.0).ok_or_else(|| {
-                usage(format!(
-                    "{}: joint {}-{}: max_overlap_mm3 must be a number >= 0",
-                    path.display(),
-                    s(j, "a"),
-                    s(j, "b")
-                ))
-            })?
+            num::finite(overlap, "max_overlap_mm3")
+                .and_then(|x| num::nonneg(x, "max_overlap_mm3"))
+                .map_err(|e| {
+                    usage(format!(
+                        "{}: joint {}-{}: max_overlap_mm3 must be a number >= 0 ({e})",
+                        path.display(),
+                        s(j, "a"),
+                        s(j, "b")
+                    ))
+                })?
         };
         if max_overlap > VOL_EPS && s(j, "derivation").trim().is_empty() {
             return Err(usage(format!(
@@ -210,7 +214,7 @@ fn read_behavior(path: &Path) -> Result<Value, Outcome> {
                 t
             )));
         }
-        let coord = |x: Option<&Value>| x.and_then(Value::as_array).is_some_and(|a| a.len() == 3);
+        let coord = |x: Option<&Value>| x.is_some_and(|x| num::finite_array::<3>(x, "").is_ok());
         if t != "fixed" && !coord(j.get("at")) {
             return Err(usage(format!(
                 "{}: {t} joint {}-{} needs \"at\": [x, y, z]",
@@ -305,7 +309,42 @@ fn read_behavior(path: &Path) -> Result<Value, Outcome> {
             )));
         }
     }
+    behavior_numbers(&d).map_err(|e| usage(format!("{}: {e}", path.display())))?;
     Ok(d)
+}
+
+/// Numbers read later with a default (`num`) must not silently fall back on a wrong type or NaN.
+fn behavior_numbers(d: &Value) -> Result<(), String> {
+    let opt = |v: Option<&Value>, f: &str, range: fn(f64, &str) -> Result<f64, String>| {
+        num::optional(v, f).and_then(|x| x.map(|x| range(x, f)).transpose())
+    };
+    for (n, b) in d["bodies"].as_object().into_iter().flatten() {
+        opt(b.get("mass_g"), "mass_g", num::nonneg).map_err(|e| format!("body {n}: {e}"))?;
+        opt(b.get("density"), "density", num::positive).map_err(|e| format!("body {n}: {e}"))?;
+    }
+    for j in arr(d.get("joints")) {
+        for key in ["at", "axis"] {
+            if let Some(v) = j.get(key).filter(|v| !v.is_null()) {
+                num::finite_array::<3>(v, key)
+                    .map_err(|e| format!("joint {}-{}: {e}", s(j, "a"), s(j, "b")))?;
+            }
+        }
+        if let Some(an) = j.get("angle").filter(|x| !x.is_null()) {
+            num::finite(&an["max_deg"], "angle.max_deg")
+                .and_then(|x| num::nonneg(x, "angle.max_deg"))
+                .map_err(|e| format!("joint {}-{}: {e}", s(j, "a"), s(j, "b")))?;
+        }
+    }
+    let clearance = d.get("clearance").unwrap_or(&Value::Null);
+    opt(clearance.get("default"), "clearance.default", num::nonneg)?;
+    for p in arr(clearance.get("pairs")) {
+        opt(p.get("min"), "clearance.pairs.min", num::nonneg)?;
+    }
+    if let Some(g) = d.get("ground").filter(|x| !x.is_null()) {
+        num::optional(g.get("z"), "ground.z")?;
+        opt(g.get("tol"), "ground.tol", num::nonneg)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone)]

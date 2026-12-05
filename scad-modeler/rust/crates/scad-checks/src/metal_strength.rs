@@ -1,4 +1,5 @@
 //! Analytic fatigue, bolted-joint and weld checks from metal_loads.json.
+use scad_core::num::{finite, finite_array, nonneg, optional, positive};
 use scad_core::{Outcome, Verdict};
 use serde_json::Value;
 use std::{fs, path::Path};
@@ -73,20 +74,15 @@ fn num(c: &Value, k: &str, pos: bool) -> Result<f64, String> {
     let v = c
         .get(k)
         .ok_or_else(|| format!("case {n}: missing {k} (no default: take it from the datasheet)"))?;
-    let x = v
-        .as_f64()
-        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        .ok_or_else(|| {
-            format!("case {n}: bad or missing field (could not convert string to float)")
-        })?;
-    // "nan"/"inf" parse as floats, and NaN fails every `<` limit check, so stop them here.
-    if !x.is_finite() {
-        return Err(format!("case {n}: {k} must be a finite number"));
-    }
-    if pos && x <= 0.0 {
-        return Err(format!("case {n}: {k} must be > 0"));
-    }
-    Ok(x)
+    finite(v, k)
+        .and_then(|x| if pos { positive(x, k) } else { Ok(x) })
+        .map_err(|e| format!("case {n}: {e}"))
+}
+/// Optional field: absent or null takes the default; a wrong type or non-finite value is usage.
+fn opt(c: &Value, k: &str, default: f64) -> Result<f64, String> {
+    optional(c.get(k), k)
+        .map(|x| x.unwrap_or(default))
+        .map_err(|e| format!("case {}: {e}", nm(c)))
 }
 #[allow(clippy::float_cmp)]
 fn kf(c: &Value, tk: &str, qk: &str) -> Result<f64, String> {
@@ -145,10 +141,9 @@ fn fatigue(c: &Value) -> Result<(String, Vec<String>), String> {
             1.51 * d.powf(-0.157)
         }
     };
-    let kd = c.get("kd").and_then(Value::as_f64).unwrap_or(1.);
-    let rel = c
-        .get("reliability")
-        .and_then(Value::as_f64)
+    let kd = positive(opt(c, "kd", 1.)?, "kd").map_err(|e| format!("case {n}: {e}"))?;
+    let rel = optional(c.get("reliability"), "reliability")
+        .map_err(|e| format!("case {n}: {e}"))?
         .ok_or_else(|| {
             format!("case {n}: reliability None (one of 50, 90, 95, 99, 99.9, 99.99)")
         })?;
@@ -164,8 +159,8 @@ fn fatigue(c: &Value) -> Result<(String, Vec<String>), String> {
         })?;
     let se = ka * kb * kc * kd * ke * se0;
     let k = kf(c, "kt", "q")?;
-    let ta = c.get("tau_a_mpa").and_then(Value::as_f64).unwrap_or(0.);
-    let tm = c.get("tau_m_mpa").and_then(Value::as_f64).unwrap_or(0.);
+    let ta = nonneg(opt(c, "tau_a_mpa", 0.)?, "tau_a_mpa").map_err(|e| format!("case {n}: {e}"))?;
+    let tm = opt(c, "tau_m_mpa", 0.)?;
     let ks = if ta != 0. || tm != 0. {
         kf(c, "kts", "qs")?
     } else {
@@ -252,7 +247,7 @@ fn bolted(c: &Value) -> Result<(String, Vec<String>), String> {
     let eb = num(c, "bolt_E_mpa", true)?;
     let em = num(c, "member_E_mpa", true)?;
     let load = num(c, "load_N", true)?;
-    let pmin = c.get("load_min_N").and_then(Value::as_f64).unwrap_or(0.);
+    let pmin = opt(c, "load_min_N", 0.)?;
     if lt < 0. {
         return Err(format!("case {n}: threaded_in_grip_mm must be >= 0"));
     }
@@ -353,10 +348,7 @@ fn weld(c: &Value) -> Result<(String, Vec<String>), String> {
         if a.len() != 2 {
             return Err("point must be a 2-number array".into());
         }
-        Ok((
-            a[0].as_f64().ok_or("bad point x")?,
-            a[1].as_f64().ok_or("bad point y")?,
-        ))
+        Ok((finite(&a[0], "point x")?, finite(&a[1], "point y")?))
     };
     let mut segs = vec![];
     let mut lens = vec![];
@@ -401,25 +393,10 @@ fn weld(c: &Value) -> Result<(String, Vec<String>), String> {
     }
     let area = t * lsum;
     let j = t * (sxx + syy);
-    let f = c
-        .get("force_N")
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("case {n}: bad force_N"))?;
-    if f.len() != 3 {
-        return Err(format!("case {n}: bad force_N"));
-    }
-    let fx = f[0].as_f64().ok_or("bad force")?;
-    let fy = f[1].as_f64().ok_or("bad force")?;
-    let fz = f[2].as_f64().ok_or("bad force")?;
-    let at = c
-        .get("at")
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("case {n}: bad at"))?;
-    if at.len() != 2 {
-        return Err(format!("case {n}: bad at"));
-    }
-    let ax = at[0].as_f64().ok_or("bad at")?;
-    let ay = at[1].as_f64().ok_or("bad at")?;
+    let [fx, fy, fz] = finite_array::<3>(&c["force_N"], "force_N")
+        .map_err(|e| format!("case {n}: bad force_N: {e}"))?;
+    let [ax, ay] =
+        finite_array::<2>(&c["at"], "at").map_err(|e| format!("case {n}: bad at: {e}"))?;
     let tq = (ax - xc) * fy - (ay - yc) * fx;
     let det = sxx * syy - sxy * sxy;
     let mut worst: f64 = 0.;
