@@ -1,6 +1,7 @@
 name: Fast CI
 
-# Per-PR gate (and every push to main): formatting and the Rust unit/regression tests (release, Linux only).
+# Per-PR gate (and every push to main): formatting, the Rust unit/regression tests (release, Linux only)
+# and the shell fixture suite in 4 shards, reusing the scad-check binary the `fast` job built.
 # Heavy checks run on a schedule (ci-nightly, ci-full, ci-weekly). Policy: docs/ci-policy.md.
 on:
   push:
@@ -88,3 +89,61 @@ jobs:
       - run: cargo nextest run --workspace --release --locked --profile ci --manifest-path scad-modeler/rust/Cargo.toml
       # nextest skips doc tests (incl. the compile_fail guard in scad-core/src/frame.rs)
       - run: cargo test --doc --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml
+      - run: cargo build --release --locked -p scad-check --manifest-path scad-modeler/rust/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scad-check
+          path: scad-modeler/rust/target/release/scad-check
+          retention-days: 1
+
+  # Fixtures check the shipped skill files too (SKILL.md, references); #49 broke two while ci-fast was green.
+  fixtures:
+    needs: fast
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    env:
+      OPENSCAD: ${{ github.workspace }}/scripts/openscad-ci.sh
+      OPENSCADPATH: ${{ github.workspace }}/.ci-openscad-libraries
+      SCAD_TEST_BOSL2: "1"
+      SCAD_TEST_REQUIRE_TOOLS: "1"
+      SCAD_CHECK_BIN: ${{ github.workspace }}/scad-modeler/rust/target/release/scad-check
+      SCAD_FIXTURE_SHARD: ${{ matrix.shard }}/4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenSCAD snapshot and headless rendering dependencies
+        run: |
+          set -euo pipefail
+          ASSET=OpenSCAD-2026.06.04-x86_64.AppImage
+          BASE=https://files.openscad.org/snapshots
+          curl -fsSL -o openscad.AppImage "$BASE/$ASSET"
+          curl -fsSL -o openscad.AppImage.sha256 "$BASE/$ASSET.sha256"
+          EXPECTED=$(awk '{print $1}' openscad.AppImage.sha256)
+          ACTUAL=$(sha256sum openscad.AppImage | awk '{print $1}')
+          test -n "$EXPECTED" && test "$EXPECTED" = "$ACTUAL"
+          chmod +x openscad.AppImage
+          sudo apt-get update
+          sudo apt-get install -y libfuse2t64 libegl1 libgl1 libglx-mesa0 \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xfixes0 libxcb-xinerama0 libopengl0 libglvnd0 \
+            libgl1-mesa-dri xvfb gmsh
+          ./openscad.AppImage --appimage-extract
+          chmod +x scripts/openscad-ci.sh
+          xvfb-run -a scripts/openscad-ci.sh --version
+      - name: Install the pinned BOSL2 fixture library
+        uses: actions/checkout@v4
+        with:
+          repository: BelfrySCAD/BOSL2
+          ref: 8bf2408c2a5f5e10abfac93f9fb00d01739618ca
+          path: .ci-openscad-libraries/BOSL2
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: scad-check
+          path: scad-modeler/rust/target/release
+      - run: chmod +x "$SCAD_CHECK_BIN"
+      - name: Run shell fixture suite (shard ${{ matrix.shard }}/4)
+        run: xvfb-run -a bash scad-modeler/tests/run_all.sh

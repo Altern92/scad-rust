@@ -13,6 +13,7 @@
 # what that fixture is supposed to prove.
 #
 # Usage: bash tests/run_all.sh
+#        SCAD_FIXTURE_SHARD=k/n bash tests/run_all.sh   (run every n-th fixture from k; genkit in shard 0)
 #
 # Not wired into validate_scad.sh -- this tests the SKILL's own scripts,
 # not a user's project. Run it after changing any checker in scripts/.
@@ -35,12 +36,21 @@ rmdir "$gate_dir"
 pass=0
 fail=0
 failed_names=()
+shard=${SCAD_FIXTURE_SHARD:-0/1}
+shard_k=${shard%/*}; shard_n=${shard#*/}
+case "$shard_k/$shard_n" in
+    *[!0-9/]*|/*|*/) echo "SCAD_FIXTURE_SHARD must be k/n, got $shard" >&2; exit 4 ;;
+esac
+[ "$shard_n" -ge 1 ] && [ "$shard_k" -lt "$shard_n" ] || { echo "SCAD_FIXTURE_SHARD must be k/n with k < n, got $shard" >&2; exit 4; }
+index=-1
 
 for dir in "$SCRIPT_DIR"/fixtures/*/; do
     name="$(basename "$dir")"
     if [ ! -f "$dir/run_test.sh" ]; then
         continue
     fi
+    index=$((index + 1))
+    [ $((index % shard_n)) -eq "$shard_k" ] || continue
     echo "--- $name ---"
     if (cd "$dir" && bash run_test.sh); then
         echo "PASS: $name"
@@ -54,7 +64,7 @@ for dir in "$SCRIPT_DIR"/fixtures/*/; do
 done
 
 # GenKit suite (54 tests: 11 golden, 40 mutants, 1 assembly, 2 gate-mutants)
-if [ -f "$SCRIPT_DIR/genkit/run_all.sh" ]; then
+if [ "$shard_k" -eq 0 ] && [ -f "$SCRIPT_DIR/genkit/run_all.sh" ]; then
     echo "--- genkit ---"
     if SCAD_GATE="$SCAD_MODELER_SCRIPTS/validate_scad.sh" bash "$SCRIPT_DIR/genkit/run_all.sh"; then
         echo "PASS: genkit"
