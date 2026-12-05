@@ -1,5 +1,5 @@
 {"cases": [
- {"name": "pull_ok", "type": "screw_pullout", "thread_d_mm": 3, "pitch_mm": 0.5, "engagement_mm": 6, "force_N": 100, "shear_mpa": 10, "material": "PETG Basic"},
+ {"name": "pull_ok", "type": "screw_pullout", "thread_d_mm": 3, "pitch_mm": 0.5, "engagement_mm": 6, "force_N": 50, "shear_mpa": 10, "material": "PETG Basic"},
  {"name": "pull_fail", "type": "screw_pullout", "thread_d_mm": 3, "pitch_mm": 0.5, "engagement_mm": 6, "force_N": 300, "shear_mpa": 10, "material": "PETG Basic"},
  {"name": "pull_warn", "type": "screw_pullout", "thread_d_mm": 3, "pitch_mm": 0.5, "engagement_mm": 6, "force_N": 600, "material": "PETG Basic"},
  {"name": "pf_ok", "type": "press_fit", "shaft_d_mm": 10, "hub_od_mm": 20, "interference_mm": 0.1, "hub_E_mpa": 2000, "hub_nu": 0.35, "shaft_E_mpa": 200000, "shaft_nu": 0.3, "axis": [0, 0, 1], "material": "PETG Basic"},

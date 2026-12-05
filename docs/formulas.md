@@ -797,13 +797,17 @@ F_{\mathrm{slip}}\le\mu N_{\mathrm{clamp}}
 N_{\mathrm{threads}}=\frac{L_e}{P}
 ```
 
-### BOLT-010. Simplified thread-stripping model
+### BOLT-010. Thread-stripping model (conservative minimum of two sources)
 
 ```math
-F_{\mathrm{strip}}\approx\tau_{\mathrm{allow}}A_{\mathrm{shear}}
+F_{\mathrm{strip}}\approx\tau_{\mathrm{allow}}A_{\mathrm{shear}},\qquad A_{\mathrm{shear}}=\min\left(A_{\mathrm{H28}},A_{\mathrm{RP1228}}\right)
 ```
 
-The true thread shear area must be computed from the thread profile, diameters, engagement length and materials.
+```math
+A_{\mathrm{H28}}=\pi nL_eD\left[\frac{1}{2n}+0.57735\,(D-E)\right],\qquad A_{\mathrm{RP1228}}=\frac{\pi EL_e}{3},\qquad E=D-0.649519P,\quad n=\frac{1}{P}
+```
+
+$A_{\mathrm{H28}}$ is the internal-thread shear area of NBS Handbook H28 (1969) App. 5, at basic diameters ($E$ is the basic pitch diameter). $A_{\mathrm{RP1228}}$ is NASA RP-1228 (Barrett, 1990) p. 21, $P=\pi d_mF_sL/3$ with $d_m\approx$ pitch diameter, $F_s$ the material ultimate or yield shear stress and an empirical $1/3$ for thread mismatch ($1/2$ for perfectly mated threads). The checker puts its allowable shear (strength / safety) in place of $F_s$. The two differ by $A_{\mathrm{H28}}/A_{\mathrm{RP1228}}=2.625D/E$ (2.94 for M3x0.5), so RP-1228 governs; taking the minimum can only turn a pass into a failure. $E\le0$ is an input error. Neither model is calibrated for printed plastic threads; the true shear area depends on the thread profile, diameters, engagement length and materials, so the result stays ESTIMATED.
 
 ### BOLT-011. Bearing (contact) stress at a hole
 
