@@ -1,7 +1,11 @@
 use regex::Regex;
-use scad_core::{ExitMap, Outcome, Verdict, markers};
+use scad_core::record::{
+    Bound, Geometry, Interval, Judged, Measured, Record, Sense, Source, judge,
+};
+use scad_core::{ExitMap, Outcome, Verdict, formula, markers};
 use scad_geom2d::Ring;
 use scad_mesh::Mesh;
+use serde_json::json;
 use std::{fs, path::Path, sync::LazyLock};
 
 fn general_six(value: f64) -> String {
@@ -165,7 +169,7 @@ pub(crate) fn regular_section_facets(mesh: &Mesh, xyz: [f64; 3], normal_axis: us
         .map(|p| [p[axis[0]] - probe[0], p[axis[1]] - probe[1]])
         .collect();
     let points = simplify_section_loop(points);
-    if points.len() < 8 {
+    if points.len() < 3 {
         return 0;
     }
     let radii: Vec<_> = points.iter().map(|p| p[0].hypot(p[1])).collect();
@@ -329,6 +333,20 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
     let mut failures = Vec::new();
     let mut unmeasured = Vec::new();
     let mut inconclusive = Vec::new();
+    let mut records = Vec::new();
+    let basename = stl
+        .file_name()
+        .and_then(|part| part.to_str())
+        .unwrap_or_default();
+    let geometry = Geometry {
+        path: stl.display().to_string(),
+        sha256: crate::validate::hash(stl),
+        repaired: false,
+    };
+    let requirement = Source {
+        name: scad.display().to_string(),
+        sha256: crate::validate::hash(scad),
+    };
     for hole in &holes {
         let label = hole.label(scad);
         let [flats, corners, offset] = match measure(mesh, hole) {
@@ -341,114 +359,205 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
         let expected = hole.diameter;
         let difference = flats - expected;
         let roundness_limit = flats / 30.0_f64.to_radians().cos() + tolerance;
-        if corners > roundness_limit {
-            failures.push(format!(
+        let (failed_before, inconclusive_before) = (failures.len(), inconclusive.len());
+        // P64: across-flats about the centroid is exact for a regular n-gon section (NUM-001);
+        // an irregular section has only the across-corners spread as an empirical interval.
+        let facets = regular_section_facets(mesh, hole.xyz, hole.axis);
+        let error = difference.abs();
+        let uncertainty = if facets >= 3 {
+            Interval {
+                lo: error,
+                hi: error,
+                bound: Bound::Proven,
+                basis: format!(
+                    "regular {facets}-gon section: across-flats about its centre is exact (NUM-001)"
+                ),
+            }
+        } else {
+            let spread = corners - flats;
+            Interval {
+                lo: error - spread,
+                hi: error + spread,
+                bound: Bound::Empirical,
+                basis: "irregular section: across-corners minus across-flats spread".into(),
+            }
+        };
+        let class = uncertainty.evidence_class();
+        let straddles = judge(&uncertainty, tolerance, Sense::AtMost) == Judged::Inconclusive;
+        let mut measured = Measured {
+            value: error,
+            unit: "mm".into(),
+            uncertainty: Some(uncertainty),
+            limit: tolerance,
+            sense: Sense::AtMost,
+        };
+        let mut resolve = serde_json::Value::Null;
+        'hole: {
+            if corners > roundness_limit {
+                failures.push(format!(
                 "  - {label}: not round: across corners {corners:.3} mm vs across flats {flats:.3} mm (ratio {:.2} > 1.155, a hexagon) -- a slot or oval, a pin or bearing is free along it -- Hint: make the hole round in the part's .scad, or declare the slot some other way",
                 corners / flats
             ));
-            continue;
-        }
-        if difference.abs() > tolerance || offset > tolerance {
-            let off_note = if offset > tolerance {
-                format!("; axis offset {offset:.3} mm > tol {tolerance:.3} mm")
-            } else {
-                String::new()
-            };
-            let hint = if difference.abs() > tolerance
-                && difference < 0.0
-                && corners != 0.0
-                && corners > expected - tolerance
-            {
-                format!(
-                    "  -> Hint: across corners is {corners:.3} mm, so this is inscribed-polygon undersizing, not a wrong parameter. Use true_hole_d() or set $fa/$fs finer."
-                )
-            } else {
-                " -- Hint: fix the hole diameter/position in the part's .scad, or correct the EXPECTED_HOLE declaration".to_owned()
-            };
-            failures.push(format!("  - {label}: across-flats {flats:.3} mm, expected {expected:.3} mm (off by {difference:+.3} mm, tol {tolerance:.3} mm){off_note}{hint}"));
-        } else {
-            if let Some(depth) = hole.depth {
-                let failure_count = failures.len();
-                if !depth.is_finite() || depth <= 0.0 || tolerance < 0.0 || tolerance >= expected {
-                    return usage(format!(
-                        "ERROR: {}: depth requires a positive finite length and tolerance below the declared diameter",
-                        label
-                    ));
+                measured = exact(corners, roundness_limit, "across corners of the section");
+                break 'hole;
+            }
+            if difference.abs() > tolerance || offset > tolerance {
+                if difference.abs() <= tolerance {
+                    measured = exact(offset, tolerance, "axis offset of the section centroid");
                 }
-                let mut direction = [0.0; 3];
-                direction[hole.axis] = 1.0;
-                let start = std::array::from_fn(|i| hole.xyz[i] - direction[i] * depth / 2.0);
-                if !mesh.topology().is_watertight {
+                let off_note = if offset > tolerance {
+                    format!("; axis offset {offset:.3} mm > tol {tolerance:.3} mm")
+                } else {
+                    String::new()
+                };
+                let hint = if difference.abs() > tolerance
+                    && difference < 0.0
+                    && corners != 0.0
+                    && corners > expected - tolerance
+                {
+                    format!(
+                        "  -> Hint: across corners is {corners:.3} mm, so this is inscribed-polygon undersizing, not a wrong parameter. Use true_hole_d() or set $fa/$fs finer."
+                    )
+                } else {
+                    " -- Hint: fix the hole diameter/position in the part's .scad, or correct the EXPECTED_HOLE declaration".to_owned()
+                };
+                failures.push(format!("  - {label}: across-flats {flats:.3} mm, expected {expected:.3} mm (off by {difference:+.3} mm, tol {tolerance:.3} mm){off_note}{hint}"));
+            } else {
+                if straddles {
+                    let fn_ = required_fn(expected, tolerance - error);
+                    resolve = json!({ "fn": fn_ });
                     inconclusive.push(format!(
+                    "INCONCLUSIVE: {label}: the section is not a regular polygon, so across-flats {flats:.3} mm has only an empirical spread of +-{:.3} mm (across corners {corners:.3} mm), which reaches past tol {tolerance:.3} mm -- Hint: render the hole as a regular polygon with $fn >= {fn_}, then recheck",
+                    corners - flats
+                ));
+                    break 'hole;
+                }
+                if let Some(depth) = hole.depth {
+                    let failure_count = failures.len();
+                    if !depth.is_finite()
+                        || depth <= 0.0
+                        || tolerance < 0.0
+                        || tolerance >= expected
+                    {
+                        return usage(format!(
+                            "ERROR: {}: depth requires a positive finite length and tolerance below the declared diameter",
+                            label
+                        ));
+                    }
+                    let mut direction = [0.0; 3];
+                    direction[hole.axis] = 1.0;
+                    let start = std::array::from_fn(|i| hole.xyz[i] - direction[i] * depth / 2.0);
+                    if !mesh.topology().is_watertight {
+                        inconclusive.push(format!(
                         "INCONCLUSIVE: {label}: cannot measure depth gauge on a non-watertight mesh"
                     ));
-                    continue;
-                }
-                if let Some([lo, hi]) = mesh.metrics().bounds {
-                    let axis = hole.axis;
-                    if start[axis] < lo[axis] - 1.0e-6 || start[axis] + depth > hi[axis] + 1.0e-6 {
-                        failures.push(format!(
+                        break 'hole;
+                    }
+                    if let Some([lo, hi]) = mesh.metrics().bounds {
+                        let axis = hole.axis;
+                        if start[axis] < lo[axis] - 1.0e-6
+                            || start[axis] + depth > hi[axis] + 1.0e-6
+                        {
+                            failures.push(format!(
                             "  - {label}: declared depth {depth} mm extends outside the mesh along {} -- Hint: shorten the declared depth to the part, or check the hole position",
                             ['X', 'Y', 'Z'][axis]
                         ));
-                        continue;
+                            break 'hole;
+                        }
                     }
-                }
-                let gauge_blocked = match crate::bore_reachability::wall_intrudes(
-                    mesh,
-                    start,
-                    direction,
-                    depth,
-                    (expected - tolerance) / 2.0,
-                ) {
-                    Ok(blocked) => blocked,
-                    Err(error) => {
-                        inconclusive.push(format!(
-                            "INCONCLUSIVE: could not measure depth gauge for {label}: {error}"
-                        ));
-                        continue;
-                    }
-                };
-                if gauge_blocked {
-                    failures.push(format!("  - {label}: depth gauge intersects material over {depth} mm (gauge Ø{:.3} mm; required: clear over the whole declared depth) -- Hint: clear the bore along the declared depth", expected - tolerance));
-                    continue;
-                }
-                let inset = 1.0e-4_f64.min(depth / 4.0);
-                let count = (((depth.min(50.0) / 0.5).ceil() as usize) + 1).clamp(3, 101);
-                for step in 0..count {
-                    let offset = -depth / 2.0
-                        + inset
-                        + (depth - 2.0 * inset) * step as f64 / (count - 1) as f64;
-                    let mut sample = Hole {
-                        xyz: hole.xyz,
-                        axis: hole.axis,
-                        diameter: hole.diameter,
-                        depth: None,
-                        line: hole.line,
+                    let gauge_blocked = match crate::bore_reachability::wall_intrudes(
+                        mesh,
+                        start,
+                        direction,
+                        depth,
+                        (expected - tolerance) / 2.0,
+                    ) {
+                        Ok(blocked) => blocked,
+                        Err(error) => {
+                            inconclusive.push(format!(
+                                "INCONCLUSIVE: could not measure depth gauge for {label}: {error}"
+                            ));
+                            break 'hole;
+                        }
                     };
-                    sample.xyz[hole.axis] += offset;
-                    let Ok([sample_flats, sample_corners, sample_offset]) = measure(mesh, &sample)
-                    else {
-                        failures.push(format!("  - {label}: depth section at offset {offset:.3} mm could not be measured (no closed hole outline there; required: Ø{expected:.3} mm over the declared depth {depth} mm) -- Hint: make the hole continuous over its declared depth"));
-                        break;
-                    };
-                    if (sample_flats - expected).abs() > tolerance
-                        || sample_offset > tolerance
-                        || sample_corners > sample_flats / 30.0_f64.to_radians().cos() + tolerance
-                    {
-                        failures.push(format!("  - {label}: depth section at offset {offset:.3} mm: across-flats {sample_flats:.3} mm, across-corners {sample_corners:.3} mm, axis offset {sample_offset:.3} mm; required across-flats {expected:.3} mm +- {tolerance:.3} mm, axis offset <= {tolerance:.3} mm, round -- Hint: keep the hole the declared size and axis over its whole depth in the part's .scad, or correct the EXPECTED_HOLE depth"));
-                        break;
+                    if gauge_blocked {
+                        failures.push(format!("  - {label}: depth gauge intersects material over {depth} mm (gauge Ø{:.3} mm; required: clear over the whole declared depth) -- Hint: clear the bore along the declared depth", expected - tolerance));
+                        break 'hole;
+                    }
+                    let inset = 1.0e-4_f64.min(depth / 4.0);
+                    let count = (((depth.min(50.0) / 0.5).ceil() as usize) + 1).clamp(3, 101);
+                    for step in 0..count {
+                        let offset = -depth / 2.0
+                            + inset
+                            + (depth - 2.0 * inset) * step as f64 / (count - 1) as f64;
+                        let mut sample = Hole {
+                            xyz: hole.xyz,
+                            axis: hole.axis,
+                            diameter: hole.diameter,
+                            depth: None,
+                            line: hole.line,
+                        };
+                        sample.xyz[hole.axis] += offset;
+                        let Ok([sample_flats, sample_corners, sample_offset]) =
+                            measure(mesh, &sample)
+                        else {
+                            failures.push(format!("  - {label}: depth section at offset {offset:.3} mm could not be measured (no closed hole outline there; required: Ø{expected:.3} mm over the declared depth {depth} mm) -- Hint: make the hole continuous over its declared depth"));
+                            break;
+                        };
+                        if (sample_flats - expected).abs() > tolerance
+                            || sample_offset > tolerance
+                            || sample_corners
+                                > sample_flats / 30.0_f64.to_radians().cos() + tolerance
+                        {
+                            failures.push(format!("  - {label}: depth section at offset {offset:.3} mm: across-flats {sample_flats:.3} mm, across-corners {sample_corners:.3} mm, axis offset {sample_offset:.3} mm; required across-flats {expected:.3} mm +- {tolerance:.3} mm, axis offset <= {tolerance:.3} mm, round -- Hint: keep the hole the declared size and axis over its whole depth in the part's .scad, or correct the EXPECTED_HOLE depth"));
+                            break;
+                        }
+                    }
+                    if failures.len() > failure_count {
+                        break 'hole;
                     }
                 }
-                if failures.len() > failure_count {
-                    continue;
-                }
-            }
-            stdout.push(format!(
+                stdout.push(format!(
                 "  OK: {label} -- across-flats {flats:.3} mm (across corners {corners:.3} mm{})",
                 hole.depth
                     .map_or(String::new(), |depth| format!(", depth {depth} mm"))
             ));
+            }
+        }
+        let verdict = if failures.len() > failed_before {
+            Judged::Fail
+        } else if inconclusive.len() > inconclusive_before {
+            Judged::Inconclusive
+        } else {
+            Judged::Pass
+        };
+        let xyz = hole.xyz.map(general_six).join(", ");
+        let mut record = Record::new(
+            format!(
+                "features {basename} {}({xyz}) Ø{}",
+                ['X', 'Y', 'Z'][hole.axis],
+                general_six(expected)
+            ),
+            "features",
+            env!("CARGO_PKG_VERSION"),
+            verdict,
+            class,
+        );
+        record.formulas = vec![formula::NUM_001, formula::NUM_007];
+        if !resolve.is_null() {
+            record.formulas.push(formula::NUM_003);
+        }
+        record.assumptions = vec![
+            "a hole is judged by its across-flats (the largest pin that passes)".into(),
+            format!("tolerance {tolerance} mm"),
+        ];
+        record.measured = Some(measured);
+        record.resolve = resolve;
+        record.derived_from.geometry = vec![geometry.clone()];
+        record.derived_from.solver = Some("scad-mesh section".into());
+        record.derived_from.requirement_source = Some(requirement.clone());
+        if let Err(message) = scad_core::record::push(&record, &mut records) {
+            inconclusive.push(message);
         }
     }
     if !unmeasured.is_empty() {
@@ -463,17 +572,43 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
             .unwrap_or_default();
         stdout.push(format!("FAIL: {name} hole geometry:"));
         stdout.extend(failures);
-        return Outcome::new(Verdict::Fail, stdout);
+        return with_records(Outcome::new(Verdict::Fail, stdout), records);
     }
     if !inconclusive.is_empty() {
         stdout.extend(inconclusive);
-        return Outcome::new(Verdict::Inconclusive("gauge".into()), stdout);
+        return with_records(
+            Outcome::new(Verdict::Inconclusive("gauge".into()), stdout),
+            records,
+        );
     }
     stdout.push(format!(
         "OK: {} declared hole(s) within {tolerance:?} mm across-flats.",
         holes.len()
     ));
-    Outcome::new(Verdict::Pass, stdout)
+    with_records(Outcome::new(Verdict::Pass, stdout), records)
+}
+
+fn with_records(outcome: Outcome, records: Vec<serde_json::Value>) -> Outcome {
+    Outcome {
+        json: Some(json!({ "records": records })),
+        ..outcome
+    }
+}
+
+/// A quantity read exactly off the section vertices.
+fn exact(value: f64, limit: f64, what: &str) -> Measured {
+    Measured {
+        value,
+        unit: "mm".into(),
+        uncertainty: Some(Interval {
+            lo: value,
+            hi: value,
+            bound: Bound::Proven,
+            basis: format!("{what}, exact from the section vertices"),
+        }),
+        limit,
+        sense: Sense::AtMost,
+    }
 }
 
 #[cfg(test)]
@@ -833,5 +968,143 @@ mod tests {
             );
             assert!(!line.contains("inscribed-polygon"), "{line}");
         }
+    }
+
+    fn records(outcome: &Outcome) -> Vec<serde_json::Value> {
+        crate::schema_valid_records(outcome)
+    }
+
+    // P66 (E9): one record per declared hole; a regular n-gon section (also n < 8) is BOUNDED.
+    #[test]
+    fn hole_records_are_bounded_for_regular_sections_and_schema_valid() {
+        let fine = check_hole(10.0 / (std::f64::consts::PI / 128.0).cos(), 128, 10.0);
+        assert_eq!(fine.verdict, Verdict::Pass);
+        let r = &records(&fine)[0];
+        assert!(
+            r["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("features scad-features-polygon-")
+                    && id.ends_with(".stl Z(0, 0, 5) Ø10")),
+            "{r:#}"
+        );
+        assert_eq!(r["check"], "features");
+        assert_eq!(r["verdict"], "PASS");
+        assert_eq!(r["evidence_class"], "BOUNDED");
+        assert_eq!(r["formulas"], json!(["NUM-001", "NUM-007"]));
+        assert_eq!(r["measured"]["uncertainty"]["bound"], "proven");
+        assert_eq!(r["measured"]["limit"], 0.05);
+        let sha = r["derived_from"]["geometry"][0]["sha256"].as_str();
+        assert_eq!(sha.map(str::len), Some(64));
+        // A regular hexagon is measured exactly too: no tightening for coarse small holes.
+        let hexagon = check_hole(4.0 / (30.0_f64.to_radians()).cos(), 6, 4.0);
+        assert_eq!(hexagon.verdict, Verdict::Pass, "{hexagon:?}");
+        assert_eq!(records(&hexagon)[0]["evidence_class"], "BOUNDED");
+        let coarse = check_hole(8.0, 8, 8.0);
+        assert_eq!(coarse.verdict, Verdict::Fail);
+        assert_eq!(records(&coarse)[0]["verdict"], "FAIL");
+    }
+
+    /// A plate whose hole outline is `inner` (both rings share the angles of `inner`).
+    #[allow(clippy::cast_possible_truncation)]
+    fn ring_mesh(inner: &[[f64; 2]]) -> Mesh {
+        let n = inner.len();
+        let mut vertices = Vec::new();
+        for z in [0.0, 10.0] {
+            for i in 0..n {
+                let angle = std::f64::consts::TAU * i as f64 / n as f64;
+                vertices.push([10.0 * angle.cos(), 10.0 * angle.sin(), z]);
+            }
+            vertices.extend(inner.iter().map(|p| [p[0], p[1], z]));
+        }
+        let mut faces = Vec::new();
+        for ring in 0..2 {
+            for index in 0..n {
+                let next = (index + 1) % n;
+                let a = (ring * n + index) as u32;
+                let b = (ring * n + next) as u32;
+                let c = ((2 + ring) * n + index) as u32;
+                let d = ((2 + ring) * n + next) as u32;
+                faces.extend([[a, b, d], [a, d, c]]);
+            }
+        }
+        Mesh { vertices, faces }
+    }
+
+    // P64 tightening (E9): an irregular section (radii alternate 5.0 / 5.3 mm) whose across-flats
+    // equals the declaration was a PASS in the old code (shown by running this test on the old
+    // run_impl); its across-corners spread is only empirical and reaches past tol, so exit 5 naming $fn.
+    #[test]
+    fn irregular_section_straddling_tolerance_is_inconclusive_with_fn() {
+        let inner: Vec<[f64; 2]> = (0..16)
+            .map(|i| {
+                let angle = std::f64::consts::TAU * f64::from(i) / 16.0;
+                let r = if i % 2 == 0 { 5.0 } else { 5.3 };
+                [r * angle.cos(), r * angle.sin()]
+            })
+            .collect();
+        let mesh = ring_mesh(&inner);
+        let probe = Hole {
+            xyz: [0.0, 0.0, 5.0],
+            axis: 2,
+            diameter: 10.0,
+            depth: None,
+            line: 1,
+        };
+        let flats = measure(&mesh, &probe).map_or(f64::NAN, |m| m[0]);
+        assert!(flats > 9.0 && flats < 10.6, "{flats}");
+        let dir = std::env::temp_dir().join(format!(
+            "scad-features-irregular-{}",
+            scad_core::unique_suffix()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let (stl, scad) = (dir.join("part.stl"), dir.join("part.scad"));
+        let _ = fs::write(&stl, "");
+        let _ = fs::write(&scad, format!("// EXPECTED_HOLE: [0, 0, 5, Z, {flats}]\n"));
+        let out = run_with_mesh(&stl, &scad, 0.05, &mesh);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(
+            out.verdict,
+            Verdict::Inconclusive("gauge".into()),
+            "{out:?}"
+        );
+        assert_eq!(EXIT_MAP.code_for(&out.verdict), 5);
+        assert!(
+            out.lines
+                .iter()
+                .any(|l| l.starts_with("INCONCLUSIVE:") && l.contains("$fn >= ")),
+            "{:?}",
+            out.lines
+        );
+        let r = &records(&out)[0];
+        assert_eq!(r["verdict"], "INCONCLUSIVE");
+        assert_eq!(r["evidence_class"], "MEASURED");
+        assert_eq!(r["measured"]["uncertainty"]["bound"], "empirical");
+        assert_eq!(r["formulas"], json!(["NUM-001", "NUM-007", "NUM-003"]));
+        assert!(r["resolve"]["fn"].as_u64().is_some_and(|n| n >= 3), "{r:#}");
+    }
+
+    // P66 MissingHash: a hole record without a geometry digest never PASSes.
+    #[test]
+    fn hole_record_without_geometry_hash_is_inconclusive_not_pass() {
+        let mut r = Record::new(
+            "k",
+            "features",
+            "0",
+            Judged::Pass,
+            scad_core::record::EvidenceClass::Bounded,
+        );
+        r.derived_from.geometry = vec![Geometry {
+            path: "part.stl".into(),
+            sha256: None,
+            repaired: false,
+        }];
+        let mut out = Vec::new();
+        let error = scad_core::record::push(&r, &mut out).unwrap_err();
+        assert!(
+            error.starts_with("INCONCLUSIVE: features:") && out.is_empty(),
+            "{error}"
+        );
+        r.verdict = Judged::Fail;
+        assert_eq!(scad_core::record::push(&r, &mut out), Ok(()));
     }
 }
