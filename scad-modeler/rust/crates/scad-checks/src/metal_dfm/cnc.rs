@@ -1,3 +1,4 @@
+use scad_core::num;
 use scad_mesh::{
     Mesh, Point,
     query::{QueryMesh, QueryPose},
@@ -7,16 +8,10 @@ use std::path::Path;
 
 fn positive(spec: &Value, key: &str, default: Option<f64>) -> Result<f64, String> {
     let value = match spec.get(key) {
-        Some(value) => value
-            .as_f64()
-            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-            .ok_or_else(|| format!("{key} is not a number"))?,
+        Some(value) => num::finite(value, key)?,
         None => default.ok_or_else(|| format!("{key} is required"))?,
     };
-    if !value.is_finite() || value <= 0.0 {
-        return Err(format!("{key} must be finite and > 0"));
-    }
-    Ok(value)
+    num::positive(value, key)
 }
 
 fn delta(a: Point, b: Point) -> Point {
@@ -41,14 +36,7 @@ pub(super) fn cross(a: Point, b: Point) -> Point {
 
 fn direction(value: &Value) -> Result<Point, String> {
     let invalid = || format!("direction {value} is not a non-zero [x, y, z]");
-    let array = value
-        .as_array()
-        .filter(|a| a.len() == 3)
-        .ok_or_else(invalid)?;
-    let mut point = [0.0; 3];
-    for (i, item) in array.iter().enumerate() {
-        point[i] = item.as_f64().ok_or_else(invalid)?;
-    }
+    let point = num::finite_array::<3>(value, "direction").map_err(|_| invalid())?;
     let length = norm(point);
     if !length.is_finite() || length == 0.0 {
         return Err(invalid());

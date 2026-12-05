@@ -1,6 +1,6 @@
 mod analytic;
 
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_geom2d::{Point as PlanePoint, Ring};
 use scad_mesh::{Containment, Mesh, Point};
 use serde_json::Value;
@@ -586,30 +586,20 @@ fn read_vec(entry: &Value, name: &str) -> Result<Point, String> {
         .and_then(Value::as_array)
         .ok_or_else(problem)?;
     let [x, y, z]: &[Value; 3] = values.as_slice().try_into().map_err(|_| problem())?;
-    let real = |value: &Value| {
-        value
-            .as_f64()
-            .or_else(|| value.as_str()?.parse().ok())
-            .filter(|x: &f64| x.is_finite())
-            .ok_or_else(problem)
-    };
+    let real = |value: &Value| num::finite(value, name).map_err(|e| format!("{}: {e}", problem()));
     Ok([real(x)?, real(y)?, real(z)?])
 }
 
+/// Defaulted read; a present but bad value is rejected earlier (`OPTIONAL_NUMBERS`, safety, reach).
 fn number(entry: &Value, key: &str, default: f64) -> f64 {
-    entry
-        .get(key)
-        .and_then(|value| value.as_f64().or_else(|| value.as_str()?.parse().ok()))
-        .filter(|value: &f64| value.is_finite())
+    num::optional(entry.get(key), key)
+        .ok()
+        .flatten()
         .unwrap_or(default)
 }
 
 fn required_number(entry: &Value, key: &str) -> Result<f64, String> {
-    let value = number(entry, key, f64::NAN);
-    value
-        .is_finite()
-        .then_some(value)
-        .ok_or_else(|| format!("missing numeric {key}"))
+    num::finite(&entry[key], key).map_err(|e| format!("missing numeric {key}: {e}"))
 }
 
 fn keys(table: &Value) -> String {
@@ -801,7 +791,10 @@ fn measure(
             start: read_vec(entry, "start")?,
             axis: unit(read_vec(entry, "axis")?)
                 .ok_or_else(|| "insert axis must be non-zero".to_owned())?,
-            from: number(entry, "insert_from", number(entry, "thread_from", 0.0)),
+            from: match num::optional(entry.get("insert_from"), "insert_from")? {
+                Some(from) => from,
+                None => num::optional(entry.get("thread_from"), "thread_from")?.unwrap_or(0.0),
+            },
             length: required_number(spec, "L")?,
             outer: required_number(spec, "D1")?,
             drill: required_number(spec, "D3")?,

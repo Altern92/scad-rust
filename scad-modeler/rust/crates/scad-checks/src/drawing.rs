@@ -8,7 +8,7 @@
 use crate::fit_limits;
 use geo::{Area, BooleanOps, Coord, LineString, MultiLineString, MultiPolygon, Polygon};
 use regex::Regex;
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict, num};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -116,10 +116,12 @@ fn bom(project: &Path, config: &Value, build: &Path) -> Outcome {
         }
         let volume = mesh.metrics().volume.abs();
         let spec = config.get("parts").and_then(|v| v.get(part));
-        let density = spec
-            .and_then(|v| v.get("density_g_cm3"))
-            .and_then(Value::as_f64)
-            .or_else(|| density_from_scad(&project.join("parts").join(format!("{part}.scad"))));
+        let density =
+            match num::optional(spec.and_then(|v| v.get("density_g_cm3")), "density_g_cm3") {
+                Ok(Some(d)) => Some(d),
+                Ok(None) => density_from_scad(&project.join("parts").join(format!("{part}.scad"))),
+                Err(e) => return usage(format!("part {part}: {e}")),
+            };
         if density.is_some_and(|d| !d.is_finite() || d < 0.0) {
             return usage(format!(
                 "part {part}: density_g_cm3 must be a non-negative number"
@@ -150,15 +152,11 @@ fn bom(project: &Path, config: &Value, build: &Path) -> Outcome {
     let mut groups = BTreeMap::<(String, String, String), Vec<String>>::new();
     if let Some(items) = fj.get("fasteners").and_then(Value::as_array) {
         for item in items {
-            let Some(d) = item.get("d").and_then(Value::as_f64) else {
-                return usage("fastener d must be numeric");
+            let size = |key: &str| num::finite(&item[key], key).and_then(|x| num::positive(x, key));
+            let (d, length) = match (size("d"), size("length")) {
+                (Ok(d), Ok(length)) => (d, length),
+                (Err(e), _) | (_, Err(e)) => return usage(format!("fastener {e}")),
             };
-            let Some(length) = item.get("length").and_then(Value::as_f64) else {
-                return usage("fastener length must be numeric");
-            };
-            if !d.is_finite() || d <= 0.0 || !length.is_finite() || length <= 0.0 {
-                return usage("fastener d and length must be positive finite numbers");
-            }
             let spec = item
                 .get("spec")
                 .and_then(Value::as_str)
@@ -209,12 +207,12 @@ fn bom(project: &Path, config: &Value, build: &Path) -> Outcome {
                 None => return usage(format!("purchased {name:?}: designation must be a string")),
             },
         };
-        let mass = spec.get("mass_g").and_then(Value::as_f64);
+        let mass = num::optional(spec.get("mass_g"), "mass_g")
+            .and_then(|m| m.map(|m| num::nonneg(m, "mass_g")).transpose());
         if q < 1
             || spec.get("qty").is_some_and(|v| v.as_u64().is_none())
             || designation.is_empty()
-            || spec.get("mass_g").is_some_and(|_| mass.is_none())
-            || mass.is_some_and(|m| !m.is_finite() || m < 0.0)
+            || mass.is_err()
         {
             return usage(format!(
                 "purchased {name:?}: give {{\"designation\": str, \"qty\": int >= 1, \"mass_g\": number >= 0 (optional)}}"
@@ -225,7 +223,9 @@ fn bom(project: &Path, config: &Value, build: &Path) -> Outcome {
             q.to_string(),
             String::new(),
             String::new(),
-            mass.map_or(String::new(), |m| format!("{m:.2}")),
+            mass.ok()
+                .flatten()
+                .map_or(String::new(), |m| format!("{m:.2}")),
             format!("purchased ({name})"),
         ]);
     }
@@ -698,14 +698,8 @@ fn dimension_labels(
                     "tolerance {key} must have [lower, upper] deviations"
                 ));
             }
-            let lo = pair[0]
-                .as_f64()
-                .filter(|x| x.is_finite())
-                .ok_or_else(|| format!("tolerance {key} lower deviation must be finite"))?;
-            let hi = pair[1]
-                .as_f64()
-                .filter(|x| x.is_finite())
-                .ok_or_else(|| format!("tolerance {key} upper deviation must be finite"))?;
+            let lo = num::finite(&pair[0], &format!("tolerance {key} lower deviation"))?;
+            let hi = num::finite(&pair[1], &format!("tolerance {key} upper deviation"))?;
             if lo > hi {
                 return Err(format!(
                     "tolerance {key}: lower deviation exceeds upper deviation"
@@ -774,11 +768,8 @@ fn check_drawing_stackup(
                     "{where_}: drawing dimension {reference} does not exist"
                 ));
             };
-            let nominal_link = link
-                .get("nominal_mm")
-                .and_then(Value::as_f64)
-                .filter(|v| v.is_finite())
-                .ok_or_else(|| format!("{where_}: nominal_mm must be numeric"))?;
+            let nominal_link = num::finite(&link["nominal_mm"], "nominal_mm")
+                .map_err(|e| format!("{where_}: {e}"))?;
             if (nominal_link - nominal).abs() > 1e-6 {
                 fails.push(format!(
                     "FAIL: {part}: {key} drawing nominal is {nominal:.3} mm, but {where_} declares {nominal_link:.3} mm -- Hint: use the same nominal value for the stack-up link and its referenced drawing dimension."
@@ -792,25 +783,13 @@ fn check_drawing_stackup(
                 return Err(format!("{where_}: give exactly one of tol_mm, dev_mm, iso"));
             }
             let pair = if let Some(v) = link.get("tol_mm") {
-                let t = v
-                    .as_f64()
-                    .filter(|x| x.is_finite())
-                    .ok_or_else(|| format!("{where_}: tol_mm must be finite"))?
+                let t = num::finite(v, "tol_mm")
+                    .map_err(|e| format!("{where_}: {e}"))?
                     .abs();
                 (-t, t)
             } else if let Some(v) = link.get("dev_mm") {
-                let a = v
-                    .as_array()
-                    .filter(|a| a.len() == 2)
-                    .ok_or_else(|| format!("{where_}: dev_mm must have two endpoints"))?;
-                let lo = a[0]
-                    .as_f64()
-                    .filter(|x| x.is_finite())
-                    .ok_or_else(|| format!("{where_}: dev_mm must be finite"))?;
-                let hi = a[1]
-                    .as_f64()
-                    .filter(|x| x.is_finite())
-                    .ok_or_else(|| format!("{where_}: dev_mm must be finite"))?;
+                let [lo, hi] =
+                    num::finite_array::<2>(v, "dev_mm").map_err(|e| format!("{where_}: {e}"))?;
                 if lo > hi {
                     return Err(format!("{where_}: dev_mm lower exceeds upper"));
                 }
@@ -1166,18 +1145,8 @@ fn feature_declarations(spec: Option<&Value>) -> Result<Vec<FeatureDecl>, String
             _ => return Err(format!("feature {name}: axis must be X, Y, or Z")),
         };
         let point = |key: &str| -> Result<[f64; 3], String> {
-            let a = f
-                .get(key)
-                .and_then(Value::as_array)
-                .filter(|a| a.len() == 3)
-                .ok_or_else(|| format!("feature {name}: {key} must be [x, y, z]"))?;
-            let mut p = [0.0; 3];
-            for i in 0..3 {
-                p[i] = a[i].as_f64().filter(|v| v.is_finite()).ok_or_else(|| {
-                    format!("feature {name}: {key} values must be finite numbers")
-                })?;
-            }
-            Ok(p)
+            num::finite_array::<3>(&f[key], key)
+                .map_err(|e| format!("feature {name}: {key} must be [x, y, z]: {e}"))
         };
         let from = point("from")?;
         let to = point("to")?;
@@ -1296,31 +1265,11 @@ fn detail_declarations(
             "side" => (1, 2),
             _ => return Err(format!("detail {letter}: view must be front, top, or side")),
         };
-        let center = d
-            .get("center")
-            .and_then(Value::as_array)
-            .filter(|a| a.len() == 2)
-            .ok_or_else(|| format!("detail {letter}: center must have two coordinates"))?;
-        let c = [
-            center[0]
-                .as_f64()
-                .filter(|x| x.is_finite())
-                .ok_or_else(|| format!("detail {letter}: center must be numeric"))?,
-            center[1]
-                .as_f64()
-                .filter(|x| x.is_finite())
-                .ok_or_else(|| format!("detail {letter}: center must be numeric"))?,
-        ];
-        let radius = d
-            .get("radius")
-            .and_then(Value::as_f64)
-            .filter(|x| x.is_finite() && *x > 0.0)
-            .ok_or_else(|| format!("detail {letter}: radius must be positive"))?;
-        let scale = d
-            .get("scale")
-            .and_then(Value::as_f64)
-            .filter(|x| x.is_finite() && *x > 0.0)
-            .ok_or_else(|| format!("detail {letter}: scale must be positive"))?;
+        let detail = |e: String| format!("detail {letter}: {e}");
+        let c = num::finite_array::<2>(&d["center"], "center").map_err(detail)?;
+        let positive = |key: &str| num::finite(&d[key], key).and_then(|x| num::positive(x, key));
+        let radius = positive("radius").map_err(detail)?;
+        let scale = positive("scale").map_err(detail)?;
         let inside = |p: [f64; 3]| (p[h] - c[0]).hypot(p[v] - c[1]) <= radius;
         let mut keys = Vec::new();
         let mut candidates = vec![
@@ -1479,11 +1428,9 @@ fn gdt_declarations(
                 "{symbol}: feature '{on}' is not a face or declared hole"
             ));
         }
-        let tol = g
-            .get("tol_mm")
-            .and_then(Value::as_f64)
-            .filter(|x| x.is_finite() && *x > 0.0)
-            .ok_or_else(|| format!("{symbol} on {on}: tol_mm must be a number > 0"))?;
+        let tol = num::finite(&g["tol_mm"], "tol_mm")
+            .and_then(|x| num::positive(x, "tol_mm"))
+            .map_err(|e| format!("{symbol} on {on}: {e}"))?;
         let ds = g
             .get("datums")
             .and_then(Value::as_array)
@@ -2611,10 +2558,7 @@ fn section_defs(
             "Z" => 2,
             _ => return Err("section axis must be X, Y, or Z".into()),
         };
-        let at = entry
-            .get("at")
-            .and_then(Value::as_f64)
-            .ok_or_else(|| format!("section {name}: at must be a number"))?;
+        let at = num::finite(&entry["at"], "at").map_err(|e| format!("section {name}: {e}"))?;
         if name.len() != 1 || !name.as_bytes()[0].is_ascii_uppercase() {
             return Err("section name must be one capital letter".into());
         }

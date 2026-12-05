@@ -55,10 +55,7 @@ fn get_str(v: &Value, key: &str) -> String {
         .unwrap_or_else(|| "None".into())
 }
 fn num(v: &Value) -> Option<f64> {
-    match v {
-        Value::Number(n) => n.as_f64(),
-        _ => None,
-    }
+    scad_core::num::finite(v, "").ok()
 }
 fn py_float(v: &Value) -> Option<f64> {
     match v {
@@ -760,7 +757,12 @@ pub fn check(project: &Path, brief: bool) -> Outcome {
         if a.len() != 2 {
             return usage(format!("{LOCK}: unreadable (invalid limit entry for {k})"));
         }
-        let v = num(&a[0]).unwrap_or(f64::NAN);
+        // A NaN locked value compares false against every change, so a loosening would pass.
+        let Some(v) = num(&a[0]) else {
+            return usage(format!(
+                "{LOCK}: unreadable (limit {k} must be a finite number)"
+            ));
+        };
         let dr = a[1].as_str().unwrap_or("").to_owned();
         locked.insert(k.clone(), (v, dr));
     }

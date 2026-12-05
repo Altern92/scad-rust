@@ -1,5 +1,5 @@
 //! Positioned fastener path, engagement, mounting, and host-hole checks.
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::boolean::intersection;
 use scad_mesh::{Containment, Mesh, Point, sampling};
 use serde_json::Value;
@@ -61,22 +61,37 @@ fn vec3(v: &Value, key: &str) -> Result<Point, String> {
     Ok(p)
 }
 fn number(v: &Value) -> Option<f64> {
-    v.as_f64().or_else(|| v.as_str()?.parse().ok())
+    num::finite(v, "").ok()
 }
+/// null keeps meaning "use the default" here, as it always has in fasteners.json.
 fn val(v: &Value, key: &str, default: f64) -> Result<f64, String> {
-    v.get(key)
-        .filter(|x| !x.is_null())
-        .and_then(number)
-        .map_or_else(
-            || {
-                if v.get(key).is_none() || v.get(key).is_some_and(Value::is_null) {
-                    Ok(default)
-                } else {
-                    Err(format!("{key} must be a number"))
-                }
-            },
-            Ok,
-        )
+    num::optional(v.get(key).filter(|x| !x.is_null()), key).map(|x| x.unwrap_or(default))
+}
+/// Readers below default a bad value with `unwrap_or`, so every number is checked here first.
+fn fastener_numbers(f: &Value) -> Result<(), String> {
+    type Range = fn(f64, &str) -> Result<f64, String>;
+    let any: Range = |x, _| Ok(x); // positions along the axis may be negative
+    let fields: [(&str, Range); 13] = [
+        ("d", num::positive),
+        ("length", num::positive),
+        ("pitch", num::positive),
+        ("head_d", num::positive),
+        ("head_h", num::nonneg), // 0 = flush head (p27_fasteners AC-7)
+        ("nut_d", num::positive),
+        ("nut_h", num::nonneg),
+        ("access_mm", num::nonneg),
+        ("position_tol", num::nonneg),
+        ("thread_from", any),
+        ("bite_from", any),
+        ("insert_from", any),
+        ("nut_at", any),
+    ];
+    for (key, range) in fields {
+        if let Some(x) = num::optional(f.get(key).filter(|x| !x.is_null()), key)? {
+            range(x, key)?;
+        }
+    }
+    Ok(())
 }
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
@@ -1128,6 +1143,13 @@ pub(crate) fn run_with_assets(
                     fasteners_path.display()
                 ));
             }
+        }
+        if let Err(error) = fastener_numbers(f) {
+            return usage(format!(
+                "bad {}: fastener {}: {error}",
+                fasteners_path.display(),
+                text(f, "name").unwrap_or("?")
+            ));
         }
         if let Err(error) = nut_dimensions(f) {
             return usage(format!("bad {}: {error}", fasteners_path.display()));

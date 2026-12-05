@@ -47,10 +47,7 @@ fn skip(message: String) -> Outcome {
     Outcome::new(Verdict::NotApplicable("none".into()), vec![message])
 }
 fn num(value: &Value) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_str()?.trim().parse().ok())
-        .filter(|v| v.is_finite())
+    scad_core::num::finite(value, "").ok()
 }
 fn vec3(value: &Value, name: &str) -> Result<Point, String> {
     let values = value
@@ -531,14 +528,14 @@ pub(crate) fn run_with_assets(
             )],
         );
     }
-    if !options.tolerance.is_finite()
-        || !options.measurement_tolerance.is_finite()
-        || !options.near_distance.is_finite()
-        || !options.minimum_area.is_finite()
-        || options.tolerance < 0.0
-        || options.measurement_tolerance < 0.0
-        || options.near_distance < 0.0
-        || options.minimum_area < 0.0
+    if [
+        options.tolerance,
+        options.measurement_tolerance,
+        options.near_distance,
+        options.minimum_area,
+    ]
+    .iter()
+    .any(|v| scad_core::num::nonneg(*v, "").is_err())
     {
         return usage(
             "fit tolerances and proximity thresholds must be finite and nonnegative".into(),

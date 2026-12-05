@@ -3,7 +3,7 @@
 //! The implementation intentionally owns no CLI parsing. `scad-check` calls
 //! [`run`] and maps its [`Outcome`] through [`EXIT_MAP`].
 
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
     Mesh, boolean,
     query::{QueryMesh, QueryPose, contact, distance, intersects},
@@ -63,38 +63,53 @@ fn number(v: Option<&Value>, default: f64) -> f64 {
 }
 /// A numeric field of the wrong JSON type is a usage error, not a silent default (absent is fine).
 fn typed_fields(contacts: &[Value], motions: &[Value]) -> Result<(), String> {
-    fn num(owner: &str, v: &Value, key: &str) -> Result<(), String> {
-        match v.get(key) {
-            None => Ok(()),
-            Some(x) if x.is_number() => Ok(()),
-            Some(x) => Err(format!(
-                "ERROR: {owner}: \"{key}\" must be a number (got {x})"
-            )),
+    type Range = fn(f64, &str) -> Result<f64, String>;
+    // Signed fields (offsets, directions, ratios, angles that may be negative) take any finite value.
+    let any: Range = |x, _| Ok(x);
+    let field = |owner: &str, v: &Value, key: &str, range: Range| {
+        let quoted = format!("\"{key}\"");
+        num::optional(v.get(key), &quoted)
+            .and_then(|x| x.map(|x| range(x, &quoted)).transpose())
+            .map(drop)
+            .map_err(|e| format!("ERROR: {owner}: {e}"))
+    };
+    let list = |owner: &str, v: &Value, key: &str, len: usize| {
+        let Some(x) = v.get(key) else {
+            return Ok(());
+        };
+        let quoted = format!("\"{key}\"");
+        match len {
+            2 => num::finite_array::<2>(x, &quoted).map(drop),
+            _ => num::finite_array::<3>(x, &quoted).map(drop),
         }
-    }
-    fn nums(owner: &str, v: &Value, key: &str, len: usize) -> Result<(), String> {
-        match v.get(key) {
-            None => Ok(()),
-            Some(Value::Array(a)) if a.len() == len && a.iter().all(Value::is_number) => Ok(()),
-            Some(x) => Err(format!(
-                "ERROR: {owner}: \"{key}\" must be a list of {len} numbers (got {x})"
-            )),
-        }
-    }
+        .map_err(|e| format!("ERROR: {owner}: {e}"))
+    };
     for c in contacts {
-        num(
-            &format!("contact {}", c.get("pair").unwrap_or(&Value::Null)),
-            c,
-            "min_clearance_mm",
-        )?;
+        let owner = format!("contact {}", c.get("pair").unwrap_or(&Value::Null));
+        field(&owner, c, "min_clearance_mm", num::nonneg)?;
+        field(&owner, c, "min_face_overlap_mm", num::nonneg)?;
+        field(&owner, c, "module", num::positive)?;
+        field(&owner, c, "worm_diam", num::positive)?;
+        field(&owner, c, "pressure_angle", |x, k| {
+            num::in_range(x, k, 0.0, 90.0)
+        })?;
+        field(&owner, c, "helical", any)?;
+        field(&owner, c, "shaft_angle", any)?;
+        list(&owner, c, "expected_interference_mm", 2)?;
+        match c.get("profile_shift") {
+            Some(Value::Array(_)) => list(&owner, c, "profile_shift", 2)?,
+            None | Some(Value::Null) => {}
+            Some(Value::String(s)) if s == "auto" => {}
+            _ => field(&owner, c, "profile_shift", any)?,
+        }
     }
     for (i, m) in motions.iter().enumerate() {
         let owner = format!("motion '{}'", string(m.get("id"), &format!("#{i}")));
-        num(&owner, m, "min_clearance_mm")?;
-        num(&owner, m, "step_deg")?;
-        nums(&owner, m, "range_deg", 2)?;
+        field(&owner, m, "min_clearance_mm", num::nonneg)?;
+        field(&owner, m, "step_deg", any)?; // range checked where the sweep starts (also --step-deg)
+        list(&owner, m, "range_deg", 2)?;
         if let Some(stops) = m.get("stops") {
-            num(&owner, stops, "within_deg")?;
+            field(&owner, stops, "within_deg", num::nonneg)?;
         }
         for d in m
             .get("drivers")
@@ -103,10 +118,10 @@ fn typed_fields(contacts: &[Value], motions: &[Value]) -> Result<(), String> {
             .flatten()
         {
             let owner = format!("{owner} driver '{}'", string(d.get("part"), "?"));
-            num(&owner, d, "teeth")?;
-            num(&owner, d, "ratio")?;
-            nums(&owner, d, "axis", 3)?;
-            nums(&owner, d, "origin", 3)?;
+            field(&owner, d, "teeth", num::nonneg)?;
+            field(&owner, d, "ratio", any)?;
+            list(&owner, d, "axis", 3)?;
+            list(&owner, d, "origin", 3)?;
         }
     }
     Ok(())

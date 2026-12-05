@@ -1,3 +1,4 @@
+use scad_core::num;
 use scad_mesh::{
     Mesh, Point,
     query::{QueryMesh, QueryPose},
@@ -7,34 +8,11 @@ use std::path::Path;
 
 fn number(spec: &Value, key: &str) -> Result<f64, String> {
     let value = spec.get(key).ok_or_else(|| format!("{key} is required"))?;
-    let parsed = value
-        .as_f64()
-        .or_else(|| value.as_str().and_then(|text| text.parse::<f64>().ok()))
-        .ok_or_else(|| format!("{key} is not a number"))?;
-    if !parsed.is_finite() {
-        return Err(format!("{key} is not a finite number"));
-    }
-    if parsed <= 0.0 {
-        return Err(format!("{key} must be > 0"));
-    }
-    Ok(parsed)
+    num::finite(value, key).and_then(|x| num::positive(x, key))
 }
 
 fn point(spec: &Value, key: &str) -> Result<Point, String> {
-    let values = spec
-        .get(key)
-        .and_then(Value::as_array)
-        .filter(|values| values.len() == 3)
-        .ok_or_else(|| format!("{key} must be a three-number vector"))?;
-    let mut result = [0.0; 3];
-    for (index, value) in values.iter().enumerate() {
-        result[index] = value
-            .as_f64()
-            .or_else(|| value.as_str().and_then(|text| text.parse::<f64>().ok()))
-            .filter(|number| number.is_finite())
-            .ok_or_else(|| format!("{key} must contain finite numbers"))?;
-    }
-    Ok(result)
+    num::finite_array::<3>(&spec[key], key)
 }
 
 fn cross(a: Point, b: Point) -> Point {

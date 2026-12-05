@@ -1,4 +1,4 @@
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
     Mesh, Point,
     query::{QueryMesh, QueryPose},
@@ -71,30 +71,15 @@ fn usage(message: String) -> Outcome {
 }
 
 fn vec3(v: &Value, what: &str) -> Result<V, String> {
-    let a = v
-        .as_array()
-        .ok_or_else(|| format!("{what} must be [x, y, z]"))?;
-    if a.len() != 3 {
-        return Err(format!("{what} must be [x, y, z]"));
-    }
-    let mut p = [0.0; 3];
-    for (i, x) in a.iter().enumerate() {
-        p[i] = x
-            .as_f64()
-            .ok_or_else(|| format!("{what} must be [x, y, z]"))?;
-        if !p[i].is_finite() {
-            return Err(format!("{what} must be [x, y, z]"));
-        }
-    }
-    Ok(V(p))
+    num::finite_array::<3>(v, what)
+        .map(V)
+        .map_err(|e| format!("{what} must be [x, y, z]: {e}"))
 }
 fn number(rel: &Value, key: &str, default: f64) -> Result<f64, String> {
+    // Every number read here is a tolerance: finite and >= 0.
     match rel.get(key) {
         None => Ok(default),
-        Some(v) => v
-            .as_f64()
-            .filter(|n| n.is_finite())
-            .ok_or_else(|| format!("{key} must be a finite number")),
+        Some(v) => num::finite(v, key).and_then(|x| num::nonneg(x, key)),
     }
 }
 fn parse_parts(rel: &Value) -> Result<[String; 2], String> {
@@ -543,7 +528,7 @@ fn check(
     let ma = mesh(&parts[0], pos, paths, cache)?;
     let mb = mesh(&parts[1], pos, paths, cache)?;
     let tag = format!("{typ} {} ~ {}", parts[0], parts[1]);
-    let adeg = number(rel, "angle_deg", 0.5)?;
+    let adeg = num::in_range(number(rel, "angle_deg", 0.5)?, "angle_deg", 0.0, 90.0)?;
     if ["coplanar", "parallel", "perpendicular"].contains(&typ) {
         let ns = rel.get("normals");
         if typ == "coplanar"

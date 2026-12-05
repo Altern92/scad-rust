@@ -1,5 +1,5 @@
 use regex::Regex;
-use scad_core::{Outcome, Verdict};
+use scad_core::{Outcome, Verdict, num};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -29,6 +29,25 @@ fn load_spec(dir: &Path) -> Result<Map<String, Value>, String> {
         .and_then(Value::as_object)
         .filter(|p| !p.is_empty());
     parts.cloned().ok_or_else(|| format!("{SPEC} needs {{\"parts\": {{\"<part>\": {{\"bbox\": [x, y, z], \"through_holes\": N}}}}}}"))
+}
+
+/// Approved numbers: bbox is three positive sizes, through_holes a whole count (no silent 0).
+fn spec_numbers(parts: &Map<String, Value>) -> Result<(), String> {
+    for (name, want) in parts {
+        if let Some(bbox) = want.get("bbox") {
+            for size in num::finite_array::<3>(bbox, "bbox").map_err(|e| format!("{name}: {e}"))? {
+                num::positive(size, "bbox").map_err(|e| format!("{name}: {e}"))?;
+            }
+        }
+        if let Some(holes) = want.get("through_holes")
+            && holes.as_u64().is_none()
+        {
+            return Err(format!(
+                "{name}: through_holes must be a whole number >= 0 (got {holes})"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn fmt(value: &Value) -> String {
@@ -122,6 +141,10 @@ fn check(dir: &Path) -> Outcome {
             );
         }
     };
+    if let Err(e) = spec_numbers(&parts) {
+        return Outcome::new(Verdict::Usage("spec".into()), vec![])
+            .with_stderr(vec![format!("ERROR: {SPEC}: {e}")]);
+    }
     if !lock_path.is_file() {
         return Outcome::new(
             Verdict::Fail,
@@ -235,10 +258,7 @@ fn check(dir: &Path) -> Outcome {
                 .captures(&src)
                 .and_then(|c| c.get(1))
                 .and_then(|m| m.as_str().parse::<i64>().ok());
-            let expected = want_holes
-                .as_i64()
-                .or_else(|| want_holes.as_f64().map(|f| f as i64))
-                .unwrap_or(0);
+            let expected = want_holes.as_i64().unwrap_or(0); // validated by spec_numbers
             if got != Some(expected) {
                 errors.push(format!(
                     "{name}: EXPECTED_THROUGH_HOLES is {}, approved {}",
@@ -299,6 +319,10 @@ pub fn emit(dir: &Path) -> Outcome {
                 .with_stderr(vec![format!("ERROR: {e}")]);
         }
     };
+    if let Err(e) = spec_numbers(&parts) {
+        return Outcome::new(Verdict::Usage("spec".into()), vec![])
+            .with_stderr(vec![format!("ERROR: {SPEC}: {e}")]);
+    }
     let mut lines = Vec::new();
     for (name, want) in parts {
         lines.push(format!("parts/{name}.scad:"));
@@ -309,10 +333,7 @@ pub fn emit(dir: &Path) -> Outcome {
             ));
         }
         if let Some(holes) = want.get("through_holes") {
-            let n = holes
-                .as_i64()
-                .or_else(|| holes.as_f64().map(|f| f as i64))
-                .unwrap_or(0);
+            let n = holes.as_i64().unwrap_or(0); // validated by spec_numbers
             lines.push(format!("// EXPECTED_THROUGH_HOLES: {n}"));
         }
     }
@@ -329,7 +350,7 @@ pub fn approve(dir: &Path, quote: Option<&str>) -> Outcome {
                 .display()
         )]);
     }
-    if let Err(e) = load_spec(dir) {
+    if let Err(e) = load_spec(dir).and_then(|parts| spec_numbers(&parts)) {
         return Outcome::new(Verdict::Usage("spec".into()), vec![])
             .with_stderr(vec![format!("ERROR: {e}")]);
     }

@@ -1,4 +1,4 @@
-use scad_core::{Outcome, Verdict};
+use scad_core::{Outcome, Verdict, num};
 use scad_mesh::{
     Mesh, Point,
     query::{QueryMesh, QueryPose, intersects},
@@ -214,24 +214,9 @@ impl Exceptions {
                 .and_then(|values| <&[Value; 2]>::try_from(values.as_slice()).ok())
                 .ok_or("press_fit pair must contain two part names")?;
             let [a, b] = [part_name(&pair[0])?, part_name(&pair[1])?];
-            let direction = entry
-                .get("direction")
-                .ok_or("'direction'")?
-                .as_array()
-                .and_then(|values| <&[Value; 3]>::try_from(values.as_slice()).ok())
-                .ok_or("press_fit direction must contain three coordinates")?;
-            let direction = normalize([
-                direction[0]
-                    .as_f64()
-                    .ok_or("press_fit direction must be numeric")?,
-                direction[1]
-                    .as_f64()
-                    .ok_or("press_fit direction must be numeric")?,
-                direction[2]
-                    .as_f64()
-                    .ok_or("press_fit direction must be numeric")?,
-            ])
-            .unwrap_or_default();
+            let direction = entry.get("direction").ok_or("'direction'")?;
+            let direction = normalize(num::finite_array::<3>(direction, "press_fit direction")?)
+                .unwrap_or_default();
             result
                 .press_fit
                 .entry(a.clone())

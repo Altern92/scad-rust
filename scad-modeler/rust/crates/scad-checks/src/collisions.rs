@@ -1,4 +1,4 @@
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
     Mesh, boolean,
     query::{QueryMesh, QueryPose, contact, distance},
@@ -110,6 +110,7 @@ fn load_contacts(path: &Path) -> Result<Vec<Value>, String> {
                 "ERROR: contact entry missing a 2-element 'pair': {entry}"
             ));
         }
+        contact_numbers(entry).map_err(|e| format!("ERROR: contact {}: {e}", entry["pair"]))?;
         if entry.get("expected_interference_mm").is_some() {
             let derivation = entry.get("derivation").and_then(Value::as_str);
             if derivation.is_none_or(str::is_empty) {
@@ -159,6 +160,27 @@ fn value_string(value: &Value) -> String {
         Value::String(text) => text.clone(),
         _ => value.to_string(),
     }
+}
+
+/// A malformed range or box would silently default to 0 or be skipped, so reject it at load.
+fn contact_numbers(entry: &Value) -> Result<(), String> {
+    if let Some(v) = entry.get("expected_interference_mm") {
+        for depth in num::finite_array::<2>(v, "expected_interference_mm")? {
+            num::nonneg(depth, "expected_interference_mm")?;
+        }
+    }
+    if let Some(v) = entry.get("expected_bounds") {
+        value_bounds_checked(v, "expected_bounds")?;
+    }
+    if let Some(v) = entry.get("forbidden_regions") {
+        let regions = v
+            .as_array()
+            .ok_or("forbidden_regions must be a list of boxes")?;
+        for region in regions {
+            value_bounds_checked(region, "forbidden_regions")?;
+        }
+    }
+    Ok(())
 }
 
 fn range(decl: &Value) -> (f64, f64) {
@@ -422,21 +444,18 @@ fn intersects(left: [[f64; 3]; 2], right: [[f64; 3]; 2]) -> bool {
 }
 
 fn value_bounds(value: &Value) -> Option<[[f64; 3]; 2]> {
-    let rows = value.as_array()?;
-    if rows.len() != 2 {
-        return None;
-    }
-    let mut result = [[0.0; 3]; 2];
-    for row in 0..2 {
-        let values = rows[row].as_array()?;
-        if values.len() != 3 {
-            return None;
-        }
-        for axis in 0..3 {
-            result[row][axis] = values[axis].as_f64()?;
-        }
-    }
-    Some(result)
+    value_bounds_checked(value, "box").ok()
+}
+
+fn value_bounds_checked(value: &Value, field: &str) -> Result<[[f64; 3]; 2], String> {
+    let rows = value
+        .as_array()
+        .filter(|rows| rows.len() == 2)
+        .ok_or_else(|| format!("{field} must be [[x, y, z], [x, y, z]] (got {value})"))?;
+    Ok([
+        num::finite_array::<3>(&rows[0], field)?,
+        num::finite_array::<3>(&rows[1], field)?,
+    ])
 }
 
 fn make_label(a: &Path, b: &Path) -> String {
@@ -746,7 +765,7 @@ pub(crate) fn run_with_assets(
     // NaN makes `distance < min_clearance` false and silently skips the clearance check.
     if [min_clearance, touch_tolerance, near_miss_tolerance]
         .iter()
-        .any(|v| !v.is_finite() || *v < 0.0)
+        .any(|v| num::nonneg(*v, "").is_err())
     {
         return usage(
             "error: --min-clearance, --touch-tolerance and --near-miss-tolerance must be finite and nonnegative"

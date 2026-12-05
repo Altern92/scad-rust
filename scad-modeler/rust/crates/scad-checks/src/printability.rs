@@ -1,5 +1,5 @@
 use rayon::prelude::*;
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
     Containment, Mesh, Point,
     query::{QueryMesh, QueryPose},
@@ -1020,10 +1020,10 @@ pub(crate) fn run_with_assets(
     }
     if options
         .inplace_gap
-        .is_some_and(|value| !value.is_finite() || value < 0.0)
+        .is_some_and(|value| num::nonneg(value, "").is_err())
         || options
             .max_thick
-            .is_some_and(|value| !value.is_finite() || value <= 0.0)
+            .is_some_and(|value| num::positive(value, "").is_err())
     {
         return usage("error: --inplace-gap must be finite and nonnegative; --max-thick must be finite and positive".into());
     }
@@ -1032,27 +1032,27 @@ pub(crate) fn run_with_assets(
         return usage("error: --build-axis must be a nonzero finite vector".into());
     }
     let layer = options.layer.unwrap_or(0.2);
-    if !layer.is_finite() || layer < 0.01 {
+    if num::in_range(layer, "", 0.01, f64::MAX).is_err() {
         return usage("error: --layer must be finite and at least 0.01 mm".into());
     }
     // A NaN threshold makes every `<` comparison false and silently passes the check.
-    if !(0.0..=90.0).contains(&overhang_deg) {
+    if num::in_range(overhang_deg, "", 0.0, 90.0).is_err() {
         return usage(
             "error: --overhang-deg must be between 0 and 90 (90 turns the check off)".into(),
         );
     }
-    if !nozzle.is_finite() || nozzle <= 0.0 {
+    if num::positive(nozzle, "").is_err() {
         return usage("error: --nozzle-d must be finite and positive".into());
     }
-    if min_wall.is_some_and(|value| !value.is_finite() || value < 0.0) {
+    if min_wall.is_some_and(|value| num::nonneg(value, "").is_err()) {
         return usage("error: --min-wall must be finite and nonnegative".into());
     }
-    if !baseplate_eps.is_finite() || baseplate_eps < 0.0 {
+    if num::nonneg(baseplate_eps, "").is_err() {
         return usage("error: --baseplate-eps must be finite and nonnegative".into());
     }
     if options
         .bed
-        .is_some_and(|bed| bed.iter().any(|v| !v.is_finite() || *v <= 0.0))
+        .is_some_and(|bed| bed.iter().any(|v| num::positive(*v, "").is_err()))
     {
         return usage("error: --bed values must be finite and positive".into());
     }

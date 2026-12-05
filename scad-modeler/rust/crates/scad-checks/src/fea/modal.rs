@@ -4,6 +4,7 @@ use super::{
     mesh::{self, Refinement},
     solve,
 };
+use scad_core::num;
 use scad_mesh::Point;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -362,27 +363,19 @@ pub(crate) fn solve_level(
     }
     let refinement = refine
         .map(|value| {
-            let center = value
-                .get("center")
-                .and_then(Value::as_array)
-                .filter(|v| v.len() == 3)
-                .and_then(|v| Some([v[0].as_f64()?, v[1].as_f64()?, v[2].as_f64()?]))
-                .filter(|v| v.iter().all(|x| x.is_finite()))
-                .ok_or("refine.center needs finite [x, y, z]")?;
-            let radius = value
-                .get("radius")
-                .and_then(Value::as_f64)
-                .filter(|x| x.is_finite() && *x > 0.0)
-                .ok_or("refine.radius must be positive")?;
+            let center = num::finite_array::<3>(&value["center"], "refine.center")?;
+            let radius = num::finite(&value["radius"], "refine.radius")
+                .and_then(|x| num::positive(x, "refine.radius"))?;
             let levels = value
                 .get("h_mm")
                 .and_then(Value::as_array)
                 .ok_or("refine.h_mm needs one size per level")?;
             let refine_step = levels
                 .get(level_index)
-                .and_then(Value::as_f64)
-                .filter(|x| x.is_finite() && *x > 0.0)
-                .ok_or("refine.h_mm values must be positive")?;
+                .ok_or("refine.h_mm needs one size per level")
+                .map_err(String::from)
+                .and_then(|x| num::finite(x, "refine.h_mm"))
+                .and_then(|x| num::positive(x, "refine.h_mm"))?;
             Ok::<_, String>(Refinement {
                 center,
                 radius,

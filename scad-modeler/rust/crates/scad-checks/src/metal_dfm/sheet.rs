@@ -11,21 +11,14 @@ const RELIEF_CLEAR_MM: f64 = 0.5;
 const K_MAX: f64 = 0.5;
 
 fn scalar(value: &Value) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_str()?.parse().ok())
-        .filter(|number| number.is_finite())
+    scad_core::num::finite(value, "").ok()
 }
 
 fn num(value: &Value, key: &str, default: Option<f64>) -> Result<f64, String> {
     let Some(value) = value.get(key) else {
         return default.ok_or_else(|| format!("{key} is required"));
     };
-    let number = scalar(value).ok_or_else(|| format!("{key} is not a number"))?;
-    if number <= 0.0 {
-        return Err(format!("{key} must be > 0"));
-    }
-    Ok(number)
+    scad_core::num::finite(value, key).and_then(|x| scad_core::num::positive(x, key))
 }
 
 fn g(value: f64) -> String {

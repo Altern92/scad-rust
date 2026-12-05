@@ -26,7 +26,7 @@ struct Attachment {
 }
 
 fn number(value: &Value) -> Option<f64> {
-    value.as_f64().or_else(|| value.as_str()?.parse().ok())
+    scad_core::num::finite(value, "").ok()
 }
 
 fn parse_point(value: &Value) -> Option<Point> {
@@ -103,14 +103,14 @@ fn read_attachments(path: &Path) -> Result<Vec<Attachment>, String> {
                 .and_then(Value::as_str)
                 .unwrap_or("attachment")
                 .to_owned();
-            let min_material = fields
-                .get("min_material_mm")
-                .and_then(number)
-                .filter(|value| *value != 0.0);
-            let tolerance = fields
-                .get("tol_mm")
-                .and_then(number)
-                .filter(|value| value.is_finite() && *value != 0.0)
+            let size = |key: &str| {
+                scad_core::num::optional(fields.get(key), key)
+                    .and_then(|x| x.map(|x| scad_core::num::nonneg(x, key)).transpose())
+                    .map_err(|e| format!("ERROR: entry {idx} ({name}): {e}"))
+            };
+            let min_material = size("min_material_mm")?.filter(|value| *value != 0.0);
+            let tolerance = size("tol_mm")?
+                .filter(|value| *value != 0.0)
                 .unwrap_or_else(|| min_material.unwrap_or(0.0).max(5.0));
             Ok(Attachment {
                 name,
