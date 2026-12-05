@@ -2,9 +2,10 @@
 //! with all keys, and the named reference and negative tests exist in the workspace.
 use std::path::{Path, PathBuf};
 
-const KEYS: [&str; 7] = [
+const KEYS: [&str; 8] = [
     "equation",
     "source",
+    "source_status",
     "assumptions",
     "validity",
     "units",
@@ -65,6 +66,15 @@ fn problems(ids: &[String], formulas: &Path, sources: &[String]) -> Vec<String> 
                 Some(_) => {}
             }
         }
+        match value(&text, "source_status").map(|v| v.trim_matches('"')) {
+            Some("verified") => {
+                if matches!(value(&text, "source_url"), None | Some("" | "\"\"")) {
+                    found.push(format!("{id}: source_status verified needs a source_url"));
+                }
+            }
+            Some("secondary" | "not found") | None => {}
+            Some(other) => found.push(format!("{id}: unknown source_status {other}")),
+        }
         if value(&text, "id").map(|v| v.trim_matches('"')) != Some(id.as_str()) {
             found.push(format!("{id}: id key does not match the file name"));
         }
@@ -96,7 +106,7 @@ fn every_registered_formula_has_a_complete_entry_and_existing_tests() {
 fn registry_gate_names_the_id_of_a_missing_file_or_a_missing_source() {
     let dir = std::env::temp_dir().join(format!("formula-reg-{}", scad_core::unique_suffix()));
     std::fs::create_dir_all(&dir).unwrap_or_default();
-    let entry = "id = \"X-002\"\nequation = \"a\"\nassumptions = [\"b\"]\nvalidity = \"c\"\nunits = \"d\"\nreference_test = \"ref_t\"\nnegative_test = \"neg_t\"\n";
+    let entry = "id = \"X-002\"\nequation = \"a\"\nsource_status = \"not found\"\nassumptions = [\"b\"]\nvalidity = \"c\"\nunits = \"d\"\nreference_test = \"ref_t\"\nnegative_test = \"neg_t\"\n";
     std::fs::write(dir.join("X-002.toml"), entry).unwrap_or_default();
     let sources = vec!["#[test]\nfn ref_t() {}\n#[test]\nfn neg_t() {}".to_owned()];
     let found = problems(&["X-001".into(), "X-002".into()], &dir, &sources);
@@ -104,5 +114,38 @@ fn registry_gate_names_the_id_of_a_missing_file_or_a_missing_source() {
     assert_eq!(
         found,
         ["X-001: no formulas/X-001.toml", "X-002: missing source"]
+    );
+}
+
+#[test]
+fn registry_gate_rejects_a_verified_source_without_url_or_an_unknown_status() {
+    let dir = std::env::temp_dir().join(format!("formula-src-{}", scad_core::unique_suffix()));
+    std::fs::create_dir_all(&dir).unwrap_or_default();
+    let base = "equation = \"a\"\nsource = \"s\"\nassumptions = [\"b\"]\nvalidity = \"c\"\nunits = \"d\"\nreference_test = \"ref_t\"\nnegative_test = \"neg_t\"\n";
+    let entries = [
+        ("Y-001", "source_status = \"verified\"\n"),
+        ("Y-002", "source_status = \"verified\"\nsource_url = \"\"\n"),
+        ("Y-003", "source_status = \"maybe\"\n"),
+        (
+            "Y-004",
+            "source_status = \"verified\"\nsource_url = \"https://example.org\"\n",
+        ),
+        ("Y-005", "source_status = \"secondary\"\n"),
+    ];
+    for (id, extra) in entries {
+        let text = format!("id = \"{id}\"\n{base}{extra}");
+        std::fs::write(dir.join(format!("{id}.toml")), text).unwrap_or_default();
+    }
+    let ids: Vec<String> = entries.iter().map(|(id, _)| (*id).to_owned()).collect();
+    let sources = vec!["#[test]\nfn ref_t() {}\n#[test]\nfn neg_t() {}".to_owned()];
+    let found = problems(&ids, &dir, &sources);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        found,
+        [
+            "Y-001: source_status verified needs a source_url",
+            "Y-002: source_status verified needs a source_url",
+            "Y-003: unknown source_status maybe",
+        ]
     );
 }

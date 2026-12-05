@@ -1,7 +1,9 @@
 # Deflection of a rectangular cantilever snap-fit. Copied from docs/formulas.md; not frozen.
 id = "SNAP-001"
 equation = "delta = 4 F L^3 / (E b h^3); code solves it for F = b h^2 E eps / (6 L) with eps from SNAP-002"
-source = "docs/formulas.md F11 SNAP-001; the strength_snap_column fixture comment cites Bayer 'Snap-Fit Joints for Plastics', edition not verified"
+source = "Bayer MaterialScience LLC, 'Snap-Fit Joints for Plastics - A Design Guide' (undated; PDF metadata 2005-11), Table 1 'Equations for dimensioning cantilevers', p. 9 of 26, design 1 (constant section), shape A (rectangle): y = 0.67 eps l^2 / h and P = (b h^2 / 6) E_s eps / l, E_s = secant modulus. Recomputed: eliminating eps with eps = 3 h y / (2 l^2) gives y = 4 P l^3 / (E_s b h^3) and the code's P = b h^2 E eps / (6 L). The code takes E from E_mpa; Bayer asks for the secant modulus at the strain. URL is a copy hosted by an MIT course page"
+source_status = "verified"
+source_url = "https://fab.cba.mit.edu/classes/S62.12/people/vernelle.noel/Plastic_Snap_fit_design.pdf"
 assumptions = ["small deformations, constant-section cantilever (docs/formulas.md SNAP-001/002)"]
 validity = "length, thickness, width, deflection, E > 0; large deformations may need a nonlinear model"
 units = "F in N; L, b, h, delta in mm; E in MPa"

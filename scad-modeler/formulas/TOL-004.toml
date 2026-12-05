@@ -1,7 +1,9 @@
 # Nominal diametral clearance. Copied from docs/formulas.md; not frozen.
 id = "TOL-004"
 equation = "C = D - d"
-source = "ISO 286, as cited in docs/formulas.md F07 TOL-004; edition and clause not verified"
+source = "IS 919 (Part 1):1993 ISO Systems of Limits and Fits, Part 1, which its foreword states is identical with ISO 286-1:1988, clause 4.8: clearance = positive difference between the sizes of hole and shaft before assembly; clause 4.9: interference = the negative difference, so C = D - d with sign. The current edition ISO 286-1:2010 (+ Cor 1:2013, which renames basic size to nominal size and upper deviation to upper limit deviation) was not viewable: ISO OBP returned 403 and the EVS preview needs a CAPTCHA"
+source_status = "verified"
+source_url = "https://archive.org/details/gov.in.is.919.1.1993"
 assumptions = ["ideal cylindrical surfaces, form errors ignored (docs/formulas.md TOL-001-008 example)", "D and d are the measured section diameters (median of 24 rays) of the hole and peg meshes"]
 validity = "round hole and peg measured along a common axis"
 units = "mm"

@@ -1,7 +1,9 @@
 # Shaft torsional stress. Copied from docs/formulas.md; not frozen.
 id = "BEAM-012"
 equation = "tau_max = T r / J; code: hollow round shaft tau = 16 T D / (pi (D^4 - d^4))"
-source = "docs/formulas.md F11 BEAM-012 (area source: MIT OpenCourseWare 2.001 / 16.001, textbook (general mechanics)); the strength_shaft_spring fixture comment cites Shigley and Wikipedia 'Torsion (mechanics)', edition not verified"
+source = "MIT OCW 16.001 Unified Engineering: Materials and Structures, Fall 2021 (R. Radovitzky), 'Lecture: Torsion' PDF, slide 17/19 eq. (14) tau = T r / J and slide 18/19 tube J = pi (R_o^4 - R_i^4) / 2 (seen 2026-12-05). Recomputed: R_o = D/2, R_i = d/2 gives J = pi (D^4 - d^4) / 32, and tau at r = D/2 is 16 T D / (pi (D^4 - d^4)), the code's form. The fixture's Shigley and Wikipedia citations were not checked"
+source_status = "verified"
+source_url = "https://ocw.mit.edu/courses/16-001-unified-engineering-materials-and-structures-fall-2021/mit16_001_f21_lec30lec31lec32.pdf"
 assumptions = ["round solid or hollow section (code: od_mm, id_mm)"]
 validity = "0 <= d < D; torque judged by magnitude"
 units = "T in N mm; D, d in mm; tau in MPa"

@@ -1,7 +1,9 @@
 # Minimum segment count for a radial error budget. Copied from docs/formulas.md; not frozen.
 id = "NUM-003"
 equation = "n_min = max(3, ceil(pi / arccos(1 - eps / R)))"
-source = "docs/formulas.md F03 NUM-003; the catalog gives no primary source: primary source not verified"
+source = "Inverse of NUM-001: MathWorld 'Sagitta' eq. (11) h = 2 R sin^2(pi / (2n)) = R (1 - cos(pi / n)) is the primary statement; solving h <= eps for n gives n >= pi / arccos(1 - eps / R). The source does not print the inverse; it was derived and recomputed here (R = 25, eps = 0.010 gives ceil(111.4) = 112)"
+source_status = "verified"
+source_url = "https://mathworld.wolfram.com/Sagitta.html"
 assumptions = ["idealized regular polygon (docs/formulas.md NUM-003)"]
 validity = "R > 0, 0 < eps < R; the code clamps n to 3..512"
 units = "R, eps in mm; n dimensionless"
