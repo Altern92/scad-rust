@@ -76,6 +76,27 @@ concrete, finishable work up to v1.2; the longer direction (v1.3+, ideas, entry 
 - [x] **Rust benchmark** — rerun the planted-defect benchmark (35 defects, 9 clean controls) on Rust. Ported to `bench/pipeline_bench.sh` (no Python): **35/35 recall, 0/9 false alarms, 48 s** (`bench/RESULTS_2026-12-04.md`); the unchanged reference cases gave the same 33/35 and 9/9 on Python (626 s) and Rust (49 s).
 - [x] Release `v1.0.0` (2026-12-04).
 
+## Work bundles (2026-12-05)
+
+Open items are implemented in bundles: one branch, one PR and one CI run per bundle, one commit and one test per item
+inside it. Items that change a FAIL into a PASS still get a regression test that fails on the old code. Each item
+below carries its bundle letter.
+
+| Bundle | Items | Why together | Order |
+| --- | --- | --- | --- |
+| **A** verifier tests | H5, H4, benchmark grows, R2 residual/rest | tests and `bench/` cases only; code changes only for bugs they find | now |
+| **B** cache attacks | H3 | render/verdict cache code | now, parallel to A |
+| **C** small checker fixes | P79, P82, P83 | small, independent | now, parallel to A |
+| **D** engineering core | P65, units and frames in types | units go in checker by checker while P65 touches them | after A–C; first in v1.1 |
+| **E** evidence and output | P64, P66 + evidence classes, formula registry, result schema, stable CLI/API (v1.2) | the result schema is the JSON form of the Validation Record v2 | after D |
+| **F** requirements and gates | project tests, coverage matrix, P76, release gate | one chain over the same requirement records | after E |
+| **G** agent interface | MCP, parametric diagnostics, P68 | agent-facing; uses the E schema | after E, parallel to F |
+| **H** reference cases | reference projects, external benchmark subset | same `bench/` layout | after A |
+| **I** incremental validation | geometric diff + dependency graph | large and self-contained | v1.2 |
+| **J** independent validator | sandboxed validator and receipts | security boundary | v1.2 |
+
+R10 and R12 stay separate (measurement, throwaway spike).
+
 ## 3. v1.0.x — make the existing verdicts hard to fool
 
 Gate to leave v1.0.x: the "hardening" items below are closed and the planted-defect benchmark catches every planted
@@ -113,25 +134,27 @@ defect with no false alarm on the clean controls.
   outside that layer; the leftover metal fields (`kd`, `tau_*`, `load_min_N`, `reliability`) are covered; one fixture
   per reader feeds `NaN`, `inf`, a wrong JSON type and an out-of-range value and gets exit 4, and a valid negative
   offset still passes.
-- [ ] **H2 Property and fuzz tests** — `proptest` (stable Rust) on the parsers and the geometry entry points
+- [x] **H2 Property and fuzz tests** (PR #21, 2026-12-05: proptest on STL, `limits.lock`, `joints.json`, motion sweep;
+  found and fixed a false PASS on an overflowing driver pose; `cargo-fuzz` left as an optional local job) — `proptest` (stable Rust) on the parsers and the geometry entry points
   (STL reader, `limits.lock`, `joints.json`, motion paths): no panic, no exit 1, no PASS on non-finite input.
   `cargo-fuzz` needs nightly, so it runs as an optional local or scheduled job, not in the merge gate.
-- [ ] **H5 Metamorphic tests** — relations that must hold without a known exact answer, each within a stated tolerance:
+- [ ] `[A]` **H5 Metamorphic tests** — relations that must hold without a known exact answer, each within a stated tolerance:
   moving or rotating the whole assembly does not change collisions or pair distances; swapping bodies A and B does not
   change the collision verdict; reordering triangles does not change volume or topology; scaling by k scales volume by
   k³; raising `$fn` on a cylinder moves the measured diameter toward the analytic value; an unrelated extra body does
   not change an existing pair's distance; in linear FEA, doubling the load doubles the deflection and reversing it
   flips the sign. Done when each relation is a test on at least one real fixture and a mutant that breaks it is caught.
-- [ ] **H6 Licence audit** — `cargo deny check` (licences, advisories, sources) in CI; a list of C/C++ libraries and
+- [x] **H6 Licence audit** (PR #19, 2026-12-05: `deny.toml`, `docs/licences.md`; three RustSec advisories removed by
+  dropping truck-meshalgo's unused `vtk` feature) — `cargo deny check` (licences, advisories, sources) in CI; a list of C/C++ libraries and
   external programs (Manifold, OCCT under `--features occt`, OpenSCAD, Gmsh) with their licences, per feature set, for
   what the release archives actually ship. A technical inventory, not legal advice.
-- [ ] **H3 Cache and dependency attacks** — tests that the render/verdict cache cannot serve a stale PASS:
+- [ ] `[B]` **H3 Cache and dependency attacks** — tests that the render/verdict cache cannot serve a stale PASS:
   edited `use<>` chain, swapped library under the same path, changed `-D` value, changed OpenSCAD binary, clock skew,
   truncated cache entry. Each attack ends in a cache miss or exit 2/5, never a reused PASS.
-- [ ] **H4 False-PASS mutants are mandatory** — among the R2 survivors, every mutant that can turn a FAIL into a PASS
+- [ ] `[A]` **H4 False-PASS mutants are mandatory** — among the R2 survivors, every mutant that can turn a FAIL into a PASS
   (verdict comparisons, limits, early returns in collisions, motion-sweep, fasteners, printability drain, check-limits)
   is killed by a test or written down as equivalent with a reason. The other survivors stay optional (below).
-- [ ] **Benchmark grows** — every confirmed false PASS (adversarial review, user incident) becomes a planted defect in
+- [ ] `[A]` **Benchmark grows** — every confirmed false PASS (adversarial review, user incident) becomes a planted defect in
   `bench/`; the gate is "all planted defects caught, no false alarm on the clean controls", not a fixed 35/35. Some
   planted defects are kept outside the repository (hidden set) and run before a release, so checker changes cannot be
   tuned to the known cases.
@@ -141,51 +164,51 @@ defect with no false alarm on the clean controls.
 
 **Optional (only if time is left before v1.1):**
 
-- [ ] **R2 residual** — sampled survivors: 108 of 150 now killed (2026-12-04, second pass: depth gauge, mount and
+- [ ] `[A]` **R2 residual** — sampled survivors: 108 of 150 now killed (2026-12-04, second pass: depth gauge, mount and
   covered-hole, clearance bands, Jacobi signs, seat inference). 42 left: ~25 are `<`/`<=` edges on continuous sampled
   values or unreachable guards (practically equivalent), ~11 in `motion_sweep::gear_axes`/`run_one` need gear-pair
   fixtures, the rest need OpenSCAD renders or faceted-bore profiles. The unsampled ~1700 missed mutants are unexamined. Kill them with end-to-end tests that pin printed numbers at threshold edges (pattern:
   `dimensions::tests::tolerance_gate_pins_shorter_longer_offset_and_minkowski_bounds`).
-- [ ] **R2 rest** — mutants for the remaining checkers.
+- [ ] `[A]` **R2 rest** — mutants for the remaining checkers.
 
 ## 4. v1.1 — one verification core
 
 Everything later builds on this. Gate: every existing checker reads parts from the registry, every result lands in a
 Validation Record v2, and the coverage matrix shows unverified requirements as unverified.
 
-- [ ] **P65 Engineering model (body registry, extended)** (first) — one in-memory model with stable IDs for Body, Part,
+- [ ] `[D]` **P65 Engineering model (body registry, extended)** (first) — one in-memory model with stable IDs for Body, Part,
   Instance, Feature, Material, Joint, LoadCase, Requirement and Evidence. Fasteners, strength, relations and collisions
   use the same part list; same bbox but different geometry told apart by symmetric-difference volume. The existing
   JSON declarations (`joints.json`, `limits.lock`, `attachments.json`, `behavior.json`, load files) are imported into
   it; their formats do not change in this step. No new physics here. Load cases are modelled as a general `Scenario`
   (operating state: loads, temperature, motion range, assembly/maintenance state) so later checks need no new type.
-- [ ] **Reference projects** (start now, grow with every version) — in `bench/reference/`: the existing
+- [ ] `[H]` **Reference projects** (start now, grow with every version) — in `bench/reference/`: the existing
   `examples/gear_reduction` plus a parametric plate and an electronics enclosure with lid, each with a correct version,
   deliberately broken variants, independently computed reference values and the expected verdict per check. Every
   later feature adds or extends a reference project; a separate repository only if size demands it.
-- [ ] **Units and frames in types** — `Length`, `Angle`, `Force`, `Stress`, ... as newtypes at the model boundary,
+- [ ] `[D]` **Units and frames in types** — `Length`, `Angle`, `Force`, `Stress`, ... as newtypes at the model boundary,
   introduced checker by checker while P65 touches them; mm and N stay the stored units. Points carry their frame
   (part-local vs assembly/world, with an explicit transform) so a local coordinate cannot be compared with a world one.
   Inner geometry and solver loops keep plain `f64`.
-- [ ] **Project tests** — `scad-check test <file>`: a small declarative file in which a human or agent composes the
+- [ ] `[F]` **Project tests** — `scad-check test <file>`: a small declarative file in which a human or agent composes the
   existing checks for one project (`min_clearance` between named bodies, `coaxial`, motion range, max deflection,
   expected direction of a parameter's effect), each with a requirement ID. Each requirement says what is required, when
   it applies, which features it selects and any documented exception (the Requirement–Applicability–Selection–Exception
   structure from Lee et al. 2026). No shell commands, no file writes, and the test file cannot change locked limits.
   It is the input of the coverage matrix below. Idea from CADTests (Mallis et al. 2026), which uses mutation score to
   judge test suites, as R2 does here.
-- [ ] **Formula registry** — every calculation that can change a verdict has an ID from
+- [ ] `[E]` **Formula registry** — every calculation that can change a verdict has an ID from
   [`docs/formulas.md`](docs/formulas.md) and a machine-readable entry (`formulas/<ID>.toml`: equation, source with
   edition and clause, assumptions, validity domain, units, reference test, negative test). A checker that uses a
   formula without a registry entry, or an entry without a passing reference test, fails CI. Coefficients come from a
   cited source, never from an agent. Start with the formulas the current checkers already use (first step: list them
   from the code); the rest enter with the feature that needs them. Background and sources:
   [`docs/literature-review.md`](docs/literature-review.md).
-- [ ] **P64 Measurement uncertainty (was: mesh-resolution interval)** — every measured value carries an interval
+- [ ] `[E]` **P64 Measurement uncertainty (was: mesh-resolution interval)** — every measured value carries an interval
   (facet error from `$fn`, voxel pitch, sampling step). An interval that straddles the limit gives exit 5 and names what
   would resolve it (the `$fn`, pitch or step needed). Each interval is marked *proven bound* (e.g. chord error of a
   known `$fn`) or *empirical estimate*; only a proven bound may support a PASS close to a limit.
-- [ ] **P66 Validation Record v2** — per result: checker version, input geometry hash, OpenSCAD version, `libs.lock`
+- [ ] `[E]` **P66 Validation Record v2** — per result: checker version, input geometry hash, OpenSCAD version, `libs.lock`
   hash, environment, measured value with its uncertainty, limit, verdict. A missing hash is an error. Schema
   documented and versioned. Each result also states its **evidence class**, kept apart from the verdict: `PROVEN`
   (holds in a stated mathematical model), `BOUNDED` (measured with a proven error bound), `MEASURED`, `SIMULATED`,
@@ -194,49 +217,50 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   FEA results report code verification, solution verification, validation and uncertainty separately
   (NASA-STD-7009B); a FEA PASS does not claim all four. A release profile can require a minimum evidence class per
   requirement.
-- [ ] **Requirement coverage matrix** — `scad-check coverage`: each requirement → the checks that ran on it → verdict.
+- [ ] `[F]` **Requirement coverage matrix** — `scad-check coverage`: each requirement → the checks that ran on it → verdict.
   A requirement with no check is listed as unverified, and the overall result can never be PASS while one is.
-- [ ] **P76 Approval status** — checksum state and human approval shown apart; a changed spec, geometry hash or
+- [ ] `[F]` **P76 Approval status** — checksum state and human approval shown apart; a changed spec, geometry hash or
   checker version voids approval.
-- [ ] **Release gate** — `scad-check release-gate --profile <name>`: fail-closed (any FAIL, INCONCLUSIVE, not checked
+- [ ] `[F]` **Release gate** — `scad-check release-gate --profile <name>`: fail-closed (any FAIL, INCONCLUSIVE, not checked
   or unapproved required item blocks). The agent `stop_gate` hook stays fail-open; the two are documented apart.
   Note in the docs: HMAC receipts are not independent proof while the agent runs with the same OS rights as the
   checker; independent proof is the sandboxed validator (v1.2).
-- [ ] **P79 Bevel undercut** — WARN when z/cosγ < 2/sin²α; fixture with a 12-tooth bevel.
-- [ ] **P82 Examples vs joint-overlap rule** — every example validates; `max_overlap_mm3` values derived.
-- [ ] **P83 Hint wording** — each FAIL hint names the part, measured vs required value, and how to fix.
+- [ ] `[C]` **P79 Bevel undercut** — WARN when z/cosγ < 2/sin²α; fixture with a 12-tooth bevel.
+- [ ] `[C]` **P82 Examples vs joint-overlap rule** — every example validates; `max_overlap_mm3` values derived.
+- [ ] `[C]` **P83 Hint wording** — each FAIL hint names the part, measured vs required value, and how to fix.
 
 ## 5. v1.2 — AI agents and CI
 
-- [ ] **Result schema** (first) — one stable JSON result format (from the Validation Record v2) for every command,
+- [ ] `[E]` **Result schema** (first) — one stable JSON result format (from the Validation Record v2) for every command,
   with a schema file and a compatibility test; `CHECK_RESULT` lines stay for humans.
-- [ ] **MCP interface** — `scad-check mcp` over stdio with JSON schemas for validate, measure, emit-part, check-rules,
+- [ ] `[G]` **MCP interface** — `scad-check mcp` over stdio with JSON schemas for validate, measure, emit-part, check-rules,
   coverage; returns the result schema above, no free-text parsing. Tool annotations (`readOnlyHint`,
   `destructiveHint`) are hints, not access control: the server itself refuses to change acceptance limits, approve
   exceptions or sign evidence.
-- [ ] **Parametric diagnostics** — a FAIL in the result schema names the parameter that controls it, its allowed range
+- [ ] `[G]` **Parametric diagnostics** — a FAIL in the result schema names the parameter that controls it, its allowed range
   and the parts that depend on it (from `check_sensitivity` and the P65 model). This is the input a later automatic
   repair needs (`VISION.md`, v1.3).
-- [ ] **Sandboxed validator** (was: Docker validator) — test-only image with scad-check, OpenSCAD, pinned BOSL2, Gmsh;
+- [ ] `[J]` **Sandboxed validator** (was: Docker validator) — test-only image with scad-check, OpenSCAD, pinned BOSL2, Gmsh;
   no network, CPU/RAM/process limits, read-only inputs and tools with one isolated writable scratch directory. The
   signing key lives only inside the validator and is never readable by the agent; the trust chain (who holds the key,
   how a receipt is checked) is documented. Its receipts are the independent proof the release gate can require.
-- [ ] **Incremental validation with geometric diff** — `scad-check diff A B`: added/removed material, changed holes,
+- [ ] `[I]` **Incremental validation with geometric diff** — `scad-check diff A B`: added/removed material, changed holes,
   mass, inertia and part positions between two versions; a dependency graph from inputs (files, `-D` values,
   libraries, diff) to checks, so a change reruns only what depends on it; correctness is checked against a full run
   (A/B instrument).
-- [ ] **Stable CLI/API** — commands, exit codes and the result schema frozen under semver; breaking changes only in a
+- [ ] `[E]` **Stable CLI/API** — commands, exit codes and the result schema frozen under semver; breaking changes only in a
   major version.
-- [ ] **External benchmark subset** — a few dozen cases taken from public sets, each with its source, licence and an
+- [ ] `[H]` **External benchmark subset** — a few dozen cases taken from public sets, each with its source, licence and an
   independently known expected result: CADEngBench (parametric edits, joints, CalculiX FEA), CADTestBench (executable
   requirement tests), BenchCAD (106 industrial part families, CC-BY-4.0), Thingi10K (broken meshes: no panic, no false
   PASS). These sets are Python/CadQuery-based, so only exported STL/STEP files and expected results come in, never
   Python. Large sets run on a schedule, not in the merge gate.
-- [ ] **R10 CI time** — check that `rust-cache` hits; measure how much of the compile is Manifold.
+- [ ] **R10 CI time** — measured 2026-12-05 (`docs/ci-policy.md` §6): cache over the 10 GB limit evicted main's
+  caches; fixed in PR #20 (tiered CI, caches saved on main only). Open: measure how much of the compile is Manifold.
 - [ ] **R12 Spike: pure-Rust Manifold** (`larsbrubaker/manifold-rust`) — switch only if all tests pass,
   `mesh_boolean.tsv` matches, and CI or install gets measurably simpler; map its `NotClosed`/`Cancelled` errors to
   FAIL/INCONCLUSIVE, never PASS.
-- [ ] **P68 Short path for one part** — measure first (median 37 commands / 17 min per part), then a short
+- [ ] `[G]` **P68 Short path for one part** — measure first (median 37 commands / 17 min per part), then a short
   `SKILL.md` router with a reading budget and a CI test that every command it names exists in `scad-check --help`.
 
 ## Done
