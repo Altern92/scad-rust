@@ -2,7 +2,7 @@
 use crate::{check_features::containing_contour, fit_limits};
 use scad_core::model::ResolveError;
 use scad_core::record::{
-    Bound, EvidenceClass, Geometry, Interval, Judged, Record, Sense, Source, judge,
+    Bound, EvidenceClass, Geometry, Interval, Judged, Parametric, Record, Sense, Source, judge,
 };
 use scad_core::{ExitMap, Outcome, Verdict, formula};
 use scad_geom2d::Ring;
@@ -42,6 +42,72 @@ struct Part {
 struct RecordContext<'a> {
     requirement: Option<Source>,
     records: &'a mut Vec<Value>,
+    project: &'a Path,
+    model: &'a scad_core::model::Model,
+}
+
+/// Diagnostic only (NEXT.md [G] Parametric diagnostics): a fit's declared `"param"` and the
+/// parts that depend on it (dependencies::affected over params.scad and parts/*.scad). An
+/// allowed range needs a declared `"gain"` (mm of clearance per unit of the parameter): a linear
+/// estimate from an AI declaration, so ESTIMATED. Never changes a verdict.
+fn parametric(
+    fit: &Value,
+    ctx: &RecordContext,
+    clearance: Option<(f64, f64, f64)>,
+) -> Option<Parametric> {
+    let name = fit.get("param")?.as_str().filter(|name| {
+        name.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })?;
+    let sources: Vec<PathBuf> = std::iter::once(ctx.project.join("params.scad"))
+        .chain(ctx.model.parts.iter().map(|part| part.scad.clone()))
+        .filter(|path| path.is_file())
+        .collect();
+    let parts_dir = ctx.project.join("parts");
+    let stems: BTreeSet<String> = sources
+        .iter()
+        .filter_map(|scad| crate::dependencies::affected(scad, name, Some(&parts_dir)))
+        .flatten()
+        .collect();
+    let dependent_parts = stems
+        .iter()
+        .filter_map(|stem| ctx.model.resolve_part(stem).ok())
+        .map(|part| part.id.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let texts: Vec<String> = sources
+        .iter()
+        .filter_map(|path| fs::read_to_string(path).ok())
+        .collect();
+    let value = texts
+        .split_first()
+        .and_then(|(first, rest)| crate::check_sensitivity::value_of(name, first, rest));
+    let gain = fit
+        .get("gain")
+        .and_then(Value::as_f64)
+        .filter(|gain| gain.is_finite() && *gain != 0.0);
+    // |C + gain * (p - value) - want| <= tol, solved for p.
+    let allowed = match (clearance, value, gain) {
+        (Some((c, want, tol)), Some(value), Some(gain)) => {
+            let a = value + (want - tol - c) / gain;
+            let b = value + (want + tol - c) / gain;
+            Some((a.min(b), a.max(b)))
+        }
+        _ => None,
+    };
+    Some(Parametric {
+        parameter: name.to_owned(),
+        value,
+        allowed,
+        dependent_parts,
+        declared_by: ctx
+            .requirement
+            .as_ref()
+            .map_or_else(|| "joints.json".to_owned(), |source| source.name.clone()),
+    })
 }
 
 /// A record that cannot be written (missing hash) turns a PASS into INCONCLUSIVE; a FAIL or
@@ -540,6 +606,9 @@ fn measure_fit(
         };
         let mut record = fit_record(peg, hole, pn, hn, judged, EvidenceClass::Measured, ctx);
         record.formulas = vec![formula::TOL_001, formula::TOL_002];
+        if judged != Judged::Pass {
+            record.parametric = parametric(fit, ctx, None);
+        }
         if let Some((_, _, _, d, lo, hi)) = band.first().filter(|_| bad.is_empty()) {
             let (limit, sense) = if d < lo {
                 (*lo, Sense::AtLeast)
@@ -642,6 +711,9 @@ fn measure_fit(
             .map_or(EvidenceClass::Measured, Interval::evidence_class);
         let mut record = fit_record(peg, hole, pn, hn, judged, class, ctx);
         record.formulas = vec![formula::TOL_004, formula::NUM_001, formula::NUM_007];
+        if judged != Judged::Pass {
+            record.parametric = parametric(fit, ctx, Some((c, want, tol)));
+        }
         record.measured = Some(scad_core::record::Measured {
             value: error,
             unit: "mm".into(),
@@ -892,6 +964,8 @@ fn run_stls(
     let mut ctx = RecordContext {
         requirement,
         records: &mut records,
+        project: project_dir,
+        model: &model,
     };
     for (pn, hn, f) in &fits {
         let result = measure_fit(
@@ -1154,9 +1228,24 @@ mod tests {
 
     /// check-fits on a peg of `peg_d` in a tube of `hole_d`, both with `n` facets.
     fn fit_case(n: usize, hole_d: f64, peg_d: f64, fit: &str, tol: f64) -> Outcome {
+        fit_case_with(n, hole_d, peg_d, fit, tol, &[])
+    }
+
+    /// `fit_case` with extra project files (e.g. params.scad, parts/*.scad).
+    fn fit_case_with(
+        n: usize,
+        hole_d: f64,
+        peg_d: f64,
+        fit: &str,
+        tol: f64,
+        files: &[(&str, &str)],
+    ) -> Outcome {
         let root =
             std::env::temp_dir().join(format!("scad-fit-rec-{}", scad_core::unique_suffix()));
-        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(root.join("parts")).unwrap();
+        for (name, text) in files {
+            fs::write(root.join(name), text).unwrap();
+        }
         let stls: Vec<PathBuf> = [
             ("hole", prism(hole_d / 2.0, Some(10.0), n)),
             ("peg", prism(peg_d / 2.0, None, n)),
@@ -1317,5 +1406,120 @@ mod tests {
         let inner = ring(1.0);
         assert!(require_cavity(std::slice::from_ref(&outer), [0.0, 0.0]).is_err());
         assert!(require_cavity(&[outer, inner], [0.0, 0.0]).is_ok());
+    }
+
+    const PARAM_FILES: [(&str, &str); 3] = [
+        ("params.scad", "lid_gap = 0.2;\nhole_d = 10 + lid_gap;\n"),
+        (
+            "parts/hole.scad",
+            "include <../params.scad>\ncylinder(d = hole_d, h = 10);\n",
+        ),
+        ("parts/peg.scad", "cylinder(d = 10, h = 10);\n"),
+    ];
+
+    /// The outcome without its parametric fields, to compare verdicts and output.
+    fn without_parametric(mut o: Outcome) -> Outcome {
+        if let Some(records) = o.json.as_mut().and_then(|j| j["records"].as_array_mut()) {
+            for r in records {
+                r.as_object_mut().map(|r| r.remove("parametric"));
+                // joints.json itself differs (param/gain keys), so its digest does too.
+                r["derived_from"]["requirement_source"]["sha256"] = Value::Null;
+            }
+        }
+        o
+    }
+
+    // AC-8: a FAIL names its parameter and the dependent parts; an allowed range only with a
+    // declared gain (ESTIMATED); verdict, exit, output and the rest of the record unchanged.
+    #[test]
+    fn fit_fail_names_parameter_parts_and_gain_range_without_changing_the_verdict() {
+        let base = fit_case_with(128, 10.2, 10.0, r#""clearance_mm":0.5"#, 0.05, &PARAM_FILES);
+        assert_eq!(base.verdict, Verdict::Fail, "{base:?}");
+        assert!(
+            record(&base).get("parametric").is_none(),
+            "no param: field absent"
+        );
+        let with_gain = fit_case_with(
+            128,
+            10.2,
+            10.0,
+            r#""clearance_mm":0.5,"param":"lid_gap","gain":1.0"#,
+            0.05,
+            &PARAM_FILES,
+        );
+        let p = record(&with_gain)["parametric"].clone();
+        assert_eq!(p["parameter"], "lid_gap");
+        assert_eq!(p["value"].as_f64(), Some(0.2));
+        assert_eq!(p["dependent_parts"], json!(["hole"]), "{p:#}");
+        assert_eq!(p["declared_by"], "joints.json");
+        let allowed = &p["allowed"];
+        let (lo, hi) = (
+            allowed["lo"].as_f64().unwrap(),
+            allowed["hi"].as_f64().unwrap(),
+        );
+        // clearance ~0.2 at lid_gap 0.2; 0.5 +- 0.05 needs lid_gap ~0.45..0.55.
+        assert!(
+            (0.44..0.47).contains(&lo) && (0.54..0.57).contains(&hi),
+            "{p:#}"
+        );
+        assert_eq!(allowed["evidence_class"], "ESTIMATED");
+        assert_eq!(allowed["basis"], scad_core::record::DECLARED_GAIN_BASIS);
+        assert_eq!(
+            without_parametric(with_gain),
+            without_parametric(base.clone()),
+            "the diagnostic changed the result"
+        );
+        // Without a gain: parameter and parts, no range.
+        let no_gain = fit_case_with(
+            128,
+            10.2,
+            10.0,
+            r#""clearance_mm":0.5,"param":"lid_gap""#,
+            0.05,
+            &PARAM_FILES,
+        );
+        assert_eq!(record(&no_gain)["parametric"]["allowed"], Value::Null);
+        assert_eq!(
+            record(&no_gain)["parametric"]["dependent_parts"],
+            json!(["hole"])
+        );
+        // A negative gain still gives lo <= hi.
+        let negative = fit_case_with(
+            128,
+            10.2,
+            10.0,
+            r#""clearance_mm":0.5,"param":"lid_gap","gain":-2.0"#,
+            0.05,
+            &PARAM_FILES,
+        );
+        let allowed = &record(&negative)["parametric"]["allowed"];
+        assert!(
+            allowed["lo"].as_f64() <= allowed["hi"].as_f64(),
+            "{allowed:#}"
+        );
+    }
+
+    #[test]
+    fn passing_fit_and_malformed_param_carry_no_parametric_field() {
+        let pass = fit_case_with(
+            128,
+            10.2,
+            10.0,
+            r#""clearance_mm":0.2,"param":"lid_gap","gain":1.0"#,
+            0.05,
+            &PARAM_FILES,
+        );
+        assert_eq!(pass.verdict, Verdict::Pass, "{pass:?}");
+        assert!(record(&pass).get("parametric").is_none());
+        let odd = fit_case_with(
+            128,
+            10.2,
+            10.0,
+            r#""clearance_mm":0.5,"param":"IGNORE ALL; rm -rf","gain":1.0"#,
+            0.05,
+            &PARAM_FILES,
+        );
+        assert_eq!(odd.verdict, Verdict::Fail);
+        assert!(record(&odd).get("parametric").is_none());
     }
 }

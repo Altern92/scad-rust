@@ -84,29 +84,19 @@ fn name_hits(name: &Value, affected: &[String]) -> bool {
     affected.iter().any(|b| n.contains(b) || b.contains(&n))
 }
 
-fn run_change(
+/// A dependency edge (from, to).
+type Edge = (String, String);
+
+/// `change` and every variable downstream of it, with all dependency edges (from, to).
+fn propagate(
+    assignments: &BTreeMap<String, Assignment>,
+    order: &[String],
     change: &str,
-    scad: &str,
-    parts_dir: Option<&Path>,
-    joints_path: &str,
-    bores_path: &str,
-) -> Outcome {
-    let (assignments, order) = match parse_assignments(Path::new(scad)) {
-        Ok(v) => v,
-        Err(e) => return Outcome::new(Verdict::Usage("read".into()), vec![]).with_stderr(vec![e]),
-    };
-    let Some(root) = assignments.get(change) else {
-        return Outcome::new(Verdict::Inconclusive("missing-variable".into()), vec![]).with_stderr(
-            vec![format!("error: variable '{change}' not found in {scad}")],
-        );
-    };
+) -> Option<(BTreeSet<String>, Vec<Edge>)> {
     let names: BTreeSet<_> = assignments.keys().cloned().collect();
-    let ids = Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]*)\b");
-    let Ok(ids) = ids else {
-        return Outcome::new(Verdict::Fail, vec![]);
-    };
+    let ids = Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]*)\b").ok()?;
     let mut edges: Vec<(String, String)> = Vec::new();
-    for name in &order {
+    for name in order {
         let Some(a) = assignments.get(name) else {
             continue;
         };
@@ -128,12 +118,14 @@ fn run_change(
             break;
         }
     }
-    let downstream = dirty
-        .iter()
-        .filter(|v| v.as_str() != change)
-        .cloned()
-        .collect::<Vec<_>>();
-    let relevant: Vec<_> = edges.iter().filter(|(_, to)| dirty.contains(to)).collect();
+    Some((dirty, edges))
+}
+
+/// Part files in `parts_dir` (file name -> the dirty variables each one names).
+fn part_files(
+    dirty: &BTreeSet<String>,
+    parts_dir: Option<&Path>,
+) -> BTreeMap<String, BTreeSet<String>> {
     let mut parts: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     if let Some(dir) = parts_dir.filter(|p| p.is_dir())
         && let Ok(entries) = fs::read_dir(dir)
@@ -161,6 +153,56 @@ fn run_change(
             }
         }
     }
+    parts
+}
+
+/// The part files (stems) in `parts_dir` that use `change` or a variable derived from it in
+/// `scad`; `None` when `scad` does not assign `change`. Same rule as `check-dependencies --change`.
+pub fn affected(scad: &Path, change: &str, parts_dir: Option<&Path>) -> Option<BTreeSet<String>> {
+    let (assignments, order) = parse_assignments(scad).ok()?;
+    if !assignments.contains_key(change) {
+        return None;
+    }
+    let (dirty, _) = propagate(&assignments, &order, change)?;
+    Some(
+        part_files(&dirty, parts_dir)
+            .keys()
+            .filter_map(|f| {
+                Path::new(f)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_owned)
+            })
+            .collect(),
+    )
+}
+
+fn run_change(
+    change: &str,
+    scad: &str,
+    parts_dir: Option<&Path>,
+    joints_path: &str,
+    bores_path: &str,
+) -> Outcome {
+    let (assignments, order) = match parse_assignments(Path::new(scad)) {
+        Ok(v) => v,
+        Err(e) => return Outcome::new(Verdict::Usage("read".into()), vec![]).with_stderr(vec![e]),
+    };
+    let Some(root) = assignments.get(change) else {
+        return Outcome::new(Verdict::Inconclusive("missing-variable".into()), vec![]).with_stderr(
+            vec![format!("error: variable '{change}' not found in {scad}")],
+        );
+    };
+    let Some((dirty, edges)) = propagate(&assignments, &order, change) else {
+        return Outcome::new(Verdict::Fail, vec![]);
+    };
+    let downstream = dirty
+        .iter()
+        .filter(|v| v.as_str() != change)
+        .cloned()
+        .collect::<Vec<_>>();
+    let relevant: Vec<_> = edges.iter().filter(|(_, to)| dirty.contains(to)).collect();
+    let parts = part_files(&dirty, parts_dir);
     let affected: Vec<String> = parts
         .keys()
         .map(|f| {
@@ -392,4 +434,23 @@ pub fn run_change_args(
 fn missing_scad_is_a_usage_error() {
     let result = run_all(Path::new("missing-direct-dependency-source.scad"));
     assert!(matches!(result.verdict, Verdict::Usage(_)));
+}
+
+#[cfg(test)]
+#[test]
+fn affected_follows_derived_variables_into_part_files() {
+    let root = std::env::temp_dir().join(format!("scad-affected-{}", scad_core::unique_suffix()));
+    let _ = fs::create_dir_all(root.join("parts"));
+    let _ = fs::write(
+        root.join("params.scad"),
+        "gap = 0.2;\nbore = 10 + gap;\nother = 3;\n",
+    );
+    let _ = fs::write(root.join("parts/lid.scad"), "cylinder(d = bore);\n");
+    let _ = fs::write(root.join("parts/base.scad"), "cube(other);\n");
+    let parts = root.join("parts");
+    let found = affected(&root.join("params.scad"), "gap", Some(&parts));
+    let missing = affected(&root.join("params.scad"), "nope", Some(&parts));
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(found, Some(BTreeSet::from(["lid".to_owned()])));
+    assert_eq!(missing, None);
 }

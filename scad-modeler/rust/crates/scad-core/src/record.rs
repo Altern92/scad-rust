@@ -171,6 +171,35 @@ pub struct Environment {
     pub libs_lock_sha256: Option<String>,
 }
 
+/// The basis every gain-derived allowed range carries (schema `const`).
+pub const DECLARED_GAIN_BASIS: &str = "declared gain: an AI declaration, not evidence";
+
+/// Diagnostic only (NEXT.md [G] Parametric diagnostics): the parameter that controls a result.
+/// It never changes a verdict.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parametric {
+    pub parameter: String,
+    pub value: Option<f64>,
+    /// Parameter range `[lo, hi]` estimated from a declared gain; ESTIMATED, never evidence.
+    pub allowed: Option<(f64, f64)>,
+    pub dependent_parts: Vec<crate::model::PartId>,
+    pub declared_by: String,
+}
+
+impl Parametric {
+    fn to_value(&self) -> Value {
+        json!({
+            "parameter": self.parameter,
+            "value": self.value,
+            "allowed": self.allowed.map(|(lo, hi)| json!({
+                "lo": lo, "hi": hi, "basis": DECLARED_GAIN_BASIS, "evidence_class": "ESTIMATED",
+            })),
+            "dependent_parts": self.dependent_parts.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(),
+            "declared_by": self.declared_by,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Record {
     pub id: String,
@@ -186,6 +215,7 @@ pub struct Record {
     pub resolve: Value,
     pub derived_from: DerivedFrom,
     pub environment: Environment,
+    pub parametric: Option<Parametric>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -219,6 +249,7 @@ impl Record {
             resolve: Value::Null,
             derived_from: DerivedFrom::default(),
             environment: Environment::default(),
+            parametric: None,
         }
     }
 
@@ -260,7 +291,7 @@ impl Record {
             })
         });
         let d = &self.derived_from;
-        Ok(json!({
+        let mut value = json!({
             "id": self.id,
             "check": self.check,
             "checker_version": self.checker_version,
@@ -284,7 +315,11 @@ impl Record {
                 "os": std::env::consts::OS,
                 "arch": std::env::consts::ARCH,
             },
-        }))
+        });
+        if let (Some(p), Some(object)) = (&self.parametric, value.as_object_mut()) {
+            object.insert("parametric".into(), p.to_value());
+        }
+        Ok(value)
     }
 }
 

@@ -27,6 +27,7 @@ use scad_checks::{
 use scad_checks::{behavior, fasteners, motion_sweep, validate};
 use scad_checks::{drawing, dynamics, fea, genkit, slicer_oracle, step};
 use scad_core::{ExitMap, Outcome, Verdict};
+mod mcp;
 mod stop_gate;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -73,7 +74,7 @@ struct Cli {
     result_json: Option<PathBuf>,
 }
 
-const RESULT_SCHEMA_VERSION: &str = "0.1";
+const RESULT_SCHEMA_VERSION: &str = "0.2";
 
 #[derive(Debug, Subcommand)]
 enum Command {
@@ -184,6 +185,12 @@ enum Command {
     },
     /// Measure the XYZ bounding-box extents of STL files.
     StlExtent { files: Vec<PathBuf> },
+    /// Serve validate, measure, check-rules and emit-part to an MCP client over stdio.
+    Mcp {
+        /// Project root every tool path must stay inside (default: current directory).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
     /// Count declared through-holes in a watertight STL.
     CheckTopology {
         #[arg(long)]
@@ -663,6 +670,8 @@ struct CliOutput {
     records: Vec<serde_json::Value>,
     /// Requirement coverage rows (coverage, test, release-gate) for `--result-json`.
     requirements: Option<serde_json::Value>,
+    /// Command measurements for the envelope's optional `data` (e.g. stl-extent extents).
+    data: Option<serde_json::Value>,
 }
 
 impl CliOutput {
@@ -718,6 +727,11 @@ impl CliOutput {
             .as_ref()
             .and_then(|json| json.get("requirements"))
             .cloned();
+        let data = outcome
+            .json
+            .as_ref()
+            .and_then(|json| json.get("data"))
+            .cloned();
         Self {
             stdout,
             stderr,
@@ -725,6 +739,7 @@ impl CliOutput {
             verdict,
             records,
             requirements,
+            data,
         }
     }
 
@@ -736,6 +751,9 @@ impl CliOutput {
         });
         if let Some(rows) = &self.requirements {
             doc["requirements"] = rows.clone();
+        }
+        if let (Some(data), Some(object)) = (&self.data, doc.as_object_mut()) {
+            object.insert("data".into(), data.clone());
         }
         std::fs::write(path, format!("{doc:#}\n"))
     }
@@ -1603,6 +1621,16 @@ fn run(cli: Cli) -> CliOutput {
                 ("approval", requirements::EXIT_MAP),
                 ("release-gate", requirements::EXIT_MAP),
                 ("validation-log", VALIDATION_LOG_EXIT),
+                (
+                    "mcp",
+                    scad_core::ExitMap {
+                        pass: 0,
+                        fail: 0,
+                        degraded: None,
+                        usage: 4,
+                        extra: &[],
+                    },
+                ),
             ];
             for (name, map) in commands {
                 if exit_map {
@@ -1689,6 +1717,10 @@ fn run(cli: Cli) -> CliOutput {
             intake::run(manifest.as_deref(), std::path::Path::new(".")),
             intake::EXIT_MAP,
         ),
+        Command::Mcp { root } => CliOutput {
+            exit_code: mcp::serve(root.as_deref()),
+            ..Default::default()
+        },
         Command::StlExtent { files } => {
             CliOutput::from_outcome(stl_extent::run(&files), stl_extent::EXIT_MAP)
         }
@@ -2178,11 +2210,16 @@ fn main() {
     } else if args.get(1).and_then(|arg| arg.to_str()) == Some("validation-log") {
         emit(validation_log_cli(&args[2..]))
     } else if args.get(1).and_then(|arg| arg.to_str()) == Some("stl-extent") {
-        let files = args[2..].iter().map(PathBuf::from).collect();
-        emit(run(Cli {
-            command: Command::StlExtent { files },
-            result_json: None,
-        }))
+        // The oracle took every argument as a file; only `--result-json P` is lifted out.
+        let (result_json, files) = stl_extent_args(&args[2..]);
+        emit_with_result(
+            run(Cli {
+                command: Command::StlExtent { files },
+                result_json: None,
+            }),
+            result_json,
+            "stl-extent",
+        )
     } else {
         let parsed = Cli::command()
             .try_get_matches_from(args)
@@ -2195,18 +2232,7 @@ fn main() {
         match parsed {
             Ok((name, cli)) => {
                 let result_json = cli.result_json.clone();
-                let output = run(cli);
-                let written = result_json
-                    .as_ref()
-                    .map(|path| (path, output.write_result(path, &name)));
-                let code = emit(output);
-                match written {
-                    Some((path, Err(error))) => {
-                        eprintln!("ERROR: --result-json {}: {error}", path.display());
-                        4
-                    }
-                    _ => code,
-                }
+                emit_with_result(run(cli), result_json, &name)
             }
             Err(error) => {
                 let code = if matches!(
@@ -2223,6 +2249,41 @@ fn main() {
         }
     };
     std::process::exit(exit_code);
+}
+
+/// Print the output and write the `--result-json` envelope; an unwritable path is exit 4.
+fn emit_with_result(output: CliOutput, result_json: Option<PathBuf>, name: &str) -> i32 {
+    let written = result_json
+        .as_ref()
+        .map(|path| (path, output.write_result(path, name)));
+    let code = emit(output);
+    match written {
+        Some((path, Err(error))) => {
+            eprintln!("ERROR: --result-json {}: {error}", path.display());
+            4
+        }
+        _ => code,
+    }
+}
+
+/// `stl-extent` argv: `--result-json P` / `--result-json=P` anywhere, every other argument a file.
+fn stl_extent_args(args: &[OsString]) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let mut result_json = None;
+    let mut files = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.to_str() {
+            Some("--result-json") => match rest.next() {
+                Some(path) => result_json = Some(PathBuf::from(path)),
+                None => files.push(PathBuf::from(arg)),
+            },
+            Some(text) if text.starts_with("--result-json=") => {
+                result_json = Some(PathBuf::from(&text["--result-json=".len()..]));
+            }
+            _ => files.push(PathBuf::from(arg)),
+        }
+    }
+    (result_json, files)
 }
 
 #[allow(clippy::panic)] // This hidden trigger verifies the CLI crash exit contract.

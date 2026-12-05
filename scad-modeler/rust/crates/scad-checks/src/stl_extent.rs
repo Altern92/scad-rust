@@ -167,18 +167,30 @@ pub fn run(paths: &[PathBuf]) -> Outcome {
     }
 
     let mut lines = Vec::with_capacity(paths.len());
+    let mut extents = Vec::with_capacity(paths.len());
+    // --result-json `data.extents`: the measured files so far (stdout is unchanged).
+    let with_data = |outcome: Outcome, extents: Vec<serde_json::Value>| Outcome {
+        json: Some(serde_json::json!({"data": {"extents": extents}})),
+        ..outcome
+    };
     for path in paths {
         match File::open(path).and_then(|file| extent(BufReader::new(file))) {
-            Ok(bounds) => lines.push(bounds.map(display_extent).join(" ")),
+            Ok(bounds) => {
+                lines.push(bounds.map(display_extent).join(" "));
+                extents.push(serde_json::json!({
+                    "path": path.display().to_string(), "x": bounds[0], "y": bounds[1], "z": bounds[2],
+                }));
+            }
             Err(error) => {
-                return Outcome::new(Verdict::Fail, lines).with_stderr(vec![format!(
+                let outcome = Outcome::new(Verdict::Fail, lines).with_stderr(vec![format!(
                     "ERROR: cannot read {}: {error}",
                     path.display()
                 )]);
+                return with_data(outcome, extents);
             }
         }
     }
-    Outcome::new(Verdict::Pass, lines)
+    with_data(Outcome::new(Verdict::Pass, lines), extents)
 }
 
 #[cfg(test)]
