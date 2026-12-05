@@ -20,7 +20,7 @@ mod mcp;
 mod output;
 mod stop_gate;
 use cmd::{
-    analysis, approvals, assembly, geometry, list, meta, plan, project, requirements, step,
+    analysis, approvals, assembly, diff, geometry, list, meta, plan, project, requirements, step,
     validate, validation_log,
 };
 use output::{CliOutput, emit, emit_with_result};
@@ -75,6 +75,8 @@ enum Command {
     CheckServiceEnvelope(project::CheckServiceEnvelope),
     /// Measure the XYZ bounding-box extents of STL files.
     StlExtent(geometry::StlExtent),
+    /// Compare two STL files or rendered projects: added/removed volume, holes, mass, inertia and position. Exit 0 means computed (including changes), 2 not computed, 4 usage, 5 below mesh error bound, 1 crash.
+    Diff(diff::Diff),
     /// Serve validate, measure, check-rules and emit-part to an MCP client over stdio.
     Mcp(meta::Mcp),
     /// Count declared through-holes in a watertight STL.
@@ -184,6 +186,7 @@ fn run(cli: Cli) -> CliOutput {
         Command::CheckJointGraph(args) => args.run(),
         Command::CheckServiceEnvelope(args) => args.run(),
         Command::StlExtent(args) => args.run(),
+        Command::Diff(args) => args.run(),
         Command::Mcp(args) => args.run(),
         Command::CheckTopology(args) => args.run(),
         Command::CheckConnectivity(args) => args.run(),

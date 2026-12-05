@@ -97,6 +97,7 @@ impl List {
             ("env-gate", env_gate::EXIT_MAP),
             ("incidents", incidents::EXIT_MAP),
             ("stl-extent", stl_extent::EXIT_MAP),
+            ("diff", scad_checks::diff::EXIT_MAP),
             ("coverage", requirements::EXIT_MAP),
             ("test", requirements::EXIT_MAP),
             ("approval", requirements::EXIT_MAP),

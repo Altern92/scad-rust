@@ -24,6 +24,7 @@ pub mod check_stackup;
 pub mod check_topology;
 pub mod collisions;
 pub mod dependencies;
+pub mod diff;
 pub mod dimensions;
 pub mod drawing;
 pub mod dynamics;

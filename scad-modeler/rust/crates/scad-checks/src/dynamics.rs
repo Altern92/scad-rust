@@ -28,10 +28,10 @@ pub const EXIT_MAP: ExitMap = ExitMap {
 };
 
 #[derive(Clone, Copy, Debug)]
-struct Body {
-    mass: f64,
-    com: [f64; 3],
-    inertia: [[f64; 3]; 3],
+pub(crate) struct Body {
+    pub(crate) mass: f64,
+    pub(crate) com: [f64; 3],
+    pub(crate) inertia: [[f64; 3]; 3],
 }
 
 fn usage(message: impl Into<String>) -> Outcome {
@@ -76,7 +76,7 @@ fn p3(v: [f64; 3]) -> String {
 }
 
 /// Solid mass properties from signed tetrahedra, in kg, mm, and kg m².
-fn mass_props(mesh: &Mesh, rho: f64, label: &str) -> Result<Body, String> {
+pub(crate) fn mass_props(mesh: &Mesh, rho: f64, label: &str) -> Result<Body, String> {
     let topology = mesh.topology();
     if !topology.is_volume {
         return Err(format!(
