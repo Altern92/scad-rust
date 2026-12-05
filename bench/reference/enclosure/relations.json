@@ -1,0 +1,3 @@
+{"relations":[
+ {"type":"coaxial","parts":["board","base"],"axis":[0,0,1],"near":[7.5,7.5,7],"offset_mm":0.1},
+ {"type":"coaxial","parts":["board","base"],"axis":[0,0,1],"near":[60.5,40.5,7],"offset_mm":0.1}]}
