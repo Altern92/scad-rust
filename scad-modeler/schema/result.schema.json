@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scad-rust.local/result.schema.json",
+  "title": "scad-check result (--result-json), Validation Record v2",
+  "description": "Written only to the --result-json file; stdout and CHECK_RESULT lines stay for humans. Version 0.x: not frozen, fields may change before the semver freeze (NEXT.md Stable CLI/API). Readers must accept unknown extra fields.",
+  "type": "object",
+  "required": ["schema_version", "command", "exit_code", "verdict", "records"],
+  "properties": {
+    "schema_version": {"type": "string", "pattern": "^0\\.[0-9]+$"},
+    "command": {"type": "string", "minLength": 1},
+    "exit_code": {"type": "integer"},
+    "verdict": {"enum": ["PASS", "FAIL", "INCONCLUSIVE", "DEGRADED", "NOT_APPLICABLE", "USAGE", null]},
+    "records": {"type": "array", "items": {"$ref": "#/$defs/record"}}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "source": {
+      "type": ["object", "null"],
+      "required": ["name", "sha256"],
+      "properties": {
+        "name": {"type": "string"},
+        "sha256": {"oneOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]}
+      }
+    },
+    "interval": {
+      "type": "object",
+      "required": ["lo", "hi", "bound", "basis"],
+      "properties": {
+        "lo": {"type": "number"},
+        "hi": {"type": "number"},
+        "bound": {"enum": ["proven", "empirical"]},
+        "basis": {"type": "string"}
+      }
+    },
+    "record": {
+      "type": "object",
+      "required": ["id", "check", "checker_version", "verdict", "evidence_class", "derived_from"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "check": {"type": "string", "minLength": 1},
+        "checker_version": {"type": "string", "minLength": 1},
+        "verdict": {"enum": ["PASS", "FAIL", "INCONCLUSIVE", "NOT_APPLICABLE", "ADVISORY"]},
+        "evidence_class": {"enum": ["PROVEN", "BOUNDED", "MEASURED", "SIMULATED", "SAMPLED", "ESTIMATED", "HEURISTIC", "UNKNOWN"]},
+        "severity": {"type": "string"},
+        "applicability": {"type": "string"},
+        "assumptions": {"type": "array", "items": {"type": "string"}},
+        "formulas": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z]+-[0-9]{3}$"}},
+        "measured": {
+          "type": ["object", "null"],
+          "required": ["value", "unit", "uncertainty", "limit", "sense"],
+          "properties": {
+            "value": {"type": "number"},
+            "unit": {"type": "string"},
+            "uncertainty": {"oneOf": [{"$ref": "#/$defs/interval"}, {"type": "null"}]},
+            "limit": {"type": "number"},
+            "sense": {"enum": ["at_most", "at_least"]}
+          }
+        },
+        "resolve": {"type": ["object", "null"]},
+        "derived_from": {
+          "type": "object",
+          "required": ["geometry"],
+          "properties": {
+            "geometry": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["path", "sha256", "repaired"],
+                "properties": {
+                  "path": {"type": "string"},
+                  "sha256": {"$ref": "#/$defs/sha256"},
+                  "repaired": {"type": "boolean"}
+                }
+              }
+            },
+            "solver": {"type": ["string", "null"]},
+            "material_source": {"$ref": "#/$defs/source"},
+            "requirement_source": {"$ref": "#/$defs/source"}
+          }
+        },
+        "environment": {
+          "type": "object",
+          "properties": {
+            "openscad": {"type": ["string", "null"]},
+            "libs_lock_sha256": {"oneOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]},
+            "os": {"type": "string"},
+            "arch": {"type": "string"}
+          }
+        }
+      }
+    }
+  }
+}
