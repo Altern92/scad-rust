@@ -94,12 +94,22 @@ pub(super) fn pullout(entry: &Value, material: &Value) -> Result<CaseReport, Str
     )?;
     let safety = number(entry, "safety", 2.0);
     let threads_per_mm = 1.0 / pitch;
-    let basic_minor_diameter = diameter - 0.649519 * pitch;
-    let area = PI
+    let basic_pitch_diameter = diameter - 0.649519 * pitch;
+    if basic_pitch_diameter <= 0.0 {
+        return Err(
+            "pitch_mm too coarse for thread_d_mm: pitch diameter D - 0.649519 P must be > 0".into(),
+        );
+    }
+    // NBS H28 App. 5 internal-thread shear area.
+    let h28_area = PI
         * threads_per_mm
         * engagement
         * diameter
-        * (1.0 / (2.0 * threads_per_mm) + 0.57735 * (diameter - basic_minor_diameter));
+        * (1.0 / (2.0 * threads_per_mm) + 0.57735 * (diameter - basic_pitch_diameter));
+    // NASA RP-1228 p. 21: P = pi d_m F_s L / 3 (empirical 1/3 for thread mismatch).
+    let rp1228_area = PI * basic_pitch_diameter * engagement / 3.0;
+    // The smaller area is the lower capacity: never less conservative than either model.
+    let area = h28_area.min(rp1228_area);
     let tau = force / area;
     finite(&[("tau", tau)])?;
     let (allow, given) = shear_limit(entry, material, safety)?;

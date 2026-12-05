@@ -749,7 +749,7 @@ fn case_record(
     let (formulas, assumption, uses_materials): (&[&'static str], &str, bool) = match kind {
         "screw_pullout" => (
             &[formula::BOLT_010],
-            "simplified thread-stripping model: the true shear area depends on the thread profile (docs/formulas.md BOLT-010)",
+            "thread-stripping shear area = min(NBS H28 App. 5, NASA RP-1228 p. 21 pi d_m L / 3); the true area depends on the thread profile (docs/formulas.md BOLT-010)",
             shear_rule,
         ),
         "shaft" => (&[formula::BEAM_012], "round solid or hollow section", true),
@@ -1225,12 +1225,12 @@ mod tests {
 
     #[test]
     fn formula_bolt_010_reference_m3_pullout() {
-        // M3x0.5, Le 6: A = 49.480 mm2, 600 N -> 12.126 MPa.
+        // M3x0.5, Le 6: min(H28 49.480, RP-1228 pi * 2.675240 * 6 / 3 = 16.809) mm2, 600 N -> 35.695 MPa.
         let case =
             json!({"thread_d_mm":3,"pitch_mm":0.5,"engagement_mm":6,"force_N":600,"shear_mpa":100});
         let report = super::analytic::pullout(&case, &serde_json::Value::Null);
         assert!(
-            described(&report, "tau 12.13 MPa"),
+            described(&report, "tau 35.70 MPa"),
             "{:?}",
             report.map(|r| r.description)
         );
@@ -1244,6 +1244,24 @@ mod tests {
             &case,
             &serde_json::Value::Null
         )));
+    }
+
+    #[test]
+    fn formula_bolt_010_fails_between_the_h28_and_rp1228_capacities() {
+        // Allow 10 / 2 = 5 MPa. H28 area 49.48 mm2 -> 2.02 MPa (old PASS); RP-1228 area
+        // pi * 2.6752 * 6 / 3 = 16.81 mm2 -> 5.95 MPa, so the lower capacity must FAIL.
+        let case =
+            json!({"thread_d_mm":3,"pitch_mm":0.5,"engagement_mm":6,"force_N":100,"shear_mpa":10});
+        let report = super::analytic::pullout(&case, &serde_json::Value::Null);
+        assert!(failed(&report), "{:?}", report.map(|r| r.description));
+    }
+
+    #[test]
+    fn formula_bolt_010_pitch_too_coarse_for_the_diameter_is_an_error() {
+        // Pitch diameter 1 - 0.6495 * 2 < 0: the RP-1228 area would be negative, never a pass.
+        let case =
+            json!({"thread_d_mm":1,"pitch_mm":2,"engagement_mm":6,"force_N":100,"shear_mpa":10});
+        assert!(super::analytic::pullout(&case, &serde_json::Value::Null).is_err());
     }
 
     #[test]
@@ -1448,7 +1466,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "cube(1);\n").unwrap();
         }
-        let case = json!({"name": "pull_ok", "type": "screw_pullout", "part": part, "thread_d_mm": 3, "pitch_mm": 0.5, "engagement_mm": 6, "force_N": 100, "shear_mpa": 10, "material": "PETG Basic"});
+        let case = json!({"name": "pull_ok", "type": "screw_pullout", "part": part, "thread_d_mm": 3, "pitch_mm": 0.5, "engagement_mm": 6, "force_N": 50, "shear_mpa": 10, "material": "PETG Basic"});
         std::fs::write(
             root.join("loads.json"),
             json!({"cases": [case]}).to_string(),

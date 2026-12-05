@@ -25,7 +25,9 @@ SP='"name":"s","type":"spring","wire_d_mm":1,"mean_d_mm":8,"active_coils":8,"tot
 SNAP='"name":"a","type":"snap","length_mm":10,"thickness_mm":1,"width_mm":5,"deflection_mm":1,"E_mpa":2000,"max_strain":0.05'
 
 # positive controls: unchanged numbers
-run $S 0 "OK   screw_pullout p: tau 2.02 MPa (allow 5.0" "{$PULL,\"pitch_mm\":0.5,\"force_N\":100}"
+run $S 0 "OK   screw_pullout p: tau 2.97 MPa (allow 5.0" "{$PULL,\"pitch_mm\":0.5,\"force_N\":50}"
+# H28 alone passes 100 N (2.02 MPa); the RP-1228 area (16.81 mm2) gives 5.95 MPa > 5.0
+run $S 3 "FAIL screw_pullout p: tau 5.95 MPa (allow 5.0" "{$PULL,\"pitch_mm\":0.5,\"force_N\":100}"
 run $S 0 "OK   press_fit f: contact 9.88 MPa, hoop 16.5 MPa (allow 21.5, X-Y)" "{$PF,\"hub_od_mm\":20,\"interference_mm\":0.1,\"hub_E_mpa\":2000}"
 run $S 0 "OK   spring s:" "{$SP,\"G_mpa\":79000}"
 run $S 0 "mate 2.65 N" "{$SNAP,\"lead_angle_deg\":30,\"friction\":0.3,\"max_mate_force_N\":100}"
@@ -36,6 +38,7 @@ run $S 0 "tau 1.27 MPa" '{"name":"h","type":"shaft","od_mm":20,"torque_Nmm":2000
 # 1. analytic inputs out of range -> usage 4
 run $S 4 "pitch_mm must be > 0" "{$PULL,\"pitch_mm\":0,\"force_N\":100}"
 run $S 4 "pitch_mm must be > 0" "{$PULL,\"pitch_mm\":-0.5,\"force_N\":100}"
+run $S 4 "pitch_mm too coarse for thread_d_mm" "{$PULL,\"pitch_mm\":5,\"force_N\":100}"
 run $S 4 "engagement_mm must be > 0" "{\"name\":\"p\",\"type\":\"screw_pullout\",\"thread_d_mm\":3,\"engagement_mm\":-6,\"pitch_mm\":0.5,\"force_N\":100}"
 run $S 4 "force_N must be > 0" "{$PULL,\"pitch_mm\":0.5,\"force_N\":-100}"
 run $S 4 "hub_od_mm > shaft_d_mm" "{$PF,\"hub_od_mm\":10,\"interference_mm\":0.1,\"hub_E_mpa\":2000}"
