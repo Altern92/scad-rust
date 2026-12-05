@@ -75,6 +75,119 @@ fn validate_output_is_identical_for_one_and_four_render_workers() {
     assert_eq!(sequential.stdout, parallel.stdout);
 }
 
+/// A stub OpenSCAD that copies a 1 mm cube STL to every `-o` target.
+#[cfg(unix)]
+fn stub_openscad(project: &Project) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let mesh = project.0.join("mesh.stl");
+    let v = |x: u8, y: u8, z: u8| format!("vertex {x} {y} {z}\n");
+    let corners = [
+        (0, 0, 0),
+        (1, 0, 0),
+        (1, 1, 0),
+        (0, 1, 0),
+        (0, 0, 1),
+        (1, 0, 1),
+        (1, 1, 1),
+        (0, 1, 1),
+    ];
+    let faces = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let mut stl = String::from("solid cube\n");
+    for face in faces {
+        stl.push_str("facet normal 0 0 1\nouter loop\n");
+        for index in face {
+            let (x, y, z) = corners[index];
+            stl.push_str(&v(x, y, z));
+        }
+        stl.push_str("endloop\nendfacet\n");
+    }
+    stl.push_str("endsolid cube\n");
+    fs::write(&mesh, stl).unwrap();
+    let fake = project.0.join("openscad-stub");
+    fs::write(&fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version records-test'; exit 0; fi\nout=\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=$2; shift 2; else shift; fi; done\ncp \"$FAKE_MESH\" \"$out\"\n").unwrap();
+    let mut permissions = fs::metadata(&fake).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&fake, permissions).unwrap();
+    (fake, mesh)
+}
+
+// AC-7: validate --all --result-json writes a schema-valid envelope with a record for every
+// CHECK_RESULT line, and stdout is byte-identical to the run without the flag.
+#[test]
+#[cfg(unix)]
+fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
+    let project = Project::new();
+    let (fake, mesh) = stub_openscad(&project);
+    fs::write(
+        project.0.join("parts/rec_part.scad"),
+        "// EXPECTED_BBOX: [1, 1, 1]\n// EXPECTED_THROUGH_HOLES: 0\ncube(1);\n",
+    )
+    .unwrap();
+    let out = project.0.join("result.json");
+    let run = |extra: &[&std::ffi::OsStr]| {
+        project
+            .binary()
+            .env("OPENSCAD", &fake)
+            .env("FAKE_MESH", &mesh)
+            .env("SCAD_NO_CACHE", "1")
+            .args(["validate", "--all"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let plain = run(&[]);
+    let flagged = run(&["--result-json".as_ref(), out.as_os_str()]);
+    assert_eq!(plain.status.code(), flagged.status.code());
+    assert_eq!(
+        String::from_utf8_lossy(&plain.stdout),
+        String::from_utf8_lossy(&flagged.stdout)
+    );
+    let doc: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    let schema: Value =
+        serde_json::from_str(include_str!("../../../../schema/result.schema.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let stdout = String::from_utf8_lossy(&flagged.stdout);
+    let lines: Vec<(&str, &str)> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("CHECK_RESULT ")?.split_once('='))
+        .collect();
+    let records = doc["records"].as_array().unwrap();
+    assert!(lines.len() > 10, "{stdout}");
+    assert_eq!(records.len(), lines.len(), "{doc:#}");
+    for ((check, status), record) in lines.iter().zip(records) {
+        assert_eq!(record["check"], *check, "{record:#}");
+        let want = if *status == "SKIP" {
+            "NOT_APPLICABLE"
+        } else {
+            status
+        };
+        assert_eq!(record["verdict"], want, "{record:#}");
+        assert_eq!(
+            record["environment"]["openscad"],
+            "OpenSCAD version records-test"
+        );
+        assert_eq!(record["checker_version"], env!("CARGO_PKG_VERSION"));
+    }
+    let geometry = &records[1]["derived_from"]["geometry"][0];
+    assert_eq!(geometry["path"], "build/rec_part.stl", "{doc:#}");
+    assert_eq!(doc["command"], "validate");
+}
+
 #[test]
 #[cfg(unix)]
 fn validate_reuses_render_and_per_checker_verdict_caches() {

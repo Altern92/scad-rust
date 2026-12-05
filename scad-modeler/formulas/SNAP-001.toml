@@ -1,0 +1,10 @@
+# Deflection of a rectangular cantilever snap-fit. Copied from docs/formulas.md; not frozen.
+id = "SNAP-001"
+equation = "delta = 4 F L^3 / (E b h^3); code solves it for F = b h^2 E eps / (6 L) with eps from SNAP-002"
+source = "docs/formulas.md F11 SNAP-001; the strength_snap_column fixture comment cites Bayer 'Snap-Fit Joints for Plastics', edition not verified"
+assumptions = ["small deformations, constant-section cantilever (docs/formulas.md SNAP-001/002)"]
+validity = "length, thickness, width, deflection, E > 0; large deformations may need a nonlinear model"
+units = "F in N; L, b, h, delta in mm; E in MPa"
+code = "scad-checks strength::analytic::snap"
+reference_test = "formula_snap_001_002_reference_cantilever"
+negative_test = "formula_snap_001_002_negative_short_arm_fails"

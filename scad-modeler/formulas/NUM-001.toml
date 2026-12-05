@@ -1,0 +1,10 @@
+# Circle approximation error of an OpenSCAD polygon. Copied from docs/formulas.md; not frozen.
+id = "NUM-001"
+equation = "e = R * (1 - cos(pi / n))"
+source = "docs/formulas.md F03 NUM-001; the catalog gives no primary source: primary source not verified"
+assumptions = ["idealized regular polygon with its n vertices on the circle of radius R (docs/formulas.md NUM-003)"]
+validity = "R > 0, n >= 3; not a universal error formula for the surfaces of arbitrary imported STL files (docs/formulas.md NUM-003)"
+units = "e, R in mm; n dimensionless"
+code = "scad-checks check_features::facet_delta (diametral form, 2e for diameter 2R)"
+reference_test = "formula_num_001_reference_r25_n112"
+negative_test = "formula_num_001_negative_n111_exceeds_the_budget"

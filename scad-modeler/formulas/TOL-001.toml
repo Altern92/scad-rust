@@ -1,0 +1,10 @@
+# Upper size limit. Copied from docs/formulas.md; not frozen.
+id = "TOL-001"
+equation = "D_max = D_0 + ES"
+source = "ISO 286, as cited in docs/formulas.md F07 TOL-001; edition and clause not verified. Deviation table: scad-checks fit_limits.rs (pinned d9bb7cc check_fits table)"
+assumptions = ["ideal cylindrical surfaces, form errors ignored (docs/formulas.md TOL-001-008 example)"]
+validity = "classes and nominal sizes in the fit_limits table only (over 3 up to 50 mm); other cells are a usage error"
+units = "mm (table deviations in micrometres)"
+code = "scad-checks check_fits::iso_range"
+reference_test = "verified_iso_286_cells_match_the_pinned_printed_table"
+negative_test = "pinned_fit_exit_map_and_shared_iso_limits_are_preserved"

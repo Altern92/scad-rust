@@ -1,14 +1,18 @@
 //! Round-fit measurement, verified ISO 286 classes, and undeclared proximity.
 use crate::{check_features::containing_contour, fit_limits};
 use scad_core::model::ResolveError;
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::record::{
+    Bound, EvidenceClass, Geometry, Interval, Judged, Record, Sense, Source, judge,
+};
+use scad_core::{ExitMap, Outcome, Verdict, formula};
 use scad_geom2d::Ring;
 use scad_mesh::{
     Mesh, Point,
     query::{QueryMesh, QueryPose},
     sampling::sample_surface_seed_zero,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -29,6 +33,63 @@ const SEAT_LIMIT: f64 = 200.0;
 struct Part {
     mesh: std::rc::Rc<Mesh>,
     query: std::rc::Rc<QueryMesh>,
+    /// Project-relative STL path and its sha256 (hashed once, only for parts in a fit).
+    path: String,
+    sha256: Option<String>,
+}
+
+/// What a fit record is derived from besides the two meshes.
+struct RecordContext<'a> {
+    requirement: Option<Source>,
+    records: &'a mut Vec<Value>,
+}
+
+/// A record that cannot be written (missing hash) turns a PASS into INCONCLUSIVE; a FAIL or
+/// INCONCLUSIVE keeps its verdict (the record is then omitted).
+fn push_record(record: &Record, records: &mut Vec<Value>) -> Result<(), String> {
+    match record.to_value() {
+        Ok(value) => {
+            records.push(value);
+            Ok(())
+        }
+        Err(error) if record.verdict == Judged::Pass => Err(format!(
+            "INCONCLUSIVE: fits: no validation record for {} ({error:?}): the result is not traceable",
+            record.id
+        )),
+        Err(_) => Ok(()),
+    }
+}
+
+fn fit_record(
+    peg: &Part,
+    hole: &Part,
+    pn: &str,
+    hn: &str,
+    judged: Judged,
+    class: EvidenceClass,
+    ctx: &RecordContext,
+) -> Record {
+    let mut pair = [pn, hn];
+    pair.sort_unstable();
+    let mut record = Record::new(
+        format!("joints.json contact[{}|{}]", pair[0], pair[1]),
+        "fits",
+        env!("CARGO_PKG_VERSION"),
+        judged,
+        class,
+    );
+    record.assumptions = vec!["rigid bodies".into(), "nominal temperature".into()];
+    record.derived_from.geometry = [hole, peg]
+        .iter()
+        .map(|part| Geometry {
+            path: part.path.clone(),
+            sha256: part.sha256.clone(),
+            repaired: false,
+        })
+        .collect();
+    record.derived_from.solver = Some("scad-mesh section".into());
+    record.derived_from.requirement_source = ctx.requirement.clone();
+    record
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -121,6 +182,24 @@ fn section_centre(mesh: &Mesh, at: Point, ax: Point) -> Option<Point> {
     Some(scale(add(lo, hi), 0.5))
 }
 fn section_dia(part: &Part, c: Point, ax: Point) -> Result<Option<f64>, String> {
+    Ok(section_radii(part, c, ax)?.map(|distances| {
+        let mid = distances.len() / 2;
+        let median = if distances.len() % 2 == 0 {
+            (distances[mid - 1] + distances[mid]) / 2.0
+        } else {
+            distances[mid]
+        };
+        2.0 * median
+    }))
+}
+/// Across-corners minus across-flats spread of the section diameter: twice the range of the
+/// ray radii. An empirical estimate, not a proven bound (P64).
+fn section_spread(part: &Part, c: Point, ax: Point) -> Option<f64> {
+    let radii = section_radii(part, c, ax).ok().flatten()?;
+    Some(2.0 * (radii.last()? - radii.first()?))
+}
+/// Sorted hit distances of RAYS radial rays, or None when fewer than 3/4 hit.
+fn section_radii(part: &Part, c: Point, ax: Point) -> Result<Option<Vec<f64>>, String> {
     let ax = unit(ax).ok_or("axis must be nonzero")?;
     let guide = if ax[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
@@ -148,13 +227,7 @@ fn section_dia(part: &Part, c: Point, ax: Point) -> Result<Option<f64>, String> 
         return Ok(None);
     }
     distances.sort_by(f64::total_cmp);
-    let mid = distances.len() / 2;
-    let median = if distances.len() % 2 == 0 {
-        (distances[mid - 1] + distances[mid]) / 2.0
-    } else {
-        distances[mid]
-    };
-    Ok(Some(2.0 * median))
+    Ok(Some(distances))
 }
 
 fn require_cavity(rings: &[Ring], probe: [f64; 2]) -> Result<(), &'static str> {
@@ -284,6 +357,12 @@ fn seat_extent(hole: &Part, cen: Point, axis: Point, diameter: f64) -> Result<(f
     }
     Ok((ends[0], ends[1]))
 }
+fn relative(project: &Path, path: &Path) -> String {
+    path.strip_prefix(project)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
+}
 fn display_value(v: &Value) -> String {
     v.as_str()
         .map(str::to_owned)
@@ -309,6 +388,7 @@ fn parse_contacts(value: Value, path: &Path) -> Result<Vec<Value>, String> {
         .collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn measure_fit(
     fit: &Value,
     peg: &Part,
@@ -317,6 +397,7 @@ fn measure_fit(
     hn: &str,
     options: &FitOptions,
     joints: &Path,
+    ctx: &mut RecordContext,
 ) -> Result<(Vec<String>, Vec<String>), String> {
     let mut fails = Vec::new();
     let mut oks = Vec::new();
@@ -443,6 +524,54 @@ fn measure_fit(
         if hl0 - pl1 >= 0.0 && hd - pd < 0.0 {
             bad.push(format!("interference: hole Ø{hd:.3} < peg Ø{pd:.3} ({:+.3} mm) in clearance fit {iso}; --meas-tol {meas_tol} mm is a mesh-noise allowance on each class limit only -- Hint: enlarge the hole or shrink the peg to clear",hd-pd));
         }
+        // P64: --meas-tol is an empirical allowance, so it cannot support a PASS. A diameter
+        // outside its class but within the allowance is INCONCLUSIVE.
+        let band = [
+            ("hole", hn, hc, hd, hl0, hl1),
+            ("peg", pn, pc, pd, pl0, pl1),
+        ]
+        .into_iter()
+        .filter(|(_, _, _, d, lo, hi)| !(*lo..=*hi).contains(d))
+        .collect::<Vec<_>>();
+        let judged = if !bad.is_empty() {
+            Judged::Fail
+        } else if band.is_empty() {
+            Judged::Pass
+        } else {
+            Judged::Inconclusive
+        };
+        let mut record = fit_record(peg, hole, pn, hn, judged, EvidenceClass::Measured, ctx);
+        record.formulas = vec![formula::TOL_001, formula::TOL_002];
+        if let Some((_, _, _, d, lo, hi)) = band.first().filter(|_| bad.is_empty()) {
+            let (limit, sense) = if d < lo {
+                (*lo, Sense::AtLeast)
+            } else {
+                (*hi, Sense::AtMost)
+            };
+            record.measured = Some(scad_core::record::Measured {
+                value: *d,
+                unit: "mm".into(),
+                uncertainty: Some(Interval {
+                    lo: d - meas_tol,
+                    hi: d + meas_tol,
+                    bound: Bound::Empirical,
+                    basis: "--meas-tol mesh-noise allowance".into(),
+                }),
+                limit,
+                sense,
+            });
+        }
+        push_record(&record, ctx.records)?;
+        if judged == Judged::Inconclusive {
+            let what = band
+                .iter()
+                .map(|(who, name, class, d, lo, hi)| format!("{who} {name} Ø{d:.3} mm is outside {class} [{lo:.3}, {hi:.3}] mm by less than --meas-tol {meas_tol} mm"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(format!(
+                "INCONCLUSIVE: {tag}: {what}; --meas-tol is an empirical mesh-noise allowance and cannot support a PASS -- Hint: render the round parts finer ($fn) or move the diameter inside the class limits, then recheck"
+            ));
+        }
         if bad.is_empty() {
             oks.push(format!("{tag}: {iso} @ {nom} mm, hole Ø{hd:.3}, peg Ø{pd:.3} (limits widened by --meas-tol {meas_tol} mm, a mesh-noise allowance)"));
         } else {
@@ -457,31 +586,91 @@ fn measure_fit(
             )
         })?;
         let tol = options.tolerance;
-        {
-            let normal_axis = ax.iter().position(|value| value.abs() > 0.999);
-            if let Some(normal_axis) = normal_axis {
-                let hole_facets =
-                    crate::check_features::regular_section_facets(&hole.mesh, at, normal_axis);
-                let peg_facets =
-                    crate::check_features::regular_section_facets(&peg.mesh, at, normal_axis);
-                if hole_facets >= 8 && peg_facets >= 8 {
-                    let uncertainty = crate::check_features::facet_delta(hd, hole_facets)
-                        + crate::check_features::facet_delta(pd, peg_facets);
-                    let error = (c - want).abs();
-                    if error - uncertainty <= tol && error + uncertainty > tol {
-                        // Even at an exact nominal boundary, recommend a finite
-                        // refinement target equal to 5% of the declared budget.
-                        let each = (tol * 0.05 / 2.0).max(f64::EPSILON);
-                        let fn_hole = crate::check_features::required_fn(hd, each);
-                        let fn_peg = crate::check_features::required_fn(pd, each);
-                        return Err(format!(
-                            "INCONCLUSIVE: {tag}: facet error interval straddles clearance tolerance {tol:.4} mm; render hole with $fn >= {fn_hole} and peg with $fn >= {fn_peg}, then recheck"
-                        ));
-                    }
-                }
+        // TOL-004 clearance C = D - d; NUM-001 facet error as a proven interval when both
+        // sections are regular polygons; NUM-007 verdict (a straddle is INCONCLUSIVE).
+        let error = (c - want).abs();
+        let mut uncertainty = None;
+        let normal_axis = ax.iter().position(|value| value.abs() > 0.999);
+        if let Some(normal_axis) = normal_axis {
+            let hole_facets =
+                crate::check_features::regular_section_facets(&hole.mesh, at, normal_axis);
+            let peg_facets =
+                crate::check_features::regular_section_facets(&peg.mesh, at, normal_axis);
+            if hole_facets >= 8 && peg_facets >= 8 {
+                let u = crate::check_features::facet_delta(hd, hole_facets)
+                    + crate::check_features::facet_delta(pd, peg_facets);
+                uncertainty = Some(Interval {
+                    lo: error - u,
+                    hi: error + u,
+                    bound: Bound::Proven,
+                    basis: format!(
+                        "NUM-001 facet error: hole {hole_facets}, peg {peg_facets} facets"
+                    ),
+                });
             }
         }
-        if (c - want).abs() > tol {
+        let mut spread = None;
+        if uncertainty.is_none() {
+            // P64: no proven facet bound, so use the across-corners minus across-flats
+            // spread of both sections as an empirical interval.
+            let centre = cen.unwrap_or(at);
+            if let (Some(hole_spread), Some(peg_spread)) = (
+                section_spread(hole, centre, ax),
+                section_spread(peg, centre, ax),
+            ) {
+                let u = hole_spread + peg_spread;
+                spread = Some(u);
+                uncertainty = Some(Interval {
+                    lo: error - u,
+                    hi: error + u,
+                    bound: Bound::Empirical,
+                    basis: "across-corners minus across-flats section spread".into(),
+                });
+            }
+        }
+        let point = Interval {
+            lo: error,
+            hi: error,
+            bound: Bound::Empirical,
+            basis: String::new(),
+        };
+        let mut judged = judge(uncertainty.as_ref().unwrap_or(&point), tol, Sense::AtMost);
+        // An empirical interval may block a PASS but never lift a FAIL.
+        if spread.is_some() && judged == Judged::Inconclusive && error > tol {
+            judged = Judged::Fail;
+        }
+        let class = uncertainty
+            .as_ref()
+            .map_or(EvidenceClass::Measured, Interval::evidence_class);
+        let mut record = fit_record(peg, hole, pn, hn, judged, class, ctx);
+        record.formulas = vec![formula::TOL_004, formula::NUM_001, formula::NUM_007];
+        record.measured = Some(scad_core::record::Measured {
+            value: error,
+            unit: "mm".into(),
+            uncertainty,
+            limit: tol,
+            sense: Sense::AtMost,
+        });
+        if judged == Judged::Inconclusive {
+            // Even at an exact nominal boundary, recommend a finite
+            // refinement target equal to 5% of the declared budget.
+            let each = (tol * 0.05 / 2.0).max(f64::EPSILON);
+            let fn_hole = crate::check_features::required_fn(hd, each);
+            let fn_peg = crate::check_features::required_fn(pd, each);
+            record.formulas.push(formula::NUM_003);
+            record.resolve = json!({"fn_hole": fn_hole, "fn_peg": fn_peg});
+            push_record(&record, ctx.records)?;
+            if let Some(u) = spread {
+                return Err(format!(
+                    "INCONCLUSIVE: {tag}: no regular facet count inferable, so clearance error {error:.4} mm has only an empirical section spread of +-{u:.4} mm, which reaches past tolerance {tol:.4} mm; render hole with $fn >= {fn_hole} and peg with $fn >= {fn_peg} as regular polygons, then recheck"
+                ));
+            }
+            return Err(format!(
+                "INCONCLUSIVE: {tag}: facet error interval straddles clearance tolerance {tol:.4} mm; render hole with $fn >= {fn_hole} and peg with $fn >= {fn_peg}, then recheck"
+            ));
+        }
+        push_record(&record, ctx.records)?;
+        if judged == Judged::Fail {
             fails.push(format!("hole {hn} vs peg {pn} at ({:.1}, {:.1}, {:.1}): clearance {c:.2} mm (hole Ø{hd:.3}, peg Ø{pd:.3}) is outside the declared {want:.2} +- {tol:.2} mm -- Hint: resize the hole or the peg, or correct clearance_mm in the fit in joints.json",at[0],at[1],at[2]));
         } else {
             oks.push(format!(
@@ -557,11 +746,16 @@ fn run_stls(
         .map(Path::to_path_buf)
         .unwrap_or_else(|| project_dir.join("joints.json"));
     let mut contacts = Vec::new();
+    let mut requirement = None;
     if joints.is_file() {
         let text = match fs::read_to_string(&joints) {
             Ok(t) => t,
             Err(e) => return usage(format!("{}: {e}", joints.display())),
         };
+        requirement = Some(Source {
+            name: relative(project_dir, &joints),
+            sha256: Some(format!("{:x}", Sha256::digest(text.as_bytes()))),
+        });
         let value = match serde_json::from_str(&text) {
             Ok(v) => v,
             Err(e) => return usage(format!("{}: {e}", joints.display())),
@@ -679,14 +873,32 @@ fn run_stls(
             Ok(q) => q,
             Err(e) => return usage(format!("{}: {e}", path.display())),
         };
-        parts.insert(name, Part { mesh, query });
+        let in_fit = fits.iter().any(|(p, h, _)| *p == name || *h == name);
+        let sha256 = in_fit.then(|| crate::validate::hash(&path)).flatten();
+        let path = relative(project_dir, &path);
+        parts.insert(
+            name,
+            Part {
+                mesh,
+                query,
+                path,
+                sha256,
+            },
+        );
     }
     let mut fails = Vec::new();
     let mut warns = Vec::new();
     let mut oks = Vec::new();
     let mut inconclusive = Vec::new();
+    let mut records = Vec::new();
+    let mut ctx = RecordContext {
+        requirement,
+        records: &mut records,
+    };
     for (pn, hn, f) in &fits {
-        let result = measure_fit(f, &parts[pn], &parts[hn], pn, hn, &options, &joints);
+        let result = measure_fit(
+            f, &parts[pn], &parts[hn], pn, hn, &options, &joints, &mut ctx,
+        );
         match result {
             Ok((bad, good)) => {
                 fails.extend(bad);
@@ -748,15 +960,19 @@ fn run_stls(
         )
     }));
     lines.extend(fails.into_iter().map(|f| format!("FAIL: {f}")));
+    let with_records = |outcome: Outcome| Outcome {
+        json: Some(json!({ "records": records })),
+        ..outcome
+    };
     if lines.iter().any(|line| line.starts_with("FAIL:")) {
-        return Outcome::new(Verdict::Fail, lines);
+        return with_records(Outcome::new(Verdict::Fail, lines));
     }
     if options.strict && !warns.is_empty() {
-        return Outcome::new(Verdict::Fail, lines);
+        return with_records(Outcome::new(Verdict::Fail, lines));
     }
     if !inconclusive.is_empty() {
         lines.extend(inconclusive);
-        return Outcome::new(Verdict::Inconclusive("gauge".into()), lines);
+        return with_records(Outcome::new(Verdict::Inconclusive("gauge".into()), lines));
     }
     if fits.is_empty() && warns.is_empty() {
         return skip("SKIP: fits, no fit declared in joints.json and no undeclared near-contact -- nothing to check".into());
@@ -766,7 +982,7 @@ fn run_stls(
         fits.len(),
         warns.len()
     ));
-    Outcome::new(Verdict::Pass, lines)
+    with_records(Outcome::new(Verdict::Pass, lines))
 }
 
 #[cfg(test)]
@@ -895,6 +1111,196 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         assert_eq!(EXIT_MAP.code_for(&o.verdict), 4, "{o:?}");
         assert!(o.stderr_lines[0].contains("ambiguous"), "{o:?}");
+    }
+
+    /// n-gon prism walls (z 0..10) around the Z axis: one ring of radius `r`, or a tube when
+    /// `outer` is given. Vertices lie on the circle, as OpenSCAD places them.
+    fn prism(r: f64, outer: Option<f64>, n: usize) -> Mesh {
+        let radii: Vec<f64> = outer.into_iter().chain([r]).collect();
+        let rings = radii.len();
+        let mut vertices = Vec::new();
+        for z in [0.0, 10.0] {
+            for radius in &radii {
+                for i in 0..n {
+                    let a = std::f64::consts::TAU * i as f64 / n as f64;
+                    vertices.push([radius * a.cos(), radius * a.sin(), z]);
+                }
+            }
+        }
+        let mut faces = Vec::new();
+        for ring in 0..rings {
+            for i in 0..n {
+                let j = (i + 1) % n;
+                let idx = |level: usize, k: usize| {
+                    u32::try_from(level * rings * n + ring * n + k).unwrap_or(0)
+                };
+                faces.extend([
+                    [idx(0, i), idx(0, j), idx(1, j)],
+                    [idx(0, i), idx(1, j), idx(1, i)],
+                ]);
+            }
+        }
+        Mesh { vertices, faces }
+    }
+
+    /// check-fits on a peg (Ø10) in a tube (Ø10 + clearance), both with `n` facets.
+    fn clearance_fit(n: usize, hole_d: f64, declared: f64, tol: f64) -> Outcome {
+        fit_case(
+            n,
+            hole_d,
+            10.0,
+            &format!(r#""clearance_mm":{declared}"#),
+            tol,
+        )
+    }
+
+    /// check-fits on a peg of `peg_d` in a tube of `hole_d`, both with `n` facets.
+    fn fit_case(n: usize, hole_d: f64, peg_d: f64, fit: &str, tol: f64) -> Outcome {
+        let root =
+            std::env::temp_dir().join(format!("scad-fit-rec-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&root).unwrap();
+        let stls: Vec<PathBuf> = [
+            ("hole", prism(hole_d / 2.0, Some(10.0), n)),
+            ("peg", prism(peg_d / 2.0, None, n)),
+        ]
+        .into_iter()
+        .map(|(name, mesh)| {
+            let path = root.join(format!("{name}.stl"));
+            scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+            path
+        })
+        .collect();
+        let joints = root.join("joints.json");
+        fs::write(&joints, format!(r#"{{"contacts":[{{"pair":["peg","hole"],"fit":{{"peg":"peg","hole":"hole",{fit},"axis":[0,0,1],"at":[0,0,5]}}}}]}}"#)).unwrap();
+        let options = FitOptions {
+            tolerance: tol,
+            measurement_tolerance: 0.01,
+            near_distance: 0.3,
+            minimum_area: 1.0,
+            strict: false,
+        };
+        let outcome = run_stls(&root, &stls, Some(&joints), options, None);
+        let _ = fs::remove_dir_all(&root);
+        outcome
+    }
+
+    fn record(outcome: &Outcome) -> Value {
+        outcome
+            .json
+            .as_ref()
+            .map(|j| j["records"][0].clone())
+            .unwrap_or_default()
+    }
+
+    // AC-1: a proven facet interval that straddles the tolerance is exit 5, names the $fn and
+    // writes an INCONCLUSIVE record with a proven bound and the resolving $fn.
+    #[test]
+    fn straddling_facet_interval_is_inconclusive_with_a_proven_record() {
+        let o = clearance_fit(16, 10.2, 0.2, 0.05);
+        assert_eq!(EXIT_MAP.code_for(&o.verdict), 5, "{o:?}");
+        assert!(
+            o.lines
+                .iter()
+                .any(|l| l.contains("render hole with $fn >= ") && l.contains("peg with $fn >= ")),
+            "{o:?}"
+        );
+        let r = record(&o);
+        assert_eq!(r["verdict"], "INCONCLUSIVE");
+        assert_eq!(r["evidence_class"], "BOUNDED");
+        assert_eq!(r["measured"]["uncertainty"]["bound"], "proven");
+        assert!(
+            r["resolve"]["fn_hole"].as_u64().is_some_and(|n| n > 16),
+            "{r:#}"
+        );
+        assert_eq!(r["id"], "joints.json contact[hole|peg]");
+        for g in r["derived_from"]["geometry"].as_array().unwrap() {
+            assert_eq!(g["sha256"].as_str().map(str::len), Some(64), "{r:#}");
+        }
+        assert_eq!(
+            r["derived_from"]["requirement_source"]["name"],
+            "joints.json"
+        );
+    }
+
+    #[test]
+    fn formula_tol_004_reference_clearance_fit() {
+        // 128 facets: the proven interval stays inside 0.2 +- 0.05, so PASS with a BOUNDED record.
+        let o = clearance_fit(128, 10.2, 0.2, 0.05);
+        assert_eq!(o.verdict, Verdict::Pass, "{o:?}");
+        assert!(
+            o.lines
+                .iter()
+                .any(|l| l.contains("clearance 0.20 (hole Ø10.19")),
+            "{o:?}"
+        );
+        let r = record(&o);
+        assert_eq!(
+            (r["verdict"].as_str(), r["evidence_class"].as_str()),
+            (Some("PASS"), Some("BOUNDED"))
+        );
+        assert!(
+            r["formulas"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("TOL-004"))
+        );
+    }
+
+    #[test]
+    fn formula_tol_004_negative_wrong_clearance_fails() {
+        let o = clearance_fit(128, 10.2, 0.5, 0.05);
+        assert_eq!(o.verdict, Verdict::Fail, "{o:?}");
+        assert_eq!(record(&o)["verdict"], "FAIL");
+    }
+
+    // AC-2 / P64: --meas-tol is an empirical mesh-noise allowance. A diameter outside the
+    // ISO 286 class but within that allowance is INCONCLUSIVE (exit 5), not PASS.
+    #[test]
+    fn iso286_diameter_inside_the_meas_tol_band_is_inconclusive_not_pass() {
+        // H7 @ 10: [10.000, 10.015]; hole Ø9.995 (128 facets) is below 10.000 by < 0.01.
+        // g6 @ 10: [9.986, 9.995]; peg Ø9.990 is inside.
+        let fit = r#""iso286":"H7/g6","nominal_mm":10"#;
+        let o = fit_case(128, 9.995, 9.990, fit, 0.05);
+        assert_eq!(EXIT_MAP.code_for(&o.verdict), 5, "{o:?}");
+        // Inside the class it still passes; beyond the band it still fails.
+        assert_eq!(
+            fit_case(128, 10.005, 9.990, fit, 0.05).verdict,
+            Verdict::Pass
+        );
+        assert_eq!(
+            fit_case(128, 9.980, 9.970, fit, 0.05).verdict,
+            Verdict::Fail
+        );
+    }
+
+    // P64: a clearance with no inferable regular facet count (here 6 facets) has only an
+    // empirical interval (across corners minus across flats); a PASS within it is INCONCLUSIVE.
+    #[test]
+    fn clearance_without_an_inferable_facet_count_is_inconclusive_near_the_limit() {
+        let o = clearance_fit(6, 10.2, 0.2, 0.05);
+        assert_eq!(EXIT_MAP.code_for(&o.verdict), 5, "{o:?}");
+        // A clearance far outside the tolerance still fails.
+        assert_eq!(clearance_fit(6, 10.2, 2.0, 0.05).verdict, Verdict::Fail);
+    }
+
+    // AC-3 in the checker: a record without a geometry hash makes the fit INCONCLUSIVE, never PASS.
+    #[test]
+    fn record_without_geometry_hash_is_inconclusive_not_pass() {
+        let mut r = Record::new("k", "fits", "0", Judged::Pass, EvidenceClass::Measured);
+        r.derived_from.geometry = vec![Geometry {
+            path: "a.stl".into(),
+            sha256: None,
+            repaired: false,
+        }];
+        let mut records = Vec::new();
+        let error = push_record(&r, &mut records).unwrap_err();
+        assert!(
+            error.starts_with("INCONCLUSIVE:") && records.is_empty(),
+            "{error}"
+        );
+        // A FAIL stays a FAIL: a missing record must never lift a verdict.
+        r.verdict = Judged::Fail;
+        assert_eq!(push_record(&r, &mut records), Ok(()));
     }
 
     #[test]

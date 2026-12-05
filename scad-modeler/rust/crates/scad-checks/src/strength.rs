@@ -1,7 +1,8 @@
 mod analytic;
 
 use scad_core::model::{Model, ResolveError};
-use scad_core::{ExitMap, Outcome, Verdict, num};
+use scad_core::record::{EvidenceClass, Judged, Record, Source};
+use scad_core::{ExitMap, Outcome, Verdict, formula, num};
 use scad_geom2d::{Point as PlanePoint, Ring};
 use scad_mesh::{Containment, Mesh, Point};
 use serde_json::Value;
@@ -17,7 +18,8 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("none", 2)],
+    // "gauge" (exit 5) is reserved for interval straddles; no strength case emits it yet.
+    extra: &[("none", 2), ("gauge", 5)],
 };
 
 fn minus(a: Point, b: Point) -> Point {
@@ -719,13 +721,102 @@ impl CaseReport {
     }
 }
 
+/// Validation Record of one analytic load case: an ESTIMATED engineering model, no geometry.
+fn case_record(
+    kind: &str,
+    entry: &Value,
+    report: &CaseReport,
+    loads: &Source,
+    materials: &Source,
+) -> Record {
+    let verdict = if !report.failures.is_empty() {
+        Judged::Fail
+    } else if !report.warnings.is_empty() {
+        Judged::Advisory
+    } else {
+        Judged::Pass
+    };
+    let mut record = Record::new(
+        crate::model::case_key("loads.json", entry),
+        "strength",
+        env!("CARGO_PKG_VERSION"),
+        verdict,
+        EvidenceClass::Estimated,
+    );
+    let shear_rule = analytic::real(entry, "shear_mpa").is_none();
+    let snap_material = analytic::real(entry, "max_strain").is_some()
+        && analytic::along_layers_normal(entry, "beam_axis", [1.0, 0.0, 0.0]).unwrap_or(false);
+    let (formulas, assumption, uses_materials): (&[&'static str], &str, bool) = match kind {
+        "screw_pullout" => (
+            &[formula::BOLT_010],
+            "simplified thread-stripping model: the true shear area depends on the thread profile (docs/formulas.md BOLT-010)",
+            shear_rule,
+        ),
+        "shaft" => (&[formula::BEAM_012], "round solid or hollow section", true),
+        "spring" => (
+            &[formula::SPR_003, formula::SPR_004],
+            "helical compression spring; wire data and limits from loads.json",
+            false,
+        ),
+        "snap" => (
+            &[formula::SNAP_001, formula::SNAP_002],
+            "small deformations, constant-section cantilever (docs/formulas.md SNAP-001/002)",
+            snap_material,
+        ),
+        "press_fit" => (
+            &[],
+            "thick-walled cylinders (Lame); no formula registry entry yet",
+            true,
+        ),
+        _ => (
+            &[],
+            "heat deflection temperature from references/materials.json",
+            true,
+        ),
+    };
+    record.formulas = formulas.to_vec();
+    record.assumptions = vec![assumption.into(), "nominal temperature".into()];
+    let rule = uses_materials && shear_rule && matches!(kind, "screw_pullout" | "shaft");
+    if rule {
+        record.assumptions.push(format!(
+            "allowable shear: default rule {}, not a datasheet value",
+            analytic::SHEAR_RULE
+        ));
+    }
+    record.derived_from.solver = Some("analytic".into());
+    record.derived_from.requirement_source = Some(loads.clone());
+    record.derived_from.material_source = Some(if !uses_materials {
+        Source {
+            name: "loads.json (case values)".into(),
+            sha256: loads.sha256.clone(),
+        }
+    } else if rule {
+        Source {
+            name: format!(
+                "default rule: {} ({})",
+                analytic::SHEAR_RULE,
+                materials.name
+            ),
+            sha256: materials.sha256.clone(),
+        }
+    } else {
+        materials.clone()
+    });
+    record
+}
+
 fn measure(
     project: &Path,
     fasteners: &Path,
     loads: &Path,
     paths: Option<&[PathBuf]>,
     lines: &mut Vec<String>,
+    records: &mut Vec<Record>,
 ) -> Result<Verdict, String> {
+    let loads_source = Source {
+        name: loads.to_string_lossy().into_owned(),
+        sha256: crate::validate::hash(&project.join(loads)),
+    };
     let fasteners = optional_json(project, fasteners)?;
     let loads = optional_json(project, loads)?;
     let insert_entries: Vec<_> = fasteners
@@ -786,6 +877,10 @@ fn measure(
         skill_root().ok_or_else(|| "could not locate strength reference tables".to_owned())?;
     let table = read_json(&skill.join("references/inserts.json"))?;
     let materials = read_json(&skill.join("references/materials.json"))?;
+    let materials_source = Source {
+        name: "references/materials.json".into(),
+        sha256: crate::validate::hash(&skill.join("references/materials.json")),
+    };
     let mut total = 0;
     let mut indices = BTreeMap::new();
     for entry in &insert_entries {
@@ -950,6 +1045,15 @@ fn measure(
                 ));
             }
         };
+        if let Some(kind) = kind.filter(|kind| *kind != "column") {
+            records.push(case_record(
+                kind,
+                entry,
+                &report,
+                &loads_source,
+                &materials_source,
+            ));
+        }
         total += report.append(lines, &label);
     }
     lines.push(format!(
@@ -980,8 +1084,19 @@ pub(crate) fn run_positioned(
     paths: Option<&[PathBuf]>,
 ) -> Outcome {
     let mut lines = Vec::new();
-    match measure(project, fasteners, loads, paths, &mut lines) {
-        Ok(verdict) => Outcome::new(verdict, lines),
+    let mut records = Vec::new();
+    match measure(project, fasteners, loads, paths, &mut lines, &mut records) {
+        Ok(verdict) => {
+            // Analytic records carry no geometry, so to_value cannot fail on a missing hash.
+            let records = records
+                .iter()
+                .filter_map(|record| record.to_value().ok())
+                .collect::<Vec<_>>();
+            Outcome {
+                json: Some(serde_json::json!({ "records": records })),
+                ..Outcome::new(verdict, lines)
+            }
+        }
         Err(error) => Outcome::new(Verdict::Usage(error.clone()), lines)
             .with_stderr(vec![format!("ERROR: {error}")]),
     }
@@ -1097,6 +1212,231 @@ mod tests {
                 assert!((measured - expected_moment).abs() <= 0.02 * expected_moment);
             }
         }
+    }
+
+    // Formula registry reference and negative tests. Expected values are the hand-computed
+    // references in the strength_formulas, strength_shaft_spring and strength_snap_column fixtures.
+    fn described(report: &Result<super::CaseReport, String>, text: &str) -> bool {
+        report.as_ref().is_ok_and(|r| r.description.contains(text))
+    }
+    fn failed(report: &Result<super::CaseReport, String>) -> bool {
+        report.as_ref().is_ok_and(|r| !r.failures.is_empty())
+    }
+
+    #[test]
+    fn formula_bolt_010_reference_m3_pullout() {
+        // M3x0.5, Le 6: A = 49.480 mm2, 600 N -> 12.126 MPa.
+        let case =
+            json!({"thread_d_mm":3,"pitch_mm":0.5,"engagement_mm":6,"force_N":600,"shear_mpa":100});
+        let report = super::analytic::pullout(&case, &serde_json::Value::Null);
+        assert!(
+            described(&report, "tau 12.13 MPa"),
+            "{:?}",
+            report.map(|r| r.description)
+        );
+    }
+
+    #[test]
+    fn formula_bolt_010_negative_overload_fails() {
+        let case =
+            json!({"thread_d_mm":3,"pitch_mm":0.5,"engagement_mm":6,"force_N":300,"shear_mpa":10});
+        assert!(failed(&super::analytic::pullout(
+            &case,
+            &serde_json::Value::Null
+        )));
+    }
+
+    #[test]
+    fn formula_beam_012_reference_hollow_shaft() {
+        let case = json!({"od_mm":10,"id_mm":6,"torque_Nmm":2000,"axis":[1,0,0],"shear_mpa":30});
+        let report = super::analytic::shaft(&case, &json!({"xy_mpa":43,"z_mpa":36}));
+        assert!(
+            described(&report, "tau 11.70 MPa"),
+            "{:?}",
+            report.map(|r| r.description)
+        );
+    }
+
+    #[test]
+    fn formula_beam_012_negative_torque_over_shear_allow_fails() {
+        // 3000 N mm -> tau 17.55 MPa > shear allow 30 / 2.
+        let case = json!({"od_mm":10,"id_mm":6,"torque_Nmm":3000,"axis":[1,0,0],"shear_mpa":30});
+        let report = super::analytic::shaft(&case, &json!({"xy_mpa":43,"z_mpa":36}));
+        assert!(report.is_ok_and(|r| r.failures.iter().any(|f| f.contains("shear allow"))));
+    }
+
+    fn spring(max_shear: u32) -> Result<super::CaseReport, String> {
+        super::analytic::spring(
+            &json!({"wire_d_mm":1,"mean_d_mm":8,"active_coils":8,"total_coils":10,"G_mpa":79300,"free_length_mm":30,"installed_length_mm":25,"working_length_mm":15,"max_shear_mpa":max_shear}),
+        )
+    }
+
+    #[test]
+    fn formula_spr_003_004_reference_spring() {
+        // C 8: Wahl 31/28 + 0.615/8 = 1.1840; tau = 875.6 MPa at F2 36.30 N.
+        let report = spring(900);
+        assert!(
+            described(&report, "tau 875.6 MPa (Wahl 1.184"),
+            "{:?}",
+            report.map(|r| r.description)
+        );
+        assert!(!failed(&spring(900)));
+    }
+
+    #[test]
+    fn formula_spr_003_004_negative_stress_over_limit_fails() {
+        assert!(failed(&spring(800)));
+    }
+
+    fn snap(length: f64) -> Result<super::CaseReport, String> {
+        super::analytic::snap(
+            &json!({"length_mm":length,"thickness_mm":1.5,"width_mm":5,"deflection_mm":1.2,"E_mpa":2000,"max_strain":0.02}),
+            &serde_json::Value::Null,
+        )
+    }
+
+    #[test]
+    fn formula_snap_001_002_reference_cantilever() {
+        // L 15: eps = 1.5 y h / L^2 = 0.0120; P = b h^2 E eps / (6 L) = 3.00 N.
+        let report = snap(15.0);
+        assert!(
+            described(&report, "strain 0.0120 (allow 0.0200), force 3.00 N"),
+            "{:?}",
+            report.map(|r| r.description)
+        );
+    }
+
+    #[test]
+    fn formula_snap_001_002_negative_short_arm_fails() {
+        // L 8: eps 0.0422 > 0.02.
+        assert!(failed(&snap(8.0)));
+    }
+
+    fn column(force: f64) -> Result<super::CaseReport, String> {
+        // 4 x 4 x 120 mm bar along Z: I 21.33 mm4, A 16 mm2, Euler P = pi^2 E I / L^2 = 51.2 N.
+        let v = |x: f64, y: f64, z: f64| [x * 4.0 - 2.0, y * 4.0 - 2.0, z * 120.0];
+        let mesh = scad_mesh::Mesh {
+            vertices: vec![
+                v(0., 0., 0.),
+                v(1., 0., 0.),
+                v(1., 1., 0.),
+                v(0., 1., 0.),
+                v(0., 0., 1.),
+                v(1., 0., 1.),
+                v(1., 1., 1.),
+                v(0., 1., 1.),
+            ],
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        };
+        let case =
+            json!({"from":[0,0,0],"to":[0,0,120],"force_N":force,"K":1,"E_mpa":3500,"safety":1});
+        super::column(&case, &json!({"xy_mpa":33,"z_mpa":28}), &mesh)
+    }
+
+    #[test]
+    fn formula_beam_015_reference_euler_column() {
+        let report = column(40.0);
+        assert!(
+            described(&report, "Euler P 51.2 N"),
+            "{:?}",
+            report.map(|r| r.description)
+        );
+        assert!(!failed(&column(40.0)));
+    }
+
+    #[test]
+    fn formula_beam_015_negative_overload_fails() {
+        assert!(failed(&column(60.0)));
+    }
+
+    /// Records of an analytic loads.json in a scratch project.
+    fn records_for(cases: serde_json::Value) -> (super::Verdict, Vec<super::Record>) {
+        let root =
+            std::env::temp_dir().join(format!("scad-strength-rec-{}", scad_core::unique_suffix()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("loads.json"),
+            json!({ "cases": cases }).to_string(),
+        )
+        .unwrap();
+        let (mut lines, mut records) = (Vec::new(), Vec::new());
+        let verdict = super::measure(
+            &root,
+            Path::new("fasteners.json"),
+            Path::new("loads.json"),
+            None,
+            &mut lines,
+            &mut records,
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        (
+            verdict.unwrap_or(super::Verdict::Usage(lines.join("\n"))),
+            records,
+        )
+    }
+
+    // AC-8: two analytic results that share references/materials.json are not independent.
+    #[test]
+    fn strength_records_sharing_materials_json_are_not_independent() {
+        let press = |name: &str, delta: f64| json!({"name": name, "type": "press_fit", "shaft_d_mm": 10, "hub_od_mm": 20, "hub_E_mpa": 2000, "shaft_E_mpa": 200000, "interference_mm": delta, "hub_nu": 0.35, "shaft_nu": 0.3, "axis": [0, 0, 1]});
+        let (verdict, records) = records_for(json!([press("a", 0.1), press("b", 0.2)]));
+        assert_eq!(verdict, super::Verdict::Fail);
+        assert_eq!(records.len(), 2);
+        let values: Vec<_> = records
+            .iter()
+            .map(|r| r.to_value().unwrap_or_default())
+            .collect();
+        assert_eq!(values[0]["evidence_class"], "ESTIMATED");
+        assert_eq!(
+            (values[0]["verdict"].as_str(), values[1]["verdict"].as_str()),
+            (Some("PASS"), Some("FAIL"))
+        );
+        assert_eq!(values[0]["id"], "loads.json cases[a]");
+        let material = &values[0]["derived_from"]["material_source"];
+        assert_eq!(material["name"], "references/materials.json");
+        assert_eq!(material["sha256"].as_str().map(str::len), Some(64));
+        assert!(!scad_core::record::independent(&records[0], &records[1]));
+    }
+
+    #[test]
+    fn strength_record_names_the_default_shear_rule_or_the_case_values() {
+        let pull = |name: &str, shear: Option<f64>| {
+            let mut case = json!({"name": name, "type": "screw_pullout", "thread_d_mm": 3, "pitch_mm": 0.5, "engagement_mm": 6, "force_N": 100});
+            if let Some(shear) = shear {
+                case["shear_mpa"] = json!(shear);
+            }
+            case
+        };
+        let (_, records) = records_for(json!([pull("rule", None), pull("given", Some(10.0))]));
+        let values: Vec<_> = records
+            .iter()
+            .map(|r| r.to_value().unwrap_or_default())
+            .collect();
+        assert!(
+            values[0]["derived_from"]["material_source"]["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("default rule: 0.6 x min(X-Y, Z)")),
+            "{:#}",
+            values[0]
+        );
+        assert_eq!(values[0]["formulas"], json!(["BOLT-010"]));
+        assert_eq!(
+            values[1]["derived_from"]["material_source"]["name"],
+            "loads.json (case values)"
+        );
     }
 
     /// A project with one passing screw_pullout case naming `part`, plus these files.

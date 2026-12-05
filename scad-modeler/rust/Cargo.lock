@@ -2247,6 +2247,7 @@ version = "1.0.0"
 dependencies = [
  "caseless",
  "clap",
+ "jsonschema",
  "opencascade",
  "scad-checks",
  "scad-core",

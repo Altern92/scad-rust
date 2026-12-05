@@ -1,4 +1,4 @@
-use clap::{Parser, Subcommand, error::ErrorKind};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind};
 use scad_checks::assembly_sequence;
 use scad_checks::attachment;
 use scad_checks::bore_reachability;
@@ -25,7 +25,7 @@ use scad_checks::{
 };
 use scad_checks::{behavior, fasteners, motion_sweep, validate};
 use scad_checks::{drawing, dynamics, fea, genkit, slicer_oracle, step};
-use scad_core::{ExitMap, Outcome};
+use scad_core::{ExitMap, Outcome, Verdict};
 mod stop_gate;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -66,7 +66,13 @@ const VALIDATION_LOG_USAGE: &str = "usage: validation_log.py [-h] --checker CHEC
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// Also write the Validation Records as JSON to this file (schema/result.schema.json).
+    /// Hidden so `--help` output stays byte-identical.
+    #[arg(long, global = true, hide = true, value_name = "PATH")]
+    result_json: Option<PathBuf>,
 }
+
+const RESULT_SCHEMA_VERSION: &str = "0.1";
 
 #[derive(Debug, Subcommand)]
 enum Command {
@@ -612,11 +618,14 @@ enum LimitAction {
     Check,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Default, Eq, PartialEq)]
 struct CliOutput {
     stdout: String,
     stderr: String,
     exit_code: i32,
+    /// Verdict name and Validation Records for `--result-json`; only `from_outcome` sets them.
+    verdict: Option<&'static str>,
+    records: Vec<serde_json::Value>,
 }
 
 impl CliOutput {
@@ -626,6 +635,7 @@ impl CliOutput {
             stderr: format!("{CHECK_PLAN_USAGE}\ncheck_plan.py: error: {message}\n"),
             // argparse reports malformed/missing command-line arguments as 2.
             exit_code: 2,
+            ..Default::default()
         }
     }
 
@@ -634,6 +644,7 @@ impl CliOutput {
             stdout: String::new(),
             stderr: format!("{VALIDATION_LOG_USAGE}\nvalidation_log.py: error: {message}\n"),
             exit_code: VALIDATION_LOG_EXIT.usage,
+            ..Default::default()
         }
     }
 
@@ -641,11 +652,46 @@ impl CliOutput {
         let stdout = lines_to_text(outcome.lines);
         let stderr = lines_to_text(outcome.stderr_lines);
         let exit_code = exit_map.code_for(&outcome.verdict);
+        let verdict = Some(match outcome.verdict {
+            Verdict::Pass => "PASS",
+            Verdict::Fail => "FAIL",
+            Verdict::Degraded(_) => "DEGRADED",
+            Verdict::Inconclusive(_) => "INCONCLUSIVE",
+            Verdict::NotApplicable(_) => "NOT_APPLICABLE",
+            Verdict::Usage(_) => "USAGE",
+        });
+        let records = outcome
+            .json
+            .as_ref()
+            .and_then(|json| json.get("records"))
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut record| {
+                // checker_version is the binary's version, not the library crate's.
+                if let Some(object) = record.as_object_mut() {
+                    object.insert("checker_version".into(), env!("CARGO_PKG_VERSION").into());
+                }
+                record
+            })
+            .collect();
         Self {
             stdout,
             stderr,
             exit_code,
+            verdict,
+            records,
         }
+    }
+
+    /// The `--result-json` envelope (scad-modeler/schema/result.schema.json); never on stdout.
+    fn write_result(&self, path: &std::path::Path, command: &str) -> std::io::Result<()> {
+        let doc = serde_json::json!({
+            "schema_version": RESULT_SCHEMA_VERSION, "command": command,
+            "exit_code": self.exit_code, "verdict": self.verdict, "records": self.records,
+        });
+        std::fs::write(path, format!("{doc:#}\n"))
     }
 }
 
@@ -842,6 +888,7 @@ fn check_plan_cli(args: &[OsString]) -> CliOutput {
             stdout: CHECK_PLAN_HELP.to_owned(),
             stderr: String::new(),
             exit_code: 0,
+            ..Default::default()
         },
         CheckPlanArgs::Error(message) => CliOutput::usage_error(message),
         CheckPlanArgs::Run { plan, layout } => {
@@ -1040,6 +1087,7 @@ fn validation_log_cli(args: &[OsString]) -> CliOutput {
             stdout: VALIDATION_LOG_HELP.to_owned(),
             stderr: String::new(),
             exit_code: 0,
+            ..Default::default()
         },
         ValidationLogArgs::Error(message) => CliOutput::validation_log_usage_error(message),
         ValidationLogArgs::Run {
@@ -1201,6 +1249,7 @@ fn doctor(json: bool) -> CliOutput {
         } else {
             0
         },
+        ..Default::default()
     }
 }
 
@@ -1225,6 +1274,7 @@ difference() {
             stdout: "INCONCLUSIVE: OpenSCAD is required for selftest.\n".into(),
             stderr: String::new(),
             exit_code: 5,
+            ..Default::default()
         };
     };
     if !version.status.success() {
@@ -1232,6 +1282,7 @@ difference() {
             stdout: "INCONCLUSIVE: OpenSCAD is required for selftest.\n".into(),
             stderr: String::new(),
             exit_code: 5,
+            ..Default::default()
         };
     }
     let help = Command::new(&openscad).arg("--help").output().ok();
@@ -1273,6 +1324,7 @@ difference() {
             stdout: String::new(),
             stderr: "FAIL: patterns.scad not found -- is the openscad-cad skill present?\n".into(),
             exit_code: 3,
+            ..Default::default()
         };
     };
     let dir = std::env::temp_dir().join(format!(
@@ -1293,6 +1345,7 @@ difference() {
             stdout: String::new(),
             stderr: format!("ERROR: selftest setup failed: {error}\n"),
             exit_code: 1,
+            ..Default::default()
         };
     }
     let mut command = Command::new(&openscad);
@@ -1353,6 +1406,7 @@ difference() {
                 } else {
                     3
                 },
+                ..Default::default()
             }
         }
         Ok(output) => CliOutput {
@@ -1362,11 +1416,13 @@ difference() {
                 String::from_utf8_lossy(&output.stderr).trim()
             ),
             exit_code: 3,
+            ..Default::default()
         },
         Err(error) => CliOutput {
             stdout: String::new(),
             stderr: format!("FAIL: could not run OpenSCAD: {error}\n"),
             exit_code: 3,
+            ..Default::default()
         },
     };
     let _ = fs::remove_dir_all(dir);
@@ -1410,6 +1466,7 @@ fn run(cli: Cli) -> CliOutput {
             stdout: format!("scad-check {}\n", env!("CARGO_PKG_VERSION")),
             stderr: String::new(),
             exit_code: 0,
+            ..Default::default()
         },
         Command::ValidateSchema { requirements } => {
             CliOutput::from_outcome(genkit::run(&requirements, None, None), genkit::EXIT_MAP)
@@ -1422,6 +1479,7 @@ fn run(cli: Cli) -> CliOutput {
             stdout: stop_gate::run(),
             stderr: String::new(),
             exit_code: 0,
+            ..Default::default()
         },
         Command::List { exit_map } => {
             let mut stdout = String::from("list\nversion\ndoctor\nselftest\nvalidate-schema\n");
@@ -1514,6 +1572,7 @@ fn run(cli: Cli) -> CliOutput {
                 stdout,
                 stderr: String::new(),
                 exit_code: 0,
+                ..Default::default()
             }
         }
         Command::BoreCandidates { scad, part } => CliOutput::from_outcome(
@@ -1974,6 +2033,7 @@ fn run(cli: Cli) -> CliOutput {
                     stdout: String::new(),
                     stderr: "error: provide --all or --change\n".into(),
                     exit_code: dependencies::EXIT_MAP.usage,
+                    ..Default::default()
                 }
             }
         }
@@ -2034,10 +2094,33 @@ fn main() {
         let files = args[2..].iter().map(PathBuf::from).collect();
         emit(run(Cli {
             command: Command::StlExtent { files },
+            result_json: None,
         }))
     } else {
-        match Cli::try_parse_from(args) {
-            Ok(cli) => emit(run(cli)),
+        let parsed = Cli::command()
+            .try_get_matches_from(args)
+            .and_then(|mut matches| {
+                let name = matches.subcommand_name().unwrap_or_default().to_owned();
+                Cli::from_arg_matches_mut(&mut matches)
+                    .map(|cli| (name, cli))
+                    .map_err(|error| error.format(&mut Cli::command()))
+            });
+        match parsed {
+            Ok((name, cli)) => {
+                let result_json = cli.result_json.clone();
+                let output = run(cli);
+                let written = result_json
+                    .as_ref()
+                    .map(|path| (path, output.write_result(path, &name)));
+                let code = emit(output);
+                match written {
+                    Some((path, Err(error))) => {
+                        eprintln!("ERROR: --result-json {}: {error}", path.display());
+                        4
+                    }
+                    _ => code,
+                }
+            }
             Err(error) => {
                 let code = if matches!(
                     error.kind(),
@@ -2151,6 +2234,7 @@ mod tests {
                     "{VALIDATION_LOG_USAGE}\nvalidation_log.py: error: the following arguments are required: --checker, --exit, --command\n"
                 ),
                 exit_code: 2,
+                ..Default::default()
             }
         );
     }
@@ -2209,6 +2293,7 @@ mod tests {
                     "{CHECK_PLAN_USAGE}\ncheck_plan.py: error: the following arguments are required: --plan\n"
                 ),
                 exit_code: 2,
+                ..Default::default()
             }
         );
     }

@@ -50,6 +50,8 @@ fit '"clearance_mm": 0.2' none; echo '{"contacts": [{"pair": ["peg","nosuch"], "
 mkdir -p "$t/mate/build/positioned"; cp "$here/reference/mate/"*.stl "$t/mate/build/positioned/"
 echo '{"contacts": [{"pair": ["peg", "plate"], "fit": {"peg": "peg", "hole": "plate", "clearance_mm": 0.2}}]}' > "$t/mate/joints.json"
 out=$("$C" check-fits --project-dir "$t/mate" 2>&1); rc=$?
-[ $rc -eq 0 ] && grep -q "^PASS: fits, 1 fit" <<< "$out" || die "(g) mate(): expected PASS, rc=$rc"
+# P64 (bundle E6): clearance 0.25 vs declared 0.20 +- 0.05 passed by 0.0007 mm with no proven bound (no regular facet
+# count inferable here); the empirical section spread reaches past the tolerance, so it is INCONCLUSIVE (exit 5).
+[ $rc -eq 5 ] && grep -q "^INCONCLUSIVE: fit peg in plate.*empirical section spread.*\$fn >= " <<< "$out" || die "(g) mate(): expected INCONCLUSIVE exit 5, rc=$rc"
 # (h) every table cell up to 30 mm equals the printed textbook table
 exit 0

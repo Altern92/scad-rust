@@ -79,6 +79,11 @@ struct Validation<'a> {
     render_reused: usize,
     checker_total: usize,
     checker_reused: usize,
+    /// Validation Records from absorbed outcomes not yet claimed by a CHECK_RESULT line.
+    pending_records: Vec<Value>,
+    /// One entry per CHECK_RESULT line: the check, its status and the records it claimed.
+    announced: Vec<(String, Status, Vec<Value>)>,
+    openscad_version: Option<String>,
 }
 
 /// Positioned meshes this validate run rendered from assembly.scad (one file name per line).
@@ -130,6 +135,11 @@ impl Validation<'_> {
     }
 
     fn announce(&mut self, check: &str, status: Status, detail: &str) {
+        let (claimed, rest) = std::mem::take(&mut self.pending_records)
+            .into_iter()
+            .partition(|record| record["check"] == check);
+        self.pending_records = rest;
+        self.announced.push((check.into(), status, claimed));
         let label = status.label();
         self.coverage[status as usize] += 1;
         self.checks.insert(
@@ -157,6 +167,14 @@ impl Validation<'_> {
     }
 
     fn absorb(&mut self, outcome: Outcome, degraded: Status) -> Status {
+        if let Some(records) = outcome
+            .json
+            .as_ref()
+            .and_then(|json| json.get("records"))
+            .and_then(Value::as_array)
+        {
+            self.pending_records.extend(records.iter().cloned());
+        }
         let status = match outcome.verdict {
             Verdict::Pass => Status::Pass,
             Verdict::NotApplicable(_) => Status::Skip,
@@ -1005,6 +1023,62 @@ impl Validation<'_> {
         );
     }
 
+    /// Validation Records for --result-json (never stdout or the receipt): the checker's own
+    /// records per CHECK_RESULT line, else one synthesized record (UNKNOWN, or HEURISTIC for an
+    /// advisory) with the verdict of the line and the rendered STL hashes as its geometry.
+    fn attach_records(&mut self, artifacts: Option<&Map<String, Value>>) {
+        use scad_core::record::{Environment, EvidenceClass, Geometry, Judged, Record};
+        let geometry: Vec<Geometry> = artifacts
+            .into_iter()
+            .flatten()
+            .map(|(path, digest)| Geometry {
+                path: path.clone(),
+                sha256: digest.as_str().map(str::to_owned),
+                repaired: false,
+            })
+            .collect();
+        let environment = Environment {
+            openscad: self.openscad_version.clone(),
+            libs_lock_sha256: hash(&self.project.join("libs.lock")),
+        };
+        let mut records = Vec::new();
+        for (check, status, claimed) in std::mem::take(&mut self.announced) {
+            if !claimed.is_empty() {
+                records.extend(claimed);
+                continue;
+            }
+            let (verdict, class) = match status {
+                Status::Skip => (Judged::NotApplicable, EvidenceClass::Unknown),
+                Status::Pass => (Judged::Pass, EvidenceClass::Unknown),
+                Status::Advisory => (Judged::Advisory, EvidenceClass::Heuristic),
+                Status::Inconclusive => (Judged::Inconclusive, EvidenceClass::Unknown),
+                Status::Fail => (Judged::Fail, EvidenceClass::Unknown),
+            };
+            let mut record = Record::new(
+                format!("validate {check}"),
+                check,
+                env!("CARGO_PKG_VERSION"),
+                verdict,
+                class,
+            );
+            record.derived_from.geometry.clone_from(&geometry);
+            record.environment = environment.clone();
+            // Snapshot digests are always present, so this cannot be a MissingHash.
+            records.extend(record.to_value().ok());
+        }
+        records.append(&mut self.pending_records);
+        for record in &mut records {
+            let env = &mut record["environment"];
+            if env["openscad"].is_null() {
+                env["openscad"] = json!(environment.openscad);
+            }
+            if env["libs_lock_sha256"].is_null() {
+                env["libs_lock_sha256"] = json!(environment.libs_lock_sha256);
+            }
+        }
+        self.output.json = Some(json!({ "records": records }));
+    }
+
     fn finish(
         mut self,
         previous: Value,
@@ -1052,11 +1126,15 @@ impl Validation<'_> {
             "sources": sources, "libs": libraries, "checks": self.checks,
         });
         let prior_locked = previous.get("limits_locked").and_then(Value::as_bool) == Some(true);
+        let mut rendered_artifacts = None;
         if mode == "--all" {
             record["declarations"] = Value::Object(declarations);
             if let Some(paths) = rendered {
                 match snapshot(self.project, paths.iter().cloned()) {
-                    Ok(artifacts) => record["rendered_stls"] = Value::Object(artifacts),
+                    Ok(artifacts) => {
+                        rendered_artifacts = Some(artifacts.clone());
+                        record["rendered_stls"] = Value::Object(artifacts);
+                    }
                     Err(error) => {
                         self.announce("receipt", Status::Inconclusive, &error);
                         if self.output.verdict == Verdict::Pass {
@@ -1102,6 +1180,7 @@ impl Validation<'_> {
                 self.output.verdict = Verdict::Degraded("receipt".into());
             }
         }
+        self.attach_records(rendered_artifacts.as_ref());
         let [skip, pass, advisory, inconclusive, fail] = self.coverage;
         self.output.lines.push(format!("COVERAGE: {pass} passed, {fail} failed, {skip} not-applicable, {inconclusive} inconclusive, {advisory} advisory ({} checks reported{suffix}).", pass + fail + skip + inconclusive + advisory));
         self.output.lines.push(format!(
@@ -1812,7 +1891,7 @@ fn same_assembly_geometry(
     Ok(false)
 }
 
-fn hash(path: &Path) -> Option<String> {
+pub(crate) fn hash(path: &Path) -> Option<String> {
     let mut file = File::open(path).ok()?;
     let mut digest = Sha256::new();
     let mut buffer = [0; 32768];
@@ -2036,7 +2115,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         result.verdict = Verdict::Usage("environment".into());
         return result;
     }
-    match crate::process::run_with_timeout(
+    let openscad_version = match crate::process::run_with_timeout(
         Command::new(&openscad)
             .arg("--version")
             .current_dir(&project),
@@ -2049,6 +2128,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
                 String::from_utf8_lossy(&version.stderr)
             );
             gate.lines.extend(version.lines().map(str::to_owned));
+            version.lines().next().map(|line| line.trim().to_owned())
         }
         _ => {
             return Outcome::new(
@@ -2060,7 +2140,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
                 openscad.to_string_lossy()
             )]);
         }
-    }
+    };
     let build = project.join(env_string("BUILD_DIR", "build"));
     let _lock = match lock_build(&build) {
         Ok(lock) => lock,
@@ -2109,6 +2189,10 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         render_reused: 0,
         checker_total: 0,
         checker_reused: 0,
+        pending_records: Vec::new(),
+        // env_gate printed its own CHECK_RESULT env=PASS line before this run started.
+        announced: vec![("env".into(), Status::Pass, Vec::new())],
+        openscad_version,
     };
     let parts = files(&project.join("parts"), "scad");
     let chosen = if let Some(target) = target {
@@ -2145,6 +2229,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         (Err(error), _) | (_, Err(error)) => {
             run.announce("input_snapshot", Status::Fail, &error);
             run.output.verdict = Verdict::Fail;
+            run.attach_records(None);
             return run.output;
         }
     };

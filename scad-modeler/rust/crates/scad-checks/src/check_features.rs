@@ -496,6 +496,29 @@ mod tests {
         assert!(facet_delta(10.0, facets) <= 0.05 + 1e-10);
     }
 
+    // Formula registry NUM-001 / NUM-003 (docs/formulas.md example: R 25 mm, eps 0.010 mm -> n 112,
+    // radial error 0.009834 mm). facet_delta and required_fn work on diameters (2e, 2 eps).
+    #[test]
+    fn formula_num_001_reference_r25_n112() {
+        assert!((facet_delta(50.0, 112) / 2.0 - 0.009_834).abs() < 5e-7);
+    }
+
+    #[test]
+    fn formula_num_001_negative_n111_exceeds_the_budget() {
+        assert!(facet_delta(50.0, 111) / 2.0 > 0.010);
+    }
+
+    #[test]
+    fn formula_num_003_reference_r25_eps0_010_gives_112() {
+        assert_eq!(required_fn(50.0, 0.020), 112);
+    }
+
+    #[test]
+    fn formula_num_003_negative_tighter_budget_needs_more_segments() {
+        assert!(required_fn(50.0, 0.019) > 112);
+        assert!(facet_delta(50.0, required_fn(50.0, 0.020) - 1) > 0.020);
+    }
+
     #[test]
     fn required_fn_rejects_non_finite_diameter() {
         assert_eq!(required_fn(f64::NAN, 0.1), 512);

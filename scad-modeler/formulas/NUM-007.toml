@@ -1,0 +1,10 @@
+# Verdict against a requirement from an interval. Copied from docs/formulas.md; not frozen.
+id = "NUM-007"
+equation = "for x >= L: PASS if x_min >= L, FAIL if x_max < L, otherwise INCONCLUSIVE (and the mirror rule for x <= L)"
+source = "docs/formulas.md F03 NUM-007; the catalog gives no primary source: primary source not verified"
+assumptions = ["the interval is a justified conservative bound, not merely a statistical confidence interval (docs/formulas.md NUM-007)", "an empirical interval may only give evidence class MEASURED, never BOUNDED (NEXT.md P64)"]
+validity = "any interval; a NaN bound gives INCONCLUSIVE"
+units = "the unit of the measured value and the limit"
+code = "scad-core record::judge"
+reference_test = "formula_num_007_reference_interval_verdicts"
+negative_test = "formula_num_007_negative_straddle_or_nan_is_never_pass"
