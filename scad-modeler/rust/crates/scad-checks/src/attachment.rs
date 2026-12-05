@@ -139,7 +139,89 @@ fn solid_ring(mesh: &Containment, [x, y, z]: Point, radius: f64) -> usize {
         .count()
 }
 
-fn is_locally_plain(mesh: &Containment, point: Point, tolerance: f64) -> bool {
+fn dot(a: Point, b: Point) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn cross(u: Point, v: Point) -> Point {
+    [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ]
+}
+
+fn unit_normal(mesh: &Mesh, face: [u32; 3]) -> Option<(Point, Point)> {
+    let [a, b, c] = face.map(|index| mesh.vertices[index as usize]);
+    let n = cross(
+        [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+        [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+    );
+    let length = dot(n, n).sqrt();
+    (length.is_finite() && length > 1.0e-12).then(|| (n.map(|value| value / length), a))
+}
+
+// Grid axes for `is_locally_plain`: the face directions near the point when
+// they are at most three mutually orthogonal ones (a slab or block corner in
+// any orientation), else the world axes. Each axis is signed and ordered by
+// its dominant world component, so axis-aligned parts keep the world grid.
+fn local_frame(mesh: &Mesh, point: Point, reach: f64) -> [Point; 3] {
+    const WORLD: [Point; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let major = |n: Point| {
+        (0..3)
+            .max_by(|&i, &j| n[i].abs().total_cmp(&n[j].abs()))
+            .unwrap_or(0)
+    };
+    let canonical = |n: Point| {
+        if n[major(n)] < 0.0 {
+            n.map(|value| -value)
+        } else {
+            n
+        }
+    };
+    let mut axes: Vec<Point> = Vec::new();
+    for face in &mesh.faces {
+        let Some((n, a)) = unit_normal(mesh, *face) else {
+            continue;
+        };
+        let corners = face.map(|index| mesh.vertices[index as usize]);
+        let near_box = (0..3).all(|axis| {
+            corners.iter().any(|c| c[axis] >= point[axis] - reach)
+                && corners.iter().any(|c| c[axis] <= point[axis] + reach)
+        });
+        let offset = [point[0] - a[0], point[1] - a[1], point[2] - a[2]];
+        if !near_box || dot(offset, n).abs() > reach {
+            continue;
+        }
+        if axes.iter().any(|old| dot(*old, n).abs() > 1.0 - 1.0e-6) {
+            continue;
+        }
+        if axes.len() == 3 || axes.iter().any(|old| dot(*old, n).abs() > 1.0e-3) {
+            return WORLD;
+        }
+        axes.push(canonical(n));
+    }
+    if axes.is_empty() {
+        return WORLD;
+    }
+    if axes.len() == 1 {
+        let n = axes[0];
+        let e = WORLD
+            .into_iter()
+            .min_by(|e, f| dot(*e, n).abs().total_cmp(&dot(*f, n).abs()))
+            .unwrap_or(WORLD[0]);
+        let u = std::array::from_fn(|axis| e[axis] - dot(e, n) * n[axis]);
+        let length = dot(u, u).sqrt();
+        axes.push(canonical(u.map(|value| value / length)));
+    }
+    if axes.len() == 2 {
+        axes.push(canonical(cross(axes[0], axes[1])));
+    }
+    axes.sort_by_key(|n| major(*n));
+    [axes[0], axes[1], axes[2]]
+}
+
+fn is_locally_plain(mesh: &Containment, frame: [Point; 3], point: Point, tolerance: f64) -> bool {
     const GRID: usize = 11;
     let coordinates = |index: usize| [index / (GRID * GRID), index / GRID % GRID, index % GRID];
     let mut bounds = [(GRID, 0); 3];
@@ -147,7 +229,11 @@ fn is_locally_plain(mesh: &Containment, point: Point, tolerance: f64) -> bool {
     for (index, present) in solid.iter_mut().enumerate() {
         let location = coordinates(index);
         let sample = std::array::from_fn(|axis| {
-            point[axis] + (location[axis] as f64 / 5.0 - 1.0) * tolerance + 0.0137
+            point[axis]
+                + 0.0137
+                + (0..3)
+                    .map(|k| frame[k][axis] * (location[k] as f64 / 5.0 - 1.0) * tolerance)
+                    .sum::<f64>()
         });
         *present = mesh.contains(sample);
         if *present {
@@ -172,19 +258,9 @@ fn is_locally_plain(mesh: &Containment, point: Point, tolerance: f64) -> bool {
 fn is_plain_box(mesh: &Mesh) -> bool {
     let mut directions: Vec<Point> = Vec::new();
     for face in &mesh.faces {
-        let [a, b, c] = face.map(|index| mesh.vertices[index as usize]);
-        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-        let mut n = [
-            u[1] * v[2] - u[2] * v[1],
-            u[2] * v[0] - u[0] * v[2],
-            u[0] * v[1] - u[1] * v[0],
-        ];
-        let length = n.iter().map(|value| value * value).sum::<f64>().sqrt();
-        if !length.is_finite() || length <= 1.0e-12 {
+        let Some((n, _)) = unit_normal(mesh, *face) else {
             continue;
-        }
-        n = n.map(|value| value / length);
+        };
         if !directions
             .iter()
             .any(|old| old.iter().zip(n).map(|(a, b)| a * b).sum::<f64>().abs() > 1.0 - 1.0e-6)
@@ -256,7 +332,7 @@ pub(crate) fn run_with_assets(
             (mesh.topology().is_volume && (metrics.volume >= 0.995 * bbox || is_plain_box(mesh)))
                 .then_some((metrics.volume, bbox))
         });
-        meshes.insert(name, (index, bare));
+        meshes.insert(name, (index, bare, mesh.clone()));
     }
 
     let mut lines = Vec::new();
@@ -272,7 +348,7 @@ pub(crate) fn run_with_assets(
                     .is_some_and(|stem| stem.to_lowercase() == part)
             })
             .collect();
-        let (name, (index, bare)) = match matches.as_slice() {
+        let (name, (index, bare, mesh)) = match matches.as_slice() {
             [name] => (*name, &meshes[*name]),
             [] => {
                 return usage(
@@ -314,8 +390,14 @@ pub(crate) fn run_with_assets(
         if let Some((volume, bbox)) = bare {
             detail.push_str(&format!("; but {name} is a bare block ({volume:.0} of {bbox:.0} mm3 bounding box): no boss, hole or flange anywhere -- Hint: model the attachment feature the fastener goes through"));
         }
-        let no_feature =
-            inside && bare.is_none() && is_locally_plain(index, entry.point, entry.tolerance);
+        let no_feature = inside
+            && bare.is_none()
+            && is_locally_plain(
+                index,
+                local_frame(mesh, entry.point, entry.tolerance * 3.0_f64.sqrt()),
+                entry.point,
+                entry.tolerance,
+            );
         if no_feature {
             let tolerance = crate::scad_render::significant(entry.tolerance, 6);
             detail.push_str(&format!("; but only plain block material within {tolerance} mm of the point: no boss, hole or flange there (the part's feature is elsewhere) -- Hint: move the declared point onto the feature, model the feature at the point, or raise tol_mm if the feature is larger than that"));
