@@ -1,4 +1,5 @@
 pub mod markers;
+pub mod num;
 pub mod tessellation;
 
 /// Semantic result of a checker, independent of its process exit convention.
