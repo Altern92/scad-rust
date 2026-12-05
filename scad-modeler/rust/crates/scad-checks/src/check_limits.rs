@@ -108,7 +108,17 @@ fn put(
     note: &str,
 ) {
     let val = value.or(default.as_ref());
-    if let Some(v) = val.and_then(num) {
+    if let Some(mut v) = val.and_then(num) {
+        // Duplicate JSON rows (same case name, same joint pair) keep the loosest value, so a
+        // looser duplicate cannot hide behind the locked entry. `.scad` keys keep the last
+        // assignment, as OpenSCAD itself does.
+        if let Some((old, _)) = inv.get(&key).filter(|_| key.contains(".json ")) {
+            v = if direction == "min" {
+                v.min(*old)
+            } else {
+                v.max(*old)
+            };
+        }
         inv.insert(key.clone(), (v, direction.to_owned()));
         if !note.is_empty()
             && Regex::new(r"(?i)estimate|◇|PATIKRINTI|unverified|guess")
@@ -177,7 +187,11 @@ fn put_eq(inv: &mut Inventory, key: String, obj: Option<&Value>, default: Option
     if let Some(value) = obj.or(default.as_ref()).filter(|v| !v.is_null()) {
         let digest = Sha256::digest(python_json(value).as_bytes());
         let short = hex(&digest[..6]);
-        let n = u64::from_str_radix(&short, 16).unwrap_or(0) as f64;
+        let mut n = u64::from_str_radix(&short, 16).unwrap_or(0) as f64;
+        // A duplicate key changes the fingerprint, so it never matches a lock taken without it.
+        if let Some((old, _)) = inv.get(&key) {
+            n = (n + old + 1.0) % 281_474_976_710_656.0;
+        }
         inv.insert(key, (n, "eq".into()));
     }
 }
@@ -976,6 +990,17 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("loosened") && line.contains("max_gap"))
         );
+    }
+
+    #[test]
+    fn looser_duplicate_row_cannot_hide_behind_the_locked_one() {
+        let p = seeded("dup");
+        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Pass);
+        // Same joint pair twice: the looser 5.0 first, the approved 0.3 last.
+        assert!(fs::write(p.path().join("behavior.json"), r#"{"joints":[{"a":"arm","b":"base","max_gap":5.0},{"a":"arm","b":"base","max_gap":0.3,"why":"measured"}],"clearance":{"default":0.0},"ground":{"tol":0.5}}"#).is_ok());
+        let o = check(p.path(), false);
+        assert_eq!(o.verdict, Verdict::Fail, "{:?}", o.lines);
+        assert!(o.lines.iter().any(|l| l.contains("max_gap")));
     }
 
     #[test]

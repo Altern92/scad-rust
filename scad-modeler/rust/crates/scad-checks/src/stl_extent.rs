@@ -18,6 +18,7 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
 struct Bounds {
     low: [f64; 3],
     high: [f64; 3],
+    non_finite: bool,
 }
 
 impl Bounds {
@@ -25,12 +26,14 @@ impl Bounds {
         Self {
             low: [f64::INFINITY; 3],
             high: [f64::NEG_INFINITY; 3],
+            non_finite: false,
         }
     }
 
     fn add(&mut self, vertex: [f64; 3]) {
         for (axis, value) in vertex.into_iter().enumerate() {
-            // The oracle's ordered comparisons ignore NaN coordinates.
+            // The Python oracle skipped NaN and printed inf; a measurement tool must refuse both.
+            self.non_finite |= !value.is_finite();
             if value < self.low[axis] {
                 self.low[axis] = value;
             }
@@ -40,8 +43,14 @@ impl Bounds {
         }
     }
 
-    fn extent(&self) -> [f64; 3] {
-        std::array::from_fn(|axis| self.high[axis] - self.low[axis])
+    fn extent(&self) -> io::Result<[f64; 3]> {
+        if self.non_finite {
+            return Err(invalid("non-finite vertex coordinate (NaN or inf)"));
+        }
+        if (0..3).any(|axis| self.low[axis] > self.high[axis]) {
+            return Err(invalid("STL contains no triangles"));
+        }
+        Ok(std::array::from_fn(|axis| self.high[axis] - self.low[axis]))
     }
 }
 
@@ -81,7 +90,7 @@ fn binary_extent(mut input: impl Read) -> io::Result<[f64; 3]> {
             }));
         }
     }
-    Ok(bounds.extent())
+    bounds.extent()
 }
 
 fn stl_space(byte: &u8) -> bool {
@@ -117,7 +126,7 @@ fn ascii_extent(mut input: impl BufRead) -> io::Result<[f64; 3]> {
     if !seen {
         return Err(invalid("no 'vertex' lines found -- not a recognisable STL"));
     }
-    Ok(bounds.extent())
+    bounds.extent()
 }
 
 fn extent(mut input: impl BufRead + Seek) -> io::Result<[f64; 3]> {
@@ -215,5 +224,16 @@ mod tests {
                 .map(ToString::to_string),
             Some("truncated binary STL: expected 3 triangles".to_owned())
         );
+    }
+
+    #[test]
+    fn rejects_empty_and_non_finite_geometry() {
+        let mut empty = vec![0; 80];
+        empty.extend(0u32.to_le_bytes());
+        assert!(extent(Cursor::new(empty)).is_err(), "zero triangles");
+        for bad in ["inf 0 0", "nan nan nan", "1e400 0 0"] {
+            let ascii = format!("solid p\nvertex 0 0 0\nvertex {bad}\nvertex 1 1 1\n");
+            assert!(extent(Cursor::new(ascii)).is_err(), "{bad}");
+        }
     }
 }

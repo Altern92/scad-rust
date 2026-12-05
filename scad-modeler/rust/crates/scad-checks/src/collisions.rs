@@ -595,6 +595,26 @@ fn evaluate_pairs(
                             continue;
                         }
                     }
+                    // A depth inside the declared window does not rule out swallowing a thin part whole.
+                    if let Some(volume) = volume
+                        && hi > 0.0
+                        && a.watertight
+                        && b.watertight
+                    {
+                        let min_own_volume = a
+                            .mesh
+                            .metrics()
+                            .volume
+                            .abs()
+                            .min(b.mesh.metrics().volume.abs());
+                        if min_own_volume > 0.0 && volume > 0.25 * min_own_volume {
+                            failures.push(format!(
+                                "IMPLAUSIBLE DECLARED OVERLAP: {label} is declared '{joint_type}' ({}-{} mm, measured depth {depth:.3} mm), but the {volume:.2} mm^3 overlap is {:.0}% of the smaller part's own volume -- far beyond what a surface-level interference fit produces. This is gross overlap, not a press fit; Hint: fix the position/size at the source.",
+                                py_float(lo), py_float(hi), 100.0 * volume / min_own_volume
+                            ));
+                            continue;
+                        }
+                    }
                     let volume_text = volume
                         .map(|volume| format!(", overlap volume {volume:.2} mm^3"))
                         .unwrap_or_default();
@@ -722,6 +742,16 @@ pub(crate) fn run_with_assets(
         let message = "Need at least 2 STL files to check for collisions.".to_owned();
         return Outcome::new(Verdict::Usage(message.clone()), Vec::new())
             .with_stderr(vec![message]);
+    }
+    // NaN makes `distance < min_clearance` false and silently skips the clearance check.
+    if [min_clearance, touch_tolerance, near_miss_tolerance]
+        .iter()
+        .any(|v| !v.is_finite() || *v < 0.0)
+    {
+        return usage(
+            "error: --min-clearance, --touch-tolerance and --near-miss-tolerance must be finite and nonnegative"
+                .into(),
+        );
     }
     let contacts = match expected_contacts {
         Some(path) => match load_contacts(path) {
@@ -1070,6 +1100,19 @@ mod tests {
         let outcome = run(&[], 0.0, None, false, 0.05, 0.2);
         assert!(matches!(outcome.verdict, Verdict::Usage(_)));
         assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 4);
+        let two = [PathBuf::from("a.stl"), PathBuf::from("b.stl")];
+        for (clear, touch, near) in [
+            (f64::NAN, 0.05, 0.2),
+            (-1.0, 0.05, 0.2),
+            (0.0, f64::NAN, 0.2),
+            (0.0, 0.05, f64::INFINITY),
+        ] {
+            let outcome = run(&two, clear, None, false, touch, near);
+            assert!(
+                matches!(outcome.verdict, Verdict::Usage(ref m) if m.contains("finite")),
+                "{clear} {touch} {near}"
+            );
+        }
     }
 
     /// Closed box [0,x]x[0,y]x[0,z] (outward winding), each vertex mapped by `f`.

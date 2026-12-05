@@ -162,10 +162,8 @@ fn body_path(project: &Path, build: &Path, part: &str) -> PathBuf {
     if part.ends_with(".stl") {
         project.join(p)
     } else {
-        project
-            .join(build)
-            .join("positioned")
-            .join(format!("{part}.stl"))
+        // `build` is already resolved against the project directory.
+        build.join("positioned").join(format!("{part}.stl"))
     }
 }
 fn same_path(a: &Path, b: &Path) -> bool {

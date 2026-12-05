@@ -13,6 +13,7 @@ pub(super) struct LayerFailure {
 }
 
 const SUPPORTED_OUTLINE_TOLERANCE_MM2: f64 = 1e-6;
+const MAX_LAYERS: f64 = 50_000.0;
 
 fn section_polygons(
     mesh: &Mesh,
@@ -202,6 +203,12 @@ pub(super) fn analyze(
     }
     if !count.is_finite() || lo + layer == lo {
         return Err("layer height is below mesh coordinate precision".into());
+    }
+    // Each layer is a polygon boolean; an absurd count would run for hours instead of answering.
+    if count > MAX_LAYERS {
+        return Err(format!(
+            "{count} layers exceed the {MAX_LAYERS} layer budget (raise --layer)"
+        ));
     }
     let grow = layer * overhang_deg.to_radians().tan();
     if !grow.is_finite() {

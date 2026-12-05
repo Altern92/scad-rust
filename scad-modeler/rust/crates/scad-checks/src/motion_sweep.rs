@@ -61,6 +61,56 @@ fn base(path: &Path) -> String {
 fn number(v: Option<&Value>, default: f64) -> f64 {
     v.and_then(Value::as_f64).unwrap_or(default)
 }
+/// A numeric field of the wrong JSON type is a usage error, not a silent default (absent is fine).
+fn typed_fields(contacts: &[Value], motions: &[Value]) -> Result<(), String> {
+    fn num(owner: &str, v: &Value, key: &str) -> Result<(), String> {
+        match v.get(key) {
+            None => Ok(()),
+            Some(x) if x.is_number() => Ok(()),
+            Some(x) => Err(format!(
+                "ERROR: {owner}: \"{key}\" must be a number (got {x})"
+            )),
+        }
+    }
+    fn nums(owner: &str, v: &Value, key: &str, len: usize) -> Result<(), String> {
+        match v.get(key) {
+            None => Ok(()),
+            Some(Value::Array(a)) if a.len() == len && a.iter().all(Value::is_number) => Ok(()),
+            Some(x) => Err(format!(
+                "ERROR: {owner}: \"{key}\" must be a list of {len} numbers (got {x})"
+            )),
+        }
+    }
+    for c in contacts {
+        num(
+            &format!("contact {}", c.get("pair").unwrap_or(&Value::Null)),
+            c,
+            "min_clearance_mm",
+        )?;
+    }
+    for (i, m) in motions.iter().enumerate() {
+        let owner = format!("motion '{}'", string(m.get("id"), &format!("#{i}")));
+        num(&owner, m, "min_clearance_mm")?;
+        num(&owner, m, "step_deg")?;
+        nums(&owner, m, "range_deg", 2)?;
+        if let Some(stops) = m.get("stops") {
+            num(&owner, stops, "within_deg")?;
+        }
+        for d in m
+            .get("drivers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let owner = format!("{owner} driver '{}'", string(d.get("part"), "?"));
+            num(&owner, d, "teeth")?;
+            num(&owner, d, "ratio")?;
+            nums(&owner, d, "axis", 3)?;
+            nums(&owner, d, "origin", 3)?;
+        }
+    }
+    Ok(())
+}
 fn string(v: Option<&Value>, default: &str) -> String {
     v.and_then(Value::as_str).unwrap_or(default).to_owned()
 }
@@ -623,22 +673,29 @@ fn periodicity(m: &Value) -> Option<f64> {
 fn clearance_requires_full_range(m: &Value, pairs: &[Pair]) -> bool {
     number(m.get("min_clearance_mm"), 0.0) > 0.0 || pairs.iter().any(|pair| pair.required > 0.0)
 }
-fn symmetry(mesh: &Mesh, d: &Value, period: f64) -> bool {
+/// Largest symmetry deviation the period shortcut accepts at all (mm).
+const SYMMETRY_TOL_MM: f64 = 0.01;
+/// Sweep sample-count cap; a finer sweep is a usage error instead of a hang or a wrapped count.
+const MAX_SWEEP_STEPS: f64 = 1_000_000.0;
+
+/// Largest distance (mm) from a sampled point of the part, turned by one period, to the part
+/// itself; None when any point is further than `tol` or the query fails.
+fn symmetry(mesh: &Mesh, d: &Value, period: f64, tol: f64) -> Option<f64> {
     let points: Vec<_> = mesh
         .vertices
         .iter()
         .copied()
         .chain(sample_surface_seed_zero(mesh, 3000))
         .collect();
-    let Ok(q) = query(mesh) else { return false };
-    points.iter().all(|p| {
-        let Ok(r) = transform_point(*p, d, period) else {
-            return false;
-        };
-        q.closest_point(&QueryPose::identity(), r, false, None)
+    let q = query(mesh).ok()?;
+    points.iter().try_fold(0.0_f64, |worst, p| {
+        let r = transform_point(*p, d, period).ok()?;
+        let c = q
+            .closest_point(&QueryPose::identity(), r, false, None)
             .ok()
-            .flatten()
-            .is_some_and(|c| norm(sub(c.point, r)) <= 0.1)
+            .flatten()?;
+        let dev = norm(sub(c.point, r));
+        (dev <= tol).then_some(worst.max(dev))
     })
 }
 fn transform_point(p: [f64; 3], d: &Value, t: f64) -> Result<[f64; 3], String> {
@@ -958,7 +1015,7 @@ fn gear_axes(
                     o.insert("origin".into(), json!(add(origin, offset)));
                     o.insert("ratio".into(), json!(1.0));
                 }
-                if symmetry(&part.mesh, &probe, 360.0 / teeth) {
+                if symmetry(&part.mesh, &probe, 360.0 / teeth, 0.1).is_some() {
                     if norm(offset) > TOL {
                         fail.push(format!("axis: driver '{name}' in motion '{mid}' turns about {:?}, but the part's real axis is {:.3} mm away (through {:?}). The layout and joints.json disagree -- fix the one that is wrong; the sweep would rotate the part about a point it does not turn on. Hint: correct the driver origin in joints.json to the part's real axis, or move the part.",origin.map(|v|(v*1000.0).round()/1000.0),norm(offset),add(origin,offset).map(|v|(v*1000.0).round()/1000.0)))
                     }
@@ -1413,10 +1470,21 @@ fn run_one(
     }
     let original = (lo, hi);
     let step = override_step.unwrap_or_else(|| number(m.get("step_deg"), 2.0));
-    if step.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+    if !step.is_finite() || step <= 0.0 {
         return Err(format!(
             "ERROR: motion '{id}': step_deg must be > 0 (got {})",
             py_num(step)
+        )
+        .into());
+    }
+    let count = (hi - lo) / step;
+    if !count.is_finite() || count > MAX_SWEEP_STEPS {
+        return Err(format!(
+            "ERROR: motion '{id}': range_deg [{}, {}] / step_deg {} needs more than {} sweep positions -- use a larger step_deg",
+            py_num(lo),
+            py_num(hi),
+            py_num(step),
+            MAX_SWEEP_STEPS
         )
         .into());
     }
@@ -1429,6 +1497,8 @@ fn run_one(
                 || e.iter()
                     .any(|x| !matches!(x.as_str(), Some("low" | "high")))
         }) || within <= 0.0
+            || !within.is_finite()
+            || within / step > MAX_SWEEP_STEPS
         {
             return Err(format!(
                 "ERROR: motion '{id}': stops needs \"ends\" from [\"low\",\"high\"] and \"within_deg\" > 0 (got {s})"
@@ -1436,24 +1506,6 @@ fn run_one(
             .into());
         }
     }
-    if let Some(period) =
-        periodicity(m).filter(|p| *p < hi - lo && !clearance_requires_full_range(m, &pairs))
-    {
-        if resolved
-            .iter()
-            .all(|(d, i)| symmetry(&parts[*i].mesh, d, period))
-        {
-            let teeth: Vec<_> = resolved
-                .iter()
-                .map(|(d, _)| d.get("teeth").cloned().unwrap_or(Value::Null))
-                .collect();
-            lines.push(format!("  gear periodicity: sweeping {period:.3}deg instead of {:.0}deg (teeth {teeth:?}) -- one tooth pitch repeats",hi-lo));
-            hi = lo + period
-        } else {
-            lines.push(format!("  gear periodicity refused: a driven part does not repeat after {period:.3}deg -- full range swept"))
-        }
-    }
-    let steps = (((hi - lo) / step).ceil() as usize + 1).max(2);
     let make_transforms = |t: f64| -> Result<BTreeMap<usize, QueryPose>, String> {
         resolved
             .iter()
@@ -1464,29 +1516,70 @@ fn run_one(
         evaluate(parts, &pairs, &make_transforms(t)?)
             .map_err(|error| SweepError::Geometry(format!("motion '{id}' at t={t:.2}: {error}")))
     };
-    let mut results = Vec::new();
-    for i in 0..steps {
-        let t = lo + i as f64 * (hi - lo) / (steps - 1) as f64;
-        let (w, p, c) = sample(t)?;
-        results.push((t, w, p, c))
-    }
-    let wi = results
-        .iter()
-        .enumerate()
-        .min_by(|a, b| a.1.1.total_cmp(&b.1.1))
-        .map(|(i, _)| i)
-        .unwrap_or(0);
-    let span = (hi - lo) / (steps - 1) as f64;
-    let flo = (results[wi].0 - span).max(lo);
-    let fhi = (results[wi].0 + span).min(hi);
-    if fhi > flo {
-        for i in 0..=20 {
-            let t = flo + i as f64 * (fhi - flo) / 20.0;
+    // the step count is capped above, so the usize conversion cannot wrap
+    let sweep = |lo: f64, hi: f64| -> Result<Vec<_>, SweepError> {
+        let steps = (((hi - lo) / step).ceil() as usize + 1).max(2);
+        let mut results = Vec::new();
+        for i in 0..steps {
+            let t = lo + i as f64 * (hi - lo) / (steps - 1) as f64;
             let (w, p, c) = sample(t)?;
             results.push((t, w, p, c))
         }
+        let wi = results
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.1.total_cmp(&b.1.1))
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let span = (hi - lo) / (steps - 1) as f64;
+        let flo = (results[wi].0 - span).max(lo);
+        let fhi = (results[wi].0 + span).min(hi);
+        if fhi > flo {
+            for i in 0..=20 {
+                let t = flo + i as f64 * (fhi - flo) / 20.0;
+                let (w, p, c) = sample(t)?;
+                results.push((t, w, p, c))
+            }
+        }
+        results.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(results)
+    };
+    let mut results = None;
+    if let Some(period) =
+        periodicity(m).filter(|p| *p < hi - lo && !clearance_requires_full_range(m, &pairs))
+    {
+        let deviation: Option<f64> = resolved
+            .iter()
+            .map(|(d, i)| symmetry(&parts[*i].mesh, d, period, SYMMETRY_TOL_MM))
+            .sum();
+        if let Some(deviation) = deviation {
+            let short = sweep(lo, lo + period)?;
+            // A pose k pitches on lies within k * deviation of a swept pose, so the shortcut only
+            // stands when that bound stays below the tightest margin it measured (a FAIL is real).
+            let pitches = ((hi - lo) / period).ceil();
+            let margin = short
+                .iter()
+                .filter_map(|r| r.2.map(|pi| r.1 - pairs[pi].required))
+                .fold(f64::INFINITY, f64::min);
+            if margin < 0.0 || pitches * deviation < margin {
+                let teeth: Vec<_> = resolved
+                    .iter()
+                    .map(|(d, _)| d.get("teeth").cloned().unwrap_or(Value::Null))
+                    .collect();
+                lines.push(format!("  gear periodicity: sweeping {period:.3}deg instead of {:.0}deg (teeth {teeth:?}) -- one tooth pitch repeats",hi-lo));
+                hi = lo + period;
+                results = Some(short)
+            } else {
+                lines.push(format!("  gear periodicity refused: {:.0} pitches x {deviation:.2e} mm symmetry deviation is not below the {margin:.3} mm worst margin -- full range swept",pitches))
+            }
+        } else {
+            lines.push(format!("  gear periodicity refused: a driven part does not repeat after {period:.3}deg -- full range swept"))
+        }
     }
-    results.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let results = match results {
+        Some(r) => r,
+        None => sweep(lo, hi)?,
+    };
     let Some(worst) = results.iter().min_by(|a, b| a.1.total_cmp(&b.1)) else {
         return Err(format!("ERROR: motion '{id}' produced no sweep samples").into());
     };
@@ -1621,6 +1714,9 @@ pub fn run(
             "FAIL: motion entry {} has no \"drivers\" list, so nothing can be swept -- Hint: add a \"drivers\" list to that motion in joints.json.",
             bad.join(", ")
         )]);
+    }
+    if let Err(e) = typed_fields(&contacts, &motions) {
+        return usage(e);
     }
     let sign = sign_failures(&contacts, &motions);
     if !sign.is_empty() {

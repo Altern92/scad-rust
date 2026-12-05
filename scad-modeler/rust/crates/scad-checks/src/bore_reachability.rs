@@ -427,6 +427,8 @@ fn ring_hits(
 const GAUGE_SECTIONS: usize = 96;
 const GAUGE_OVERLAP_THRESHOLD_MM3: f64 = 1.0e-6;
 const INFER_SECTIONS: usize = 72;
+const INFER_PROBE_OFFSETS_MM: [f64; 3] = [0.05, 0.25, 0.5];
+const INFER_AMBIGUITY_RATIO: f64 = 0.05;
 
 #[allow(clippy::cast_possible_truncation)]
 fn cylinder_gauge(start: Point, direction: Point, length: f64, radius: f64) -> Mesh {
@@ -688,32 +690,64 @@ fn infer_seat_diameter(
     // inside that obstruction measures the obstruction's boundary and can
     // invent a smaller bore. Find the nearest seat-side point that is still in
     // the void, then infer from its surrounding wall.
-    for point in axis_points
-        .iter()
-        .rev()
-        .copied()
-        .filter(|point| !containment.contains(*point))
-    {
+    let measure = |point: Point| -> Result<Option<f64>, String> {
         let mut distances = Vec::with_capacity(INFER_SECTIONS);
         for radial in &unit_directions {
             let Some(hit) = query
                 .cast_ray(&QueryPose::identity(), point, *radial, max_distance)
                 .map_err(|error| error.to_string())?
             else {
-                break;
+                return Ok(None);
             };
             distances.push(hit.distance);
         }
-        if distances.len() == INFER_SECTIONS {
-            // A localized rib at the seat may shorten a few rays. The median
-            // estimates the enclosing circular wall without letting that
-            // angular outlier redefine the undeclared bore diameter.
-            distances.sort_by(f64::total_cmp);
-            let mid = distances.len() / 2;
-            let median = (distances[mid - 1] + distances[mid]) / 2.0;
-            let inradius = median * (std::f64::consts::PI / INFER_SECTIONS as f64).cos();
-            return Ok(Some(2.0 * inradius));
+        // A localized rib at the seat may shorten a few rays. The median
+        // estimates the enclosing circular wall without letting that
+        // angular outlier redefine the undeclared bore diameter.
+        distances.sort_by(f64::total_cmp);
+        let mid = distances.len() / 2;
+        let median = (distances[mid - 1] + distances[mid]) / 2.0;
+        let inradius = median * (std::f64::consts::PI / INFER_SECTIONS as f64).cos();
+        Ok(Some(2.0 * inradius))
+    };
+    let start = axis_points[0];
+    for point in axis_points
+        .iter()
+        .rev()
+        .copied()
+        .filter(|point| !containment.contains(*point))
+    {
+        // An end exactly on a seat floor lies on the step into a narrower
+        // hole, so rays there graze the smaller wall. Measure just back from
+        // the end and a little further, and refuse to guess if they disagree.
+        let available = (0..3)
+            .map(|axis| (point[axis] - start[axis]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let mut diameters = Vec::new();
+        for offset in INFER_PROBE_OFFSETS_MM {
+            let offset = offset.min(available);
+            let probe = std::array::from_fn(|axis| point[axis] - direction[axis] * offset);
+            if containment.contains(probe) {
+                continue;
+            }
+            if let Some(diameter) = measure(probe)? {
+                diameters.push(diameter);
+            }
         }
+        let (Some(low), Some(high)) = (
+            diameters.iter().copied().reduce(f64::min),
+            diameters.iter().copied().reduce(f64::max),
+        ) else {
+            continue;
+        };
+        if high - low > INFER_AMBIGUITY_RATIO * high {
+            return Err(format!(
+                "the hole wall changes from {low:.2} to {high:.2} mm within {} mm of the seat end (the end sits on a step), so the seat size is ambiguous -- declare \"diameter\" for this bore",
+                INFER_PROBE_OFFSETS_MM[INFER_PROBE_OFFSETS_MM.len() - 1]
+            ));
+        }
+        return Ok(Some(high));
     }
     Ok(None)
 }

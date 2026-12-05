@@ -1,0 +1,1 @@
+{"contacts":[{"pair":["plate","block"],"joint_type":"press_fit","expected_interference_mm":[0,0.5],"derivation":"fixture: a 0.3 mm plate buried 0.1 mm under the surface is swallowed whole"},{"pair":["cap","block"],"joint_type":"press_fit","expected_interference_mm":[0,0.5],"derivation":"fixture: 0.2 mm surface interference"}]}
