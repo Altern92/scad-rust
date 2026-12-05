@@ -30,6 +30,22 @@ gear pair doesn't mesh, not just "the pocket is 2mm too small."
 - 7. Validation cycle (mandatory, every part and the full assembly)
 - 8. Final report
 - Reference files
+- You are not done until these two commands have run
+- 0. Before anything else
+- 0.5. Planning (3+ parts, or an uncertain architecture)
+- 0.6. Physical assembly narrative (per feature touching a bearing, shaft, fastener, purchased part, or sharing a `union()`)
+- 1. Calculation table (before any geometry)
+- 2. `params.scad` — every dimension, one place
+- 3. `layout.scad` — where each part sits
+- 4. Part files — local coordinates
+- 4.5. Purchased hardware — position its body, not just its cavity
+- 5. Gears: BOSL2, never hand-written involute math
+- 6. `assembly.scad` — MODE switch
+- 7. Validation cycle (every part and the assembly)
+- 8. Final report
+- Generator (parametric parts)
+- Requirements and release (`scad_tests.json`)
+- Reference files
 
 ## You are not done until these two commands have run
 

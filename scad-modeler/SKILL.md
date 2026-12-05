@@ -37,3 +37,5 @@ General command contract: 0 = PASS, 2 = not checked, 3 = FAIL, 4 = usage,
 5 = INCONCLUSIVE, and 1 = crash. `validate` retains its command-specific exit map;
 check it with `scad-check list --exit-map`. A non-passing or unchecked result is never
 success. Read `CHECK_RESULT` and coverage lines as well as the exit code.
+`CHECK_RESULT env=FAIL` (exit 5) means the environment gate failed (OpenSCAD, a library or
+the renderer is unusable): stop and fix the environment; no other result counts until it passes.
