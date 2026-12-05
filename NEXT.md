@@ -208,8 +208,9 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   structure from Lee et al. 2026). No shell commands, no file writes, and the test file cannot change locked limits.
   It is the input of the coverage matrix below. Idea from CADTests (Mallis et al. 2026), which uses mutation score to
   judge test suites, as R2 does here.
-- [ ] `[E]` **Formula registry** (seeded in PR #33: 15 IDs used by check-fits and strength, `scad-modeler/formulas/`;
-  every entry's primary source still needs human confirmation) — every calculation that can change a verdict has an ID from
+- [ ] `[E]` **Formula registry** (seeded in PR #33: 13 IDs; sources checked in PR #41: 10 verified, 3 secondary;
+  `source_status`/`source_url` enforced by the registry test; BOLT-010 now takes the smaller of the H28 and NASA
+  RP-1228 capacities, PR #43; open: entries for the formulas of the remaining checkers) — every calculation that can change a verdict has an ID from
   [`docs/formulas.md`](docs/formulas.md) and a machine-readable entry (`formulas/<ID>.toml`: equation, source with
   edition and clause, assumptions, validity domain, units, reference test, negative test). A checker that uses a
   formula without a registry entry, or an entry without a passing reference test, fails CI. Coefficients come from a
@@ -274,12 +275,14 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   (A/B instrument).
 - [ ] `[E]` **Stable CLI/API** — commands, exit codes and the result schema frozen under semver; breaking changes only in a
   major version.
-- [ ] `[H]` **External benchmark subset** — a few dozen cases taken from public sets, each with its source, licence and an
+- [x] `[H]` **External benchmark subset** (PR #40, 2026-12-05: `bench/external/`, 98 cases from Thingi10K, CADTestBench,
+  CADEngBench; BenchCAD only via CADEngBench (no STL/STEP); runs in ci-full; found a false PASS in check-printability
+  on mis-oriented closed meshes, fixed; open: import-step false FAIL on 4 valid STEP files) — a few dozen cases taken from public sets, each with its source, licence and an
   independently known expected result: CADEngBench (parametric edits, joints, CalculiX FEA), CADTestBench (executable
   requirement tests), BenchCAD (106 industrial part families, CC-BY-4.0), Thingi10K (broken meshes: no panic, no false
   PASS). These sets are Python/CadQuery-based, so only exported STL/STEP files and expected results come in, never
   Python. Large sets run on a schedule, not in the merge gate.
-- [ ] **R10 CI time** — measured 2026-12-05 (`docs/ci-policy.md` §6): cache over the 10 GB limit evicted main's
+- [x] **R10 CI time** (PR #38: ci-fast 2 min with nextest; three slow drain tests run nightly and in ci-full) — measured 2026-12-05 (`docs/ci-policy.md` §6): cache over the 10 GB limit evicted main's
   caches; fixed in PR #20 (tiered CI, caches saved on main only). Open: measure how much of the compile is Manifold.
 - [ ] **R12 Spike: pure-Rust Manifold** (`larsbrubaker/manifold-rust`) — switch only if all tests pass,
   `mesh_boolean.tsv` matches, and CI or install gets measurably simpler; map its `NotClosed`/`Cancelled` errors to
