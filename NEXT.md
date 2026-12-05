@@ -138,7 +138,8 @@ defect with no false alarm on the clean controls.
   found and fixed a false PASS on an overflowing driver pose; `cargo-fuzz` left as an optional local job) — `proptest` (stable Rust) on the parsers and the geometry entry points
   (STL reader, `limits.lock`, `joints.json`, motion paths): no panic, no exit 1, no PASS on non-finite input.
   `cargo-fuzz` needs nightly, so it runs as an optional local or scheduled job, not in the merge gate.
-- [ ] `[A]` **H5 Metamorphic tests** — relations that must hold without a known exact answer, each within a stated tolerance:
+- [x] `[A]` **H5 Metamorphic tests** (PR #27, 2026-12-05: `tests/metamorphic.rs`; found a false PASS: overlap depth read ~0
+  on a rotated assembly, now at least the overlap piece's mean thickness 2V/A) — relations that must hold without a known exact answer, each within a stated tolerance:
   moving or rotating the whole assembly does not change collisions or pair distances; swapping bodies A and B does not
   change the collision verdict; reordering triangles does not change volume or topology; scaling by k scales volume by
   k³; raising `$fn` on a cylinder moves the measured diameter toward the analytic value; an unrelated extra body does
@@ -148,13 +149,16 @@ defect with no false alarm on the clean controls.
   dropping truck-meshalgo's unused `vtk` feature) — `cargo deny check` (licences, advisories, sources) in CI; a list of C/C++ libraries and
   external programs (Manifold, OCCT under `--features occt`, OpenSCAD, Gmsh) with their licences, per feature set, for
   what the release archives actually ship. A technical inventory, not legal advice.
-- [ ] `[B]` **H3 Cache and dependency attacks** — tests that the render/verdict cache cannot serve a stale PASS:
+- [x] `[B]` **H3 Cache and dependency attacks** (PR #23, 2026-12-05: six `cache_attack_*` fixtures, four fail on the old
+  binary; keys hash the OpenSCAD binary, `-D` values length-prefixed, fasteners keyed by content) — tests that the render/verdict cache cannot serve a stale PASS:
   edited `use<>` chain, swapped library under the same path, changed `-D` value, changed OpenSCAD binary, clock skew,
   truncated cache entry. Each attack ends in a cache miss or exit 2/5, never a reused PASS.
-- [ ] `[A]` **H4 False-PASS mutants are mandatory** — among the R2 survivors, every mutant that can turn a FAIL into a PASS
+- [ ] `[A]` **H4 False-PASS mutants are mandatory** (partly done, PR #27: check_limits closed; collisions 2 open; fasteners
+  57, motion_sweep 81 and part of printability not re-run after a session restart; table in `bench/H4_MUTANTS.md`) — among the R2 survivors, every mutant that can turn a FAIL into a PASS
   (verdict comparisons, limits, early returns in collisions, motion-sweep, fasteners, printability drain, check-limits)
   is killed by a test or written down as equivalent with a reason. The other survivors stay optional (below).
-- [ ] `[A]` **Benchmark grows** — every confirmed false PASS (adversarial review, user incident) becomes a planted defect in
+- [x] `[A]` **Benchmark grows** (PR #27, 2026-12-05: 10 confirmed false PASSes + 6 controls, 45/45 caught, 0/15 false
+  alarms; hidden set 5 defects + 4 controls outside the repo; also fixed attachment on a tilted plain fin) — every confirmed false PASS (adversarial review, user incident) becomes a planted defect in
   `bench/`; the gate is "all planted defects caught, no false alarm on the clean controls", not a fixed 35/35. Some
   planted defects are kept outside the repository (hidden set) and run before a release, so checker changes cannot be
   tuned to the known cases.
@@ -229,9 +233,9 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   Note in the docs: HMAC receipts are not independent proof while the agent runs with the same OS rights as the
   checker; independent proof is the sandboxed validator (v1.2). An agent can only report `PROPOSED_COMPLETE`;
   `COMPLETE` is issued by the release gate when the coverage matrix is closed.
-- [ ] `[C]` **P79 Bevel undercut** — WARN when z/cosγ < 2/sin²α; fixture with a 12-tooth bevel.
-- [ ] `[C]` **P82 Examples vs joint-overlap rule** — every example validates; `max_overlap_mm3` values derived.
-- [ ] `[C]` **P83 Hint wording** — each FAIL hint names the part, measured vs required value, and how to fix.
+- [x] `[C]` **P79 Bevel undercut** — WARN when z/cosγ < 2/sin²α; fixture with a 12-tooth bevel. (PR #24)
+- [x] `[C]` **P82 Examples vs joint-overlap rule** — every example validates; `max_overlap_mm3` values derived. (PR #24)
+- [x] `[C]` **P83 Hint wording** — each FAIL hint names the part, measured vs required value, and how to fix. (PR #24, 33 messages)
 
 ## 5. v1.2 — AI agents and CI
 
