@@ -3,9 +3,11 @@ mod mesh;
 pub(crate) mod modal;
 mod solve;
 
+use scad_core::record::{self, Environment, EvidenceClass, Geometry, Judged, Record};
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::Point;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -387,6 +389,65 @@ fn missing_solver(error: &str) -> bool {
     error.starts_with("cannot start Gmsh")
 }
 
+fn file_hash(path: &Path) -> Option<String> {
+    fs::read(path)
+        .ok()
+        .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+}
+
+fn record_for(case: &Case<'_>, verdict: &Verdict, project: &Path, declaration: &Path) -> Record {
+    let judged = match verdict {
+        Verdict::Pass => Judged::Pass,
+        Verdict::Fail => Judged::Fail,
+        _ => Judged::Inconclusive,
+    };
+    let mut record = Record::new(
+        case.name,
+        "fea",
+        env!("CARGO_PKG_VERSION"),
+        judged,
+        EvidenceClass::Simulated,
+    );
+    let geometry_path = case.stl.strip_prefix(project).unwrap_or(&case.stl);
+    record.derived_from.geometry = vec![Geometry {
+        path: geometry_path.display().to_string(),
+        sha256: file_hash(&case.stl),
+        repaired: false,
+    }];
+    let solver = std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
+    let version = std::process::Command::new(solver)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .filter(|version| !version.is_empty())
+        .unwrap_or_else(|| "unknown".into());
+    record.derived_from.solver = Some(format!(
+        "Gmsh {version}; scad-checks fea quadratic tetrahedral solver"
+    ));
+    record.derived_from.requirement_source = Some(record::Source {
+        name: declaration
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        sha256: file_hash(declaration),
+    });
+    record.environment = Environment {
+        openscad: None,
+        libs_lock_sha256: file_hash(&project.join("libs.lock")),
+    };
+    record.assumptions = vec![
+        "linear elastic isotropic material; declared supports and loads".into(),
+        "code verification: not done".into(),
+        "solution verification: mesh convergence checked on the last two refinements".into(),
+        "validation: not done".into(),
+        "uncertainty: not done".into(),
+    ];
+    record
+}
+
 pub fn run(project: &Path, build: &Path, declaration: &Path) -> Outcome {
     run_positioned(
         project,
@@ -453,6 +514,7 @@ pub(crate) fn run_positioned(
     let mut failures = 0;
     let mut unverified = 0;
     let mut solver_missing = 0;
+    let mut records = Vec::new();
     for case in &cases {
         if stls.is_some_and(|paths| !paths.contains(&case.stl)) {
             lines.push(format!(
@@ -463,7 +525,19 @@ pub(crate) fn run_positioned(
             unverified += 1;
             continue;
         }
-        match evaluate(case, &mut lines) {
+        let case_verdict = evaluate(case, &mut lines);
+        let record = record_for(case, &case_verdict, project, declaration);
+        if let Err(message) = record::push(&record, &mut records) {
+            lines.push(message);
+            unverified += 1;
+        } else if let Some(value) = records.last_mut() {
+            value["code_verification"] = serde_json::json!("not done");
+            value["solution_verification"] =
+                serde_json::json!("mesh convergence checked on the last two refinements");
+            value["validation"] = serde_json::json!("not done");
+            value["uncertainty"] = serde_json::json!("not done");
+        }
+        match case_verdict {
             Verdict::Pass => {}
             Verdict::Fail => failures += 1,
             Verdict::NotApplicable(_) => {
@@ -487,7 +561,10 @@ pub(crate) fn run_positioned(
     } else {
         Verdict::Pass
     };
-    Outcome::new(verdict, lines)
+    Outcome {
+        json: Some(serde_json::json!({"records": records})),
+        ..Outcome::new(verdict, lines)
+    }
 }
 
 #[cfg(test)]
@@ -513,6 +590,52 @@ mod verdict_tests {
             cap: 400_000,
             singular: 0.0,
         }
+    }
+
+    #[test]
+    fn fea_records_are_simulated_and_missing_geometry_hash_cannot_pass() {
+        use std::{
+            fs,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let root = std::env::temp_dir().join(format!(
+            "fea-record-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let geometry = root.join("part.stl");
+        let declaration = root.join("fea.json");
+        fs::write(&geometry, b"mesh").unwrap();
+        fs::write(&declaration, b"{}").unwrap();
+        let mut c = case("record", 100.0, None);
+        c.stl = geometry.clone();
+        let pass = record_for(&c, &Verdict::Pass, &root, &declaration);
+        assert_eq!(pass.evidence_class, EvidenceClass::Simulated);
+        let mut values = Vec::new();
+        record::push(&pass, &mut values).unwrap();
+        assert_eq!(values[0]["checker_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            values[0]["derived_from"]["geometry"][0]["sha256"]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
+        let fail = record_for(&c, &Verdict::Fail, &root, &declaration);
+        assert_eq!(fail.verdict, Judged::Fail);
+        assert_eq!(fail.evidence_class, EvidenceClass::Simulated);
+        c.stl = root.join("missing.stl");
+        let missing = record_for(&c, &Verdict::Pass, &root, &declaration);
+        assert!(
+            record::push(&missing, &mut Vec::new())
+                .unwrap_err()
+                .starts_with("INCONCLUSIVE: fea:")
+        );
+        let _ = fs::remove_dir_all(root);
     }
     fn levels(vm: [f64; 3], u: [f64; 3], dofs: [usize; 3]) -> Vec<Level> {
         (0..3)
