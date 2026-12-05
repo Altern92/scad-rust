@@ -12,7 +12,7 @@ showing it can fail.
 | Tier | When | Workflow | What runs | Blocks |
 | --- | --- | --- | --- | --- |
 | T0 local | while coding | — | `cargo fmt`, `cargo check`, tests of the module you changed | nothing |
-| T1 per PR | every PR to `main` (not docs-only) | `ci-fast.yml` | fmt, `cargo check --all-targets`, `cargo test --workspace` (debug), Linux | that PR's merge |
+| T1 per PR | every PR to `main` (not docs-only) | `ci-fast.yml` | fmt, `cargo check --all-targets`, `cargo test --workspace --release`, Linux | that PR's merge |
 | T1 deps | PR that touches `Cargo.toml`, `Cargo.lock`, `deny.toml`, toolchain | `ci-deps.yml` | `cargo deny check licenses advisories sources` (all features), MSRV 1.98 | that PR's merge |
 | T2 nightly | Tue, Thu, Sat, Sun 01:17 UTC | `ci-nightly.yml` | clippy `-D warnings`, `--no-default-features`, release-mode workspace tests | nothing (reviewed) |
 | T3 full | Mon, Wed, Fri 01:37 UTC; on demand | `ci-full.yml` | full matrix: lint incl. `--all-features`, Linux + macOS tests, OpenSCAD and BOSL2 fixtures, Gmsh, OCCT, install test | nothing (reviewed); moves `last-verified` |

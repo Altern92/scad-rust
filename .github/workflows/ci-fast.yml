@@ -1,6 +1,6 @@
 name: Fast CI
 
-# Per-PR gate (and every push to main): formatting and the Rust unit/regression tests (debug, Linux only).
+# Per-PR gate (and every push to main): formatting and the Rust unit/regression tests (release, Linux only).
 # Heavy checks run on a schedule (ci-nightly, ci-full, ci-weekly). Policy: docs/ci-policy.md.
 on:
   push:
@@ -48,4 +48,5 @@ jobs:
           workspaces: scad-modeler/rust
           save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
       - run: cargo fmt --all --check --manifest-path scad-modeler/rust/Cargo.toml
-      - run: cargo test --workspace --locked --manifest-path scad-modeler/rust/Cargo.toml
+      # release: geometry tests in debug took over 15 min cold (run 47497502205); release tests ~3.5 min warm
+      - run: cargo test --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml
