@@ -781,7 +781,7 @@ fn unquoted_approvals(records: &[Value], cwd: &Path, edited: &[PathBuf]) -> Vec<
     let start = session_start(records).unwrap_or(0.0);
     let mut bad = BTreeSet::new();
     for d in dirs {
-        for name in ["acceptance.lock", "limits.lock"] {
+        for name in ["acceptance.lock", "limits.lock", "requirements.lock"] {
             let p = d.join(name);
             let Ok(meta) = fs::metadata(&p) else { continue };
             let Ok(modified) = meta.modified() else {

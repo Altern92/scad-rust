@@ -378,3 +378,107 @@ fn test_command_validates_then_reports_coverage() {
     assert_eq!(code(&bad), 4);
     assert!(bad.stdout.is_empty());
 }
+
+fn status_lines(out: &Output) -> Vec<String> {
+    stdout(out).lines().map(str::to_owned).collect()
+}
+
+fn approval_status(p: &Project, spec: &str) -> (i32, Vec<String>) {
+    let out = p.run(&["approval", "status", spec]);
+    (code(&out), status_lines(&out))
+}
+
+fn expect(states: [&str; 4]) -> Vec<String> {
+    vec![
+        format!("SPEC_CHECKSUM {}", states[0]),
+        format!("GEOMETRY {}", states[1]),
+        format!("CHECKER {}", states[2]),
+        format!("HUMAN_APPROVAL {}", states[3]),
+    ]
+}
+
+// AC-2 / P76: checksum state and approval apart; a changed spec, geometry or checker voids it.
+#[test]
+fn approval_is_voided_by_a_changed_spec_geometry_or_checker() {
+    use sha2::{Digest, Sha256};
+    let p = Project::new();
+    let body = tests_file(&[LINT], "");
+    let spec = p.spec(&body);
+    let early = p.run(&["approval", "approve", &spec, "--quote", "taip, tinka"]);
+    assert_eq!(code(&early), 4, "no receipt yet: {}", stdout(&early));
+    p.validate();
+    assert_eq!(
+        approval_status(&p, &spec),
+        (
+            2,
+            expect(["UNRECORDED", "UNRECORDED", "UNRECORDED", "WAITING"])
+        )
+    );
+    for quote in [None, Some("   ")] {
+        let mut args = vec!["approval", "approve", spec.as_str()];
+        args.extend(quote.map(|q| ["--quote", q]).into_iter().flatten());
+        assert_eq!(code(&p.run(&args)), 4);
+    }
+    assert!(!p.dir.join("requirements.lock").exists());
+    let ok = p.run(&["approval", "approve", &spec, "--quote", "taip, tinka"]);
+    assert_eq!(code(&ok), 0, "{}", stdout(&ok));
+    let approved = (0, expect(["MATCH", "MATCH", "MATCH", "APPROVED"]));
+    assert_eq!(approval_status(&p, &spec), approved);
+
+    // Spec changed.
+    p.spec(&format!("{body}\n"));
+    assert_eq!(
+        approval_status(&p, &spec),
+        (2, expect(["CHANGED", "MATCH", "MATCH", "VOID"]))
+    );
+    p.spec(&body);
+    assert_eq!(approval_status(&p, &spec), approved);
+
+    // One STL digest changed (re-rendered and re-signed): geometry changed.
+    let stl = p.dir.join("build/lid.stl");
+    let original = fs::read(&stl).unwrap();
+    let mut changed = original.clone();
+    changed.extend_from_slice(b"\n");
+    fs::write(&stl, &changed).unwrap();
+    let digest = format!("{:x}", Sha256::digest(&changed));
+    p.resign(|r| r["rendered_stls"]["build/lid.stl"] = digest.into());
+    assert_eq!(
+        approval_status(&p, &spec),
+        (2, expect(["MATCH", "CHANGED", "MATCH", "VOID"]))
+    );
+    // Changed on disk but not re-validated: geometry unverified, still void.
+    fs::write(&stl, &original).unwrap();
+    assert_eq!(
+        approval_status(&p, &spec),
+        (2, expect(["MATCH", "UNVERIFIED", "MATCH", "VOID"]))
+    );
+    p.validate();
+    assert_eq!(approval_status(&p, &spec), approved);
+
+    // Checker version changed.
+    let lock_path = p.dir.join("requirements.lock");
+    let lock_bytes = fs::read(&lock_path).unwrap();
+    let mut lock: Value = serde_json::from_slice(&lock_bytes).unwrap();
+    lock["checker_version"] = "scad-rust-0.0.1".into();
+    fs::write(&lock_path, lock.to_string()).unwrap();
+    assert_eq!(
+        approval_status(&p, &spec),
+        (2, expect(["MATCH", "MATCH", "CHANGED", "VOID"]))
+    );
+    // Every checksum matches but nobody approved: waiting, not approved.
+    let mut lock: Value = serde_json::from_slice(&lock_bytes).unwrap();
+    lock["quote"] = "".into();
+    fs::write(&lock_path, lock.to_string()).unwrap();
+    assert_eq!(
+        approval_status(&p, &spec),
+        (2, expect(["MATCH", "MATCH", "MATCH", "WAITING"]))
+    );
+    fs::write(&lock_path, "not json").unwrap();
+    assert_eq!(
+        approval_status(&p, &spec),
+        (
+            2,
+            expect(["UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "VOID"])
+        )
+    );
+}

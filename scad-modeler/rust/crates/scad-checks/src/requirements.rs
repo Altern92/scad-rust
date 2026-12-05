@@ -452,6 +452,138 @@ pub fn test(project: &Path, file: &Path) -> Outcome {
     outcome
 }
 
+const LOCK: &str = "requirements.lock";
+/// The checker identity a receipt and an approval record (`skill` in the receipt).
+const CHECKER: &str = concat!("scad-rust-", env!("CARGO_PKG_VERSION"));
+
+/// sha256 over the sorted `path\tdigest\n` lines of the receipt's rendered STLs.
+fn geometry_sha256(receipt: &Value) -> Option<String> {
+    let stls = receipt["rendered_stls"]
+        .as_object()
+        .filter(|stls| !stls.is_empty())?;
+    let mut lines: Vec<String> = stls
+        .iter()
+        .map(|(path, digest)| format!("{path}\t{}\n", digest.as_str().unwrap_or_default()))
+        .collect();
+    lines.sort();
+    Some(format!("{:x}", Sha256::digest(lines.concat())))
+}
+
+/// P76: checksum state and human approval apart. Any changed (or unverifiable) spec, geometry
+/// or checker voids the approval; a matching checksum alone is never an approval.
+pub struct Approval {
+    pub lines: Vec<String>,
+    pub approved: bool,
+    pub geometry: Option<String>,
+}
+
+pub fn approval_state(project: &Path, spec: &Spec) -> Approval {
+    let geometry = receipt_records(project)
+        .ok()
+        .and_then(|(receipt, _)| geometry_sha256(&receipt));
+    let report = |states: [&str; 3], approval: &str| {
+        vec![
+            format!("SPEC_CHECKSUM {}", states[0]),
+            format!("GEOMETRY {}", states[1]),
+            format!("CHECKER {}", states[2]),
+            format!("HUMAN_APPROVAL {approval}"),
+        ]
+    };
+    let lock = match fs::read(project.join(LOCK)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Approval {
+                lines: report(["UNRECORDED"; 3], "WAITING"),
+                approved: false,
+                geometry,
+            };
+        }
+        read => read
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .filter(Value::is_object),
+    };
+    let Some(lock) = lock else {
+        return Approval {
+            lines: report(["UNVERIFIED"; 3], "VOID"),
+            approved: false,
+            geometry,
+        };
+    };
+    let state = |matches: bool| if matches { "MATCH" } else { "CHANGED" };
+    let states = [
+        state(lock["spec_sha256"] == spec.sha256.as_str()),
+        geometry
+            .as_deref()
+            .map_or("UNVERIFIED", |g| state(lock["geometry_sha256"] == g)),
+        state(lock["checker_version"] == CHECKER),
+    ];
+    let quoted = lock["quote"]
+        .as_str()
+        .is_some_and(|quote| !quote.trim().is_empty());
+    let approval = if states.iter().any(|s| *s != "MATCH") {
+        "VOID"
+    } else if quoted {
+        "APPROVED"
+    } else {
+        "WAITING"
+    };
+    Approval {
+        lines: report(states, approval),
+        approved: approval == "APPROVED",
+        geometry,
+    }
+}
+
+/// `scad-check approval status|approve`: status exits 0 only when APPROVED (else 2); approve
+/// needs the user's own words and a current signed receipt, and writes requirements.lock.
+pub fn approval(action: &str, project: &Path, file: &Path, quote: Option<&str>) -> Outcome {
+    let spec = match load(project, file) {
+        Ok(spec) => spec,
+        Err(e) => return usage(&e),
+    };
+    if action == "status" {
+        let state = approval_state(project, &spec);
+        let verdict = if state.approved {
+            Verdict::Pass
+        } else {
+            Verdict::NotApplicable("unapproved".into())
+        };
+        return Outcome::new(verdict, state.lines);
+    }
+    if action != "approve" {
+        return usage("expected approval status or approval approve");
+    }
+    let quote = quote.unwrap_or_default().trim();
+    if quote.is_empty() {
+        return usage("approve needs --quote \"<the user's own words>\"; the stop hook checks it");
+    }
+    let Some(geometry) = approval_state(project, &spec).geometry else {
+        return usage(
+            "approve needs a current signed validate --all receipt: run scad-check validate --all",
+        );
+    };
+    let body = serde_json::json!({
+        "spec_sha256": spec.sha256, "geometry_sha256": geometry, "checker_version": CHECKER,
+        "quote": quote, "when": crate::validation_log::utc_timestamp(),
+    });
+    let tmp = project.join(format!("{LOCK}.tmp"));
+    let written =
+        fs::write(&tmp, format!("{body:#}\n")).and_then(|()| fs::rename(&tmp, project.join(LOCK)));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return usage(&format!("{LOCK}: {e}"));
+    }
+    Outcome::new(
+        Verdict::Pass,
+        vec![format!(
+            "approved {} ({}, geometry {}): \"{quote}\"",
+            file.display(),
+            &spec.sha256[..12],
+            &geometry[..12]
+        )],
+    )
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

@@ -513,6 +513,17 @@ enum Command {
         #[arg(long, default_value = ".")]
         project_dir: PathBuf,
     },
+    /// Approve, or report the approval status of, a project test file and the validated geometry.
+    Approval {
+        #[arg(value_parser = ["approve", "status"])]
+        action: String,
+        /// Project test file (default <project-dir>/scad_tests.json).
+        file: Option<PathBuf>,
+        #[arg(long)]
+        quote: Option<String>,
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+    },
     /// Verify that declared bore paths are open through the matching STL parts.
     CheckBoreReachability {
         #[arg(long)]
@@ -1580,6 +1591,7 @@ fn run(cli: Cli) -> CliOutput {
                 ("stl-extent", stl_extent::EXIT_MAP),
                 ("coverage", requirements::EXIT_MAP),
                 ("test", requirements::EXIT_MAP),
+                ("approval", requirements::EXIT_MAP),
                 ("validation-log", VALIDATION_LOG_EXIT),
             ];
             for (name, map) in commands {
@@ -2046,6 +2058,18 @@ fn run(cli: Cli) -> CliOutput {
             let file = file.unwrap_or_else(|| project_dir.join(requirements::DEFAULT_FILE));
             CliOutput::from_outcome(
                 requirements::test(&project_dir, &file),
+                requirements::EXIT_MAP,
+            )
+        }
+        Command::Approval {
+            action,
+            file,
+            quote,
+            project_dir,
+        } => {
+            let file = file.unwrap_or_else(|| project_dir.join(requirements::DEFAULT_FILE));
+            CliOutput::from_outcome(
+                requirements::approval(&action, &project_dir, &file, quote.as_deref()),
                 requirements::EXIT_MAP,
             )
         }
