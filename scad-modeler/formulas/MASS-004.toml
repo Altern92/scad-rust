@@ -1,0 +1,13 @@
+# Volume of a sphere (faceted: stacked frusta). Copied from docs/formulas.md; not frozen.
+id = "MASS-004"
+equation = "V = 4/3 pi r^3 (ideal); faceted sphere(r[, n]): rings = ceil(n / 2) at polar angles phi_i = pi (i + 0.5) / rings, z_i = r cos phi_i, A_i = A(r sin phi_i, n); V = sum over adjacent rings of the MASS-005 frustum (A_i, A_i+1, z_i - z_i+1)"
+source = "OpenStax, Calculus Volume 1 (Strang, Herman et al.), sec. 6.2 'Determining Volumes by Slicing', read online: the sphere formula V = 4/3 pi r^3 is stated in 'Volume and the Slicing Method' (derivation left as exercise 58). The faceted stack of frusta is the OpenSCAD sphere tessellation as implemented in volume_formula (its ring placement is not from this source); each slab uses MASS-005. Faceted form used by the code: OpenSCAD regular n-gon area A(r, n) = n/2 r^2 sin(2 pi / n), n from NUM-003 or given explicitly. Recomputed: sphere(5, 100000) is within 1e-6 relative of 4/3 pi 125 = 523.599"
+source_status = "verified"
+source_url = "https://openstax.org/books/calculus-volume-1/pages/6-2-determining-volumes-by-slicing"
+discrepancy = "Only the ideal limit is in the source; the ring layout follows OpenSCAD's sphere, checked by the limit test, not by a primary source"
+assumptions = ["OpenSCAD sphere ring layout (flat polar caps, rings at half-step polar angles)"]
+validity = "r > 0, 1 <= n <= 100000"
+units = "mm, mm3"
+code = "scad-checks volume_formula (sphere)"
+reference_test = "formula_mass_002_004_005_reference_faceted_and_ideal_volumes"
+negative_test = "formula_mass_002_004_005_negative_ideal_volume_is_not_the_faceted_mesh"

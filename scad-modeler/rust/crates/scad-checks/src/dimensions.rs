@@ -526,22 +526,19 @@ fn run_impl(
         } else {
             (mink_fn, mink_fa, mink_fs, parsed_source)
         };
-    let (mut lines, volume_failed) = volume_formula::check(
-        stl.file_name().and_then(|s| s.to_str()).unwrap_or(""),
-        &scad_source,
-        metrics.volume.abs(),
-        fn_,
-        fa,
-        fs,
-    );
+    let (mut lines, volume_failed, volume_records) =
+        volume_formula::check(stl, scad, &scad_source, metrics.volume.abs(), fn_, fa, fs);
     let Some(expected) = expected else {
-        return Outcome::new(
-            if volume_failed {
-                Verdict::Fail
-            } else {
-                Verdict::Pass
-            },
-            lines,
+        return volume_formula::attach(
+            Outcome::new(
+                if volume_failed {
+                    Verdict::Fail
+                } else {
+                    Verdict::Pass
+                },
+                lines,
+            ),
+            &volume_records,
         );
     };
     let actual: [f64; 3] = std::array::from_fn(|i| max[i] - min[i]);
@@ -660,9 +657,9 @@ fn run_impl(
             "OK: {name} bbox [{:.3}, {:.3}, {:.3}] within [{:.4}, {:.4}, {:.4}] mm ({basis})",
             actual[0], actual[1], actual[2], tolerances[0], tolerances[1], tolerances[2]
         ));
-        return Outcome::new(Verdict::Pass, lines);
+        return volume_formula::attach(Outcome::new(Verdict::Pass, lines), &volume_records);
     }
-    Outcome::new(Verdict::Fail, lines)
+    volume_formula::attach(Outcome::new(Verdict::Fail, lines), &volume_records)
 }
 
 fn declared_tolerance(path: &Path) -> Result<Option<[f64; 3]>, String> {

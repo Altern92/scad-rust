@@ -1,0 +1,12 @@
+# Mass of a homogeneous body. Copied from docs/formulas.md; not frozen.
+id = "MASS-007"
+equation = "m = rho V"
+source = "Brian Mirtich, 'Fast and Accurate Computation of Polyhedral Mass Properties', journal of graphics tools 1(2):31-50, 1996 (author's PostScript copy read), sec. 2.1 'Computing mass parameters with volume integrals': 'The mass m_i and density rho_i of polyhedral part B_i are related by m_i = rho_i V_i, where V_i is the volume of the polyhedron', eq. (4) V_i = integral over B_i of dV; total mass m = sum m_i"
+source_status = "verified"
+source_url = "https://people.eecs.berkeley.edu/~jfc/mirtich/massProps.html"
+assumptions = ["uniform density over the part", "density declared by the user (dynamics.json density_kg_m3 or EXPECTED_MASS @ g/cm3), not measured"]
+validity = "rho > 0, V > 0"
+units = "rho kg/m3 with V mm3 x 1e-9, or g/cm3 with V mm3 / 1000; m kg or g"
+code = "scad-checks dynamics::mass_props, volume_formula::check (EXPECTED_MASS)"
+reference_test = "formula_mass_011_014_reference_mirtich_tetrahedron"
+negative_test = "formula_mass_011_014_negative_open_or_flat_mesh_is_rejected"

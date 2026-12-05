@@ -3,7 +3,10 @@
 //! Geometry is measured from closed, consistently wound STL solids. Flexible
 //! modal analysis uses the native tetrahedral FEA backend.
 
+use crate::check_fits::push_record;
 use crate::scad_render::significant;
+use scad_core::formula;
+use scad_core::record::{EvidenceClass, Geometry, Judged, Measured, Record, Sense, Source};
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{Mesh, load};
 use serde_json::Value;
@@ -171,6 +174,64 @@ fn inertia_axis(body: Body, point: [f64; 3], direction: [f64; 3]) -> f64 {
         std::array::from_fn::<_, 3, _>(|i| (0..3).map(|j| body.inertia[i][j] * d[j]).sum::<f64>());
     dot(d, id) + body.mass * dot(rp, rp)
 }
+/// A dynamics.json record: id `<file> <list>[<name>]`, one rule for bodies, axes and modal cases.
+fn record(
+    spec: &Source,
+    list: &str,
+    name: &str,
+    verdict: Judged,
+    class: EvidenceClass,
+    geometry: Vec<Geometry>,
+) -> Record {
+    let mut r = Record::new(
+        format!("{} {list}[{name}]", spec.name),
+        "dynamics",
+        env!("CARGO_PKG_VERSION"),
+        verdict,
+        class,
+    );
+    r.derived_from.geometry = geometry;
+    r.derived_from.requirement_source = Some(spec.clone());
+    r.derived_from.material_source = Some(Source {
+        name: format!("{} (declared density / material values)", spec.name),
+        sha256: spec.sha256.clone(),
+    });
+    r
+}
+
+fn ratio(value: f64, limit: f64) -> Measured {
+    Measured {
+        value,
+        unit: "1".into(),
+        uncertainty: None,
+        limit,
+        sense: Sense::AtLeast,
+    }
+}
+
+/// The outcome with its records. A PASS record that cannot be written (missing geometry hash)
+/// makes the check INCONCLUSIVE, never PASS; a FAIL stays a FAIL.
+fn finish(mut lines: Vec<String>, records: &[Record], failures: usize, warnings: usize) -> Outcome {
+    let mut values = Vec::new();
+    let untraceable: Vec<String> = records
+        .iter()
+        .filter_map(|r| push_record(r, &mut values).err())
+        .collect();
+    let warnings = warnings + untraceable.len();
+    lines.extend(untraceable);
+    let verdict = if failures > 0 {
+        Verdict::Fail
+    } else if warnings > 0 {
+        Verdict::Inconclusive(INCONCLUSIVE.into())
+    } else {
+        Verdict::Pass
+    };
+    Outcome {
+        json: Some(serde_json::json!({ "records": values })),
+        ..Outcome::new(verdict, lines)
+    }
+}
+
 fn modal_validate(c: &Value) -> Result<String, String> {
     let name = c.get("name").and_then(Value::as_str).unwrap_or("?");
     let part = c
@@ -325,6 +386,14 @@ pub(crate) fn run_with_artifacts(
         Ok(v) => v,
         Err(e) => return usage(e),
     };
+    let source = Source {
+        name: file
+            .file_name()
+            .map_or_else(|| file.to_string_lossy(), |n| n.to_string_lossy())
+            .into_owned(),
+        sha256: crate::validate::hash(&file),
+    };
+    let mut records = Vec::new();
     let bodies_in = spec
         .get("bodies")
         .and_then(Value::as_array)
@@ -347,7 +416,7 @@ pub(crate) fn run_with_artifacts(
         );
     }
     let mut lines = Vec::new();
-    let mut bodies = BTreeMap::<String, Body>::new();
+    let mut bodies = BTreeMap::<String, (Body, Geometry)>::new();
     for b in &bodies_in {
         let part = b
             .get("part")
@@ -394,12 +463,39 @@ pub(crate) fn run_with_artifacts(
             "INFO mass {part}: {} kg, centre of mass {} mm, inertia about it [Ixx Iyy Izz Ixy Iyz Ixz] [{inertia}] kg m2 (density {rho} kg/m3)",
             significant(body.mass, 4), p3(body.com)
         ));
-        bodies.insert(part.to_owned(), body);
+        let geometry = Geometry {
+            path: path.display().to_string(),
+            sha256: crate::validate::hash(&path),
+            repaired: false,
+        };
+        // Informational: mass properties are reported, not judged against a limit.
+        let mut r = record(
+            &source,
+            "bodies",
+            part,
+            Judged::NotApplicable,
+            EvidenceClass::Estimated,
+            vec![geometry.clone()],
+        );
+        r.severity = "info".into();
+        r.applicability = "informational".into();
+        r.formulas = vec![
+            formula::MASS_007,
+            formula::MASS_011,
+            formula::MASS_012,
+            formula::MASS_013,
+        ];
+        r.assumptions =
+            vec!["uniform density from dynamics.json, closed consistently wound mesh".into()];
+        r.derived_from.solver = Some("signed tetrahedra (mass properties)".into());
+        records.push(r);
+        bodies.insert(part.to_owned(), (body, geometry));
     }
     if !bodies.is_empty() {
-        let mass: f64 = bodies.values().map(|b| b.mass).sum();
-        let cm =
-            std::array::from_fn(|i| bodies.values().map(|b| b.mass * b.com[i]).sum::<f64>() / mass);
+        let mass: f64 = bodies.values().map(|(b, _)| b.mass).sum();
+        let cm = std::array::from_fn(|i| {
+            bodies.values().map(|(b, _)| b.mass * b.com[i]).sum::<f64>() / mass
+        });
         lines.push(format!(
             "INFO assembly: {} bodies, mass {} kg, centre of mass {} mm",
             bodies.len(),
@@ -425,7 +521,7 @@ pub(crate) fn run_with_artifacts(
         for p in parts {
             let p = p.as_str().unwrap_or("");
             match bodies.get(p) {
-                Some(b) => selected.push((p, *b)),
+                Some((b, g)) => selected.push((p, *b, g.clone())),
                 None => {
                     return usage(format!(
                         "axis {name}: parts [{p}] are not declared in bodies (each needs a density)"
@@ -453,7 +549,7 @@ pub(crate) fn run_with_artifacts(
                 }
                 let mut j = selected
                     .iter()
-                    .map(|(_, b)| inertia_axis(*b, point, direction))
+                    .map(|(_, b, _)| inertia_axis(*b, point, direction))
                     .sum::<f64>();
                 let extra = match number(ax, "extra_inertia_kgm2", name, true, Some(0.0)) {
                     Ok(v) => v,
@@ -498,6 +594,7 @@ pub(crate) fn run_with_artifacts(
                 let reflected = j / (ratio * ratio * eta);
                 let req = (jm + reflected) * alpha * ratio + (tl + tf) / (ratio * eta);
                 let margin = tm / req;
+                records.push(axis_record(&source, name, &selected, margin, safety, true));
                 let line = format!(
                     "axis {name} (rotary): J {} kg m2 about {} dir {}{}; required motor torque {} N m; motor {tm} N m",
                     significant(j, 6),
@@ -526,7 +623,7 @@ pub(crate) fn run_with_artifacts(
                 }
             }
             Some("linear") => {
-                let mass = selected.iter().map(|(_, b)| b.mass).sum::<f64>();
+                let mass = selected.iter().map(|(_, b, _)| b.mass).sum::<f64>();
                 let extra = match number(ax, "extra_mass_kg", name, true, Some(0.0)) {
                     Ok(v) => v,
                     Err(e) => return usage(e),
@@ -549,6 +646,7 @@ pub(crate) fn run_with_artifacts(
                 };
                 let req = (mass + extra) * accel + load + friction;
                 let margin = have / req;
+                records.push(axis_record(&source, name, &selected, margin, safety, false));
                 let line = format!(
                     "axis {name} (linear): moving mass {} kg (mesh {} + extra {extra}), required force {} N = ({} + {extra}) x {accel} + {load} + {friction}; motor {have} N",
                     significant(mass + extra, 4),
@@ -684,25 +782,100 @@ pub(crate) fn run_with_artifacts(
                 }
             }
         }
+        let min_freq = case["min_freq_hz"].as_f64().unwrap_or_default();
+        let mut r = record(
+            &source,
+            "modal",
+            name,
+            Judged::Inconclusive,
+            EvidenceClass::Simulated,
+            vec![Geometry {
+                path: path.display().to_string(),
+                sha256: crate::validate::hash(path),
+                repaired: false,
+            }],
+        );
+        r.derived_from.solver = Some("scad-checks fea::modal (tetrahedral FEA)".into());
+        r.assumptions = vec![
+            "linear elastic isotropic material from dynamics.json; fixed regions as declared"
+                .into(),
+            "converged when f1 changes < 5 % on both last two refinements".into(),
+            "FEA modal formulas (docs/formulas.md F17, F18) have no formula registry entry yet"
+                .into(),
+        ];
         if let Some(reason) = incomplete {
             warnings += 1;
             lines.push(reason);
+            records.push(r);
             continue;
         }
-        let min_freq = case["min_freq_hz"].as_f64().unwrap_or_default();
         let (failed, warned) = judge_modal(name, &hs, &dofs, &frequencies, min_freq, &mut lines);
+        r.verdict = if failed {
+            Judged::Fail
+        } else if warned {
+            Judged::Inconclusive
+        } else {
+            Judged::Pass
+        };
+        r.measured = frequencies.last().map(|f1| Measured {
+            value: *f1,
+            unit: "Hz".into(),
+            uncertainty: None,
+            limit: min_freq,
+            sense: Sense::AtLeast,
+        });
+        records.push(r);
         failures += usize::from(failed);
         warnings += usize::from(warned);
     }
     lines.push(format!("DYNAMICS: {} bodies, {} axes, {} modal case(s); {failures} failure(s), {warnings} not checked",bodies_in.len(),axes.len(),modals.len()));
-    let verdict = if failures > 0 {
-        Verdict::Fail
-    } else if warnings > 0 {
-        Verdict::Inconclusive(INCONCLUSIVE.into())
+    finish(lines, &records, failures, warnings)
+}
+
+/// Record of one actuator axis: an ESTIMATED rigid-body sizing from mesh mass properties.
+fn axis_record(
+    spec: &Source,
+    name: &str,
+    selected: &[(&str, Body, Geometry)],
+    margin: f64,
+    safety: f64,
+    rotary: bool,
+) -> Record {
+    let mut r = record(
+        spec,
+        "axes",
+        name,
+        if margin < safety {
+            Judged::Fail
+        } else {
+            Judged::Pass
+        },
+        EvidenceClass::Estimated,
+        selected.iter().map(|(_, _, g)| g.clone()).collect(),
+    );
+    // An infinite margin (nothing to drive) has no JSON number; the verdict still says PASS.
+    r.measured = margin.is_finite().then(|| ratio(margin, safety));
+    r.derived_from.solver = Some("rigid body (signed tetrahedra)".into());
+    if rotary {
+        r.formulas = vec![
+            formula::MASS_007,
+            formula::MASS_011,
+            formula::MASS_012,
+            formula::MASS_013,
+            formula::MASS_014,
+        ];
+        r.assumptions = vec![
+            "rigid bodies, uniform density; J about the axis by the parallel-axis theorem".into(),
+            "required torque (J_motor + J / (i^2 eta)) alpha i + (T_load + T_friction) / (i eta); motor, load and gear values are declared, not measured".into(),
+        ];
     } else {
-        Verdict::Pass
-    };
-    Outcome::new(verdict, lines)
+        r.formulas = vec![formula::MASS_007, formula::MASS_011];
+        r.assumptions = vec![
+            "rigid bodies, uniform density".into(),
+            "required force (m + m_extra) a + F_load + F_friction; motor and load values are declared, not measured".into(),
+        ];
+    }
+    r
 }
 
 #[cfg(test)]
@@ -786,5 +959,192 @@ mod tests {
         missing_location["fixed"][0] = serde_json::json!({"dof":"x"});
         assert!(modal_validate(&missing_location).is_err());
         assert!(modal_validate(&serde_json::json!({"name":"m","part":"x.stl","E_mpa":1,"nu":0.3,"density_kg_m3":1,"min_freq_hz":1,"h_mm":[2,1]})).is_err());
+    }
+
+    /// Mirtich (1996) Table 1 test tetrahedron: convex hull of the origin, 5i, 4j and 3k.
+    fn mirtich_tetra() -> Mesh {
+        Mesh {
+            vertices: vec![[0., 0., 0.], [5., 0., 0.], [0., 4., 0.], [0., 0., 3.]],
+            faces: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        }
+    }
+
+    // Formula registry MASS-007/011/012/013/014 reference: Mirtich (1996) Table 1 gives for this
+    // tetrahedron T1 = 10, Tx = 12.5, Ty = 10, Tz = 7.5, Tx2 = 25, Ty2 = 16, Tz2 = 9, Txy = 10,
+    // Tyz = 6, Tzx = 7.5 (mm units). The code integrates about the centre of mass directly; the
+    // expected central values here come from Mirtich eqs. (6-17) (transfer of axis).
+    #[test]
+    fn formula_mass_011_014_reference_mirtich_tetrahedron() {
+        let rho = 1000.0;
+        let b = mass_props(&mirtich_tetra(), rho, "tetra").unwrap_or_else(|e| panic!("{e}"));
+        let (t1, tx, ty, tz) = (10.0, 12.5, 10.0, 7.5);
+        let (tx2, ty2, tz2, txy, tyz, tzx) = (25.0, 16.0, 9.0, 10.0, 6.0, 7.5);
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1e-30);
+        // MASS-007 m = rho V, MASS-011 V = T1 (mm3 -> m3 is 1e-9).
+        assert!(close(b.mass, rho * t1 * 1e-9), "{}", b.mass);
+        // MASS-012 centre of mass (Tx, Ty, Tz) / T1.
+        for (c, want) in b.com.iter().zip([tx / t1, ty / t1, tz / t1]) {
+            assert!((c - want).abs() < 1e-12, "{c} {want}");
+        }
+        // MASS-013 + MASS-014: central tensor = origin integrals minus the transfer term (kg m2).
+        let k = rho * 1e-15;
+        let m = rho * t1;
+        let r = [tx / t1, ty / t1, tz / t1];
+        let want = [
+            [
+                ty2 + tz2 - m / rho * (r[1] * r[1] + r[2] * r[2]),
+                -(txy - m / rho * r[0] * r[1]),
+                -(tzx - m / rho * r[2] * r[0]),
+            ],
+            [
+                -(txy - m / rho * r[0] * r[1]),
+                tz2 + tx2 - m / rho * (r[2] * r[2] + r[0] * r[0]),
+                -(tyz - m / rho * r[1] * r[2]),
+            ],
+            [
+                -(tzx - m / rho * r[2] * r[0]),
+                -(tyz - m / rho * r[1] * r[2]),
+                tx2 + ty2 - m / rho * (r[0] * r[0] + r[1] * r[1]),
+            ],
+        ];
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!(
+                    (b.inertia[i][j] - want[i][j] * k).abs() < 1e-12 * k,
+                    "I[{i}][{j}] {} vs {}",
+                    b.inertia[i][j],
+                    want[i][j] * k
+                );
+            }
+        }
+        // MASS-014 back to the origin z axis: rho (Tx2 + Ty2).
+        let jz = inertia_axis(b, [0.0; 3], [0.0, 0.0, 1.0]);
+        assert!(close(jz, rho * (tx2 + ty2) * k / rho), "{jz}");
+    }
+
+    #[test]
+    fn formula_mass_011_014_negative_open_or_flat_mesh_is_rejected() {
+        let mut open = mirtich_tetra();
+        open.faces.pop();
+        assert!(mass_props(&open, 1000.0, "open").is_err());
+        // Without the parallel-axis term the origin-axis inertia would be the central one only.
+        let b = mass_props(&mirtich_tetra(), 1000.0, "tetra").unwrap_or_else(|e| panic!("{e}"));
+        assert!(inertia_axis(b, [0.0; 3], [0.0, 0.0, 1.0]) > b.inertia[2][2] * 1.5);
+    }
+
+    fn scratch(spec: &serde_json::Value) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("scad-dyn-rec-{}", scad_core::unique_suffix()));
+        let stl = "solid t\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 0 40 0\nvertex 50 0 0\nendloop\nendfacet\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 50 0 0\nvertex 0 0 30\nendloop\nendfacet\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 0 0 30\nvertex 0 40 0\nendloop\nendfacet\nfacet normal 0 0 0\nouter loop\nvertex 50 0 0\nvertex 0 40 0\nvertex 0 0 30\nendloop\nendfacet\nendsolid t\n";
+        fs::create_dir_all(&root).unwrap_or_default();
+        fs::write(root.join("arm.stl"), stl).unwrap_or_default();
+        fs::write(root.join("dynamics.json"), spec.to_string()).unwrap_or_default();
+        root
+    }
+
+    fn axis(name: &str, torque: f64) -> serde_json::Value {
+        serde_json::json!({"name": name, "type": "rotary", "parts": ["arm.stl"], "point_mm": [0, 0, 0], "dir": [0, 0, 1], "alpha_rad_s2": 10, "load_torque_Nm": 0.01, "motor_inertia_kgm2": 0, "motor_torque_Nm": torque, "safety": 2})
+    }
+
+    #[test]
+    fn dynamics_records_are_schema_valid_and_share_dynamics_json() {
+        let spec = serde_json::json!({"bodies": [{"part": "arm.stl", "density_kg_m3": 1240}],
+            "axes": [axis("ok", 1.0), axis("weak", 0.001)]});
+        let root = scratch(&spec);
+        let outcome = run(&root, Path::new("build"), Path::new("dynamics.json"));
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(outcome.verdict, Verdict::Fail);
+        let records = outcome.json.unwrap_or_default()["records"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(records.len(), 3, "{records:#?}");
+        assert!(crate::records_schema_valid("check-dynamics", &records));
+        assert_eq!(records[0]["id"], "dynamics.json bodies[arm.stl]");
+        assert_eq!(records[0]["verdict"], "NOT_APPLICABLE");
+        let ok = &records[1];
+        assert_eq!(ok["id"], "dynamics.json axes[ok]");
+        assert_eq!(ok["check"], "dynamics");
+        assert_eq!(ok["verdict"], "PASS");
+        assert_eq!(ok["evidence_class"], "ESTIMATED");
+        assert_eq!(
+            ok["formulas"],
+            serde_json::json!(["MASS-007", "MASS-011", "MASS-012", "MASS-013", "MASS-014"])
+        );
+        assert_eq!(ok["measured"]["limit"], 2.0);
+        let geometry = &ok["derived_from"]["geometry"][0];
+        assert_eq!(geometry["sha256"].as_str().map(str::len), Some(64));
+        assert_eq!(
+            ok["derived_from"]["material_source"]["sha256"]
+                .as_str()
+                .map(str::len),
+            Some(64)
+        );
+        assert_eq!(records[2]["verdict"], "FAIL");
+    }
+
+    #[test]
+    fn dynamics_axes_sharing_dynamics_json_are_not_independent() {
+        let spec = Source {
+            name: "dynamics.json".into(),
+            sha256: Some("a".repeat(64)),
+        };
+        let a = record(
+            &spec,
+            "axes",
+            "a",
+            Judged::Pass,
+            EvidenceClass::Estimated,
+            vec![],
+        );
+        let b = record(
+            &spec,
+            "axes",
+            "b",
+            Judged::Pass,
+            EvidenceClass::Estimated,
+            vec![],
+        );
+        assert!(!scad_core::record::independent(&a, &b));
+        let other = Source {
+            name: "other.json".into(),
+            sha256: Some("b".repeat(64)),
+        };
+        let c = record(
+            &other,
+            "axes",
+            "c",
+            Judged::Pass,
+            EvidenceClass::Estimated,
+            vec![],
+        );
+        assert!(scad_core::record::independent(&a, &c));
+    }
+
+    #[test]
+    fn dynamics_pass_record_without_geometry_hash_is_inconclusive_not_pass() {
+        let spec = Source {
+            name: "dynamics.json".into(),
+            sha256: Some("a".repeat(64)),
+        };
+        let unhashed = Geometry {
+            path: "arm.stl".into(),
+            sha256: None,
+            repaired: false,
+        };
+        let pass = record(
+            &spec,
+            "axes",
+            "a",
+            Judged::Pass,
+            EvidenceClass::Estimated,
+            vec![unhashed],
+        );
+        let outcome = finish(vec![], std::slice::from_ref(&pass), 0, 0);
+        assert_eq!(outcome.verdict, Verdict::Inconclusive(INCONCLUSIVE.into()));
+        assert!(outcome.lines[0].starts_with("INCONCLUSIVE: dynamics: no validation record"));
+        let mut fail = pass;
+        fail.verdict = Judged::Fail;
+        assert_eq!(finish(vec![], &[fail], 1, 0).verdict, Verdict::Fail);
     }
 }

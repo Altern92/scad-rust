@@ -1,0 +1,12 @@
+# Parallel-axis (Steiner) theorem. Copied from docs/formulas.md; not frozen.
+id = "MASS-014"
+equation = "I_O = I_C + m [(d . d) 1 - d d^T]; about an axis with unit direction u through point P: J = u^T I_C u + m |r_perp|^2, r_perp = (c - P) - ((c - P) . u) u"
+source = "Brian Mirtich, 'Fast and Accurate Computation of Polyhedral Mass Properties', journal of graphics tools 1(2):31-50, 1996 (author's PostScript copy read), sec. 2.2 'Translating inertias to the center of mass', eqs. (12-17) (citing a dynamics text, his ref. [7]): Ixx = I'xx - m (ry^2 + rz^2), Iyy = I'yy - m (rz^2 + rx^2), Izz = I'zz - m (rx^2 + ry^2), Ixy = I'xy - m rx ry, Iyz = I'yz - m ry rz, Izx = I'zx - m rz rx (primed: about the reference origin; r: centre of mass). The code applies the inverse transfer (central to the axis) in inertia_axis. Reference: Mirtich Table 1 tetrahedron, central Izz = rho (Tx2 + Ty2) - m (rx^2 + ry^2) = rho (41 - 10 x 2.5625) = 15.375 rho, and the transfer back to the origin z axis gives rho (Tx2 + Ty2) = 41 rho"
+source_status = "verified"
+source_url = "https://people.eecs.berkeley.edu/~jfc/mirtich/massProps.html"
+assumptions = ["rigid body; d from the centre of mass to the axis"]
+validity = "unit axis direction (normalized in code), finite inertia"
+units = "kg m2, mm converted to m"
+code = "scad-checks dynamics::inertia_axis"
+reference_test = "formula_mass_011_014_reference_mirtich_tetrahedron"
+negative_test = "formula_mass_011_014_negative_open_or_flat_mesh_is_rejected"

@@ -1,5 +1,6 @@
 //! Analytic fatigue, bolted-joint and weld checks from metal_loads.json.
 use scad_core::num::{finite, finite_array, nonneg, optional, positive};
+use scad_core::record::{EvidenceClass, Judged, Measured, Record, Sense, Source};
 use scad_core::{Outcome, Verdict};
 use serde_json::Value;
 use std::{fs, path::Path};
@@ -84,6 +85,25 @@ fn opt(c: &Value, k: &str, default: f64) -> Result<f64, String> {
         .map(|x| x.unwrap_or(default))
         .map_err(|e| format!("case {}: {e}", nm(c)))
 }
+/// One evaluated case: the report line, its failures, the governing measurement and the default
+/// rule that replaced a datasheet value (None when every strength came from the case).
+struct Checked {
+    head: String,
+    out: Vec<String>,
+    measured: Measured,
+    rule: Option<String>,
+}
+
+fn ratio(value: f64, limit: f64) -> Measured {
+    Measured {
+        value,
+        unit: "1".into(),
+        uncertainty: None,
+        limit,
+        sense: Sense::AtLeast,
+    }
+}
+
 #[allow(clippy::float_cmp)]
 fn kf(c: &Value, tk: &str, qk: &str) -> Result<f64, String> {
     let kt = num(c, tk, true)?;
@@ -94,7 +114,7 @@ fn kf(c: &Value, tk: &str, qk: &str) -> Result<f64, String> {
     })
 }
 #[allow(clippy::float_cmp)]
-fn fatigue(c: &Value) -> Result<(String, Vec<String>), String> {
+fn fatigue(c: &Value) -> Result<Checked, String> {
     let n = nm(c);
     let mat = sv(c, "material", "None");
     if mat != "steel" && mat != "aluminium" {
@@ -103,7 +123,8 @@ fn fatigue(c: &Value) -> Result<(String, Vec<String>), String> {
     let sut = num(c, "Sut_mpa", true)?;
     let sy = num(c, "Sy_mpa", true)?;
     let safety = num(c, "safety", true)?;
-    let (se0, src) = if mat == "aluminium" || c.get("Sf_mpa").is_some() {
+    let given = mat == "aluminium" || c.get("Sf_mpa").is_some();
+    let (se0, src) = if given {
         let sf = num(c, "Sf_mpa", true)?;
         let cyc = num(c, "cycles", true)?;
         (sf, format!("Sf {} at {} cycles", g(sf), g(cyc)))
@@ -214,9 +235,15 @@ fn fatigue(c: &Value) -> Result<(String, Vec<String>), String> {
         g(ke),
         g(safety)
     );
-    Ok((head, out))
+    Ok(Checked {
+        head,
+        out,
+        // Fails exactly when the chosen criterion or first-cycle yield is below the safety.
+        measured: ratio(chosen.min(ny), safety),
+        rule: (!given).then(|| "Se' = 0.5 Sut (Sut <= 1400 MPa), else 700 MPa".to_owned()),
+    })
 }
-fn bolted(c: &Value) -> Result<(String, Vec<String>), String> {
+fn bolted(c: &Value) -> Result<Checked, String> {
     let n = nm(c);
     let d = num(c, "d_mm", true)?;
     let p = num(c, "pitch_mm", true)?;
@@ -312,9 +339,15 @@ fn bolted(c: &Value) -> Result<(String, Vec<String>), String> {
         km / 1000.,
         g(sf)
     );
-    Ok((head, out))
+    Ok(Checked {
+        head,
+        out,
+        // Fails exactly when n0, nL or nf < safety, or np < 1: the smallest of those ratios < 1.
+        measured: ratio((n0 / sf).min(nl / sf).min(nf / sf).min(np), 1.0),
+        rule: cls.map(|cl| format!("property class {cl} table (Sp, Sut)")),
+    })
 }
-fn weld(c: &Value) -> Result<(String, Vec<String>), String> {
+fn weld(c: &Value) -> Result<Checked, String> {
     let n = nm(c);
     let joint = sv(c, "joint", "None");
     let h = num(c, "h_mm", true)?;
@@ -323,11 +356,13 @@ fn weld(c: &Value) -> Result<(String, Vec<String>), String> {
         "butt" => h,
         _ => return Err(format!("case {n}: joint '{joint}' (fillet or butt)")),
     };
+    let mut rule = None;
     let allow = if c.get("allow_mpa").is_some() {
         num(c, "allow_mpa", true)?
     } else {
         let e = sv(c, "electrode", "");
         if e.len() > 1 && e.starts_with('E') && e[1..].chars().all(|x| x.is_ascii_digit()) {
+            rule = Some(format!("allowable 0.30 x {e} electrode strength"));
             0.30 * e[1..]
                 .parse::<f64>()
                 .map_err(|x| format!("case {n}: bad electrode ({x})"))?
@@ -427,7 +462,61 @@ fn weld(c: &Value) -> Result<(String, Vec<String>), String> {
     let head = format!(
         "weld {n} ({joint}, throat {t:.3} mm): A {area:.1} mm2, J {j:.0} mm4, tau {worst:.1} MPa (allow {allow:.1})"
     );
-    Ok((head, out))
+    Ok(Checked {
+        head,
+        out,
+        measured: Measured {
+            value: worst,
+            unit: "MPa".into(),
+            uncertainty: None,
+            limit: allow,
+            sense: Sense::AtMost,
+        },
+        rule,
+    })
+}
+
+/// Validation Record of one metal_loads.json case: an ESTIMATED analytic model, no geometry.
+fn case_record(typ: &str, case: &Value, checked: &Checked, loads: &Source) -> Record {
+    let mut record = Record::new(
+        crate::model::case_key(&loads.name, case),
+        "metal",
+        env!("CARGO_PKG_VERSION"),
+        if checked.out.is_empty() {
+            Judged::Pass
+        } else {
+            Judged::Fail
+        },
+        EvidenceClass::Estimated,
+    );
+    let model = match typ {
+        "fatigue" => {
+            "Shigley fatigue model: Marin factors, Kf, Goodman / Gerber / ASME-elliptic and first-cycle yield (docs/formulas.md FAT-004, FAT-006..009: no formula registry entry yet)"
+        }
+        "bolted_joint" => {
+            "Shigley bolted joint: stress area, bolt and member stiffness, load share, separation, proof and Goodman fatigue (docs/formulas.md BOLT-001, BOLT-004..007: no formula registry entry yet)"
+        }
+        _ => {
+            "weld group treated as lines: throat, area, polar moment, direct plus torsional shear (docs/formulas.md WELD-001..004: no formula registry entry yet)"
+        }
+    };
+    record.assumptions = vec![model.into(), "nominal temperature".into()];
+    if typ == "fatigue" {
+        record
+            .assumptions
+            .push("Marin factors ka, kb, kc, ke from built-in tables, not datasheet values".into());
+    }
+    record.measured = Some(checked.measured.clone());
+    record.derived_from.solver = Some("analytic".into());
+    record.derived_from.requirement_source = Some(loads.clone());
+    record.derived_from.material_source = Some(Source {
+        name: checked.rule.as_ref().map_or_else(
+            || format!("{} (case values)", loads.name),
+            |rule| format!("default rule: {rule} ({})", loads.name),
+        ),
+        sha256: loads.sha256.clone(),
+    });
+    record
 }
 pub fn run(project: &Path, loads: &Path) -> Outcome {
     let path = project.join(loads);
@@ -459,7 +548,15 @@ pub fn run(project: &Path, loads: &Path) -> Outcome {
             vec!["SKIP metal: metal_loads.json declares no cases".into()],
         );
     }
+    let loads_source = Source {
+        name: loads
+            .file_name()
+            .map_or_else(|| loads.to_string_lossy(), |n| n.to_string_lossy())
+            .into_owned(),
+        sha256: crate::validate::hash(&path),
+    };
     let mut lines = vec![];
+    let mut records = vec![];
     let mut fails = 0;
     for c in &cases {
         let typ = sv(c, "type", "None");
@@ -474,10 +571,13 @@ pub fn run(project: &Path, loads: &Path) -> Outcome {
                 ));
             }
         };
-        let (head, out) = match r {
+        let checked = match r {
             Ok(x) => x,
             Err(e) => return usage(e),
         };
+        // Analytic records carry no geometry, so to_value cannot fail on a missing hash.
+        records.extend(case_record(typ, c, &checked, &loads_source).to_value().ok());
+        let Checked { head, out, .. } = checked;
         let fail = !out.is_empty();
         if fail {
             fails += 1
@@ -490,14 +590,17 @@ pub fn run(project: &Path, loads: &Path) -> Outcome {
         cases.len(),
         fails
     ));
-    Outcome::new(
-        if fails > 0 {
-            Verdict::Fail
-        } else {
-            Verdict::Pass
-        },
-        lines,
-    )
+    Outcome {
+        json: Some(serde_json::json!({ "records": records })),
+        ..Outcome::new(
+            if fails > 0 {
+                Verdict::Fail
+            } else {
+                Verdict::Pass
+            },
+            lines,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -508,8 +611,8 @@ mod tests {
     #[test]
     fn fatigue_report_uses_oracle_precision_and_formulas() {
         let case = json!({"name":"shaft_ok","type":"fatigue","material":"steel","Sut_mpa":690,"Sy_mpa":580,"surface":"machined","loading":"bending","d_mm":32,"reliability":50,"kt":1.7,"q":0.8,"safety":2,"sigma_a_mpa":60,"sigma_m_mpa":40,"criterion":"goodman"});
-        let (head, failures) = fatigue(&case).expect("valid fatigue case");
-        assert!(failures.is_empty());
+        let Checked { head, out, .. } = fatigue(&case).expect("valid fatigue case");
+        assert!(out.is_empty());
         assert_eq!(
             head,
             "fatigue shaft_ok (steel, goodman): Se 235.5 MPa (Se' 345.0, ka 0.798, kb 0.856, kc 1, kd 1, ke 1), Kf 1.560, sigma_a 93.6, sigma_m 62.4 MPa; n goodman 2.05, gerber 2.40, asme 2.43, yield 3.72 (safety 2)"
@@ -531,8 +634,126 @@ mod tests {
     #[test]
     fn weld_overload_is_reported_as_failure() {
         let case = json!({"name":"weld_fail","type":"weld","joint":"fillet","h_mm":5,"lines":[[[0,25],[50,25]],[[0,-25],[50,-25]]],"electrode":"E70","force_N":[0,-10000,0],"at":[150,0]});
-        let (head, failures) = weld(&case).expect("valid weld case");
+        let Checked { head, out, .. } = weld(&case).expect("valid weld case");
         assert!(head.contains("tau 171.2 MPa"));
-        assert!(failures[0].contains("tau 171.2 MPa > allow 144.8"));
+        assert!(out[0].contains("tau 171.2 MPa > allow 144.8"));
+    }
+
+    fn run_cases(cases: &Value) -> Outcome {
+        let root =
+            std::env::temp_dir().join(format!("scad-metal-rec-{}", scad_core::unique_suffix()));
+        std::fs::create_dir_all(&root).unwrap_or_default();
+        std::fs::write(
+            root.join("metal_loads.json"),
+            json!({ "cases": cases }).to_string(),
+        )
+        .unwrap_or_default();
+        let outcome = run(&root, Path::new("metal_loads.json"));
+        let _ = std::fs::remove_dir_all(&root);
+        outcome
+    }
+
+    const WELD_FAIL: &str = r#"{"name":"weld_fail","type":"weld","joint":"fillet","h_mm":5,"lines":[[[0,25],[50,25]],[[0,-25],[50,-25]]],"electrode":"E70","force_N":[0,-10000,0],"at":[150,0]}"#;
+
+    #[test]
+    fn metal_records_are_estimated_schema_valid_and_name_their_material_source() {
+        let shaft = json!({"name":"shaft_ok","type":"fatigue","material":"steel","Sut_mpa":690,"Sy_mpa":580,"surface":"machined","loading":"bending","d_mm":32,"reliability":50,"kt":1.7,"q":0.8,"safety":2,"sigma_a_mpa":60,"sigma_m_mpa":40,"criterion":"goodman"});
+        let mut given = serde_json::from_str::<Value>(WELD_FAIL).unwrap_or_default();
+        given["name"] = json!("weld_given");
+        given["allow_mpa"] = json!(200);
+        let weld = serde_json::from_str::<Value>(WELD_FAIL).unwrap_or_default();
+        let outcome = run_cases(&json!([shaft, weld, given]));
+        assert_eq!(outcome.verdict, Verdict::Fail);
+        let records = outcome.json.unwrap_or_default()["records"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(records.len(), 3);
+        assert!(crate::records_schema_valid(
+            "check-metal-strength",
+            &records
+        ));
+        let r = &records[0];
+        assert_eq!(r["id"], "metal_loads.json cases[shaft_ok]");
+        assert_eq!(r["check"], "metal");
+        assert_eq!(r["verdict"], "PASS");
+        assert_eq!(r["evidence_class"], "ESTIMATED");
+        assert_eq!(r["measured"]["sense"], "at_least");
+        assert_eq!(r["measured"]["limit"], 2.0);
+        assert!((r["measured"]["value"].as_f64().unwrap_or_default() - 2.05).abs() < 0.01);
+        assert!(r["measured"]["uncertainty"].is_null());
+        // Analytic: no geometry, so a missing geometry hash cannot occur.
+        assert_eq!(r["derived_from"]["geometry"], json!([]));
+        let material = &r["derived_from"]["material_source"];
+        assert_eq!(
+            material["name"],
+            "default rule: Se' = 0.5 Sut (Sut <= 1400 MPa), else 700 MPa (metal_loads.json)"
+        );
+        assert_eq!(material["sha256"].as_str().map(str::len), Some(64));
+        assert_eq!(records[1]["verdict"], "FAIL");
+        assert_eq!(records[1]["measured"]["unit"], "MPa");
+        assert!(
+            records[1]["derived_from"]["material_source"]["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("default rule: allowable 0.30 x E70"))
+        );
+        assert_eq!(
+            records[2]["derived_from"]["material_source"]["name"],
+            "metal_loads.json (case values)"
+        );
+        assert_eq!(records[2]["verdict"], "PASS");
+    }
+
+    #[test]
+    fn metal_records_sharing_metal_loads_json_are_not_independent() {
+        let weld = serde_json::from_str::<Value>(WELD_FAIL).unwrap_or_default();
+        let loads = Source {
+            name: "metal_loads.json".into(),
+            sha256: Some("a".repeat(64)),
+        };
+        let checked = weld_case(&weld);
+        let a = case_record("weld", &weld, &checked, &loads);
+        let b = case_record("weld", &weld, &checked, &loads);
+        assert!(!scad_core::record::independent(&a, &b));
+        let other = Source {
+            name: "other.json".into(),
+            sha256: Some("b".repeat(64)),
+        };
+        let mut c = case_record("weld", &weld, &checked, &other);
+        // Same analytic solver: still dependent; only the shared file binds them once it is gone.
+        assert!(!scad_core::record::independent(&a, &c));
+        let mut a = a;
+        a.derived_from.solver = None;
+        c.derived_from.solver = None;
+        assert!(scad_core::record::independent(&a, &c));
+    }
+
+    fn weld_case(c: &Value) -> Checked {
+        weld(c).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn bolted_measured_ratio_fails_exactly_when_a_factor_fails() {
+        let case = json!({"name":"b","type":"bolted_joint","d_mm":16,"pitch_mm":2,"property_class":"8.8","Se_mpa":129,"grip_mm":40,"threaded_in_grip_mm":10,"bolt_E_mpa":207000,"member_E_mpa":207000,"load_N":5000,"preload":"reusable","safety":2});
+        for load in [5000.0, 200_000.0] {
+            let mut c = case.clone();
+            c["load_N"] = json!(load);
+            let checked = bolted(&c).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(
+                checked.out.is_empty(),
+                checked.measured.value >= 1.0,
+                "{load}"
+            );
+            assert_eq!(
+                checked.out.is_empty(),
+                load < 10_000.0,
+                "{load}: {:?}",
+                checked.out
+            );
+            assert_eq!(
+                checked.rule.as_deref(),
+                Some("property class 8.8 table (Sp, Sut)")
+            );
+        }
     }
 }

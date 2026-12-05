@@ -1,0 +1,13 @@
+# Volume of a closed triangulated solid. Copied from docs/formulas.md; not frozen.
+id = "MASS-011"
+equation = "V = (1/6) sum_i a_i . (b_i x c_i) over the oriented triangles (a_i, b_i, c_i)"
+source = "Brian Mirtich, 'Fast and Accurate Computation of Polyhedral Mass Properties', journal of graphics tools 1(2):31-50, 1996 (author's PostScript copy read): eq. (4)/(18) T1 = integral over V of dV, evaluated there by the divergence theorem (eq. 28-29) and Green's theorem over projected faces. The code evaluates the same integral by the equivalent signed-tetrahedron sum (each face with the origin spans a tetrahedron of signed volume a . (b x c) / 6, the triple product); this decomposition is not written in Mirtich. Reference: Mirtich Table 1 tetrahedron (hull of the origin, 5i, 4j, 3k) T1 = 10; recomputed 5 x 4 x 3 / 6 = 10"
+source_status = "verified"
+source_url = "https://people.eecs.berkeley.edu/~jfc/mirtich/massProps.html"
+discrepancy = "Mirtich evaluates T1 by projection integrals, the code by signed tetrahedra; both are exact for a closed, consistently wound mesh, and the test checks the code against Mirtich's Table 1 value"
+assumptions = ["closed, consistently wound triangle mesh (topology.is_volume), else the check is a usage error"]
+validity = "closed oriented mesh with non-zero volume"
+units = "mm3"
+code = "scad-checks dynamics::mass_props; scad-mesh metrics volume"
+reference_test = "formula_mass_011_014_reference_mirtich_tetrahedron"
+negative_test = "formula_mass_011_014_negative_open_or_flat_mesh_is_rejected"
