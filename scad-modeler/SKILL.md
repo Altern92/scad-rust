@@ -268,6 +268,15 @@ use `custom` (hand-written, declarations required).
 
 Working example of each kind: `tests/genkit/fixtures/`.
 
+## Requirements and release (`scad_tests.json`)
+
+List the user's requirements in `scad_tests.json` (each points at an existing check; no limits in it),
+then `scad-check test` (validate --all + coverage matrix). Show the matrix; after the user's yes run
+`scad-check approval approve --quote "<their words>"`. Report at most `PROPOSED_COMPLETE`: only
+`scad-check release-gate --profile <name>` (fail-closed) may say `COMPLETE`. The stop hook is fail-open
+and HMAC receipts are not independent proof (same OS rights). Details: `references/validation.md` §
+Project tests.
+
 ## Reference files
 
 | Need | File |
