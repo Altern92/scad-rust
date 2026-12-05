@@ -1,6 +1,12 @@
 //! Physical quantities with their unit fixed by type: Length (mm), Angle (deg), Force (N),
 //! Stress (MPa). Only same-type values add or subtract, so mm + N does not compile.
 //! Constructors reject NaN and inf; inner loops keep plain f64 via `.get()`.
+//!
+//! ```compile_fail
+//! use scad_core::units::{Force, Length};
+//! fn expects_length(_: Length) {}
+//! expects_length(Force::new(1.0).unwrap());
+//! ```
 use std::ops::{Add, Mul, Sub};
 
 macro_rules! quantity {
