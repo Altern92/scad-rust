@@ -1,0 +1,29 @@
+# cargo-nextest profiles. Policy: docs/ci-policy.md (section "Tests outside the merge gate").
+# Doc tests do not run under nextest; CI runs them with `cargo test --doc`.
+
+[profile.ci]
+# Merge gate (ci-fast.yml). Report every failure, never retry: a retry would hide a flaky test.
+fail-fast = false
+retries = 0
+# The voxel drain regressions below take 30-225 s each on a GitHub runner (PR #38). They run in ci-nightly.yml
+# (profile `heavy`) and in ci-full.yml (`cargo test --workspace`). Keep this list identical to `heavy` below.
+# restricted_drain_detects_unreachable_core_and_accepts_open_convex_volume stays here as the fast FAIL-path test.
+default-filter = """
+not (package(scad-checks) & (
+    test(=printability::tests::restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control)
+  | test(=printability::tests::restricted_drain_never_passes_vents_under_three_and_a_half_mm)
+  | test(=printability::tests::restricted_drain_finds_thin_cavity_behind_pinhole_but_not_open_groove)
+))
+"""
+
+[profile.heavy]
+# Exactly the tests the `ci` profile leaves out (ci-nightly.yml).
+fail-fast = false
+retries = 0
+default-filter = """
+package(scad-checks) & (
+    test(=printability::tests::restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control)
+  | test(=printability::tests::restricted_drain_never_passes_vents_under_three_and_a_half_mm)
+  | test(=printability::tests::restricted_drain_finds_thin_cavity_behind_pinhole_but_not_open_groove)
+)
+"""
