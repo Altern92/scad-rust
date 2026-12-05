@@ -172,6 +172,13 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   structure from Lee et al. 2026). No shell commands, no file writes, and the test file cannot change locked limits.
   It is the input of the coverage matrix below. Idea from CADTests (Mallis et al. 2026), which uses mutation score to
   judge test suites, as R2 does here.
+- [ ] **Formula registry** — every calculation that can change a verdict has an ID from
+  [`docs/formulas.md`](docs/formulas.md) and a machine-readable entry (`formulas/<ID>.toml`: equation, source with
+  edition and clause, assumptions, validity domain, units, reference test, negative test). A checker that uses a
+  formula without a registry entry, or an entry without a passing reference test, fails CI. Coefficients come from a
+  cited source, never from an agent. Start with the formulas the current checkers already use (first step: list them
+  from the code); the rest enter with the feature that needs them. Background and sources:
+  [`docs/literature-review.md`](docs/literature-review.md).
 - [ ] **P64 Measurement uncertainty (was: mesh-resolution interval)** — every measured value carries an interval
   (facet error from `$fn`, voxel pitch, sampling step). An interval that straddles the limit gives exit 5 and names what
   would resolve it (the `$fn`, pitch or step needed). Each interval is marked *proven bound* (e.g. chord error of a
