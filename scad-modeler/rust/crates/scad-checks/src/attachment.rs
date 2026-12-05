@@ -1,3 +1,4 @@
+use scad_core::model::{ResolveError, resolve_name};
 use scad_core::{ExitMap, Outcome, Verdict};
 use scad_mesh::query::{QueryMesh, QueryPose};
 use scad_mesh::{Containment, Mesh, Point};
@@ -363,16 +364,23 @@ pub(crate) fn run_with_assets(
     let mut lines = Vec::new();
     let mut failures = Vec::new();
     for entry in &entries {
-        let part = entry.part.to_lowercase();
-        let matches: Vec<_> = order
-            .iter()
-            .filter(|name| {
-                Path::new(name)
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .is_some_and(|stem| stem.to_lowercase() == part)
-            })
-            .collect();
+        // Exact stem wins, else one case-insensitive match; several stay "multiple STLs".
+        let stem = |name: &String| {
+            Path::new(name)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let stems: Vec<String> = order.iter().map(stem).collect();
+        let matches: Vec<_> = match resolve_name(stems.iter().map(String::as_str), &entry.part) {
+            Ok(found) => order.iter().filter(|name| stem(name) == found).collect(),
+            Err(ResolveError::Missing(_)) => Vec::new(),
+            Err(ResolveError::Ambiguous(_, found)) => order
+                .iter()
+                .filter(|name| found.contains(&stem(name)))
+                .collect(),
+        };
         let (name, (index, bare, mesh)) = match matches.as_slice() {
             [name] => (*name, &meshes[*name]),
             [] => {
@@ -612,6 +620,42 @@ mod tests {
                 .any(|l| l.contains("only plain block material")),
             "{:?}",
             output.lines
+        );
+    }
+
+    #[test]
+    fn exact_stem_wins_over_a_case_only_duplicate() {
+        // Two directories: a case-insensitive file system cannot hold Arm.stl and arm.stl.
+        let dir = std::env::temp_dir().join(format!(
+            "scad-attachment-dup-{}",
+            scad_core::unique_suffix()
+        ));
+        let stls: Vec<_> = ["a/Arm.stl", "b/arm.stl"]
+            .iter()
+            .map(|name| {
+                let mut mesh = Mesh::default();
+                boxed(
+                    [0.0; 3],
+                    [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+                    &mut mesh,
+                );
+                let path = dir.join(name);
+                assert!(std::fs::create_dir_all(path.parent().unwrap()).is_ok());
+                assert!(
+                    std::fs::File::create(&path)
+                        .is_ok_and(|mut f| scad_mesh::write_stl(&mut f, &mesh).is_ok())
+                );
+                path
+            })
+            .collect();
+        let json = dir.join("attachments.json");
+        assert!(std::fs::write(&json, r#"[{"name":"a1","part":"arm","at":[5,5,5],"feature":"m3 boss","min_material_mm":2}]"#).is_ok());
+        let output = run(&json, &stls);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_ne!(EXIT_MAP.code_for(&output.verdict), 4, "{output:?}");
+        assert!(
+            output.lines.iter().any(|l| l.contains("arm.stl")),
+            "{output:?}"
         );
     }
 }

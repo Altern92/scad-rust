@@ -1,3 +1,4 @@
+use scad_core::model::{ResolveError, resolve_name};
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
     Mesh, boolean,
@@ -67,7 +68,25 @@ fn stem(path: &Path) -> String {
     path.file_stem()
         .and_then(|value| value.to_str())
         .unwrap_or_default()
-        .to_lowercase()
+        .to_owned()
+}
+
+/// Rewrite each contact name to the STL stem it resolves to (exact wins, else one
+/// case-insensitive match); case-only duplicates are an error, unknown names stay as written.
+fn resolve_contacts(contacts: &mut [Value], paths: &[PathBuf]) -> Result<(), String> {
+    let stems: Vec<String> = paths.iter().map(|path| stem(path)).collect();
+    for name in contacts
+        .iter_mut()
+        .filter_map(|entry| entry.get_mut("pair").and_then(Value::as_array_mut))
+        .flatten()
+    {
+        match resolve_name(stems.iter().map(String::as_str), &value_string(name)) {
+            Ok(found) => *name = Value::String(found.to_owned()),
+            Err(ResolveError::Missing(_)) => {}
+            Err(error) => return Err(format!("ERROR: contact {error}")),
+        }
+    }
+    Ok(())
 }
 
 fn load_contacts(path: &Path) -> Result<Vec<Value>, String> {
@@ -141,16 +160,8 @@ fn match_contact<'a>(contacts: &'a [Value], a: &Path, b: &Path) -> Option<&'a Va
         let Some(pair) = entry.get("pair").and_then(Value::as_array) else {
             return false;
         };
-        let left = pair
-            .first()
-            .map(value_string)
-            .unwrap_or_default()
-            .to_lowercase();
-        let right = pair
-            .get(1)
-            .map(value_string)
-            .unwrap_or_default()
-            .to_lowercase();
+        let left = pair.first().map(value_string).unwrap_or_default();
+        let right = pair.get(1).map(value_string).unwrap_or_default();
         (left == first && right == second) || (left == second && right == first)
     })
 }
@@ -776,13 +787,16 @@ pub(crate) fn run_with_assets(
                 .into(),
         );
     }
-    let contacts = match expected_contacts {
+    let mut contacts = match expected_contacts {
         Some(path) => match load_contacts(path) {
             Ok(contacts) => contacts,
             Err(message) => return usage(message),
         },
         None => Vec::new(),
     };
+    if let Err(message) = resolve_contacts(&mut contacts, paths) {
+        return usage(message);
+    }
     let mut parts = Vec::new();
     let mut prefix = Vec::new();
     let mut degraded = false;
@@ -1035,8 +1049,10 @@ mod tests {
     fn formatting_and_contact_matching_preserve_python_text_and_order_independence() {
         assert_eq!(py_float(2.0), "2.0");
         assert_eq!(py_float(0.125), "0.125");
-        assert_eq!(stem(Path::new("Frame.STL")), "frame");
-        let contact = json!({"pair": ["frame", "bolt"], "joint_type":"press_fit"});
+        assert_eq!(stem(Path::new("Frame.STL")), "Frame");
+        let mut contact = json!({"pair": ["frame", "bolt"], "joint_type":"press_fit"});
+        let paths = [PathBuf::from("bolt.stl"), PathBuf::from("FRAME.stl")];
+        resolve_contacts(std::slice::from_mut(&mut contact), &paths).unwrap();
         assert!(
             match_contact(
                 std::slice::from_ref(&contact),
@@ -1050,6 +1066,33 @@ mod tests {
         );
         assert_eq!(joint(&json!({"joint_type":"sliding"})), "sliding");
         assert_eq!(joint(&Value::Null), "declared");
+    }
+
+    #[test]
+    fn contact_naming_case_only_duplicate_stls_is_an_ambiguous_usage_error() {
+        // Two directories: a case-insensitive file system cannot hold Arm.stl and arm.stl.
+        let dir =
+            std::env::temp_dir().join(format!("scad-coll-dup-{}", scad_core::unique_suffix()));
+        let paths: Vec<PathBuf> = [
+            ("a/Arm.stl", 0.0),
+            ("b/arm.stl", 50.0),
+            ("c/base.stl", 100.0),
+        ]
+        .iter()
+        .map(|(name, x)| {
+            let path = dir.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mesh = box_mesh(10.0, 10.0, 10.0, |p| [p[0] + x, p[1], p[2]]);
+            scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+            path
+        })
+        .collect();
+        let joints = dir.join("joints.json");
+        fs::write(&joints, r#"{"contacts":[{"pair":["ARM","base"]}]}"#).unwrap();
+        let out = run(&paths, 0.0, Some(&joints), false, 0.05, 0.2);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(EXIT_MAP.code_for(&out.verdict), 4, "{out:?}");
+        assert!(all_lines(&out).contains("ambiguous"), "{out:?}");
     }
 
     #[test]
