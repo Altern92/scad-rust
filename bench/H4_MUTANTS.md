@@ -26,6 +26,7 @@ are those of that tree; later commits move the lines.
 | check_limits.rs | 33 / 56 / 4 / 0 | 34 | 7 | 15 | 0 |
 | collisions.rs | 106 / 82 / 10 / 0 | 24 | 15 (11 in pass 2, 4 after it) | 41 | 2 |
 | fasteners.rs | 120 / 109 / 3 / 2 | 2 of 4 re-run | see table | see table | rest not re-run |
+| fasteners.rs, covered_host_holes + run_with_assets (2026-12-05, main 3944f6b) | 41 / 23 / 0 / 0 of 64 tested (158 in scope; stopped) | not re-run | 5 | 8 | 10 triaged none; 94 not tested |
 | motion_sweep.rs | 47 / 152 / 4 / 0 | 51 of 71 re-run | 5 | 15 | 81 not re-run / not triaged |
 | printability.rs | run stopped at 35 / 171 (6 / 21 / 0 / 0 at the last full read) | 0 | 3 | 18 | rest not run |
 
@@ -118,6 +119,33 @@ Single-mutant runs, each failing a new test: 260:12 `>`→`==` (no position_tol 
 | 563:27, 563:45 | equivalent: differ only for non-finite numbers, which JSON cannot hold |
 | 617:10, 620:17 | equivalent: at t exactly 0 or 1 the recomputed s is the same optimum |
 | covered_host_holes (722–873, 25 mutants), run_with_assets (1065–1363, 32 mutants) | not re-run: the pass for them was lost in the restart. The run_with_assets mutants at 1065–1311 are input validation (USAGE vs accepted); 1363 is the verdict and is covered by the fasteners pass/fail fixtures, but that was not re-measured here |
+
+### fasteners.rs, second pass (2026-12-05)
+
+Run on the Linux runner on Pro (`scripts/linux-runner/run.sh pro 3944f6b -- ...`) with
+`cargo mutants --in-place --profile release -f crates/scad-checks/src/fasteners.rs
+-F "(in |replace )(covered_host_holes|run_with_assets)\b" -- -- --skip printability::`.
+`--in-place` is needed: scad-checks `include_str!`s `scad-modeler/schema`, outside the copied
+workspace. The printability lib tests are skipped (about 400 s per mutant on Pro, unrelated to
+this file). Line numbers are those of 3944f6b. The round was stopped after 64 of 158 mutants
+(about 1.7 min per mutant on Pro); the shell fixtures were not re-run for the survivors.
+
+New tests: `a_small_host_hole_under_a_large_plate_is_still_found`,
+`a_raised_step_beside_a_covered_hole_does_not_hide_it` (each shown failing on its mutants by a
+single-mutant run).
+
+| Mutant | Status |
+|---|---|
+| 750:12 delete `!` (planes taken from non-touching samples) | killed by new test (small hole) |
+| 777:41 `*`→`+`, `*`→`/` (extra sample count) | killed by new tests (too few samples over a 2 mm hole) |
+| 782:17 `&&`→`\|\|` (touching samples become candidates) | killed by new test (small hole): the hole merges into the whole contact face; the 16 mm bracket hid this because its face is under the 20 mm limit |
+| 769:44 `&&`→`\|\|` (faces outside the contact plane sampled) | killed by new test (raised step) |
+| 729:22 `\|\|`→`&&` | stricter: only reached with one or several matching parts (mount_count already found one); several parts get checked instead of skipped |
+| 760:22 `<`→`<=`, `<`→`==` | boundary: a contact plane with exactly 3 touching samples (`==` also checks planes with 1–2: stricter) |
+| 769:31 `>`→`>=`, 769:73 `<`→`<=`, 781:46 `>`→`>=` | boundary: normal or offset exactly at its tolerance |
+| 773:17 `<`→`<=`, `<`→`==` | boundary: plane area exactly 1 mm² (`==` also checks smaller planes: stricter) |
+| 783:20 delete `!`, 792:16 delete `!`, 796:49 `*`→`+`/`/`, 797:50 `*`→`+`/`/`, 819:52/66/80 `+`→`-`, 819:80 `+`→`*` | **open**: survived the Rust tests, not triaged |
+| covered_host_holes after 819 and run_with_assets (94 mutants) | not tested in this pass |
 
 ## motion_sweep.rs
 
