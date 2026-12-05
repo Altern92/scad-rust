@@ -1,4 +1,4 @@
-# NEXT — scad-rust work queue (as of 2026-12-04)
+# NEXT — scad-rust work queue (as of 2026-12-05)
 
 This file is the single list of open work. Each item is closed in the commit that finishes it.
 
@@ -58,16 +58,22 @@ This file is the single list of open work. Each item is closed in the commit tha
 
 ## 3. v1.0.x — evidence before new features
 
-- [ ] **A/B instrument** — run two `scad-check` binaries over real projects and diff the `CHECK_RESULT` lines.
+- [x] **A/B instrument** (PR #8, 2026-12-05) — `bench/ab_compare.sh --a BIN --b BIN PROJECT...` diffs normalised
+  `CHECK_RESULT` lines and exit codes (0 same, 3 differ, 2 not run, 4 usage); fixture `ab_compare` with a negative
+  case. v1.0.0 vs main on `examples/gear_reduction`: same.
 - [ ] **R2 residual** — sampled survivors: 108 of 150 now killed (2026-12-04, second pass: depth gauge, mount and
   covered-hole, clearance bands, Jacobi signs, seat inference). 42 left: ~25 are `<`/`<=` edges on continuous sampled
   values or unreachable guards (practically equivalent), ~11 in `motion_sweep::gear_axes`/`run_one` need gear-pair
   fixtures, the rest need OpenSCAD renders or faceted-bore profiles. The unsampled ~1700 missed mutants are unexamined. Kill them with end-to-end tests that pin printed numbers at threshold edges (pattern:
   `dimensions::tests::tolerance_gate_pins_shorter_longer_offset_and_minkowski_bounds`).
 - [ ] **R2 rest** — mutants for the remaining checkers.
-- [ ] **R7** — confirm P61, P63, P67, P72, P74, P75 are in Rust, one test per item that would fail without it.
-- [ ] **R8** — one exit-code contract for FEA with a missing solver (5 vs 2), the `NaN` threshold diagnostic and rule
-  records expecting exit 1.
+- [x] **R7** (PR #10, 2026-12-05) — P61 covered by existing tests; P63 fixture `motion_period_shortcut_clearance`;
+  P67 `genkit_bad_input_is_exit_4_without_panic_and_writes_nothing`; P72 `joints.json` comment; P74 `install.sh`
+  from a git checkout ships tracked files only (`scripts/test_install.sh`, in CI); P75 fixture
+  `drawing_hole_section_detail`. Open: P72 calibration table; P63 teeth shortcut with zero clearance.
+- [x] **R8** (PR #9, 2026-12-05) — FEA with no solver and nothing measured is exit 2 (`solver-missing`), not 5;
+  `safety`/`reach` that are `NaN` or <= 0 are usage errors (exit 4); `references/validation.md` documents the target
+  contract and the legacy exceptions (`scad-check list --exit-map`). Open: `NaN` audit in limits, fits, printability.
 - [ ] **Adversarial review** — for every new geometric or numerical check, a separate agent tries to break it
   (counter-examples giving a false PASS, `NaN` or a panic).
 
