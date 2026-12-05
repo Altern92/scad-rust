@@ -24,9 +24,13 @@ INCONCLUSIVE, never as PASS.
 
 ## v1.3 — mechanisms and undeclared defects
 
-- **Continuous collision detection** — time of impact by conservative advancement between sweep samples (`parry3d` is
-  already a dependency of `scad-mesh`; FCL as a reference). A collision that cannot be excluded between samples is
-  INCONCLUSIVE.
+- **Continuous collision detection** — first measure where the current `motion-sweep` misses collisions, then add
+  conservative advancement in stages: CCD-1 linear motion of one body, CCD-2 rotation about a fixed axis, CCD-3
+  coupled bodies, CCD-4 general paths. The base bound: if two bodies are `d0` apart and no surface point moves faster
+  than `Vmax`, then `d(t) ≥ d0 − Vmax·Δt`; an interval whose bound stays above the required gap is safe, otherwise it
+  is split or reported INCONCLUSIVE. `parry3d` (already a dependency of `scad-mesh`) has nonlinear shape casting; the
+  Tight Inclusion benchmark (Wang et al. 2021, 60 million vertex-face and edge-edge queries with ground truth) tests
+  the triangle-level predicates, but it does not by itself prove rigid-mechanism sweeps.
 - **Kinematic graph** — joints with degrees of freedom, closed loops, under/over-constrained assemblies.
 - **Assembly path and tool access** — each part reaches its place without collision; screwdriver/hex key/wrench
   envelope reaches each fastener.
@@ -34,22 +38,40 @@ INCONCLUSIVE, never as PASS.
   `collisions` already does.
 - **Feature discovery** — extend the existing feature/bore inference to find candidate holes, shafts, bearing seats,
   bolt holes, threads, gears, pockets and gaps that were not declared. Output is a list of candidates with measured
-  values, never a verdict on its own.
+  values and a confidence, never a verdict on its own. Data model: an attributed adjacency graph (faces with surface
+  type, area, normal; face pairs with angle and concave/convex), searched with deterministic rules; the AAGNet line
+  of work uses the same graph with a neural network, which is not needed here. On meshes, faces are first grouped into
+  planar/cylindrical patches; on STEP the B-rep faces are used directly.
 - **`scad-check audit`** — compares discovered candidates with the declarations and the coverage matrix: "8 bolt holes
   found, 3 have no `fasteners.json` entry", "moving assembly without end positions", "motor mount without a load
   case". Reports missing checks as unverified.
 - **SDF / voxel whole-part audit on the CPU** — thin walls, closed cavities, blocked channels, small gaps, unreachable
-  faces, with the voxel pitch as uncertainty. Gate: P64 uncertainty and P65 model done.
+  faces, with the voxel pitch as uncertainty. Gate: P64 uncertainty and P65 model done. Inside/outside by fast
+  generalized winding numbers (Jacobson et al. 2013; Barill et al. 2018), which work on meshes with holes and
+  self-intersections — but a robust inside/outside answer never makes an open or non-manifold mesh pass the topology
+  check. Per-facet wall thickness and gap by ray casting, as in the metal-AM suitability work of Maier et al. 2026
+  (they chose rays over inscribed spheres for speed; spheres stay the reference for tests).
+- **Robust geometry where it decides a verdict** — adaptive-precision predicates (Shewchuk; the `robust` crate,
+  MIT/Apache-2.0) for orientation and inside tests near degenerate configurations: fast `f64` first, exact only when
+  the fast answer is uncertain. Exact mesh booleans (Cherchi et al. 2020, 2022; Lévy 2025) serve as references in the
+  `mesh_boolean` tests and the R12 Manifold spike. Exact predicates alone do not make a whole boolean or distance
+  computation exact.
+- **Assembly blocking matrix** — which part blocks which along ±x/±y/±z (and declared directions) from collision
+  sweeps; extends `check-assembly-sequence` before any general path planner.
 - **Automatic repair** (`scad-repair`) — from a structured FAIL (controlling parameter, allowed range, dependants)
   propose a parameter change, rerun every check that depends on it, and accept it only if the FAIL is gone, no other
   check got worse, and no locked requirement, protected parameter or limit was touched. Gate: P83 hint fields and
   parametric diagnostics stable; measured on the reference projects: ≥ 80 % of FAILs fixed in ≤ 2 tries with zero new
-  regressions.
+  regressions. Unlike a vision-model feedback loop (CADCodeVerify, Alrashedy et al. 2025), the feedback here is the
+  deterministic checks, not images.
 - **Component library** — bearings, fasteners, motors with source and reliability tag (extends the fastener catalog).
 
 ## v1.4 — physics with evidence
 
-- **Materials database** — values with cited source and uncertainty; orthotropic values for printed parts.
+- **Materials database** — values with cited source and uncertainty; orthotropic values for printed parts (E₁₋₃,
+  G₁₂/G₁₃/G₂₃, ν₁₂/ν₁₃/ν₂₃, orientation, strength per direction, the manufacturing profile they were measured for), with
+  a check that the stiffness matrix is positive definite. FEA levels: FEA-1 nominal homogeneous material, FEA-2
+  calibrated to a measured manufacturing profile, FEA-3 slicer/G-code based; none replaces physical tests.
 - **Scenarios and load cases** — the `Scenario` type from P65 used by checks: normal, max load, min/max temperature,
   emergency stop, jammed mechanism, transport, assembly, maintenance; combinations checked, worst case reported.
 - **FEA verification** — analytic benchmarks (beam, plate with hole, pressure vessel) in CI; a FEA result needs a
@@ -59,7 +81,9 @@ INCONCLUSIVE, never as PASS.
   and scenario coupling (motor speed vs natural frequency).
 - **Monte Carlo tolerances** on `check_stackup` — expected scrap rate and most sensitive dimensions, with correlated
   dimensions and per-process distributions. Gate: `check_stackup` unit tests and a real deviation data source;
-  worst-case and RSS stay the default.
+  worst-case and RSS stay the default. Next step for 3D assemblies: the unified Jacobian–Torsor model (small
+  displacements and rotations, 6 components per feature) for spatial and angular deviations of shafts, bearings and
+  gear trains.
 - **FMEA register** — each failure mode (shaft fracture, gear jam, bearing overload, bolt loosening, resonance,
   overheating, fatigue) linked to a feature, its effect and the check that covers it; failure modes with no check show
   as unverified. Structure only, not a safety certification.
@@ -68,8 +92,10 @@ INCONCLUSIVE, never as PASS.
 
 ## v1.5 — standards and exchange
 
-- **STEP AP242 with PMI** — read tolerances and annotations. Export: a smooth B-rep only when the source is a B-rep
-  (OCCT); geometry from OpenSCAD meshes is exported faceted with its declared deviation, never presented as exact.
+- **STEP in levels**, each with its own tests: simple solids → curved surfaces → multi-part assemblies → part IDs and
+  transforms → materials and properties → PMI read → semantic GD&T checks → B-rep export. Export: a smooth B-rep only
+  when the source is a B-rep (OCCT); geometry from OpenSCAD meshes is exported faceted with its declared deviation,
+  never presented as exact.
 - **GD&T checks** on the PMI read above; **NIST test models** as a benchmark.
 - **Thermal** adapters (expansion, gap change in use) — through an external solver, with benchmarks.
 
@@ -101,4 +127,35 @@ INCONCLUSIVE, never as PASS.
 - **P57** drawing parity rest; **P31** creep/relaxation once a cited data source exists.
 
 Sources: replanning discussion 2026-12-05; Obsidian vault notes "scad-rust GPU CAE vizija", "Rust crate'ai 3D
-validacijai", "scad-rust plano auditas 2026-12-03".
+validacijai", "scad-rust plano auditas 2026-12-03", "Repozitorijos funkcionalumo apžvalga".
+
+## Literature (title and abstract checked against the PDF, 2026-12-05)
+
+- Singh, Dubey, Amador Herrera — *CADEngBench: It Looks Like CAD, but Does It Work?* arXiv 2608.09296 (2026).
+  300 parametric parts / 600 tasks with B-rep validity, DFM, parameter perturbation, functional edits and CalculiX FEA;
+  150 assembly pairs with joint grounding and kinematics.
+- Mallis et al. — *Text-to-CAD Evaluation with CADTests*. arXiv 2605.07807 (2026). Executable tests per prompt
+  (CadQuery-based), mutation score to judge test suites.
+- Zhang et al. — *BenchCAD: A Comprehensive, Industry-Standard Benchmark for Programmatic CAD*. arXiv 2605.10865
+  (2026). 17,900 execution-verified CadQuery programs, 106 part families, CC-BY-4.0.
+- Lee, Kim, Lim, Mun — *Design rule formalization from documented requirements for detailed 3D CAD model
+  verification*. Scientific Reports (2026, in press), doi 10.1038/s41598-026-64993-9. RASE-based rule layers.
+- Alrashedy et al. — *Generating CAD Code with Vision-Language Models for 3D Designs* (CADCodeVerify, CADPrompt 200
+  prompts). ICLR 2025, arXiv 2410.05340. GPT-4: 7.30 % lower point-cloud distance, 5.5 % higher compile rate.
+- Maier, Appelt, Ellsel, Göhlich — *Automated suitability assessment of metal parts for additive manufacturing*.
+  Int. J. Adv. Manuf. Technol. (2026), doi 10.1007/s00170-026-19392-9. Orientation-sphere scoring; ray-based wall
+  thickness and gap per facet.
+- Wang, Ferguson, Schneider, Jiang, Attene, Panozzo — *A Large-scale Benchmark and an Inclusion-based Algorithm for
+  Continuous Collision Detection*. ACM TOG (2021), doi 10.1145/3460775.
+- Jacobson, Kavan, Sorkine-Hornung — *Robust Inside-Outside Segmentation using Generalized Winding Numbers*.
+  SIGGRAPH 2013.
+- Barill, Dickson, Schmidt, Levin, Jacobson — *Fast Winding Numbers for Soups and Clouds*. ACM TOG (2018),
+  doi 10.1145/3197517.3201337.
+- Cherchi, Livesu, Scateni, Attene — *Fast and Robust Mesh Arrangements using Floating-point Arithmetic*. ACM TOG
+  (2020), doi 10.1145/3414685.3417818.
+- Cherchi, Pellacini, Attene, Livesu — *Interactive and Robust Mesh Booleans*. arXiv 2205.14151 (2022).
+- Lévy — *Exact Predicates, Exact Constructions, and Combinatorics for Mesh CSG*. ACM TOG (2025),
+  doi 10.1145/3744642.
+- Not checked against a PDF (cited from the review only): Shewchuk 1997 adaptive predicates; Jacobian–Torsor
+  tolerance papers (2003–2021); AAGNet and other feature-recognition papers; NASA-STD-7009B; metamorphic-testing
+  papers; assembly/disassembly planning reviews.
