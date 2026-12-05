@@ -73,9 +73,20 @@ This file is the single list of open work. Each item is closed in the commit tha
   `drawing_hole_section_detail`. Open: P72 calibration table; P63 teeth shortcut with zero clearance.
 - [x] **R8** (PR #9, 2026-12-05) — FEA with no solver and nothing measured is exit 2 (`solver-missing`), not 5;
   `safety`/`reach` that are `NaN` or <= 0 are usage errors (exit 4); `references/validation.md` documents the target
-  contract and the legacy exceptions (`scad-check list --exit-map`). Open: `NaN` audit in limits, fits, printability.
-- [ ] **Adversarial review** — for every new geometric or numerical check, a separate agent tries to break it
-  (counter-examples giving a false PASS, `NaN` or a panic).
+  contract and the legacy exceptions (`scad-check list --exit-map`). `NaN` audit in limits, fits, printability: done
+  in the adversarial review below.
+- [x] **Adversarial review** (2026-12-05) — three breaker agents (collisions/motion/seat, printability/limits/fits,
+  CLI fuzz) found ~25 false PASSes, hangs and NaN outputs; no panic or exit 1. All fixed, each with a test that fails
+  on the old binary: printability thresholds and drain resolution (vents under 3.5 mm, thin cavities behind
+  pinholes), collisions NaN tolerances and swallowed press fits, motion-sweep period shortcut / step overflow /
+  typed fields, seat diameter on a step, tilted slabs as features, strength and metal-strength NaN or out-of-range
+  inputs and station-count hangs, duplicate rows in `limits.lock`, relative `check-dynamics --project-dir`,
+  `stl-extent` on empty or non-finite STLs. OpenSCAD 2026.10 startup segfaults (macOS `setlocale` race in Qt) are
+  retried up to 3 times when silent. Known limits, reported as not checked rather than PASS: drain widths about
+  3.3–3.9 mm on a 30 mm part (voxel resolution), parts over the drain voxel budget. Open: a cavity behind a neck
+  narrower than 3.5 mm (closed T-slot, captive pocket) is now flagged — calibrate on real parts; motion-sweep
+  declared contacts do not apply the 25 % swallowed-part rule; metal fields `kd`, `tau_*`, `load_min_N`,
+  `reliability` still default silently on non-numbers; FEA does not require decreasing mesh sizes.
 
 ## 4. v1.1 — one body registry, then the remaining gaps
 

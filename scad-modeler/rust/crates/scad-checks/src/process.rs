@@ -46,10 +46,39 @@ pub(crate) fn openscad() -> PathBuf {
     PathBuf::from("openscad")
 }
 
+/// OpenSCAD 2026.10 on macOS sometimes segfaults during startup (a `setlocale` race with Qt's
+/// sandbox-check thread) before printing anything; such a silent crash is retried.
+const STARTUP_CRASH_ATTEMPTS: usize = 3;
+
 pub(crate) fn run_with_timeout(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<RunOutput, RunError> {
+    let mut attempt = 1;
+    loop {
+        let output = run_once(command, timeout)?;
+        if attempt >= STARTUP_CRASH_ATTEMPTS || !silent_crash(&output) {
+            return Ok(output);
+        }
+        attempt += 1;
+    }
+}
+
+#[cfg(unix)]
+fn silent_crash(output: &RunOutput) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    // SIGSEGV = 11, SIGBUS = 10 on macOS and 7 on Linux.
+    matches!(output.status.signal(), Some(7 | 10 | 11))
+        && output.stdout.is_empty()
+        && output.stderr.is_empty()
+}
+
+#[cfg(not(unix))]
+fn silent_crash(_: &RunOutput) -> bool {
+    false
+}
+
+fn run_once(command: &mut Command, timeout: Duration) -> Result<RunOutput, RunError> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(RunError::Io)?;
     let stdout = child
@@ -156,5 +185,48 @@ mod tests {
         let result = run_with_timeout(&mut Command::new(&path), Duration::from_millis(100));
         let _ = fs::remove_file(path);
         assert!(matches!(result, Err(RunError::TimedOut)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn silent_startup_crash_is_retried_but_a_persistent_one_is_reported() {
+        use std::{fs, os::unix::fs::PermissionsExt, os::unix::process::ExitStatusExt};
+        let dir = env::temp_dir().join(format!("scad-crash-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let count = dir.join("count");
+        let script = dir.join("flaky");
+        // Crashes silently twice, then prints and succeeds.
+        fs::write(&script, format!("#!/bin/sh\necho x >> '{}'\n[ $(wc -l < '{}') -ge 3 ] && {{ echo ok; exit 0; }}\nkill -SEGV $$\n", count.display(), count.display())).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let out = run_with_timeout(&mut Command::new(&script), Duration::from_secs(10)).unwrap();
+        assert!(out.status.success(), "third attempt should succeed");
+        assert_eq!(out.stdout, b"ok\n");
+        let always = dir.join("always");
+        fs::write(&always, "#!/bin/sh\nkill -SEGV $$\n").unwrap();
+        fs::set_permissions(&always, fs::Permissions::from_mode(0o700)).unwrap();
+        let out = run_with_timeout(&mut Command::new(&always), Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            out.status.signal(),
+            Some(11),
+            "persistent crash is reported, not hidden"
+        );
+        let noisy = dir.join("noisy");
+        let noisy_count = dir.join("noisy_count");
+        fs::write(
+            &noisy,
+            format!(
+                "#!/bin/sh\necho x >> '{}'\necho boom >&2\nkill -SEGV $$\n",
+                noisy_count.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&noisy, fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = run_with_timeout(&mut Command::new(&noisy), Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&noisy_count).unwrap().lines().count(),
+            1,
+            "a crash with output is not retried"
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 }
