@@ -37,6 +37,22 @@ one named check, and states the expected verdict of every watched check plus the
 values. The expected values come from the dimensions alone, by the formulas below;
 `python3 -I reference_values.py` recomputes them without scad-check or OpenSCAD.
 
+```sh
+SCAD_CHECK_BIN="$CARGO_TARGET_DIR/release/scad-check" bench/reference/run.sh   # all cases
+bench/reference/run.sh --only enclosure/lid_lip_interferes --keep /tmp/ref     # one case, keep files
+```
+
+`run.sh` copies each project to a temporary folder, applies the variant's replacement, runs
+`scad-check validate --all` and compares: every `CHECK_RESULT` of the project's watched checks must
+equal the expected status (PASS unless the case lists another), any other check may only PASS, SKIP
+or be ADVISORY, the exit code must be 0 (all pass), 1 (a FAIL) or 2 (only INCONCLUSIVE) as the
+listed verdicts imply, and each listed value must be within its tolerance. It exits 1 on any
+mismatch and 4 on a setup error. It needs OpenSCAD and BOSL2 like `bench/pipeline_bench.sh`.
+
+Tolerances: lengths ±0.005 mm where the value is exact in the model (bbox, centre distance),
+±0.002 mm for across-flats (OpenSCAD polygon, printed to 3 decimals), ±0.01 mm for distances
+measured on meshes, ±0.5 mm³ for overlap volume, 0 for counts.
+
 ### plate (`plate/`)
 
 80 × 60 × 4 mm plate: four Ø3.4 corner holes 6 mm from the edges, a Ø12 centre bore, four Ø4.5
@@ -97,3 +113,6 @@ Centre distance with the pinion's profile shift: x1 = 1 − z1·sin²20°/2 = 0.
 pinions under 17.1 teeth), x2 = 0; inv αw = inv 20° + 2·tan 20°·(x1 + x2)/(z1 + z2), solved by
 Newton; a = m(z1 + z2)/2 · cos 20° / cos αw = 38.8453 mm.
 
+### Known failures
+
+None: on main `fc310f8` every case above gives the expected verdicts and values.
