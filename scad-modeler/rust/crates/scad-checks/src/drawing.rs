@@ -445,7 +445,7 @@ fn run_internal(
             if let Some(decl) = features.iter().find(|f| f.name == *name) {
                 let nominal = (decl.to[decl.axis] - decl.from[decl.axis]).abs();
                 if (actual - nominal).abs() > tolerance {
-                    feature_failures.push(format!("FAIL: {part}: feature {name} measures {actual:.2} mm, declared span is {nominal:.2} mm (tol {tolerance} mm)"));
+                    feature_failures.push(format!("FAIL: {part}: feature {name} measures {actual:.2} mm, declared span is {nominal:.2} mm (tol {tolerance} mm) -- Hint: fix the feature in the part's .scad, or correct its declared from/to span"));
                 }
             }
         }
@@ -1500,8 +1500,9 @@ fn gate_basic_dims(
         for key in expected.keys() {
             if !dims.contains_key(key) {
                 failures.push(format!(
-                    "FAIL: {source}: dimension {key} missing (mesh measures {:.3})",
-                    expected[key]
+                    "FAIL: {source}: dimension {key} missing (mesh measures {:.3}{}, the drawing must show it) -- Hint: add the dimension to the drawing declaration, or regenerate the drawing",
+                    expected[key],
+                    if key.starts_with("SCALE_") { "" } else { " mm" }
                 ));
             }
         }

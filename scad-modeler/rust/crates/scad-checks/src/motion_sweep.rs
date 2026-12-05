@@ -606,7 +606,13 @@ fn pair_measure(
         .map_err(|e| e.to_string())
 }
 
+// P79 undercut warning. A bevel gear acts like its virtual (Tredgold) spur gear with z_v = z / cos(delta), delta the
+// pitch-cone angle (tan delta1 = sin Sigma / (z2/z1 + cos Sigma)); a full-depth rack (addendum 1 m, no profile shift)
+// undercuts a spur gear with z < 2 / sin^2(alpha) (docs/formulas.md GEAR-013). Sources: ISO 23509 (bevel gear
+// geometry, virtual cylindrical gear z_v = z / cos delta); Shigley's Mechanical Engineering Design (straight bevel
+// gears: Tredgold's approximation; interference: minimum tooth count for full-depth teeth, k = 1).
 fn bevel_undercut_warnings(
+    names: [&str; 2],
     teeth_a: f64,
     teeth_b: f64,
     shaft_angle_deg: f64,
@@ -629,10 +635,13 @@ fn bevel_undercut_warnings(
     let cone_a = (shaft.sin() / (teeth_b / teeth_a + shaft.cos())).atan();
     let cone_b = shaft - cone_a;
     let threshold = 2.0 / pressure_angle_deg.to_radians().sin().powi(2);
-    [("first", teeth_a / cone_a.cos()), ("second", teeth_b / cone_b.cos())]
-        .into_iter()
-        .filter(|(_, virtual_teeth)| *virtual_teeth < threshold)
-        .map(|(side, virtual_teeth)| format!("bevel gear {side} has {:.1} virtual teeth (< {:.1} at {:.1}° pressure angle); undercut is likely -- increase tooth count or pressure angle, or use profile correction", virtual_teeth, threshold, pressure_angle_deg))
+    [
+        (names[0], teeth_a, teeth_a / cone_a.cos()),
+        (names[1], teeth_b, teeth_b / cone_b.cos()),
+    ]
+    .into_iter()
+    .filter(|(_, _, virtual_teeth)| *virtual_teeth < threshold)
+    .map(|(part, teeth, virtual_teeth)| format!("bevel gear '{part}' ({teeth}T) has {virtual_teeth:.1} virtual teeth (z/cos of its pitch-cone angle), needs >= {threshold:.1} (2/sin^2 of the {pressure_angle_deg:.1}° pressure angle); undercut is likely -- increase tooth count or pressure angle, or use profile correction"))
         .collect()
 }
 
@@ -1135,6 +1144,7 @@ fn gear_axes(
                 } else {
                     notes.push(format!("OK: bevel axes {n1}<->{n2} intersect ({distance:.3} mm) at {angle:.2} deg ({src}), declared {} deg", crate::scad_render::general_six(sa)));
                     for warning in bevel_undercut_warnings(
+                        [n1.as_str(), n2.as_str()],
                         a.teeth,
                         b.teeth,
                         sa,
@@ -1682,7 +1692,7 @@ fn run_one(
             let pi = first.3[0];
             if let (Some(start), Some(end)) = (clashes.first(), clashes.last()) {
                 lines.push(format!(
-                    "    interference at t = {}..{}deg ({} positions), e.g. {}",
+                    "    interference at t = {}..{}deg ({} positions), e.g. {} (allowed: {})",
                     py_float_repr(start.0),
                     py_float_repr(end.0),
                     clashes.len(),
@@ -1690,14 +1700,18 @@ fn run_one(
                         base(&parts[pairs[pi].a].path),
                         base(&parts[pairs[pi].b].path)
                     ]
-                    .join(" <-> ")
+                    .join(" <-> "),
+                    pairs[pi].allow.map_or_else(
+                        || "no interference".to_owned(),
+                        |depth| format!("penetration <= {depth} mm (declared contact)")
+                    )
                 ))
             }
         }
         if !violations.is_empty()
             && let (Some(start), Some(end)) = (violations.first(), violations.last())
         {
-            lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg",number(m.get("min_clearance_mm"),0.0),py_float_repr(start.0),py_float_repr(end.0),violations.len(),worst.1,worst.0));
+            lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg ({}), required >= {} mm",number(m.get("min_clearance_mm"),0.0),py_float_repr(start.0),py_float_repr(end.0),violations.len(),worst.1,worst.0,worst_pair.as_ref().map(|p| p.join(" <-> ")).unwrap_or_default(),worst.2.map_or(number(m.get("min_clearance_mm"), 0.0), |pi| pairs[pi].required)));
         }
         lines.push("    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion".into())
     }
@@ -1917,16 +1931,16 @@ mod tests {
         assert_eq!(cross([2.0, 3.0, 5.0], [7.0, 11.0, 13.0]), [-16.0, 9.0, 1.0]);
         assert_eq!(py_num(2.0), "2.0");
         assert_eq!(py_num(-0.25), "-0.25");
-        let warning = bevel_undercut_warnings(8.0, 40.0, 90.0, 20.0);
+        let warning = bevel_undercut_warnings(["p", "w"], 8.0, 40.0, 90.0, 20.0);
         assert_eq!(warning.len(), 1);
-        assert!(warning[0].starts_with("bevel gear first has "));
+        assert!(warning[0].starts_with("bevel gear 'p' (8T) has "));
     }
 
     #[test]
     fn bevel_undercut_uses_plus_cosine_in_cone_angle() {
-        let warnings = bevel_undercut_warnings(8.0, 40.0, 60.0, 20.0);
+        let warnings = bevel_undercut_warnings(["p", "w"], 8.0, 40.0, 60.0, 20.0);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].starts_with("bevel gear first has 8.1 virtual teeth"));
+        assert!(warnings[0].starts_with("bevel gear 'p' (8T) has 8.1 virtual teeth"));
     }
 
     #[test]
@@ -2114,11 +2128,11 @@ mod tests {
         assert!(!collides, "cube sits entirely in the hollow cavity");
         assert!((clearance - 2.0).abs() < 1e-6, "clearance={clearance}");
         assert!(
-            bevel_undercut_warnings(8.0, 40.0, 90.0, 20.0)
+            bevel_undercut_warnings(["p", "w"], 8.0, 40.0, 90.0, 20.0)
                 .iter()
                 .any(|w| w.contains("virtual teeth"))
         );
-        assert!(bevel_undercut_warnings(24.0, 24.0, 90.0, 20.0).is_empty());
+        assert!(bevel_undercut_warnings(["p", "w"], 24.0, 24.0, 90.0, 20.0).is_empty());
     }
 
     #[test]

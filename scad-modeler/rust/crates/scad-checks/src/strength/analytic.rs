@@ -225,7 +225,7 @@ pub(super) fn spring(entry: &Value) -> Result<CaseReport, String> {
         "k {stiffness:.3} N/mm, F {installed_force:.2} N at {installed}, {working_force:.2} N at {working}, solid {solid:.2} mm, tau {tau:.1} MPa (Wahl {wahl:.3}{limit_text})"
     ));
     if working <= solid {
-        report.add(true, format!("coil bind: working length {working:.2} < solid length {solid:.2} ({total} coils x {wire}) -- Hint: a longer free length, fewer total coils or a thinner wire, or stop the travel earlier"));
+        report.add(true, format!("coil bind: working length {working:.2} < solid length {solid:.2} mm ({total} coils x {wire} mm wire) -- Hint: a longer free length, fewer total coils or a thinner wire, or stop the travel earlier"));
     }
     match limit {
         Some(limit) if tau > limit => report.add(true, format!("tau {tau:.1} MPa > {limit} MPa (datasheet max_shear_mpa) at the working length -- Hint: a larger mean diameter ratio, thicker wire or less travel")),

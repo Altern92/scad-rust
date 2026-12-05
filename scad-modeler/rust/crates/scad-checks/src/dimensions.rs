@@ -526,8 +526,14 @@ fn run_impl(
         } else {
             (mink_fn, mink_fa, mink_fs, parsed_source)
         };
-    let (mut lines, volume_failed) =
-        volume_formula::check(&scad_source, metrics.volume.abs(), fn_, fa, fs);
+    let (mut lines, volume_failed) = volume_formula::check(
+        stl.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+        &scad_source,
+        metrics.volume.abs(),
+        fn_,
+        fa,
+        fs,
+    );
     let Some(expected) = expected else {
         return Outcome::new(
             if volume_failed {

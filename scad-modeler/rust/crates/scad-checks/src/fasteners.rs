@@ -320,7 +320,7 @@ fn check_one(
             .iter()
             .any(|p| !inside(meshes, *p).is_empty())
     {
-        errs.push(format!("head seats on nothing at +0.3 mm (r {seat_r:0.2}) -- no part under the head -- Hint: move the fastener's start onto the seating face, or declare seat_external with a reason for an interface screw"));
+        errs.push(format!("head seats on nothing at +0.3 mm (r {seat_r:0.2} mm; required: a part face under the head) -- no part under the head -- Hint: move the fastener's start onto the seating face, or declare seat_external with a reason for an interface screw"));
     }
     if !(samples(0.3, l).iter().any(|t| {
         ring(add(s, scale(ax, *t)), ax, d / 2. + 0.6)
@@ -339,7 +339,7 @@ fn check_one(
                     .iter()
                     .all(|p| tgt.iter().any(|(_, _, q)| q.contains(*p)))
                 {
-                    errs.push(format!("no thread material at {t:+0.1} mm (r {rb:0.2}, pilot over {:0.2}) in {into} -- Hint: shrink the pilot hole or add wall material where the thread must bite",2.*rb));
+                    errs.push(format!("no thread material at {t:+0.1} mm (r {rb:0.2} mm, pilot over {:0.2} mm; required: material for the thread to bite) in {into} -- Hint: shrink the pilot hole or add wall material where the thread must bite",2.*rb));
                 }
             }
         }

@@ -143,13 +143,13 @@ fn evaluate(chain: &Value, lines: &mut Vec<String>) -> Result<bool, String> {
     let mut details = Vec::new();
     if low < min - EPS {
         details.push(format!(
-            "gap {low:.3} < min {min} ({method_name}) -- the parts can bind -- Hint: lengthen the \
+            "gap {low:.3} < min {min} mm ({method_name}) -- the parts can bind -- Hint: lengthen the \
              housing, shorten a spacer, or tighten the tolerance of the link with the largest band"
         ));
     }
     if let Some(max) = max.filter(|value| high > value + EPS) {
         details.push(format!(
-            "gap {high:.3} > max {max} -- too much play -- Hint: shorten the housing or add a shim, \
+            "gap {high:.3} > max {max} mm -- too much play -- Hint: shorten the housing or add a shim, \
              or tighten the largest tolerance"
         ));
     }

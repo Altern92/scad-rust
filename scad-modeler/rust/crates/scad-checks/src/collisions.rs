@@ -532,7 +532,7 @@ fn evaluate_pairs(
                             suggested_stub(&a.path, &b.path)
                         ));
                     } else {
-                        failures.push(format!("UNINTENDED INTERFERENCE: {label}{extra} -- Hint: move or resize one of the two, or declare the pair in joints.json with an interference window"));
+                        failures.push(format!("UNINTENDED INTERFERENCE: {label}{extra}, allowed 0 mm (no contact declared for this pair) -- Hint: move or resize one of the two, or declare the pair in joints.json with an interference window"));
                     }
                     continue;
                 }

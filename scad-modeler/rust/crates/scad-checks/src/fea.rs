@@ -300,7 +300,7 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
     let mut failures = Vec::new();
     if factor < case.safety {
         failures.push(format!(
-            "safety factor {factor:.2} < target {} -- Hint: peak von Mises {:.2} MPa at {}",
+            "safety factor {factor:.2} < target {} (peak von Mises {:.2} MPa at {}) -- Hint: thicken or fillet the section at the peak, lower the load, or use a stronger material",
             case.safety,
             fin.stress,
             location(fin.stress_at)
@@ -310,7 +310,7 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
         && fin.displacement > limit
     {
         failures.push(format!(
-            "max |u| {:.4} mm > max_disp_mm {limit} -- Hint: displacement peaks at {}",
+            "max |u| {:.4} mm > max_disp_mm {limit} mm (peak at {}) -- Hint: stiffen the part along the load path (thicker section, rib, shorter span), or lower the load",
             fin.displacement,
             location(fin.displacement_at)
         ));

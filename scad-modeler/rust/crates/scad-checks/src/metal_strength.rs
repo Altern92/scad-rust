@@ -419,7 +419,7 @@ fn weld(c: &Value) -> Result<(String, Vec<String>), String> {
     }
     let out = if worst > allow {
         vec![format!(
-            "tau {worst:.1} MPa > allow {allow:.1} on the throat -- Hint: a larger leg h, longer welds, or move the welds further apart (larger J)"
+            "tau {worst:.1} MPa > allow {allow:.1} MPa on the throat -- Hint: a larger leg h, longer welds, or move the welds further apart (larger J)"
         )]
     } else {
         vec![]
