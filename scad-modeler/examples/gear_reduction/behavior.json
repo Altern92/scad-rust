@@ -1,5 +1,5 @@
 {
-  "_comment": "A bare gear pair: the two gears must stay in mesh (gap <= 0.3 mm) through the motion. No frame or shafts, so no ground and no stands gate.",
+  "_comment": "A bare gear pair: the two gears must stay in mesh (gap <= 0.3 mm) through the motion. No frame or shafts, so no ground and no stands gate. No max_overlap_mm3 is declared, on purpose: measured overlap is 0 mm3 (validate --all: motion sweep minimum clearance 0.139 mm over 202 positions, behavior gap 0.14 mm at nominal), so the default 0.01 mm3 noise limit applies and any real interpenetration FAILs. Derive a value (measured overlap + stated margin) only if a modelled press fit is added.",
   "scad": "assembly.scad",
   "bodies": {
     "pinion": {
