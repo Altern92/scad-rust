@@ -4,6 +4,7 @@
 
 pub const NUM_001: &str = "NUM-001";
 pub const NUM_003: &str = "NUM-003";
+pub const NUM_007: &str = "NUM-007";
 pub const TOL_001: &str = "TOL-001";
 pub const TOL_002: &str = "TOL-002";
 pub const BOLT_010: &str = "BOLT-010";

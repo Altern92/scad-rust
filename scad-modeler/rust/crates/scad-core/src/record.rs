@@ -1,0 +1,433 @@
+//! Validation Record v2 (NEXT.md P66) and the interval verdict rule NUM-007 (P64).
+//! Pure builders: no I/O, no hashing. Callers pass sha256 digests they computed.
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EvidenceClass {
+    Proven,
+    Bounded,
+    Measured,
+    Simulated,
+    Sampled,
+    Estimated,
+    Heuristic,
+    Unknown,
+}
+
+impl EvidenceClass {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Proven => "PROVEN",
+            Self::Bounded => "BOUNDED",
+            Self::Measured => "MEASURED",
+            Self::Simulated => "SIMULATED",
+            Self::Sampled => "SAMPLED",
+            Self::Estimated => "ESTIMATED",
+            Self::Heuristic => "HEURISTIC",
+            Self::Unknown => "UNKNOWN",
+        }
+    }
+}
+
+/// Whether an interval is a proven error bound (e.g. NUM-001 chord error of a known `$fn`)
+/// or an empirical estimate. Only a proven bound may support a PASS close to a limit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Bound {
+    Proven,
+    Empirical,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Interval {
+    pub lo: f64,
+    pub hi: f64,
+    pub bound: Bound,
+    pub basis: String,
+}
+
+impl Interval {
+    /// The evidence class a measurement with this interval can claim.
+    #[must_use]
+    pub fn evidence_class(&self) -> EvidenceClass {
+        match self.bound {
+            Bound::Proven => EvidenceClass::Bounded,
+            Bound::Empirical => EvidenceClass::Measured,
+        }
+    }
+
+    fn to_value(&self) -> Value {
+        json!({
+            "lo": self.lo, "hi": self.hi,
+            "bound": match self.bound { Bound::Proven => "proven", Bound::Empirical => "empirical" },
+            "basis": self.basis,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Sense {
+    AtMost,
+    AtLeast,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Judged {
+    Pass,
+    Fail,
+    Inconclusive,
+    NotApplicable,
+    Advisory,
+}
+
+impl Judged {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "PASS",
+            Self::Fail => "FAIL",
+            Self::Inconclusive => "INCONCLUSIVE",
+            Self::NotApplicable => "NOT_APPLICABLE",
+            Self::Advisory => "ADVISORY",
+        }
+    }
+}
+
+/// NUM-007: PASS only when the whole interval meets the limit, FAIL only when none of it does.
+/// A NaN bound compares false both ways and gives INCONCLUSIVE.
+#[must_use]
+pub fn judge(value: &Interval, limit: f64, sense: Sense) -> Judged {
+    let (pass, fail) = match sense {
+        Sense::AtLeast => (value.lo >= limit, value.hi < limit),
+        Sense::AtMost => (value.hi <= limit, value.lo > limit),
+    };
+    if pass && !fail {
+        Judged::Pass
+    } else if fail && !pass {
+        Judged::Fail
+    } else {
+        Judged::Inconclusive
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Measured {
+    pub value: f64,
+    pub unit: String,
+    pub uncertainty: Option<Interval>,
+    pub limit: f64,
+    pub sense: Sense,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Geometry {
+    pub path: String,
+    pub sha256: Option<String>,
+    pub repaired: bool,
+}
+
+/// A material or requirement source: a file with its digest, or a named rule (no digest).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Source {
+    pub name: String,
+    pub sha256: Option<String>,
+}
+
+impl Source {
+    fn to_value(&self) -> Value {
+        json!({"name": self.name, "sha256": self.sha256})
+    }
+    fn identity(&self) -> String {
+        self.sha256.clone().unwrap_or_else(|| self.name.clone())
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DerivedFrom {
+    pub geometry: Vec<Geometry>,
+    pub solver: Option<String>,
+    pub material_source: Option<Source>,
+    pub requirement_source: Option<Source>,
+}
+
+impl DerivedFrom {
+    fn identities(&self) -> BTreeSet<String> {
+        let mut set: BTreeSet<String> = self
+            .geometry
+            .iter()
+            .map(|g| g.sha256.clone().unwrap_or_else(|| g.path.clone()))
+            .collect();
+        set.extend(self.solver.iter().map(|s| format!("solver:{s}")));
+        set.extend(self.material_source.iter().map(Source::identity));
+        set.extend(self.requirement_source.iter().map(Source::identity));
+        set
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Environment {
+    pub openscad: Option<String>,
+    pub libs_lock_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    pub id: String,
+    pub check: String,
+    pub checker_version: String,
+    pub verdict: Judged,
+    pub evidence_class: EvidenceClass,
+    pub severity: String,
+    pub applicability: String,
+    pub assumptions: Vec<String>,
+    pub formulas: Vec<&'static str>,
+    pub measured: Option<Measured>,
+    pub resolve: Value,
+    pub derived_from: DerivedFrom,
+    pub environment: Environment,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RecordError {
+    /// A geometry input has no sha256: the result cannot be traced, so it is never a PASS.
+    MissingHash(String),
+    /// An empirical interval was given a proven-bound class (BOUNDED or PROVEN).
+    EmpiricalClaimedBounded,
+}
+
+impl Record {
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        check: impl Into<String>,
+        checker_version: impl Into<String>,
+        verdict: Judged,
+        evidence_class: EvidenceClass,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            check: check.into(),
+            checker_version: checker_version.into(),
+            verdict,
+            evidence_class,
+            severity: "error".into(),
+            applicability: "applies".into(),
+            assumptions: Vec::new(),
+            formulas: Vec::new(),
+            measured: None,
+            resolve: Value::Null,
+            derived_from: DerivedFrom::default(),
+            environment: Environment::default(),
+        }
+    }
+
+    /// The JSON record. A PASS that needed repaired geometry is reported INCONCLUSIVE.
+    pub fn to_value(&self) -> Result<Value, RecordError> {
+        if let Some(g) = self
+            .derived_from
+            .geometry
+            .iter()
+            .find(|g| g.sha256.as_deref().is_none_or(str::is_empty))
+        {
+            return Err(RecordError::MissingHash(g.path.clone()));
+        }
+        let empirical = self
+            .measured
+            .as_ref()
+            .and_then(|m| m.uncertainty.as_ref())
+            .is_some_and(|u| u.bound == Bound::Empirical);
+        if empirical
+            && matches!(
+                self.evidence_class,
+                EvidenceClass::Bounded | EvidenceClass::Proven
+            )
+        {
+            return Err(RecordError::EmpiricalClaimedBounded);
+        }
+        let repaired = self.derived_from.geometry.iter().any(|g| g.repaired);
+        let verdict = if repaired && self.verdict == Judged::Pass {
+            Judged::Inconclusive
+        } else {
+            self.verdict
+        };
+        let measured = self.measured.as_ref().map(|m| {
+            json!({
+                "value": m.value, "unit": m.unit,
+                "uncertainty": m.uncertainty.as_ref().map(Interval::to_value),
+                "limit": m.limit,
+                "sense": match m.sense { Sense::AtMost => "at_most", Sense::AtLeast => "at_least" },
+            })
+        });
+        let d = &self.derived_from;
+        Ok(json!({
+            "id": self.id,
+            "check": self.check,
+            "checker_version": self.checker_version,
+            "verdict": verdict.as_str(),
+            "evidence_class": self.evidence_class.as_str(),
+            "severity": self.severity,
+            "applicability": self.applicability,
+            "assumptions": self.assumptions,
+            "formulas": self.formulas,
+            "measured": measured,
+            "resolve": self.resolve,
+            "derived_from": {
+                "geometry": d.geometry.iter().map(|g| json!({"path": g.path, "sha256": g.sha256, "repaired": g.repaired})).collect::<Vec<_>>(),
+                "solver": d.solver,
+                "material_source": d.material_source.as_ref().map(Source::to_value),
+                "requirement_source": d.requirement_source.as_ref().map(Source::to_value),
+            },
+            "environment": {
+                "openscad": self.environment.openscad,
+                "libs_lock_sha256": self.environment.libs_lock_sha256,
+                "os": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+            },
+        }))
+    }
+}
+
+/// Two results are independent evidence only if they share no geometry, solver, material source
+/// or requirement source (NEXT.md P66).
+#[must_use]
+pub fn independent(a: &Record, b: &Record) -> bool {
+    a.derived_from
+        .identities()
+        .is_disjoint(&b.derived_from.identities())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn interval(lo: f64, hi: f64, bound: Bound) -> Interval {
+        Interval {
+            lo,
+            hi,
+            bound,
+            basis: "test".into(),
+        }
+    }
+
+    fn geometry(sha: Option<&str>, repaired: bool) -> Geometry {
+        Geometry {
+            path: "build/positioned/a.stl".into(),
+            sha256: sha.map(str::to_owned),
+            repaired,
+        }
+    }
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // Formula registry NUM-007 reference: docs/formulas.md requirement x >= L.
+    #[test]
+    fn formula_num_007_reference_interval_verdicts() {
+        let p = Bound::Proven;
+        assert_eq!(
+            judge(&interval(1.0, 2.0, p), 1.0, Sense::AtLeast),
+            Judged::Pass
+        );
+        assert_eq!(
+            judge(&interval(0.1, 0.9, p), 1.0, Sense::AtLeast),
+            Judged::Fail
+        );
+        assert_eq!(
+            judge(&interval(0.9, 1.1, p), 1.0, Sense::AtLeast),
+            Judged::Inconclusive
+        );
+        assert_eq!(
+            judge(&interval(0.1, 1.0, p), 1.0, Sense::AtMost),
+            Judged::Pass
+        );
+        assert_eq!(
+            judge(&interval(1.1, 2.0, p), 1.0, Sense::AtMost),
+            Judged::Fail
+        );
+        assert_eq!(
+            judge(&interval(0.9, 1.1, p), 1.0, Sense::AtMost),
+            Judged::Inconclusive
+        );
+    }
+
+    #[test]
+    fn formula_num_007_negative_straddle_or_nan_is_never_pass() {
+        for sense in [Sense::AtLeast, Sense::AtMost] {
+            for (lo, hi) in [(0.999, 1.001), (f64::NAN, 2.0), (0.0, f64::NAN)] {
+                let j = judge(&interval(lo, hi, Bound::Proven), 1.0, sense);
+                assert_ne!(j, Judged::Pass, "{lo} {hi} {sense:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn empirical_interval_can_only_claim_measured() {
+        assert_eq!(
+            interval(0.0, 1.0, Bound::Empirical).evidence_class(),
+            EvidenceClass::Measured
+        );
+        assert_eq!(
+            interval(0.0, 1.0, Bound::Proven).evidence_class(),
+            EvidenceClass::Bounded
+        );
+        let mut r = Record::new("k", "fits", "1", Judged::Pass, EvidenceClass::Bounded);
+        r.measured = Some(Measured {
+            value: 0.5,
+            unit: "mm".into(),
+            uncertainty: Some(interval(0.4, 0.6, Bound::Empirical)),
+            limit: 1.0,
+            sense: Sense::AtMost,
+        });
+        assert_eq!(r.to_value(), Err(RecordError::EmpiricalClaimedBounded));
+        r.evidence_class = EvidenceClass::Measured;
+        assert!(r.to_value().is_ok());
+    }
+
+    #[test]
+    fn geometry_without_sha256_is_a_missing_hash_error() {
+        let mut r = Record::new("k", "fits", "1", Judged::Pass, EvidenceClass::Measured);
+        r.derived_from.geometry = vec![geometry(None, false)];
+        assert_eq!(
+            r.to_value(),
+            Err(RecordError::MissingHash("build/positioned/a.stl".into()))
+        );
+        r.derived_from.geometry = vec![geometry(Some(""), false)];
+        assert!(r.to_value().is_err());
+        r.derived_from.geometry = vec![geometry(Some(SHA), false)];
+        let value = r.to_value().unwrap_or_default();
+        assert_eq!(value["verdict"], "PASS");
+        assert_eq!(value["derived_from"]["geometry"][0]["sha256"], SHA);
+        assert_eq!(value["evidence_class"], "MEASURED");
+    }
+
+    #[test]
+    fn repaired_geometry_turns_pass_into_inconclusive_only() {
+        let mut r = Record::new("k", "fits", "1", Judged::Pass, EvidenceClass::Measured);
+        r.derived_from.geometry = vec![geometry(Some(SHA), true)];
+        assert_eq!(r.to_value().unwrap_or_default()["verdict"], "INCONCLUSIVE");
+        r.verdict = Judged::Fail;
+        assert_eq!(r.to_value().unwrap_or_default()["verdict"], "FAIL");
+    }
+
+    #[test]
+    fn records_sharing_any_source_are_not_independent() {
+        let materials = Source {
+            name: "materials.json".into(),
+            sha256: Some(SHA.into()),
+        };
+        let mut a = Record::new("a", "strength", "1", Judged::Pass, EvidenceClass::Estimated);
+        let mut b = Record::new("b", "strength", "1", Judged::Pass, EvidenceClass::Estimated);
+        a.derived_from.material_source = Some(materials.clone());
+        b.derived_from.material_source = Some(Source {
+            name: "other.json".into(),
+            sha256: Some("f".repeat(64)),
+        });
+        assert!(independent(&a, &b));
+        b.derived_from.material_source = Some(materials);
+        assert!(!independent(&a, &b));
+        b.derived_from.material_source = None;
+        a.derived_from.solver = Some("analytic".into());
+        b.derived_from.solver = Some("analytic".into());
+        assert!(!independent(&a, &b));
+    }
+}
