@@ -61,6 +61,17 @@ pub(crate) fn static_regex(pattern: &str) -> regex::Regex {
     regex::Regex::new(pattern).expect("static regex pattern is valid")
 }
 
+/// Test helper: a `--result-json` document holding `records` validates against result.schema.json.
+#[cfg(test)]
+pub(crate) fn records_schema_valid(command: &str, records: &[serde_json::Value]) -> bool {
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../schema/result.schema.json"))
+            .unwrap_or_default();
+    let doc = serde_json::json!({"schema_version": "0.1", "command": command, "exit_code": 0,
+        "verdict": "PASS", "records": records});
+    jsonschema::validator_for(&schema).is_ok_and(|v| v.is_valid(&doc))
+}
+
 #[cfg(test)]
 mod static_regex_tests {
     use std::sync::LazyLock;
