@@ -1,0 +1,51 @@
+name: Weekly audit
+
+# MSRV + dependency audit, and mutation testing of the last week's Rust changes.
+# Results are reviewed, not merge-blocking. Policy: docs/ci-policy.md.
+on:
+  schedule:
+    - cron: "7 2 * * 6"
+  workflow_dispatch:
+    inputs:
+      since:
+        description: "Mutate changes since this git revision (default: 8 days ago)"
+        required: false
+
+jobs:
+  deps:
+    uses: ./.github/workflows/ci-deps.yml
+
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      MANIFOLD_CSG_NO_SCCACHE: "1"
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - run: cargo install --locked cargo-mutants@27.1.0
+      - name: Diff of the Rust workspace since the last audit
+        env:
+          SINCE: ${{ inputs.since }}
+        run: |
+          set -euo pipefail
+          base="${SINCE:-$(git rev-list -1 --before='8 days ago' HEAD)}"
+          git diff --relative=scad-modeler/rust "$base" HEAD -- scad-modeler/rust > "$RUNNER_TEMP/changes.diff"
+          echo "base=$base, diff lines: $(wc -l < "$RUNNER_TEMP/changes.diff")"
+      - name: Mutate changed code
+        working-directory: scad-modeler/rust
+        run: |
+          if [ ! -s "$RUNNER_TEMP/changes.diff" ]; then echo "no Rust changes"; exit 0; fi
+          cargo mutants --in-diff "$RUNNER_TEMP/changes.diff" --jobs 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants-out
+          path: scad-modeler/rust/mutants.out
+          if-no-files-found: ignore

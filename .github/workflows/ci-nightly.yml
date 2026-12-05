@@ -1,0 +1,27 @@
+name: Nightly CI
+
+# Clippy, feature combinations and release-mode workspace tests on main. Runs on the nights
+# without a full CI run (ci-full.yml: Mon/Wed/Fri). Policy: docs/ci-policy.md.
+on:
+  schedule:
+    - cron: "17 1 * * 0,2,4,6"
+  workflow_dispatch:
+
+env:
+  MANIFOLD_CSG_NO_SCCACHE: "1"
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - run: cargo clippy --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
+      - run: cargo check --no-default-features --locked --manifest-path scad-modeler/rust/Cargo.toml
+      - run: cargo test --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml

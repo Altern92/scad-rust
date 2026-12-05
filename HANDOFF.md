@@ -16,5 +16,6 @@
   SCAD_TEST_REQUIRE_TOOLS=1 SCAD_CHECK_BIN="$CARGO_TARGET_DIR/release/scad-check" bash scad-modeler/tests/run_all.sh
   ```
 
-- CI (`.github/workflows/ci.yml`) runs lint (fmt, clippy, `--no-default-features`, `--all-features`), msrv 1.98,
-  Rust tests and the fixture suite on Linux and macOS, and the OCCT feature tests on both.
+- CI is tiered (`docs/ci-policy.md`): `ci-fast.yml` per PR (fmt, check, debug tests, Linux); `ci-nightly.yml`;
+  `ci-full.yml` Mon/Wed/Fri and before every release (lint, all/no-default features, Rust tests and the fixture suite on
+  Linux and macOS, OCCT on both); `ci-deps.yml` (cargo-deny, MSRV 1.98) on dependency changes and weekly; `ci-weekly.yml`.

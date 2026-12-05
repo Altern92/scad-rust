@@ -1,0 +1,36 @@
+name: Dependency checks
+
+# Licences, advisories, sources and MSRV. On PRs only when dependencies change; weekly via ci-weekly.yml.
+# Policy: docs/ci-policy.md; licence policy: scad-modeler/rust/deny.toml.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "**/deny.toml"
+      - "rust-toolchain*"
+  workflow_dispatch:
+  workflow_call:
+
+jobs:
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: scad-modeler/rust/Cargo.toml
+          arguments: --all-features
+          command: check
+          command-arguments: licenses advisories sources
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - run: cargo check --workspace --locked --manifest-path scad-modeler/rust/Cargo.toml

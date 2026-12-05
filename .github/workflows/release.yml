@@ -9,10 +9,17 @@ permissions:
 
 env:
   MANIFOLD_CSG_NO_SCCACHE: "1"
-  LZMA_API_STATIC: "1"  # lzma-sys would otherwise link Homebrew xz on macOS
 
 jobs:
+  verify:
+    # The exact tagged commit must pass the full matrix and the dependency checks before anything is built.
+    uses: ./.github/workflows/ci-full.yml
+
+  deps:
+    uses: ./.github/workflows/ci-deps.yml
+
   draft:
+    needs: [verify, deps]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

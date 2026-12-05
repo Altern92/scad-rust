@@ -1,4 +1,4 @@
-# cargo-deny policy (H6). CI: the `deny` job in .github/workflows/ci.yml.
+# cargo-deny policy (H6). CI: the `deny` job in .github/workflows/ci-deps.yml.
 # Local: cargo deny --all-features check licenses advisories sources
 # Inventory of what this means for shipped binaries: docs/licences.md.
 

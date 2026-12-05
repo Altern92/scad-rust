@@ -8,7 +8,7 @@ Marks: ✓ = read from the crate metadata or the upstream licence file named nex
 ◇ = not checked.
 
 The CI gate is `cargo deny check licenses advisories sources` (job `deny` in
-`.github/workflows/ci.yml`, policy in `scad-modeler/rust/deny.toml`). Run it locally from the
+`.github/workflows/ci-deps.yml`: on PRs that change dependencies, weekly and before a release; policy in `scad-modeler/rust/deny.toml`). Run it locally from the
 repository root:
 
 ```sh

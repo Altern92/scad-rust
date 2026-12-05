@@ -1,0 +1,40 @@
+name: Fast CI
+
+# Per-PR gate: formatting, compile check and the Rust unit/regression tests (debug, Linux only).
+# Heavy checks run on a schedule (ci-nightly, ci-full, ci-weekly). Policy: docs/ci-policy.md.
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore:  # project docs only; skill .md files ship with the install, so they stay checked
+      - "docs/**"
+      - ".planning/**"
+      - "NEXT.md"
+      - "VISION.md"
+      - "HANDOFF.md"
+      - "CHANGELOG.md"
+      - "README.md"
+      - "bench/**/*.md"
+  workflow_dispatch:
+
+concurrency:
+  group: fast-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  MANIFOLD_CSG_NO_SCCACHE: "1"
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+
+jobs:
+  fast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - run: cargo fmt --all --check --manifest-path scad-modeler/rust/Cargo.toml
+      - run: cargo check --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml
+      - run: cargo test --workspace --locked --manifest-path scad-modeler/rust/Cargo.toml
