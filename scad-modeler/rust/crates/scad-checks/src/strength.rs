@@ -210,7 +210,7 @@ fn check_insert(
         step += 1;
     }
     if let Some(depth) = bottom.filter(|depth| *depth < length + 1.0 - 0.05) {
-        failures.push(format!("blind depth {depth:.2} mm < L + 1 = {:.1} (insert bottoms out, melt has nowhere to go) -- Hint: drill the blind hole deeper, to at least L + 1", length + 1.0));
+        failures.push(format!("blind depth {depth:.2} mm < L + 1 = {:.1} mm (insert bottoms out, melt has nowhere to go) -- Hint: drill the blind hole deeper, to at least L + 1", length + 1.0));
     }
     let outer_radius = drill / 2.0 + wall;
     let mut radius = diameters.into_iter().fold(0.0, f64::max) / 2.0 + 0.15;
@@ -234,7 +234,7 @@ fn check_insert(
             "the wall is cut around the hole (a gap at r {radius:.2} mm, depth {depth:.1} mm, within the {wall:?} mm wall) -- a split boss does not hold an insert -- Hint: close the slit or move the insert away from it"
         )),
         Some(_) => failures.push(format!(
-            "wall under {wall:?} mm around the hole (ring at r {outer_radius:.2} leaves the part) -- Hint: thicken the wall around the insert hole to at least {wall:?} mm"
+            "wall under {wall:?} mm around the hole (ring at r {outer_radius:.2} mm leaves the part) -- Hint: thicken the wall around the insert hole to at least {wall:?} mm"
         )),
         None if !solid(from + length - 0.3, outer / 2.0 + 0.3)? => failures.push(format!(
             "material ends before the insert does (no wall at {:.1} mm of its {length:?} mm length): it sticks out -- Hint: extend the material over the whole insert length or shorten the insert", length - 0.3

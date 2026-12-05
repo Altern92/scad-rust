@@ -1692,7 +1692,7 @@ fn run_one(
             let pi = first.3[0];
             if let (Some(start), Some(end)) = (clashes.first(), clashes.last()) {
                 lines.push(format!(
-                    "    interference at t = {}..{}deg ({} positions), e.g. {}",
+                    "    interference at t = {}..{}deg ({} positions), e.g. {} (allowed: {})",
                     py_float_repr(start.0),
                     py_float_repr(end.0),
                     clashes.len(),
@@ -1700,14 +1700,18 @@ fn run_one(
                         base(&parts[pairs[pi].a].path),
                         base(&parts[pairs[pi].b].path)
                     ]
-                    .join(" <-> ")
+                    .join(" <-> "),
+                    pairs[pi].allow.map_or_else(
+                        || "no interference".to_owned(),
+                        |depth| format!("penetration <= {depth} mm (declared contact)")
+                    )
                 ))
             }
         }
         if !violations.is_empty()
             && let (Some(start), Some(end)) = (violations.first(), violations.last())
         {
-            lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg",number(m.get("min_clearance_mm"),0.0),py_float_repr(start.0),py_float_repr(end.0),violations.len(),worst.1,worst.0));
+            lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg ({}), required >= {} mm",number(m.get("min_clearance_mm"),0.0),py_float_repr(start.0),py_float_repr(end.0),violations.len(),worst.1,worst.0,worst_pair.as_ref().map(|p| p.join(" <-> ")).unwrap_or_default(),worst.2.map_or(number(m.get("min_clearance_mm"), 0.0), |pi| pairs[pi].required)));
         }
         lines.push("    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion".into())
     }

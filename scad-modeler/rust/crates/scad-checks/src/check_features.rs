@@ -388,7 +388,7 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
                     let axis = hole.axis;
                     if start[axis] < lo[axis] - 1.0e-6 || start[axis] + depth > hi[axis] + 1.0e-6 {
                         failures.push(format!(
-                            "  - {label}: depth {depth} mm extends outside the mesh along {}",
+                            "  - {label}: declared depth {depth} mm extends outside the mesh along {} -- Hint: shorten the declared depth to the part, or check the hole position",
                             ['X', 'Y', 'Z'][axis]
                         ));
                         continue;
@@ -410,7 +410,7 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
                     }
                 };
                 if gauge_blocked {
-                    failures.push(format!("  - {label}: depth gauge intersects material over {depth} mm -- Hint: clear the bore along the declared depth"));
+                    failures.push(format!("  - {label}: depth gauge intersects material over {depth} mm (gauge Ø{:.3} mm; required: clear over the whole declared depth) -- Hint: clear the bore along the declared depth", expected - tolerance));
                     continue;
                 }
                 let inset = 1.0e-4_f64.min(depth / 4.0);
@@ -429,14 +429,14 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
                     sample.xyz[hole.axis] += offset;
                     let Ok([sample_flats, sample_corners, sample_offset]) = measure(mesh, &sample)
                     else {
-                        failures.push(format!("  - {label}: depth section at offset {offset:.3} mm could not be measured"));
+                        failures.push(format!("  - {label}: depth section at offset {offset:.3} mm could not be measured (no closed hole outline there; required: Ø{expected:.3} mm over the declared depth {depth} mm) -- Hint: make the hole continuous over its declared depth"));
                         break;
                     };
                     if (sample_flats - expected).abs() > tolerance
                         || sample_offset > tolerance
                         || sample_corners > sample_flats / 30.0_f64.to_radians().cos() + tolerance
                     {
-                        failures.push(format!("  - {label}: depth section at offset {offset:.3} mm: across-flats {sample_flats:.3} mm, across-corners {sample_corners:.3} mm, axis offset {sample_offset:.3} mm"));
+                        failures.push(format!("  - {label}: depth section at offset {offset:.3} mm: across-flats {sample_flats:.3} mm, across-corners {sample_corners:.3} mm, axis offset {sample_offset:.3} mm; required across-flats {expected:.3} mm +- {tolerance:.3} mm, axis offset <= {tolerance:.3} mm, round -- Hint: keep the hole the declared size and axis over its whole depth in the part's .scad, or correct the EXPECTED_HOLE depth"));
                         break;
                     }
                 }

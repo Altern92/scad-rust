@@ -112,7 +112,8 @@ fn run_impl(stl: &Path, scad: &Path, shared: Option<&scad_mesh::Mesh>) -> Outcom
         return Outcome::new(
             Verdict::Fail,
             vec![format!(
-                "FAIL: topology, expected {expected} through-hole(s), found {count} ({detail}). Fewer = a bore is blind or sealed by a skin; more = an unintended opening or crossing bores. Hint: fix the bores in the .scad, or correct EXPECTED_THROUGH_HOLES."
+                "FAIL: topology, {}: expected {expected} through-hole(s), found {count} ({detail}). Fewer = a bore is blind or sealed by a skin; more = an unintended opening or crossing bores. Hint: fix the bores in the .scad, or correct EXPECTED_THROUGH_HOLES.",
+                stl.file_name().and_then(|n| n.to_str()).unwrap_or("part")
             )],
         );
     }

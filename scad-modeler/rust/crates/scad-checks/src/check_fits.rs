@@ -432,12 +432,12 @@ fn measure_fit(
         if !(hl0 - options.measurement_tolerance..=hl1 + options.measurement_tolerance)
             .contains(&hd)
         {
-            bad.push(format!("hole {hn} Ø{hd:.3} outside {hc} [{hl0:.3}, {hl1:.3}] -- Hint: resize the hole to the class limits"));
+            bad.push(format!("hole {hn} Ø{hd:.3} mm outside {hc} [{hl0:.3}, {hl1:.3}] mm -- Hint: resize the hole to the class limits"));
         }
         if !(pl0 - options.measurement_tolerance..=pl1 + options.measurement_tolerance)
             .contains(&pd)
         {
-            bad.push(format!("peg {pn} Ø{pd:.3} outside {pc} [{pl0:.3}, {pl1:.3}] -- Hint: resize the peg to the class limits"));
+            bad.push(format!("peg {pn} Ø{pd:.3} mm outside {pc} [{pl0:.3}, {pl1:.3}] mm -- Hint: resize the peg to the class limits"));
         }
         if hl0 - pl1 >= 0.0 && hd - pd < 0.0 {
             bad.push(format!("interference: hole Ø{hd:.3} < peg Ø{pd:.3} ({:+.3} mm) in clearance fit {iso}; --meas-tol {meas_tol} mm is a mesh-noise allowance on each class limit only -- Hint: enlarge the hole or shrink the peg to clear",hd-pd));
@@ -481,7 +481,7 @@ fn measure_fit(
             }
         }
         if (c - want).abs() > tol {
-            fails.push(format!("hole {hn} vs peg {pn} at ({:.1}, {:.1}, {:.1}): clearance {c:.2} (hole Ø{hd:.3}, peg Ø{pd:.3}) is outside {want:.2} +- {tol:.2} -- Hint: resize the hole or the peg, or correct clearance_mm in the fit in joints.json",at[0],at[1],at[2]));
+            fails.push(format!("hole {hn} vs peg {pn} at ({:.1}, {:.1}, {:.1}): clearance {c:.2} mm (hole Ø{hd:.3}, peg Ø{pd:.3}) is outside the declared {want:.2} +- {tol:.2} mm -- Hint: resize the hole or the peg, or correct clearance_mm in the fit in joints.json",at[0],at[1],at[2]));
         } else {
             oks.push(format!(
                 "{tag}: clearance {c:.2} (hole Ø{hd:.3}, peg Ø{pd:.3}), declared {want:.2}"

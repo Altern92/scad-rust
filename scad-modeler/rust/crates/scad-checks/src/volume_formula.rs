@@ -345,7 +345,14 @@ fn captured(re: &Regex, line: &str, group: usize) -> Option<String> {
 }
 
 #[allow(clippy::cast_possible_truncation)]
-pub(super) fn check(source: &str, volume: f64, fn_: f64, fa: f64, fs: f64) -> (Vec<String>, bool) {
+pub(super) fn check(
+    part: &str,
+    source: &str,
+    volume: f64,
+    fn_: f64,
+    fa: f64,
+    fs: f64,
+) -> (Vec<String>, bool) {
     let mut volumes = Vec::new();
     let mut masses = Vec::new();
     let mut tolerance = None;
@@ -400,7 +407,7 @@ pub(super) fn check(source: &str, volume: f64, fn_: f64, fa: f64, fs: f64) -> (V
             }
         };
         if PI_MARKER.is_match(&expr) && tolerance.is_none() {
-            lines.push(format!("FAIL: EXPECTED_VOLUME `{expr}` uses PI, an ideal circle the faceted mesh never has (it is {volume:.3} mm3 against {want:.3}) -- Hint: write circle/cyl/cone/sphere for the exact faceted volume, or declare // EXPECTED_VOLUME_TOL: <p>% with the facet loss you accept"));
+            lines.push(format!("FAIL: EXPECTED_VOLUME `{expr}` of {part} uses PI, an ideal circle the faceted mesh never has (it is {volume:.3} mm3 against {want:.3} mm3) -- Hint: write circle/cyl/cone/sphere for the exact faceted volume, or declare // EXPECTED_VOLUME_TOL: <p>% with the facet loss you accept"));
             failed = true;
             continue;
         }
@@ -412,7 +419,7 @@ pub(super) fn check(source: &str, volume: f64, fn_: f64, fa: f64, fs: f64) -> (V
             |pct| format!("declared {}%", crate::scad_render::general_six(pct)),
         );
         if (volume - want).abs() > tol {
-            lines.push(format!("FAIL: volume {volume:.3} mm3, formula `{expr}` = {want:.3} mm3 (diff {:+.3} > tol {tol:.3}, {basis}) -- a hole, pocket, wall or length differs from the drawing -- Hint: find the feature whose size differs (compare the bbox, then each hole and pocket) and fix the model or the formula, never the tolerance", volume - want));
+            lines.push(format!("FAIL: volume {volume:.3} mm3 of {part}, formula `{expr}` = {want:.3} mm3 (diff {:+.3} mm3 > tol {tol:.3} mm3, {basis}) -- a hole, pocket, wall or length differs from the drawing -- Hint: find the feature whose size differs (compare the bbox, then each hole and pocket) and fix the model or the formula, never the tolerance", volume - want));
             failed = true;
         } else {
             lines.push(format!(
@@ -424,7 +431,7 @@ pub(super) fn check(source: &str, volume: f64, fn_: f64, fa: f64, fs: f64) -> (V
         let grams = declared.parse::<f64>().unwrap_or(f64::NAN);
         let mass = volume / 1000.0 * density;
         if !grams.is_finite() || !density.is_finite() || density <= 0.0 || !mass.is_finite() {
-            lines.push(format!("FAIL: invalid mass declaration {declared} g at {density} g/cm3; expected finite mass and positive density"));
+            lines.push(format!("FAIL: invalid mass declaration for {part}: {declared} g at {density} g/cm3; expected finite mass and positive density -- Hint: write // EXPECTED_MASS: <g> @ <g/cm3> with a positive density"));
             failed = true;
             continue;
         }
@@ -437,7 +444,7 @@ pub(super) fn check(source: &str, volume: f64, fn_: f64, fa: f64, fs: f64) -> (V
             |pct| format!("declared {}%", crate::scad_render::general_six(pct)),
         );
         if (mass - grams).abs() > tol {
-            lines.push(format!("FAIL: mass {mass:.3} g ({volume:.1} mm3 x {} g/cm3), declared {declared} g (diff {:+.3} > {} g, {basis}) -- Hint: a size differs from the drawing, or the density is not the material's; fix the model, not the mass", crate::scad_render::general_six(density), mass - grams, crate::scad_render::general_six(tol)));
+            lines.push(format!("FAIL: mass {mass:.3} g of {part} ({volume:.1} mm3 x {} g/cm3), declared {declared} g (diff {:+.3} > {} g, {basis}) -- Hint: a size differs from the drawing, or the density is not the material's; fix the model, not the mass", crate::scad_render::general_six(density), mass - grams, crate::scad_render::general_six(tol)));
             failed = true;
         } else {
             lines.push(format!(
@@ -507,7 +514,7 @@ mod tests {
     #[test]
     fn reports_volume_and_mass_declarations() {
         let src = "// EXPECTED_VOLUME: 2*3*4\n// EXPECTED_MASS: 0.03 @ 1.25";
-        let (lines, failed) = check(src, 24.0, 0.0, 12.0, 2.0);
+        let (lines, failed) = check("p.stl", src, 24.0, 0.0, 12.0, 2.0);
         assert!(!failed);
         assert_eq!(lines.len(), 2);
         assert!(lines[0].starts_with("OK: volume 24.000"));
@@ -516,9 +523,16 @@ mod tests {
 
     #[test]
     fn pi_needs_tolerance_and_volume_mismatch_fails() {
-        let (_, missing_tolerance) = check("// EXPECTED_VOLUME: PI*2^2*10", 125.0, 0.0, 12.0, 2.0);
+        let (_, missing_tolerance) = check(
+            "p.stl",
+            "// EXPECTED_VOLUME: PI*2^2*10",
+            125.0,
+            0.0,
+            12.0,
+            2.0,
+        );
         assert!(missing_tolerance);
-        let (lines, failed) = check("// EXPECTED_VOLUME: 200", 100.0, 0.0, 12.0, 2.0);
+        let (lines, failed) = check("p.stl", "// EXPECTED_VOLUME: 200", 100.0, 0.0, 12.0, 2.0);
         assert!(failed);
         assert!(lines[0].contains("a hole, pocket, wall or length differs"));
     }
@@ -526,6 +540,7 @@ mod tests {
     #[test]
     fn declared_tolerance_uses_python_compact_float_format() {
         let (lines, failed) = check(
+            "p.stl",
             "// EXPECTED_MASS: 2.95 @ 1.24\n// EXPECTED_MASS_TOL: 1%",
             2_379.0,
             0.0,

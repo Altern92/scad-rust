@@ -1293,7 +1293,10 @@ pub(crate) fn run_with_assets(
         );
     }
     if !failures.is_empty() {
-        lines.push("FAIL:".into());
+        lines.push(format!(
+            "FAIL: {}:",
+            stl.file_name().and_then(|n| n.to_str()).unwrap_or("part")
+        ));
         lines.extend(failures.into_iter().map(|f| format!("  - {f}")));
         lines.push("Fix by changing wall thickness or print orientation at the source -- do not loosen --overhang-deg/--min-wall just to silence a real printability problem.".into());
         return Outcome::new(Verdict::Fail, lines);

@@ -405,15 +405,15 @@ pub(crate) fn run_with_assets(
         let too_thin = ring.is_some_and(|solid| solid < 9);
         let point = format!("{:?}", entry.point);
         let status = if !inside {
-            failures.push(format!("  - {} ({name}): no material at {point} -- the attachment feature is missing, was removed, or has drifted. A fastener cannot go through air.", entry.name));
+            failures.push(format!("  - {} ({name}): no material at {point} (required: solid material there) -- the attachment feature is missing, was removed, or has drifted. A fastener cannot go through air. Hint: model the missing feature in the part, or correct the declared point in attachments.json", entry.name));
             "FAIL"
         } else if too_thin {
             let solid = ring.unwrap_or_default();
-            failures.push(format!("  - {} ({name}): material at {point} is too thin (ring only {solid} solid samples) -- likely a sliver, not a usable boss.", entry.name));
+            failures.push(format!("  - {} ({name}): material at {point} is too thin (ring only {solid}/18 solid samples, required >= 9) -- likely a sliver, not a usable boss. Hint: thicken the boss around the point, or lower min_material in attachments.json", entry.name));
             "FAIL"
         } else if bare.is_some() || no_feature {
             failures.push(format!(
-                "  - {} ({name}): material at {point} but no attachment feature there (see above).",
+                "  - {} ({name}): material at {point} but no attachment feature there (required: a boss, hole or flange at the point; see above) -- Hint: move the declared point onto the feature, or model the feature at the point",
                 entry.name
             ));
             "FAIL"

@@ -980,7 +980,7 @@ pub(crate) fn run_with_assets(
                             }
                             if let Some(volume) = intrusion {
                                 failures.push(format!(
-                                "BLOCKED: '{name}' in {} -- 3D gauge of {} diameter {} mm intersects {} mm^3 of material between the probe rays",
+                                "BLOCKED: '{name}' in {} -- 3D gauge of {} diameter {} mm intersects {} mm^3 of material between the probe rays (required: 0 mm^3)",
                                 stl_path.file_name().and_then(|value| value.to_str()).unwrap_or_default(),
                                 if bore.diameter.is_some() { "declared" } else { "inferred seat" },
                                 python_g(diameter),
@@ -1000,8 +1000,9 @@ pub(crate) fn run_with_assets(
             }
             if let Some(first) = first {
                 failures.push(format!(
-                    "BLOCKED: '{name}' in {} -- {blocked}/{total} sampled points along the bore axis are inside solid material, first at ({:.2}, {:.2}, {:.2})",
+                    "BLOCKED: '{name}' in {} -- {blocked}/{total} sampled points along the bore axis are inside solid material (about {:.1} mm of the {length:.1} mm path; required: 0 mm), first at ({:.2}, {:.2}, {:.2})",
                     stl_path.file_name().and_then(|value| value.to_str()).unwrap_or_default(),
+                    length * blocked as f64 / total.max(1) as f64,
                     first[0], first[1], first[2]
                 ));
             }
