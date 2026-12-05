@@ -1,7 +1,9 @@
 # Maximum strain of a snap-fit. Copied from docs/formulas.md; not frozen.
 id = "SNAP-002"
 equation = "eps_max ~= 3 h delta / (2 L^2)"
-source = "docs/formulas.md F11 SNAP-002; the strength_snap_column fixture comment cites Bayer 'Snap-Fit Joints for Plastics', edition not verified"
+source = "Bayer MaterialScience LLC, 'Snap-Fit Joints for Plastics - A Design Guide' (undated; PDF metadata 2005-11), Table 1, p. 9 of 26, design 1, rectangle: permissible deflection y = 0.67 eps l^2 / h, so eps = y h / (0.67 l^2). Recomputed: 0.67 is 2/3 rounded; the code uses the exact 3/2 (eps = 1.5 h y / l^2), 0.5 % above Bayer's 1/0.67 = 1.4925, i.e. slightly more conservative. URL is a copy hosted by an MIT course page"
+source_status = "verified"
+source_url = "https://fab.cba.mit.edu/classes/S62.12/people/vernelle.noel/Plastic_Snap_fit_design.pdf"
 assumptions = ["small deformations, constant-section cantilever (docs/formulas.md SNAP-001/002)"]
 validity = "length, thickness, deflection > 0; large deformations may need a nonlinear model"
 units = "L, h, delta in mm; eps dimensionless"

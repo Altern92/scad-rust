@@ -1,7 +1,9 @@
 # Circle approximation error of an OpenSCAD polygon. Copied from docs/formulas.md; not frozen.
 id = "NUM-001"
 equation = "e = R * (1 - cos(pi / n))"
-source = "docs/formulas.md F03 NUM-001; the catalog gives no primary source: primary source not verified"
+source = "E. W. Weisstein, 'Sagitta', MathWorld (Wolfram), eqs. (7) and (11): for a regular polygon h = R - r = 2 R sin^2(pi / (2n)), R circumradius, n sides (page seen 2026-12-05, undated). Recomputed: 2 sin^2(x/2) = 1 - cos x gives h = R (1 - cos(pi / n)); R = 25, n = 112 gives 0.009834 mm and n = 111 gives 0.010012 mm, matching docs/formulas.md"
+source_status = "verified"
+source_url = "https://mathworld.wolfram.com/Sagitta.html"
 assumptions = ["idealized regular polygon with its n vertices on the circle of radius R (docs/formulas.md NUM-003)"]
 validity = "R > 0, n >= 3; not a universal error formula for the surfaces of arbitrary imported STL files (docs/formulas.md NUM-003)"
 units = "e, R in mm; n dimensionless"

@@ -1,7 +1,9 @@
 # Euler buckling load. Copied from docs/formulas.md; not frozen.
 id = "BEAM-015"
 equation = "P_cr = pi^2 E I / (K L)^2"
-source = "docs/formulas.md F11 BEAM-015 (area source: MIT OpenCourseWare 2.001 / 16.001, textbook (general mechanics)); the strength_snap_column fixture comment cites Shigley ch. 4, edition not verified. The code switches to the Johnson parabola below the critical slenderness; that branch has no entry in docs/formulas.md"
+source = "Euler: MIT OCW 16.001 Fall 2021 (R. Radovitzky), 'Lecture: Buckling of Beams' PDF, slide 27/48 P_cr = pi^2 E I / L^2 (both ends pinned, K = 1) and slide 37/48 P_cr = 4 pi^2 E I / L^2 (both ends clamped, K = 0.5). Johnson branch: J. B. Johnson, C. W. Bryan, F. E. Turneaure, The Theory and Practice of Modern Framed Structures, 7th ed. revised, Wiley 1903, ch. IX art. 157, p. 150, eqs. (19)-(20): tangent parabola p = f - (f^2 / 4k)(l/r)^2 meeting Euler p = k / (l/r)^2 at l/r = sqrt(2k/f) (https://archive.org/details/theoryandpracti09johngoog). Recomputed: k = pi^2 E and l/r = K L / r_g give the code's P = A (S - S^2 lambda^2 / (4 pi^2 E)) and lambda_crit = sqrt(2 pi^2 E / S). Johnson's numeric k (16 E, 25 E) and f (elastic limit) are empirical for iron and steel; the code uses the theoretical k = pi^2 E and the printed material strength. The K = 0.7 and K = 2 rows of docs/formulas.md were not seen in these two sources"
+source_status = "verified"
+source_url = "https://ocw.mit.edu/courses/16-001-unified-engineering-materials-and-structures-fall-2021/mit16_001_f21_lec33lec34lec35.pdf"
 assumptions = ["slender, elastically buckling member with the stated support conditions (docs/formulas.md BEAM-015)", "solid section: infill lowers I"]
 validity = "K, E, force and length > 0; Euler branch only for lambda >= sqrt(2 pi^2 E / S_y)"
 units = "E in MPa; I in mm4; K L in mm; P in N"
