@@ -613,6 +613,12 @@ no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, 
   `check-limits`. The validator measures the two parts' cylindrical axes: within both limits is
   PASS; either exceeded limit is FAIL with measured angle and offset; a missing axis, tolerance or
   measurable cylindrical axis is NOT CHECKED and requirement coverage reports UNVERIFIED.
+- A motion-range requirement uses `select.check: "motion-sweep"` and the exact `id` from a
+  `joints.json` `motion` entry. `scad_tests.json` carries no angle limits: `range_deg` remains the
+  protected requirement in `joints.json` under `limits.lock`. The signed sweep record includes its
+  measured `swept_deg`; requirement coverage passes only when that interval covers the declared range
+  and the sweep record passes without collision. A short sweep or collision fails with the motion ID
+  and reached versus required range. A missing motion, range, or measured interval stays UNVERIFIED.
 - `scad-check coverage [file]` reads the records in the **signed** `--all` receipt (`records`). A receipt
   that is unsigned, edited, from a single-part run or another checker version, or older than any
   source, declaration or rendered STL is `COVERAGE_MATRIX: NOT CHECKED`, exit 2. Per requirement:

@@ -68,6 +68,7 @@ pub const CHECKS: &[&str] = &[
     "fea",
     "drawing",
     "dynamics",
+    "motion-sweep",
     "relations",
     "printability",
     "intake",
@@ -98,13 +99,15 @@ pub fn evidence_rank(name: &str) -> usize {
         .unwrap_or(EVIDENCE.len() - 1)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Requirement {
     pub id: String,
     pub check: String,
     /// The one record ID selected, or `None` for every record of the check.
     pub record_id: Option<String>,
     pub min_evidence: Option<String>,
+    /// The protected range for a motion-sweep requirement, copied from joints.json.
+    pub motion_range: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,7 +117,7 @@ pub struct Profile {
     pub min_evidence: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Spec {
     pub requirements: Vec<Requirement>,
     pub profiles: BTreeMap<String, Profile>,
@@ -160,6 +163,22 @@ fn joint_record_id(check: &str, joint: &Joint, model: &Model) -> String {
 
 fn select(id: &str, check: &str, select: &Value, model: &Model) -> Result<Option<String>, String> {
     if let Some(want) = select.get("id").and_then(Value::as_str) {
+        if check == "motion-sweep" {
+            let motion_id = model
+                .scenarios
+                .iter()
+                .find(|scenario| {
+                    scenario.kind == scad_core::model::ScenarioKind::Motion
+                        && (scenario.id.0 == want || scenario.raw["id"] == want)
+                })
+                .and_then(|scenario| scenario.raw["id"].as_str())
+                .or_else(|| {
+                    want.strip_prefix("joints.json motion[")
+                        .and_then(|id| id.strip_suffix(']'))
+                })
+                .unwrap_or(want);
+            return Ok(Some(format!("motion sweep {motion_id}")));
+        }
         if let Some(joint) = model.joints.iter().find(|j| j.id.0 == want) {
             return Ok(Some(joint_record_id(check, joint, model)));
         }
@@ -227,6 +246,20 @@ pub fn load(project: &Path, file: &Path) -> Result<Spec, String> {
             record_id: select(&id, check, &entry["select"], &model)?,
             check: check.to_owned(),
             min_evidence: entry["min_evidence"].as_str().map(str::to_owned),
+            motion_range: if check == "motion-sweep" {
+                entry["select"]["id"]
+                    .as_str()
+                    .and_then(|motion_id| {
+                        model.scenarios.iter().find(|scenario| {
+                            scenario.kind == scad_core::model::ScenarioKind::Motion
+                                && (scenario.raw["id"] == motion_id || scenario.id.0 == motion_id)
+                        })
+                    })
+                    .and_then(|scenario| scenario.raw["range_deg"].as_array())
+                    .and_then(|range| Some([range.first()?.as_f64()?, range.get(1)?.as_f64()?]))
+            } else {
+                None
+            },
             id,
         });
     }
@@ -290,6 +323,7 @@ pub struct Row {
     /// Weakest evidence class of the PASS/ADVISORY records; only for a PASS.
     pub evidence: Option<String>,
     pub records: Vec<String>,
+    pub detail: Option<String>,
 }
 
 /// One row per requirement: any FAIL record is FAIL; else any INCONCLUSIVE (or unknown verdict)
@@ -312,8 +346,52 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                 .iter()
                 .map(|r| r["verdict"].as_str().unwrap_or_default())
                 .collect();
-            let verdict = if verdicts.contains(&"FAIL") {
+            let range_short = req.check == "motion-sweep"
+                && req.motion_range.is_some_and(|required| {
+                    matched.iter().any(|r| {
+                        r["verdict"] == "PASS"
+                            && r["resolve"]["swept_deg"]
+                                .as_array()
+                                .and_then(|swept| {
+                                    Some([swept.first()?.as_f64()?, swept.get(1)?.as_f64()?])
+                                })
+                                .is_some_and(|[lo, hi]| lo > required[0] || hi < required[1])
+                    })
+                });
+            let range_unverified = req.check == "motion-sweep"
+                && (!req.motion_range.is_some()
+                    || (verdicts.contains(&"PASS")
+                        && matched.iter().any(|r| {
+                            r["verdict"] == "PASS"
+                                && r["resolve"]["swept_deg"]
+                                    .as_array()
+                                    .and_then(|swept| {
+                                        Some([swept.first()?.as_f64()?, swept.get(1)?.as_f64()?])
+                                    })
+                                    .is_none()
+                        })));
+            let detail =
+                if req.check == "motion-sweep" && (range_short || verdicts.contains(&"FAIL")) {
+                    matched.iter().find_map(|r| {
+                        let required = req.motion_range?;
+                        let swept = r["resolve"]["swept_deg"].as_array()?;
+                        let lo = swept.first()?.as_f64()?;
+                        let hi = swept.get(1)?.as_f64()?;
+                        Some(format!(
+                            "motion {} reached [{lo}, {hi}] deg; required [{}, {}] deg",
+                            r["resolve"]["motion_id"].as_str().unwrap_or("unknown"),
+                            required[0],
+                            required[1]
+                        ))
+                    })
+                } else {
+                    None
+                };
+            // FAIL first: a missing protected range must never hide a failing sweep.
+            let verdict = if verdicts.contains(&"FAIL") || range_short {
                 Covered::Fail
+            } else if range_unverified {
+                Covered::Unverified
             } else if verdicts
                 .iter()
                 .any(|v| !["PASS", "NOT_APPLICABLE", "ADVISORY"].contains(v))
@@ -345,6 +423,7 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                     .iter()
                     .map(|r| r["id"].as_str().unwrap_or_default().to_owned())
                     .collect(),
+                detail,
             }
         })
         .collect()
@@ -378,11 +457,14 @@ fn report(rows: &[Row]) -> (Verdict, Vec<String>, Value) {
         .iter()
         .map(|r| {
             format!(
-                "REQUIREMENT {} {} evidence={} records={}",
+                "REQUIREMENT {} {} evidence={} records={}{}",
                 r.id,
                 r.verdict.label(),
                 r.evidence.as_deref().unwrap_or("-"),
-                r.records.len()
+                r.records.len(),
+                r.detail
+                    .as_ref()
+                    .map_or_else(String::new, |detail| format!(" -- {detail}"))
             )
         })
         .collect();
@@ -405,7 +487,7 @@ fn report(rows: &[Row]) -> (Verdict, Vec<String>, Value) {
         rows.iter()
             .map(|r| {
                 serde_json::json!({"id": r.id, "verdict": r.verdict.label(),
-                    "evidence_class": r.evidence, "records": r.records})
+                    "evidence_class": r.evidence, "records": r.records, "detail": r.detail})
             })
             .collect(),
     );
@@ -765,6 +847,62 @@ pub(crate) mod tests {
         assert_eq!(spec.sha256.len(), 64);
     }
 
+    #[test]
+    fn motion_sweep_requirement_checks_measured_range_and_missing_motion_is_unverified() {
+        let requirement = Requirement {
+            id: "REQ-MOTION".into(),
+            check: "motion-sweep".into(),
+            record_id: Some("motion sweep hinge".into()),
+            min_evidence: None,
+            motion_range: Some([0.0, 90.0]),
+        };
+        let record = |verdict: &str, range: Option<Value>| {
+            let mut value = serde_json::json!({
+                "id": "motion sweep hinge", "check": "motion-sweep", "verdict": verdict,
+                "evidence_class": "SAMPLED", "resolve": {"motion_id":"hinge"}
+            });
+            if let Some(range) = range {
+                value["resolve"]["swept_deg"] = range;
+            }
+            value
+        };
+        let pass = record("PASS", Some(serde_json::json!([0.0, 90.0])));
+        assert_eq!(matrix(&[&requirement], &[pass])[0].verdict, Covered::Pass);
+
+        // A sweep record marked PASS but covering only part of the declared range must fail.
+        let short = record("PASS", Some(serde_json::json!([0.0, 45.0])));
+        let failed = matrix(&[&requirement], &[short]);
+        assert_eq!(failed[0].verdict, Covered::Fail);
+        assert!(
+            failed[0]
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("reached [0, 45]")
+        );
+
+        // The selected ID has no matching motion-sweep record: it cannot pass.
+        assert_eq!(matrix(&[&requirement], &[])[0].verdict, Covered::Unverified);
+
+        // Even a PASS record cannot cover a selected motion whose protected range is absent.
+        let missing_range = Requirement {
+            motion_range: None,
+            ..requirement.clone()
+        };
+        let pass = record("PASS", Some(serde_json::json!([0.0, 90.0])));
+        assert_eq!(
+            matrix(&[&missing_range], &[pass])[0].verdict,
+            Covered::Unverified
+        );
+
+        // A missing range never hides a FAIL: a colliding sweep stays FAIL.
+        let collided = record("FAIL", Some(serde_json::json!([0.0, 30.0])));
+        assert_eq!(
+            matrix(&[&missing_range], &[collided])[0].verdict,
+            Covered::Fail
+        );
+    }
+
     // AC-4: missing part, case-only duplicates, no joint and two joints are usage errors.
     #[test]
     fn unresolvable_selections_are_usage_errors() {
@@ -867,6 +1005,7 @@ pub(crate) mod tests {
             check: check.into(),
             record_id: record.map(str::to_owned),
             min_evidence: None,
+            motion_range: None,
         }
     }
 
