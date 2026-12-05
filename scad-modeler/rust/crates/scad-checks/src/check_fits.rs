@@ -44,11 +44,20 @@ struct RecordContext<'a> {
     records: &'a mut Vec<Value>,
 }
 
-/// A record that cannot be written (missing hash) makes the fit INCONCLUSIVE, never PASS.
+/// A record that cannot be written (missing hash) turns a PASS into INCONCLUSIVE; a FAIL or
+/// INCONCLUSIVE keeps its verdict (the record is then omitted).
 fn push_record(record: &Record, records: &mut Vec<Value>) -> Result<(), String> {
-    record.to_value().map(|value| records.push(value)).map_err(|error| {
-        format!("INCONCLUSIVE: fits: no validation record for {} ({error:?}): the result is not traceable", record.id)
-    })
+    match record.to_value() {
+        Ok(value) => {
+            records.push(value);
+            Ok(())
+        }
+        Err(error) if record.verdict == Judged::Pass => Err(format!(
+            "INCONCLUSIVE: fits: no validation record for {} ({error:?}): the result is not traceable",
+            record.id
+        )),
+        Err(_) => Ok(()),
+    }
 }
 
 fn fit_record(
@@ -173,6 +182,24 @@ fn section_centre(mesh: &Mesh, at: Point, ax: Point) -> Option<Point> {
     Some(scale(add(lo, hi), 0.5))
 }
 fn section_dia(part: &Part, c: Point, ax: Point) -> Result<Option<f64>, String> {
+    Ok(section_radii(part, c, ax)?.map(|distances| {
+        let mid = distances.len() / 2;
+        let median = if distances.len() % 2 == 0 {
+            (distances[mid - 1] + distances[mid]) / 2.0
+        } else {
+            distances[mid]
+        };
+        2.0 * median
+    }))
+}
+/// Across-corners minus across-flats spread of the section diameter: twice the range of the
+/// ray radii. An empirical estimate, not a proven bound (P64).
+fn section_spread(part: &Part, c: Point, ax: Point) -> Option<f64> {
+    let radii = section_radii(part, c, ax).ok().flatten()?;
+    Some(2.0 * (radii.last()? - radii.first()?))
+}
+/// Sorted hit distances of RAYS radial rays, or None when fewer than 3/4 hit.
+fn section_radii(part: &Part, c: Point, ax: Point) -> Result<Option<Vec<f64>>, String> {
     let ax = unit(ax).ok_or("axis must be nonzero")?;
     let guide = if ax[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
@@ -200,13 +227,7 @@ fn section_dia(part: &Part, c: Point, ax: Point) -> Result<Option<f64>, String> 
         return Ok(None);
     }
     distances.sort_by(f64::total_cmp);
-    let mid = distances.len() / 2;
-    let median = if distances.len() % 2 == 0 {
-        (distances[mid - 1] + distances[mid]) / 2.0
-    } else {
-        distances[mid]
-    };
-    Ok(Some(2.0 * median))
+    Ok(Some(distances))
 }
 
 fn require_cavity(rings: &[Ring], probe: [f64; 2]) -> Result<(), &'static str> {
@@ -503,6 +524,54 @@ fn measure_fit(
         if hl0 - pl1 >= 0.0 && hd - pd < 0.0 {
             bad.push(format!("interference: hole Ø{hd:.3} < peg Ø{pd:.3} ({:+.3} mm) in clearance fit {iso}; --meas-tol {meas_tol} mm is a mesh-noise allowance on each class limit only -- Hint: enlarge the hole or shrink the peg to clear",hd-pd));
         }
+        // P64: --meas-tol is an empirical allowance, so it cannot support a PASS. A diameter
+        // outside its class but within the allowance is INCONCLUSIVE.
+        let band = [
+            ("hole", hn, hc, hd, hl0, hl1),
+            ("peg", pn, pc, pd, pl0, pl1),
+        ]
+        .into_iter()
+        .filter(|(_, _, _, d, lo, hi)| !(*lo..=*hi).contains(d))
+        .collect::<Vec<_>>();
+        let judged = if !bad.is_empty() {
+            Judged::Fail
+        } else if band.is_empty() {
+            Judged::Pass
+        } else {
+            Judged::Inconclusive
+        };
+        let mut record = fit_record(peg, hole, pn, hn, judged, EvidenceClass::Measured, ctx);
+        record.formulas = vec![formula::TOL_001, formula::TOL_002];
+        if let Some((_, _, _, d, lo, hi)) = band.first().filter(|_| bad.is_empty()) {
+            let (limit, sense) = if d < lo {
+                (*lo, Sense::AtLeast)
+            } else {
+                (*hi, Sense::AtMost)
+            };
+            record.measured = Some(scad_core::record::Measured {
+                value: *d,
+                unit: "mm".into(),
+                uncertainty: Some(Interval {
+                    lo: d - meas_tol,
+                    hi: d + meas_tol,
+                    bound: Bound::Empirical,
+                    basis: "--meas-tol mesh-noise allowance".into(),
+                }),
+                limit,
+                sense,
+            });
+        }
+        push_record(&record, ctx.records)?;
+        if judged == Judged::Inconclusive {
+            let what = band
+                .iter()
+                .map(|(who, name, class, d, lo, hi)| format!("{who} {name} Ø{d:.3} mm is outside {class} [{lo:.3}, {hi:.3}] mm by less than --meas-tol {meas_tol} mm"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(format!(
+                "INCONCLUSIVE: {tag}: {what}; --meas-tol is an empirical mesh-noise allowance and cannot support a PASS -- Hint: render the round parts finer ($fn) or move the diameter inside the class limits, then recheck"
+            ));
+        }
         if bad.is_empty() {
             oks.push(format!("{tag}: {iso} @ {nom} mm, hole Ø{hd:.3}, peg Ø{pd:.3} (limits widened by --meas-tol {meas_tol} mm, a mesh-noise allowance)"));
         } else {
@@ -540,13 +609,36 @@ fn measure_fit(
                 });
             }
         }
+        let mut spread = None;
+        if uncertainty.is_none() {
+            // P64: no proven facet bound, so use the across-corners minus across-flats
+            // spread of both sections as an empirical interval.
+            let centre = cen.unwrap_or(at);
+            if let (Some(hole_spread), Some(peg_spread)) = (
+                section_spread(hole, centre, ax),
+                section_spread(peg, centre, ax),
+            ) {
+                let u = hole_spread + peg_spread;
+                spread = Some(u);
+                uncertainty = Some(Interval {
+                    lo: error - u,
+                    hi: error + u,
+                    bound: Bound::Empirical,
+                    basis: "across-corners minus across-flats section spread".into(),
+                });
+            }
+        }
         let point = Interval {
             lo: error,
             hi: error,
             bound: Bound::Empirical,
             basis: String::new(),
         };
-        let judged = judge(uncertainty.as_ref().unwrap_or(&point), tol, Sense::AtMost);
+        let mut judged = judge(uncertainty.as_ref().unwrap_or(&point), tol, Sense::AtMost);
+        // An empirical interval may block a PASS but never lift a FAIL.
+        if spread.is_some() && judged == Judged::Inconclusive && error > tol {
+            judged = Judged::Fail;
+        }
         let class = uncertainty
             .as_ref()
             .map_or(EvidenceClass::Measured, Interval::evidence_class);
@@ -568,6 +660,11 @@ fn measure_fit(
             record.formulas.push(formula::NUM_003);
             record.resolve = json!({"fn_hole": fn_hole, "fn_peg": fn_peg});
             push_record(&record, ctx.records)?;
+            if let Some(u) = spread {
+                return Err(format!(
+                    "INCONCLUSIVE: {tag}: no regular facet count inferable, so clearance error {error:.4} mm has only an empirical section spread of +-{u:.4} mm, which reaches past tolerance {tol:.4} mm; render hole with $fn >= {fn_hole} and peg with $fn >= {fn_peg} as regular polygons, then recheck"
+                ));
+            }
             return Err(format!(
                 "INCONCLUSIVE: {tag}: facet error interval straddles clearance tolerance {tol:.4} mm; render hole with $fn >= {fn_hole} and peg with $fn >= {fn_peg}, then recheck"
             ));
@@ -1048,12 +1145,23 @@ mod tests {
 
     /// check-fits on a peg (Ø10) in a tube (Ø10 + clearance), both with `n` facets.
     fn clearance_fit(n: usize, hole_d: f64, declared: f64, tol: f64) -> Outcome {
+        fit_case(
+            n,
+            hole_d,
+            10.0,
+            &format!(r#""clearance_mm":{declared}"#),
+            tol,
+        )
+    }
+
+    /// check-fits on a peg of `peg_d` in a tube of `hole_d`, both with `n` facets.
+    fn fit_case(n: usize, hole_d: f64, peg_d: f64, fit: &str, tol: f64) -> Outcome {
         let root =
             std::env::temp_dir().join(format!("scad-fit-rec-{}", scad_core::unique_suffix()));
         fs::create_dir_all(&root).unwrap();
         let stls: Vec<PathBuf> = [
             ("hole", prism(hole_d / 2.0, Some(10.0), n)),
-            ("peg", prism(5.0, None, n)),
+            ("peg", prism(peg_d / 2.0, None, n)),
         ]
         .into_iter()
         .map(|(name, mesh)| {
@@ -1063,7 +1171,7 @@ mod tests {
         })
         .collect();
         let joints = root.join("joints.json");
-        fs::write(&joints, format!(r#"{{"contacts":[{{"pair":["peg","hole"],"fit":{{"peg":"peg","hole":"hole","clearance_mm":{declared},"axis":[0,0,1],"at":[0,0,5]}}}}]}}"#)).unwrap();
+        fs::write(&joints, format!(r#"{{"contacts":[{{"pair":["peg","hole"],"fit":{{"peg":"peg","hole":"hole",{fit},"axis":[0,0,1],"at":[0,0,5]}}}}]}}"#)).unwrap();
         let options = FitOptions {
             tolerance: tol,
             measurement_tolerance: 0.01,
@@ -1145,6 +1253,36 @@ mod tests {
         assert_eq!(record(&o)["verdict"], "FAIL");
     }
 
+    // AC-2 / P64: --meas-tol is an empirical mesh-noise allowance. A diameter outside the
+    // ISO 286 class but within that allowance is INCONCLUSIVE (exit 5), not PASS.
+    #[test]
+    fn iso286_diameter_inside_the_meas_tol_band_is_inconclusive_not_pass() {
+        // H7 @ 10: [10.000, 10.015]; hole Ø9.995 (128 facets) is below 10.000 by < 0.01.
+        // g6 @ 10: [9.986, 9.995]; peg Ø9.990 is inside.
+        let fit = r#""iso286":"H7/g6","nominal_mm":10"#;
+        let o = fit_case(128, 9.995, 9.990, fit, 0.05);
+        assert_eq!(EXIT_MAP.code_for(&o.verdict), 5, "{o:?}");
+        // Inside the class it still passes; beyond the band it still fails.
+        assert_eq!(
+            fit_case(128, 10.005, 9.990, fit, 0.05).verdict,
+            Verdict::Pass
+        );
+        assert_eq!(
+            fit_case(128, 9.980, 9.970, fit, 0.05).verdict,
+            Verdict::Fail
+        );
+    }
+
+    // P64: a clearance with no inferable regular facet count (here 6 facets) has only an
+    // empirical interval (across corners minus across flats); a PASS within it is INCONCLUSIVE.
+    #[test]
+    fn clearance_without_an_inferable_facet_count_is_inconclusive_near_the_limit() {
+        let o = clearance_fit(6, 10.2, 0.2, 0.05);
+        assert_eq!(EXIT_MAP.code_for(&o.verdict), 5, "{o:?}");
+        // A clearance far outside the tolerance still fails.
+        assert_eq!(clearance_fit(6, 10.2, 2.0, 0.05).verdict, Verdict::Fail);
+    }
+
     // AC-3 in the checker: a record without a geometry hash makes the fit INCONCLUSIVE, never PASS.
     #[test]
     fn record_without_geometry_hash_is_inconclusive_not_pass() {
@@ -1160,6 +1298,9 @@ mod tests {
             error.starts_with("INCONCLUSIVE:") && records.is_empty(),
             "{error}"
         );
+        // A FAIL stays a FAIL: a missing record must never lift a verdict.
+        r.verdict = Judged::Fail;
+        assert_eq!(push_record(&r, &mut records), Ok(()));
     }
 
     #[test]
