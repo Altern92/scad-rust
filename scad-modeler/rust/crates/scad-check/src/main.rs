@@ -27,6 +27,7 @@ use scad_checks::{
 use scad_checks::{behavior, fasteners, motion_sweep, validate};
 use scad_checks::{drawing, dynamics, fea, genkit, slicer_oracle, step};
 use scad_core::{ExitMap, Outcome, Verdict};
+mod mcp;
 mod stop_gate;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -184,6 +185,12 @@ enum Command {
     },
     /// Measure the XYZ bounding-box extents of STL files.
     StlExtent { files: Vec<PathBuf> },
+    /// Serve validate, measure, check-rules and emit-part to an MCP client over stdio.
+    Mcp {
+        /// Project root every tool path must stay inside (default: current directory).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
     /// Count declared through-holes in a watertight STL.
     CheckTopology {
         #[arg(long)]
@@ -1614,6 +1621,16 @@ fn run(cli: Cli) -> CliOutput {
                 ("approval", requirements::EXIT_MAP),
                 ("release-gate", requirements::EXIT_MAP),
                 ("validation-log", VALIDATION_LOG_EXIT),
+                (
+                    "mcp",
+                    scad_core::ExitMap {
+                        pass: 0,
+                        fail: 0,
+                        degraded: None,
+                        usage: 4,
+                        extra: &[],
+                    },
+                ),
             ];
             for (name, map) in commands {
                 if exit_map {
@@ -1700,6 +1717,10 @@ fn run(cli: Cli) -> CliOutput {
             intake::run(manifest.as_deref(), std::path::Path::new(".")),
             intake::EXIT_MAP,
         ),
+        Command::Mcp { root } => CliOutput {
+            exit_code: mcp::serve(root.as_deref()),
+            ..Default::default()
+        },
         Command::StlExtent { files } => {
             CliOutput::from_outcome(stl_extent::run(&files), stl_extent::EXIT_MAP)
         }
