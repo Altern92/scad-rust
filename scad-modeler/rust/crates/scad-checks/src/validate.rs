@@ -1590,8 +1590,8 @@ fn has_dynamic_render_input(text: &str) -> bool {
 #[allow(clippy::items_after_test_module)]
 mod render_cache_tests {
     use super::{
-        has_dynamic_render_input, outcome_from_json, outcome_to_json, render_cache_key_for_version,
-        verdict_cache_key,
+        Rendered, has_dynamic_render_input, outcome_from_json, outcome_to_json, render,
+        render_cache_key_for_version, verdict_cache_key,
     };
     use scad_core::{Outcome, Verdict};
     use std::fs;
@@ -1674,6 +1674,47 @@ mod render_cache_tests {
             )
             .is_none()
         );
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    /// H3 attack 3: the same source rendered to the same mesh path with a changed `-D` value must
+    /// render again: the fresh mesh FAILs its declared bbox where the cached one PASSed.
+    #[test]
+    fn changed_define_is_a_render_cache_miss() -> Result<(), Box<dyn std::error::Error>> {
+        if std::env::var_os("OPENSCAD").is_none() || std::env::var_os("SCAD_NO_CACHE").is_some() {
+            return Ok(());
+        }
+        let root = std::env::temp_dir().join(format!(
+            "render-define-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        fs::create_dir_all(&root)?;
+        let source = root.join("plate.scad");
+        let dest = root.join("build/plate.stl");
+        fs::write(
+            &source,
+            "// EXPECTED_BBOX: [20, 10, 5]\nW = 20;\ncube([W, 10, 5]);\n",
+        )?;
+        let pass = ["W=20".to_owned()];
+        let verdict =
+            || crate::dimensions::run(&dest, &source, None, None, None, None, None, 0.005);
+        let (cold, _) = render("Manifold", &root, &source, &dest, &pass, false)?;
+        assert!(matches!(cold, Rendered::Geometry));
+        let (_, warm) = render("Manifold", &root, &source, &dest, &pass, false)?;
+        assert!(
+            warm.starts_with("\u{0}CACHE_HIT\n"),
+            "warm render was not a cache hit"
+        );
+        assert_eq!(verdict().verdict, Verdict::Pass);
+        let (changed, log) = render("Manifold", &root, &source, &dest, &["W=30".into()], false)?;
+        assert!(matches!(changed, Rendered::Geometry));
+        assert!(
+            !log.starts_with("\u{0}CACHE_HIT\n"),
+            "changed -D served from the cache"
+        );
+        assert_eq!(verdict().verdict, Verdict::Fail);
         let _ = fs::remove_dir_all(root);
         Ok(())
     }
