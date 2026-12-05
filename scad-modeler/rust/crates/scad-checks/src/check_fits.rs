@@ -1,5 +1,6 @@
 //! Round-fit measurement, verified ISO 286 classes, and undeclared proximity.
 use crate::{check_features::containing_contour, fit_limits};
+use scad_core::model::ResolveError;
 use scad_core::{ExitMap, Outcome, Verdict};
 use scad_geom2d::Ring;
 use scad_mesh::{
@@ -11,7 +12,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub const EXIT_MAP: ExitMap = ExitMap {
@@ -505,7 +506,7 @@ pub(crate) fn run_with_assets(
     positioned: Option<&Path>,
     joints: Option<&Path>,
     options: FitOptions,
-    mut assets: Option<&mut crate::mesh_assets::MeshAssets>,
+    assets: Option<&mut crate::mesh_assets::MeshAssets>,
 ) -> Outcome {
     let positioned = positioned
         .map(Path::to_path_buf)
@@ -528,6 +529,17 @@ pub(crate) fn run_with_assets(
             )],
         );
     }
+    run_stls(project_dir, &stls, joints, options, assets)
+}
+
+/// The fits check over these positioned STLs (stem = part name).
+fn run_stls(
+    project_dir: &Path,
+    stls: &[PathBuf],
+    joints: Option<&Path>,
+    options: FitOptions,
+    mut assets: Option<&mut crate::mesh_assets::MeshAssets>,
+) -> Outcome {
     if [
         options.tolerance,
         options.measurement_tolerance,
@@ -559,12 +571,19 @@ pub(crate) fn run_with_assets(
             Err(e) => return usage(e),
         };
     }
-    let mut paths = BTreeMap::new();
-    for path in stls {
-        if let Some(name) = path.file_stem().and_then(|n| n.to_str()) {
-            paths.insert(name.to_lowercase(), path);
-        }
-    }
+    let model = crate::model::instances(project_dir, Some(stls));
+    let paths: BTreeMap<String, PathBuf> = model
+        .instances
+        .iter()
+        .map(|i| (i.id.0.clone(), i.stl.clone()))
+        .collect();
+    // A declared name becomes its instance id; an unknown name stays as written (it matches no
+    // part), and case-only duplicates are a usage error instead of a silent pick.
+    let resolve = |name: String| match model.resolve(&name) {
+        Ok(instance) => Ok(instance.id.0.clone()),
+        Err(ResolveError::Missing(_)) => Ok(name),
+        Err(error) => Err(format!("{}: {error}", joints.display())),
+    };
     let mut declared = BTreeSet::<Vec<String>>::new();
     let mut fits = Vec::new();
     for c in &contacts {
@@ -578,11 +597,15 @@ pub(crate) fn run_with_assets(
             Ok(v) => v,
             Err(e) => return e,
         };
-        declared.insert(
-            pair.iter()
-                .map(|v| display_value(v).to_lowercase())
-                .collect(),
-        );
+        let pair = match pair
+            .iter()
+            .map(|v| resolve(display_value(v)))
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(v) => v,
+            Err(e) => return usage(e),
+        };
+        declared.insert(pair);
         if let Some(f) = c.get("fit").filter(|v| !v.is_null()) {
             let Some(object) = f.as_object() else {
                 return usage(format!(
@@ -605,8 +628,14 @@ pub(crate) fn run_with_assets(
                     c["pair"]
                 ));
             };
-            let pn = display_value(peg).to_lowercase();
-            let hn = display_value(hole).to_lowercase();
+            let pn = match resolve(display_value(peg)) {
+                Ok(v) => v,
+                Err(e) => return usage(e),
+            };
+            let hn = match resolve(display_value(hole)) {
+                Ok(v) => v,
+                Err(e) => return usage(e),
+            };
             if f.get("iso286").is_none() && f.get("clearance_mm").is_none() {
                 return usage(format!(
                     "{}: contact {} has a malformed fit (clearance_mm or iso286)",
@@ -804,6 +833,68 @@ mod tests {
         assert_eq!(cells, 137);
         assert!(iso_range("u6", 20.0).is_err());
         assert!(iso_range("c11", 40.0).is_err());
+    }
+
+    #[test]
+    fn case_only_duplicate_stls_are_an_ambiguous_usage_error_not_a_silent_pick() {
+        // Two directories, because a case-insensitive file system cannot hold Arm.stl and arm.stl.
+        let root = std::env::temp_dir().join(format!("scad-fits-{}", scad_core::unique_suffix()));
+        let cube = |offset: f64| {
+            let v = |x: f64, y: f64, z: f64| [x * 10.0 + offset, y * 10.0, z * 10.0];
+            Mesh {
+                vertices: vec![
+                    v(0., 0., 0.),
+                    v(1., 0., 0.),
+                    v(1., 1., 0.),
+                    v(0., 1., 0.),
+                    v(0., 0., 1.),
+                    v(1., 0., 1.),
+                    v(1., 1., 1.),
+                    v(0., 1., 1.),
+                ],
+                faces: vec![
+                    [0, 2, 1],
+                    [0, 3, 2],
+                    [4, 5, 6],
+                    [4, 6, 7],
+                    [0, 1, 5],
+                    [0, 5, 4],
+                    [1, 2, 6],
+                    [1, 6, 5],
+                    [2, 3, 7],
+                    [2, 7, 6],
+                    [3, 0, 4],
+                    [3, 4, 7],
+                ],
+            }
+        };
+        let stls: Vec<PathBuf> = [
+            ("a/Arm.stl", 0.0),
+            ("b/arm.stl", 30.0),
+            ("c/base.stl", 60.0),
+        ]
+        .iter()
+        .map(|(name, offset)| {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut file = fs::File::create(&path).unwrap();
+            scad_mesh::write_stl(&mut file, &cube(*offset)).unwrap();
+            path
+        })
+        .collect();
+        let joints = root.join("joints.json");
+        fs::write(&joints, r#"{"contacts":[{"pair":["ARM","base"]}]}"#).unwrap();
+        let options = FitOptions {
+            tolerance: 0.05,
+            measurement_tolerance: 0.01,
+            near_distance: 0.3,
+            minimum_area: 1.0,
+            strict: false,
+        };
+        let o = run_stls(&root, &stls, Some(&joints), options, None);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(EXIT_MAP.code_for(&o.verdict), 4, "{o:?}");
+        assert!(o.stderr_lines[0].contains("ambiguous"), "{o:?}");
     }
 
     #[test]

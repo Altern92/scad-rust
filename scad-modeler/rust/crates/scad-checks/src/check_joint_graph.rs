@@ -1,3 +1,4 @@
+use scad_core::model::{ResolveError, resolve_name};
 use scad_core::{Outcome, Verdict};
 use scad_mesh::query::{QueryMesh, QueryPose};
 use scad_mesh::sampling::sample_surface_seed_zero;
@@ -39,6 +40,16 @@ fn part_files(project: &Path) -> Vec<PathBuf> {
     files
 }
 
+fn positioned_files(project: &Path) -> Vec<PathBuf> {
+    fs::read_dir(project.join("build/positioned"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "stl"))
+        .collect()
+}
+
 fn basestem(path: &Path) -> String {
     path.file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -72,10 +83,13 @@ fn key<'a>(v: &'a Value, k: &str) -> Option<&'a Value> {
     v.as_object().and_then(|o| o.get(k))
 }
 
+/// Declared (a, b) edges; the first `usize` of them come from joints.json contacts.
+type Edges = Vec<(Value, Value)>;
+
 fn edges_and_holders(
     joints: &Value,
     attachments: &Value,
-) -> (Vec<(Value, Value)>, Vec<Value>, Vec<Value>) {
+) -> (Edges, Vec<Value>, Vec<Value>, usize) {
     let contacts = if joints.is_object() {
         array(key(joints, "contacts"))
     } else {
@@ -92,6 +106,7 @@ fn edges_and_holders(
             edges.push((pair[0].clone(), pair[1].clone()));
         }
     }
+    let contact_edges = edges.len();
     for attachment in array(Some(attachments)) {
         if !attachment.is_object() {
             continue;
@@ -112,7 +127,7 @@ fn edges_and_holders(
         }
         holders.push(part.clone());
     }
-    (edges, singles, holders)
+    (edges, singles, holders, contact_edges)
 }
 
 const MAX_GAP_MM: f64 = 1.0;
@@ -263,19 +278,28 @@ fn contact_geometry(
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "stl"))
-        .map(|path| (basestem(&path).to_lowercase(), path))
+        .map(|path| (basestem(&path), path))
         .collect();
-    let bridges = PurchasedBridges::new(&stls, behavior);
+    let lowered: BTreeMap<_, _> = stls
+        .iter()
+        .map(|(name, path)| (name.to_lowercase(), path.clone()))
+        .collect();
+    let bridges = PurchasedBridges::new(&lowered, behavior);
     let mut seen = BTreeSet::new();
     let mut meshes: BTreeMap<String, std::rc::Rc<Mesh>> = BTreeMap::new();
     let mut info = Vec::new();
     let mut failures = Vec::new();
     let mut measured = 0;
     for (left, right) in edges {
-        let mut pair = [
-            string_value(left).to_lowercase(),
-            string_value(right).to_lowercase(),
-        ];
+        // Exact stem wins, else one case-insensitive match; an unknown name stays as written.
+        let mut pair = [string_value(left), string_value(right)];
+        for name in &mut pair {
+            match resolve_name(stls.keys().map(String::as_str), name) {
+                Ok(found) => *name = found.to_owned(),
+                Err(ResolveError::Missing(_)) => {}
+                Err(error) => return usage(format!("joints.json contacts: {error}")),
+            }
+        }
         pair.sort();
         if !seen.insert(pair.clone()) {
             continue;
@@ -321,7 +345,7 @@ fn contact_geometry(
         };
         measured += 1;
         let via = (gap > MAX_GAP_MM)
-            .then(|| bridges.between(left, right))
+            .then(|| bridges.between(&left.to_lowercase(), &right.to_lowercase()))
             .flatten();
         if let Some(via) = via {
             info.push(format!(
@@ -419,18 +443,51 @@ pub(crate) fn run_with_assets(
         Ok(v) => v.unwrap_or(Value::Null),
         Err(e) => return usage(format!("cannot read joint declarations: {e}")),
     };
-    let (edges, singles, holders) = edges_and_holders(&joints, &attachments);
+    let (edges, singles, holders, contact_edges) = edges_and_holders(&joints, &attachments);
     if let Some(positioned) = geometry.filter(|path| !path.as_os_str().is_empty()) {
         let behavior = json(&project.join("behavior.json")).ok().flatten();
         return contact_geometry(&edges, positioned, behavior.as_ref(), assets);
     }
-    let hits = |label: &Value| -> Vec<String> {
+    // Every declared name resolves once to a printable part: exact, else one case-insensitive
+    // match; case-only duplicates are a usage error. A joints.json contact must also name a
+    // real part (printed or not: preview, library, unbuilt, positioned purchased parts); an
+    // attachments.json name matching no printable part adds no edge, as before.
+    let known: Vec<String> = part_files(project)
+        .iter()
+        .chain(&positioned_files(project))
+        .map(|path| basestem(path))
+        .chain(built.iter().cloned())
+        .collect();
+    let contact_names: BTreeSet<String> = edges[..contact_edges]
+        .iter()
+        .flat_map(|(x, y)| [string_value(x), string_value(y)])
+        .collect();
+    let mut resolved = BTreeMap::<String, Vec<String>>::new();
+    for label in edges
+        .iter()
+        .flat_map(|(x, y)| [x, y])
+        .chain(&singles)
+        .chain(&holders)
+    {
         let name = string_value(label);
-        parts
-            .iter()
-            .filter(|p| p.eq_ignore_ascii_case(&name))
+        let hit = match resolve_name(parts.iter().map(String::as_str), &name) {
+            Ok(part) => vec![part.to_owned()],
+            Err(ResolveError::Missing(_)) if !contact_names.contains(&name) => Vec::new(),
+            Err(ResolveError::Missing(_)) => {
+                match resolve_name(known.iter().map(String::as_str), &name) {
+                    Ok(_) => Vec::new(),
+                    Err(error) => return usage(format!("joints.json contacts: {error}")),
+                }
+            }
+            Err(error) => return usage(format!("joints.json/attachments.json: {error}")),
+        };
+        resolved.insert(name, hit);
+    }
+    let hits = |label: &Value| -> Vec<String> {
+        resolved
+            .get(&string_value(label))
             .cloned()
-            .collect()
+            .unwrap_or_default()
     };
     let mut joined = BTreeSet::new();
     let mut adj: BTreeMap<String, BTreeSet<String>> =
@@ -598,6 +655,33 @@ mod tests {
             matches!(o.verdict, Verdict::Usage(message) if message.starts_with("cannot read joint declarations"))
         );
         assert!(o.stderr_lines[0].contains("cannot read joint declarations"));
+    }
+
+    #[test]
+    fn contact_naming_no_part_is_a_usage_error_not_a_joint() {
+        let p = Temp::new();
+        for n in ["a", "b"] {
+            assert!(fs::write(p.path().join(format!("parts/{n}.scad")), "cube(1);\n").is_ok());
+        }
+        assert!(
+            fs::write(
+                p.path().join("joints.json"),
+                r#"{"contacts":[{"pair":["a","ghost"]},{"pair":["B","ghost"]}]}"#
+            )
+            .is_ok()
+        );
+        assert!(
+            fs::write(
+                p.path().join("attachments.json"),
+                r#"[{"part":"a"},{"part":"b"}]"#
+            )
+            .is_ok()
+        );
+        let o = run(p.path(), None);
+        assert!(
+            matches!(&o.verdict, Verdict::Usage(m) if m.contains("no part named 'ghost'")),
+            "{o:?}"
+        );
     }
 
     #[test]
