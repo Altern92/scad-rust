@@ -323,6 +323,23 @@ impl Record {
     }
 }
 
+/// Append a record's JSON. A record that cannot be written (missing hash) turns a PASS into an
+/// `INCONCLUSIVE:` message for the caller; a FAIL or INCONCLUSIVE keeps its verdict and the record
+/// is omitted.
+pub fn push(record: &Record, records: &mut Vec<Value>) -> Result<(), String> {
+    match record.to_value() {
+        Ok(value) => {
+            records.push(value);
+            Ok(())
+        }
+        Err(error) if record.verdict == Judged::Pass => Err(format!(
+            "INCONCLUSIVE: {}: no validation record for {} ({error:?}): the result is not traceable",
+            record.check, record.id
+        )),
+        Err(_) => Ok(()),
+    }
+}
+
 /// Two results are independent evidence only if they share no geometry, solver, material source
 /// or requirement source (NEXT.md P66).
 #[must_use]

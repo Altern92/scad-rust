@@ -1,0 +1,12 @@
+# Worst-case (arithmetic) tolerance chain. Copied from docs/formulas.md; not frozen.
+id = "TOL-009"
+equation = "Y = sum_i a_i X_i; worst-case half-width t_Y = sum_i |a_i| t_i (code: a_i = sign = +-1, gap in [mid - t_Y, mid + t_Y])"
+source = "F. Scholz, 'Tolerance Stack Analysis Methods: A Critical Review', Boeing Information & Support Services, Research and Technology, November 1995, section 3 'Arithmetic Tolerance Stack (Worst Case)', pp. 7-8, eq. (1): T_A^arith = sum_{i=1}^n |a_i| T_i for A = a_0 + a_1 X_1 + ... + a_n X_n with X_i in [nu_i - T_i, nu_i + T_i], so A in [nu_A - T_A^arith, nu_A + T_A^arith]; p. 8: if every part is within tolerance, every assembly fits with mathematical certainty (PDF read 2026-12-05; text extracted and eq. (1) located on p. 8). Recomputed for tests/fixtures/stackup_chain: four links +-0.10 mm, nominal gap 0.30 mm gives 0.30 +- 0.40 = -0.10 .. 0.70 mm"
+source_status = "verified"
+source_url = "https://faculty.washington.edu/fscholz/DATAFILES498B2008/TOLSTACK.pdf"
+assumptions = ["every part is inside its declared band (100% inspection); then the worst case holds with certainty (Scholz 1995 p. 8)", "one-dimensional chain, linear in the link sizes (docs/formulas.md TOL-009)"]
+validity = "finite nominal and band per link, sign +-1; an asymmetric band [lower, upper] is used as its midpoint +- half-width"
+units = "all lengths in mm"
+code = "scad-checks check_stackup::evaluate (method worst)"
+reference_test = "formula_tol_009_reference_worst_case_chain"
+negative_test = "formula_tol_009_negative_backlash_beyond_max_fails"

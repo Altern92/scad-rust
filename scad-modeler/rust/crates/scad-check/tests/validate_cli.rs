@@ -168,8 +168,16 @@ fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
         .collect();
     let records = doc["records"].as_array().unwrap();
     assert!(lines.len() > 10, "{stdout}");
-    assert_eq!(records.len(), lines.len(), "{doc:#}");
-    for ((check, status), record) in lines.iter().zip(records) {
+    // A checker may write several records for one line (dimensions: one per axis), in line order.
+    let mut groups: Vec<&str> = records.iter().filter_map(|r| r["check"].as_str()).collect();
+    groups.dedup();
+    let checks: Vec<&str> = lines.iter().map(|(check, _)| *check).collect();
+    assert_eq!(groups, checks, "{doc:#}");
+    for record in records {
+        let (check, status) = lines
+            .iter()
+            .find(|(check, _)| record["check"] == *check)
+            .unwrap();
         assert_eq!(record["check"], *check, "{record:#}");
         let want = if *status == "SKIP" {
             "NOT_APPLICABLE"
@@ -185,6 +193,22 @@ fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
     }
     let geometry = &records[1]["derived_from"]["geometry"][0];
     assert_eq!(geometry["path"], "build/rec_part.stl", "{doc:#}");
+    let dimensions: Vec<_> = records
+        .iter()
+        .filter(|r| r["check"] == "dimensions")
+        .collect();
+    assert_eq!(dimensions.len(), 3, "{doc:#}");
+    for r in dimensions {
+        assert_eq!(r["evidence_class"], "BOUNDED", "{r:#}");
+        assert_eq!(
+            r["derived_from"]["geometry"][0]["path"],
+            "build/rec_part.stl"
+        );
+        assert_eq!(
+            r["derived_from"]["requirement_source"]["name"],
+            "parts/rec_part.scad"
+        );
+    }
     assert_eq!(doc["command"], "validate");
 }
 

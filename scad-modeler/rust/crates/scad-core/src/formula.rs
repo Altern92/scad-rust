@@ -23,3 +23,5 @@ pub const MASS_014: &str = "MASS-014";
 pub const MASS_002: &str = "MASS-002";
 pub const MASS_004: &str = "MASS-004";
 pub const MASS_005: &str = "MASS-005";
+pub const TOL_009: &str = "TOL-009";
+pub const TOL_010: &str = "TOL-010";
