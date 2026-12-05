@@ -67,9 +67,25 @@ A tag `v*` runs `release.yml`: `ci-full.yml` and `ci-deps.yml` on the tagged com
 `CHANGELOG.md` and archives for `linux-x64` and `macos-arm64` (binary version must match the tag; `check-links.sh`;
 SHA-256 file). A human publishes the draft. A stale or cancelled run of another commit does not count.
 
-## 6. Not adopted yet
+## 6. Warm start (cache policy)
+
+Measured on 5 December 2026: with a warm dependency cache, compilation is short (clippy 17 s, MSRV check 12 s on the
+old full CI); most of the full matrix is test execution (fixture suite 470 s on Linux and 607 s on macOS, workspace tests
+210–299 s, OCCT 335 s). The repository's Actions cache held 12 GB against GitHub's 10 GB limit, mostly ~500 MB entries
+saved by pull-request runs, so `main`'s caches were evicted and PRs started cold.
+
+- Every `Swatinem/rust-cache` step saves only on `main` (`save-if`). PRs restore `main`'s cache and save nothing.
+- `ci-fast.yml` also runs on every push to `main` (not docs-only). That run refreshes the dependency cache the next PR
+  restores, and tests the merged result.
+- CI tools come as prebuilt binaries (`taiki-e/install-action`), not `cargo install`.
+- A cache only saves build time. It never replaces running the tests on the exact commit.
+
+## 7. Not adopted yet
 
 - Self-hosted runners on the planned build machines: the repository is public, so runners must be isolated and must not
   run untrusted PRs; to be decided when the machines exist.
-- `cargo-nextest`, `sccache`, test sharding, `#[ignore]`-marked heavy tests: when T1 or T3 time is measured to need it.
+- `cargo-nextest`, test sharding, `#[ignore]`-marked heavy tests: when T1 or T3 time is measured to need it.
+- `sccache`: CI sets `MANIFOLD_CSG_NO_SCCACHE=1`; find out why before benchmarking sccache for the C++ build.
+- Prebuilt Docker images (GHCR), cached OpenSCAD/BOSL2 downloads (28–49 s, scheduled runs only), shared remote
+  compiler cache, speculative builds of `agent/*` branches: after the warm cache is measured on PRs.
 - Fuzzing (`cargo-fuzz`, nightly Rust): optional local job, see H2 in `NEXT.md`.

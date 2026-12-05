@@ -1,8 +1,19 @@
 name: Fast CI
 
-# Per-PR gate: formatting, compile check and the Rust unit/regression tests (debug, Linux only).
+# Per-PR gate (and every push to main): formatting and the Rust unit/regression tests (debug, Linux only).
 # Heavy checks run on a schedule (ci-nightly, ci-full, ci-weekly). Policy: docs/ci-policy.md.
 on:
+  push:
+    branches: [main]  # keeps main's dependency cache warm for PRs and tests every merge
+    paths-ignore:  # project docs only; skill .md files ship with the install, so they stay checked
+      - "docs/**"
+      - ".planning/**"
+      - "NEXT.md"
+      - "VISION.md"
+      - "HANDOFF.md"
+      - "CHANGELOG.md"
+      - "README.md"
+      - "bench/**/*.md"
   pull_request:
     branches: [main]
     paths-ignore:  # project docs only; skill .md files ship with the install, so they stay checked
@@ -35,6 +46,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: scad-modeler/rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
       - run: cargo fmt --all --check --manifest-path scad-modeler/rust/Cargo.toml
-      - run: cargo check --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml
       - run: cargo test --workspace --locked --manifest-path scad-modeler/rust/Cargo.toml

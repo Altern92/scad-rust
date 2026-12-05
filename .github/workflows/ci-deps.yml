@@ -33,4 +33,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: scad-modeler/rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
       - run: cargo check --workspace --locked --manifest-path scad-modeler/rust/Cargo.toml

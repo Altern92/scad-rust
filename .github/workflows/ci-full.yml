@@ -28,6 +28,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: scad-modeler/rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
       - run: cargo fmt --check --manifest-path scad-modeler/rust/Cargo.toml
       - run: cargo clippy --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
       - run: cargo check --no-default-features --locked --manifest-path scad-modeler/rust/Cargo.toml
@@ -46,6 +47,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: scad-modeler/rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
       - name: Run OpenCASCADE feature tests
         run: cargo test --release --locked --features occt -p scad-checks -p scad-check --manifest-path scad-modeler/rust/Cargo.toml
 
@@ -62,6 +64,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: scad-modeler/rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
       - name: Install OpenSCAD snapshot and headless rendering dependencies
         run: |
           set -euo pipefail
@@ -117,6 +120,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: scad-modeler/rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
       - uses: actions/checkout@v4
         with:
           repository: BelfrySCAD/BOSL2

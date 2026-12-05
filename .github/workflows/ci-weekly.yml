@@ -29,7 +29,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: scad-modeler/rust
-      - run: cargo install --locked cargo-mutants@27.1.0
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
+      - uses: taiki-e/install-action@v2  # prebuilt binary instead of compiling it every week
+        with:
+          tool: cargo-mutants@27.1.0
       - name: Diff of the Rust workspace since the last audit
         env:
           SINCE: ${{ inputs.since }}
