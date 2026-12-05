@@ -573,6 +573,60 @@ diameter flipping 4.60 / 4.65 with orientation (INC-2026-11-18-10).
 
 ---
 
+## Project tests, coverage and the release gate (`scad_tests.json`, NEXT.md [F], added 2026-12-05)
+
+A project test file (default `scad_tests.json`, schema `schema/tests.schema.json`) lists requirements;
+each points at a check that `validate --all` already runs. Nothing new is computed and the file holds
+no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, and any extra key
+(`min_clearance_mm`, `limits`, ...) is a schema error, exit 4.
+
+```json
+{"schema": 1,
+ "requirements": [{"id": "REQ-001", "require": "lid clears board", "applies": "assembled, 20 C",
+   "select": {"check": "fits", "parts": ["board", "lid"]}, "min_evidence": "MEASURED"}],
+ "profiles": {"print": {"requirements": "all", "min_evidence": "BOUNDED"}}}
+```
+
+- `select.check` is a CHECK_RESULT name of validate. `select.parts` [a, b] resolves both names by the
+  shared rule (missing or case-only ambiguous → exit 4) and picks the one declared contact between them
+  (none or two → exit 4); `select.id` names a joint or scenario exactly (`loads.json cases[c1]`). With
+  neither, every record of the check counts. `require`, `applies` and `exception` are untrusted text:
+  never printed, never change a verdict.
+- `scad-check coverage [file]` reads the records in the **signed** `--all` receipt (`records`). A receipt
+  that is unsigned, edited, from a single-part run or another checker version, or older than any
+  source, declaration or rendered STL is `COVERAGE_MATRIX: NOT CHECKED`, exit 2. Per requirement:
+  any FAIL record → FAIL; else any INCONCLUSIVE → INCONCLUSIVE; else no PASS record (none, or only
+  NOT_APPLICABLE / ADVISORY) → UNVERIFIED. Exit: FAIL 3, else INCONCLUSIVE 5, else UNVERIFIED 2, else 0
+  with `STATUS: PROPOSED_COMPLETE`. Evidence is the weakest class of the PASS and ADVISORY records.
+- `scad-check test [file]` runs `validate --all` and then `coverage`; a validate that cannot run is NOT CHECKED.
+- `scad-check approval status|approve [file] --quote "<the user's words>"` (P76) writes `requirements.lock`:
+  the test file's sha256, the geometry sha256 (sorted path/digest of the receipt's rendered STLs) and the
+  checker version. `status` prints `SPEC_CHECKSUM`, `GEOMETRY`, `CHECKER` and `HUMAN_APPROVAL` apart; a
+  changed or unverifiable item makes the approval `VOID`, and a matching checksum without a quote is
+  `WAITING`. Only `APPROVED` exits 0. The stop hook checks this lock's quote like `acceptance.lock`.
+- `scad-check release-gate [file] --profile <name>` is **fail-closed**, first failing step wins:
+  unknown profile 4; no current signed receipt 2; FAIL 3 / INCONCLUSIVE 5 / UNVERIFIED 2; evidence
+  below the profile's or the requirement's `min_evidence` 2; approval not `APPROVED` 2. Only then
+  `RELEASE_STATUS: COMPLETE profile=… spec=… geometry=…`, exit 0. Evidence classes are ranked
+  PROVEN > BOUNDED > MEASURED > SIMULATED > SAMPLED > ESTIMATED > HEURISTIC > UNKNOWN; SIMULATED, SAMPLED
+  and MEASURED are not truly comparable, so a minimum is a rank, not a kind. Most checks still emit
+  UNKNOWN records, so a MEASURED+ profile blocks them: that is the intended result.
+
+**Two gates, opposite failure modes.** The stop hook (`hook stop-gate`) is **fail-open**: it is a
+reminder for the agent, exits 0 on its own errors and can be disabled (`SCAD_STOP_GATE=0`). The release
+gate is **fail-closed**: anything not shown to pass blocks. An agent reports at most
+`PROPOSED_COMPLETE`; `COMPLETE` comes only from `release-gate`.
+
+**What a receipt proves.** The receipt HMAC key is a file the agent can read with the same OS rights as
+the checker, so an agent can re-sign an edited receipt. HMAC receipts catch accidents and stale runs,
+not a dishonest agent; they are not independent proof. Independent proof needs the validator to run
+sandboxed under rights the agent does not have (planned for v1.2).
+
+Deferred: exceptions that waive a FAIL, per-feature selection, motion range and parameter-effect
+direction as selections, per-row relations/motion records.
+
+---
+
 ## Attachment points (`scad-check check-attachment`, added 2026-09-11)
 
 Every other check in this chain asks whether a part is **correct** — one solid,

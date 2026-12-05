@@ -94,6 +94,14 @@ pub fn contact_key(pair: &[Value]) -> String {
     format!("joints.json contacts[{}]", names.join("|"))
 }
 
+/// The check-fits record ID of a contact: pair sorted, singular `contact` (the check_limits flag
+/// key spelling). Requirement coverage selects fits records by this ID, so both use this function.
+pub fn fits_record_id(a: &str, b: &str) -> String {
+    let mut pair = [a, b];
+    pair.sort_unstable();
+    format!("joints.json contact[{}|{}]", pair[0], pair[1])
+}
+
 /// `joints.json motion[id]`.
 pub fn motion_key(motion: &Value) -> String {
     format!("joints.json motion[{}]", name_or_none(motion, "id"))
@@ -309,6 +317,18 @@ mod tests {
         ] {
             assert!(limits.iter().any(|k| k == key), "{key} not in {limits:?}");
         }
+    }
+
+    #[test]
+    fn fits_record_id_is_sorted_and_singular() {
+        assert_eq!(
+            fits_record_id("peg", "hole"),
+            "joints.json contact[hole|peg]"
+        );
+        assert_eq!(
+            fits_record_id("hole", "peg"),
+            "joints.json contact[hole|peg]"
+        );
     }
 
     #[test]

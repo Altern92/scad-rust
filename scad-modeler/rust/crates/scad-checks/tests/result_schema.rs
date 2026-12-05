@@ -57,3 +57,14 @@ fn a_built_record_validates_against_the_schema() {
     let bad = json!({"schema_version": "0.1", "command": "check-fits", "exit_code": 0, "verdict": "PASS", "records": [record.to_value().unwrap_or_default()]});
     assert!(!valid(&bad));
 }
+
+#[test]
+fn requirement_rows_are_optional_and_checked_when_present() {
+    let row =
+        json!({"id": "REQ-001", "verdict": "UNVERIFIED", "evidence_class": null, "records": []});
+    let doc = json!({"schema_version": "0.1", "command": "coverage", "exit_code": 2, "verdict": "NOT_APPLICABLE", "records": [], "requirements": [row]});
+    assert!(valid(&doc), "{doc:#}");
+    let mut bad = doc.clone();
+    bad["requirements"][0]["verdict"] = json!("COMPLETE");
+    assert!(!valid(&bad));
+}

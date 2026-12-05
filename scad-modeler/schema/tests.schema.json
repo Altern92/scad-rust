@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scad-rust.local/tests.schema.json",
+  "title": "scad-check project tests (scad_tests.json)",
+  "description": "Requirements that point at existing validate checks. No limits, thresholds, expressions or commands: limits stay in joints.json/loads.json under limits.lock. require/applies/exception are untrusted text that never changes a verdict.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "requirements"],
+  "properties": {
+    "schema": {"const": 1},
+    "requirements": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/requirement"}},
+    "profiles": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {"$ref": "#/$defs/profile"}
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"},
+    "text": {"type": "string", "minLength": 1, "maxLength": 500},
+    "evidence": {"enum": ["PROVEN", "BOUNDED", "MEASURED", "SIMULATED", "SAMPLED", "ESTIMATED", "HEURISTIC", "UNKNOWN"]},
+    "requirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "require", "select"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "require": {"$ref": "#/$defs/text"},
+        "applies": {"$ref": "#/$defs/text"},
+        "exception": {"$ref": "#/$defs/text"},
+        "min_evidence": {"$ref": "#/$defs/evidence"},
+        "select": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check"],
+          "not": {"required": ["id", "parts"]},
+          "properties": {
+            "check": {"type": "string", "minLength": 1},
+            "id": {"type": "string", "minLength": 1},
+            "parts": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string", "minLength": 1}}
+          }
+        }
+      }
+    },
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requirements"],
+      "properties": {
+        "requirements": {
+          "oneOf": [
+            {"const": "all"},
+            {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}}
+          ]
+        },
+        "min_evidence": {"$ref": "#/$defs/evidence"}
+      }
+    }
+  }
+}

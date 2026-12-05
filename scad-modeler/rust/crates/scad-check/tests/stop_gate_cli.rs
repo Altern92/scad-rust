@@ -401,3 +401,34 @@ fn signer_and_key_provenance_block_but_native_verify_is_allowed() {
     assert!(out.is_empty(), "{out}");
     let _ = fs::remove_dir_all(p);
 }
+
+// AC-9: requirements.lock is an approval lock: a quote the user never typed blocks the stop.
+#[test]
+fn requirements_lock_with_a_quote_the_user_never_typed_blocks() {
+    let p = sandbox();
+    fs::write(
+        p.join("requirements.lock"),
+        "{\"quote\":\"taip, viskas tinka\"}\n",
+    )
+    .unwrap();
+    let (code, out) = invoke(
+        &p,
+        "{\"type\":\"user\",\"message\":{\"content\":\"padaryk detale\"}}\n",
+    );
+    assert_eq!(code, 0);
+    let block: Value = serde_json::from_str(out.trim()).unwrap();
+    assert!(
+        block["reason"]
+            .as_str()
+            .unwrap()
+            .contains("requirements.lock"),
+        "{out}"
+    );
+    let (code, out) = invoke(
+        &p,
+        "{\"type\":\"user\",\"message\":{\"content\":\"taip, viskas tinka\"}}\n",
+    );
+    assert_eq!(code, 0);
+    assert!(out.is_empty(), "{out}");
+    let _ = fs::remove_dir_all(p);
+}
