@@ -12,6 +12,12 @@ A full run needs OpenSCAD and BOSL2 at the reference identity `92d697c` (as reco
 
 The benchmark prints observed results. Results must be measured by running it in an environment with the required tools; do not copy or infer results from reference reports.
 
+## External benchmark subset
+
+`bench/external/` runs `scad-check` on files from public sets (Thingi10K broken meshes, CADPrompt with
+CADTestBench box tests, CADEngBench STEP parts) against their published or independently computed
+results. Data is fetched by hash, never committed; see `bench/external/README.md`.
+
 ## Comparing two CLI builds
 
 Run `bench/ab_compare.sh --a BIN_A --b BIN_B PROJECT_DIR...` to validate each project
