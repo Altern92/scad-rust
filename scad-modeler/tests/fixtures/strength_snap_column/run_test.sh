@@ -60,8 +60,10 @@ bad() {
         s_mu) printf '%s\n' '{"cases":[{"name":"bad","type":"snap","length_mm":15,"thickness_mm":1.5,"width_mm":5,"deflection_mm":1.2,"E_mpa":2000,"max_strain":0.02,"lead_angle_deg":30}]}' ;;
         c_k) printf '%s\n' '{"cases":[{"name":"bad","type":"column","part":"strut_long","from":[0,0,0],"to":[0,0,120],"force_N":60,"K":0,"E_mpa":3500,"material":"PLA Basic","safety":1}]}' ;;
         c_f) printf '%s\n' '{"cases":[{"name":"bad","type":"column","part":"strut_long","from":[0,0,0],"to":[0,0,120],"force_N":-5,"K":1,"E_mpa":3500,"material":"PLA Basic","safety":1}]}' ;;
+        c_nan) printf '%s\n' '{"cases":[{"name":"bad","type":"column","part":"strut_long","from":[0,0,0],"to":[0,0,120],"force_N":60,"K":1,"E_mpa":3500,"material":"PLA Basic","safety":"NaN"}]}' ;;
+        c_s0) printf '%s\n' '{"cases":[{"name":"bad","type":"column","part":"strut_long","from":[0,0,0],"to":[0,0,120],"force_N":60,"K":1,"E_mpa":3500,"material":"PLA Basic","safety":0}]}' ;;
     esac > "$t/loads.json.bad"
     "$SCAD_CHECK_BIN" "$C" --project-dir "$t" --loads loads.json.bad >/dev/null 2>&1; echo $?
 }
-for k in s_h s_mu c_k c_f; do r=$(bad $k); [ "$r" -eq 4 ] || { echo "$k: expected exit 4, got $r"; exit 1; }; done
+for k in s_h s_mu c_k c_f c_nan c_s0; do r=$(bad $k); [ "$r" -eq 4 ] || { echo "$k: expected exit 4, got $r"; exit 1; }; done
 exit 0

@@ -40,7 +40,8 @@ impl Outcome {
     }
 }
 
-/// Per-command exit-code contract. No global verdict-to-code assumptions.
+/// Per-command exit-code contract: PASS=0, not checked=2, FAIL=3, usage=4,
+/// inconclusive=5, crash=1; some commands keep legacy codes (`scad-check list --exit-map`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExitMap {
     pub pass: i32,

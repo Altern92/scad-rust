@@ -16,7 +16,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: Some(5),
     usage: 4,
-    extra: &[("none", 2)],
+    extra: &[("none", 2), ("solver-missing", 2)],
 };
 
 struct Selector {
@@ -355,6 +355,9 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
                     "WARN NOT CHECKED fea {}: level {level} (h {step}): {error}",
                     case.name
                 ));
+                if missing_solver(&error) && measurements.is_empty() {
+                    return Verdict::NotApplicable("solver-missing".into());
+                }
                 return Verdict::Degraded("mesh generation".into());
             }
         };
@@ -383,6 +386,10 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
         }
     }
     judge(case, &measurements, lines)
+}
+
+fn missing_solver(error: &str) -> bool {
+    error.starts_with("cannot start Gmsh")
 }
 
 pub fn run(project: &Path, build: &Path, declaration: &Path) -> Outcome {
@@ -450,6 +457,7 @@ pub(crate) fn run_positioned(
     let mut lines = Vec::new();
     let mut failures = 0;
     let mut unverified = 0;
+    let mut solver_missing = 0;
     for case in &cases {
         if stls.is_some_and(|paths| !paths.contains(&case.stl)) {
             lines.push(format!(
@@ -463,6 +471,10 @@ pub(crate) fn run_positioned(
         match evaluate(case, &mut lines) {
             Verdict::Pass => {}
             Verdict::Fail => failures += 1,
+            Verdict::NotApplicable(_) => {
+                unverified += 1;
+                solver_missing += 1;
+            }
             _ => unverified += 1,
         }
     }
@@ -472,6 +484,9 @@ pub(crate) fn run_positioned(
     ));
     let verdict = if failures > 0 {
         Verdict::Fail
+    } else if solver_missing == cases.len() {
+        // Nothing was measured at all: not checked (2), not inconclusive (5).
+        Verdict::NotApplicable("solver-missing".into())
     } else if unverified > 0 {
         Verdict::Degraded("unverified".into())
     } else {
