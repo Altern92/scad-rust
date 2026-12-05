@@ -1,0 +1,10 @@
+# Simplified thread-stripping model. Copied from docs/formulas.md; not frozen.
+id = "BOLT-010"
+equation = "F_strip ~= tau_allow * A_shear; code: A_shear = pi * n * L_e * D * (1 / (2 n) + 0.57735 * (D - D_1)), D_1 = D - 0.649519 * P, n = 1 / P"
+source = "docs/formulas.md F12 BOLT-010 (area source NASA-RP-1228, edition and clause not verified). The shear-area expression and the coefficients 0.649519 and 0.57735 come from the code and the strength_formulas fixture comment; their primary source is not given there: primary source not verified"
+assumptions = ["true thread shear area depends on the thread profile, diameters, engagement and materials (docs/formulas.md BOLT-010)", "allowable shear from shear_mpa, else the default rule 0.6 x min(X-Y, Z) strength (not a datasheet value)"]
+validity = "thread_d_mm, pitch_mm, engagement_mm, force_N > 0"
+units = "D, P, L_e in mm; F in N; tau in MPa; A in mm2"
+code = "scad-checks strength::analytic::pullout"
+reference_test = "formula_bolt_010_reference_m3_pullout"
+negative_test = "formula_bolt_010_negative_overload_fails"

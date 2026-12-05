@@ -1099,6 +1099,154 @@ mod tests {
         }
     }
 
+    // Formula registry reference and negative tests. Expected values are the hand-computed
+    // references in the strength_formulas, strength_shaft_spring and strength_snap_column fixtures.
+    fn described(report: &Result<super::CaseReport, String>, text: &str) -> bool {
+        report.as_ref().is_ok_and(|r| r.description.contains(text))
+    }
+    fn failed(report: &Result<super::CaseReport, String>) -> bool {
+        report.as_ref().is_ok_and(|r| !r.failures.is_empty())
+    }
+
+    #[test]
+    fn formula_bolt_010_reference_m3_pullout() {
+        // M3x0.5, Le 6: A = 49.480 mm2, 600 N -> 12.126 MPa.
+        let case =
+            json!({"thread_d_mm":3,"pitch_mm":0.5,"engagement_mm":6,"force_N":600,"shear_mpa":100});
+        let report = super::analytic::pullout(&case, &serde_json::Value::Null);
+        assert!(
+            described(&report, "tau 12.13 MPa"),
+            "{:?}",
+            report.map(|r| r.description)
+        );
+    }
+
+    #[test]
+    fn formula_bolt_010_negative_overload_fails() {
+        let case =
+            json!({"thread_d_mm":3,"pitch_mm":0.5,"engagement_mm":6,"force_N":300,"shear_mpa":10});
+        assert!(failed(&super::analytic::pullout(
+            &case,
+            &serde_json::Value::Null
+        )));
+    }
+
+    #[test]
+    fn formula_beam_012_reference_hollow_shaft() {
+        let case = json!({"od_mm":10,"id_mm":6,"torque_Nmm":2000,"axis":[1,0,0],"shear_mpa":30});
+        let report = super::analytic::shaft(&case, &json!({"xy_mpa":43,"z_mpa":36}));
+        assert!(
+            described(&report, "tau 11.70 MPa"),
+            "{:?}",
+            report.map(|r| r.description)
+        );
+    }
+
+    #[test]
+    fn formula_beam_012_negative_torque_over_shear_allow_fails() {
+        // 3000 N mm -> tau 17.55 MPa > shear allow 30 / 2.
+        let case = json!({"od_mm":10,"id_mm":6,"torque_Nmm":3000,"axis":[1,0,0],"shear_mpa":30});
+        let report = super::analytic::shaft(&case, &json!({"xy_mpa":43,"z_mpa":36}));
+        assert!(report.is_ok_and(|r| r.failures.iter().any(|f| f.contains("shear allow"))));
+    }
+
+    fn spring(max_shear: u32) -> Result<super::CaseReport, String> {
+        super::analytic::spring(
+            &json!({"wire_d_mm":1,"mean_d_mm":8,"active_coils":8,"total_coils":10,"G_mpa":79300,"free_length_mm":30,"installed_length_mm":25,"working_length_mm":15,"max_shear_mpa":max_shear}),
+        )
+    }
+
+    #[test]
+    fn formula_spr_003_004_reference_spring() {
+        // C 8: Wahl 31/28 + 0.615/8 = 1.1840; tau = 875.6 MPa at F2 36.30 N.
+        let report = spring(900);
+        assert!(
+            described(&report, "tau 875.6 MPa (Wahl 1.184"),
+            "{:?}",
+            report.map(|r| r.description)
+        );
+        assert!(!failed(&spring(900)));
+    }
+
+    #[test]
+    fn formula_spr_003_004_negative_stress_over_limit_fails() {
+        assert!(failed(&spring(800)));
+    }
+
+    fn snap(length: f64) -> Result<super::CaseReport, String> {
+        super::analytic::snap(
+            &json!({"length_mm":length,"thickness_mm":1.5,"width_mm":5,"deflection_mm":1.2,"E_mpa":2000,"max_strain":0.02}),
+            &serde_json::Value::Null,
+        )
+    }
+
+    #[test]
+    fn formula_snap_001_002_reference_cantilever() {
+        // L 15: eps = 1.5 y h / L^2 = 0.0120; P = b h^2 E eps / (6 L) = 3.00 N.
+        let report = snap(15.0);
+        assert!(
+            described(&report, "strain 0.0120 (allow 0.0200), force 3.00 N"),
+            "{:?}",
+            report.map(|r| r.description)
+        );
+    }
+
+    #[test]
+    fn formula_snap_001_002_negative_short_arm_fails() {
+        // L 8: eps 0.0422 > 0.02.
+        assert!(failed(&snap(8.0)));
+    }
+
+    fn column(force: f64) -> Result<super::CaseReport, String> {
+        // 4 x 4 x 120 mm bar along Z: I 21.33 mm4, A 16 mm2, Euler P = pi^2 E I / L^2 = 51.2 N.
+        let v = |x: f64, y: f64, z: f64| [x * 4.0 - 2.0, y * 4.0 - 2.0, z * 120.0];
+        let mesh = scad_mesh::Mesh {
+            vertices: vec![
+                v(0., 0., 0.),
+                v(1., 0., 0.),
+                v(1., 1., 0.),
+                v(0., 1., 0.),
+                v(0., 0., 1.),
+                v(1., 0., 1.),
+                v(1., 1., 1.),
+                v(0., 1., 1.),
+            ],
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        };
+        let case =
+            json!({"from":[0,0,0],"to":[0,0,120],"force_N":force,"K":1,"E_mpa":3500,"safety":1});
+        super::column(&case, &json!({"xy_mpa":33,"z_mpa":28}), &mesh)
+    }
+
+    #[test]
+    fn formula_beam_015_reference_euler_column() {
+        let report = column(40.0);
+        assert!(
+            described(&report, "Euler P 51.2 N"),
+            "{:?}",
+            report.map(|r| r.description)
+        );
+        assert!(!failed(&column(40.0)));
+    }
+
+    #[test]
+    fn formula_beam_015_negative_overload_fails() {
+        assert!(failed(&column(60.0)));
+    }
+
     /// A project with one passing screw_pullout case naming `part`, plus these files.
     fn pullout_naming(part: &str, files: &[&str]) -> i32 {
         let root =

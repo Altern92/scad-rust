@@ -1,0 +1,10 @@
+# Minimum segment count for a radial error budget. Copied from docs/formulas.md; not frozen.
+id = "NUM-003"
+equation = "n_min = max(3, ceil(pi / arccos(1 - eps / R)))"
+source = "docs/formulas.md F03 NUM-003; the catalog gives no primary source: primary source not verified"
+assumptions = ["idealized regular polygon (docs/formulas.md NUM-003)"]
+validity = "R > 0, 0 < eps < R; the code clamps n to 3..512"
+units = "R, eps in mm; n dimensionless"
+code = "scad-checks check_features::required_fn (diameter and diametral budget 2 eps)"
+reference_test = "formula_num_003_reference_r25_eps0_010_gives_112"
+negative_test = "formula_num_003_negative_tighter_budget_needs_more_segments"

@@ -1,0 +1,10 @@
+# Maximum shear stress in a spring. Copied from docs/formulas.md; not frozen.
+id = "SPR-004"
+equation = "tau_max = K_w * 8 F D / (pi d^3)"
+source = "docs/formulas.md F11 SPR-004 (area source: MIT OpenCourseWare 2.001 / 16.001, textbook (general mechanics)); the strength_shaft_spring fixture comment cites Shigley and Wikipedia 'Coil spring', edition not verified"
+assumptions = ["helical compression spring of round wire", "F is the force at the working length"]
+validity = "D > d > 0; judged only when max_shear_mpa is given"
+units = "F in N; D, d in mm; tau in MPa"
+code = "scad-checks strength::analytic::spring"
+reference_test = "formula_spr_003_004_reference_spring"
+negative_test = "formula_spr_003_004_negative_stress_over_limit_fails"
