@@ -189,7 +189,8 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   JSON declarations (`joints.json`, `limits.lock`, `attachments.json`, `behavior.json`, load files) are imported into
   it; their formats do not change in this step. No new physics here. Load cases are modelled as a general `Scenario`
   (operating state: loads, temperature, motion range, assembly/maintenance state) so later checks need no new type.
-- [ ] `[H]` **Reference projects** (start now, grow with every version) — in `bench/reference/`: the existing
+- [ ] `[H]` **Reference projects** (start now, grow with every version; first three in PR #31, 2026-12-05: plate,
+  enclosure with lid, gear_reduction, 13 cases, `bench/reference/run.sh` runs in ci-full since PR #32) — in `bench/reference/`: the existing
   `examples/gear_reduction` plus a parametric plate and an electronics enclosure with lid, each with a correct version,
   deliberately broken variants, independently computed reference values and the expected verdict per check. Every
   later feature adds or extends a reference project; a separate repository only if size demands it.
@@ -205,18 +206,21 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   structure from Lee et al. 2026). No shell commands, no file writes, and the test file cannot change locked limits.
   It is the input of the coverage matrix below. Idea from CADTests (Mallis et al. 2026), which uses mutation score to
   judge test suites, as R2 does here.
-- [ ] `[E]` **Formula registry** — every calculation that can change a verdict has an ID from
+- [ ] `[E]` **Formula registry** (seeded in PR #33: 15 IDs used by check-fits and strength, `scad-modeler/formulas/`;
+  every entry's primary source still needs human confirmation) — every calculation that can change a verdict has an ID from
   [`docs/formulas.md`](docs/formulas.md) and a machine-readable entry (`formulas/<ID>.toml`: equation, source with
   edition and clause, assumptions, validity domain, units, reference test, negative test). A checker that uses a
   formula without a registry entry, or an entry without a passing reference test, fails CI. Coefficients come from a
   cited source, never from an agent. Start with the formulas the current checkers already use (first step: list them
   from the code); the rest enter with the feature that needs them. Background and sources:
   [`docs/literature-review.md`](docs/literature-review.md).
-- [ ] `[E]` **P64 Measurement uncertainty (was: mesh-resolution interval)** — every measured value carries an interval
+- [ ] `[E]` **P64 Measurement uncertainty (was: mesh-resolution interval)** (check-fits done in PR #33: `--meas-tol`
+  widening and facet-less clearance now INCONCLUSIVE; other checkers open) — every measured value carries an interval
   (facet error from `$fn`, voxel pitch, sampling step). An interval that straddles the limit gives exit 5 and names what
   would resolve it (the `$fn`, pitch or step needed). Each interval is marked *proven bound* (e.g. chord error of a
   known `$fn`) or *empirical estimate*; only a proven bound may support a PASS close to a limit.
-- [ ] `[E]` **P66 Validation Record v2** — per result: checker version, input geometry hash, OpenSCAD version, `libs.lock`
+- [ ] `[E]` **P66 Validation Record v2** (`scad_core::record` in PR #33; records from check-fits, strength analytic,
+  validate; other checkers emit synthesized UNKNOWN/HEURISTIC records) — per result: checker version, input geometry hash, OpenSCAD version, `libs.lock`
   hash, environment, measured value with its uncertainty, limit, verdict. A missing hash is an error. Schema
   documented and versioned. Each result also states its **evidence class**, kept apart from the verdict: `PROVEN`
   (holds in a stated mathematical model), `BOUNDED` (measured with a proven error bound), `MEASURED`, `SIMULATED`,
@@ -243,7 +247,8 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
 
 ## 5. v1.2 — AI agents and CI
 
-- [ ] `[E]` **Result schema** (first) — one stable JSON result format (from the Validation Record v2) for every command,
+- [ ] `[E]` **Result schema** (first; v0.1 in PR #33: `scad-modeler/schema/result.schema.json`, hidden `--result-json`,
+  compatibility test; not frozen) — one stable JSON result format (from the Validation Record v2) for every command,
   with a schema file and a compatibility test; `CHECK_RESULT` lines stay for humans.
 - [ ] `[G]` **MCP interface** — `scad-check mcp` over stdio with JSON schemas for validate, measure, emit-part, check-rules,
   coverage; returns the result schema above, no free-text parsing. Tool annotations (`readOnlyHint`,
