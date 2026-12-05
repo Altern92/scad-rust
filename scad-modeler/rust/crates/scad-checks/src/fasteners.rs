@@ -1867,13 +1867,6 @@ mod tests {
 
     /// A 3 mm bracket plate on top of a round frame (z 0..10) that has a 4 mm hole through its axis.
     fn mount_project(fasteners: &serde_json::Value) -> (PathBuf, Outcome) {
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "scad-fasteners-mount-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&dir).unwrap();
         let mut frame = revolved(&[(20.0, 0.0), (20.0, 10.0), (2.0, 10.0), (2.0, 0.0)], 64);
         // off the origin, so a hole is found by its extent, not by its coordinates
         for v in &mut frame.vertices {
@@ -1881,6 +1874,21 @@ mod tests {
             v[1] += 15.0;
         }
         let bracket = cuboid([7.0, 7.0, 10.0], [23.0, 23.0, 13.0]);
+        mount_project_with(frame, bracket, fasteners)
+    }
+
+    fn mount_project_with(
+        frame: Mesh,
+        bracket: Mesh,
+        fasteners: &serde_json::Value,
+    ) -> (PathBuf, Outcome) {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "scad-fasteners-mount-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
         let mut stls = Vec::new();
         for (name, mesh) in [("frame", frame), ("bracket", bracket)] {
             let path = dir.join(format!("{name}.stl"));
@@ -1964,6 +1972,56 @@ mod tests {
         assert!(!text.contains("covers host hole"), "{text}");
         assert!(text.contains("mounts 1/1 OK"), "{text}");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_small_host_hole_under_a_large_plate_is_still_found() {
+        // A 2 mm hole under a 200 mm plate gets fewer than 3 of the 20 000 even surface samples, so
+        // the contact plane must come from the touching samples, not the ones over the hole.
+        let mut frame = revolved(&[(150.0, 0.0), (150.0, 10.0), (1.0, 10.0), (1.0, 0.0)], 64);
+        for v in &mut frame.vertices {
+            v[0] += 100.0;
+            v[1] += 100.0;
+        }
+        let plate = cuboid([0.0, 0.0, 10.0], [200.0, 200.0, 13.0]);
+        let screw = json!({"name": "s1", "start": [150, 150, 13], "axis": [0, 0, -1], "d": 3, "length": 8, "into": "frame"});
+        let (dir, out) = mount_project_with(
+            frame,
+            plate,
+            &json!({"fasteners": [screw], "mounts": [{"part": "bracket", "on": "frame", "min": 0}]}),
+        );
+        let text = out.lines.join("\n");
+        let _ = fs::remove_dir_all(dir);
+        assert_eq!(text.matches("covers host hole at (").count(), 1, "{text}");
+        assert!(matches!(out.verdict, Verdict::Fail), "{out:?}");
+    }
+
+    #[test]
+    fn a_raised_step_beside_a_covered_hole_does_not_hide_it() {
+        // The plate's underside steps up 0.5 mm just past the hole. Only faces in the contact plane
+        // may be sampled: the step face is parallel, so taking it too merges the hole into one
+        // 100 mm candidate group, which is then dropped as too large.
+        let mut frame = revolved(&[(150.0, 0.0), (150.0, 10.0), (1.0, 10.0), (1.0, 0.0)], 64);
+        for v in &mut frame.vertices {
+            v[0] += 100.0;
+            v[1] += 100.0;
+        }
+        let mut plate = cuboid([0.0, 0.0, 10.0], [101.05, 200.0, 13.0]);
+        let step = cuboid([101.1, 0.0, 10.5], [200.0, 200.0, 13.0]);
+        let base = plate.vertices.len() as u32;
+        plate.vertices.extend(step.vertices);
+        plate
+            .faces
+            .extend(step.faces.iter().map(|f| f.map(|i| i + base)));
+        let screw = json!({"name": "s1", "start": [50, 150, 13], "axis": [0, 0, -1], "d": 3, "length": 8, "into": "frame"});
+        let (dir, out) = mount_project_with(
+            frame,
+            plate,
+            &json!({"fasteners": [screw], "mounts": [{"part": "bracket", "on": "frame", "min": 0}]}),
+        );
+        let text = out.lines.join("\n");
+        let _ = fs::remove_dir_all(dir);
+        assert_eq!(text.matches("covers host hole at (").count(), 1, "{text}");
     }
 
     #[test]
