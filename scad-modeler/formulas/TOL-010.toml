@@ -1,0 +1,12 @@
+# RSS statistical tolerance chain. Copied from docs/formulas.md; not frozen.
+id = "TOL-010"
+equation = "sigma_Y = sqrt(sum_i a_i^2 sigma_i^2); with T_i = 3 sigma_i: T_Y^RSS = sqrt(sum_i a_i^2 T_i^2) (code: gap in [mid - T_RSS, mid + T_RSS])"
+source = "F. Scholz, 'Tolerance Stack Analysis Methods: A Critical Review', Boeing Information & Support Services, Research and Technology, November 1995, section 4.1 'Statistical Tolerancing With Normal Variation', pp. 9-13, eq. (2): sigma_A^2 = a_1^2 sigma_1^2 + ... + a_n^2 sigma_n^2 and, with T_i = 3 sigma_i, T_A^RSS = sqrt(a_1^2 T_1^2 + ... + a_n^2 T_n^2) (p. 13); assumptions stated pp. 9-12: randomness, independence ('the most essential corner stone'), normal variation centred on nominal; p. 13: about .27% of assemblies fall outside +-T_A^RSS; p. 3: worst case and RSS are the conservative and optimistic benchmarks (PDF read 2026-12-05; text extracted and the p. 13 formulas located). Recomputed: four links +-0.10 mm give sqrt(4 x 0.01) = 0.20 mm, so 0.30 +- 0.20 = 0.10 .. 0.50 mm (tests/fixtures/stackup_chain)"
+source_status = "verified"
+source_url = "https://faculty.washington.edu/fscholz/DATAFILES498B2008/TOLSTACK.pdf"
+assumptions = ["independent, normally distributed links centred on nominal, each band = +-3 sigma (Scholz 1995 pp. 9-13)", "RSS is not a guaranteed worst-case bound (docs/formulas.md TOL-010): a PASS it gives where the TOL-009 worst case does not hold is INCONCLUSIVE, evidence ESTIMATED"]
+validity = "finite nominal and band per link, sign +-1; independence is not checked"
+units = "all lengths in mm"
+code = "scad-checks check_stackup::evaluate (method rss)"
+reference_test = "formula_tol_010_reference_rss_chain"
+negative_test = "formula_tol_010_negative_rss_is_not_a_worst_case_bound"
