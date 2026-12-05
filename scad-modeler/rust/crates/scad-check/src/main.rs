@@ -524,6 +524,15 @@ enum Command {
         #[arg(long, default_value = ".")]
         project_dir: PathBuf,
     },
+    /// Fail-closed release gate: coverage, evidence minimum and human approval for one profile.
+    ReleaseGate {
+        /// Project test file (default <project-dir>/scad_tests.json).
+        file: Option<PathBuf>,
+        #[arg(long)]
+        profile: String,
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+    },
     /// Verify that declared bore paths are open through the matching STL parts.
     CheckBoreReachability {
         #[arg(long)]
@@ -1592,6 +1601,7 @@ fn run(cli: Cli) -> CliOutput {
                 ("coverage", requirements::EXIT_MAP),
                 ("test", requirements::EXIT_MAP),
                 ("approval", requirements::EXIT_MAP),
+                ("release-gate", requirements::EXIT_MAP),
                 ("validation-log", VALIDATION_LOG_EXIT),
             ];
             for (name, map) in commands {
@@ -2070,6 +2080,17 @@ fn run(cli: Cli) -> CliOutput {
             let file = file.unwrap_or_else(|| project_dir.join(requirements::DEFAULT_FILE));
             CliOutput::from_outcome(
                 requirements::approval(&action, &project_dir, &file, quote.as_deref()),
+                requirements::EXIT_MAP,
+            )
+        }
+        Command::ReleaseGate {
+            file,
+            profile,
+            project_dir,
+        } => {
+            let file = file.unwrap_or_else(|| project_dir.join(requirements::DEFAULT_FILE));
+            CliOutput::from_outcome(
+                requirements::release_gate(&project_dir, &file, &profile),
                 requirements::EXIT_MAP,
             )
         }

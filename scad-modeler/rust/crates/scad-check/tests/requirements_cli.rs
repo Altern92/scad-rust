@@ -482,3 +482,127 @@ fn approval_is_voided_by_a_changed_spec_geometry_or_checker() {
         )
     );
 }
+
+const STRICT: &str = r#"{"id":"REQ-005","require":"renders, proven","select":{"check":"render"},"min_evidence":"BOUNDED"}"#;
+const PROFILES: &str = r#","profiles":{
+  "print":{"requirements":["REQ-001","REQ-003"],"min_evidence":"UNKNOWN"},
+  "measured":{"requirements":["REQ-001","REQ-003"],"min_evidence":"MEASURED"},
+  "strict":{"requirements":["REQ-005"]},
+  "strength":{"requirements":["REQ-001","REQ-002"]},
+  "joints":{"requirements":["REQ-004","REQ-002"]},
+  "everything":{"requirements":"all"}}"#;
+
+fn gate(p: &Project, spec: &str, profile: &str) -> Output {
+    p.run(&["release-gate", spec, "--profile", profile])
+}
+
+/// Exit code of the gate; any non-zero gate must not say COMPLETE.
+fn gate_code(p: &Project, spec: &str, profile: &str) -> i32 {
+    let out = gate(p, spec, profile);
+    let c = code(&out);
+    assert_eq!(says_complete(&out), c == 0, "{profile}: {}", stdout(&out));
+    if c != 0 {
+        assert!(stdout(&out).contains("RELEASE_STATUS: BLOCKED") || out.stdout.is_empty());
+    }
+    c
+}
+
+// AC-1, AC-3, AC-5 and the gate steps: the PASS path, then each blocking condition alone.
+#[test]
+fn release_gate_completes_only_when_every_step_passes() {
+    let p = Project::new();
+    let spec = p.spec(&tests_file(
+        &[LINT, STRENGTH, RENDER, JOINTS, STRICT],
+        PROFILES,
+    ));
+    // Step 2: no receipt.
+    assert_eq!(gate_code(&p, &spec, "print"), 2);
+    p.validate();
+    // Step 5 (AC-5): everything passes but nobody approved.
+    assert_eq!(gate_code(&p, &spec, "print"), 2);
+    assert!(stdout(&gate(&p, &spec, "print")).contains("HUMAN_APPROVAL WAITING"));
+    let ok = p.run(&["approval", "approve", &spec, "--quote", "taip, tinka"]);
+    assert_eq!(code(&ok), 0);
+    // The PASS path.
+    let out = gate(&p, &spec, "print");
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
+    let last = stdout(&out).lines().last().unwrap_or_default().to_owned();
+    assert!(
+        last.starts_with("RELEASE_STATUS: COMPLETE profile=print spec="),
+        "{last}"
+    );
+    assert!(last.contains(" geometry="), "{last}");
+    // Step 1: unknown profile.
+    assert_eq!(gate_code(&p, &spec, "ghost"), 4);
+    // Step 3: FAIL 3 (also over UNVERIFIED), UNVERIFIED 2 (AC-1).
+    assert_eq!(gate_code(&p, &spec, "joints"), 3);
+    assert_eq!(gate_code(&p, &spec, "everything"), 3);
+    assert_eq!(gate_code(&p, &spec, "strength"), 2);
+    assert!(stdout(&gate(&p, &spec, "strength")).contains("REQUIREMENT REQ-002 UNVERIFIED"));
+    // Step 4: evidence below the profile minimum or the requirement's own minimum.
+    assert_eq!(gate_code(&p, &spec, "measured"), 2);
+    assert!(
+        stdout(&gate(&p, &spec, "measured")).contains("EVIDENCE REQ-001 UNKNOWN below MEASURED")
+    );
+    assert_eq!(gate_code(&p, &spec, "strict"), 2);
+    p.set_record("render", "PASS", "PROVEN");
+    assert_eq!(
+        gate_code(&p, &spec, "strict"),
+        0,
+        "strong enough evidence passes"
+    );
+    // Step 3 (AC-3): a required INCONCLUSIVE record is 5, never COMPLETE.
+    p.set_record("scad_lint", "INCONCLUSIVE", "UNKNOWN");
+    assert_eq!(gate_code(&p, &spec, "print"), 5);
+    p.set_record("scad_lint", "PASS", "UNKNOWN");
+    assert_eq!(gate_code(&p, &spec, "print"), 0);
+    // Step 2 (AC-8): receipt edited after signing.
+    let receipt = fs::read(p.receipt_path()).unwrap();
+    let mut edited: Value = serde_json::from_slice(&receipt).unwrap();
+    edited["when"] = "later".into();
+    fs::write(p.receipt_path(), edited.to_string()).unwrap();
+    assert_eq!(gate_code(&p, &spec, "print"), 2);
+    fs::write(p.receipt_path(), &receipt).unwrap();
+    assert_eq!(gate_code(&p, &spec, "print"), 0);
+    // Step 5 (AC-2): the approved spec changed, so approval is void.
+    fs::write(&spec, format!("{} ", fs::read_to_string(&spec).unwrap())).unwrap();
+    let out = gate(&p, &spec, "print");
+    assert_eq!(code(&out), 2, "{}", stdout(&out));
+    assert!(stdout(&out).contains("HUMAN_APPROVAL VOID"));
+    assert!(!says_complete(&out));
+}
+
+// AC-7: the test file cannot set or loosen limits: a limit-like key is a usage error and
+// limits.lock is never written.
+#[test]
+fn release_gate_rejects_limit_keys_and_leaves_limits_lock_alone() {
+    let p = Project::new();
+    fs::write(p.dir.join("limits.lock"), "{\"locked\": true}\n").unwrap();
+    let limit =
+        r#"{"id":"REQ-009","require":"x","select":{"check":"fits","min_clearance_mm":0.01}}"#;
+    let spec = p.spec(&tests_file(
+        &[limit],
+        r#","profiles":{"print":{"requirements":"all"}}"#,
+    ));
+    for args in [
+        vec!["release-gate", spec.as_str(), "--profile", "print"],
+        vec!["coverage", spec.as_str()],
+        vec!["test", spec.as_str()],
+        vec![
+            "approval",
+            "approve",
+            spec.as_str(),
+            "--quote",
+            "taip, tinka",
+        ],
+    ] {
+        let out = p.run(&args);
+        assert_eq!(code(&out), 4, "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("min_clearance_mm"));
+    }
+    assert_eq!(
+        fs::read_to_string(p.dir.join("limits.lock")).unwrap(),
+        "{\"locked\": true}\n"
+    );
+    assert!(!p.dir.join("requirements.lock").exists());
+}

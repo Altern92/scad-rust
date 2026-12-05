@@ -584,6 +584,101 @@ pub fn approval(action: &str, project: &Path, file: &Path, quote: Option<&str>) 
     )
 }
 
+fn blocked(verdict: Verdict, mut lines: Vec<String>, reason: &str, rows: Option<Value>) -> Outcome {
+    lines.push(format!("RELEASE_STATUS: BLOCKED ({reason})"));
+    let mut outcome = Outcome::new(verdict, lines);
+    outcome.json = rows.map(|rows| serde_json::json!({"requirements": rows}));
+    outcome
+}
+
+/// `scad-check release-gate <file> --profile <name>`, fail closed, first failing step wins:
+/// 1 file and profile (usage 4); 2 current signed receipt (2); 3 profile requirements all PASS
+/// (FAIL 3, INCONCLUSIVE 5, UNVERIFIED 2); 4 evidence at least the profile's and each
+/// requirement's minimum (2); 5 human approval APPROVED, not VOID (2). Only then COMPLETE: the
+/// one place that word is printed.
+pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
+    let spec = match load(project, file) {
+        Ok(spec) => spec,
+        Err(e) => return usage(&e),
+    };
+    let Some(chosen) = spec.profiles.get(profile) else {
+        let known: Vec<&str> = spec.profiles.keys().map(String::as_str).collect();
+        return usage(&format!(
+            "no profile '{profile}' in {} (profiles: {})",
+            file.display(),
+            if known.is_empty() {
+                "none".into()
+            } else {
+                known.join(", ")
+            }
+        ));
+    };
+    let records = match receipt_records(project) {
+        Ok((_, records)) => records,
+        Err(reason) => {
+            return blocked(
+                Verdict::NotApplicable("not-checked".into()),
+                vec![format!(
+                    "COVERAGE_MATRIX: NOT CHECKED ({reason}). Run scad-check validate --all."
+                )],
+                "not checked",
+                None,
+            );
+        }
+    };
+    let selected: Vec<&Requirement> = match &chosen.requirements {
+        None => spec.requirements.iter().collect(),
+        Some(ids) => ids
+            .iter()
+            .filter_map(|id| spec.requirements.iter().find(|r| &r.id == id))
+            .collect(),
+    };
+    let rows = matrix(&selected, &records);
+    let (verdict, mut lines, json) = report(&rows);
+    if verdict != Verdict::Pass {
+        return blocked(verdict, lines, "coverage", Some(json));
+    }
+    let mut weak = false;
+    for (row, req) in rows.iter().zip(&selected) {
+        let have = row.evidence.as_deref().unwrap_or("UNKNOWN");
+        for min in [&chosen.min_evidence, &req.min_evidence]
+            .into_iter()
+            .flatten()
+        {
+            if evidence_rank(have) > evidence_rank(min) {
+                weak = true;
+                lines.push(format!("EVIDENCE {} {have} below {min}", row.id));
+            }
+        }
+    }
+    if weak {
+        return blocked(
+            Verdict::NotApplicable("evidence".into()),
+            lines,
+            "evidence below the minimum",
+            Some(json),
+        );
+    }
+    let state = approval_state(project, &spec);
+    lines.extend(state.lines);
+    let geometry = state.geometry.as_deref().and_then(|g| g.get(..12));
+    let (true, Some(geometry)) = (state.approved, geometry) else {
+        return blocked(
+            Verdict::NotApplicable("unapproved".into()),
+            lines,
+            "no current human approval",
+            Some(json),
+        );
+    };
+    lines.push(format!(
+        "RELEASE_STATUS: COMPLETE profile={profile} spec={} geometry={geometry}",
+        &spec.sha256[..12]
+    ));
+    let mut outcome = Outcome::new(Verdict::Pass, lines);
+    outcome.json = Some(serde_json::json!({"requirements": json}));
+    outcome
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
