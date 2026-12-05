@@ -2,6 +2,12 @@
 
 This file is the single list of open work. Each item is closed in the commit that finishes it.
 
+**Direction (replanned 2026-12-05).** scad-rust is an evidence engine for engineering designs, not a CAD editor. The
+order is: make the existing verdicts hard to fool (v1.0.x), give every check one shared model of parts, requirements
+and evidence (v1.1), make that usable by AI agents and CI (v1.2), then add new physics and standards on top
+(v1.3 and later). A version starts only when the one before it has its gate items closed. This file holds only
+concrete, finishable work up to v1.2; the longer direction (v1.3+, ideas, entry gates) is in `VISION.md`.
+
 ## 0. Ground rules
 
 - **No Python.** The frozen reference `openscad-cad-skills` `01c0132` is read-only. Fixes, tests, CI, install paths
@@ -9,15 +15,24 @@ This file is the single list of open work. Each item is closed in the commit tha
 - **Platforms: Linux and macOS only.** No Windows code.
 - Every fix: a test that fails on the old code and passes on the new, plus a negative case or mutant the test kills.
   Exit codes: 0 PASS, 2 not checked, 3 FAIL, 4 usage, 5 inconclusive, 1 crash only.
+- **Not checked is never PASS.** A requirement with no executed check is reported as unverified; a measurement whose
+  uncertainty straddles a limit is INCONCLUSIVE (exit 5), not PASS.
 - Before a merge to `main`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --release`,
   `scad-modeler/tests/run_all.sh` with non-Rust runtimes unavailable, GitHub CI green on Linux and macOS.
+- Big files (`validate.rs`, `motion_sweep.rs`, `step.rs`) are split only in a PR that already changes them for a
+  feature or fix, never as a refactor on its own.
 
-### Not in scope (decided 2026-12-04)
+### Not in scope (decided 2026-12-04, extended 2026-12-05)
 
 - No full GUI CAD editor and no 2D sketch constraint solver. scad-rust is a verification engine.
 - No in-house CFD, thermal or topology-optimisation solvers until a real project needs one and analytic
   benchmarks exist.
 - A GPU never gives the final PASS/FAIL; verdicts are computed on the CPU in f64.
+- No in-house B-rep kernel and no rewrite of OpenSCAD; use OpenSCAD, Manifold, OCCT and external solvers through
+  adapters.
+- Pure Rust is a preference, not a goal: a C/C++ dependency stays if replacing it costs reliability or test parity.
+- Declarations written by an AI (`joints.json`, `limits.lock`, load cases, materials) are inputs to check, never
+  evidence on their own.
 
 ## 1. v1.0.0-rc.1 / rc.2 (done 2026-12-04)
 
@@ -56,17 +71,14 @@ This file is the single list of open work. Each item is closed in the commit tha
 - [x] **Rust benchmark** — rerun the planted-defect benchmark (35 defects, 9 clean controls) on Rust. Ported to `bench/pipeline_bench.sh` (no Python): **35/35 recall, 0/9 false alarms, 48 s** (`bench/RESULTS_2026-12-04.md`); the unchanged reference cases gave the same 33/35 and 9/9 on Python (626 s) and Rust (49 s).
 - [x] Release `v1.0.0` (2026-12-04).
 
-## 3. v1.0.x — evidence before new features
+## 3. v1.0.x — make the existing verdicts hard to fool
+
+Gate to leave v1.0.x: the "hardening" items below are closed and the planted-defect benchmark catches every planted
+defect with no false alarm on the clean controls.
 
 - [x] **A/B instrument** (PR #8, 2026-12-05) — `bench/ab_compare.sh --a BIN --b BIN PROJECT...` diffs normalised
   `CHECK_RESULT` lines and exit codes (0 same, 3 differ, 2 not run, 4 usage); fixture `ab_compare` with a negative
   case. v1.0.0 vs main on `examples/gear_reduction`: same.
-- [ ] **R2 residual** — sampled survivors: 108 of 150 now killed (2026-12-04, second pass: depth gauge, mount and
-  covered-hole, clearance bands, Jacobi signs, seat inference). 42 left: ~25 are `<`/`<=` edges on continuous sampled
-  values or unreachable guards (practically equivalent), ~11 in `motion_sweep::gear_axes`/`run_one` need gear-pair
-  fixtures, the rest need OpenSCAD renders or faceted-bore profiles. The unsampled ~1700 missed mutants are unexamined. Kill them with end-to-end tests that pin printed numbers at threshold edges (pattern:
-  `dimensions::tests::tolerance_gate_pins_shorter_longer_offset_and_minkowski_bounds`).
-- [ ] **R2 rest** — mutants for the remaining checkers.
 - [x] **R7** (PR #10, 2026-12-05) — P61 covered by existing tests; P63 fixture `motion_period_shortcut_clearance`;
   P67 `genkit_bad_input_is_exit_4_without_panic_and_writes_nothing`; P72 `joints.json` comment; P74 `install.sh`
   from a git checkout ships tracked files only (`scripts/test_install.sh`, in CI); P75 fixture
@@ -75,49 +87,110 @@ This file is the single list of open work. Each item is closed in the commit tha
   `safety`/`reach` that are `NaN` or <= 0 are usage errors (exit 4); `references/validation.md` documents the target
   contract and the legacy exceptions (`scad-check list --exit-map`). `NaN` audit in limits, fits, printability: done
   in the adversarial review below.
-- [x] **Adversarial review** (2026-12-05) — three breaker agents (collisions/motion/seat, printability/limits/fits,
-  CLI fuzz) found ~25 false PASSes, hangs and NaN outputs; no panic or exit 1. All fixed, each with a test that fails
-  on the old binary: printability thresholds and drain resolution (vents under 3.5 mm, thin cavities behind
-  pinholes), collisions NaN tolerances and swallowed press fits, motion-sweep period shortcut / step overflow /
-  typed fields, seat diameter on a step, tilted slabs as features, strength and metal-strength NaN or out-of-range
-  inputs and station-count hangs, duplicate rows in `limits.lock`, relative `check-dynamics --project-dir`,
-  `stl-extent` on empty or non-finite STLs. OpenSCAD 2026.10 startup segfaults (macOS `setlocale` race in Qt) are
-  retried up to 3 times when silent. Known limits, reported as not checked rather than PASS: drain widths about
-  3.3–3.9 mm on a 30 mm part (voxel resolution), parts over the drain voxel budget. Open: a cavity behind a neck
-  narrower than 3.5 mm (closed T-slot, captive pocket) is now flagged — calibrate on real parts; motion-sweep
-  declared contacts do not apply the 25 % swallowed-part rule; metal fields `kd`, `tau_*`, `load_min_N`,
-  `reliability` still default silently on non-numbers; FEA does not require decreasing mesh sizes.
+- [x] **Adversarial review** (PR #12, 2026-12-05) — three breaker agents (collisions/motion/seat,
+  printability/limits/fits, CLI fuzz) found ~25 false PASSes, hangs and NaN outputs; no panic or exit 1. All fixed,
+  each with a test that fails on the old binary: printability thresholds and drain resolution (vents under 3.5 mm,
+  thin cavities behind pinholes), collisions NaN tolerances and swallowed press fits, motion-sweep period shortcut /
+  step overflow / typed fields, seat diameter on a step, tilted slabs as features, strength and metal-strength NaN or
+  out-of-range inputs and station-count hangs, duplicate rows in `limits.lock`, relative `check-dynamics
+  --project-dir`, `stl-extent` on empty or non-finite STLs. OpenSCAD 2026.10 startup segfaults (macOS `setlocale`
+  race in Qt) are retried up to 3 times when silent. Known limits, reported as not checked rather than PASS: drain
+  widths about 3.3–3.9 mm on a 30 mm part (voxel resolution), parts over the drain voxel budget.
 
-## 4. v1.1 — one body registry, then the remaining gaps
+**Hardening (gate items):**
 
-- [ ] **P65 One body registry** (first: the items below build on it) — fasteners, strength and relations use the same
-  part list as collisions; same bbox but different geometry told apart by symmetric-difference volume.
-- [ ] **P64 Mesh-resolution interval** — facet error straddling a tolerance gives exit 5 with the `$fn` needed.
-- [ ] **P66 Validation record v2** — missing hash is an error; checker, OpenSCAD and `libs.lock` versions per result.
-- [ ] **P76 Approval status** — checksum state and human approval shown apart; a changed spec voids approval.
+- [ ] **H1 Validated numbers at the input boundary** — one parser layer used by every JSON/CLI reader, instead of the
+  per-checker `NaN` guards added in the adversarial review. Two steps kept apart: *syntactic* (a finite number of the
+  right JSON type) for every field, then *physical* range per field (`PositiveF64` for a diameter, `Angle0To90` for an
+  overhang; a signed offset or position may be negative). Done when: `grep` finds no raw `as_f64()` on user input
+  outside that layer; the leftover metal fields (`kd`, `tau_*`, `load_min_N`, `reliability`) are covered; one fixture
+  per reader feeds `NaN`, `inf`, a wrong JSON type and an out-of-range value and gets exit 4, and a valid negative
+  offset still passes.
+- [ ] **H2 Property and fuzz tests** — `proptest` (stable Rust) on the parsers and the geometry entry points
+  (STL reader, `limits.lock`, `joints.json`, motion paths): no panic, no exit 1, no PASS on non-finite input.
+  `cargo-fuzz` needs nightly, so it runs as an optional local or scheduled job, not in the merge gate.
+- [ ] **H3 Cache and dependency attacks** — tests that the render/verdict cache cannot serve a stale PASS:
+  edited `use<>` chain, swapped library under the same path, changed `-D` value, changed OpenSCAD binary, clock skew,
+  truncated cache entry. Each attack ends in a cache miss or exit 2/5, never a reused PASS.
+- [ ] **H4 False-PASS mutants are mandatory** — among the R2 survivors, every mutant that can turn a FAIL into a PASS
+  (verdict comparisons, limits, early returns in collisions, motion-sweep, fasteners, printability drain, check-limits)
+  is killed by a test or written down as equivalent with a reason. The other survivors stay optional (below).
+- [ ] **Benchmark grows** — every confirmed false PASS (adversarial review, user incident) becomes a planted defect in
+  `bench/`; the gate is "all planted defects caught, no false alarm on the clean controls", not a fixed 35/35.
+- [ ] **Open from the adversarial review** — a cavity behind a neck narrower than 3.5 mm (closed T-slot, captive
+  pocket) is now flagged: calibrate on real parts; motion-sweep declared contacts do not apply the 25 % swallowed-part
+  rule (moved to `VISION.md`, v1.3).
+
+**Optional (only if time is left before v1.1):**
+
+- [ ] **R2 residual** — sampled survivors: 108 of 150 now killed (2026-12-04, second pass: depth gauge, mount and
+  covered-hole, clearance bands, Jacobi signs, seat inference). 42 left: ~25 are `<`/`<=` edges on continuous sampled
+  values or unreachable guards (practically equivalent), ~11 in `motion_sweep::gear_axes`/`run_one` need gear-pair
+  fixtures, the rest need OpenSCAD renders or faceted-bore profiles. The unsampled ~1700 missed mutants are unexamined. Kill them with end-to-end tests that pin printed numbers at threshold edges (pattern:
+  `dimensions::tests::tolerance_gate_pins_shorter_longer_offset_and_minkowski_bounds`).
+- [ ] **R2 rest** — mutants for the remaining checkers.
+
+## 4. v1.1 — one verification core
+
+Everything later builds on this. Gate: every existing checker reads parts from the registry, every result lands in a
+Validation Record v2, and the coverage matrix shows unverified requirements as unverified.
+
+- [ ] **P65 Engineering model (body registry, extended)** (first) — one in-memory model with stable IDs for Body, Part,
+  Instance, Feature, Material, Joint, LoadCase, Requirement and Evidence. Fasteners, strength, relations and collisions
+  use the same part list; same bbox but different geometry told apart by symmetric-difference volume. The existing
+  JSON declarations (`joints.json`, `limits.lock`, `attachments.json`, `behavior.json`, load files) are imported into
+  it; their formats do not change in this step. No new physics here. Load cases are modelled as a general `Scenario`
+  (operating state: loads, temperature, motion range, assembly/maintenance state) so later checks need no new type.
+- [ ] **Reference projects** (start now, grow with every version) — in `bench/reference/`: the existing
+  `examples/gear_reduction` plus a parametric plate and an electronics enclosure with lid, each with a correct version,
+  deliberately broken variants, independently computed reference values and the expected verdict per check. Every
+  later feature adds or extends a reference project; a separate repository only if size demands it.
+- [ ] **Units in types** — `Length`, `Angle`, `Force`, `Stress`, ... as newtypes at the model boundary, introduced
+  checker by checker while P65 touches them; mm and N stay the stored units.
+- [ ] **P64 Measurement uncertainty (was: mesh-resolution interval)** — every measured value carries an interval
+  (facet error from `$fn`, voxel pitch, sampling step). An interval that straddles the limit gives exit 5 and names what
+  would resolve it (the `$fn`, pitch or step needed). Each interval is marked *proven bound* (e.g. chord error of a
+  known `$fn`) or *empirical estimate*; only a proven bound may support a PASS close to a limit.
+- [ ] **P66 Validation Record v2** — per result: checker version, input geometry hash, OpenSCAD version, `libs.lock`
+  hash, environment, measured value with its uncertainty, limit, verdict. A missing hash is an error. Schema
+  documented and versioned.
+- [ ] **Requirement coverage matrix** — `scad-check coverage`: each requirement → the checks that ran on it → verdict.
+  A requirement with no check is listed as unverified, and the overall result can never be PASS while one is.
+- [ ] **P76 Approval status** — checksum state and human approval shown apart; a changed spec, geometry hash or
+  checker version voids approval.
+- [ ] **Release gate** — `scad-check release-gate --profile <name>`: fail-closed (any FAIL, INCONCLUSIVE, not checked
+  or unapproved required item blocks). The agent `stop_gate` hook stays fail-open; the two are documented apart.
+  Note in the docs: HMAC receipts are not independent proof while the agent runs with the same OS rights as the
+  checker; independent proof is the sandboxed validator (v1.2).
 - [ ] **P79 Bevel undercut** — WARN when z/cosγ < 2/sin²α; fixture with a 12-tooth bevel.
 - [ ] **P82 Examples vs joint-overlap rule** — every example validates; `max_overlap_mm3` values derived.
 - [ ] **P83 Hint wording** — each FAIL hint names the part, measured vs required value, and how to fix.
-- [ ] **occt** if not in rc.1.
 
-## 5. v1.2 — agent speed and distribution
+## 5. v1.2 — AI agents and CI
 
+- [ ] **Result schema** (first) — one stable JSON result format (from the Validation Record v2) for every command,
+  with a schema file and a compatibility test; `CHECK_RESULT` lines stay for humans.
+- [ ] **MCP interface** — `scad-check mcp` over stdio with JSON schemas for validate, measure, emit-part, check-rules,
+  coverage; returns the result schema above, no free-text parsing.
+- [ ] **Parametric diagnostics** — a FAIL in the result schema names the parameter that controls it, its allowed range
+  and the parts that depend on it (from `check_sensitivity` and the P65 model). This is the input a later automatic
+  repair needs (`VISION.md`, v1.3).
+- [ ] **Sandboxed validator** (was: Docker validator) — test-only image with scad-check, OpenSCAD, pinned BOSL2, Gmsh;
+  no network, CPU/RAM/process limits, read-only inputs and tools with one isolated writable scratch directory. The
+  signing key lives only inside the validator and is never readable by the agent; the trust chain (who holds the key,
+  how a receipt is checked) is documented. Its receipts are the independent proof the release gate can require.
+- [ ] **Incremental validation with geometric diff** — `scad-check diff A B`: added/removed material, changed holes,
+  mass, inertia and part positions between two versions; a dependency graph from inputs (files, `-D` values,
+  libraries, diff) to checks, so a change reruns only what depends on it; correctness is checked against a full run
+  (A/B instrument).
+- [ ] **Stable CLI/API** — commands, exit codes and the result schema frozen under semver; breaking changes only in a
+  major version.
 - [ ] **R10 CI time** — check that `rust-cache` hits; measure how much of the compile is Manifold.
 - [ ] **R12 Spike: pure-Rust Manifold** (`larsbrubaker/manifold-rust`) — switch only if all tests pass,
   `mesh_boolean.tsv` matches, and CI or install gets measurably simpler; map its `NotClosed`/`Cancelled` errors to
   FAIL/INCONCLUSIVE, never PASS.
 - [ ] **P68 Short path for one part** — measure first (median 37 commands / 17 min per part), then a short
   `SKILL.md` router with a reading budget and a CI test that every command it names exists in `scad-check --help`.
-- [ ] **MCP interface** (idea) — `scad-check mcp` over stdio with JSON schemas for validate, measure, emit-part,
-  check-rules.
-- [ ] **Docker validator** (idea) — test-only image with scad-check, OpenSCAD, pinned BOSL2, Gmsh; no network,
-  CPU/RAM/process limits, read-only file system.
-
-## 6. Later (ideas, not commitments)
-
-- 3D diagnostic viewer that only reads the receipt and colours failing places; computes nothing itself.
-- STEP export as a smooth B-rep (OCCT or a pure-Rust kernel such as `cadcore`, after checking it in the registry).
-- **P57** drawing parity rest; **P31** creep/relaxation once a cited data source exists.
 
 ## Done
 
