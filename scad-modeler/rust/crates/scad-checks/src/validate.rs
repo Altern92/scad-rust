@@ -1382,6 +1382,10 @@ fn render(
     Ok((status, log))
 }
 
+/// `include <f>` / `use <f>` anywhere on a line: OpenSCAD reads them after code too, so a line-start
+/// match missed dependencies. A match in a comment that names no file only turns caching off.
+const SCAD_DEPENDENCY: &str = r"\b(?:include|use)\s*<([^>]+)>";
+
 fn render_cache_key(
     project: &Path,
     source: &Path,
@@ -1420,7 +1424,7 @@ fn render_cache_key_for_version(
         }
         hash.update(path.to_string_lossy().as_bytes());
         hash.update(&bytes);
-        let include = Regex::new(r"(?m)^\s*(?:include|use)\s*<([^>]+)>").ok()?;
+        let include = Regex::new(SCAD_DEPENDENCY).ok()?;
         for capture in include.captures_iter(&text) {
             let child = path.parent()?.join(capture.get(1)?.as_str());
             walk(&child, seen, hash)?;
@@ -1460,7 +1464,7 @@ fn verdict_cache_key(name: &str, stl: &Path, source: &Path) -> Option<String> {
         hash.update(canonical.to_string_lossy().as_bytes());
         hash.update(&bytes);
         let text = String::from_utf8_lossy(&bytes);
-        let re = Regex::new(r"(?m)^\s*(?:include|use)\s*<([^>]+)>").ok()?;
+        let re = Regex::new(SCAD_DEPENDENCY).ok()?;
         for capture in re.captures_iter(&text) {
             source_hash(
                 &canonical.parent()?.join(capture.get(1)?.as_str()),
