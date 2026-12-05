@@ -2,7 +2,25 @@ name: Rust and package checks
 
 on:
   push:
+    paths-ignore:  # project docs only; skill .md files ship with the install, so they stay checked
+      - "docs/**"
+      - ".planning/**"
+      - "NEXT.md"
+      - "VISION.md"
+      - "HANDOFF.md"
+      - "CHANGELOG.md"
+      - "README.md"
+      - "bench/**/*.md"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - ".planning/**"
+      - "NEXT.md"
+      - "VISION.md"
+      - "HANDOFF.md"
+      - "CHANGELOG.md"
+      - "README.md"
+      - "bench/**/*.md"
   workflow_dispatch:
 
 env:
