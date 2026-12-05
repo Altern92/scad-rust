@@ -55,9 +55,10 @@ Thingi10K case's `why` column holds both the dataset label and this output.
 - `check-printability` PASSed Thingi10K 103081 (closed, 6 misoriented edges): only watertightness was
   checked, so flipped normals went unnoticed. Fixed: inconsistent winding is DEGRADED (exit 2);
   regression test `printability::tests::inconsistent_winding_is_degraded_not_pass`.
-- Not a false PASS but noted: `import-step` returns FAIL (3), not "not checked", for valid solids it
-  cannot read (unsupported surfaces without `--features occt`, or a tessellation its closed-mesh proof
-  rejects: CADEngBench 000333, 000338 edit, 000522, fusion 001165). `export-step` exports self-intersecting closed
+- Fixed: `import-step` returned FAIL (3) for valid solids it cannot read (unsupported surfaces without
+  `--features occt`, or a tessellation its closed-mesh proof rejects: CADEngBench 000333, 000338 edit, 000522,
+  fusion 001165). These are now not checked (2); the CADEngBench rows allow only 0, 2, 5; regression test
+  `step_cli::valid_step_the_native_reader_cannot_prove_is_not_checked_not_fail`. `export-step` exports self-intersecting closed
   meshes (Thingi10K 375236); it does not claim to detect self-intersection.
 - Left out because the datasets disagree: CADTestBench's box tests for CADPrompt 00001977 and
   00003247 do not match CADPrompt's own ground-truth STL (0.22 vs 0.203 and 0.75 vs 0.7).

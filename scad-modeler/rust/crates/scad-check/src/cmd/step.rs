@@ -50,6 +50,21 @@ impl ImportStep {
                 )
                 .with_stderr(vec![error.to_string()])
             }
+            // The STEP may be valid; this build's reader or tessellator could not prove it
+            // (same rule as check-step: unproven is step-inconclusive, not FAIL).
+            Err(error)
+                if error.kind() == std::io::ErrorKind::InvalidData
+                    && (error
+                        .to_string()
+                        .starts_with("STEP uses an unsupported surface/entity")
+                        || error.to_string().starts_with("STEP failed proof:")) =>
+            {
+                Outcome::new(
+                    scad_core::Verdict::Inconclusive("step-inconclusive".to_owned()),
+                    vec![],
+                )
+                .with_stderr(vec![format!("NOT CHECKED STEP import: {error}")])
+            }
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                 Outcome::new(scad_core::Verdict::Fail, vec![])
                     .with_stderr(vec![format!("FAIL STEP import: {error}")])
