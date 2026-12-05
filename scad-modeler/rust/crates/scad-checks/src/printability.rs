@@ -1,10 +1,89 @@
 use rayon::prelude::*;
+use scad_core::record::{
+    Bound, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense,
+};
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
     Containment, Mesh, Point,
     query::{QueryMesh, QueryPose},
 };
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
+
+fn record(
+    id: &str,
+    verdict: Judged,
+    class: EvidenceClass,
+    stl: &Path,
+    measured: Option<Measured>,
+    assumptions: Vec<String>,
+) -> Record {
+    let mut record = Record::new(
+        id,
+        "printability",
+        env!("CARGO_PKG_VERSION"),
+        verdict,
+        class,
+    );
+    record.derived_from.geometry.push(Geometry {
+        path: stl.display().to_string(),
+        sha256: crate::validate::hash(stl),
+        repaired: false,
+    });
+    record.derived_from.solver = Some("scad-mesh printability sampling".into());
+    record.measured = measured;
+    record.assumptions = assumptions;
+    record
+}
+
+fn measured(
+    value: f64,
+    uncertainty: f64,
+    unit: &str,
+    limit: f64,
+    sense: Sense,
+    basis: &str,
+) -> Measured {
+    Measured {
+        value,
+        unit: unit.into(),
+        uncertainty: Some(Interval {
+            lo: value - uncertainty,
+            hi: value + uncertainty,
+            bound: Bound::Empirical,
+            basis: basis.into(),
+        }),
+        limit,
+        sense,
+    }
+}
+
+fn append_record(records: &mut Vec<Value>, record: &Record) {
+    // A missing digest cannot support PASS; retain the explicit inconclusive finding in the
+    // record stream when the shared push helper rejects its untraceable geometry.
+    if let Err(message) = scad_core::record::push(record, records) {
+        let mut value = json!({
+            "id": record.id,
+            "check": record.check,
+            "checker_version": record.checker_version,
+            "verdict": "INCONCLUSIVE",
+            "evidence_class": record.evidence_class.as_str(),
+            "severity": record.severity,
+            "applicability": record.applicability,
+            "assumptions": record.assumptions,
+            "formulas": record.formulas,
+            "measured": record.measured.as_ref().map(|m| json!({"value":m.value,"unit":m.unit,"uncertainty":m.uncertainty.as_ref().map(|u| json!({"lo":u.lo,"hi":u.hi,"bound":"empirical","basis":u.basis})),"limit":m.limit,"sense":match m.sense { Sense::AtMost => "at_most", Sense::AtLeast => "at_least" }})),
+            "resolve": record.resolve,
+            "derived_from": {"geometry": record.derived_from.geometry.iter().map(|g| json!({"path":g.path,"sha256":g.sha256,"repaired":g.repaired})).collect::<Vec<_>>(),"solver":record.derived_from.solver,"material_source":null,"requirement_source":null},
+            "environment": {"openscad":null,"libs_lock_sha256":null,"os":std::env::consts::OS,"arch":std::env::consts::ARCH},
+        });
+        let _ = message;
+        if let Some(object) = value.as_object_mut() {
+            object.insert("assumptions".into(), json!(record.assumptions));
+        }
+        records.push(value);
+    }
+}
 
 mod p38_advisories;
 mod p38_layers;
@@ -1074,6 +1153,7 @@ pub(crate) fn run_with_assets(
     let mut lines = Vec::new();
     let mut failures = Vec::new();
     let mut degraded = false;
+    let mut records = Vec::new();
     let topology = mesh.topology();
     let watertight = topology.is_watertight;
     if !watertight {
@@ -1092,6 +1172,33 @@ pub(crate) fn run_with_assets(
     let up = scale(axis, 1.0 / axis_length);
     let overhang = p38_overhang::analyze(mesh, &fs, up, overhang_deg, baseplate_eps);
     report_overhang(&overhang, axis, overhang_deg, &mut lines, &mut failures);
+    let overhang_verdict = if overhang.regions.is_empty() {
+        Judged::Pass
+    } else {
+        Judged::Fail
+    };
+    let overhang_value = overhang.worst_angle.unwrap_or(90.0);
+    append_record(
+        &mut records,
+        &record(
+            "printability overhang",
+            overhang_verdict,
+            EvidenceClass::Sampled,
+            stl,
+            Some(measured(
+                overhang_value,
+                0.0,
+                "deg",
+                overhang_deg,
+                Sense::AtLeast,
+                &format!("face-normal evaluation over {} mesh faces", fs.len()),
+            )),
+            vec![
+                format!("overhang evaluated on {} mesh faces", fs.len()),
+                "build axis supplied by caller".into(),
+            ],
+        ),
+    );
     if overhang_deg < 90.0 && overhang.regions.is_empty() {
         match p38_layers::analyze(mesh, up, overhang_deg, layer) {
             Ok(Some(failure)) => {
@@ -1152,6 +1259,43 @@ pub(crate) fn run_with_assets(
         let (min_t, n, below, misses) =
             thickness(shared_query.as_deref(), &fs, min_wall, wall_samples);
         if let Some(t) = min_t {
+            let verdict = if below > 0 {
+                Judged::Fail
+            } else {
+                Judged::Pass
+            };
+            append_record(
+                &mut records,
+                &record(
+                    "printability wall thickness",
+                    verdict,
+                    EvidenceClass::Sampled,
+                    stl,
+                    Some(measured(
+                        t,
+                        0.0,
+                        "mm",
+                        min_wall,
+                        Sense::AtLeast,
+                        &format!("minimum of {n} sampled face ray casts; {misses} misses"),
+                    )),
+                    vec![format!("{n} face samples requested, {misses} ray misses")],
+                ),
+            );
+        } else {
+            append_record(
+                &mut records,
+                &record(
+                    "printability wall thickness",
+                    Judged::Inconclusive,
+                    EvidenceClass::Sampled,
+                    stl,
+                    None,
+                    vec![format!("{n} face samples requested; no valid ray hits")],
+                ),
+            );
+        }
+        if let Some(t) = min_t {
             lines.push(format!("Wall thickness: min {t:.3} mm found across {n} sample(s) ({below} below {min_wall:.2} mm threshold, {misses} ray miss(es))."));
             if below > 0 {
                 failures.push(format!("THIN WALL: minimum measured thickness {t:.3} mm < required {min_wall:.2} mm ({below}/{n} sample(s) below threshold) -- likely to fail or warp during printing. Hint: thicken the wall in the part's .scad to at least {min_wall:.2} mm, or lower the wall limit only if the printer can hold it."));
@@ -1206,6 +1350,52 @@ pub(crate) fn run_with_assets(
                     .then_some(shared_query.as_deref())
                     .flatten();
                 let drain = restricted_drain(solid, DRAIN_HOLE_MM, reusable);
+                if let Some((_, _, _, pitch)) = drain.trapped {
+                    let mut drain_record = record(
+                        "printability drain path",
+                        Judged::Fail,
+                        EvidenceClass::Bounded,
+                        stl,
+                        Some(measured(
+                            DRAIN_HOLE_MM,
+                            2.0 * 3.0_f64.sqrt() * pitch,
+                            "mm",
+                            DRAIN_HOLE_MM,
+                            Sense::AtLeast,
+                            &format!("proven voxel route bound; voxel pitch {pitch:.6} mm"),
+                        )),
+                        vec![format!("voxel pitch {pitch:.6} mm; proven trapped core")],
+                    );
+                    if let Some(interval) = drain_record
+                        .measured
+                        .as_mut()
+                        .and_then(|m| m.uncertainty.as_mut())
+                    {
+                        interval.bound = Bound::Proven;
+                    }
+                    append_record(&mut records, &drain_record);
+                } else if let Some((_, pitch)) = drain.undecided {
+                    append_record(
+                        &mut records,
+                        &record(
+                            "printability drain path",
+                            Judged::Inconclusive,
+                            EvidenceClass::Sampled,
+                            stl,
+                            Some(measured(
+                                DRAIN_HOLE_MM,
+                                2.0 * 3.0_f64.sqrt() * pitch,
+                                "mm",
+                                DRAIN_HOLE_MM,
+                                Sense::AtLeast,
+                                &format!("voxel route sampling; voxel pitch {pitch:.6} mm"),
+                            )),
+                            vec![format!(
+                                "voxel pitch {pitch:.6} mm; route is within voxel resolution"
+                            )],
+                        ),
+                    );
+                }
                 if let Some((point, pitch)) = drain.undecided
                     && drain.trapped.is_none()
                 {
@@ -1303,17 +1493,26 @@ pub(crate) fn run_with_assets(
         ));
         lines.extend(failures.into_iter().map(|f| format!("  - {f}")));
         lines.push("Fix by changing wall thickness or print orientation at the source -- do not loosen --overhang-deg/--min-wall just to silence a real printability problem.".into());
-        return Outcome::new(Verdict::Fail, lines);
+        return Outcome {
+            json: Some(json!({"records":records})),
+            ..Outcome::new(Verdict::Fail, lines)
+        };
     }
     if degraded {
         lines.push(
             "DEGRADED: no failures found, but some results are unreliable. Treat as not checked."
                 .into(),
         );
-        return Outcome::new(Verdict::Degraded("printability incomplete".into()), lines);
+        return Outcome {
+            json: Some(json!({"records":records})),
+            ..Outcome::new(Verdict::Degraded("printability incomplete".into()), lines)
+        };
     }
     lines.push("OK: no overhang or thin-wall violation found.".into());
-    Outcome::new(Verdict::Pass, lines)
+    Outcome {
+        json: Some(json!({"records":records})),
+        ..Outcome::new(Verdict::Pass, lines)
+    }
 }
 
 #[cfg(test)]
@@ -1324,6 +1523,80 @@ mod tests {
     use scad_core::Verdict;
     use scad_mesh::Mesh;
     use std::path::Path;
+
+    #[test]
+    fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
+        use scad_core::record::{EvidenceClass, Geometry, Judged, Record};
+        use serde_json::Value;
+
+        let stl =
+            std::env::temp_dir().join(format!("printability-record-{}.stl", std::process::id()));
+        std::fs::write(&stl, b"fixture").unwrap();
+        let pass = super::record(
+            "printability wall thickness",
+            Judged::Pass,
+            EvidenceClass::Sampled,
+            &stl,
+            Some(super::measured(
+                1.0,
+                0.0,
+                "mm",
+                0.8,
+                scad_core::record::Sense::AtLeast,
+                "2 face samples",
+            )),
+            vec!["2 face samples".into()],
+        );
+        let fail = super::record(
+            "printability overhang",
+            Judged::Fail,
+            EvidenceClass::Sampled,
+            &stl,
+            Some(super::measured(
+                30.0,
+                0.0,
+                "deg",
+                45.0,
+                scad_core::record::Sense::AtLeast,
+                "4 face samples",
+            )),
+            vec!["4 face samples".into()],
+        );
+        let mut records = Vec::<Value>::new();
+        super::append_record(&mut records, &pass);
+        super::append_record(&mut records, &fail);
+        assert_eq!(records[0]["verdict"], "PASS");
+        assert_eq!(records[0]["evidence_class"], "SAMPLED");
+        assert_eq!(records[0]["checker_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            records[0]["derived_from"]["geometry"][0]["sha256"]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
+        assert_eq!(records[0]["environment"]["openscad"], Value::Null);
+        assert_eq!(records[0]["environment"]["libs_lock_sha256"], Value::Null);
+        assert_eq!(records[1]["verdict"], "FAIL");
+        assert_eq!(records[1]["evidence_class"], "SAMPLED");
+
+        let mut missing = Record::new(
+            "printability missing hash",
+            "printability",
+            env!("CARGO_PKG_VERSION"),
+            Judged::Pass,
+            EvidenceClass::Sampled,
+        );
+        missing.derived_from.geometry.push(Geometry {
+            path: stl.display().to_string(),
+            sha256: None,
+            repaired: false,
+        });
+        super::append_record(&mut records, &missing);
+        assert_eq!(records[2]["verdict"], "INCONCLUSIVE");
+        assert!(records[2]["derived_from"]["geometry"][0]["sha256"].is_null());
+        let _ = std::fs::remove_file(stl);
+    }
 
     #[test]
     fn printability_numpy_choice_rng_matches_pinned_default_rng() {
