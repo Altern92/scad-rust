@@ -180,7 +180,10 @@ defect with no false alarm on the clean controls.
 Everything later builds on this. Gate: every existing checker reads parts from the registry, every result lands in a
 Validation Record v2, and the coverage matrix shows unverified requirements as unverified.
 
-- [ ] `[D]` **P65 Engineering model (body registry, extended)** (first) — one in-memory model with stable IDs for Body, Part,
+- [ ] `[D]` **P65 Engineering model (body registry, extended)** (first; mostly done in PR #29, 2026-12-05: Part, Instance,
+  Body, Joint, Scenario with stable IDs, one name rule, dangling declarations, symmetric-difference `same_geometry`;
+  eight checkers resolve names through it. Open: D12, validate builds the model once and behavior/dynamics/drawing use
+  it, to be proven on a case-sensitive file system; Feature, Material, Requirement, Evidence types wait for bundle E) — one in-memory model with stable IDs for Body, Part,
   Instance, Feature, Material, Joint, LoadCase, Requirement and Evidence. Fasteners, strength, relations and collisions
   use the same part list; same bbox but different geometry told apart by symmetric-difference volume. The existing
   JSON declarations (`joints.json`, `limits.lock`, `attachments.json`, `behavior.json`, load files) are imported into
@@ -190,7 +193,8 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   `examples/gear_reduction` plus a parametric plate and an electronics enclosure with lid, each with a correct version,
   deliberately broken variants, independently computed reference values and the expected verdict per check. Every
   later feature adds or extends a reference project; a separate repository only if size demands it.
-- [ ] `[D]` **Units and frames in types** — `Length`, `Angle`, `Force`, `Stress`, ... as newtypes at the model boundary,
+- [ ] `[D]` **Units and frames in types** (types done in PR #29: `Length`, `Angle`, `Force`, `Stress`, `Point<World|PartLocal>`,
+  `Pose`; used in check_relations; strength and motion_sweep still read plain f64 at the boundary) — `Length`, `Angle`, `Force`, `Stress`, ... as newtypes at the model boundary,
   introduced checker by checker while P65 touches them; mm and N stay the stored units. Points carry their frame
   (part-local vs assembly/world, with an explicit transform) so a local coordinate cannot be compared with a world one.
   Inner geometry and solver loops keep plain `f64`.
