@@ -79,6 +79,10 @@ fn num(c: &Value, k: &str, pos: bool) -> Result<f64, String> {
         .ok_or_else(|| {
             format!("case {n}: bad or missing field (could not convert string to float)")
         })?;
+    // "nan"/"inf" parse as floats, and NaN fails every `<` limit check, so stop them here.
+    if !x.is_finite() {
+        return Err(format!("case {n}: {k} must be a finite number"));
+    }
     if pos && x <= 0.0 {
         return Err(format!("case {n}: {k} must be > 0"));
     }
@@ -249,6 +253,9 @@ fn bolted(c: &Value) -> Result<(String, Vec<String>), String> {
     let em = num(c, "member_E_mpa", true)?;
     let load = num(c, "load_N", true)?;
     let pmin = c.get("load_min_N").and_then(Value::as_f64).unwrap_or(0.);
+    if lt < 0. {
+        return Err(format!("case {n}: threaded_in_grip_mm must be >= 0"));
+    }
     if lt > l {
         return Err(format!(
             "case {n}: threaded_in_grip_mm {} > grip_mm {}",
@@ -530,6 +537,18 @@ mod tests {
             head,
             "fatigue shaft_ok (steel, goodman): Se 235.5 MPa (Se' 345.0, ka 0.798, kb 0.856, kc 1, kd 1, ke 1), Kf 1.560, sigma_a 93.6, sigma_m 62.4 MPa; n goodman 2.05, gerber 2.40, asme 2.43, yield 3.72 (safety 2)"
         );
+    }
+
+    #[test]
+    fn non_finite_strings_are_rejected_not_passed() {
+        let mut case = json!({"name":"s","type":"fatigue","material":"steel","Sut_mpa":690,"Sy_mpa":580,"surface":"machined","loading":"bending","d_mm":32,"reliability":50,"kt":1.7,"q":0.8,"safety":2,"sigma_a_mpa":60,"sigma_m_mpa":40,"criterion":"goodman"});
+        for field in ["safety", "Sut_mpa", "kt", "q", "sigma_a_mpa", "sigma_m_mpa"] {
+            let saved = case[field].clone();
+            case[field] = json!("nan");
+            assert!(fatigue(&case).is_err(), "{field} nan");
+            case[field] = saved;
+        }
+        assert!(fatigue(&case).is_ok());
     }
 
     #[test]

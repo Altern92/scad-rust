@@ -397,6 +397,21 @@ fn section_stress(
     Some((axial + bending, area, weaker))
 }
 
+const OPTIONAL_NUMBERS: [&str; 10] = [
+    "id_mm",
+    "moment_Nmm",
+    "margin_c",
+    "shear_mpa",
+    "max_shear_mpa",
+    "min_force_N",
+    "lead_angle_deg",
+    "friction",
+    "max_strain",
+    "max_mate_force_N",
+];
+// shortcut: sampling stations are capped so a huge span cannot hang; raise if real parts exceed 10 m.
+const MAX_STATIONS: usize = 10_000;
+
 struct LoadCase {
     support: Point,
     at: Point,
@@ -419,7 +434,7 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
     let strength = if z_dir { case.z_mpa } else { case.xy_mpa };
     let allow = strength / case.safety;
     let layer = if z_dir { "Z" } else { "X-Y" };
-    let nst = ((length - 1e-6).ceil() as usize).max(10);
+    let nst = ((length - 1e-6).ceil() as usize).clamp(10, MAX_STATIONS);
     let inset = (0.2 / length).min(0.05);
     let mut worst = None::<(f64, usize, f64)>;
     let mut gaps = 0;
@@ -441,6 +456,11 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
             first_gap.get_or_insert(centre);
         }
     }
+    analytic::finite(&[
+        ("stress", worst.map_or(0.0, |row| row.0)),
+        ("shear", shear),
+        ("allow", allow),
+    ])?;
     let mut failures = Vec::new();
     if let Some(point @ [x, y, z]) = first_gap {
         failures.push(format!(
@@ -498,7 +518,7 @@ fn column(entry: &Value, material: &Value, mesh: &Mesh) -> Result<CaseReport, St
     let axis = scale(span, 1.0 / length);
     let upright = analytic::along_vector(entry, axis)?;
     let strength = required_number(material, if upright { "z_mpa" } else { "xy_mpa" })?;
-    let stations = ((length - 1e-6).ceil() as usize).max(10);
+    let stations = ((length - 1e-6).ceil() as usize).clamp(10, MAX_STATIONS);
     let inset = (0.2 / length).min(0.05);
     let mut weakest = None::<(f64, f64)>;
     let mut gaps = 0;
@@ -534,6 +554,7 @@ fn column(entry: &Value, material: &Value, mesh: &Mesh) -> Result<CaseReport, St
             )
         };
         let allow = capacity / safety;
+        analytic::finite(&[("lambda", lambda), ("capacity", capacity), ("allow", allow)])?;
         report.description = format!(
             "L {length:.1}, I_min {inertia:.2} mm4, A {area:.2} mm2, lambda {lambda:.1} (crit {critical:.1}), {regime} P {capacity:.1} N, allow {allow:.1} N, force {force} N (solid section assumed: infill lowers I)"
         );
@@ -804,6 +825,12 @@ fn measure(
                 }
             }
         }
+        // Optional fields read with a default (number/real) must not silently drop a "nan".
+        for field in OPTIONAL_NUMBERS {
+            if entry.get(field).is_some_and(|value| !value.is_null()) {
+                required_number(entry, field).map_err(|error| format!("case {name}: {error}"))?;
+            }
+        }
         let kind = entry.get("type").and_then(Value::as_str);
         let material = entry
             .get("material")
@@ -982,6 +1009,23 @@ mod tests {
             &[],
         );
         assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 2);
+    }
+
+    #[test]
+    fn out_of_range_analytic_inputs_never_pass() {
+        let snap = json!({"name":"a","type":"snap","length_mm":10,"thickness_mm":1,"width_mm":5,"deflection_mm":1,"E_mpa":2000,"lead_angle_deg":80,"friction":0.5,"max_strain":0.05,"max_mate_force_N":10});
+        let report = super::analytic::snap(&snap, &serde_json::Value::Null).expect("snap");
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|line| line.contains("self-locking"))
+        );
+        let pull =
+            json!({"thread_d_mm":3,"pitch_mm":0,"engagement_mm":6,"force_N":100,"shear_mpa":10});
+        assert!(super::analytic::pullout(&pull, &serde_json::Value::Null).is_err());
+        let shaft = json!({"od_mm":1e-200,"torque_Nmm":1,"shear_mpa":10});
+        assert!(super::analytic::shaft(&shaft, &json!({"xy_mpa":43,"z_mpa":36})).is_err());
     }
 
     #[test]

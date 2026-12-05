@@ -16,6 +16,25 @@ pub(super) fn values<const N: usize>(entry: &Value, fields: [&str; N]) -> Result
     Ok(result)
 }
 
+/// Sizes, moduli and pitches: finite and > 0, or the formulas give NaN or a negative stress.
+fn positive<const N: usize>(entry: &Value, fields: [&str; N]) -> Result<[f64; N], String> {
+    let result = values(entry, fields)?;
+    if let Some((key, _)) = fields.iter().zip(result).find(|(_, value)| *value <= 0.0) {
+        return Err(format!("{key} must be > 0"));
+    }
+    Ok(result)
+}
+
+/// A NaN/inf result compares false against every limit, so it must never reach a verdict.
+pub(super) fn finite(results: &[(&str, f64)]) -> Result<(), String> {
+    match results.iter().find(|(_, value)| !value.is_finite()) {
+        Some((name, value)) => Err(format!(
+            "computed {name} is {value}: the inputs are outside the numeric range"
+        )),
+        None => Ok(()),
+    }
+}
+
 pub(super) fn real(entry: &Value, key: &str) -> Option<f64> {
     entry
         .get(key)
@@ -69,7 +88,7 @@ fn allowance_note(given: bool) -> String {
 }
 
 pub(super) fn pullout(entry: &Value, material: &Value) -> Result<CaseReport, String> {
-    let [diameter, pitch, engagement, force] = values(
+    let [diameter, pitch, engagement, force] = positive(
         entry,
         ["thread_d_mm", "pitch_mm", "engagement_mm", "force_N"],
     )?;
@@ -82,6 +101,7 @@ pub(super) fn pullout(entry: &Value, material: &Value) -> Result<CaseReport, Str
         * diameter
         * (1.0 / (2.0 * threads_per_mm) + 0.57735 * (diameter - basic_minor_diameter));
     let tau = force / area;
+    finite(&[("tau", tau)])?;
     let (allow, given) = shear_limit(entry, material, safety)?;
     let mut report = CaseReport::new(format!(
         "tau {tau:.2} MPa (allow {allow:.1}{})",
@@ -94,14 +114,27 @@ pub(super) fn pullout(entry: &Value, material: &Value) -> Result<CaseReport, Str
 }
 
 pub(super) fn press_fit(entry: &Value, material: &Value) -> Result<CaseReport, String> {
-    let [shaft, hub, interference] = values(entry, ["shaft_d_mm", "hub_od_mm", "interference_mm"])?;
-    let [hub_modulus, hub_poisson, shaft_modulus, shaft_poisson] =
-        values(entry, ["hub_E_mpa", "hub_nu", "shaft_E_mpa", "shaft_nu"])?;
+    let [shaft, hub, hub_modulus, shaft_modulus] = positive(
+        entry,
+        ["shaft_d_mm", "hub_od_mm", "hub_E_mpa", "shaft_E_mpa"],
+    )?;
+    let [interference, hub_poisson, shaft_poisson] =
+        values(entry, ["interference_mm", "hub_nu", "shaft_nu"])?;
+    if hub <= shaft || interference < 0.0 {
+        return Err("need hub_od_mm > shaft_d_mm and interference_mm >= 0".into());
+    }
+    if ![hub_poisson, shaft_poisson]
+        .iter()
+        .all(|nu| (0.0..=0.5).contains(nu))
+    {
+        return Err("hub_nu and shaft_nu must be in 0..0.5".into());
+    }
     let safety = number(entry, "safety", 2.0);
     let ratio = (hub.powi(2) + shaft.powi(2)) / (hub.powi(2) - shaft.powi(2));
     let pressure = interference
         / (shaft * ((ratio + hub_poisson) / hub_modulus + (1.0 - shaft_poisson) / shaft_modulus));
     let hoop = pressure * ratio;
+    finite(&[("contact pressure", pressure), ("hoop", hoop)])?;
     let along = along_layers_normal(entry, "axis", [0.0, 0.0, 1.0])?;
     let (field, label, direction) = if along {
         ("xy_mpa", "X-Y", "X-Y")
@@ -121,7 +154,8 @@ pub(super) fn press_fit(entry: &Value, material: &Value) -> Result<CaseReport, S
 pub(super) fn shaft(entry: &Value, material: &Value) -> Result<CaseReport, String> {
     let [outer, torque] = values(entry, ["od_mm", "torque_Nmm"])?;
     let inner = number(entry, "id_mm", 0.0);
-    let moment = number(entry, "moment_Nmm", 0.0);
+    // A negative torque or moment is only a direction: judge the magnitude.
+    let (torque, moment) = (torque.abs(), number(entry, "moment_Nmm", 0.0).abs());
     if !(0.0 <= inner && inner < outer) {
         return Err(format!(
             "id_mm {inner} must be >= 0 and smaller than od_mm {outer}"
@@ -132,6 +166,7 @@ pub(super) fn shaft(entry: &Value, material: &Value) -> Result<CaseReport, Strin
     let tau = 16.0 * torque * outer / polar;
     let sigma = 32.0 * moment * outer / polar;
     let von_mises = (sigma.powi(2) + 3.0 * tau.powi(2)).sqrt();
+    finite(&[("tau", tau), ("sigma", sigma), ("von Mises", von_mises)])?;
     let upright = along_layers_normal(entry, "axis", [0.0, 0.0, 1.0])?;
     let (field, label, direction) = if upright {
         ("z_mpa", "Z", "Z (axis upright: bending crosses layers)")
@@ -167,10 +202,10 @@ pub(super) fn spring(entry: &Value) -> Result<CaseReport, String> {
             "working_length_mm",
         ],
     )?;
-    let valid_coils = wire > 0.0 && mean > wire && active > 0.0 && total >= active;
+    let valid_coils = wire > 0.0 && mean > wire && active > 0.0 && total >= active && modulus > 0.0;
     let valid_travel = free >= installed && installed >= working && working > 0.0;
     if !(valid_coils && valid_travel) {
-        return Err("need wire_d > 0, mean_d > wire_d, total_coils >= active_coils > 0 and free >= installed >= working length > 0".into());
+        return Err("need G_mpa > 0, wire_d > 0, mean_d > wire_d, total_coils >= active_coils > 0 and free >= installed >= working length > 0".into());
     }
     let stiffness = modulus * wire.powi(4) / (8.0 * mean.powi(3) * active);
     let solid = total * wire;
@@ -179,6 +214,11 @@ pub(super) fn spring(entry: &Value) -> Result<CaseReport, String> {
     let ratio = mean / wire;
     let wahl = (4.0 * ratio - 1.0) / (4.0 * ratio - 4.0) + 0.615 / ratio;
     let tau = wahl * 8.0 * working_force * mean / (PI * wire.powi(3));
+    finite(&[
+        ("stiffness", stiffness),
+        ("working force", working_force),
+        ("tau", tau),
+    ])?;
     let limit = real(entry, "max_shear_mpa");
     let limit_text = limit.map_or_else(String::new, |limit| format!(", allow {limit}"));
     let mut report = CaseReport::new(format!(
@@ -215,15 +255,24 @@ pub(super) fn snap(entry: &Value, material: &Value) -> Result<CaseReport, String
         .iter()
         .any(|value| *value <= 0.0)
         || angle.is_some() != friction.is_some()
+        || angle.is_some_and(|angle| !(angle > 0.0 && angle < 90.0))
+        || friction.is_some_and(|mu| mu < 0.0)
     {
-        return Err("length, thickness, width, deflection and E_mpa must be > 0; lead_angle_deg and friction go together".into());
+        return Err("length, thickness, width, deflection and E_mpa must be > 0; lead_angle_deg (0..90) and friction (>= 0) go together".into());
     }
     let strain = 1.5 * deflection * height / length.powi(2);
     let force = width * height.powi(2) * modulus * strain / (6.0 * length);
     let mate = angle.zip(friction).map(|(angle, mu)| {
         let tangent = angle.to_radians().tan();
-        force * (mu + tangent) / (1.0 - mu * tangent)
+        let denominator = 1.0 - mu * tangent;
+        // Self-locking: friction x tan(lead) >= 1, no finite push mates the snap.
+        if denominator > 0.0 {
+            force * (mu + tangent) / denominator
+        } else {
+            f64::INFINITY
+        }
     });
+    finite(&[("strain", strain), ("force", force)])?;
     let upright = along_layers_normal(entry, "beam_axis", [1.0, 0.0, 0.0])?;
     let limit = if let Some(strain) = real(entry, "max_strain").filter(|_| upright) {
         let [xy, z] = values(material, ["xy_mpa", "z_mpa"])?;
@@ -242,7 +291,13 @@ pub(super) fn snap(entry: &Value, material: &Value) -> Result<CaseReport, String
             format!("allow {limit:.4}{label}")
         },
     );
-    let mate_text = mate.map_or_else(String::new, |mate| format!(", mate {mate:.2} N"));
+    let mate_text = mate.map_or_else(String::new, |mate| {
+        if mate.is_finite() {
+            format!(", mate {mate:.2} N")
+        } else {
+            ", mate self-locking".into()
+        }
+    });
     let mut report = CaseReport::new(format!(
         "strain {strain:.4} ({judgment}), force {force:.2} N{mate_text}"
     ));
@@ -251,9 +306,10 @@ pub(super) fn snap(entry: &Value, material: &Value) -> Result<CaseReport, String
         None => report.add(false, "no max_strain: the strain is printed but not judged -- Hint: add the material's allowable strain from its datasheet".into()),
         _ => {}
     }
-    if let Some((mate, maximum)) = mate
-        .zip(real(entry, "max_mate_force_N"))
-        .filter(|(mate, maximum)| mate > maximum)
+    let maximum = real(entry, "max_mate_force_N");
+    if mate.is_some_and(f64::is_infinite) {
+        report.add(maximum.is_some(), "self-locking: friction x tan(lead_angle_deg) >= 1, so no finite mate force pushes the snap on -- Hint: a smaller lead-in angle or a lower-friction surface".into());
+    } else if let Some((mate, maximum)) = mate.zip(maximum).filter(|(mate, maximum)| mate > maximum)
     {
         report.add(true, format!("mate force {mate:.2} N > max_mate_force_N {maximum} -- Hint: a smaller lead-in angle, a longer arm or less undercut"));
     }
