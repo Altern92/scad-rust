@@ -1074,9 +1074,13 @@ pub(crate) fn run_with_assets(
     let mut lines = Vec::new();
     let mut failures = Vec::new();
     let mut degraded = false;
-    let watertight = mesh.topology().is_watertight;
+    let topology = mesh.topology();
+    let watertight = topology.is_watertight;
     if !watertight {
         lines.push(format!("DEGRADED: {} is not watertight -- overhang area is still measured (face-normal based, doesn't need watertightness), but wall-thickness ray-casting on it is unreliable.",stl.display()));
+        degraded = true;
+    } else if !topology.is_winding_consistent {
+        lines.push(format!("DEGRADED: {} has inconsistent face winding -- flipped face normals make the overhang and wall-thickness results unreliable.",stl.display()));
         degraded = true;
     }
     report_build_volume(
@@ -1413,6 +1417,29 @@ mod tests {
         let removed = std::fs::remove_file(&path);
         assert!(removed.is_ok());
         assert!(matches!(degraded.verdict, Verdict::Degraded(_)));
+    }
+
+    // Thingi10K 103081 (closed, 6 misoriented edges) PASSed: flipped faces invert the
+    // face-normal overhang test, so inconsistent winding is not checked (bench/external).
+    #[test]
+    fn inconsistent_winding_is_degraded_not_pass() {
+        let mut mesh = cube([0.0; 3], [10.0; 3], false);
+        mesh.faces[6] = [1, 6, 2]; // one side triangle flipped: closed but not oriented
+
+        let path =
+            std::env::temp_dir().join(format!("printability-winding-{}.stl", std::process::id()));
+        let written = std::fs::File::create(&path)
+            .and_then(|mut file| scad_mesh::write_stl(&mut file, &mesh));
+        assert!(written.is_ok());
+        let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05);
+        let removed = std::fs::remove_file(&path);
+        assert!(removed.is_ok());
+        assert!(
+            matches!(result.verdict, Verdict::Degraded(_)),
+            "{:?} {:?}",
+            result.verdict,
+            result.lines
+        );
     }
 
     fn cube(lo: [f64; 3], hi: [f64; 3], reverse: bool) -> Mesh {
