@@ -1010,11 +1010,36 @@ impl Validation<'_> {
                 Status::Inconclusive,
             );
         }
-        let relations = check_relations::run_positioned(
+        let mut relations = check_relations::run_positioned(
             project,
             &project.join("relations.json"),
             Some(&positioned),
         );
+        let coaxial = check_relations::run_coaxial_positioned(project, Some(&positioned));
+        relations.lines.extend(coaxial.lines);
+        if matches!(coaxial.verdict, Verdict::Fail) {
+            relations.verdict = Verdict::Fail;
+        } else if matches!(coaxial.verdict, Verdict::Usage(_)) {
+            relations.verdict = coaxial.verdict;
+        }
+        let mut records = relations
+            .json
+            .as_ref()
+            .and_then(|json| json.get("records"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        records.extend(
+            coaxial
+                .json
+                .as_ref()
+                .and_then(|json| json.get("records"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
+        relations.json = Some(json!({"records": records}));
         self.check("relations", relations, Status::Inconclusive);
     }
 

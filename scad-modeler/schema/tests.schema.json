@@ -36,7 +36,7 @@
           "not": {"required": ["id", "parts"]},
           "properties": {
             "check": {"type": "string", "minLength": 1},
-            "id": {"type": "string", "minLength": 1},
+            "id": {"type": "string", "minLength": 1, "description": "Exact joint or scenario ID; coaxial requirements select the joints.json contacts[a|b] record here."},
             "parts": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string", "minLength": 1}}
           }
         }

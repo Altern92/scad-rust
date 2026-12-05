@@ -2008,7 +2008,7 @@ mod tests {
         }
         let mut plate = cuboid([0.0, 0.0, 10.0], [101.05, 200.0, 13.0]);
         let step = cuboid([101.1, 0.0, 10.5], [200.0, 200.0, 13.0]);
-        let base = plate.vertices.len() as u32;
+        let base = u32::try_from(plate.vertices.len()).expect("fixture mesh fits STL indices");
         plate.vertices.extend(step.vertices);
         plate
             .faces

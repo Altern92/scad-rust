@@ -513,6 +513,26 @@ fn inventory(project: &Path) -> Result<InventoryResult, String> {
                 get(c, "derivation").and_then(Value::as_str).unwrap_or(""),
             );
         }
+        if let Some(coaxial) = get(c, "coaxial") {
+            let key = crate::model::contact_key(rows(c, "pair"));
+            for (field, direction) in [("angle_tol_deg", "max"), ("offset_tol_mm", "max")] {
+                put(
+                    &mut out.limits,
+                    &mut out.questions,
+                    format!("{key}.coaxial.{field}"),
+                    get(coaxial, field),
+                    None,
+                    direction,
+                    "",
+                );
+            }
+            put_eq(
+                &mut out.limits,
+                format!("{key}.coaxial.axis"),
+                get(coaxial, "axis"),
+                None,
+            );
+        }
     }
     let attachments = load(project, "attachments.json")?.unwrap_or(Value::Null);
     for c in rows(&attachments, "attachments") {
@@ -989,6 +1009,28 @@ mod tests {
                 .lines
                 .iter()
                 .any(|line| line.contains("loosened") && line.contains("max_gap"))
+        );
+    }
+
+    #[test]
+    fn loosening_a_coaxial_tolerance_fails_the_protected_limits_gate() {
+        let p = seeded("coaxial");
+        let joints = p.path().join("joints.json");
+        fs::write(&joints, r#"{"contacts":[{"pair":["bore","pin"],"coaxial":{"axis":[0,0,1],"angle_tol_deg":0.5,"offset_tol_mm":0.1}}]}"#).unwrap();
+        assert_eq!(
+            approve(p.path(), "user approved coaxial limits").verdict,
+            Verdict::Pass
+        );
+        let edited = fs::read_to_string(&joints).unwrap().replace("0.1", "0.8");
+        fs::write(joints, edited).unwrap();
+        let result = check(p.path(), false);
+        assert_eq!(result.verdict, Verdict::Fail);
+        assert!(
+            result
+                .lines
+                .iter()
+                .any(|line| line.contains("coaxial.offset_tol_mm") && line.contains("loosened")),
+            "{result:?}"
         );
     }
 

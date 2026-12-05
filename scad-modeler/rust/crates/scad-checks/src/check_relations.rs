@@ -1,4 +1,5 @@
 use scad_core::model::{Model, ResolveError};
+use scad_core::record::{EvidenceClass, Judged, Record};
 use scad_core::units::{Angle, Length};
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
@@ -764,6 +765,118 @@ pub(crate) fn run_positioned(
     )
 }
 
+/// Evaluate coaxial checks declared on joints. The tolerances are joint limits (and therefore
+/// protected by check-limits), while scad_tests.json only selects the resulting joint record.
+pub(crate) fn run_coaxial_positioned(project: &Path, paths: Option<&[PathBuf]>) -> Outcome {
+    let joints_path = project.join("joints.json");
+    if !joints_path.is_file() {
+        return Outcome::new(Verdict::NotApplicable("none".into()), Vec::new());
+    }
+    let text = match fs::read_to_string(&joints_path) {
+        Ok(text) => text,
+        Err(error) => return usage(format!("ERROR: {}: {error}", joints_path.display())),
+    };
+    let root: Value = match serde_json::from_str(&text) {
+        Ok(root) => root,
+        Err(error) => return usage(format!("ERROR: {}: {error}", joints_path.display())),
+    };
+    let contacts = root
+        .get("contacts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let contacts: Vec<_> = contacts
+        .into_iter()
+        .filter(|joint| joint.get("coaxial").is_some())
+        .collect();
+    if contacts.is_empty() {
+        return Outcome::new(Verdict::NotApplicable("none".into()), Vec::new());
+    }
+    let model = crate::model::instances(project, paths);
+    let pos = project.join("build").join("positioned");
+    let pos = paths.is_none().then_some(pos.as_path());
+    let mut cache = HashMap::new();
+    let mut records = Vec::new();
+    let mut lines = Vec::new();
+    let mut failures = 0;
+    let mut checked = 0;
+    for joint in contacts {
+        let pair = joint
+            .get("pair")
+            .and_then(Value::as_array)
+            .filter(|p| p.len() == 2);
+        let id = pair.map_or_else(
+            || "joints.json contacts[|]".into(),
+            |pair| crate::model::contact_key(pair),
+        );
+        let mut record = Record::new(
+            id,
+            "relations",
+            env!("CARGO_PKG_VERSION"),
+            Judged::NotApplicable,
+            EvidenceClass::Unknown,
+        );
+        let cfg = &joint["coaxial"];
+        let Some(pair) = pair else {
+            lines.push("NOT CHECKED coaxial joint: pair must name two parts".into());
+            records.extend(record.to_value().ok());
+            continue;
+        };
+        let names = [
+            pair[0].as_str().unwrap_or(""),
+            pair[1].as_str().unwrap_or(""),
+        ];
+        let (Some(axis), Some(angle_tol), Some(offset_tol)) = (
+            cfg.get("axis"),
+            cfg.get("angle_tol_deg"),
+            cfg.get("offset_tol_mm"),
+        ) else {
+            lines.push(format!(
+                "NOT CHECKED coaxial {} ~ {}: missing axis or tolerance",
+                names[0], names[1]
+            ));
+            records.extend(record.to_value().ok());
+            continue;
+        };
+        let mut relation = serde_json::json!({
+            "type": "coaxial", "parts": names, "axis": axis,
+            "angle_deg": angle_tol, "offset_mm": offset_tol
+        });
+        if let Some(near) = cfg.get("near") {
+            relation["near"] = near.clone();
+        }
+        match check(&relation, &mut cache, &model, pos) {
+            Ok((tag, head, detail)) => {
+                let failed = !detail.is_empty();
+                checked += 1;
+                failures += usize::from(failed);
+                record.verdict = if failed { Judged::Fail } else { Judged::Pass };
+                record.evidence_class = EvidenceClass::Measured;
+                lines.push(format!(
+                    "{} {tag}: {head}",
+                    if failed { "FAIL" } else { "PASS" }
+                ));
+                lines.extend(detail.into_iter().map(|message| format!("  {message}")));
+            }
+            Err(error) => lines.push(format!(
+                "NOT CHECKED coaxial {} ~ {}: {error}",
+                names[0], names[1]
+            )),
+        }
+        records.extend(record.to_value().ok());
+    }
+    let verdict = if failures > 0 {
+        Verdict::Fail
+    } else if checked == 0 {
+        Verdict::NotApplicable("coaxial data missing".into())
+    } else {
+        Verdict::Pass
+    };
+    let mut outcome = Outcome::new(verdict, lines);
+    outcome.json = Some(serde_json::json!({"records": records}));
+    outcome
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -807,6 +920,101 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut file = fs::File::create(path).unwrap();
         scad_mesh::write_stl(&mut file, &mesh).unwrap();
+    }
+
+    fn cylinder(path: &Path, x_offset: f64) {
+        let n = 32_u32;
+        let mut vertices = Vec::new();
+        for z in [0.0, 10.0] {
+            for i in 0..n {
+                let angle = std::f64::consts::TAU * f64::from(i) / f64::from(n);
+                vertices.push([x_offset + angle.cos() * 5.0, angle.sin() * 5.0, z]);
+            }
+        }
+        let mut faces = Vec::new();
+        for i in 0..n {
+            let j = (i + 1) % n;
+            faces.push([i, j, n + j]);
+            faces.push([i, n + j, n + i]);
+        }
+        let mesh = Mesh { vertices, faces };
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = fs::File::create(path).unwrap();
+        scad_mesh::write_stl(&mut file, &mesh).unwrap();
+    }
+
+    fn coaxial_case(offset: f64, axis: Option<Value>) -> Outcome {
+        let root =
+            Temp(std::env::temp_dir().join(format!("scad-coaxial-{}", scad_core::unique_suffix())));
+        fs::create_dir_all(&root.0).unwrap();
+        let mut coaxial = serde_json::json!({"angle_tol_deg": 0.5, "offset_tol_mm": 0.1});
+        if let Some(axis) = axis {
+            coaxial["axis"] = axis;
+        }
+        fs::write(
+            root.0.join("joints.json"),
+            serde_json::json!({"contacts":[{"pair":["bore","pin"],"coaxial":coaxial}]}).to_string(),
+        )
+        .unwrap();
+        let paths = vec![root.0.join("bore.stl"), root.0.join("pin.stl")];
+        cylinder(&paths[0], 0.0);
+        cylinder(&paths[1], offset);
+        run_coaxial_positioned(&root.0, Some(&paths))
+    }
+
+    #[test]
+    fn joint_coaxial_record_passes_within_locked_tolerance() {
+        let outcome = coaxial_case(0.05, Some(serde_json::json!([0, 0, 1])));
+        assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+        let records = outcome.json.unwrap()["records"].as_array().unwrap().clone();
+        assert_eq!(records[0]["id"], "joints.json contacts[bore|pin]");
+        assert_eq!(records[0]["verdict"], "PASS");
+    }
+
+    #[test]
+    fn joint_coaxial_record_fails_when_offset_exceeds_tolerance() {
+        let outcome = coaxial_case(0.3, Some(serde_json::json!([0, 0, 1])));
+        assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.contains("bore ~ pin") && line.contains("0.300 mm")),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn joint_coaxial_missing_axis_is_not_checked() {
+        let outcome = coaxial_case(0.0, None);
+        assert!(
+            matches!(outcome.verdict, Verdict::NotApplicable(_)),
+            "{outcome:?}"
+        );
+        let records = outcome.json.unwrap()["records"].as_array().unwrap().clone();
+        assert_eq!(records[0]["verdict"], "NOT_APPLICABLE");
+    }
+
+    #[test]
+    fn joint_coaxial_missing_limit_is_not_checked() {
+        let root =
+            Temp(std::env::temp_dir().join(format!("scad-coaxial-{}", scad_core::unique_suffix())));
+        fs::create_dir_all(&root.0).unwrap();
+        fs::write(
+            root.0.join("joints.json"),
+            r#"{"contacts":[{"pair":["bore","pin"],"coaxial":{"axis":[0,0,1],"angle_tol_deg":0.5}}]}"#,
+        )
+        .unwrap();
+        let paths = vec![root.0.join("bore.stl"), root.0.join("pin.stl")];
+        cylinder(&paths[0], 0.0);
+        cylinder(&paths[1], 0.0);
+        let outcome = run_coaxial_positioned(&root.0, Some(&paths));
+        assert!(
+            matches!(outcome.verdict, Verdict::NotApplicable(_)),
+            "{outcome:?}"
+        );
+        let records = outcome.json.unwrap()["records"].as_array().unwrap().clone();
+        assert_eq!(records[0]["verdict"], "NOT_APPLICABLE");
     }
 
     /// A project with relations.json declaring `parts` parallel, and these positioned STLs
