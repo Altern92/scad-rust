@@ -1,5 +1,6 @@
 pub mod frame;
 pub mod markers;
+pub mod model;
 pub mod num;
 pub mod tessellation;
 pub mod units;
