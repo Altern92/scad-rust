@@ -96,6 +96,9 @@ INCONCLUSIVE, never as PASS.
   transforms → materials and properties → PMI read → semantic GD&T checks → B-rep export. Export: a smooth B-rep only
   when the source is a B-rep (OCCT); geometry from OpenSCAD meshes is exported faceted with its declared deviation,
   never presented as exact.
+- **Spike before writing our own feature recognizer:** `quiddity` (Rust, Apache-2.0, B-rep feature recognition and
+  revision matching from STEP; 0.7.1-rc.1 on crates.io, 2026-12-04). Timebox 2–3 days: 20–50 of our STEP models plus
+  NIST models, false positive/negative table, values and speed. Use it as an independent oracle or drop it.
 - **GD&T checks** on the PMI read above; **NIST test models** as a benchmark.
 - **Thermal** adapters (expansion, gap change in use) — through an external solver, with benchmarks.
 
