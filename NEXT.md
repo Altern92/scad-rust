@@ -199,7 +199,9 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   introduced checker by checker while P65 touches them; mm and N stay the stored units. Points carry their frame
   (part-local vs assembly/world, with an explicit transform) so a local coordinate cannot be compared with a world one.
   Inner geometry and solver loops keep plain `f64`.
-- [ ] `[F]` **Project tests** — `scad-check test <file>`: a small declarative file in which a human or agent composes the
+- [ ] `[F]` **Project tests** (PR #35: `scad_tests.json` + `schema/tests.schema.json`, `scad-check test`; selectors point at
+  existing check records — whole check, joint ID or part pair; coaxial, motion range and parameter-effect direction are
+  still open and count as UNVERIFIED) — `scad-check test <file>`: a small declarative file in which a human or agent composes the
   existing checks for one project (`min_clearance` between named bodies, `coaxial`, motion range, max deflection,
   expected direction of a parameter's effect), each with a requirement ID. Each requirement says what is required, when
   it applies, which features it selects and any documented exception (the Requirement–Applicability–Selection–Exception
@@ -232,11 +234,11 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   requirement source); two results count as independent evidence only if they share none of these.
   Geometry that was repaired or healed on import is a new artifact with its own hash, never the original: a PASS that
   needed repair is INCONCLUSIVE unless the profile allows that repair class with a measured maximum deviation.
-- [ ] `[F]` **Requirement coverage matrix** — `scad-check coverage`: each requirement → the checks that ran on it → verdict.
+- [x] `[F]` **Requirement coverage matrix** (PR #35; records read from the signed receipt, all-PASS prints `PROPOSED_COMPLETE`) — `scad-check coverage`: each requirement → the checks that ran on it → verdict.
   A requirement with no check is listed as unverified, and the overall result can never be PASS while one is.
-- [ ] `[F]` **P76 Approval status** — checksum state and human approval shown apart; a changed spec, geometry hash or
+- [x] `[F]` **P76 Approval status** (PR #35: `scad-check approval status|approve`, `requirements.lock`, stop hook checks it) — checksum state and human approval shown apart; a changed spec, geometry hash or
   checker version voids approval.
-- [ ] `[F]` **Release gate** — `scad-check release-gate --profile <name>`: fail-closed (any FAIL, INCONCLUSIVE, not checked
+- [x] `[F]` **Release gate** (PR #35; only it prints `RELEASE_STATUS: COMPLETE`) — `scad-check release-gate --profile <name>`: fail-closed (any FAIL, INCONCLUSIVE, not checked
   or unapproved required item blocks). The agent `stop_gate` hook stays fail-open; the two are documented apart.
   Note in the docs: HMAC receipts are not independent proof while the agent runs with the same OS rights as the
   checker; independent proof is the sandboxed validator (v1.2). An agent can only report `PROPOSED_COMPLETE`;
