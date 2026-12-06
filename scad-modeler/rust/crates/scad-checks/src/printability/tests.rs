@@ -43,8 +43,9 @@ fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
         vec!["4 face samples".into()],
     );
     let mut records = Vec::<Value>::new();
-    super::append_record(&mut records, &pass);
-    super::append_record(&mut records, &fail);
+    let mut untraceable = Vec::new();
+    super::append_record(&mut records, &mut untraceable, &pass);
+    super::append_record(&mut records, &mut untraceable, &fail);
     assert_eq!(records[0]["verdict"], "PASS");
     assert_eq!(records[0]["evidence_class"], "SAMPLED");
     assert_eq!(records[0]["checker_version"], env!("CARGO_PKG_VERSION"));
@@ -72,10 +73,112 @@ fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
         sha256: None,
         repaired: false,
     });
-    super::append_record(&mut records, &missing);
-    assert_eq!(records[2]["verdict"], "INCONCLUSIVE");
-    assert!(records[2]["derived_from"]["geometry"][0]["sha256"].is_null());
+    super::append_record(&mut records, &mut untraceable, &missing);
+    assert_eq!(records.len(), 2);
+    assert_eq!(untraceable.len(), 1);
+    assert!(untraceable[0].contains("not traceable"));
     let _ = std::fs::remove_file(stl);
+}
+
+fn run_with_unreadable_stl(mesh: &Mesh, bed: Option<[f64; 3]>) -> scad_core::Outcome {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+
+    let path = std::env::temp_dir().join(format!(
+        "printability-untraceable-{}-{}-{}.stl",
+        std::process::id(),
+        bed.is_some(),
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written =
+        std::fs::File::create(&path).and_then(|mut file| scad_mesh::write_stl(&mut file, mesh));
+    assert!(written.is_ok());
+    let mut assets = crate::mesh_assets::MeshAssets::default();
+    assert!(assets.load(&path).is_ok());
+    // Keep the loaded mesh available while making record::push's real hash input unreadable.
+    assert!(std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).is_ok());
+    assert!(crate::validate::hash(&path).is_none());
+
+    let result = super::run_with_assets(
+        &path,
+        [0.0, 0.0, 1.0],
+        45.0,
+        0.4,
+        None,
+        1500,
+        0.05,
+        super::PrintabilityOptions {
+            bed,
+            ..Default::default()
+        },
+        Some(&assets),
+    );
+
+    assert!(std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).is_ok());
+    assert!(std::fs::remove_file(path).is_ok());
+    result
+}
+
+#[test]
+fn printability_traceability_controls_pass_verdict_and_records() {
+    let result = run_with_unreadable_stl(&cube([0.0; 3], [10.0; 3], false), None);
+
+    assert_eq!(
+        result.verdict,
+        Verdict::Inconclusive("printability-untraceable".into())
+    );
+    let records = result.json.unwrap()["records"].as_array().unwrap().clone();
+    assert!(!records.iter().any(|record| record["verdict"] == "PASS"));
+    assert!(
+        result
+            .lines
+            .iter()
+            .any(|line| line.contains("not traceable"))
+    );
+
+    let path = std::env::temp_dir().join(format!("printability-hashed-{}.stl", std::process::id()));
+    let mesh = cube([0.0; 3], [10.0; 3], false);
+    let written =
+        std::fs::File::create(&path).and_then(|mut file| scad_mesh::write_stl(&mut file, &mesh));
+    assert!(written.is_ok());
+
+    let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05);
+
+    assert_eq!(result.verdict, Verdict::Pass);
+    let records = result.json.unwrap()["records"].as_array().unwrap().clone();
+    assert!(!records.is_empty());
+    assert!(
+        records
+            .iter()
+            .all(|record| record["evidence_class"] == "SAMPLED")
+    );
+    assert!(records.iter().all(|record| record["verdict"] == "PASS"));
+    assert!(records.iter().all(|record| {
+        record["derived_from"]["geometry"][0]["sha256"]
+            .as_str()
+            .is_some_and(|sha256| sha256.len() == 64)
+    }));
+    assert!(std::fs::remove_file(path).is_ok());
+}
+
+#[test]
+fn untraceable_data_does_not_hide_a_printability_failure() {
+    let result = run_with_unreadable_stl(&cube([0.0; 3], [10.0, 10.0, 0.5], false), None);
+
+    assert_eq!(result.verdict, Verdict::Fail, "{:?}", result.lines);
+    assert!(
+        result.lines.iter().any(|line| line.contains("THIN WALL")),
+        "{:?}",
+        result.lines
+    );
+    let records = result.json.unwrap()["records"].as_array().unwrap().clone();
+    assert_eq!(records.len(), 1);
+    assert!(records.iter().any(|record| {
+        record["verdict"] == "FAIL" && record["derived_from"]["geometry"][0]["sha256"].is_null()
+    }));
+    assert!(records.iter().all(|record| record["verdict"] != "PASS"));
 }
 
 #[test]
