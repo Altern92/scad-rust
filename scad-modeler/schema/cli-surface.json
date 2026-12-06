@@ -50,7 +50,7 @@
     },
     "validate": {
       "flags": {
-        "project-dir": false,
+        "project-dir": true,
         "all": false,
         "help": false
       },
@@ -63,8 +63,8 @@
     },
     "check-behavior": {
       "flags": {
-        "project-dir": false,
-        "behavior": false,
+        "project-dir": true,
+        "behavior": true,
         "help": false
       },
       "exit_map": {
@@ -76,8 +76,8 @@
     },
     "check-fasteners": {
       "flags": {
-        "project-dir": false,
-        "fasteners": false,
+        "project-dir": true,
+        "fasteners": true,
         "help": false
       },
       "exit_map": {
@@ -89,9 +89,9 @@
     },
     "motion-sweep": {
       "flags": {
-        "joints": false,
-        "step-deg": false,
-        "json": false,
+        "joints": true,
+        "step-deg": true,
+        "json": true,
         "help": false
       },
       "exit_map": {
@@ -103,8 +103,8 @@
     },
     "bore-candidates": {
       "flags": {
-        "scad": false,
-        "part": false,
+        "scad": true,
+        "part": true,
         "help": false
       },
       "exit_map": {
@@ -116,8 +116,8 @@
     },
     "env-gate": {
       "flags": {
-        "project-dir": false,
-        "openscad": false,
+        "project-dir": true,
+        "openscad": true,
         "write-lock": false,
         "libs-json": false,
         "help": false
@@ -131,7 +131,7 @@
     },
     "check-intake": {
       "flags": {
-        "manifest": false,
+        "manifest": true,
         "help": false
       },
       "exit_map": {
@@ -143,7 +143,7 @@
     },
     "check-assumptions": {
       "flags": {
-        "calc": false,
+        "calc": true,
         "help": false
       },
       "exit_map": {
@@ -155,8 +155,8 @@
     },
     "check-rules": {
       "flags": {
-        "project-dir": false,
-        "manifest": false,
+        "project-dir": true,
+        "manifest": true,
         "help": false
       },
       "exit_map": {
@@ -168,8 +168,8 @@
     },
     "check-scad-lint": {
       "flags": {
-        "project-dir": false,
-        "scad": false,
+        "project-dir": true,
+        "scad": true,
         "help": false
       },
       "exit_map": {
@@ -181,8 +181,8 @@
     },
     "check-joint-graph": {
       "flags": {
-        "project-dir": false,
-        "geometry": false,
+        "project-dir": true,
+        "geometry": true,
         "help": false
       },
       "exit_map": {
@@ -194,7 +194,7 @@
     },
     "check-service-envelope": {
       "flags": {
-        "envelope": false,
+        "envelope": true,
         "help": false
       },
       "exit_map": {
@@ -226,7 +226,7 @@
     },
     "mcp": {
       "flags": {
-        "root": false,
+        "root": true,
         "help": false
       },
       "exit_map": {
@@ -238,8 +238,8 @@
     },
     "check-topology": {
       "flags": {
-        "stl": false,
-        "scad": false,
+        "stl": true,
+        "scad": true,
         "help": false
       },
       "exit_map": {
@@ -251,8 +251,8 @@
     },
     "check-connectivity": {
       "flags": {
-        "stl": false,
-        "scad": false,
+        "stl": true,
+        "scad": true,
         "help": false
       },
       "exit_map": {
@@ -264,8 +264,8 @@
     },
     "check-proportions": {
       "flags": {
-        "scad": false,
-        "stl": false,
+        "scad": true,
+        "stl": true,
         "help": false
       },
       "exit_map": {
@@ -277,8 +277,8 @@
     },
     "check-sensitivity": {
       "flags": {
-        "scad": false,
-        "stl": false,
+        "scad": true,
+        "stl": true,
         "help": false
       },
       "exit_map": {
@@ -290,9 +290,9 @@
     },
     "check-features": {
       "flags": {
-        "stl": false,
-        "scad": false,
-        "tol": false,
+        "stl": true,
+        "scad": true,
+        "tol": true,
         "help": false
       },
       "exit_map": {
@@ -304,8 +304,8 @@
     },
     "check-silhouette": {
       "flags": {
-        "scad": false,
-        "stl": false,
+        "scad": true,
+        "stl": true,
         "help": false
       },
       "exit_map": {
@@ -317,7 +317,7 @@
     },
     "check-attachment": {
       "flags": {
-        "attachments": false,
+        "attachments": true,
         "help": false
       },
       "exit_map": {
@@ -329,8 +329,8 @@
     },
     "check-subfeature-overlap": {
       "flags": {
-        "max-overlap-mm3": false,
-        "exempt": false,
+        "max-overlap-mm3": true,
+        "exempt": true,
         "help": false
       },
       "exit_map": {
@@ -342,9 +342,9 @@
     },
     "check-strength": {
       "flags": {
-        "project-dir": false,
-        "fasteners": false,
-        "loads": false,
+        "project-dir": true,
+        "fasteners": true,
+        "loads": true,
         "help": false
       },
       "exit_map": {
@@ -356,11 +356,11 @@
     },
     "check-collisions": {
       "flags": {
-        "min-clearance": false,
-        "expected-contacts": false,
+        "min-clearance": true,
+        "expected-contacts": true,
         "strict": false,
-        "touch-tolerance": false,
-        "near-miss-tolerance": false,
+        "touch-tolerance": true,
+        "near-miss-tolerance": true,
         "help": false
       },
       "exit_map": {
@@ -372,8 +372,8 @@
     },
     "check-relations": {
       "flags": {
-        "project-dir": false,
-        "relations": false,
+        "project-dir": true,
+        "relations": true,
         "help": false
       },
       "exit_map": {
@@ -385,13 +385,13 @@
     },
     "check-fits": {
       "flags": {
-        "project-dir": false,
-        "positioned": false,
-        "joints": false,
-        "tol": false,
-        "meas-tol": false,
-        "near": false,
-        "min-area": false,
+        "project-dir": true,
+        "positioned": true,
+        "joints": true,
+        "tol": true,
+        "meas-tol": true,
+        "near": true,
+        "min-area": true,
         "strict": false,
         "help": false
       },
@@ -404,11 +404,11 @@
     },
     "check-assembly-sequence": {
       "flags": {
-        "project-dir": false,
-        "positioned": false,
-        "exceptions": false,
-        "clearance": false,
-        "time-budget": false,
+        "project-dir": true,
+        "positioned": true,
+        "exceptions": true,
+        "clearance": true,
+        "time-budget": true,
         "help": false
       },
       "exit_map": {
@@ -420,8 +420,8 @@
     },
     "check-metal-strength": {
       "flags": {
-        "project-dir": false,
-        "loads": false,
+        "project-dir": true,
+        "loads": true,
         "help": false
       },
       "exit_map": {
@@ -433,9 +433,9 @@
     },
     "check-metal-dfm": {
       "flags": {
-        "project-dir": false,
-        "dfm": false,
-        "build-dir": false,
+        "project-dir": true,
+        "dfm": true,
+        "build-dir": true,
         "help": false
       },
       "exit_map": {
@@ -447,15 +447,15 @@
     },
     "check-drawing": {
       "flags": {
-        "project-dir": false,
-        "drawing": false,
-        "build-dir": false,
-        "part": false,
+        "project-dir": true,
+        "drawing": true,
+        "build-dir": true,
+        "part": true,
         "all": false,
         "bom": false,
         "third-angle": false,
         "check-only": false,
-        "tol": false,
+        "tol": true,
         "help": false
       },
       "exit_map": {
@@ -467,9 +467,9 @@
     },
     "emit-part": {
       "flags": {
-        "output": false,
+        "output": true,
         "check": false,
-        "kit-root": false,
+        "kit-root": true,
         "help": false
       },
       "exit_map": {
@@ -481,9 +481,9 @@
     },
     "check-dynamics": {
       "flags": {
-        "project-dir": false,
-        "build-dir": false,
-        "dynamics": false,
+        "project-dir": true,
+        "build-dir": true,
+        "dynamics": true,
         "help": false
       },
       "exit_map": {
@@ -495,9 +495,9 @@
     },
     "check-fea": {
       "flags": {
-        "project-dir": false,
-        "build-dir": false,
-        "fea": false,
+        "project-dir": true,
+        "build-dir": true,
+        "fea": true,
         "help": false
       },
       "exit_map": {
@@ -509,8 +509,8 @@
     },
     "check-step": {
       "flags": {
-        "step": false,
-        "stl": false,
+        "step": true,
+        "stl": true,
         "help": false
       },
       "exit_map": {
@@ -522,8 +522,8 @@
     },
     "import-step": {
       "flags": {
-        "step": false,
-        "output": false,
+        "step": true,
+        "output": true,
         "help": false
       },
       "exit_map": {
@@ -535,9 +535,9 @@
     },
     "export-step": {
       "flags": {
-        "output": false,
-        "stl": false,
-        "box-mm": false,
+        "output": true,
+        "stl": true,
+        "box-mm": true,
         "help": false
       },
       "exit_map": {
@@ -549,18 +549,18 @@
     },
     "check-printability": {
       "flags": {
-        "stl": false,
-        "build-axis": false,
-        "bed": false,
-        "layer": false,
-        "overhang-deg": false,
-        "nozzle-d": false,
-        "min-wall": false,
-        "wall-samples": false,
-        "baseplate-eps": false,
-        "process": false,
-        "inplace-gap": false,
-        "max-thick": false,
+        "stl": true,
+        "build-axis": true,
+        "bed": true,
+        "layer": true,
+        "overhang-deg": true,
+        "nozzle-d": true,
+        "min-wall": true,
+        "wall-samples": true,
+        "baseplate-eps": true,
+        "process": true,
+        "inplace-gap": true,
+        "max-thick": true,
         "help": false
       },
       "exit_map": {
@@ -572,9 +572,9 @@
     },
     "slicer-oracle": {
       "flags": {
-        "machine": false,
-        "process": false,
-        "filament": false,
+        "machine": true,
+        "process": true,
+        "filament": true,
         "help": false
       },
       "exit_map": null
@@ -603,14 +603,14 @@
     },
     "check-dimensions": {
       "flags": {
-        "stl": false,
-        "scad": false,
-        "fn": false,
-        "fa": false,
-        "fs": false,
-        "abs-tol": false,
-        "rel-tol": false,
-        "floor": false,
+        "stl": true,
+        "scad": true,
+        "fn": true,
+        "fa": true,
+        "fs": true,
+        "abs-tol": true,
+        "rel-tol": true,
+        "floor": true,
         "help": false
       },
       "exit_map": {
@@ -622,8 +622,8 @@
     },
     "check-limits": {
       "flags": {
-        "quote": false,
-        "project-dir": false,
+        "quote": true,
+        "project-dir": true,
         "brief": false,
         "help": false
       },
@@ -636,8 +636,8 @@
     },
     "check-margin-provenance": {
       "flags": {
-        "scad": false,
-        "parts-dir": false,
+        "scad": true,
+        "parts-dir": true,
         "help": false
       },
       "exit_map": {
@@ -649,8 +649,8 @@
     },
     "acceptance": {
       "flags": {
-        "quote": false,
-        "project-dir": false,
+        "quote": true,
+        "project-dir": true,
         "help": false
       },
       "exit_map": {
@@ -662,7 +662,7 @@
     },
     "coverage": {
       "flags": {
-        "project-dir": false,
+        "project-dir": true,
         "help": false
       },
       "exit_map": {
@@ -674,7 +674,7 @@
     },
     "test": {
       "flags": {
-        "project-dir": false,
+        "project-dir": true,
         "help": false
       },
       "exit_map": {
@@ -686,8 +686,8 @@
     },
     "approval": {
       "flags": {
-        "quote": false,
-        "project-dir": false,
+        "quote": true,
+        "project-dir": true,
         "help": false
       },
       "exit_map": {
@@ -699,8 +699,8 @@
     },
     "release-gate": {
       "flags": {
-        "profile": false,
-        "project-dir": false,
+        "profile": true,
+        "project-dir": true,
         "help": false
       },
       "exit_map": {
@@ -712,7 +712,7 @@
     },
     "check-bore-reachability": {
       "flags": {
-        "bores": false,
+        "bores": true,
         "help": false
       },
       "exit_map": {
@@ -724,12 +724,12 @@
     },
     "check-dependencies": {
       "flags": {
-        "scad": false,
+        "scad": true,
         "all": false,
-        "change": false,
-        "parts-dir": false,
-        "joints": false,
-        "bores": false,
+        "change": true,
+        "parts-dir": true,
+        "joints": true,
+        "bores": true,
         "help": false
       },
       "exit_map": {
@@ -741,7 +741,7 @@
     },
     "check-param-context": {
       "flags": {
-        "project-dir": false,
+        "project-dir": true,
         "help": false
       },
       "exit_map": {
@@ -762,8 +762,8 @@
     },
     "check-stackup": {
       "flags": {
-        "project-dir": false,
-        "stackup": false,
+        "project-dir": true,
+        "stackup": true,
         "help": false
       },
       "exit_map": {

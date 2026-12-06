@@ -66,8 +66,11 @@ fn surface() -> Value {
                     .next()
                     .unwrap()
                     .trim_start_matches("--");
-                let tail = line.split_once(long).map_or("", |(_, tail)| tail);
-                let takes_value = tail.split_whitespace().any(|token| token.starts_with('<'));
+                // clap prints `--flag <VALUE>  [default: ..]`: the value token follows the flag.
+                let takes_value = long
+                    .split_whitespace()
+                    .nth(1)
+                    .is_some_and(|token| token.starts_with('<'));
                 flags.insert(flag.to_owned(), json!(takes_value));
             }
         }
@@ -164,6 +167,14 @@ fn snapshot_comparison_identifies_breaking_and_additive_changes() {
     let mut changed_exit = snapshot.clone();
     changed_exit["commands"]["doctor"]["exit_map"]["fail"] = json!(9);
     assert_eq!(compare(&changed_exit, &snapshot).unwrap_err(), BREAKING);
+    assert_eq!(
+        snapshot["commands"]["validate"]["flags"]["project-dir"],
+        json!(true),
+        "value-taking flags must be recorded as such"
+    );
+    let mut value_to_switch = snapshot.clone();
+    value_to_switch["commands"]["validate"]["flags"]["project-dir"] = json!(false);
+    assert_eq!(compare(&value_to_switch, &snapshot).unwrap_err(), BREAKING);
     let mut additive = snapshot.clone();
     additive["commands"]["new-command"] = json!({"flags":{},"exit_map":null});
     assert_eq!(compare(&additive, &snapshot).unwrap_err(), ADDITIVE);
