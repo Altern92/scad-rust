@@ -291,9 +291,9 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   10 Bash, 166 s; the earlier "37 commands / 17 min" had no source), then a short
   `SKILL.md` router with a reading budget and a CI test that every command it names exists in `scad-check --help`.
 
-## 6. v1.3 — mechanisms and undeclared defects (scope in `VISION.md`)
+## 6. Carried over (v1.3.0 released 2026-12-06; open items below belong to v1.4, scope in `VISION.md`)
 
-- [ ] `[I]` **Incremental validation step 2: skip unchanged checks** (moved from v1.2, 2026-12-06) — validate computes
+- [ ] `[I]` **Incremental validation step 2: skip unchanged checks** (moved from v1.2, then to v1.4, 2026-12-06; the render cache part landed in v1.3, #110) — validate computes
   every check eagerly with shared mutable state (21 call sites), so skipping needs a runner refactor. Measured value today
   is low: `examples/gear_reduction` full validate takes 4.6–4.9 s on the Mac mini, dominated by renders, and the render
   cache is off for every BOSL2 project: cache keys resolve `include <...>` only next to the including file, and even
@@ -301,9 +301,9 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   uncacheable. Do it together with a render-cache policy for pinned libraries (hash the resolved library files; decide
   whether calls inside library code that the model never reaches may stay cacheable). Branch
   `agent/38-incremental-skip` has a reuse-decision function and tests.
-- [ ] `[D]` **P65 Feature and Material model types** (moved from v1.1 to v1.2, then to v1.3, 2026-12-06) — add them when the first checker
+- [ ] `[D]` **P65 Feature and Material model types** (moved from v1.1 to v1.2, then to v1.3, then to v1.4 with the materials database, 2026-12-06) — add them when the first checker
   needs a feature or material ID (e.g. material-aware strength); not before.
-- [ ] `[E]` **Joint contact records** (from v1.1 task 18; moved to v1.3, 2026-12-06) — validate's joints check is a declaration graph;
+- [x] `[E]` **Joint contact records** (from v1.1 task 18; done in v1.3, #108) — validate's joints check is a declaration graph;
   mesh contact distances exist only in `check-joints --geometry` (`contact_geometry`). If validate starts running
   it, emit MEASURED records with intervals there.
 
