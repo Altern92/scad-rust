@@ -5,7 +5,7 @@
 
 `scad-check validate` checks `budget.json` before starting its full geometry render. OpenSCAD exports each selected part's evaluated CSG tree to a temporary `.csg` file; the gate counts boolean operations and maximum CSG nesting from that output. It also checks loaded STL triangle counts, part count, motion sample declarations, and JSON nesting depth where those inputs are available. An exceeded limit or unavailable CSG export is `INCONCLUSIVE` and prevents rendering; malformed `budget.json` is a usage error under the existing validate exit map.
 
-The optional `budget.json` is an object whose numeric, non-negative fields override defaults:
+The optional `budget.json` must be an object. Its recognized fields must be positive integers; unknown fields are rejected as usage errors. Missing fields use defaults:
 
 | Field | Default |
 |---|---:|
@@ -16,7 +16,7 @@ The optional `budget.json` is an object whose numeric, non-negative fields overr
 | `motion_samples` | 1,000,000 |
 | `json_nesting_depth` | 512 |
 
-Example: `{ "boolean_operations": 2500, "csg_nesting_depth": 80 }`. These are workload caps, not geometry correctness limits. Raising a cap permits more input complexity; it does not establish that the model is correct.
+Example: `{ "boolean_operations": 2500, "csg_nesting_depth": 80 }`. A limit breach returns `INCONCLUSIVE` with validate exit 2 and stops further validation. These are workload caps, not geometry correctness limits. Raising a cap permits more input complexity; it does not establish that the model is correct.
 
 ## Result JSON and `joints.json` fit parameters
 

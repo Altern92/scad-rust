@@ -117,11 +117,269 @@ fn stub_openscad(project: &Project) -> (PathBuf, PathBuf) {
     stl.push_str("endsolid cube\n");
     fs::write(&mesh, stl).unwrap();
     let fake = project.0.join("openscad-stub");
-    fs::write(&fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version records-test'; exit 0; fi\nout=\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=$2; shift 2; else shift; fi; done\ncp \"$FAKE_MESH\" \"$out\"\n").unwrap();
+    fs::write(&fake, "#!/bin/sh\n[ -n \"$OPENSCAD_CALLED\" ] && touch \"$OPENSCAD_CALLED\"\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version records-test'; exit 0; fi\nout=\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=$2; shift 2; else shift; fi; done\ncase \"$out\" in *.csg) [ \"$FAKE_CSG_FAIL\" = 1 ] && exit 1; printf '%s\\n' \"${FAKE_CSG:-cube(1);}\" > \"$out\" ;; *) cp \"$FAKE_MESH\" \"$out\" ;; esac\n").unwrap();
     let mut permissions = fs::metadata(&fake).unwrap().permissions();
     permissions.set_mode(0o700);
     fs::set_permissions(&fake, permissions).unwrap();
     (fake, mesh)
+}
+
+#[test]
+#[cfg(unix)]
+fn validate_budget_checks_csg_depth_boolean_count_and_rendered_triangles() {
+    for (limit, csg, expected) in [
+        (
+            "csg_nesting_depth",
+            "union() { group() { cube(1); } }",
+            "csg_nesting_depth limit 1",
+        ),
+        (
+            "boolean_operations",
+            "union() { difference() { cube(1); cube(1); } }",
+            "boolean_operations limit 1",
+        ),
+    ] {
+        let project = Project::new();
+        let (fake, mesh) = stub_openscad(&project);
+        fs::write(project.0.join("parts/a.scad"), "cube(1);").unwrap();
+        fs::write(project.0.join("budget.json"), format!(r#"{{"{limit}":1}}"#)).unwrap();
+        let output = project
+            .binary()
+            .env("OPENSCAD", &fake)
+            .env("FAKE_MESH", &mesh)
+            .env("FAKE_CSG", csg)
+            .args(["validate", "--all"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(2), "{stdout}");
+        assert!(
+            stdout.contains("CHECK_RESULT budget=INCONCLUSIVE")
+                && stdout.contains(expected)
+                && stdout.contains("measured count 2"),
+            "{stdout}"
+        );
+        assert!(!project.0.join("build/a.stl").exists());
+        fs::write(
+            project.0.join("budget.json"),
+            format!(r#"{{"{limit}":100}}"#),
+        )
+        .unwrap();
+        let raised = project
+            .binary()
+            .env("OPENSCAD", &fake)
+            .env("FAKE_MESH", &mesh)
+            .env("FAKE_CSG", csg)
+            .args(["validate", "--all"])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&raised.stdout).contains("CHECK_RESULT budget=PASS"),
+            "{}",
+            String::from_utf8_lossy(&raised.stdout)
+        );
+    }
+
+    let project = Project::new();
+    let (fake, mesh) = stub_openscad(&project);
+    fs::write(project.0.join("parts/a.scad"), "cube(1);").unwrap();
+    fs::write(project.0.join("budget.json"), r#"{"stl_triangles":1}"#).unwrap();
+    let output = project
+        .binary()
+        .env("OPENSCAD", &fake)
+        .env("FAKE_MESH", &mesh)
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    assert!(
+        stdout.contains("CHECK_RESULT budget=INCONCLUSIVE")
+            && stdout.contains("stl_triangles limit 1")
+            && stdout.contains("measured count 12"),
+        "{stdout}"
+    );
+    assert!(project.0.join("build/a.stl").is_file());
+    fs::write(project.0.join("budget.json"), r#"{"stl_triangles":100}"#).unwrap();
+    let raised = project
+        .binary()
+        .env("OPENSCAD", &fake)
+        .env("FAKE_MESH", &mesh)
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&raised.stdout).contains("CHECK_RESULT budget=PASS"),
+        "{}",
+        String::from_utf8_lossy(&raised.stdout)
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn validate_budget_stops_on_parts_and_json_depth_before_render() {
+    let project = Project::new();
+    let (fake, mesh) = stub_openscad(&project);
+    let called = project.0.join("openscad-called");
+    fs::write(project.0.join("parts/a.scad"), "cube(1);").unwrap();
+    fs::write(project.0.join("parts/b.scad"), "cube(1);").unwrap();
+    let run = || {
+        project
+            .binary()
+            .env("OPENSCAD", &fake)
+            .env("FAKE_MESH", &mesh)
+            .env("OPENSCAD_CALLED", &called)
+            .env("SCAD_NO_CACHE", "1")
+            .args(["validate", "--all"])
+            .output()
+            .unwrap()
+    };
+    fs::write(project.0.join("budget.json"), r#"{"parts":1}"#).unwrap();
+    let parts = run();
+    let stdout = String::from_utf8_lossy(&parts.stdout);
+    assert_eq!(parts.status.code(), Some(2), "{stdout}");
+    assert!(
+        stdout.contains("CHECK_RESULT budget=INCONCLUSIVE")
+            && stdout.contains("parts limit 1")
+            && stdout.contains("measured count 2"),
+        "{stdout}"
+    );
+    assert!(!project.0.join("build/a.stl").exists() && !project.0.join("build/b.stl").exists());
+    assert!(
+        !called.exists(),
+        "OpenSCAD ran before the parts limit check"
+    );
+
+    fs::write(project.0.join("budget.json"), r#"{"json_nesting_depth":1}"#).unwrap();
+    fs::write(project.0.join("joints.json"), r#"{"contacts":[{}]}"#).unwrap();
+    let depth = run();
+    let stdout = String::from_utf8_lossy(&depth.stdout);
+    assert_eq!(depth.status.code(), Some(2), "{stdout}");
+    assert!(
+        stdout.contains("CHECK_RESULT budget=INCONCLUSIVE")
+            && stdout.contains("json_nesting_depth limit 1")
+            && stdout.contains("measured count 2"),
+        "{stdout}"
+    );
+    assert!(!project.0.join("build/a.stl").exists() && !project.0.join("build/b.stl").exists());
+    assert!(!called.exists(), "OpenSCAD ran before the JSON depth check");
+
+    fs::write(
+        project.0.join("budget.json"),
+        r#"{"parts":2,"json_nesting_depth":10}"#,
+    )
+    .unwrap();
+    let raised = run();
+    let stdout = String::from_utf8_lossy(&raised.stdout);
+    assert!(stdout.contains("CHECK_RESULT budget=PASS"), "{stdout}");
+}
+
+#[test]
+#[cfg(unix)]
+fn validate_budget_counts_motion_range_before_csg_export() {
+    let project = Project::new();
+    let (fake, mesh) = stub_openscad(&project);
+    fs::write(project.0.join("parts/a.scad"), "cube(1);").unwrap();
+    fs::write(
+        project.0.join("joints.json"),
+        r#"{"motion":[{"range_deg":[0,10],"step_deg":2}]}"#,
+    )
+    .unwrap();
+    fs::write(project.0.join("budget.json"), r#"{"motion_samples":5}"#).unwrap();
+    let output = project
+        .binary()
+        .env("OPENSCAD", &fake)
+        .env("FAKE_MESH", &mesh)
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    assert!(
+        stdout.contains("motion_samples limit 5") && stdout.contains("measured count 6"),
+        "{stdout}"
+    );
+    assert!(!project.0.join("build/a.stl").exists());
+    fs::write(project.0.join("budget.json"), r#"{"motion_samples":10}"#).unwrap();
+    let raised = project
+        .binary()
+        .env("OPENSCAD", &fake)
+        .env("FAKE_MESH", &mesh)
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&raised.stdout).contains("CHECK_RESULT budget=PASS"),
+        "{}",
+        String::from_utf8_lossy(&raised.stdout)
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn validate_csg_missing_data_does_not_hide_a_rendered_fail() {
+    let project = Project::new();
+    let (fake, mesh) = stub_openscad(&project);
+    fs::write(
+        project.0.join("parts/a.scad"),
+        "// EXPECTED_BBOX: [5, 5, 5]\ncube(1);",
+    )
+    .unwrap();
+    let output = project
+        .binary()
+        .env("OPENSCAD", &fake)
+        .env("FAKE_MESH", &mesh)
+        .env("FAKE_CSG_FAIL", "1")
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains("CHECK_RESULT budget=INCONCLUSIVE"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("CHECK_RESULT dimensions=FAIL"), "{stdout}");
+}
+
+#[test]
+#[cfg(unix)]
+fn validate_rejects_invalid_budget_json_as_usage_without_check_result() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = Project::new();
+    let fake = project.0.join("openscad-version-only");
+    fs::write(&fake, "#!/bin/sh\necho 'OpenSCAD version budget-test'\n").unwrap();
+    let mut permissions = fs::metadata(&fake).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&fake, permissions).unwrap();
+    for (json, reason) in [
+        ("[]", "expected an object"),
+        (r#"{"other":1}"#, "unknown key"),
+        (r#"{"parts":0}"#, "positive integer"),
+        (r#"{"parts":-1}"#, "positive integer"),
+        (r#"{"parts":1.5}"#, "positive integer"),
+        (r#"{"parts":"2"}"#, "positive integer"),
+    ] {
+        fs::write(project.0.join("budget.json"), json).unwrap();
+        let output = project
+            .binary()
+            .env("OPENSCAD", &fake)
+            .args(["validate", "--all"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(5),
+            "{json}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{json}: expected {reason}; {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("CHECK_RESULT budget="));
+    }
 }
 
 // AC-7: validate --all --result-json writes a schema-valid envelope with a record for every
@@ -191,7 +449,10 @@ fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
         );
         assert_eq!(record["checker_version"], env!("CARGO_PKG_VERSION"));
     }
-    let geometry = &records[1]["derived_from"]["geometry"][0];
+    let geometry = &records
+        .iter()
+        .find(|record| record["check"] == "dimensions")
+        .unwrap()["derived_from"]["geometry"][0];
     assert_eq!(geometry["path"], "build/rec_part.stl", "{doc:#}");
     let dimensions: Vec<_> = records
         .iter()
@@ -254,7 +515,7 @@ fn validate_reuses_render_and_per_checker_verdict_caches() {
     stl.push_str("endsolid cube\n");
     fs::write(&mesh, stl).unwrap();
     let fake = project.0.join("openscad-stub");
-    fs::write(&fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version cache-test'; exit 0; fi\nout=\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=$2; shift 2; else shift; fi; done\ncp \"$FAKE_MESH\" \"$out\"\n") .unwrap();
+    fs::write(&fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version cache-test'; exit 0; fi\nout=\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=$2; shift 2; else shift; fi; done\ncase \"$out\" in *.csg) echo 'cube(1);' > \"$out\" ;; *) cp \"$FAKE_MESH\" \"$out\" ;; esac\n") .unwrap();
     let mut permissions = fs::metadata(&fake).unwrap().permissions();
     permissions.set_mode(0o700);
     fs::set_permissions(&fake, permissions).unwrap();
@@ -366,7 +627,7 @@ fn validate_uses_positioned_stls_for_fasteners_without_assembly() {
         let fake = project.0.join("openscad");
         fs::write(
             &fake,
-            "#!/bin/sh\n[ \"$1\" = \"--version\" ] && { echo 'OpenSCAD version 2021.01'; exit 0; }\nexit 1\n",
+            "#!/bin/sh\n[ \"$1\" = \"--version\" ] && { echo 'OpenSCAD version 2021.01'; exit 0; }\nout=\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=$2; shift 2; else shift; fi; done\ncase \"$out\" in *.csg) echo 'cube(1);' > \"$out\"; exit 0 ;; esac\nexit 1\n",
         )
         .unwrap();
         let mut permissions = fs::metadata(&fake).unwrap().permissions();
@@ -423,7 +684,9 @@ fn validate_reports_cli_render_timeout_and_non_pass_exit() {
         "stdout: {stdout}\nstderr: {stderr}"
     );
     assert!(
-        output.status.code() == Some(1),
+        output.status.code() == Some(1)
+            && stdout.contains("CHECK_RESULT budget=INCONCLUSIVE")
+            && stdout.contains("CHECK_RESULT render=FAIL"),
         "exit code: {:?}\n{stdout}\n{stderr}",
         output.status.code()
     );

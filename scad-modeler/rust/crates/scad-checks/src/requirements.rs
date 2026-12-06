@@ -43,6 +43,7 @@ pub const CHECKS: &[&str] = &[
     "limits",
     "step",
     "render",
+    "budget",
     "connectivity",
     "dimensions",
     "features",
