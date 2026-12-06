@@ -1027,12 +1027,7 @@ mod formula_registry_tests {
         Exceptions, Part, Point, QueryMesh, Search, Verdict, directions, dot, normalize,
         run_with_assets, travel,
     };
-    use std::{
-        collections::BTreeMap,
-        fs,
-        path::PathBuf,
-        time::{Instant, SystemTime},
-    };
+    use std::{collections::BTreeMap, fs, path::PathBuf, time::Instant};
 
     fn write_box_stl(path: &std::path::Path, min: [f32; 3], max: [f32; 3]) {
         let vertices = [
@@ -1119,11 +1114,8 @@ mod formula_registry_tests {
     }
 
     fn temp_project() -> (PathBuf, PathBuf) {
-        let nonce = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("assembly-sequence-{nonce}"));
+        let root =
+            std::env::temp_dir().join(format!("assembly-sequence-{}", scad_core::unique_suffix()));
         let positioned = root.join("positioned");
         fs::create_dir_all(&positioned).unwrap();
         (root, positioned)
