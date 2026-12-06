@@ -1,0 +1,796 @@
+{
+  "schema_version": "1.0",
+  "commands": {
+    "version": {
+      "flags": {
+        "help": false
+      },
+      "exit_map": null
+    },
+    "doctor": {
+      "flags": {
+        "json": false,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "selftest": {
+      "flags": {
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 5,
+        "usage": 4
+      }
+    },
+    "validate-schema": {
+      "flags": {
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "list": {
+      "flags": {
+        "exit-map": false,
+        "help": false
+      },
+      "exit_map": null
+    },
+    "validate": {
+      "flags": {
+        "project-dir": true,
+        "all": false,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 1,
+        "degraded": 2,
+        "usage": 5
+      }
+    },
+    "check-behavior": {
+      "flags": {
+        "project-dir": true,
+        "behavior": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-fasteners": {
+      "flags": {
+        "project-dir": true,
+        "fasteners": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "motion-sweep": {
+      "flags": {
+        "joints": true,
+        "step-deg": true,
+        "json": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "bore-candidates": {
+      "flags": {
+        "scad": true,
+        "part": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 4,
+        "degraded": null,
+        "usage": 2
+      }
+    },
+    "env-gate": {
+      "flags": {
+        "project-dir": true,
+        "openscad": true,
+        "write-lock": false,
+        "libs-json": false,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 5,
+        "degraded": null,
+        "usage": 2
+      }
+    },
+    "check-intake": {
+      "flags": {
+        "manifest": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "check-assumptions": {
+      "flags": {
+        "calc": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-rules": {
+      "flags": {
+        "project-dir": true,
+        "manifest": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-scad-lint": {
+      "flags": {
+        "project-dir": true,
+        "scad": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-joint-graph": {
+      "flags": {
+        "project-dir": true,
+        "geometry": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-service-envelope": {
+      "flags": {
+        "envelope": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "stl-extent": {
+      "flags": {},
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "diff": {
+      "flags": {
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 0,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "mcp": {
+      "flags": {
+        "root": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 0,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-topology": {
+      "flags": {
+        "stl": true,
+        "scad": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-connectivity": {
+      "flags": {
+        "stl": true,
+        "scad": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-proportions": {
+      "flags": {
+        "scad": true,
+        "stl": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-sensitivity": {
+      "flags": {
+        "scad": true,
+        "stl": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-features": {
+      "flags": {
+        "stl": true,
+        "scad": true,
+        "tol": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-silhouette": {
+      "flags": {
+        "scad": true,
+        "stl": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-attachment": {
+      "flags": {
+        "attachments": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-subfeature-overlap": {
+      "flags": {
+        "max-overlap-mm3": true,
+        "exempt": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "check-strength": {
+      "flags": {
+        "project-dir": true,
+        "fasteners": true,
+        "loads": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-collisions": {
+      "flags": {
+        "min-clearance": true,
+        "expected-contacts": true,
+        "strict": false,
+        "touch-tolerance": true,
+        "near-miss-tolerance": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "check-relations": {
+      "flags": {
+        "project-dir": true,
+        "relations": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-fits": {
+      "flags": {
+        "project-dir": true,
+        "positioned": true,
+        "joints": true,
+        "tol": true,
+        "meas-tol": true,
+        "near": true,
+        "min-area": true,
+        "strict": false,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-assembly-sequence": {
+      "flags": {
+        "project-dir": true,
+        "positioned": true,
+        "exceptions": true,
+        "clearance": true,
+        "time-budget": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "check-metal-strength": {
+      "flags": {
+        "project-dir": true,
+        "loads": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "check-metal-dfm": {
+      "flags": {
+        "project-dir": true,
+        "dfm": true,
+        "build-dir": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 5,
+        "usage": 4
+      }
+    },
+    "check-drawing": {
+      "flags": {
+        "project-dir": true,
+        "drawing": true,
+        "build-dir": true,
+        "part": true,
+        "all": false,
+        "bom": false,
+        "third-angle": false,
+        "check-only": false,
+        "tol": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "emit-part": {
+      "flags": {
+        "output": true,
+        "check": false,
+        "kit-root": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "check-dynamics": {
+      "flags": {
+        "project-dir": true,
+        "build-dir": true,
+        "dynamics": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-fea": {
+      "flags": {
+        "project-dir": true,
+        "build-dir": true,
+        "fea": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 5,
+        "usage": 4
+      }
+    },
+    "check-step": {
+      "flags": {
+        "step": true,
+        "stl": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "import-step": {
+      "flags": {
+        "step": true,
+        "output": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "export-step": {
+      "flags": {
+        "output": true,
+        "stl": true,
+        "box-mm": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "check-printability": {
+      "flags": {
+        "stl": true,
+        "build-axis": true,
+        "bed": true,
+        "layer": true,
+        "overhang-deg": true,
+        "nozzle-d": true,
+        "min-wall": true,
+        "wall-samples": true,
+        "baseplate-eps": true,
+        "process": true,
+        "inplace-gap": true,
+        "max-thick": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "slicer-oracle": {
+      "flags": {
+        "machine": true,
+        "process": true,
+        "filament": true,
+        "help": false
+      },
+      "exit_map": null
+    },
+    "receipt-sign": {
+      "flags": {
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 1,
+        "degraded": null,
+        "usage": 1
+      }
+    },
+    "incidents": {
+      "flags": {
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 1,
+        "degraded": null,
+        "usage": 2
+      }
+    },
+    "check-dimensions": {
+      "flags": {
+        "stl": true,
+        "scad": true,
+        "fn": true,
+        "fa": true,
+        "fs": true,
+        "abs-tol": true,
+        "rel-tol": true,
+        "floor": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-limits": {
+      "flags": {
+        "quote": true,
+        "project-dir": true,
+        "brief": false,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-margin-provenance": {
+      "flags": {
+        "scad": true,
+        "parts-dir": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "acceptance": {
+      "flags": {
+        "quote": true,
+        "project-dir": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "coverage": {
+      "flags": {
+        "project-dir": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "test": {
+      "flags": {
+        "project-dir": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "approval": {
+      "flags": {
+        "quote": true,
+        "project-dir": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "release-gate": {
+      "flags": {
+        "profile": true,
+        "project-dir": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
+    "check-bore-reachability": {
+      "flags": {
+        "bores": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-dependencies": {
+      "flags": {
+        "scad": true,
+        "all": false,
+        "change": true,
+        "parts-dir": true,
+        "joints": true,
+        "bores": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-param-context": {
+      "flags": {
+        "project-dir": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-plan": {
+      "flags": {},
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "check-stackup": {
+      "flags": {
+        "project-dir": true,
+        "stackup": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "validation-log": {
+      "flags": {},
+      "exit_map": {
+        "pass": 0,
+        "fail": 0,
+        "degraded": null,
+        "usage": 2
+      }
+    },
+    "hook": {
+      "flags": {
+        "help": false
+      },
+      "exit_map": null
+    },
+    "help": {
+      "flags": {},
+      "exit_map": null
+    }
+  }
+}
