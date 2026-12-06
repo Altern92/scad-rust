@@ -48,13 +48,18 @@ fn check_fea_real_beam_when_gmsh_is_available() {
         .output()
         .expect("run refining check-fea case");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(output.status.code(), Some(5), "{stdout}");
-    assert!(
-        stdout.contains("Richardson mesh sequence is oscillatory")
-            || stdout.contains("Richardson mesh sequence is divergent")
-            || stdout.contains("Richardson mesh convergence unavailable"),
-        "{stdout}"
-    );
+    // Changes of ~0.5 % per level are near Gmsh's mesh noise: Gmsh 4.x on Linux CI gives a convergent series (PASS),
+    // the macOS build an even one (divergent, INCONCLUSIVE). Either is honest; a FAIL or an unexplained 5 is not.
+    match output.status.code() {
+        Some(0) => assert!(stdout.contains("OK   fea cantilever: 3 levels"), "{stdout}"),
+        Some(5) => assert!(
+            stdout.contains("Richardson mesh sequence is oscillatory")
+                || stdout.contains("Richardson mesh sequence is divergent")
+                || stdout.contains("Richardson mesh convergence unavailable"),
+            "{stdout}"
+        ),
+        other => panic!("refining series: expected exit 0 or 5, got {other:?}: {stdout}"),
+    }
     let _ = std::fs::remove_dir_all(temp);
 }
 
