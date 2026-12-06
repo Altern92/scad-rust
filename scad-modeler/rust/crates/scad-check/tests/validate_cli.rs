@@ -843,6 +843,7 @@ fn changed_checks(
                         "motion-sweep" => "mechanics",
                         "joint-graph" => "joints",
                         "joint-contact" => "joints",
+                        "assembly-insertion" => "assembly_sequence",
                         other => other,
                     };
                     map.entry(stage.to_owned())

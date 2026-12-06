@@ -125,6 +125,22 @@ fn blocking_matrix_is_an_optional_command_data_field_with_checked_rows() {
     assert!(!valid(&bad));
 }
 
+#[test]
+fn insertion_findings_are_checked_and_minor_12_is_accepted() {
+    let doc = json!({
+        "schema_version": "1.2",
+        "command": "check-assembly-sequence",
+        "exit_code": 0,
+        "verdict": "PASS",
+        "records": [],
+        "data": {"insertion": [{"part":"lid.stl", "state":"free", "direction":[0,0,-1], "after":["box.stl"]}]}
+    });
+    assert!(valid(&doc), "{doc:#}");
+    let mut bad = doc.clone();
+    bad["data"]["insertion"][0]["state"] = json!("clear");
+    assert!(!valid(&bad));
+}
+
 /// Every string a schema allows is either constrained (enum/const/pattern) or marked
 /// `"x-untrusted": true` (bundle G: text from inputs reaches an agent only as marked data).
 fn unmarked_strings(node: &Value, at: &str, out: &mut Vec<String>) {
