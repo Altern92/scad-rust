@@ -1,6 +1,9 @@
 //! Assembly behavior gate: render the declared pose grid and check holding,
 //! clearance, ground support, stops, and joint mobility.
 use scad_core::model::Model;
+use scad_core::record::{
+    Bound, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense, Source,
+};
 use scad_core::{Outcome, Verdict, num};
 use scad_mesh::{
     Containment, Mesh, Metrics, Point, boolean, load,
@@ -2247,10 +2250,96 @@ fn run_inner(
         lines.push(format!("{}: {state}", gate.to_uppercase()));
     }
     lines.push(format!("BEHAVIOR: {pose_count} pose(s), {} bodies, {} joints, {} declared clearance pair(s), {total} failure(s)",names.len(),joints.len(),pair_clear.len()));
-    Ok(if total > 0 {
-        fail(lines)
+    let mut records = Vec::new();
+    for gate in ["holds", "moves", "stands", "kinematics"] {
+        let state = lines
+            .iter()
+            .find(|line| line.starts_with(&format!("{}: ", gate.to_uppercase())))
+            .map(String::as_str)
+            .unwrap_or("");
+        if state.contains("SKIP") {
+            continue;
+        }
+        let judged = if state.ends_with("PASS") {
+            Judged::Pass
+        } else {
+            Judged::Fail
+        };
+        let count = lines
+            .iter()
+            .filter(|line| line.starts_with(&format!("FAIL {gate}:")))
+            .count() as f64;
+        let mut record = Record::new(
+            format!("behavior {gate}"),
+            "behavior",
+            env!("CARGO_PKG_VERSION"),
+            judged,
+            EvidenceClass::Sampled,
+        );
+        record
+            .assumptions
+            .push(format!("finite pose sampling: {pose_count} sampled poses"));
+        record.derived_from.solver = Some("scad-mesh behavior pose sampling".into());
+        record.derived_from.requirement_source = fs::read(&bp).ok().map(|bytes| Source {
+            name: bp
+                .strip_prefix(project)
+                .unwrap_or(&bp)
+                .display()
+                .to_string(),
+            sha256: Some(format!("{:x}", Sha256::digest(bytes))),
+        });
+        record.derived_from.geometry = model
+            .instances
+            .iter()
+            .map(|instance| Geometry {
+                path: instance.stl.display().to_string(),
+                sha256: crate::validate::hash(&instance.stl),
+                repaired: false,
+            })
+            .collect();
+        record.measured = Some(Measured {
+            value: count,
+            unit: "failing sampled findings".into(),
+            uncertainty: Some(Interval {
+                lo: count,
+                hi: count,
+                bound: Bound::Empirical,
+                basis: format!("observed across {pose_count} sampled poses"),
+            }),
+            limit: 0.0,
+            sense: Sense::AtMost,
+        });
+        let missing_hash = record
+            .derived_from
+            .geometry
+            .iter()
+            .any(|g| g.sha256.is_none());
+        if missing_hash {
+            record.verdict = Judged::Inconclusive;
+        }
+        let mut value = record.to_value().unwrap_or_else(|_| json!({
+            "id": record.id, "check": record.check, "checker_version": record.checker_version,
+            "verdict": "INCONCLUSIVE", "evidence_class": record.evidence_class.as_str(),
+            "severity": record.severity, "applicability": record.applicability,
+            "assumptions": record.assumptions, "formulas": record.formulas,
+            "measured": record.measured.as_ref().map(|m| json!({"value":m.value,"unit":m.unit,"uncertainty":m.uncertainty.as_ref().map(|u| json!({"lo":u.lo,"hi":u.hi,"bound":"empirical","basis":u.basis})),"limit":m.limit,"sense":"at_most"})),
+            "resolve": record.resolve,
+            "derived_from": {"geometry": record.derived_from.geometry.iter().map(|g| json!({"path":g.path,"sha256":g.sha256,"repaired":g.repaired})).collect::<Vec<_>>(), "solver":record.derived_from.solver, "requirement_source":record.derived_from.requirement_source.as_ref().map(|s| json!({"name":s.name,"sha256":s.sha256})), "material_source":null},
+            "environment": {"openscad":null,"libs_lock_sha256":null,"os":std::env::consts::OS,"arch":std::env::consts::ARCH}
+        }));
+        if missing_hash {
+            value["verdict"] = json!("INCONCLUSIVE");
+        }
+        records.push(value);
+    }
+    let verdict = if total > 0 {
+        Verdict::Fail
     } else {
-        Outcome::new(Verdict::Pass, lines)
+        Verdict::Pass
+    };
+    Ok(Outcome {
+        json: Some(json!({"records": records})),
+        ..Outcome::new(verdict, lines)
     })
 }
 pub fn run(

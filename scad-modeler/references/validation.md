@@ -497,6 +497,11 @@ or by running the checker once, not from memory.
 
 ## Assembly behaviour (`scad-check check-behavior`, P23, added 2026-11-18)
 
+Behavior checks attach Validation Record v2 entries for each judged gate (`holds`, `moves`,
+`stands`, and `kinematics`). Records carry the checker version, sampled evidence class, sampled
+finding measurement and interval, the behavior declaration as requirement source, and input
+geometry paths with SHA-256 digests. A missing geometry digest makes the record inconclusive.
+
 Every declaration file says what SHOULD touch. INC-2026-11-18-01: a double-wishbone axle passed
 every gate while its arms floated, because the rod ends that join arm and upright (purchased)
 were never modelled. `behavior.json` (copy `templates/behavior.json`) lists every **body**: one or
