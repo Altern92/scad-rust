@@ -18,16 +18,44 @@ fn check_fea_real_beam_when_gmsh_is_available() {
         .arg(&root)
         .output()
         .expect("run scad-check check-fea");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(5), "{stdout}");
+    assert!(
+        stdout.contains("mesh levels do not refine enough (r21="),
+        "{stdout}"
     );
     assert!(
-        String::from_utf8_lossy(&output.stdout)
-            .contains("FEA: 1 case(s), 0 failure(s), 0 not checked")
+        stdout.contains("FEA: 1 case(s), 0 failure(s), 1 not checked"),
+        "{stdout}"
     );
+
+    let temp = std::env::temp_dir().join(format!("scad-fea-convergence-{}", std::process::id()));
+    std::fs::create_dir_all(&temp).unwrap();
+    std::fs::copy(root.join("cantilever.stl"), temp.join("cantilever.stl")).unwrap();
+    let declaration = std::fs::read_to_string(root.join("fea.json")).unwrap();
+    assert!(
+        declaration.contains("\"h_mm\": [20, 10, 5]"),
+        "{declaration}"
+    );
+    std::fs::write(
+        temp.join("fea.json"),
+        declaration.replace("\"h_mm\": [20, 10, 5]", "\"h_mm\": [10, 5, 2.5]"),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["check-fea", "--project-dir"])
+        .arg(&temp)
+        .output()
+        .expect("run refining check-fea case");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(5), "{stdout}");
+    assert!(
+        stdout.contains("Richardson mesh sequence is oscillatory")
+            || stdout.contains("Richardson mesh sequence is divergent")
+            || stdout.contains("Richardson mesh convergence unavailable"),
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(temp);
 }
 
 /// The number after `key` up to the next space, from the first `OK`/`WARN`/`FAIL` result line.
