@@ -56,6 +56,51 @@ fn solid_angle([a, b, c]: Triangle, point: Point) -> f64 {
     2.0 * dot(a, cross(b, c)).atan2(denominator)
 }
 
+fn on_triangle([a, b, c]: Triangle, point: Point) -> bool {
+    use robust::{Coord, Coord3D};
+    if robust::orient3d(
+        Coord3D {
+            x: a[0],
+            y: a[1],
+            z: a[2],
+        },
+        Coord3D {
+            x: b[0],
+            y: b[1],
+            z: b[2],
+        },
+        Coord3D {
+            x: c[0],
+            y: c[1],
+            z: c[2],
+        },
+        Coord3D {
+            x: point[0],
+            y: point[1],
+            z: point[2],
+        },
+    ) != 0.0
+    {
+        return false;
+    }
+    let normal = cross(difference(b, a), difference(c, a));
+    let drop = (0..3)
+        .max_by(|&i, &j| normal[i].abs().total_cmp(&normal[j].abs()))
+        .unwrap_or(0);
+    let project = |p: Point| match drop {
+        0 => Coord { x: p[1], y: p[2] },
+        1 => Coord { x: p[0], y: p[2] },
+        _ => Coord { x: p[0], y: p[1] },
+    };
+    let (a, b, c, p) = (project(a), project(b), project(c), project(point));
+    let signs = [
+        robust::orient2d(a, b, p),
+        robust::orient2d(b, c, p),
+        robust::orient2d(c, a, p),
+    ];
+    signs.iter().all(|s| *s >= 0.0) || signs.iter().all(|s| *s <= 0.0)
+}
+
 struct Node {
     bounds: Bounds,
     center: Point,
@@ -175,6 +220,13 @@ impl Containment {
         if !self.root.bounds.contains(point) {
             return false;
         }
+        if self
+            .triangles
+            .iter()
+            .any(|&triangle| on_triangle(triangle, point))
+        {
+            return true;
+        }
         let (estimate, error) = self.root.approximate(&self.triangles, point);
         let absolute = estimate.abs();
         if absolute - error > TAU + 1e-12 {
@@ -184,5 +236,42 @@ impl Containment {
         } else {
             self.winding_number(point).abs() > 0.5
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boundary_point_on_cube_face_is_inside() {
+        let mesh = Mesh {
+            vertices: vec![
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [1., 1., 0.],
+                [0., 1., 0.],
+                [0., 0., 1.],
+                [1., 0., 1.],
+                [1., 1., 1.],
+                [0., 1., 1.],
+            ],
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        };
+        let c = Containment::new(&mesh).unwrap();
+        assert!(c.contains([0.5, 0.5, 0.0]));
     }
 }

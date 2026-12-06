@@ -2364,6 +2364,7 @@ dependencies = [
  "manifold3d",
  "parry3d-f64",
  "proptest",
+ "robust",
  "stl_io",
 ]
 
