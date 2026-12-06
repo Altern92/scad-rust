@@ -32,6 +32,7 @@ pub mod dynamics;
 pub mod env_gate;
 pub mod fasteners;
 pub mod fea;
+pub mod feature_discovery;
 mod fit_limits;
 pub mod genkit;
 pub mod incidents;

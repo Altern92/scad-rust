@@ -116,6 +116,17 @@
         "usage": 2
       }
     },
+    "discover-features": {
+      "flags": {
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 2,
+        "degraded": 0,
+        "usage": 2
+      }
+    },
     "env-gate": {
       "flags": {
         "project-dir": true,
