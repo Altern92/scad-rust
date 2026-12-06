@@ -1,14 +1,12 @@
 # Linux test runner for scad-rust: the same OpenSCAD, BOSL2 and Linux userland as .github/workflows/ci-fast.yml.
 # OpenSCAD publishes the snapshot AppImage for x86_64 only; see the arm64 note below.
 # Built and used by scripts/linux-runner/run.sh.
-FROM ubuntu:24.04
+FROM ubuntu:24.04 AS runtime
 
-ARG RUST_TOOLCHAIN=1.98.0
 ARG OPENSCAD_ASSET=OpenSCAD-2026.06.04-x86_64.AppImage
 ARG OPENSCAD_SHA256=898fb86e7dd39d7743a91ac24fc562aaf9c3a72ba1cc1cb7dc0db763658c8c12
 ARG BOSL2_REF=8bf2408c2a5f5e10abfac93f9fb00d01739618ca
-ARG CARGO_MUTANTS_VERSION=27.1.0
-ARG CARGO_NEXTEST_VERSION=0.9.151
+ARG GMSH_VERSION=4.11.1+ds2-3build2
 
 ENV DEBIAN_FRONTEND=noninteractive
 # OpenSCAD's runtime libraries: the headless rendering list ci-fast.yml installs (libfuse2t64 not
@@ -30,8 +28,7 @@ RUN set -eux; sfx=""; \
         > /etc/apt/sources.list.d/amd64.sources; \
     fi; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl git build-essential cmake pkg-config \
-      patch xvfb xauth gmsh $(for p in $OPENSCAD_LIBS; do echo "$p$sfx"; done); \
+    apt-get install -y --no-install-recommends ca-certificates curl git xvfb xauth "gmsh=${GMSH_VERSION}" $(for p in $OPENSCAD_LIBS; do echo "$p$sfx"; done); \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/openscad
@@ -48,6 +45,12 @@ RUN git init -q /opt/openscad-libraries/BOSL2 && cd /opt/openscad-libraries/BOSL
     && git fetch -q --depth 1 https://github.com/BelfrySCAD/BOSL2 "${BOSL2_REF}" \
     && git checkout -q FETCH_HEAD && rm -rf .git
 
+FROM runtime AS runner
+ARG RUST_TOOLCHAIN=1.98.0
+ARG CARGO_MUTANTS_VERSION=27.1.0
+ARG CARGO_NEXTEST_VERSION=0.9.151
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake pkg-config patch \
+    && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" -c rustfmt \
     && cargo install --locked "cargo-mutants@${CARGO_MUTANTS_VERSION}" "cargo-nextest@${CARGO_NEXTEST_VERSION}" \

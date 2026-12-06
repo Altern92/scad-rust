@@ -148,3 +148,5 @@ jobs:
       - run: chmod +x "$SCAD_CHECK_BIN"
       - name: Run shell fixture suite (shard ${{ matrix.shard }}/4)
         run: xvfb-run -a bash scad-modeler/tests/run_all.sh
+      - name: Check sandboxed validator wrapper without Docker
+        run: bash scripts/validator/test_run_sh.sh
