@@ -34,6 +34,11 @@ pub(super) struct Level {
     pub displacement_at: Point,
 }
 
+pub(super) enum StressProbe {
+    XPlane(f64),
+    Point(Point),
+}
+
 pub(super) struct SparseBlock {
     pub(super) rows: Vec<Vec<(usize, Block)>>,
 }
@@ -618,6 +623,18 @@ fn distance(a: Point, b: Point) -> f64 {
     element::dot(element::subtract(a, b), element::subtract(a, b)).sqrt()
 }
 
+fn stress_at_probe(nodes: &[(Point, f64)], probe: Point) -> Option<f64> {
+    let nearest = nodes
+        .iter()
+        .map(|(point, _)| distance(*point, probe))
+        .fold(f64::INFINITY, f64::min);
+    nodes
+        .iter()
+        .filter(|(point, _)| (distance(*point, probe) - nearest).abs() <= 1e-9)
+        .map(|(_, stress)| *stress)
+        .reduce(f64::max)
+}
+
 /// Solve one static, linear-elastic P2 tetrahedral level (units mm, N, MPa).
 pub(super) fn level(
     mesh: &QuadraticMesh,
@@ -626,7 +643,7 @@ pub(super) fn level(
     fixed: &[Value],
     loads: &[Value],
     singular_mm: f64,
-    stress_probe_mm: Option<f64>,
+    probe_selector: Option<StressProbe>,
 ) -> Result<Level, String> {
     if !young.is_finite() || young <= 0.0 || !poisson.is_finite() || !(0.0..0.5).contains(&poisson)
     {
@@ -755,8 +772,9 @@ pub(super) fn level(
     }
     let mut peak = 0.0;
     let mut stress_at = [0.0; 3];
-    let mut stress_probe = None;
+    let mut stress_probe_value = None;
     let mut stress_probe_distance = f64::INFINITY;
+    let mut stress_probe_nodes = Vec::new();
     let mut eligible = 0usize;
     for cell in &mesh.cells {
         let corners = [
@@ -778,17 +796,17 @@ pub(super) fn level(
                 .map(|p| distance(point, *p))
                 .fold(f64::INFINITY, f64::min);
             if distance_to_singularity >= singular_mm {
-                // shortcut: max over nodes at the x level nearest the probe; needs nodes on that plane
-                // (true for the box benchmarks), interpolate before probing arbitrary meshes.
-                if let Some(probe_mm) = stress_probe_mm {
+                if matches!(probe_selector, Some(StressProbe::Point(_))) {
+                    stress_probe_nodes.push((point, stress));
+                } else if let Some(StressProbe::XPlane(probe_mm)) = probe_selector {
                     let probe_distance = (point[0] - probe_mm).abs();
                     if probe_distance < stress_probe_distance {
                         stress_probe_distance = probe_distance;
-                        stress_probe = Some(stress);
+                        stress_probe_value = Some(stress);
                     } else if probe_distance <= stress_probe_distance + 1e-9
-                        && stress > stress_probe.unwrap_or(0.0)
+                        && stress > stress_probe_value.unwrap_or(0.0)
                     {
-                        stress_probe = Some(stress);
+                        stress_probe_value = Some(stress);
                     }
                 }
                 eligible += 1;
@@ -804,6 +822,9 @@ pub(super) fn level(
             "singular_mm {singular_mm} excludes the whole part: lower it"
         ));
     }
+    if let Some(StressProbe::Point(probe)) = probe_selector {
+        stress_probe_value = stress_at_probe(&stress_probe_nodes, probe);
+    }
     if !peak.is_finite() || !displacement_max.is_finite() {
         return Err("FEA solution contains non-finite stress or displacement".into());
     }
@@ -813,7 +834,7 @@ pub(super) fn level(
         mesh_volume,
         stress: peak,
         stress_at,
-        stress_probe,
+        stress_probe: stress_probe_value,
         displacement: displacement_max,
         displacement_at,
     })
@@ -823,6 +844,18 @@ pub(super) fn level(
 mod tests {
     use super::*;
     use crate::fea::{element::QuadraticMesh, mesh::Tetrahedra};
+
+    #[test]
+    fn point_probe_selects_nearest_node_and_maximum_stress_on_distance_ties() {
+        let nodes = [
+            ([0.0, 0.0, 0.0], 10.0),
+            ([2.0, 0.0, 0.0], 30.0),
+            ([0.0, 2.0, 0.0], 20.0),
+        ];
+        let probe = [1.0, 0.0, 0.0];
+        assert_eq!(stress_at_probe(&nodes, probe), Some(30.0));
+        assert_eq!(stress_at_probe(&nodes, [20.0, 0.0, 0.0]), Some(30.0));
+    }
 
     #[test]
     fn cube_tension_patch_matches_uniform_bar_solution() -> Result<(), String> {

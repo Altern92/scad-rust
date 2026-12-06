@@ -131,6 +131,7 @@ struct BenchmarkTargets {
     displacement_mm: Option<f64>,
     stress_mpa: Option<f64>,
     stress_at_mm: Option<f64>,
+    stress_at_point_mm: Option<Point>,
     tolerance_rel: f64,
 }
 
@@ -244,6 +245,10 @@ impl<'a> Case<'a> {
                     .get("stress_at_mm")
                     .map(|value| finite(value).ok_or("benchmark stress_at_mm must be finite"))
                     .transpose()?;
+                let stress_at_point_mm = target
+                    .get("stress_at_point_mm")
+                    .map(|value| point(value).ok_or("benchmark stress_at_point_mm must be [x,y,z]"))
+                    .transpose()?;
                 if displacement_mm.is_none() && stress_mpa.is_none() {
                     return Err("benchmark needs a displacement or stress target".into());
                 }
@@ -251,6 +256,7 @@ impl<'a> Case<'a> {
                     displacement_mm,
                     stress_mpa,
                     stress_at_mm,
+                    stress_at_point_mm,
                     tolerance_rel,
                 })
             })
@@ -407,9 +413,14 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
         ] {
             let Some(target) = target else { continue };
             let label = if label == "stress" {
-                targets
-                    .stress_at_mm
-                    .map_or_else(|| label.to_owned(), |x| format!("stress at x={x:.3} mm"))
+                targets.stress_at_point_mm.map_or_else(
+                    || {
+                        targets
+                            .stress_at_mm
+                            .map_or_else(|| label.to_owned(), |x| format!("stress at x={x:.3} mm"))
+                    },
+                    |[x, y, z]| format!("stress near ({x:.3}, {y:.3}, {z:.3}) mm"),
+                )
             } else {
                 label.to_owned()
             };
@@ -552,7 +563,12 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
             case.fixed,
             case.loads,
             case.singular,
-            case.benchmark.and_then(|target| target.stress_at_mm),
+            case.benchmark.and_then(|target| {
+                target
+                    .stress_at_point_mm
+                    .map(solve::StressProbe::Point)
+                    .or_else(|| target.stress_at_mm.map(solve::StressProbe::XPlane))
+            }),
         ) {
             Ok(measurement) => measurements.push(measurement),
             Err(error) => {
@@ -873,6 +889,7 @@ mod verdict_tests {
             displacement_mm: Some(49.0),
             stress_mpa: None,
             stress_at_mm: None,
+            stress_at_point_mm: None,
             tolerance_rel: 0.01,
         });
         let mut lines = Vec::new();
@@ -897,6 +914,7 @@ mod verdict_tests {
             displacement_mm: Some(3.047619),
             stress_mpa: None,
             stress_at_mm: None,
+            stress_at_point_mm: None,
             tolerance_rel: 0.01,
         });
         let mut measured = levels(
@@ -924,6 +942,7 @@ mod verdict_tests {
             displacement_mm: Some(0.19),
             stress_mpa: None,
             stress_at_mm: None,
+            stress_at_point_mm: None,
             tolerance_rel: 0.01,
         });
         let one = levels(
@@ -952,6 +971,7 @@ mod verdict_tests {
             displacement_mm: Some(1.0),
             stress_mpa: None,
             stress_at_mm: None,
+            stress_at_point_mm: None,
             tolerance_rel: 0.01,
         });
         let mut lines = Vec::new();
