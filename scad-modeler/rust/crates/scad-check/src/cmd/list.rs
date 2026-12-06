@@ -61,6 +61,7 @@ impl List {
                 "discover-features",
                 scad_checks::feature_discovery::EXIT_MAP,
             ),
+            ("voxel-audit", scad_checks::voxel_audit::EXIT_MAP),
             ("check-assumptions", CHECK_ASSUMPTIONS_EXIT),
             ("check-bore-reachability", bore_reachability::EXIT_MAP),
             ("check-dependencies", dependencies::EXIT_MAP),

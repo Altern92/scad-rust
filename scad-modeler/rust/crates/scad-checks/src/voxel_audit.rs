@@ -1,0 +1,216 @@
+//! Advisory CLI backend for whole-part voxel sampling.
+use scad_core::{
+    Outcome, Verdict,
+    record::{Bound, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense},
+};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
+    pass: 0,
+    fail: 0,
+    degraded: Some(2),
+    usage: 4,
+    extra: &[],
+};
+
+fn record(path: &Path, pitch: f64, enclosed_volume: f64) -> Record {
+    let mut record = Record::new(
+        "voxel_audit",
+        "voxel-audit",
+        env!("CARGO_PKG_VERSION"),
+        Judged::Advisory,
+        EvidenceClass::Sampled,
+    );
+    record.derived_from.geometry.push(Geometry {
+        path: path.display().to_string(),
+        sha256: crate::validate::hash(path),
+        repaired: false,
+    });
+    record.derived_from.solver =
+        Some("scad-mesh scanline winding classification and axis-run gap sampling".into());
+    let uncertainty = pitch.powi(3);
+    record.measured = Some(Measured {
+        value: enclosed_volume.max(0.0),
+        unit: "mm^3".into(),
+        uncertainty: Some(Interval {
+            lo: (enclosed_volume - uncertainty).max(0.0),
+            hi: enclosed_volume + uncertainty,
+            bound: Bound::Empirical,
+            basis: format!("voxel sampling pitch {pitch} mm; one voxel volume used as uncertainty"),
+        }),
+        limit: 0.0,
+        sense: Sense::AtLeast,
+    });
+    record
+        .assumptions
+        .push("voxel findings are advisory and approximate at the stated pitch".into());
+    record
+}
+
+fn component_json(component: &scad_mesh::VoxelComponent) -> Value {
+    json!({
+        "volume_mm3": component.volume,
+        "volume_interval_mm3": [
+            (component.volume - component.pitch_uncertainty.powi(3)).max(0.0),
+            component.volume + component.pitch_uncertainty.powi(3)
+        ],
+        "bounds_uncertainty_mm": component.pitch_uncertainty,
+        "bounds_mm": component.bounds,
+        "width_interval_mm": component.width,
+        "voxel_count": component.voxels
+    })
+}
+
+pub fn run(stls: &[PathBuf], pitch: f64, min_gap: f64) -> Outcome {
+    if stls.is_empty()
+        || !pitch.is_finite()
+        || pitch <= 0.0
+        || !min_gap.is_finite()
+        || min_gap <= 0.0
+    {
+        return Outcome::new(
+            Verdict::Usage(
+                "voxel-audit requires STL files and positive --pitch/--min-gap values".into(),
+            ),
+            Vec::new(),
+        );
+    }
+    let mut lines = Vec::new();
+    let mut records = Vec::new();
+    let mut data = Vec::new();
+    let mut errors = Vec::new();
+    for path in stls {
+        let result = scad_mesh::load(path)
+            .map_err(|error| error.to_string())
+            .and_then(|mesh| scad_mesh::voxel_audit_with_min_gap(&mesh, pitch, min_gap));
+        match result {
+            Ok(audit) => {
+                lines.push(format!(
+                    "ADVISORY: {}: {} enclosed cavities, {} narrow gaps at pitch {pitch} mm.",
+                    path.display(),
+                    audit.cavities.len(),
+                    audit.gaps.len()
+                ));
+                for (i, cavity) in audit.cavities.iter().enumerate() {
+                    lines.push(format!(
+                        "ADVISORY: cavity {} volume {:.3} mm^3 bounds {:?}.",
+                        i + 1,
+                        cavity.volume,
+                        cavity.bounds
+                    ));
+                }
+                for (i, gap) in audit.gaps.iter().enumerate() {
+                    lines.push(format!(
+                        "ADVISORY: narrow gap {} width {:.3}–{:.3} mm bounds {:?}.",
+                        i + 1,
+                        gap.width.map_or(0.0, |w| w[0]),
+                        gap.width.map_or(0.0, |w| w[1]),
+                        gap.bounds
+                    ));
+                }
+                let enclosed_volume = audit.cavities.iter().map(|cavity| cavity.volume).sum();
+                let record = record(path, pitch, enclosed_volume);
+                let mut value = Vec::new();
+                if let Err(message) = scad_core::record::push(&record, &mut value) {
+                    errors.push(message);
+                } else {
+                    records.extend(value);
+                }
+                data.push(json!({"path":path,"pitch_mm":pitch,"min_gap_mm":min_gap,"cavities":audit.cavities.iter().map(component_json).collect::<Vec<_>>(),"gaps":audit.gaps.iter().map(component_json).collect::<Vec<_>>() }));
+            }
+            Err(error) => {
+                lines.push(format!("NOT CHECKED: {}: {error}.", path.display()));
+                errors.push(error);
+            }
+        }
+    }
+    let mut out = Outcome::new(
+        if errors.is_empty() {
+            Verdict::Pass
+        } else {
+            Verdict::Degraded("not checked".into())
+        },
+        lines,
+    );
+    out.json =
+        Some(json!({"data":{"voxel_audit":data},"records":records,"untraceable_records":errors}));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn append_cube(mesh: &mut scad_mesh::Mesh, low: f64, size: f64, reverse: bool) {
+        let high = low + size;
+        let points = [
+            [low, low, low],
+            [high, low, low],
+            [high, high, low],
+            [low, high, low],
+            [low, low, high],
+            [high, low, high],
+            [high, high, high],
+            [low, high, high],
+        ];
+        let base = u32::try_from(mesh.vertices.len()).unwrap_or(0);
+        mesh.vertices.extend(points);
+        let faces = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        mesh.faces.extend(faces.map(|face| {
+            let mut face = face.map(|index| base + index);
+            if reverse {
+                face.swap(1, 2);
+            }
+            face
+        }));
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn voxel_cavity_count_agrees_with_check_connectivity_for_the_same_mesh() {
+        let mut mesh = scad_mesh::Mesh::default();
+        append_cube(&mut mesh, 0.0, 10.0, false);
+        append_cube(&mut mesh, 3.0, 4.0, true);
+        let voxel = scad_mesh::voxel_audit(&mesh, 0.25).unwrap();
+        assert_eq!(voxel.cavities.len(), 1);
+        assert!((voxel.cavities[0].volume - 64.0).abs() <= 3.0 * 0.25 * 10.0 * 10.0);
+
+        let root = std::env::temp_dir().join(format!(
+            "scad-voxel-connectivity-{}",
+            scad_core::unique_suffix()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let stl = root.join("part.stl");
+        let scad = root.join("part.scad");
+        std::fs::write(&stl, b"in-memory mesh supplied").unwrap();
+        std::fs::write(&scad, "// EXPECTED_CAVITIES: 1\n").unwrap();
+        let connectivity = crate::check_connectivity::run_with_mesh(&stl, &scad, &mesh);
+        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(
+            connectivity.verdict,
+            Verdict::Pass,
+            "{:?}",
+            connectivity.lines
+        );
+        assert!(
+            connectivity
+                .lines
+                .iter()
+                .any(|line| line.contains("1 declared enclosed cavity"))
+        );
+    }
+}
