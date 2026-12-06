@@ -305,7 +305,11 @@ mod tests {
         }
     }
     fn project(files: &[(&str, &str)]) -> Temp {
-        let root = std::env::temp_dir().join(format!("scad-model-{}", scad_core::unique_suffix()));
+        let root = std::env::temp_dir().join(format!(
+            "scad-model-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
         for (name, body) in files {
             let path = root.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();

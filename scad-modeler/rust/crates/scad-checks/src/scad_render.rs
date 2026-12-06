@@ -83,6 +83,11 @@ impl Scratch {
         self.0.join(name)
     }
 
+    /// Keep a scratch render when a validation record refers to its measured mesh.
+    pub(crate) fn keep(self) {
+        std::mem::forget(self);
+    }
+
     pub(crate) fn render(
         &self,
         scad: &Path,
@@ -90,10 +95,21 @@ impl Scratch {
         define: Option<&str>,
         timeout: Duration,
     ) -> Result<(), RenderError> {
+        let defines = define.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        self.render_many(scad, destination, &defines, timeout)
+    }
+
+    pub(crate) fn render_many(
+        &self,
+        scad: &Path,
+        destination: &Path,
+        defines: &[String],
+        timeout: Duration,
+    ) -> Result<(), RenderError> {
         let stderr = self.join("stderr.txt");
         let mut command = Command::new(crate::process::openscad());
         command.arg("-q");
-        if let Some(define) = define {
+        for define in defines {
             command.args(["-D", define]);
         }
         let output = crate::process::run_with_timeout(
