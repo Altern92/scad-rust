@@ -101,6 +101,30 @@ fn requirement_rows_are_optional_and_checked_when_present() {
     assert!(!valid(&bad));
 }
 
+#[test]
+fn blocking_matrix_is_an_optional_command_data_field_with_checked_rows() {
+    let row = json!({
+        "moving": "peg.stl",
+        "stationary": "body.stl",
+        "direction": [0.0, 0.0, 1.0],
+        "state": "free",
+        "method": "sampled_translation",
+        "sample_step_mm": 0.05
+    });
+    let doc = json!({
+        "schema_version": "1.1",
+        "command": "check-assembly-sequence",
+        "exit_code": 0,
+        "verdict": "PASS",
+        "records": [],
+        "data": {"blocking_matrix": [row]}
+    });
+    assert!(valid(&doc), "{doc:#}");
+    let mut bad = doc.clone();
+    bad["data"]["blocking_matrix"][0]["state"] = json!("clear");
+    assert!(!valid(&bad));
+}
+
 /// Every string a schema allows is either constrained (enum/const/pattern) or marked
 /// `"x-untrusted": true` (bundle G: text from inputs reaches an agent only as marked data).
 fn unmarked_strings(node: &Value, at: &str, out: &mut Vec<String>) {
