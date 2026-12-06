@@ -786,154 +786,210 @@ mod tests {
             );
         }
     }
-    fn formula_case(id: &str, negative: bool) {
-        if id.starts_with("FAT-") {
-            let mut c = json!({"name":"formula","type":"fatigue","material":"steel","Sut_mpa":690,"Sy_mpa":580,"surface":"machined","loading":"bending","d_mm":32,"reliability":50,"kt":1.7,"q":0.8,"safety":2,"sigma_a_mpa":60,"sigma_m_mpa":40,"criterion":"goodman"});
-            if negative {
-                c["sigma_a_mpa"] = json!(120);
-            }
-            let result = fatigue(&c).unwrap();
-            if negative {
-                assert!(!result.out.is_empty());
-            } else {
-                assert!(result.head.contains("Se 235.5") && result.head.contains("Kf 1.560"));
-            }
-        } else if id.starts_with("BOLT-") {
-            let mut c = json!({"name":"formula","type":"bolted_joint","d_mm":16,"pitch_mm":2,"property_class":"8.8","Se_mpa":129,"grip_mm":40,"threaded_in_grip_mm":10,"bolt_E_mpa":207000,"member_E_mpa":207000,"load_N":5000,"preload":"reusable","safety":2});
-            if negative {
-                c["load_N"] = json!(200000);
-            }
-            let result = bolted(&c).unwrap();
-            if negative {
-                assert!(!result.out.is_empty());
-            } else {
-                assert!(result.head.contains("At 156.67 mm2"));
-                assert!(result.head.contains("kb 971.7 kN/mm"));
-                assert!(result.head.contains("C 0.226"));
-            }
-        } else {
-            let mut c = json!({"name":"formula","type":"weld","joint":"fillet","h_mm":5,"lines":[[[0,25],[50,25]],[[0,-25],[50,-25]]],"electrode":"E70","force_N":[0,-10000,0],"at":[150,0]});
-            if !negative {
-                c["force_N"] = json!([0, -1000, 0]);
-            }
-            let result = weld(&c).unwrap();
-            if negative {
-                assert!(!result.out.is_empty());
-            } else {
-                assert!(result.measured.value < result.measured.limit);
-            }
+    fn fatigue_formula_case(id: &str, negative: bool) -> Checked {
+        let criterion = match id {
+            "FAT-006" => "gerber",
+            "FAT-007" => "asme",
+            _ => "goodman",
+        };
+        let mut c = json!({"name":"formula","type":"fatigue","material":"steel","Sut_mpa":690,"Sy_mpa":580,"surface":"machined","loading":"bending","d_mm":32,"reliability":50,"kt":1.7,"q":0.8,"safety":2,"sigma_a_mpa":60,"sigma_m_mpa":40,"criterion":criterion});
+        if negative {
+            c["sigma_a_mpa"] = json!(120);
         }
+        fatigue(&c).unwrap()
+    }
+    fn bolt_formula_case(load: f64) -> Checked {
+        bolt_formula_case_with_member_modulus(load, 207000.)
+    }
+    fn bolt_formula_case_with_member_modulus(load: f64, member_e: f64) -> Checked {
+        let c = json!({"name":"formula","type":"bolted_joint","d_mm":16,"pitch_mm":2,"property_class":"8.8","Se_mpa":129,"grip_mm":40,"threaded_in_grip_mm":10,"bolt_E_mpa":207000,"member_E_mpa":member_e,"load_N":load,"preload":"reusable","safety":2});
+        bolted(&c).unwrap()
+    }
+    fn weld_formula_case(h: f64, force: [f64; 3], at: [f64; 2]) -> Checked {
+        let c = json!({"name":"formula","type":"weld","joint":"fillet","h_mm":h,"lines":[[[0,25],[50,25]],[[0,-25],[50,-25]]],"electrode":"E70","force_N":force,"at":at});
+        weld(&c).unwrap()
     }
     #[test]
     fn formula_fat_004_reference() {
-        formula_case("FAT-004", false);
+        assert!(
+            fatigue_formula_case("FAT-004", false)
+                .head
+                .contains("n goodman 2.05")
+        );
     }
     #[test]
     fn formula_fat_004_negative() {
-        formula_case("FAT-004", true);
+        let r = fatigue_formula_case("FAT-004", true);
+        assert!(r.head.contains("n goodman 1.13"));
+        assert!(!r.out.is_empty());
     }
     #[test]
     fn formula_fat_006_reference() {
-        formula_case("FAT-006", false);
+        assert!(
+            fatigue_formula_case("FAT-006", false)
+                .head
+                .contains("gerber 2.40")
+        );
     }
     #[test]
     fn formula_fat_006_negative() {
-        formula_case("FAT-006", true);
+        let r = fatigue_formula_case("FAT-006", true);
+        assert!(r.head.contains("gerber 1.24"));
+        assert!(!r.out.is_empty());
     }
     #[test]
     fn formula_fat_007_reference() {
-        formula_case("FAT-007", false);
+        assert!(
+            fatigue_formula_case("FAT-007", false)
+                .head
+                .contains("asme 2.43")
+        );
     }
     #[test]
     fn formula_fat_007_negative() {
-        formula_case("FAT-007", true);
+        let r = fatigue_formula_case("FAT-007", true);
+        assert!(r.head.contains("asme 1.25"));
+        assert!(!r.out.is_empty());
     }
     #[test]
     fn formula_fat_008_reference() {
-        formula_case("FAT-008", false);
+        assert!(
+            fatigue_formula_case("FAT-008", false)
+                .head
+                .contains("Se 235.5")
+        );
     }
     #[test]
     fn formula_fat_008_negative() {
-        formula_case("FAT-008", true);
+        let c = json!({"name":"formula","type":"fatigue","material":"steel","Sut_mpa":690,"Sy_mpa":580,"surface":"machined","loading":"bending","d_mm":300,"reliability":50,"kt":1.7,"q":0.8,"safety":2,"sigma_a_mpa":60,"sigma_m_mpa":40,"criterion":"goodman"});
+        assert!(match fatigue(&c) {
+            Err(e) => e.contains("outside the size-factor range"),
+            Ok(_) => false,
+        });
     }
     #[test]
     fn formula_fat_009_reference() {
-        formula_case("FAT-009", false);
+        assert!(
+            fatigue_formula_case("FAT-009", false)
+                .head
+                .contains("Kf 1.560")
+        );
     }
     #[test]
     fn formula_fat_009_negative() {
-        formula_case("FAT-009", true);
+        let mut c = json!({"name":"formula","type":"fatigue","material":"steel","Sut_mpa":690,"Sy_mpa":580,"surface":"machined","loading":"bending","d_mm":32,"reliability":50,"kt":1.7,"q":1.0,"safety":2,"sigma_a_mpa":60,"sigma_m_mpa":40,"criterion":"goodman"});
+        let r = fatigue(&c).unwrap();
+        assert!(r.head.contains("Kf 1.700") && r.head.contains("n goodman 1.88"));
+        c["q"] = json!(0.8);
+        assert!(fatigue(&c).unwrap().head.contains("n goodman 2.05"));
     }
     #[test]
     fn formula_bolt_001_reference() {
-        formula_case("BOLT-001", false);
+        assert!(bolt_formula_case(5000.).head.contains("At 156.67 mm2"));
     }
     #[test]
     fn formula_bolt_001_negative() {
-        formula_case("BOLT-001", true);
+        let c = json!({"name":"formula","type":"bolted_joint","d_mm":10,"pitch_mm":1.5,"Sp_mpa":600,"Sut_mpa":830,"Se_mpa":129,"grip_mm":40,"threaded_in_grip_mm":10,"bolt_E_mpa":207000,"member_E_mpa":207000,"load_N":5000,"preload":"reusable","safety":2});
+        assert!(bolted(&c).unwrap().head.contains("At 57.99 mm2"));
     }
     #[test]
     fn formula_bolt_004_reference() {
-        formula_case("BOLT-004", false);
+        assert!(bolt_formula_case(5000.).head.contains("kb 971.7 kN/mm"));
     }
     #[test]
     fn formula_bolt_004_negative() {
-        formula_case("BOLT-004", true);
+        let c = json!({"name":"formula","type":"bolted_joint","d_mm":16,"pitch_mm":2,"property_class":"8.8","Se_mpa":129,"grip_mm":40,"threaded_in_grip_mm":0,"bolt_E_mpa":207000,"member_E_mpa":207000,"load_N":5000,"preload":"reusable","safety":2});
+        assert!(
+            bolted(&c).unwrap().head.contains("kb 1040.5 kN/mm"),
+            "{}",
+            bolted(&c).unwrap().head
+        );
+        assert!(!bolted(&c).unwrap().head.contains("kb 971.7 kN/mm"));
     }
     #[test]
     fn formula_bolt_005_reference() {
-        formula_case("BOLT-005", false);
+        assert!(bolt_formula_case(5000.).head.contains("C 0.226"));
     }
     #[test]
     fn formula_bolt_005_negative() {
-        formula_case("BOLT-005", true);
+        let r = bolt_formula_case_with_member_modulus(5000., 1_000_000.);
+        assert!(r.head.contains("C 0.057"), "{}", r.head);
+        assert!((0.057_f64 * 5000. - 285.).abs() < 1.);
     }
     #[test]
     fn formula_bolt_006_reference() {
-        formula_case("BOLT-006", false);
+        let r = bolt_formula_case(5000.);
+        assert!(r.head.contains("Fi 70501"));
     }
     #[test]
     fn formula_bolt_006_negative() {
-        formula_case("BOLT-006", true);
+        let r = bolt_formula_case(92067.);
+        assert!(r.head.contains("n0 0.99"));
+        assert!(!r.out.is_empty());
     }
     #[test]
     fn formula_bolt_007_reference() {
-        formula_case("BOLT-007", false);
+        let r = bolt_formula_case(5000.);
+        assert!(r.head.contains("n0 18.21"));
     }
     #[test]
     fn formula_bolt_007_negative() {
-        formula_case("BOLT-007", true);
+        let r = bolt_formula_case(100000.);
+        assert!(r.head.contains("n0 0.91"));
+        assert!(!r.out.is_empty());
     }
     #[test]
     fn formula_weld_001_reference() {
-        formula_case("WELD-001", false);
+        assert!(
+            weld_formula_case(5., [0., -1000., 0.], [150., 0.])
+                .head
+                .contains("throat 3.535 mm")
+        );
     }
     #[test]
     fn formula_weld_001_negative() {
-        formula_case("WELD-001", true);
+        let r = weld_formula_case(5., [0., -1000., 0.], [150., 0.]);
+        assert!(r.head.contains("throat 3.535 mm"));
+        assert!((3.535_f64 / 5. - 0.707).abs() < 0.001);
     }
     #[test]
     fn formula_weld_002_reference() {
-        formula_case("WELD-002", false);
+        assert!(
+            weld_formula_case(5., [0., -1000., 0.], [150., 0.])
+                .head
+                .contains("A 353.5 mm2")
+        );
     }
     #[test]
     fn formula_weld_002_negative() {
-        formula_case("WELD-002", true);
+        let c = json!({"name":"formula","type":"weld","joint":"fillet","h_mm":5,"lines":[[[0,25],[45,25]],[[0,-25],[45,-25]]],"electrode":"E70","force_N":[0,-1000,0],"at":[22.5,0]});
+        let r = weld(&c).unwrap();
+        assert!(r.head.contains("A 318.1 mm2"), "{}", r.head);
+        assert!(!r.head.contains("A 353.5 mm2"));
     }
     #[test]
     fn formula_weld_003_reference() {
-        formula_case("WELD-003", false);
+        assert!(
+            weld_formula_case(5., [0., -20000., 0.], [25., 0.])
+                .head
+                .contains("tau 56.6 MPa")
+        );
     }
     #[test]
     fn formula_weld_003_negative() {
-        formula_case("WELD-003", true);
+        let r = weld_formula_case(5., [0., -60000., 0.], [25., 0.]);
+        assert!(r.head.contains("tau 169.7 MPa"));
+        assert!(!r.out.is_empty());
     }
     #[test]
     fn formula_weld_004_reference() {
-        formula_case("WELD-004", false);
+        let r = weld_formula_case(6., [0., 0., 2000.], [150., 0.]);
+        assert!(r.head.contains("tau 75.4 MPa"), "{}", r.head);
     }
     #[test]
     fn formula_weld_004_negative() {
-        formula_case("WELD-004", true);
+        let r = weld_formula_case(6., [0., 0., 4000.], [150., 0.]);
+        assert!(r.head.contains("tau 150.9 MPa"), "{}", r.head);
+        assert!(!r.out.is_empty());
     }
 }

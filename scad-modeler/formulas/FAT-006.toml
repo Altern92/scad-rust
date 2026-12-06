@@ -1,12 +1,11 @@
-# Gerber criterion; source details and examples from formula-sources.md.
 id = "FAT-006"
-equation = 'sigma_a/S_e + (sigma_m/S_u)^2 = 1 (limit curve)'
-source = '[ANBAR] eq. 3-24: n sigma_a/S_e + (n sigma_m/S_ut)^2 = 1. [SH11-SM6] Prob. 6-20 (b) "Gerber, Equation (6-48)": n_f = 1/2 (80/25.98)^2 (25.00/40) [-1 + sqrt(1 + (2(25.98)(40)/(80(25.00)))^2)] = 1.31.'
+equation = "n*sigma_a/S_e + (n*sigma_m/S_ut)^2 = 1 (Gerber)"
+source = "University of Anbar, “3.1 Characterizing Fluctuating Stresses,” p. 6, eq. 3-24 (Shigley 9th ed. §6-12 lecture notes); Shigley’s Mechanical Engineering Design, 11th ed., Chapter 6 Solutions Manual, Prob. 6-20(b), p. 15, Eq. (6-48), numerical Gerber example."
 source_status = "secondary"
-source_url = 'as FAT-004'
-assumptions = ['Equation and example as documented in docs/formulas.md FAT-006.']
-validity = 'sigma_m >= 0 (code uses n = Se/sa at sigma_m = 0); MPa.'
-units = "See equation and validity; stresses in MPa unless stated, SI-consistent inputs."
-code = 'scad-checks metal_strength::fatigue (Gerber)'
+source_url = "https://www.uoanbar.edu.iq/eStoreImages/Bank/3250.pdf ; https://www.secs.oakland.edu/~latcha/ME4300/SM_PDF/CH6.pdf"
+assumptions = ["positive mean stress only; implementation clamps compressive mean stress to zero", "infinite-life design uses corrected endurance limit S_e"]
+validity = "sigma_m >= 0; stresses and strengths in MPa"
+units = "sigma_a, sigma_m, S_e, S_ut in MPa; n dimensionless"
+code = "scad-checks metal_strength::fatigue, criterion=gerber"
 reference_test = "formula_fat_006_reference"
 negative_test = "formula_fat_006_negative"

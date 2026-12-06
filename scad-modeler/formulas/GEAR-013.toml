@@ -1,12 +1,11 @@
-# Minimum tooth count without undercut; source details and examples from formula-sources.md.
 id = "GEAR-013"
-equation = 'z_min ~= 2 / sin^2(alpha), uncorrected standard gear, addendum coefficient 1.'
-source = 'KHK Gears, *Gear Technical Reference* (in "Technical Data"), sec. 3.5 "Undercutting", eq. (3.6): m <= (mz/2) sin^2(alpha); eq. (3.7): z = 2 / sin^2(alpha); "For pressure angle 20 degrees, the minimum number of teeth free of undercutting is 17." With profile shift: eq. (3.9) z = 2(1 - x)/sin^2(alpha). Printed page 604 (PDF p. 12).'
+equation = "z_min ~= 2 / sin^2(alpha); bevel virtual teeth z_v = z / cos(delta)"
+source = "KHK Gears, Gear Technical Reference, Technical Data §3.5 “Undercutting,” eqs. (3.6)–(3.7), printed p. 604 (PDF p. 12): m <= (mz/2) sin^2(alpha), hence z = 2/sin^2(alpha); manufacturer reference."
 source_status = "verified"
-source_url = 'https://khkgears.us/media/izojpong/gear_guide1.pdf'
-assumptions = ['Equation and example as documented in docs/formulas.md GEAR-013.']
-validity = 'full-depth rack (h_a = 1 m), x = 0, 0 < alpha < 90 deg; z dimensionless.'
-units = "See equation and validity; stresses in MPa unless stated, SI-consistent inputs."
-code = 'scad-checks motion_sweep::bevel_undercut_warnings'
+source_url = "https://khkgears.us/media/izojpong/gear_guide1.pdf"
+assumptions = ["uncorrected full-depth rack, addendum coefficient 1, profile shift x = 0", "bevel code also applies the virtual-tooth relation z_v = z/cos(delta); its ISO 23509 / Shigley basis was not checked"]
+validity = "0 < alpha < 90 degrees; z dimensionless"
+units = "z teeth; alpha, delta in degrees"
+code = "scad-checks motion_sweep::bevel_undercut_warnings"
 reference_test = "formula_gear_013_reference"
 negative_test = "formula_gear_013_negative"

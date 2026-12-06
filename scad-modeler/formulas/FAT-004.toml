@@ -1,12 +1,11 @@
-# Modified Goodman criterion; source details and examples from formula-sources.md.
 id = "FAT-004"
-equation = 'sigma_a/S_e + sigma_m/S_u <= 1/n'
-source = '[ANBAR] p. 6, eq. 3-23 "mod-Goodman: sigma_a/S_e + sigma_m/S_ut = 1/n" (Shigley 9th ed. text, sec. 6-12). [SH11-SM6] Prob. 6-20 (p. 15): "(a) Goodman, Equation (6-41)" n_f = 1 / ((25.00/40) + (25.98/80)) = 1.05.'
+equation = "sigma_a/S_e + sigma_m/S_ut = 1/n (modified Goodman)"
+source = "University of Anbar, “3.1 Characterizing Fluctuating Stresses,” p. 6, eq. 3-23 (Shigley 9th ed. §6-12 lecture notes); Shigley’s Mechanical Engineering Design, 11th ed., Chapter 6 Solutions Manual, Prob. 6-20(a), p. 15, Eq. (6-41), numerical Goodman example."
 source_status = "secondary"
-source_url = 'https://www.uoanbar.edu.iq/eStoreImages/Bank/3250.pdf ; https://www.secs.oakland.edu/~latcha/ME4300/SM_PDF/CH6.pdf'
-assumptions = ['Equation and example as documented in docs/formulas.md FAT-004.']
-validity = 'sigma_m >= 0, infinite-life (S_e) design; stresses in MPa (or kpsi consistently).'
-units = "See equation and validity; stresses in MPa unless stated, SI-consistent inputs."
-code = 'scad-checks metal_strength::fatigue (Goodman)'
+source_url = "https://www.uoanbar.edu.iq/eStoreImages/Bank/3250.pdf ; https://www.secs.oakland.edu/~latcha/ME4300/SM_PDF/CH6.pdf"
+assumptions = ["positive mean stress only; implementation clamps compressive mean stress to zero", "infinite-life design uses corrected endurance limit S_e"]
+validity = "sigma_m >= 0; stresses and strengths in consistent units (MPa here)"
+units = "sigma_a, sigma_m, S_e, S_ut in MPa; n dimensionless"
+code = "scad-checks metal_strength::fatigue, criterion=goodman"
 reference_test = "formula_fat_004_reference"
 negative_test = "formula_fat_004_negative"
