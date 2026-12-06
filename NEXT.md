@@ -256,7 +256,7 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   mesh contact distances exist only in `check-joints --geometry` (`contact_geometry`). If validate starts running
   it, emit MEASURED records with intervals there.
 
-- [ ] `[E]` **Result schema** (first; v0.1 in PR #33: `scad-modeler/schema/result.schema.json`, hidden `--result-json`,
+- [x] `[E]` **Result schema** (done: PR #83, schema 1.0 for every command via `--result-json`, compatibility test; minor versions add optional fields only; first; v0.1 in PR #33: `scad-modeler/schema/result.schema.json`, hidden `--result-json`,
   compatibility test; not frozen) — one stable JSON result format (from the Validation Record v2) for every command,
   with a schema file and a compatibility test; `CHECK_RESULT` lines stay for humans.
 - [x] `[G]` **MCP interface** (done: PR #37 tools validate, measure, check_rules, emit_part; PR #49 coverage tool (G9); undeclared arguments refused, no tool approves, signs or changes limits, input text returned only under `untrusted`; PR #37: `scad-check mcp`, tools validate, measure, check_rules, emit_part; child process
@@ -265,21 +265,21 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   `destructiveHint`) are hints, not access control: the server itself refuses to change acceptance limits, approve
   exceptions or sign evidence. Text from inputs (part names, comments, PMI, BOM, file contents) comes back only in
   fields marked untrusted data, never as instructions or free-text hints.
-- [ ] `[G]` **Parametric diagnostics** (PR #37: check-fits `param`/`gain` and check-sensitivity records; allowed range
+- [x] `[G]` **Parametric diagnostics** (done: PR #86 measures the gain of a failing fit from two re-renders of its parameter, made the same way; PR #37: check-fits `param`/`gain` and check-sensitivity records; allowed range
   only from a declared gain (ESTIMATED); range by re-rendering still open) — a FAIL in the result schema names the parameter that controls it, its allowed range
   and the parts that depend on it (from `check_sensitivity` and the P65 model). This is the input a later automatic
   repair needs (`VISION.md`, v1.3).
-- [ ] `[J]` **Sandboxed validator** (was: Docker validator) — test-only image with scad-check, OpenSCAD, pinned BOSL2, Gmsh;
+- [ ] `[J]` **Sandboxed validator** (was: Docker validator; image, run script, limits and trust chain done in PR #87, tested on OrbStack arm64: no network, no compilers, non-root, read-only project, signed receipt verifies and a tampered one fails; complexity budget: `budget.rs` in PR #88, not yet called by validate, measuring from OpenSCAD's CSG export in progress) — test-only image with scad-check, OpenSCAD, pinned BOSL2, Gmsh;
   no network, CPU/RAM/process limits, read-only inputs and tools with one isolated writable scratch directory. The
   signing key lives only inside the validator and is never readable by the agent; the trust chain (who holds the key,
   how a receipt is checked) is documented. Its receipts are the independent proof the release gate can require.
   Before rendering, inputs are checked against a **complexity budget** (triangles, CSG depth, components, boolean
   operations, motion samples, parser nesting); over budget is exit 5 with the limit named, not a timeout.
-- [ ] `[I]` **Incremental validation with geometric diff** — `scad-check diff A B`: added/removed material, changed holes,
+- [ ] `[I]` **Incremental validation with geometric diff** (step 1 done in PR #84: per-check input hashes and a `--since --plan` rerun plan with a soundness test against full runs; `scad-check diff` exists; step 2, reusing unchanged checks, in progress) — `scad-check diff A B`: added/removed material, changed holes,
   mass, inertia and part positions between two versions; a dependency graph from inputs (files, `-D` values,
   libraries, diff) to checks, so a change reruns only what depends on it; correctness is checked against a full run
   (A/B instrument).
-- [ ] `[E]` **Stable CLI/API** — commands, exit codes and the result schema frozen under semver; breaking changes only in a
+- [x] `[E]` **Stable CLI/API** (done: PR #85, `schema/cli-surface.json` snapshot of commands, flags and exit maps; the test rejects breaking and unrecorded additive changes) — commands, exit codes and the result schema frozen under semver; breaking changes only in a
   major version.
 - [x] `[H]` **External benchmark subset** (PR #40, 2026-12-05: `bench/external/`, 98 cases from Thingi10K, CADTestBench,
   CADEngBench; BenchCAD only via CADEngBench (no STL/STEP); runs in ci-full; found a false PASS in check-printability
@@ -290,7 +290,7 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   Python. Large sets run on a schedule, not in the merge gate.
 - [x] **R10 CI time** (PR #38: ci-fast 2 min with nextest; three slow drain tests run nightly and in ci-full) — measured 2026-12-05 (`docs/ci-policy.md` §6): cache over the 10 GB limit evicted main's
   caches; fixed in PR #20 (tiered CI, caches saved on main only). Open: measure how much of the compile is Manifold.
-- [ ] **R12 Spike: pure-Rust Manifold** (`larsbrubaker/manifold-rust`) — switch only if all tests pass,
+- [x] **R12 Spike: pure-Rust Manifold** (done, PR #82: decision is not to switch. Manifold C++ stays a mandatory dependency, so build time is the same (29 s both, measured) and install does not get simpler; the pure-Rust backend stays behind the `manifold-rust` feature) (`larsbrubaker/manifold-rust`) — switch only if all tests pass,
   `mesh_boolean.tsv` matches, and CI or install gets measurably simpler; map its `NotClosed`/`Cancelled` errors to
   FAIL/INCONCLUSIVE, never PASS.
 - [x] `[G]` **P68 Short path for one part** — done: baseline PR #37, short SKILL.md router PR #49 with `skill_commands.rs` checking every named command against `scad-check --help`; measure first (measured in PR #37, `bench/2026-12-05/p68-baseline.json`: 7 part-task runs, median 33 tool calls,
