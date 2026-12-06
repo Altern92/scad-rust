@@ -138,29 +138,111 @@ fn circle_fit(points: &[Point], axis: Point) -> Option<(Point, f64, f64, Point, 
 
 /// Find cylindrical patches from mesh facet normals and vertex distances.
 /// Planar facets are excluded by requiring their normals to be perpendicular to the fitted axis.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::iter_over_hash_type,
+    clippy::unwrap_used,
+    clippy::needless_range_loop
+)]
 pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
     let fs = faces(mesh);
     if fs.len() < 8 {
         return Vec::new();
     }
-    let mut axes = Vec::<Point>::new();
-    // Facet normals around a cylinder lie in the same plane. Their cross products
-    // provide candidate cylinder axes without relying on declared dimensions.
-    for i in 0..fs.len() {
-        for j in i + 1..fs.len().min(i + 80) {
-            if let Some(a) = unit(cross(fs[i].n, fs[j].n))
-                && !axes.iter().any(|b| dot(*b, a).abs() > 0.9999)
-            {
-                axes.push(a)
+    use std::collections::{HashMap, VecDeque};
+    // Build deterministic face adjacency after welding coordinates to 1 micron.
+    let mut edges: HashMap<[[i64; 3]; 2], Vec<usize>> = HashMap::new();
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        for k in 0..3 {
+            let a = mesh.vertices[f[k] as usize].map(|x| (x * 1_000_000.0).round() as i64);
+            let b =
+                mesh.vertices[f[(k + 1) % 3] as usize].map(|x| (x * 1_000_000.0).round() as i64);
+            let key = if a <= b { [a, b] } else { [b, a] };
+            edges.entry(key).or_default().push(fi);
+        }
+    }
+    let mut adjacent = vec![Vec::new(); fs.len()];
+    for linked in edges.values() {
+        for &a in linked {
+            for &b in linked {
+                if a != b && !adjacent[a].contains(&b) {
+                    adjacent[a].push(b);
+                }
             }
         }
     }
+    // Region grow across smooth normal transitions. Cylinder facets are
+    // connected even though their normals rotate around the fitted axis.
+    let mut seen = vec![false; fs.len()];
+    let mut regions = Vec::<Vec<usize>>::new();
+    for seed in 0..fs.len() {
+        if seen[seed] {
+            continue;
+        }
+        seen[seed] = true;
+        let mut q = VecDeque::from([seed]);
+        let mut region = Vec::new();
+        while let Some(i) = q.pop_front() {
+            region.push(i);
+            for &j in &adjacent[i] {
+                if !seen[j] && dot(fs[i].n, fs[j].n).abs() >= 0.94 {
+                    seen[j] = true;
+                    q.push_back(j);
+                }
+            }
+        }
+        if region.len() >= 6 {
+            regions.push(region);
+        }
+    }
     let mut out = Vec::new();
-    for axis in axes {
-        let selected: Vec<&Face> = fs
-            .iter()
-            .filter(|f| dot(f.n, axis).abs() < 0.01746)
-            .collect();
+    for region in regions {
+        // The smallest eigenvector of sum(n*n^T), found by inverse iteration
+        // on a positive shift of the covariance matrix.
+        let mut cov = [[0.0; 3]; 3];
+        for &i in &region {
+            for r in 0..3 {
+                for c in 0..3 {
+                    cov[r][c] += fs[i].n[r] * fs[i].n[c];
+                }
+            }
+        }
+        let mut axis = unit([0.71, 0.53, 0.46]).unwrap();
+        for _ in 0..32 {
+            let mut a = [[0.0; 4]; 3];
+            for r in 0..3 {
+                for c in 0..3 {
+                    a[r][c] = cov[r][c] + if r == c { 1.0 } else { 0.0 };
+                }
+                a[r][3] = axis[r];
+            }
+            for c in 0..3 {
+                let p = (c..3)
+                    .max_by(|&x, &y| a[x][c].abs().total_cmp(&a[y][c].abs()))
+                    .unwrap();
+                a.swap(c, p);
+                let d = a[c][c];
+                if d.abs() < 1e-14 {
+                    break;
+                }
+                for k in c..4 {
+                    a[c][k] /= d;
+                }
+                for r in 0..3 {
+                    if r != c {
+                        let v = a[r][c];
+                        for k in c..4 {
+                            a[r][k] -= v * a[c][k];
+                        }
+                    }
+                }
+            }
+            axis = unit([a[0][3], a[1][3], a[2][3]]).unwrap_or(axis);
+        }
+        if region.iter().any(|&i| dot(fs[i].n, axis).abs() > 0.02) {
+            continue;
+        }
+        let selected: Vec<&Face> = region.iter().map(|&i| &fs[i]).collect();
         if selected.len() < 6 {
             continue;
         }
@@ -172,19 +254,21 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
             continue;
         }
         let mut group = Vec::new();
-        let mut inward = 0usize;
+        let mut signs = Vec::new();
         for f in &selected {
             let q = sub(f.center, center);
             let radial = sub(q, mul(axis, dot(q, axis)));
             let d = dot(radial, radial).sqrt();
             if (d - radius).abs() <= residual.max(radius * 0.025) + 0.02 {
                 group.push(*f);
-                if dot(f.n, radial) < 0.0 {
-                    inward += 1
-                }
+                signs.push(dot(f.n, radial));
             }
         }
         if group.len() < 6 {
+            continue;
+        }
+        let inward = signs.iter().filter(|&&s| s < 0.0).count();
+        if inward != 0 && inward != signs.len() {
             continue;
         }
         let mut axial = Vec::new();
@@ -238,6 +322,9 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
             fit_residual_mm: residual,
             confidence,
         };
+        if candidate.diameter_mm < 0.5 {
+            continue;
+        }
         if !out.iter().any(|f: &FeatureCandidate| {
             f.kind == candidate.kind
                 && (f.diameter_mm - candidate.diameter_mm).abs() < 0.1
@@ -296,5 +383,36 @@ mod tests {
         assert!((shaft.depth_mm - 12.0).abs() < 1e-6);
         assert_eq!(shaft.triangle_count, 96);
         assert!(shaft.fit_residual_mm < 0.01);
+    }
+
+    #[test]
+    fn mesh_only_discovery_does_not_report_planar_cube_faces() {
+        let mut mesh = Mesh::default();
+        let v = [
+            [-1.0, -1.0, -1.0],
+            [1.0, -1.0, -1.0],
+            [1.0, 1.0, -1.0],
+            [-1.0, 1.0, -1.0],
+            [-1.0, -1.0, 1.0],
+            [1.0, -1.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [-1.0, 1.0, 1.0],
+        ];
+        mesh.vertices.extend(v);
+        mesh.faces.extend([
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ]);
+        assert!(discover(&mesh).is_empty());
     }
 }
