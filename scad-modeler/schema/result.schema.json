@@ -24,6 +24,7 @@
       "type": "object",
       "description": "Command-specific measurements (optional).",
       "properties": {
+        "repair": {"type": "array", "description": "Proposed parameter edits and validation comparison.", "items": {"type": "object", "required": ["param", "accepted", "reason"], "properties": {"param": {"type": "string", "x-untrusted": true}, "from": {"type": ["number", "null"]}, "to": {"type": ["number", "null"]}, "allowed": {"type": ["object", "null"]}, "tries": {"type": "integer", "minimum": 0}, "accepted": {"type": "boolean"}, "reason": {"type": "string", "x-untrusted": true}, "checks_before": {"type": "array"}, "checks_after": {"type": "array"}, "diff": {"type": "string", "x-untrusted": true}}}},
         "extents": {"type": "array", "items": {"type": "object", "required": ["path", "x", "y", "z"], "properties": {
           "path": {"type": "string", "x-untrusted": true}, "x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}
         }}},

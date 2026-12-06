@@ -63,6 +63,18 @@
         "usage": 5
       }
     },
+    "repair": {
+      "flags": {
+        "max-tries": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
     "check-behavior": {
       "flags": {
         "project-dir": true,
