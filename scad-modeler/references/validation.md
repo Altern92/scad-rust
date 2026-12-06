@@ -17,6 +17,18 @@ requires a major version. Readers accept unknown optional fields and retain a co
 path for `0.1` receipts. `--result-json` does not change stdout: human-readable output,
 including `CHECK_RESULT` lines, stays unchanged.
 
+## CLI semver policy
+
+The checked-in `schema/cli-surface.json` snapshot freezes the public `scad-check` command
+names, each command's long flags and whether each flag takes a value, plus its exit map.
+Removing or renaming a command or flag, changing whether a flag takes a value, or changing
+an exit code is a breaking change and requires a major version. Adding a command or an
+optional flag is additive: update the snapshot and bump the minor version. A patch release
+may fix implementation defects while preserving this surface and its documented meanings.
+The `cli_surface` integration test rebuilds the surface from the binary and rejects either
+kind of unrecorded change; set `UPDATE_CLI_SURFACE=1` when running that test to regenerate
+the snapshot through its helper.
+
 For `joints.json` contacts, optional `param` names the `params.scad` scalar that controls
 the fit. Optional `gain` is the declared linear change in clearance, in millimetres per
 unit of that parameter. `check-fits` reports the current parameter value, dependent parts,
