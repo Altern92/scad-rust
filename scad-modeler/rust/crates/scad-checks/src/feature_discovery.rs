@@ -16,7 +16,11 @@ fn annotate_bearing_seat(
     feature: &scad_mesh::feature_discovery::FeatureCandidate,
     lines: &mut Vec<String>,
 ) -> serde_json::Value {
-    if feature.kind != "bearing_seat_candidate" {
+    // A bearing seat over a shaft hole can have a counterbore ratio, so every stepped bore is matched.
+    if !matches!(
+        feature.kind,
+        "bearing_seat_candidate" | "counterbore" | "stepped_bore"
+    ) {
         return item;
     }
     let matches = components::matches_bearing_seat(feature.diameter_mm, feature.depth_mm);
@@ -163,6 +167,19 @@ mod tests {
             json!([{"id":"608","D":22.0,"B":7.0,"source_url":"https://www.skf.com/group/products/rolling-bearings/ball-bearings/deep-groove-ball-bearings/productid-608"}])
         );
         assert_eq!(lines, ["bearing seat Ø22.03 x 7.0 fits 608 (SKF, primary)"]);
+    }
+
+    #[test]
+    fn counterbore_shaped_seat_is_matched_but_a_plain_hole_is_not() {
+        let mut feature = candidate(22.02, 7.0);
+        feature.kind = "counterbore";
+        let mut lines = Vec::new();
+        annotate_bearing_seat(json!({}), &feature, &mut lines);
+        assert_eq!(lines, ["bearing seat Ø22.02 x 7.0 fits 608 (SKF, primary)"]);
+        feature.kind = "hole";
+        let mut lines = Vec::new();
+        let item = annotate_bearing_seat(json!({}), &feature, &mut lines);
+        assert!(item.get("matches").is_none() && lines.is_empty());
     }
 
     #[test]

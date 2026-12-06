@@ -447,12 +447,21 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
             if annulus_area < expected_annulus * 0.5 {
                 continue;
             }
+            // The bore exits when its walls together span the part along the axis; on a real mesh the
+            // small wall starts at the shoulder, so small.through alone is false.
+            let along_axis = |p: &Point| dot(*p, small.axis_direction);
+            let part_lo = mesh.vertices.iter().map(along_axis).fold(f64::INFINITY, f64::min);
+            let part_hi = mesh.vertices.iter().map(along_axis).fold(f64::NEG_INFINITY, f64::max);
+            let bore_lo = large_ends[0].min(large_ends[1]).min(small_lo);
+            let bore_hi = large_ends[0].max(large_ends[1]).max(small_hi);
+            let bore_through = small.through
+                || ((bore_lo - part_lo).abs() <= 1e-3 && (bore_hi - part_hi).abs() <= 1e-3);
             let mut candidate = large.clone();
-            candidate.kind = if small.through
+            candidate.kind = if bore_through
                 && (1.5..=2.2).contains(&(large.diameter_mm / small.diameter_mm))
             {
                 "counterbore"
-            } else if !large.through && small.through {
+            } else if !large.through && bore_through {
                 "bearing_seat_candidate"
             } else {
                 "stepped_bore"
@@ -762,6 +771,18 @@ mod tests {
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn stepped_hole_mesh(small_d: f64, large_d: f64, large_depth: f64, height: f64) -> Mesh {
+        stepped_hole_mesh_from(small_d, large_d, large_depth, height, 0.0)
+    }
+
+    // small_z0 = large_depth is what OpenSCAD produces: the small wall starts at the shoulder.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn stepped_hole_mesh_from(
+        small_d: f64,
+        large_d: f64,
+        large_depth: f64,
+        height: f64,
+        small_z0: f64,
+    ) -> Mesh {
         let n = 96usize;
         let mut mesh = Mesh::default();
         let ring = |radius: f64, z: f64| -> Vec<Point> {
@@ -788,7 +809,7 @@ mod tests {
             }
         };
         wall(large_d / 2.0, 0.0, large_depth, true, &mut mesh);
-        wall(small_d / 2.0, 0.0, height, true, &mut mesh);
+        wall(small_d / 2.0, small_z0, height, true, &mut mesh);
         let outer = ring(large_d / 2.0, large_depth);
         let inner = ring(small_d / 2.0, large_depth);
         for i in 0..n {
@@ -939,6 +960,32 @@ mod tests {
             features.iter().any(|f| f.kind == "bearing_seat_candidate"),
             "{features:?}"
         );
+    }
+
+    #[test]
+    fn seat_over_a_shoulder_to_far_face_bore_is_a_bearing_seat_and_a_blind_one_is_not() {
+        // Real meshes: the small wall runs from the shoulder only, so it alone never spans the part.
+        let open = discover(&stepped_hole_mesh_from(12.0, 22.0, 7.0, 12.0, 7.0));
+        // 22/12 is also a counterbore ratio; scad-checks names the bearing either way.
+        assert!(
+            open.iter()
+                .any(|f| f.kind == "bearing_seat_candidate" || f.kind == "counterbore"),
+            "{open:?}"
+        );
+        let wide = discover(&stepped_hole_mesh_from(8.0, 22.0, 7.0, 12.0, 7.0));
+        assert!(
+            wide.iter().any(|f| f.kind == "bearing_seat_candidate"),
+            "{wide:?}"
+        );
+        let mut blind = stepped_hole_mesh_from(12.0, 22.0, 7.0, 12.0, 7.0);
+        // Extend the part 5 mm past the small bore: the stepped bore no longer exits.
+        triangle(&mut blind, [[30.0, 0.0, 17.0], [31.0, 0.0, 17.0], [30.0, 1.0, 17.0]]);
+        let blind = discover(&blind);
+        assert!(
+            !blind.iter().any(|f| f.kind == "bearing_seat_candidate" || f.kind == "counterbore"),
+            "{blind:?}"
+        );
+        assert!(blind.iter().any(|f| f.kind == "stepped_bore"), "{blind:?}");
     }
 
     #[test]
