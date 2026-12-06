@@ -64,6 +64,10 @@ fn validate_name_resolution_handles_case_only_part_names_for_all_three_checks() 
     project.parts();
 
     // An exact spelling selects Lid even though lid is also a case-insensitive candidate.
+    // Exit 4 for another reason (a missing file) would hide the rule, so the exact case must
+    // never mention ambiguity, and any file it reads is the exact `Lid` spelling.
+    fs::create_dir_all(project.0.join("build/positioned")).unwrap();
+    fs::write(project.0.join("build/positioned/Lid.stl"), tetrahedron()).unwrap();
     fs::write(
         project.0.join("behavior.json"),
         r#"{"bodies":{"body":{"render":[{"PART":"Lid"}]}}}"#,
@@ -74,7 +78,7 @@ fn validate_name_resolution_handles_case_only_part_names_for_all_three_checks() 
         "--project-dir",
         project.0.to_str().unwrap(),
     ]);
-    assert_ne!(exact.status.code(), Some(4), "{exact:?}");
+    assert_exact(&exact);
 
     fs::write(
         project.0.join("dynamics.json"),
@@ -86,7 +90,7 @@ fn validate_name_resolution_handles_case_only_part_names_for_all_three_checks() 
         "--project-dir",
         project.0.to_str().unwrap(),
     ]);
-    assert_ne!(exact.status.code(), Some(4), "{exact:?}");
+    assert_exact(&exact);
 
     fs::write(project.0.join("build/Lid.stl"), tetrahedron()).unwrap();
     fs::write(project.0.join("drawing.json"), r#"{"parts":{"Lid":{}}}"#).unwrap();
@@ -96,7 +100,7 @@ fn validate_name_resolution_handles_case_only_part_names_for_all_three_checks() 
         project.0.to_str().unwrap(),
         "--all",
     ]);
-    assert_ne!(exact.status.code(), Some(4), "{exact:?}");
+    assert_exact(&exact);
 
     let cases = [
         (
@@ -131,6 +135,16 @@ fn validate_name_resolution_handles_case_only_part_names_for_all_three_checks() 
         assert!(diagnostic.contains("Lid"), "{name}: {diagnostic}");
         assert!(diagnostic.contains("lid"), "{name}: {diagnostic}");
     }
+}
+
+fn assert_exact(output: &std::process::Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("ambiguous"), "{output:?}");
+    assert!(
+        !stderr.contains("/lid."),
+        "exact Lid resolved to lid: {output:?}"
+    );
+    assert_ne!(output.status.code(), Some(4), "{output:?}");
 }
 
 fn tetrahedron() -> &'static str {
