@@ -646,6 +646,11 @@ mod tests {
 
     #[test]
     fn fmea_requires_fresh_signed_receipt_for_pass_and_rejects_edited_sources() {
+        // validate --all writes a receipt only after rendering; the OCCT CI job has no OpenSCAD (v1.3.0 Full CI)
+        if std::env::var_os("OPENSCAD").is_none() {
+            eprintln!("skipping: OPENSCAD is not set");
+            return;
+        }
         let dir = project();
         std::fs::create_dir_all(dir.join("parts")).unwrap();
         std::fs::write(dir.join("parts/gear.scad"), "cube(10);\n").unwrap();
