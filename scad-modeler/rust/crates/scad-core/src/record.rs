@@ -253,13 +253,15 @@ impl Record {
         }
     }
 
-    /// The JSON record. A PASS that needed repaired geometry is reported INCONCLUSIVE.
+    /// The JSON record. Missing hashes reject PASS records; an already inconclusive or failing
+    /// record remains serializable so its missing traceability stays visible.
     pub fn to_value(&self) -> Result<Value, RecordError> {
-        if let Some(g) = self
-            .derived_from
-            .geometry
-            .iter()
-            .find(|g| g.sha256.as_deref().is_none_or(str::is_empty))
+        if self.verdict == Judged::Pass
+            && let Some(g) = self
+                .derived_from
+                .geometry
+                .iter()
+                .find(|g| g.sha256.as_deref().is_none_or(str::is_empty))
         {
             return Err(RecordError::MissingHash(g.path.clone()));
         }
