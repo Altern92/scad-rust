@@ -6,6 +6,7 @@ pub mod attachment;
 pub mod behavior;
 pub mod bore_candidates;
 pub mod bore_reachability;
+pub mod budget;
 pub mod check_assumptions;
 pub mod check_connectivity;
 pub mod check_features;
