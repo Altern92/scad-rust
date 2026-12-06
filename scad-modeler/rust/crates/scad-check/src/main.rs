@@ -79,6 +79,8 @@ enum Command {
     CheckServiceEnvelope(project::CheckServiceEnvelope),
     /// Measure the XYZ bounding-box extents of STL files.
     StlExtent(geometry::StlExtent),
+    /// Sample enclosed cavities and narrow gaps across STL parts.
+    VoxelAudit(geometry::VoxelAudit),
     /// Compare two STL files or rendered projects: added/removed volume, holes, mass, inertia and position. Exit 0 means computed (including changes), 2 not computed, 4 usage, 5 below mesh error bound, 1 crash.
     Diff(diff::Diff),
     /// Serve validate, measure, check-rules and emit-part to an MCP client over stdio.
@@ -192,6 +194,7 @@ fn run(cli: Cli) -> CliOutput {
         Command::CheckJointGraph(args) => args.run(),
         Command::CheckServiceEnvelope(args) => args.run(),
         Command::StlExtent(args) => args.run(),
+        Command::VoxelAudit(args) => args.run(),
         Command::Diff(args) => args.run(),
         Command::Mcp(args) => args.run(),
         Command::CheckTopology(args) => args.run(),
