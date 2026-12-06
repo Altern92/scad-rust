@@ -47,10 +47,10 @@ Existing machine-readable entries (23): BEAM-012, BEAM-015, BOLT-010, MASS-002, 
 | `fasteners.rs:213 check_one` | shank/hole clearance and geometric penetration tests | mesh and fastener dimensions, mm | TOL-004 for diametral clearance | yes | no |
 | `fasteners.rs:599 seg_dist` | minimum distance between two line segments | mesh/axis coordinates, mm | COL-001 | no | no |
 | `attachment.rs:250 is_locally_plain` | local plane distance and neighborhood flatness against tolerance | mesh coordinates, mm | GEO-010 (plane distance); uncertain: local aggregation rule | no | no |
-| `diff.rs:112 volume_bound` | volume-based bound for geometry comparison; hole size differences | mesh volume mm³ and hole dimensions mm | COL-003 (symmetric difference); uncertain: bound is implementation-specific | no | no |
+| `diff.rs:112 volume_bound` | tessellation error bound (surface area × chord error) for volume comparison | mesh area mm², bound mm³ | none (COL-003 lives in `scad_mesh::boolean::symmetric_difference_volume`, used by `model.rs` and `validate.rs`) | no | no |
 | `diff.rs:199 compare_part` | geometry/volume/hole deviation comparisons | measured meshes, mm/mm³ | NUM-004, COL-003 (where corresponding metric is used) | no | no |
 | `bore_reachability.rs:771 run` | line-of-sight / reach distance and obstruction checks | measured mesh coordinates and declared bore dimensions, mm | COL-001 (distance); uncertain: reachability predicate has no direct catalog match | no | no |
-| `subfeature_overlap.rs:106 run` | overlap ratio compared with configured maximum | measured overlap and feature areas/volumes, dimensionless | COL-008 (containment ratio); uncertain: overlap definition depends on feature extraction | no | no |
+| `subfeature_overlap.rs:106 run` | absolute intersection volume compared with a mm³ threshold (no ratio) | measured overlap volume, mm³ | none (plain boolean intersection volume; COL-008 ratio is not used) | no | no |
 | `printability/p38_overhang.rs:259 analyze` | face-normal angle against build direction | triangle normals; degrees | GEO-006 (angle); uncertain: policy threshold is process-specific | no | no |
 | `printability/p38_layers.rs:179 analyze` | sliced layer section geometry and per-layer feature comparisons | mesh mm and configured layer height mm | none | — | no |
 | `behavior.rs:631 checked_measurement` | measured behavior quantities compared with requirement intervals | measured values and declared limits; mixed SI | NUM-007 only when justified bounds are supplied | yes | no direct reference found |
@@ -66,7 +66,7 @@ Sorted by the number of inventoried verdict dependencies (descending; ties alpha
 | COL-001 | 3 |
 | COL-003 | 2 |
 | COL-007 | 1 |
-| COL-008 | 1 |
+| COL-008 | 0 |
 | GEO-002 | 3 |
 | GEO-006 | 1 |
 | GEO-007 | 1 |

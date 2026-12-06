@@ -2096,10 +2096,15 @@ mod formula_registry_tests {
         assert!((p.x - 10.).abs() < 1e-12 && (p.y - 1.).abs() < 1e-12 && p.z.abs() < 1e-12);
     }
     #[test]
-    fn formula_geo_012_negative_reflection_rejected() {
-        let r = [[1., 0., 0.], [0., 1., 0.], [0., 0., -1.]];
-        let determinant = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1]);
-        assert_eq!(determinant, -1.);
-        assert_ne!(determinant, 1.);
+    fn formula_geo_012_negative_translation_is_not_rotated() {
+        // p' = R p + t, not R (p + t): with R = 90 deg about z, t = (10,0,0), p = (1,0,0)
+        // the wrong order would give (0, 11, 0).
+        let rotation = QueryRotation::from_axis_angle(
+            QueryVector::new(0., 0., 1.),
+            std::f64::consts::FRAC_PI_2,
+        );
+        let pose = QueryPose::from_parts(QueryVector::new(10., 0., 0.), rotation);
+        let p = pose.transform_point(QueryVector::new(1., 0., 0.));
+        assert!(p.x.abs() > 1. && (p.y - 11.).abs() > 1.);
     }
 }

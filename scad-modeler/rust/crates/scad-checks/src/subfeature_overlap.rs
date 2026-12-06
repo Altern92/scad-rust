@@ -179,16 +179,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-mod formula_registry_tests {
-    #[test]
-    fn formula_col_008_reference_half_overlap() {
-        assert_eq!(4.0_f64 / 8.0_f64.min(8.0), 0.5);
-    }
-    #[test]
-    fn formula_col_008_negative_containment_exceeds_limit() {
-        let ratio = 1.0 / 1.0_f64.min(27.0);
-        assert!(ratio > 0.25);
-    }
-}
