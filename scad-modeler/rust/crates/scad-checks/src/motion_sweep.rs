@@ -649,6 +649,21 @@ fn driver_pose(d: &Value, t: f64) -> Result<QueryPose, String> {
     );
     Ok(QueryPose::from_parts(translation, rotation))
 }
+
+/// Driver origins and axes are expressed in the part's world frame at t=0; listed drivers compose as P_n * ... * P_1.
+fn composed_transforms(
+    resolved: &[(Value, usize)],
+    t: f64,
+) -> Result<BTreeMap<usize, QueryPose>, String> {
+    let mut poses = BTreeMap::new();
+    for (driver, part) in resolved {
+        let next = driver_pose(driver, t)?;
+        let pose = poses.entry(*part).or_insert(QueryPose::IDENTITY);
+        let translation = pose.rotation * next.translation + pose.translation;
+        *pose = QueryPose::from_parts(translation, pose.rotation * next.rotation);
+    }
+    Ok(poses)
+}
 fn aabb(mesh: &Mesh) -> Option<[[f64; 3]; 2]> {
     mesh.metrics().bounds
 }
@@ -758,8 +773,7 @@ fn pair_measure(
 const CA_MAX_ITERATIONS: usize = 64;
 const CA_MIN_RANGE_FRACTION: f64 = 1e-6;
 
-/// A pair is continuously bounded when each member has exactly one supported
-/// rigid driver. Other drivers in the motion do not affect this pair.
+/// Returns all supported drivers for every moving member of the pair.
 fn pair_drivers<'a>(
     pair: &Pair,
     resolved: &'a [(Value, usize)],
@@ -769,18 +783,32 @@ fn pair_drivers<'a>(
         .filter(|(_, ix)| *ix == pair.a || *ix == pair.b)
         .collect();
     let for_part = |part| {
-        let matches: Vec<_> = drivers.iter().filter(|(_, ix)| *ix == part).collect();
-        if matches.len() != 1 {
+        let matches: Vec<_> = resolved.iter().filter(|(_, ix)| *ix == part).collect();
+        if matches.is_empty() {
             return None;
         }
-        let (driver, ix) = *matches[0];
-        let kind = string(driver.get("type"), "revolute");
-        matches!(kind.as_str(), "revolute" | "prismatic").then_some((driver, *ix))
+        matches
+            .iter()
+            .all(|item| {
+                matches!(
+                    string(item.0.get("type"), "revolute").as_str(),
+                    "revolute" | "prismatic"
+                )
+            })
+            .then(|| {
+                matches
+                    .into_iter()
+                    .map(|item| (&item.0, item.1))
+                    .collect::<Vec<_>>()
+            })
     };
     match (for_part(pair.a), for_part(pair.b)) {
-        (Some(a), Some(b)) => Some(vec![a, b]),
-        (Some(a), None) if drivers.len() == 1 => Some(vec![a]),
-        (None, Some(b)) if drivers.len() == 1 => Some(vec![b]),
+        (Some(mut a), Some(b)) => {
+            a.extend(b);
+            Some(a)
+        }
+        (Some(a), None) if drivers.iter().all(|(_, ix)| *ix == pair.a) => Some(a),
+        (None, Some(b)) if drivers.iter().all(|(_, ix)| *ix == pair.b) => Some(b),
         _ => None,
     }
 }
@@ -803,6 +831,43 @@ fn driver_speed_bound(driver: &Value, part: &Part) -> Option<f64> {
     speed.is_finite().then_some(speed)
 }
 
+fn composed_speed_bound(drivers: &[(&Value, usize)], part: &Part, lo: f64, hi: f64) -> Option<f64> {
+    if let [(driver, _)] = drivers {
+        return driver_speed_bound(driver, part);
+    }
+    let bounds = part.bounds?;
+    let center = std::array::from_fn(|i| (bounds[0][i] + bounds[1][i]) * 0.5);
+    let radius = part
+        .mesh
+        .vertices
+        .iter()
+        .map(|p| norm(sub(*p, center)))
+        .fold(0.0, f64::max);
+    let max_t = lo.abs().max(hi.abs());
+    let mut translation_reach = 0.0;
+    for (driver, _) in drivers {
+        if string(driver.get("type"), "revolute") == "prismatic" {
+            translation_reach += number(driver.get("ratio"), 1.0).abs() * max_t;
+        }
+    }
+    let mut swept_offset = translation_reach;
+    let mut total = 0.0;
+    for (driver, _) in drivers {
+        let axis = unit(vec3(driver.get("axis"), [0.0, 0.0, 1.0]))?;
+        let ratio = number(driver.get("ratio"), 1.0).abs();
+        if string(driver.get("type"), "revolute") == "prismatic" {
+            total += ratio;
+        } else {
+            let origin = motion_origin(driver.get("origin"));
+            let offset = norm(cross(sub(center, origin), axis)) + swept_offset;
+            total += ratio.to_radians() * (offset + radius);
+            // An earlier revolute can swing the sphere centre around its axis.
+            swept_offset += offset + radius;
+        }
+    }
+    total.is_finite().then_some(total)
+}
+
 /// Returns additional sample parameters for a pair. `None` means the interval
 /// could not be certified or reduced to a measured failure within the limits.
 fn advance_pair_interval(
@@ -813,12 +878,18 @@ fn advance_pair_interval(
     hi: f64,
     required: f64,
 ) -> Result<Vec<f64>, String> {
-    let speed = drivers
-        .iter()
-        .try_fold(0.0, |sum, (driver, moving)| {
-            driver_speed_bound(driver, &parts[*moving]).map(|speed| sum + speed)
-        })
-        .ok_or_else(|| "non-finite or invalid driver speed bound".to_owned())?;
+    let mut speed = 0.0;
+    for moving in [pair.a, pair.b] {
+        let member: Vec<_> = drivers
+            .iter()
+            .filter(|(_, ix)| *ix == moving)
+            .copied()
+            .collect();
+        if !member.is_empty() {
+            speed += composed_speed_bound(&member, &parts[moving], lo, hi)
+                .ok_or_else(|| "non-finite or invalid driver speed bound".to_owned())?;
+        }
+    }
     if speed == 0.0 {
         return Ok(Vec::new());
     }
@@ -827,11 +898,13 @@ fn advance_pair_interval(
     let mut t = lo;
     let mut additions = Vec::new();
     for _ in 0..CA_MAX_ITERATIONS {
-        let poses: Result<BTreeMap<_, _>, _> = drivers
-            .iter()
-            .map(|(driver, part)| driver_pose(driver, t).map(|pose| (*part, pose)))
-            .collect();
-        let poses = poses?;
+        let poses = composed_transforms(
+            &drivers
+                .iter()
+                .map(|(d, i)| ((*d).clone(), *i))
+                .collect::<Vec<_>>(),
+            t,
+        )?;
         let pose_a = poses.get(&pair.a).unwrap_or(&QueryPose::IDENTITY);
         let pose_b = poses.get(&pair.b).unwrap_or(&QueryPose::IDENTITY);
         let (distance, hit, _) = pair_measure(&parts[pair.a], pose_a, &parts[pair.b], pose_b)?;
@@ -859,11 +932,13 @@ fn advance_pair_interval(
             // contact; if it does not, the interval remains INCONCLUSIVE.
             let probe = (t + minimum_step).min(hi);
             if probe > t {
-                let poses: Result<BTreeMap<_, _>, _> = drivers
-                    .iter()
-                    .map(|(driver, part)| driver_pose(driver, probe).map(|pose| (*part, pose)))
-                    .collect();
-                let poses = poses?;
+                let poses = composed_transforms(
+                    &drivers
+                        .iter()
+                        .map(|(d, i)| ((*d).clone(), *i))
+                        .collect::<Vec<_>>(),
+                    probe,
+                )?;
                 let probe_a = poses.get(&pair.a).unwrap_or(&QueryPose::IDENTITY);
                 let probe_b = poses.get(&pair.b).unwrap_or(&QueryPose::IDENTITY);
                 let (probe_distance, probe_hit, _) =
@@ -1879,12 +1954,7 @@ fn run_one(
             .into());
         }
     }
-    let make_transforms = |t: f64| -> Result<BTreeMap<usize, QueryPose>, String> {
-        resolved
-            .iter()
-            .map(|(d, i)| driver_pose(d, t).map(|pose| (*i, pose)))
-            .collect()
-    };
+    let make_transforms = |t: f64| composed_transforms(&resolved, t);
     let sample_cache: RefCell<BTreeMap<u64, SampleEvaluation>> = RefCell::new(BTreeMap::new());
     let sample = |t: f64| -> Result<_, SweepError> {
         if let Some(result) = sample_cache.borrow().get(&t.to_bits()) {
@@ -1927,9 +1997,15 @@ fn run_one(
     };
     let has_continuous_pair = pairs.iter().any(|pair| {
         pair_drivers(pair, &resolved).is_some_and(|drivers| {
-            drivers
-                .iter()
-                .all(|(driver, ix)| driver_speed_bound(driver, &parts[*ix]).is_some())
+            [pair.a, pair.b].into_iter().all(|member| {
+                let part_drivers: Vec<_> = drivers
+                    .iter()
+                    .filter(|(_, ix)| *ix == member)
+                    .copied()
+                    .collect();
+                part_drivers.is_empty()
+                    || composed_speed_bound(&part_drivers, &parts[member], lo, hi).is_some()
+            })
         })
     });
     let mut results = None;

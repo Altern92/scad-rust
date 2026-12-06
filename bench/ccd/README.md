@@ -4,7 +4,7 @@
 
 For the rotating blade and round post, first contact is set by the blade half-width plus the post radius, which is `w`. The exact angular interval is `2 asin(w/R)` (in radians, converted to degrees in the TSV). The blade extends beyond the post center, so its end does not limit contact. The speed at the contact point is `Vmax = R*pi/180` mm per degree for a one-degree-per-degree revolute driver. For the linear controls, the exact contact interval is `2w/Vmax` in the degree-parameter, since the two 0.2 mm cubes meet over a combined width of `2w`.
 
-The legacy single-driver rows contain 150 detections and zero misses. The added coupled-motion section contains 20 detections and zero misses. Overall, 170 of 170 measured cases were detected, with zero observed misses. The legacy heuristic predicted 100 misses, all false positives after conservative advancement; the coupled rows add 20 deliberately narrow-contact cases. These finite fixtures exercise the summed vertex-speed bound for two drivers but do not prove other motion geometries.
+The legacy single-driver rows contain 150 detections and zero misses. The coupled-motion section contains 20 detections and zero misses. The composed slide+spin section adds 10 detections and zero misses. Overall, 180 of 180 measured contact cases were detected, with zero observed misses. The legacy heuristic predicted 100 misses, all false positives after conservative advancement; the coupled and composed rows exercise summed speed bounds for multiple driven members and multiple drivers on one member. These finite fixtures do not prove other motion geometries.
 
 Each cell below shows predicted misses / observed misses among its five phases.
 

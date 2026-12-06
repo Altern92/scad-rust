@@ -17,6 +17,32 @@ fn motion_boundary_keeps_degrees_and_millimetres_typed() {
 }
 
 #[test]
+fn one_driver_per_part_keeps_the_legacy_pose_bytes() {
+    let drivers = vec![
+        (
+            json!({"part":"a","type":"revolute","axis":[0,0,1],"origin":[1.0,2.0,0.0]}),
+            0,
+        ),
+        (
+            json!({"part":"b","type":"prismatic","axis":[1,0,0],"ratio":0.25}),
+            1,
+        ),
+    ];
+    let actual = composed_transforms(&drivers, 17.0).unwrap();
+    let legacy: BTreeMap<_, _> = drivers
+        .iter()
+        .map(|(driver, part)| (*part, driver_pose(driver, 17.0).unwrap()))
+        .collect();
+    for (part, pose) in legacy {
+        assert_eq!(pose_matrix(&actual[&part]), pose_matrix(&pose));
+        assert_eq!(
+            serde_json::to_vec(&pose_matrix(&actual[&part])).unwrap(),
+            serde_json::to_vec(&pose_matrix(&pose)).unwrap()
+        );
+    }
+}
+
+#[test]
 fn motion_sweep_records_are_sampled_and_traceable() {
     let dir =
         std::env::temp_dir().join(format!("scad-motion-record-{}", scad_core::unique_suffix()));
@@ -500,6 +526,20 @@ fn ccd_miss_table_matches_current_motion_sweep() {
             coupled_detected += usize::from(detected);
             continue;
         }
+        if fields[0].starts_with("composed_") {
+            let phase: f64 = fields[7].parse().unwrap();
+            let outcome = composed_slide_spin_run(0.0, phase);
+            let detected = outcome.verdict == Verdict::Fail;
+            assert_eq!(
+                detected, expected,
+                "{} stale detection row: {outcome:?}",
+                fields[0]
+            );
+            assert_eq!(fields[9] == "true", !detected);
+            coupled_rows += 1;
+            coupled_detected += usize::from(detected);
+            continue;
+        }
         let step: f64 = fields[2].parse().unwrap();
         let radius: f64 = fields[3].parse().unwrap();
         let thickness: f64 = fields[4].parse().unwrap();
@@ -582,10 +622,13 @@ fn ccd_miss_table_matches_current_motion_sweep() {
         "all previously missed contacts must now be detected: {unresolved:?}"
     );
     assert_eq!(
-        coupled_rows, 20,
-        "the coupled-motion table section must have 20 rows"
+        coupled_rows, 30,
+        "coupled and composed table sections must have 30 rows"
     );
-    assert_eq!(coupled_detected, 20, "coupled-motion cases detected");
+    assert_eq!(
+        coupled_detected, coupled_rows,
+        "all coupled and composed cases detected"
+    );
     eprintln!(
         "coupled CCD benchmark: {coupled_detected} detected, {} missed",
         coupled_rows - coupled_detected
@@ -726,6 +769,26 @@ fn generate_ccd_miss_table_from_motion_sweep_runs() {
             );
         }
     }
+    for phase_ix in 0..10 {
+        let phase = phase_ix as f64 * 0.01;
+        let outcome = composed_slide_spin_run(0.0, phase);
+        let detected = outcome.verdict == Verdict::Fail;
+        rows.push(
+            [
+                format!("composed_p{phase_ix}"),
+                detected.to_string(),
+                "4".into(),
+                "0".into(),
+                "0.02".into(),
+                "1.0".into(),
+                "0.04".into(),
+                phase.to_string(),
+                "true".into(),
+                (!detected).to_string(),
+            ]
+            .join("\t"),
+        );
+    }
     fs::write(table, format!("{}\n", rows.join("\n"))).unwrap();
 }
 
@@ -845,6 +908,74 @@ fn coupled_revolute_pair_with_half_millimetre_margin_is_certified() {
     let text = format!("{outcome:?}");
     assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
     assert!(text.contains("intervals certified"), "{text}");
+}
+
+#[test]
+fn composed_slide_and_spin_does_not_drop_the_translation() {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-motion-composed-regression-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let moving = dir.join("moving.stl");
+    let fixed = dir.join("fixed.stl");
+    let joints = dir.join("joints.json");
+    scad_mesh::write_stl(
+        &mut fs::File::create(&moving).unwrap(),
+        &cube([-0.1, -0.1, -0.1], [0.1, 0.1, 0.1]),
+    )
+    .unwrap();
+    scad_mesh::write_stl(
+        &mut fs::File::create(&fixed).unwrap(),
+        &cube([2.0, -0.1, -0.1], [2.2, 0.1, 0.1]),
+    )
+    .unwrap();
+    fs::write(&joints, r#"{"static":["fixed"],"motion":[{"id":"composed","range_deg":[0,4],"step_deg":4,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":1},{"part":"moving","type":"revolute","axis":[0,0,1]}]}]}"#).unwrap();
+    let outcome = run(&joints, &[moving, fixed], None, None);
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn composed_slide_spin_run(obstacle_y: f64, phase: f64) -> Outcome {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-motion-slide-spin-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let moving = dir.join("moving.stl");
+    let fixed = dir.join("fixed.stl");
+    let joints = dir.join("joints.json");
+    scad_mesh::write_stl(
+        &mut fs::File::create(&moving).unwrap(),
+        &cube([-0.01, -0.01, -0.01], [0.01, 0.01, 0.01]),
+    )
+    .unwrap();
+    scad_mesh::write_stl(
+        &mut fs::File::create(&fixed).unwrap(),
+        &cube(
+            [2.09, obstacle_y - 0.01, -0.01],
+            [2.11, obstacle_y + 0.01, 0.01],
+        ),
+    )
+    .unwrap();
+    fs::write(&joints, format!(r#"{{"static":["fixed"],"motion":[{{"id":"composed","range_deg":[{phase},{}],"step_deg":4,"drivers":[{{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":1}},{{"part":"moving","type":"revolute","axis":[0,0,1]}}]}}]}}"#, phase + 4.0)).unwrap();
+    let outcome = run(&joints, &[moving, fixed], None, None);
+    let _ = fs::remove_dir_all(dir);
+    outcome
+}
+
+#[test]
+fn composed_slide_spin_finds_narrow_contact_between_coarse_samples() {
+    let outcome = composed_slide_spin_run(0.0, 0.0);
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+    assert!(format!("{outcome:?}").contains("continuous"), "{outcome:?}");
+}
+
+#[test]
+fn composed_slide_spin_certifies_half_millimetre_clearance() {
+    let outcome = composed_slide_spin_run(0.52, 0.0);
+    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    assert!(format!("{outcome:?}").contains("intervals certified"));
 }
 
 #[test]
