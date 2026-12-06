@@ -250,12 +250,6 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
 
 ## 5. v1.2 — AI agents and CI
 
-- [ ] `[D]` **P65 Feature and Material model types** (moved from v1.1, 2026-12-06) — add them when the first checker
-  needs a feature or material ID (e.g. material-aware strength); not before.
-- [ ] `[E]` **Joint contact records** (from v1.1 task 18, 2026-12-06) — validate's joints check is a declaration graph;
-  mesh contact distances exist only in `check-joints --geometry` (`contact_geometry`). If validate starts running
-  it, emit MEASURED records with intervals there.
-
 - [x] `[E]` **Result schema** (done: PR #83, schema 1.0 for every command via `--result-json`, compatibility test; minor versions add optional fields only; first; v0.1 in PR #33: `scad-modeler/schema/result.schema.json`, hidden `--result-json`,
   compatibility test; not frozen) — one stable JSON result format (from the Validation Record v2) for every command,
   with a schema file and a compatibility test; `CHECK_RESULT` lines stay for humans.
@@ -269,13 +263,13 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   only from a declared gain (ESTIMATED); range by re-rendering still open) — a FAIL in the result schema names the parameter that controls it, its allowed range
   and the parts that depend on it (from `check_sensitivity` and the P65 model). This is the input a later automatic
   repair needs (`VISION.md`, v1.3).
-- [ ] `[J]` **Sandboxed validator** (was: Docker validator; image, run script, limits and trust chain done in PR #87, tested on OrbStack arm64: no network, no compilers, non-root, read-only project, signed receipt verifies and a tampered one fails; complexity budget: `budget.rs` in PR #88, not yet called by validate, measuring from OpenSCAD's CSG export in progress) — test-only image with scad-check, OpenSCAD, pinned BOSL2, Gmsh;
+- [x] `[J]` **Sandboxed validator** (done in v1.2.0: image, run script, limits and trust chain in PR #87, tested on OrbStack arm64: no network, no compilers, non-root, read-only project, signed receipt verifies and a tampered one fails; complexity budget in PR #91, measured from OpenSCAD's CSG export, checked by validate before rendering; over budget is INCONCLUSIVE with validate's exit 2 (validate maps every INCONCLUSIVE to 2 and uses 5 for usage), not exit 5 as first written; was: Docker validator) — test-only image with scad-check, OpenSCAD, pinned BOSL2, Gmsh;
   no network, CPU/RAM/process limits, read-only inputs and tools with one isolated writable scratch directory. The
   signing key lives only inside the validator and is never readable by the agent; the trust chain (who holds the key,
   how a receipt is checked) is documented. Its receipts are the independent proof the release gate can require.
   Before rendering, inputs are checked against a **complexity budget** (triangles, CSG depth, components, boolean
   operations, motion samples, parser nesting); over budget is exit 5 with the limit named, not a timeout.
-- [ ] `[I]` **Incremental validation with geometric diff** (step 1 done in PR #84: per-check input hashes and a `--since --plan` rerun plan with a soundness test against full runs; `scad-check diff` exists; step 2, reusing unchanged checks, in progress) — `scad-check diff A B`: added/removed material, changed holes,
+- [x] `[I]` **Incremental validation with geometric diff** (v1.2.0: step 1 in PR #84, per-check input hashes and a `--since --plan` rerun plan with a soundness test against full runs; `scad-check diff` exists; step 2, actually skipping unchanged checks, moved to v1.3) — `scad-check diff A B`: added/removed material, changed holes,
   mass, inertia and part positions between two versions; a dependency graph from inputs (files, `-D` values,
   libraries, diff) to checks, so a change reruns only what depends on it; correctness is checked against a full run
   (A/B instrument).
@@ -296,6 +290,23 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
 - [x] `[G]` **P68 Short path for one part** — done: baseline PR #37, short SKILL.md router PR #49 with `skill_commands.rs` checking every named command against `scad-check --help`; measure first (measured in PR #37, `bench/2026-12-05/p68-baseline.json`: 7 part-task runs, median 33 tool calls,
   10 Bash, 166 s; the earlier "37 commands / 17 min" had no source), then a short
   `SKILL.md` router with a reading budget and a CI test that every command it names exists in `scad-check --help`.
+
+## 6. v1.3 — mechanisms and undeclared defects (scope in `VISION.md`)
+
+- [ ] `[I]` **Incremental validation step 2: skip unchanged checks** (moved from v1.2, 2026-12-06) — validate computes
+  every check eagerly with shared mutable state (21 call sites), so skipping needs a runner refactor. Measured value today
+  is low: `examples/gear_reduction` full validate takes 4.6–4.9 s on the Mac mini, dominated by renders, and the render
+  cache is off for every BOSL2 project: cache keys resolve `include <...>` only next to the including file, and even
+  with OpenSCAD-style resolution BOSL2 code calls `text()`/`rands()`, which `has_dynamic_render_input` treats as
+  uncacheable. Do it together with a render-cache policy for pinned libraries (hash the resolved library files; decide
+  whether calls inside library code that the model never reaches may stay cacheable). Branch
+  `agent/38-incremental-skip` has a reuse-decision function and tests.
+- [ ] `[D]` **P65 Feature and Material model types** (moved from v1.1 to v1.2, then to v1.3, 2026-12-06) — add them when the first checker
+  needs a feature or material ID (e.g. material-aware strength); not before.
+- [ ] `[E]` **Joint contact records** (from v1.1 task 18; moved to v1.3, 2026-12-06) — validate's joints check is a declaration graph;
+  mesh contact distances exist only in `check-joints --geometry` (`contact_geometry`). If validate starts running
+  it, emit MEASURED records with intervals there.
+
 
 ## Done
 

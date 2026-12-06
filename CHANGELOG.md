@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.2.0 — 2026-12-06
+
+Stable output for agents and CI, and an isolated validator.
+
+- **Result schema 1.0.** Every command writes one JSON envelope with `--result-json` (records from the Validation
+  Record v2); a minor version only adds optional fields; 0.1 receipts stay readable. `CHECK_RESULT` lines unchanged.
+- **Stable CLI.** `schema/cli-surface.json` freezes command names, long flags (and whether they take a value) and exit
+  maps; a test rejects breaking changes and unrecorded additions (semver policy in `references/validation.md`).
+- **MCP interface.** `scad-check mcp` over stdio: validate, measure, check_rules, emit_part, coverage; inputs come
+  back only as untrusted data; no tool approves, signs or changes limits.
+- **Parametric diagnostics.** A failing fit names its parameter, dependent parts and the clearance gain measured
+  from two re-renders of that parameter, made the same way.
+- **Incremental plan.** validate records per-check input hashes; `validate --since <result.json> --plan` lists which
+  checks a change reruns, proven against full runs on gear_reduction. Skipping unchanged checks is planned for v1.3.
+- **Sandboxed validator.** `scripts/validator/`: image with scad-check, pinned OpenSCAD, BOSL2 and Gmsh; no network,
+  no compilers, non-root, read-only project, CPU/RAM/pids limits; the receipt key is mounted read-only and never
+  reaches the project; trust chain in `docs/sandboxed-validator.md`.
+- **Complexity budget.** Before rendering, validate checks parts, JSON nesting, motion samples, CSG nesting depth and
+  boolean operations (from OpenSCAD's own CSG export), and rendered triangles after rendering; over a limit is
+  INCONCLUSIVE (exit 2) naming limit and measured count; `budget.json` can raise limits, invalid values are a usage error.
+- **R12 decision.** The pure-Rust boolean backend stays behind the `manifold-rust` feature: Manifold C++ remains a
+  required dependency, build times were equal (29 s), so switching would not simplify install or CI.
+
 ## 1.1.0 — 2026-12-06
 
 One verification core: every check reads the same model of parts and joints, and results carry evidence.
