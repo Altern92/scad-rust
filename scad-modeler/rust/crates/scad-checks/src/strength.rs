@@ -499,6 +499,9 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
         case.shear.get()
     ));
     report.failures = failures;
+    if let Some((stress, _, _)) = worst {
+        report.governing = Some((stress, allow, "MPa"));
+    }
     if shear > case.shear.get() {
         let rule = if let Some(given) = case.explicit_shear {
             format!("shear_mpa {given} / safety {:?}", case.safety)
@@ -708,6 +711,7 @@ struct CaseReport {
     description: String,
     failures: Vec<String>,
     warnings: Vec<String>,
+    governing: Option<(f64, f64, &'static str)>,
 }
 
 impl CaseReport {
@@ -716,6 +720,7 @@ impl CaseReport {
             description,
             failures: Vec::new(),
             warnings: Vec::new(),
+            governing: None,
         }
     }
 
@@ -801,6 +806,15 @@ fn case_record(
         ),
     };
     record.formulas = formulas.to_vec();
+    if let Some((value, limit, unit)) = report.governing {
+        record.measured = Some(scad_core::record::Measured {
+            value,
+            unit: unit.into(),
+            uncertainty: None,
+            limit,
+            sense: scad_core::record::Sense::AtMost,
+        });
+    }
     record.assumptions = vec![assumption.into(), "nominal temperature".into()];
     let rule = uses_materials && shear_rule && matches!(kind, "screw_pullout" | "shaft");
     if rule {
@@ -1071,9 +1085,9 @@ fn measure(
                 ));
             }
         };
-        if let Some(kind) = kind.filter(|kind| *kind != "column") {
+        if kind != Some("column") {
             records.push(case_record(
-                kind,
+                kind.unwrap_or("beam"),
                 entry,
                 &report,
                 &loads_source,
@@ -1130,6 +1144,37 @@ pub(crate) fn run_positioned(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn case_record_carries_governing_stress_and_limit_including_failures() {
+        use super::*;
+        let entry = serde_json::json!({"name":"known"});
+        let loads = Source {
+            name: "loads.json".into(),
+            sha256: Some("a".repeat(64)),
+        };
+        let materials = Source {
+            name: "materials.json".into(),
+            sha256: Some("b".repeat(64)),
+        };
+        for (stress, allow, failed) in [(12.5, 20.0, false), (22.0, 20.0, true)] {
+            let mut report = CaseReport::new(format!("{stress:.1} MPa (allow {allow:.1})"));
+            report.governing = Some((stress, allow, "MPa"));
+            if failed {
+                report
+                    .failures
+                    .push(format!("stress {stress:.1} MPa > {allow:.1} MPa"));
+            }
+            let record = case_record("shaft", &entry, &report, &loads, &materials);
+            let mut values = Vec::new();
+            scad_core::record::push(&record, &mut values).unwrap();
+            assert_eq!(values[0]["measured"]["value"].as_f64(), Some(stress));
+            assert_eq!(values[0]["measured"]["limit"].as_f64(), Some(allow));
+            assert_eq!(values[0]["evidence_class"], "ESTIMATED");
+            assert_eq!(values[0]["verdict"], if failed { "FAIL" } else { "PASS" });
+            assert_eq!(stress > allow, failed);
+        }
+    }
+
     use super::{Contour, EXIT_MAP, SectionPiece, contour_terms, read_vec, run};
     use scad_geom2d::Ring;
     use serde_json::json;
