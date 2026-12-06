@@ -72,7 +72,8 @@ pub fn run(project: &Path) -> Outcome {
                 "axis_direction":feature.axis_direction,"diameter_mm":feature.diameter_mm,
                 "depth_mm":feature.depth_mm,"through":feature.through,
                 "angular_coverage_deg":feature.angular_coverage_deg,"triangle_count":feature.triangle_count,
-                "fit_residual_mm":feature.fit_residual_mm,"confidence":feature.confidence}));
+                "fit_residual_mm":feature.fit_residual_mm,"confidence":feature.confidence,
+                "size_x_mm":feature.size_x_mm,"size_y_mm":feature.size_y_mm,"open_sides":feature.open_sides}));
         }
     }
     let summary = format!(
@@ -83,4 +84,36 @@ pub fn run(project: &Path) -> Outcome {
     let mut outcome = Outcome::new(Verdict::Pass, vec![summary]);
     outcome.json = Some(json!({"data":{"features":features}}));
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gear_reduction_keeps_its_two_five_mm_through_holes() {
+        if std::env::var_os("OPENSCAD").is_none() {
+            eprintln!("skipping: OPENSCAD is not set");
+            return;
+        }
+        let project =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/gear_reduction");
+        let outcome = run(&project);
+        let features = outcome.json.expect("discover-features JSON")["data"]["features"]
+            .as_array()
+            .expect("feature list")
+            .clone();
+        eprintln!("gear_reduction discovered features: {features:#?}");
+        let five_mm_through_holes = features
+            .iter()
+            .filter(|feature| {
+                feature["kind"] == "hole"
+                    && feature["through"] == true
+                    && feature["diameter_mm"]
+                        .as_f64()
+                        .is_some_and(|diameter| (diameter - 5.0).abs() <= 0.05)
+            })
+            .count();
+        assert_eq!(five_mm_through_holes, 2, "{features:#?}");
+    }
 }
