@@ -352,6 +352,10 @@ fn repair_with<F: Fn(&Path) -> Run>(project: &Path, max: usize, run: F) -> CliOu
             }
         }
         let accepted = worsened.is_none() && !still && guards_unchanged;
+        // A rejected proposal must not leak into the next fit's runs.
+        if !accepted && fs::write(&params, &src).is_err() {
+            return failure(2, "ERROR: could not restore the scratch params.scad".into());
+        }
         let reason = if accepted {
             "accepted".to_owned()
         } else if let Some(c) = worsened {
@@ -521,6 +525,35 @@ mod tests {
         });
         assert_eq!(output.exit_code, 3);
         assert!(output.stdout.contains("rejected: dimensions got worse"));
+    }
+    #[test]
+    fn rejected_proposal_is_undone_before_the_next_fit_is_tried() {
+        let p = project();
+        let output = repair_with(&p.0, 1, |dir| {
+            let src = fs::read_to_string(dir.join("params.scad")).unwrap();
+            let gap = scad_checks::check_sensitivity::value_of("gap", &src, &[]).unwrap();
+            let other = scad_checks::check_sensitivity::value_of("other", &src, &[]).unwrap();
+            let mut records = vec![record(true)];
+            if other < 4.0 {
+                records.push(json!({"id":"fit:pin:hole","check":"fits","verdict":"FAIL","parametric":{"parameter":"other","value":other,"allowed":{"lo":4.0,"hi":6.0}}}));
+            }
+            Run {
+                records,
+                checks: vec![
+                    ("fits".into(), "FAIL".into()),
+                    // gap >= 0.25 breaks dimensions, so the gap proposal is rejected.
+                    (
+                        "dimensions".into(),
+                        if gap < 0.25 { "PASS" } else { "FAIL" }.into(),
+                    ),
+                ],
+            }
+        });
+        let data = output.data.unwrap();
+        assert_eq!(data["repair"][0]["param"], "gap");
+        assert_eq!(data["repair"][0]["accepted"], false);
+        assert_eq!(data["repair"][1]["param"], "other");
+        assert_eq!(data["repair"][1]["accepted"], true, "{data:#}");
     }
     #[test]
     fn protected_parameter_is_not_validated() {
