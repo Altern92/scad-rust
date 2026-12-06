@@ -1,0 +1,11 @@
+id = "GEO-006"
+equation = "θ = atan2(||a×b||, a·b)"
+source = "E. W. Weisstein, “Dot Product,” eq. (1), and “Cross Product,” eq. (12); angle follows by atan2 of sine and cosine terms."
+source_status = "verified"
+source_url = "https://mathworld.wolfram.com/DotProduct.html ; https://mathworld.wolfram.com/CrossProduct.html"
+assumptions = ["non-zero vectors; overhang angle is evaluated between face normal and downward build direction"]
+validity = "radians internally; overhang presentation in degrees"
+units = "rad internally; degrees for reported overhang angle"
+code = "scad-checks printability::p38_overhang::analyze angle via acos of normalized dot product"
+reference_test = "formula_geo_006_reference_overhang_angle"
+negative_test = "formula_geo_006_negative_overhang_crosses_threshold"

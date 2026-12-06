@@ -226,4 +226,18 @@ mod tests {
         let same = symmetric_difference_volume(&pa, va, &pa, va).unwrap();
         assert!(same.abs() < 1e-3, "{same}");
     }
+
+    #[test]
+    fn formula_col_003_negative_equal_volumes_but_moved_notch_is_not_zero() {
+        // A volume-only comparison (|V_A - V_B|) would read 0 here; the intersection term must not.
+        let a = voxels(|v| v != [0, 0, 0]);
+        let b = voxels(|v| v != [4, 4, 4]);
+        let (va, vb) = (a.metrics().volume, b.metrics().volume);
+        assert!((va - vb).abs() < 1e-9);
+        let (pa, pb) = (
+            PreparedSolid::new(&a).unwrap(),
+            PreparedSolid::new(&b).unwrap(),
+        );
+        assert!(symmetric_difference_volume(&pa, va, &pb, vb).unwrap() > 8.0);
+    }
 }

@@ -1,0 +1,11 @@
+id = "GEO-010"
+equation = "d = |n·p + b_plane| / ||n||"
+source = "E. W. Weisstein, “Point-Plane Distance,” eq. (9). Here b_plane is the scalar plane constant (MathWorld d), distinct from any point/vector b."
+source_status = "verified"
+source_url = "https://mathworld.wolfram.com/Point-PlaneDistance.html"
+assumptions = ["n != 0; b_plane denotes the scalar plane constant, not a vector"]
+validity = "mm"
+units = "mm"
+code = "scad-checks attachment local plane distance"
+reference_test = "formula_geo_010_reference_plane_distance"
+negative_test = "formula_geo_010_negative_unnormalized_normal"

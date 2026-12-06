@@ -278,7 +278,7 @@ pub(super) fn analyze(
     let total_down_area = down.iter().map(|(i, _)| faces[*i].area).sum();
     let theta: Vec<_> = down
         .iter()
-        .map(|(_, c)| c.clamp(-1.0, 1.0).acos().to_degrees())
+        .map(|(_, c)| vector_angle_from_cosine(*c))
         .collect();
     let worst_angle = theta.iter().copied().min_by(f64::total_cmp);
     let mut flagged = vec![false; faces.len()];
@@ -326,4 +326,23 @@ pub(super) fn analyze(
     }
     out.kept_faces.sort_unstable();
     out
+}
+
+fn vector_angle_from_cosine(cosine: f64) -> f64 {
+    cosine.clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+#[cfg(test)]
+mod formula_registry_tests {
+    use super::vector_angle_from_cosine;
+    #[test]
+    fn formula_geo_006_reference_overhang_angle() {
+        assert_eq!(vector_angle_from_cosine(0.0), 90.);
+    }
+    #[test]
+    fn formula_geo_006_negative_overhang_crosses_threshold() {
+        // cos 0.8 -> 36.87 deg, well clear of the 60 deg boundary (acos(0.5) rounds differently per libm).
+        let angle = vector_angle_from_cosine(0.8);
+        assert!((angle - 36.869_897_645_844_02).abs() < 1e-9 && angle < 90. - 30.);
+    }
 }

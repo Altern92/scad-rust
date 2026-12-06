@@ -350,6 +350,7 @@ fn collision_records(
                 Judged::Inconclusive,
                 EvidenceClass::Bounded,
             );
+            r.formulas = vec![scad_core::formula::COL_007, scad_core::formula::COL_001];
             r.derived_from.geometry = [a, b]
                 .iter()
                 .map(|part| Geometry {
@@ -612,12 +613,16 @@ fn extents(bounds: [[f64; 3]; 2]) -> [f64; 3] {
 
 fn bounds_gap(a: &Part, b: &Part) -> Option<f64> {
     let (a, b) = (a.bounds?, b.bounds?);
+    Some(aabb_gap(a, b))
+}
+
+fn aabb_gap(a: [[f64; 3]; 2], b: [[f64; 3]; 2]) -> f64 {
     let [x, y, z] = std::array::from_fn(|axis| {
         (b[0][axis] - a[1][axis])
             .max(a[0][axis] - b[1][axis])
             .max(0.0)
     });
-    Some(x.hypot(y).hypot(z))
+    x.hypot(y).hypot(z)
 }
 
 fn region_list(regions: &[Region]) -> String {
@@ -1974,5 +1979,22 @@ mod tests {
             );
             let _ = fs::remove_dir_all(dir);
         }
+    }
+}
+
+#[cfg(test)]
+mod formula_registry_tests {
+    use super::aabb_gap;
+    #[test]
+    fn formula_col_007_reference_aabb_gap() {
+        let a: [[f64; 3]; 2] = [[0., 0., 0.], [1., 1., 1.]];
+        let b: [[f64; 3]; 2] = [[4., 5., 0.5], [6., 7., 2.]];
+        assert_eq!(aabb_gap(a, b), 5.);
+    }
+    #[test]
+    fn formula_col_007_negative_overlapping_boxes_zero_gap() {
+        let a: [[f64; 3]; 2] = [[0., 0., 0.], [1., 1., 1.]];
+        let b: [[f64; 3]; 2] = [[0.5, 0.5, 0.5], [2., 2., 2.]];
+        assert_eq!(aabb_gap(a, b), 0.);
     }
 }

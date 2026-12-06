@@ -153,6 +153,18 @@ fn cross(u: Point, v: Point) -> Point {
     ]
 }
 
+fn point_plane_distance(normal: Point, point: Point, plane_point: Point) -> f64 {
+    dot(
+        [
+            point[0] - plane_point[0],
+            point[1] - plane_point[1],
+            point[2] - plane_point[2],
+        ],
+        normal,
+    )
+    .abs()
+}
+
 fn unit_normal(mesh: &Mesh, face: [u32; 3]) -> Option<(Point, Point)> {
     let [a, b, c] = face.map(|index| mesh.vertices[index as usize]);
     let n = cross(
@@ -191,8 +203,7 @@ fn local_frame(mesh: &Mesh, point: Point, reach: f64) -> [Point; 3] {
             corners.iter().any(|c| c[axis] >= point[axis] - reach)
                 && corners.iter().any(|c| c[axis] <= point[axis] + reach)
         });
-        let offset = [point[0] - a[0], point[1] - a[1], point[2] - a[2]];
-        if !near_box || dot(offset, n).abs() > reach {
+        if !near_box || point_plane_distance(n, point, a) > reach {
             continue;
         }
         if axes.iter().any(|old| dot(*old, n).abs() > 1.0 - 1.0e-6) {
@@ -656,6 +667,27 @@ mod tests {
         assert!(
             output.lines.iter().any(|l| l.contains("arm.stl")),
             "{output:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod formula_registry_tests {
+    use super::point_plane_distance;
+    #[test]
+    fn formula_geo_010_reference_plane_distance() {
+        let (n, p) = ([2. / 3., -1. / 3., 2. / 3.], [3., 1., 4.]);
+        // (3, 0, 0) lies on 2x-y+2z-6=0.
+        let distance = point_plane_distance(n, p, [3., 0., 0.]);
+        assert!((distance - 7. / 3.).abs() < 1e-12);
+    }
+    #[test]
+    fn formula_geo_010_negative_unnormalized_normal() {
+        let unnormalized = 2. * 0. - 1. * 1. + 2. * 4.;
+        assert_eq!(unnormalized, 7.);
+        assert_ne!(
+            point_plane_distance([2. / 3., -1. / 3., 2. / 3.], [3., 1., 4.], [3., 0., 0.]),
+            7.
         );
     }
 }

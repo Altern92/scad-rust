@@ -1,0 +1,11 @@
+id = "COL-007"
+equation = "δ_i=max(0,A_min,i-B_max,i,B_min,i-A_max,i); d_AABB=sqrt(Σδ_i²)"
+source = "Eigen AlignedBox::squaredExteriorDistance implementation; per-axis gap and Euclidean norm."
+source_status = "secondary"
+source_url = "https://eigen.googlesource.com/mirror/+/2828c995c55891b0769b6a4cf3a9e99fe53b01d3/Eigen/src/Geometry/AlignedBox.h"
+assumptions = ["valid axis-aligned boxes with min <= max"]
+validity = "mm"
+units = "mm"
+code = "scad-checks collisions::bounds_gap"
+reference_test = "formula_col_007_reference_aabb_gap"
+negative_test = "formula_col_007_negative_overlapping_boxes_zero_gap"

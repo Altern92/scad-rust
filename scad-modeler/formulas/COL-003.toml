@@ -1,0 +1,11 @@
+id = "COL-003"
+equation = "VΔ = Vol(A △ B) = V_A + V_B - 2 V_(A∩B)"
+source = "E. W. Weisstein, “Symmetric Difference,” MathWorld; derived volume identity using finite additivity (source does not state volume form verbatim)."
+source_status = "secondary"
+source_url = "https://mathworld.wolfram.com/SymmetricDifference.html"
+assumptions = ["finite-volume measurable solids"]
+validity = "finite volume solids; mm^3"
+units = "mm^3"
+code = "scad-mesh boolean::symmetric_difference_volume (used by scad-checks model::same_geometry and validate)"
+reference_test = "symmetric_difference_of_cubes_notched_at_different_corners_is_16_mm3"
+negative_test = "formula_col_003_negative_equal_volumes_but_moved_notch_is_not_zero"

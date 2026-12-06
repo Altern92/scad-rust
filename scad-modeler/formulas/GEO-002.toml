@@ -1,0 +1,11 @@
+id = "GEO-002"
+equation = "d = ||a-b||"
+source = "E. W. Weisstein, “Distance,” MathWorld, eq. (2)."
+source_status = "verified"
+source_url = "https://mathworld.wolfram.com/Distance.html"
+assumptions = ["finite coordinates"]
+validity = "same length unit as inputs (mm)"
+units = "mm"
+code = "scad-checks fasteners::seg_dist point-degenerate case"
+reference_test = "formula_geo_002_reference_point_distance"
+negative_test = "formula_geo_002_negative_clearance_limit"
