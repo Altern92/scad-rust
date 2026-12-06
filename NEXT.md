@@ -1,4 +1,4 @@
-# NEXT — scad-rust work queue (as of 2026-12-05)
+# NEXT — scad-rust work queue (as of 2026-12-06)
 
 This file is the single list of open work. Each item is closed in the commit that finishes it.
 
@@ -180,7 +180,7 @@ defect with no false alarm on the clean controls.
 Everything later builds on this. Gate: every existing checker reads parts from the registry, every result lands in a
 Validation Record v2, and the coverage matrix shows unverified requirements as unverified.
 
-- [ ] `[D]` **P65 Engineering model (body registry, extended)** (first; mostly done in PR #29, 2026-12-05: Part, Instance,
+- [x] `[D]` **P65 Engineering model (body registry, extended)** (done in v1.1.0: D12 proven on a case-sensitive file system in PR #72, validate builds the model once (PR #50); Requirement lives in `requirements.rs`, Evidence is the Validation Record; Feature and Material types moved to v1.2 (no checker needs them yet); first; mostly done in PR #29, 2026-12-05: Part, Instance,
   Body, Joint, Scenario with stable IDs, one name rule, dangling declarations, symmetric-difference `same_geometry`;
   eight checkers resolve names through it. Open: D12, validate builds the model once and behavior/dynamics/drawing use
   it, to be proven on a case-sensitive file system; Feature, Material, Requirement, Evidence types wait for bundle E) — one in-memory model with stable IDs for Body, Part,
@@ -189,17 +189,17 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   JSON declarations (`joints.json`, `limits.lock`, `attachments.json`, `behavior.json`, load files) are imported into
   it; their formats do not change in this step. No new physics here. Load cases are modelled as a general `Scenario`
   (operating state: loads, temperature, motion range, assembly/maintenance state) so later checks need no new type.
-- [ ] `[H]` **Reference projects** (start now, grow with every version; first three in PR #31, 2026-12-05: plate,
+- [x] `[H]` **Reference projects** (v1.1 part done: three projects run in ci-full; keeps growing with every version; start now, grow with every version; first three in PR #31, 2026-12-05: plate,
   enclosure with lid, gear_reduction, 13 cases, `bench/reference/run.sh` runs in ci-full since PR #32) — in `bench/reference/`: the existing
   `examples/gear_reduction` plus a parametric plate and an electronics enclosure with lid, each with a correct version,
   deliberately broken variants, independently computed reference values and the expected verdict per check. Every
   later feature adds or extends a reference project; a separate repository only if size demands it.
-- [ ] `[D]` **Units and frames in types** (types done in PR #29: `Length`, `Angle`, `Force`, `Stress`, `Point<World|PartLocal>`,
+- [x] `[D]` **Units and frames in types** (done in v1.1.0: strength boundary PR #56, motion_sweep boundary PR #64; types done in PR #29: `Length`, `Angle`, `Force`, `Stress`, `Point<World|PartLocal>`,
   `Pose`; used in check_relations; strength and motion_sweep still read plain f64 at the boundary) — `Length`, `Angle`, `Force`, `Stress`, ... as newtypes at the model boundary,
   introduced checker by checker while P65 touches them; mm and N stay the stored units. Points carry their frame
   (part-local vs assembly/world, with an explicit transform) so a local coordinate cannot be compared with a world one.
   Inner geometry and solver loops keep plain `f64`.
-- [ ] `[F]` **Project tests** (PR #35: `scad_tests.json` + `schema/tests.schema.json`, `scad-check test`; selectors point at
+- [x] `[F]` **Project tests** (done in v1.1.0: coaxial PR #58, motion range PR #62, parameter-effect direction PR #69; PR #35: `scad_tests.json` + `schema/tests.schema.json`, `scad-check test`; selectors point at
   existing check records — whole check, joint ID or part pair; coaxial, motion range and parameter-effect direction are
   still open and count as UNVERIFIED) — `scad-check test <file>`: a small declarative file in which a human or agent composes the
   existing checks for one project (`min_clearance` between named bodies, `coaxial`, motion range, max deflection,
@@ -208,7 +208,7 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   structure from Lee et al. 2026). No shell commands, no file writes, and the test file cannot change locked limits.
   It is the input of the coverage matrix below. Idea from CADTests (Mallis et al. 2026), which uses mutation score to
   judge test suites, as R2 does here.
-- [ ] `[E]` **Formula registry** (seeded in PR #33: 13 IDs; sources checked in PR #41: 10 verified, 3 secondary;
+- [x] `[E]` **Formula registry** (done in v1.1.0: 48 entries; metal/gear/bolt/weld PR #75, geometry/collision/mesh PR #78, inventory per checker PR #74; each reference/negative test runs the checker's own code; seeded in PR #33: 13 IDs; sources checked in PR #41: 10 verified, 3 secondary;
   `source_status`/`source_url` enforced by the registry test; BOLT-010 now takes the smaller of the H28 and NASA
   RP-1228 capacities, PR #43; open: entries for the formulas of the remaining checkers) — every calculation that can change a verdict has an ID from
   [`docs/formulas.md`](docs/formulas.md) and a machine-readable entry (`formulas/<ID>.toml`: equation, source with
@@ -217,12 +217,12 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   cited source, never from an agent. Start with the formulas the current checkers already use (first step: list them
   from the code); the rest enter with the feature that needs them. Background and sources:
   [`docs/literature-review.md`](docs/literature-review.md).
-- [ ] `[E]` **P64 Measurement uncertainty (was: mesh-resolution interval)** (check-fits done in PR #33: `--meas-tol`
+- [x] `[E]` **P64 Measurement uncertainty (was: mesh-resolution interval)** (done in v1.1.0: intervals in the records of the measuring checkers; collisions exact for the STL (zero-width proven, PR #77), fasteners and behavior empirical over sampled poses/points (PRs #76, #71); check-fits done in PR #33: `--meas-tol`
   widening and facet-less clearance now INCONCLUSIVE; other checkers open) — every measured value carries an interval
   (facet error from `$fn`, voxel pitch, sampling step). An interval that straddles the limit gives exit 5 and names what
   would resolve it (the `$fn`, pitch or step needed). Each interval is marked *proven bound* (e.g. chord error of a
   known `$fn`) or *empirical estimate*; only a proven bound may support a PASS close to a limit.
-- [ ] `[E]` **P66 Validation Record v2** (`scad_core::record` in PR #33; records from check-fits, strength analytic,
+- [x] `[E]` **P66 Validation Record v2** (done in v1.1.0: native records from every measuring checker (last: collisions #77, fasteners #76, behavior #71, printability fix #79); declaration-only checks such as joints keep validate's synthesized UNKNOWN/HEURISTIC record, which is honest because nothing is measured; `scad_core::record` in PR #33; records from check-fits, strength analytic,
   validate; other checkers emit synthesized UNKNOWN/HEURISTIC records) — per result: checker version, input geometry hash, OpenSCAD version, `libs.lock`
   hash, environment, measured value with its uncertainty, limit, verdict. A missing hash is an error. Schema
   documented and versioned. Each result also states its **evidence class**, kept apart from the verdict: `PROVEN`
@@ -249,6 +249,12 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
 - [x] `[C]` **P83 Hint wording** — each FAIL hint names the part, measured vs required value, and how to fix. (PR #24, 33 messages)
 
 ## 5. v1.2 — AI agents and CI
+
+- [ ] `[D]` **P65 Feature and Material model types** (moved from v1.1, 2026-12-06) — add them when the first checker
+  needs a feature or material ID (e.g. material-aware strength); not before.
+- [ ] `[E]` **Joint contact records** (from v1.1 task 18, 2026-12-06) — validate's joints check is a declaration graph;
+  mesh contact distances exist only in `check-joints --geometry` (`contact_geometry`). If validate starts running
+  it, emit MEASURED records with intervals there.
 
 - [ ] `[E]` **Result schema** (first; v0.1 in PR #33: `scad-modeler/schema/result.schema.json`, hidden `--result-json`,
   compatibility test; not frozen) — one stable JSON result format (from the Validation Record v2) for every command,
