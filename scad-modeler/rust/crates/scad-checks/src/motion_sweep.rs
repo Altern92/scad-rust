@@ -2060,6 +2060,7 @@ fn run_one(
     let mut unresolved_intervals = Vec::new();
     let mut ccd_failures: Vec<(usize, f64)> = Vec::new();
     let mut sampled_pairs = 0usize;
+    let mut declared_contact_fallbacks: Vec<String> = Vec::new();
     for (pair_index, pair) in pairs.iter().enumerate() {
         // A measured failure already decides this pair; never let a later
         // unresolved interval downgrade it to INCONCLUSIVE.
@@ -2082,6 +2083,14 @@ fn run_one(
                 pair.required,
             ) {
                 Ok(extra) => extra,
+                Err(interval) if pair.allow.is_some() && pair.required <= 0.0 => {
+                    // A declared contact in touch (a lid resting on a plate, a slider on its rail) keeps distance ~0,
+                    // so advancement can never certify it: fall back to the sampled check, as before v1.3.
+                    continuous_pairs -= 1;
+                    sampled_pairs += 1;
+                    declared_contact_fallbacks.push(interval);
+                    break;
+                }
                 Err(interval) => {
                     unresolved_intervals.push(format!(
                         "{interval} (iteration or minimum-step limit reached)"
@@ -2125,6 +2134,9 @@ fn run_one(
     }
     if sampled_pairs > 0 {
         lines.push("  sampled, not continuous: coupled or unsupported motion paths".into());
+    }
+    for interval in &declared_contact_fallbacks {
+        lines.push(format!("  declared contact {interval}: in contact, not certifiable by conservative advancement; sampled only"));
     }
     for interval in &unresolved_intervals {
         lines.push(format!(

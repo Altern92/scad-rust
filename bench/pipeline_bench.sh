@@ -235,6 +235,8 @@ EOF
         [ "$name" = press_fit_swallowed ] && { z=3.015; window='[0.0,3.0]'; }
         replace "$d/assembly.scad" 'COVER_Z = plate_t;' "COVER_Z = $z;"
         replace "$d/behavior.json" '"max_gap":0.05,' '"max_gap":0.05,"max_overlap_mm3":160,"derivation":"40 x 20 mm cover pressed 0.2 mm into the plate",'
+        # a press fit needs its removal direction for assembly_sequence (v1.3 #96/#113): the cover lifts off along +Z
+        [ "$name" = ctl_press_fit_surface ] && printf '%s\n' '{"press_fit":[{"pair":["cover","base"],"direction":[0,0,1],"reason":"cover pressed onto the plate, pulled off upward"}]}' >"$d/assembly.json"
         printf '{"contacts":[{"pair":["base","cover"],"joint_type":"press_fit","expected_interference_mm":%s,"derivation":"cover pressed onto the plate"}]}\n' "$window" >"$d/joints.json" ;;
       limits_looser_duplicate) replace "$d/behavior.json" '"joints":[' '"joints":[{"a":"base","b":"cover","max_gap":5.0},' ;;
       ctl_limits_duplicate_same) replace "$d/behavior.json" '"joints":[' '"joints":[{"a":"base","b":"cover","max_gap":0.05},' ;;

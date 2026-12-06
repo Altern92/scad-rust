@@ -48,7 +48,7 @@ enclosure/standoff_misses_hole|parts/base.scad|translate([p[0], p[1], floor_t - 
 enclosure/connector_hits_lid|params.scad|part_h = 10|part_h = 14|analytic_bounds=FAIL render=FAIL connectivity=FAIL behavior=FAIL attachment=INCONCLUSIVE collisions=INCONCLUSIVE relations=INCONCLUSIVE dimensions=SKIP features=SKIP topology=SKIP sensitivity=SKIP|-
 enclosure/standoff_wall_thin|params.scad|standoff_d = 6|standoff_d = 3.5|attachment=FAIL|ring=6:0
 gear/ok||||-|centre=38.845:0.002 bore_af=4.991:0.002
-gear/centre_distance_textbook|params.scad|center_distance = gear_dist(mod=gear_module, teeth1=pinion_teeth, teeth2=spur_teeth, pressure_angle=20);|center_distance = gear_module * (pinion_teeth + spur_teeth) / 2;|mechanics=FAIL collisions=FAIL behavior=FAIL|centre=38.5:0.002
+gear/centre_distance_textbook|params.scad|center_distance = gear_dist(mod=gear_module, teeth1=pinion_teeth, teeth2=spur_teeth, pressure_angle=20);|center_distance = gear_module * (pinion_teeth + spur_teeth) / 2;|mechanics=FAIL collisions=FAIL behavior=FAIL assembly_sequence=INCONCLUSIVE|centre=38.5:0.002
 gear/phase_wrong|params.scad|spur_spin = -90 + 180 / spur_teeth;|spur_spin = -90;|collisions=FAIL behavior=FAIL mechanics=FAIL dimensions=FAIL assembly_sequence=INCONCLUSIVE|centre=38.845:0.002
 gear/ratio_wrong|joints.json|"ratio": -0.16667|"ratio": -0.2|mechanics=FAIL|centre=38.845:0.002
 '

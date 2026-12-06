@@ -32,6 +32,13 @@ Mechanisms and undeclared defects: motion is checked between samples, and the va
   from the chosen table uses the other table, then 1.8·d, each with a warning (#126).
 - **For coding agents.** `AGENTS.md` and `examples/minimal_fit/`, a project `validate --all` accepts; a test shows
   each rule is load-bearing (#127).
+- **Full CI fixes before the tag.** A declared contact that stays in touch (a lid turning on a plate, a slider on its
+  rail) cannot be certified by conservative advancement, whose distance bound never leaves zero; such a pair now falls
+  back to the sampled check and says so, instead of making the motion INCONCLUSIVE. The press-fit control of the
+  seeded-defect benchmark declares its removal direction, which `assembly_sequence` needs since #96/#113.
+- **Also contains (early v1.4): FMEA register** (#129). Optional `fmea.json`; `scad-check audit` links each failure
+  mode to the checks that cover it, from a fresh signed `validate --all` receipt only; a mode is PASS only when every
+  named check ran and passed, FAIL when any failed, otherwise UNVERIFIED. Structure only, not a safety certification.
 - **Moved to v1.4:** skipping unchanged checks (incremental step 2), P65 Feature and Material types, motors in the
   component library.
 
