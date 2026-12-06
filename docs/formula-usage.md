@@ -33,7 +33,7 @@ Existing machine-readable entries (23): BEAM-012, BEAM-015, BOLT-010, MASS-002, 
 | `metal_strength.rs:521 run` | section properties and stress / allowable checks for metal processes | mesh dimensions mm, loads N/N·mm, material MPa | uncertain: catalog entries do not clearly identify all process-specific rules | varies | no direct registry reference found |
 | `dynamics.rs:364 run` | tetrahedral volume and centroid; inertia tensor; axis inertia; required torque `(Jm+J/(i² eta))*alpha*i +(Tl+Tf)/(i*eta)` and force `m*a+load+friction` | mesh mm; density kg/m³; mass kg; inertia kg·m²; torque N·m; acceleration SI | MASS-007, MASS-011–014; torque/force equations `none` | yes for MASS IDs | yes (MASS metadata; drive calculations not traced) |
 | `fea/solve.rs:614 distance` | Euclidean node/point distance used in mesh construction | mesh coordinates, mm | GEO-002 | no | no |
-| `fea.rs:344 evaluate` | computed displacement/stress compared with declared limits and safety factor | solver output mm/MPa; limits mm/MPa | NUM-007 (verdict interval rule only if uncertainty bounds are present); otherwise none | no | no |
+| `fea.rs:344 evaluate` | computed displacement/stress compared with declared limits and safety factor | solver output mm/MPa; limits mm/MPa | NUM-007 (verdict interval rule only if uncertainty bounds are present); otherwise none | yes (NUM-007) | no |
 | `metal_dfm/sheet.rs:90 check` | bend/edge/feature-rule geometric thresholds | measured dimensions, mm, angles degrees | none | — | no |
 | `metal_dfm/cnc.rs:133 check` | tool/access/feature geometric threshold calculations | measured dimensions, mm | none | — | no |
 | `metal_dfm/weld.rs:64 check` | weld clearance origins and spacing from standoff/diameter | declared weld geometry, mm | none | — | no |
@@ -72,8 +72,12 @@ Sorted by the number of inventoried verdict dependencies (descending; ties alpha
 | GEO-007 | 1 |
 | GEO-010 | 1 |
 | GEO-012 | 1 |
+| GEAR-013 | 1 (motion_sweep.rs bevel undercut, comment reference) |
+| FAT-004, FAT-006..009 | 1 (metal_strength.rs fatigue, comment reference) |
+| BOLT-001..009, BOLT-011..012 | 1 (metal_strength.rs bolted joint, comment reference; exact set to read from the code) |
 | NUM-004 | 2 |
-| NUM-007 | 1 |
 | TOP-003 | 1 |
 
 Unassigned calculations above remain `none` pending catalog review; this report does not propose IDs for them.
+
+Review note (Claude, 2026-12-06): NUM-007 already has a TOML and was removed from the list; GEAR-013, FAT-004/006..009 and the BOLT-0xx set are named in code comments (motion_sweep.rs, metal_strength.rs) without TOML entries and were added.
