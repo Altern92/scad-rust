@@ -83,7 +83,7 @@ fn every_subcommand_in_help_writes_a_schema_valid_envelope() {
         let validation = validate_result(&result_path);
         assert!(validation.is_ok(), "{command}: {validation:?}");
         let doc: Value = serde_json::from_slice(&std::fs::read(&result_path).unwrap()).unwrap();
-        assert_eq!(doc["schema_version"], "1.0", "{command}");
+        assert_eq!(doc["schema_version"], "1.1", "{command}");
         assert_eq!(doc["command"], command.as_str(), "{command}");
         assert_eq!(doc["records"], serde_json::json!([]), "{command}");
     }

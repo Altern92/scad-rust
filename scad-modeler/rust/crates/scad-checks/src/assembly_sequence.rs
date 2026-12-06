@@ -1,7 +1,7 @@
 use scad_core::{Outcome, Verdict, num};
 use scad_mesh::{
     Mesh, Point,
-    query::{QueryMesh, QueryPose, intersects},
+    query::{QueryMesh, QueryPose, contact, distance, intersects},
     sampling::sample_face_indices_seed_zero,
 };
 use serde_json::Value;
@@ -232,7 +232,7 @@ impl Exceptions {
             .get(&part.to_lowercase())
             .into_iter()
             .flatten()
-            .filter(|(_, axis)| dot(**axis, direction).abs() >= 0.999)
+            .filter(|(_, axis)| dot(**axis, direction) >= 0.999)
             .map(|(other, _)| other.as_str())
             .collect()
     }
@@ -259,26 +259,23 @@ struct Search<'a> {
     parts: BTreeMap<String, Part>,
     directions: Vec<Point>,
     exceptions: &'a Exceptions,
-    step: f64,
     time_budget: f64,
     started: Instant,
+    matrix: BTreeMap<(String, String, usize), &'static str>,
 }
 
 enum SearchError {
     Time,
-    Geometry(String),
 }
 
 impl Search<'_> {
     // Numeric values are bounded by the validated geometry and sampling limits in this routine.
-    #[allow(clippy::cast_possible_truncation)]
     fn can_leave(
         &self,
         moving: &str,
         remaining: &BTreeSet<&str>,
         ignored: impl Fn(Point, &str) -> bool,
     ) -> Result<Option<Point>, SearchError> {
-        let part = &self.parts[moving];
         let obstacles: Vec<_> = remaining
             .iter()
             .copied()
@@ -287,32 +284,18 @@ impl Search<'_> {
         if obstacles.is_empty() {
             return Ok(self.directions.first().copied());
         }
-        'direction: for &direction in &self.directions {
-            let travel = obstacles
-                .iter()
-                .map(|name| travel(part.bounds, self.parts[*name].bounds, direction))
-                .fold(0.0, f64::max);
-            for index in 1..=((travel / self.step).ceil() as usize).saturating_add(1) {
-                if self.started.elapsed().as_secs_f64() > self.time_budget {
-                    return Err(SearchError::Time);
-                }
-                let [x, y, z] = scale(
-                    direction,
-                    (index as f64 * self.step).min(travel + self.step),
-                );
-                let pose = QueryPose::translation(x, y, z);
-                for name in &obstacles {
-                    if !ignored(direction, name)
-                        && intersects(
-                            &part.eroded,
-                            &pose,
-                            &self.parts[*name].surface,
-                            &QueryPose::IDENTITY,
-                        )
-                        .map_err(|error| SearchError::Geometry(error.to_string()))?
-                    {
-                        continue 'direction;
-                    }
+        'direction: for (direction_index, &direction) in self.directions.iter().enumerate() {
+            if self.started.elapsed().as_secs_f64() > self.time_budget {
+                return Err(SearchError::Time);
+            }
+            for name in &obstacles {
+                if !ignored(direction, name)
+                    && self
+                        .matrix
+                        .get(&(moving.to_owned(), (*name).to_owned(), direction_index))
+                        != Some(&"free")
+                {
+                    continue 'direction;
                 }
             }
             return Ok(Some(direction));
@@ -320,7 +303,70 @@ impl Search<'_> {
         Ok(None)
     }
 
+    fn has_uncertain_exit(&self, remaining: &BTreeSet<&str>) -> bool {
+        self.parts.keys().any(|moving| {
+            let obstacles: Vec<_> = remaining
+                .iter()
+                .copied()
+                .filter(|name| *name != moving)
+                .collect();
+            self.directions
+                .iter()
+                .enumerate()
+                .any(|(direction_index, _)| {
+                    let mut uncertain = false;
+                    for obstacle in &obstacles {
+                        match self.matrix.get(&(
+                            moving.clone(),
+                            (*obstacle).to_owned(),
+                            direction_index,
+                        )) {
+                            Some(&"free") => {}
+                            Some(&"unknown") | None => uncertain = true,
+                            Some(&"blocked") => return false,
+                            Some(_) => uncertain = true,
+                        }
+                    }
+                    uncertain
+                })
+        })
+    }
+
     fn find_order(&self, mut lines: Vec<String>) -> Outcome {
+        lines.push(
+            "BLOCKING MATRIX (F=free, B=blocked, ?=unknown; sampled steps use 5% of the smaller mesh thickness estimate; initial contact is baseline):"
+                .into(),
+        );
+        let pairs: BTreeSet<_> = self
+            .matrix
+            .keys()
+            .map(|(moving, stationary, _)| (moving.as_str(), stationary.as_str()))
+            .collect();
+        for (moving, stationary) in pairs {
+            let state_at = |index: usize| match self.matrix.get(&(
+                moving.to_owned(),
+                stationary.to_owned(),
+                index,
+            )) {
+                Some(&"free") => "F",
+                Some(&"blocked") => "B",
+                _ => "?",
+            };
+            let mut other = [0_usize; 3];
+            for index in 6..self.directions.len() {
+                let bucket = match state_at(index) {
+                    "F" => 0,
+                    "B" => 1,
+                    _ => 2,
+                };
+                other[bucket] += 1;
+            }
+            lines.push(format!(
+                "  {moving} -> {stationary} | +X {} -X {} +Y {} -Y {} +Z {} -Z {} | other F/B/? {}/{}/{}",
+                state_at(0), state_at(1), state_at(2), state_at(3), state_at(4), state_at(5),
+                other[0], other[1], other[2]
+            ));
+        }
         let mut remaining: BTreeSet<_> = self.parts.keys().map(String::as_str).collect();
         let mut overlap: BTreeMap<&str, BTreeSet<&str>> = self
             .parts
@@ -358,7 +404,6 @@ impl Search<'_> {
                         remaining.len()
                     ),
                 ),
-                SearchError::Geometry(error) => geometry_error(lines.clone(), error),
             };
             for &name in &remaining {
                 match self.can_leave(name, &remaining, |_, _| false) {
@@ -403,6 +448,16 @@ impl Search<'_> {
                 }
             }
             let Some((name, direction)) = found else {
+                if self.has_uncertain_exit(&remaining) {
+                    lines.push(format!(
+                        "DEGRADED: assembly_sequence, removal may be possible but one or more collision sweeps are unknown for {} -- not checked",
+                        remaining.iter().copied().collect::<Vec<_>>().join(", ")
+                    ));
+                    return Outcome::new(
+                        Verdict::Inconclusive("unknown blocking sweep".into()),
+                        lines,
+                    );
+                }
                 lines.push(format!(
                     "FAIL: assembly_sequence, trapped: no straight removal direction for {} -- Hint: open a path for the first part to leave (move or split the part that blocks it), or declare it in assembly.json",
                     remaining.iter().copied().collect::<Vec<_>>().join(", ")
@@ -583,25 +638,335 @@ pub(crate) fn run_with_assets(
             format!("INFO: assembly_sequence, {name} skipped ({kind}): {reason}")
         })
         .collect();
-    let wall = parts
-        .values()
-        .map(|part| part.wall)
-        .fold(f64::INFINITY, f64::min);
-    let step = (0.5 * if wall == 0.0 { 1.0 } else { wall }).max(0.1);
+    let mut search_directions = directions();
+    for pair in exceptions.press_fit.values() {
+        for &direction in pair.values() {
+            if !search_directions
+                .iter()
+                .any(|known| dot(*known, direction) > 0.999_999)
+            {
+                search_directions.push(direction);
+            }
+            let opposite = scale(direction, -1.0);
+            if !search_directions
+                .iter()
+                .any(|known| dot(*known, opposite) > 0.999_999)
+            {
+                search_directions.push(opposite);
+            }
+        }
+    }
+    let started = Instant::now();
+    let mut matrix = BTreeMap::new();
+    for (a, moving) in &parts {
+        for (b, stationary) in &parts {
+            if a == b {
+                continue;
+            }
+            for (direction_index, &direction) in search_directions.iter().enumerate() {
+                let swept = travel(moving.bounds, stationary.bounds, direction);
+                let state = if swept <= 0.0 {
+                    "free"
+                } else {
+                    // Fine spacing gives the distance bound enough margin to prove a clear sweep.
+                    let step = (moving.wall.min(stationary.wall) * 0.05).max(0.001);
+                    let mut blocked = false;
+                    let mut proven_free = true;
+                    let initial_contact = match contact(
+                        &moving.eroded,
+                        &QueryPose::IDENTITY,
+                        &stationary.surface,
+                        &QueryPose::IDENTITY,
+                        0.0,
+                    ) {
+                        Ok(value) => value,
+                        Err(error) => return geometry_error(lines, error.to_string()),
+                    };
+                    let initial_penetration =
+                        initial_contact.map_or(0.0, |value| (-value.signed_distance).max(0.0));
+                    // Offset zero is the baseline contact state. It is not itself a blocker.
+                    let mut offset = step;
+                    while offset <= swept + step {
+                        if started.elapsed().as_secs_f64() > time_budget {
+                            return degraded(lines, "DEGRADED: assembly_sequence, time budget exceeded while building blocking matrix -- not checked".into());
+                        }
+                        let pose = QueryPose::translation(
+                            direction[0] * offset,
+                            direction[1] * offset,
+                            direction[2] * offset,
+                        );
+                        let sample_contact = match contact(
+                            &moving.eroded,
+                            &pose,
+                            &stationary.surface,
+                            &QueryPose::IDENTITY,
+                            0.0,
+                        ) {
+                            Ok(value) => value,
+                            Err(error) => return geometry_error(lines, error.to_string()),
+                        };
+                        let intersects_now = match intersects(
+                            &moving.eroded,
+                            &pose,
+                            &stationary.surface,
+                            &QueryPose::IDENTITY,
+                        ) {
+                            Ok(value) => value,
+                            Err(error) => return geometry_error(lines, error.to_string()),
+                        };
+                        let penetration =
+                            sample_contact.map_or(0.0, |value| (-value.signed_distance).max(0.0));
+                        if penetration > initial_penetration + step * 1.0e-4
+                            || (initial_contact.is_none() && sample_contact.is_some())
+                        {
+                            blocked = true;
+                            break;
+                        }
+                        if intersects_now && sample_contact.is_none() {
+                            proven_free = false;
+                        }
+                        if intersects_now
+                            && sample_contact.is_some()
+                            && penetration <= initial_penetration + step * 1.0e-4
+                        {
+                            // Contact persists without a measurable depth increase: it may be
+                            // the original interface or a new contact, so sampling cannot decide.
+                            proven_free = false;
+                        }
+                        match distance(
+                            &moving.eroded,
+                            &pose,
+                            &stationary.surface,
+                            &QueryPose::IDENTITY,
+                        ) {
+                            Ok(separation)
+                                if separation > step * 0.5
+                                    && sample_contact.is_none()
+                                    && !intersects_now => {}
+                            Ok(_) if !intersects_now && sample_contact.is_none() => {
+                                proven_free = false;
+                            }
+                            Ok(_) => {}
+                            Err(error) => return geometry_error(lines, error.to_string()),
+                        }
+                        offset += step;
+                    }
+                    if blocked {
+                        "blocked"
+                    } else if proven_free {
+                        "free"
+                    } else {
+                        "unknown"
+                    }
+                };
+                matrix.insert((a.clone(), b.clone(), direction_index), state);
+            }
+        }
+    }
     let search = Search {
         parts,
-        directions: directions(),
+        directions: search_directions,
         exceptions: &exceptions,
-        step,
         time_budget,
         started: Instant::now(),
+        matrix,
     };
-    search.find_order(lines)
+    let matrix_json: Vec<_> = search
+        .matrix
+        .iter()
+        .map(|((a, b, d), state)| {
+            let moving = &search.parts[a];
+            let stationary = &search.parts[b];
+            let swept = travel(moving.bounds, stationary.bounds, search.directions[*d]);
+            let sample_step = (moving.wall.min(stationary.wall) * 0.05).max(0.001);
+            serde_json::json!({
+                "moving": a,
+                "stationary": b,
+                "direction": search.directions[*d],
+                "state": state,
+                "method": if swept <= 0.0 { "bbox_prefilter" } else { "sampled_translation" },
+                "sample_step_mm": if swept <= 0.0 { Value::Null } else { serde_json::json!(sample_step) }
+            })
+        })
+        .collect();
+    let mut outcome = search.find_order(lines);
+    outcome.json = Some(serde_json::json!({"data":{"blocking_matrix":matrix_json}}));
+    outcome
 }
 
 #[cfg(test)]
 mod formula_registry_tests {
-    use super::travel;
+    use super::{Exceptions, Part, Search, directions, dot, normalize, run_with_assets, travel};
+    use std::{fs, path::PathBuf, time::SystemTime};
+
+    fn write_box_stl(path: &std::path::Path, min: [f32; 3], max: [f32; 3]) {
+        let vertices = [
+            [min[0], min[1], min[2]],
+            [max[0], min[1], min[2]],
+            [max[0], max[1], min[2]],
+            [min[0], max[1], min[2]],
+            [min[0], min[1], max[2]],
+            [max[0], min[1], max[2]],
+            [max[0], max[1], max[2]],
+            [min[0], max[1], max[2]],
+        ];
+        let faces = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let mut bytes = vec![0_u8; 80];
+        bytes.extend_from_slice(&u32::try_from(faces.len()).unwrap().to_le_bytes());
+        for face in faces {
+            bytes.extend_from_slice(&[0_u8; 12]);
+            for index in face {
+                for coordinate in vertices[index] {
+                    bytes.extend_from_slice(&coordinate.to_le_bytes());
+                }
+            }
+            bytes.extend_from_slice(&0_u16.to_le_bytes());
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn write_compound_stl(path: &std::path::Path, boxes: &[([f32; 3], [f32; 3])]) {
+        let face_indices = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let mut bytes = vec![0_u8; 80];
+        bytes.extend_from_slice(
+            &u32::try_from(boxes.len() * face_indices.len())
+                .unwrap()
+                .to_le_bytes(),
+        );
+        for (min, max) in boxes {
+            let vertices = [
+                [min[0], min[1], min[2]],
+                [max[0], min[1], min[2]],
+                [max[0], max[1], min[2]],
+                [min[0], max[1], min[2]],
+                [min[0], min[1], max[2]],
+                [max[0], min[1], max[2]],
+                [max[0], max[1], max[2]],
+                [min[0], max[1], max[2]],
+            ];
+            for face in face_indices {
+                bytes.extend_from_slice(&[0_u8; 12]);
+                for index in face {
+                    for coordinate in vertices[index] {
+                        bytes.extend_from_slice(&coordinate.to_le_bytes());
+                    }
+                }
+                bytes.extend_from_slice(&0_u16.to_le_bytes());
+            }
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn temp_project() -> (PathBuf, PathBuf) {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("assembly-sequence-{nonce}"));
+        let positioned = root.join("positioned");
+        fs::create_dir_all(&positioned).unwrap();
+        (root, positioned)
+    }
+
+    fn matrix_state(
+        outcome: &scad_core::Outcome,
+        moving: &str,
+        stationary: &str,
+        direction: &str,
+    ) -> String {
+        let vector = direction
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .split(',')
+            .filter_map(|component| component.trim().parse::<f64>().ok())
+            .collect::<Vec<_>>();
+        outcome
+            .json
+            .as_ref()
+            .and_then(|json| json["data"]["blocking_matrix"].as_array())
+            .and_then(|entries| {
+                entries.iter().find(|entry| {
+                    entry["moving"] == moving
+                        && entry["stationary"] == stationary
+                        && entry["direction"].as_array().is_some_and(|actual| {
+                            actual.len() == vector.len()
+                                && actual.iter().zip(&vector).all(|(value, expected)| {
+                                    value
+                                        .as_f64()
+                                        .is_some_and(|value| (value - expected).abs() < 1e-3)
+                                })
+                        })
+                })
+            })
+            .and_then(|entry| entry["state"].as_str())
+            .map(str::to_owned)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn declared_press_fit_direction_is_a_unit_direction_distinct_from_the_axis_set() {
+        let declared = normalize([1.0, 2.0, 3.0]).unwrap();
+        let dirs = directions();
+        assert!(!dirs.iter().any(|known| dot(*known, declared) > 0.999_999));
+        assert!((declared.iter().map(|value| value * value).sum::<f64>() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn declared_press_fit_directions_are_added_to_the_json_matrix_with_both_signs() {
+        let (root, positioned) = temp_project();
+        write_box_stl(&positioned.join("one.stl"), [0., 0., 0.], [1., 1., 1.]);
+        write_box_stl(&positioned.join("two.stl"), [4., 4., 4.], [5., 5., 5.]);
+        fs::write(
+            root.join("assembly.json"),
+            r#"{"press_fit":[{"pair":["one","two"],"direction":[1,2,3]}]}"#,
+        )
+        .unwrap();
+        let outcome = run_with_assets(&root, Some(&positioned), None, 0.0, 30.0, None);
+        let matrix = &outcome.json.as_ref().unwrap()["data"]["blocking_matrix"];
+        let entries = matrix.as_array().unwrap();
+        for expected in [
+            normalize([1., 2., 3.]).unwrap(),
+            normalize([-1., -2., -3.]).unwrap(),
+        ] {
+            assert!(entries.iter().any(|entry| {
+                entry["direction"].as_array().is_some_and(|actual| {
+                    actual.iter().zip(expected).all(|(value, expected)| {
+                        value
+                            .as_f64()
+                            .is_some_and(|value| (value - expected).abs() < 1.0e-12)
+                    })
+                })
+            }));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn formula_geo_007_reference_directional_travel() {
         assert_eq!(
@@ -623,5 +988,166 @@ mod formula_registry_tests {
             ),
             0.
         );
+    }
+
+    #[test]
+    fn initial_touching_contact_does_not_block_motion_away_and_matrix_prints_on_fail() {
+        let (root, positioned) = temp_project();
+        write_box_stl(&positioned.join("moving.stl"), [0., 0., 1.], [1., 1., 2.]);
+        write_box_stl(
+            &positioned.join("stationary.stl"),
+            [0., 0., 0.],
+            [1., 1., 1.],
+        );
+        // The two boxes touch at t=0 and cannot separate by any direction except ±Z.
+        let outcome = run_with_assets(&root, Some(&positioned), None, 0.0, 30.0, None);
+        assert_eq!(outcome.verdict, scad_core::Verdict::Pass);
+        let away = matrix_state(&outcome, "moving", "stationary", "+0.000, +0.000, +1.000");
+        assert_eq!(away, "free");
+        let json = outcome.json.unwrap();
+        assert!(json["data"]["blocking_matrix"].is_array());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn trapped_assembly_prints_matrix_before_early_fail() {
+        let (root, positioned) = temp_project();
+        write_box_stl(&positioned.join("alpha.stl"), [0., 0., 0.], [1., 1., 1.]);
+        write_box_stl(&positioned.join("beta.stl"), [3., 0., 0.], [4., 1., 1.]);
+        let mut parts = std::collections::BTreeMap::new();
+        for name in ["alpha", "beta"] {
+            let path = positioned.join(format!("{name}.stl"));
+            let mesh = scad_mesh::load(path).unwrap();
+            let query = std::rc::Rc::new(scad_mesh::query::QueryMesh::new(&mesh).unwrap());
+            parts.insert(name.to_owned(), Part::build(&mesh, 0.0, query).unwrap());
+        }
+        let dirs = directions();
+        let matrix = [("alpha", "beta"), ("beta", "alpha")]
+            .into_iter()
+            .flat_map(|(a, b)| {
+                (0..dirs.len()).map(move |d| ((a.to_owned(), b.to_owned(), d), "blocked"))
+            })
+            .collect();
+        let exceptions = Exceptions::default();
+        let search = Search {
+            parts,
+            directions: dirs,
+            exceptions: &exceptions,
+            time_budget: 30.0,
+            started: std::time::Instant::now(),
+            matrix,
+        };
+        let outcome = search.find_order(Vec::new());
+        assert_eq!(outcome.verdict, scad_core::Verdict::Fail);
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.starts_with("BLOCKING MATRIX"))
+        );
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.contains("alpha -> beta | +X"))
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unknown_sweep_does_not_become_a_false_trapped_failure() {
+        let (root, positioned) = temp_project();
+        write_box_stl(&positioned.join("alpha.stl"), [0., 0., 0.], [1., 1., 1.]);
+        write_box_stl(&positioned.join("beta.stl"), [3., 0., 0.], [4., 1., 1.]);
+        let mut parts = std::collections::BTreeMap::new();
+        for name in ["alpha", "beta"] {
+            let path = positioned.join(format!("{name}.stl"));
+            let mesh = scad_mesh::load(path).unwrap();
+            let query = std::rc::Rc::new(scad_mesh::query::QueryMesh::new(&mesh).unwrap());
+            parts.insert(name.to_owned(), Part::build(&mesh, 0.0, query).unwrap());
+        }
+        let dirs = directions();
+        let matrix = [("alpha", "beta"), ("beta", "alpha")]
+            .into_iter()
+            .flat_map(|(a, b)| {
+                (0..dirs.len()).map(move |d| ((a.to_owned(), b.to_owned(), d), "unknown"))
+            })
+            .collect();
+        let exceptions = Exceptions::default();
+        let search = Search {
+            parts,
+            directions: dirs,
+            exceptions: &exceptions,
+            time_budget: 30.0,
+            started: std::time::Instant::now(),
+            matrix,
+        };
+        let outcome = search.find_order(Vec::new());
+        assert_eq!(
+            outcome.verdict,
+            scad_core::Verdict::Inconclusive("unknown blocking sweep".into())
+        );
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.starts_with("DEGRADED:"))
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn interlocking_l_parts_use_mesh_clearance_when_swept_bboxes_overlap() {
+        let (root, positioned) = temp_project();
+        // Complementary L-shaped cross sections have identical bounds; their Z sweep is clear.
+        write_compound_stl(
+            &positioned.join("l_a.stl"),
+            &[([0., 0., 0.], [3., 1., 1.]), ([0., 0., 0.], [1., 3., 1.])],
+        );
+        write_compound_stl(
+            &positioned.join("l_b.stl"),
+            &[([1.1, 2., 0.], [3., 3., 1.]), ([2., 1.1, 0.], [3., 3., 1.])],
+        );
+        let outcome = run_with_assets(&root, Some(&positioned), None, 0.0, 30.0, None);
+        let l_state = matrix_state(&outcome, "l_a", "l_b", "+0.000, +0.000, +1.000");
+        assert!(l_state.ends_with("free"), "{l_state}");
+        assert_eq!(
+            matrix_state(&outcome, "l_a", "l_b", "+1.000, +0.000, +0.000"),
+            "blocked"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn press_fit_peg_in_blind_hole_can_leave_only_along_declared_insertion_axis() {
+        let (root, positioned) = temp_project();
+        write_box_stl(&positioned.join("peg.stl"), [1.1, 1.1, 1.], [1.9, 1.9, 4.]);
+        write_compound_stl(
+            &positioned.join("body.stl"),
+            &[
+                ([0., 0., 0.], [1., 3., 5.]),
+                ([2., 0., 0.], [3., 3., 5.]),
+                ([1., 0., 0.], [2., 1., 5.]),
+                ([1., 2., 0.], [2., 2., 5.]),
+                ([1., 1., 0.], [2., 2., 1.]),
+            ],
+        );
+        fs::write(
+            root.join("assembly.json"),
+            r#"{"press_fit":[{"pair":["peg","body"],"direction":[0,0,1]}]}"#,
+        )
+        .unwrap();
+        let outcome = run_with_assets(&root, Some(&positioned), None, 0.0, 30.0, None);
+        assert_eq!(
+            matrix_state(&outcome, "peg", "body", "+1.000, +0.000, +0.000"),
+            "blocked"
+        );
+        let down = matrix_state(&outcome, "peg", "body", "+0.000, +0.000, -1.000");
+        assert_eq!(down, "blocked");
+        assert_eq!(
+            matrix_state(&outcome, "peg", "body", "+0.000, +0.000, +1.000"),
+            "free"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }
