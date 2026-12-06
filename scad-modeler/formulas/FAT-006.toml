@@ -1,0 +1,12 @@
+# Gerber criterion; source details and examples from formula-sources.md.
+id = "FAT-006"
+equation = 'sigma_a/S_e + (sigma_m/S_u)^2 = 1 (limit curve)'
+source = '[ANBAR] eq. 3-24: n sigma_a/S_e + (n sigma_m/S_ut)^2 = 1. [SH11-SM6] Prob. 6-20 (b) "Gerber, Equation (6-48)": n_f = 1/2 (80/25.98)^2 (25.00/40) [-1 + sqrt(1 + (2(25.98)(40)/(80(25.00)))^2)] = 1.31.'
+source_status = "secondary"
+source_url = 'as FAT-004'
+assumptions = ['Equation and example as documented in docs/formulas.md FAT-006.']
+validity = 'sigma_m >= 0 (code uses n = Se/sa at sigma_m = 0); MPa.'
+units = "See equation and validity; stresses in MPa unless stated, SI-consistent inputs."
+code = 'scad-checks metal_strength::fatigue (Gerber)'
+reference_test = "formula_fat_006_reference"
+negative_test = "formula_fat_006_negative"

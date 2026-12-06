@@ -1,0 +1,12 @@
+# Joint separation load; source details and examples from formula-sources.md.
+id = "BOLT-007"
+equation = 'F_sep = F_i / (1 - C)'
+source = '[SH9-8] slide 68, eq. (8-30) "Joint Separation Factor: n_0 = F_i / (P(1 - C))".'
+source_status = "secondary"
+source_url = 'https://web.itu.edu.tr/~halit/Makel/Ch_8_slides_m.pdf'
+assumptions = ['Equation and example as documented in docs/formulas.md BOLT-007.']
+validity = 'C < 1, idealized linear joint (docs); N.'
+units = "See equation and validity; stresses in MPa unless stated, SI-consistent inputs."
+code = 'scad-checks metal_strength::bolted (separation load)'
+reference_test = "formula_bolt_007_reference"
+negative_test = "formula_bolt_007_negative"

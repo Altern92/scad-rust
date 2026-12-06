@@ -1,0 +1,12 @@
+# Remaining clamp force; source details and examples from formula-sources.md.
+id = "BOLT-006"
+equation = 'F_m = F_i - (1 - C) F_ext'
+source = '[SH9-8] slide 61, eq. (8-25): F_m = P_m - F_i = (1 - C)P - F_i, valid while F_m < 0 ("members stay in compression"). Derivable from [RP1228] p. 13.'
+source_status = "secondary"
+source_url = 'https://web.itu.edu.tr/~halit/Makel/Ch_8_slides_m.pdf ; https://ntrs.nasa.gov/api/citations/19900009424/downloads/19900009424.pdf'
+assumptions = ['Equation and example as documented in docs/formulas.md BOLT-006.', 'Sign convention differs from Shigley (8-25): the repo takes clamp force positive, so repo Fm = -(Shigley 8-25).']
+validity = '0 <= F_ext <= F_sep; N.'
+units = "See equation and validity; stresses in MPa unless stated, SI-consistent inputs."
+code = 'scad-checks metal_strength::bolted (remaining clamp force)'
+reference_test = "formula_bolt_006_reference"
+negative_test = "formula_bolt_006_negative"

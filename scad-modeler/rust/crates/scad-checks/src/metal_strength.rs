@@ -1,7 +1,7 @@
 //! Analytic fatigue, bolted-joint and weld checks from metal_loads.json.
 use scad_core::num::{finite, finite_array, nonneg, optional, positive};
 use scad_core::record::{EvidenceClass, Judged, Measured, Record, Sense, Source};
-use scad_core::{Outcome, Verdict};
+use scad_core::{Outcome, Verdict, formula};
 use serde_json::Value;
 use std::{fs, path::Path};
 pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
@@ -491,16 +491,38 @@ fn case_record(typ: &str, case: &Value, checked: &Checked, loads: &Source) -> Re
     );
     let model = match typ {
         "fatigue" => {
-            "Shigley fatigue model: Marin factors, Kf, Goodman / Gerber / ASME-elliptic and first-cycle yield (docs/formulas.md FAT-004, FAT-006..009: no formula registry entry yet)"
+            "Shigley fatigue model: Marin factors, Kf, Goodman / Gerber / ASME-elliptic and first-cycle yield (docs/formulas.md FAT-004, FAT-006..009)"
         }
         "bolted_joint" => {
-            "Shigley bolted joint: stress area, bolt and member stiffness, load share, separation, proof and Goodman fatigue (docs/formulas.md BOLT-001, BOLT-004..007: no formula registry entry yet)"
+            "Shigley bolted joint: stress area, bolt and member stiffness, load share, separation, proof and Goodman fatigue (docs/formulas.md BOLT-001, BOLT-004..007)"
         }
         _ => {
-            "weld group treated as lines: throat, area, polar moment, direct plus torsional shear (docs/formulas.md WELD-001..004: no formula registry entry yet)"
+            "weld group treated as lines: throat, area, polar moment, direct plus torsional shear (docs/formulas.md WELD-001..004)"
         }
     };
     record.assumptions = vec![model.into(), "nominal temperature".into()];
+    record.formulas = match typ {
+        "fatigue" => vec![
+            formula::FAT_004,
+            formula::FAT_006,
+            formula::FAT_007,
+            formula::FAT_008,
+            formula::FAT_009,
+        ],
+        "bolted_joint" => vec![
+            formula::BOLT_001,
+            formula::BOLT_004,
+            formula::BOLT_005,
+            formula::BOLT_006,
+            formula::BOLT_007,
+        ],
+        _ => vec![
+            formula::WELD_001,
+            formula::WELD_002,
+            formula::WELD_003,
+            formula::WELD_004,
+        ],
+    };
     if typ == "fatigue" {
         record
             .assumptions
@@ -676,6 +698,14 @@ mod tests {
         let r = &records[0];
         assert_eq!(r["id"], "metal_loads.json cases[shaft_ok]");
         assert_eq!(r["check"], "metal");
+        assert_eq!(
+            r["formulas"],
+            json!(["FAT-004", "FAT-006", "FAT-007", "FAT-008", "FAT-009"])
+        );
+        assert_eq!(
+            records[1]["formulas"],
+            json!(["WELD-001", "WELD-002", "WELD-003", "WELD-004"])
+        );
         assert_eq!(r["verdict"], "PASS");
         assert_eq!(r["evidence_class"], "ESTIMATED");
         assert_eq!(r["measured"]["sense"], "at_least");
@@ -755,5 +785,155 @@ mod tests {
                 Some("property class 8.8 table (Sp, Sut)")
             );
         }
+    }
+    fn formula_case(id: &str, negative: bool) {
+        if id.starts_with("FAT-") {
+            let mut c = json!({"name":"formula","type":"fatigue","material":"steel","Sut_mpa":690,"Sy_mpa":580,"surface":"machined","loading":"bending","d_mm":32,"reliability":50,"kt":1.7,"q":0.8,"safety":2,"sigma_a_mpa":60,"sigma_m_mpa":40,"criterion":"goodman"});
+            if negative {
+                c["sigma_a_mpa"] = json!(120);
+            }
+            let result = fatigue(&c).unwrap();
+            if negative {
+                assert!(!result.out.is_empty());
+            } else {
+                assert!(result.head.contains("Se 235.5") && result.head.contains("Kf 1.560"));
+            }
+        } else if id.starts_with("BOLT-") {
+            let mut c = json!({"name":"formula","type":"bolted_joint","d_mm":16,"pitch_mm":2,"property_class":"8.8","Se_mpa":129,"grip_mm":40,"threaded_in_grip_mm":10,"bolt_E_mpa":207000,"member_E_mpa":207000,"load_N":5000,"preload":"reusable","safety":2});
+            if negative {
+                c["load_N"] = json!(200000);
+            }
+            let result = bolted(&c).unwrap();
+            if negative {
+                assert!(!result.out.is_empty());
+            } else {
+                assert!(result.head.contains("At 156.67 mm2"));
+                assert!(result.head.contains("kb 971.7 kN/mm"));
+                assert!(result.head.contains("C 0.226"));
+            }
+        } else {
+            let mut c = json!({"name":"formula","type":"weld","joint":"fillet","h_mm":5,"lines":[[[0,25],[50,25]],[[0,-25],[50,-25]]],"electrode":"E70","force_N":[0,-10000,0],"at":[150,0]});
+            if !negative {
+                c["force_N"] = json!([0, -1000, 0]);
+            }
+            let result = weld(&c).unwrap();
+            if negative {
+                assert!(!result.out.is_empty());
+            } else {
+                assert!(result.measured.value < result.measured.limit);
+            }
+        }
+    }
+    #[test]
+    fn formula_fat_004_reference() {
+        formula_case("FAT-004", false);
+    }
+    #[test]
+    fn formula_fat_004_negative() {
+        formula_case("FAT-004", true);
+    }
+    #[test]
+    fn formula_fat_006_reference() {
+        formula_case("FAT-006", false);
+    }
+    #[test]
+    fn formula_fat_006_negative() {
+        formula_case("FAT-006", true);
+    }
+    #[test]
+    fn formula_fat_007_reference() {
+        formula_case("FAT-007", false);
+    }
+    #[test]
+    fn formula_fat_007_negative() {
+        formula_case("FAT-007", true);
+    }
+    #[test]
+    fn formula_fat_008_reference() {
+        formula_case("FAT-008", false);
+    }
+    #[test]
+    fn formula_fat_008_negative() {
+        formula_case("FAT-008", true);
+    }
+    #[test]
+    fn formula_fat_009_reference() {
+        formula_case("FAT-009", false);
+    }
+    #[test]
+    fn formula_fat_009_negative() {
+        formula_case("FAT-009", true);
+    }
+    #[test]
+    fn formula_bolt_001_reference() {
+        formula_case("BOLT-001", false);
+    }
+    #[test]
+    fn formula_bolt_001_negative() {
+        formula_case("BOLT-001", true);
+    }
+    #[test]
+    fn formula_bolt_004_reference() {
+        formula_case("BOLT-004", false);
+    }
+    #[test]
+    fn formula_bolt_004_negative() {
+        formula_case("BOLT-004", true);
+    }
+    #[test]
+    fn formula_bolt_005_reference() {
+        formula_case("BOLT-005", false);
+    }
+    #[test]
+    fn formula_bolt_005_negative() {
+        formula_case("BOLT-005", true);
+    }
+    #[test]
+    fn formula_bolt_006_reference() {
+        formula_case("BOLT-006", false);
+    }
+    #[test]
+    fn formula_bolt_006_negative() {
+        formula_case("BOLT-006", true);
+    }
+    #[test]
+    fn formula_bolt_007_reference() {
+        formula_case("BOLT-007", false);
+    }
+    #[test]
+    fn formula_bolt_007_negative() {
+        formula_case("BOLT-007", true);
+    }
+    #[test]
+    fn formula_weld_001_reference() {
+        formula_case("WELD-001", false);
+    }
+    #[test]
+    fn formula_weld_001_negative() {
+        formula_case("WELD-001", true);
+    }
+    #[test]
+    fn formula_weld_002_reference() {
+        formula_case("WELD-002", false);
+    }
+    #[test]
+    fn formula_weld_002_negative() {
+        formula_case("WELD-002", true);
+    }
+    #[test]
+    fn formula_weld_003_reference() {
+        formula_case("WELD-003", false);
+    }
+    #[test]
+    fn formula_weld_003_negative() {
+        formula_case("WELD-003", true);
+    }
+    #[test]
+    fn formula_weld_004_reference() {
+        formula_case("WELD-004", false);
+    }
+    #[test]
+    fn formula_weld_004_negative() {
+        formula_case("WELD-004", true);
     }
 }

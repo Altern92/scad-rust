@@ -1,0 +1,12 @@
+# Effective throat of an equal-leg fillet weld; source details and examples from formula-sources.md.
+id = "WELD-001"
+equation = 'a = s/sqrt(2) ~= 0.707 s'
+source = '[SH9-9] slide 19: "Rectangles represent throat areas. t = 0.707 h". Slide 16, eq. (9-3): tau = F/(0.707 h l) = 1.414 F/(h l).'
+source_status = "secondary"
+source_url = 'https://web.itu.edu.tr/~halit/Makel/Ch_9_slides_m.pdf'
+assumptions = ['Equation and example as documented in docs/formulas.md WELD-001.']
+validity = 'equal legs, flat or convex face, no penetration credit; mm.'
+units = "See equation and validity; stresses in MPa unless stated, SI-consistent inputs."
+code = 'scad-checks metal_strength::weld (fillet throat)'
+reference_test = "formula_weld_001_reference"
+negative_test = "formula_weld_001_negative"

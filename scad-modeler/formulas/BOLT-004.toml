@@ -1,0 +1,12 @@
+# Axial bolt stiffness; source details and examples from formula-sources.md.
+id = "BOLT-004"
+equation = 'k_b ~= E A / L; non-uniform: 1/k_b = sum_i L_i/(E_i A_i)'
+source = '[SH9-8] slide 41 "Bolt Stiffness": eq. (8-15) 1/k = 1/k1 + 1/k2; eq. (8-16) k_t = A_t E / l_t, k_d = A_d E / l_d; eq. (8-17) k_b = A_d A_t E / (A_d l_t + A_t l_d).'
+source_status = "secondary"
+source_url = 'https://web.itu.edu.tr/~halit/Makel/Ch_8_slides_m.pdf'
+assumptions = ['Equation and example as documented in docs/formulas.md BOLT-004.']
+validity = 'linear elastic, axial; E in MPa, A in mm^2, L in mm, k in N/mm. Head and nut compliance are ignored.'
+units = "See equation and validity; stresses in MPa unless stated, SI-consistent inputs."
+code = 'scad-checks metal_strength::bolted (bolt stiffness)'
+reference_test = "formula_bolt_004_reference"
+negative_test = "formula_bolt_004_negative"

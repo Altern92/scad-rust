@@ -1,0 +1,12 @@
+# Mean shear stress; source details and examples from formula-sources.md.
+id = "WELD-003"
+equation = 'tau = F / A_w'
+source = '[SH9-9] slide 16, eq. (9-3): "Assume the external load is carried entirely by shear forces on the minimum throat area. tau = F/(0.707 h l) = 1.414 F/(h l)".'
+source_status = "secondary"
+source_url = 'https://web.itu.edu.tr/~halit/Makel/Ch_9_slides_m.pdf'
+assumptions = ['Equation and example as documented in docs/formulas.md WELD-003.']
+validity = 'nominal uniform shear on the throat (conservative simplified model per the slide); MPa.'
+units = "See equation and validity; stresses in MPa unless stated, SI-consistent inputs."
+code = 'scad-checks metal_strength::weld (direct shear)'
+reference_test = "formula_weld_003_reference"
+negative_test = "formula_weld_003_negative"

@@ -1,0 +1,12 @@
+# Effective weld area; source details and examples from formula-sources.md.
+id = "WELD-002"
+equation = 'A_w = a L_eff'
+source = '[SH9-9] slide 19: A = A1 + A2 = t1 d + t2 b (throat x length per weld line); eq. (9-3) denominator 0.707 h l.'
+source_status = "secondary"
+source_url = 'https://web.itu.edu.tr/~halit/Makel/Ch_9_slides_m.pdf'
+assumptions = ['Equation and example as documented in docs/formulas.md WELD-002.']
+validity = 'L_eff = effective length; mm^2.'
+units = "See equation and validity; stresses in MPa unless stated, SI-consistent inputs."
+code = 'scad-checks metal_strength::weld (effective area)'
+reference_test = "formula_weld_002_reference"
+negative_test = "formula_weld_002_negative"

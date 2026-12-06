@@ -1,0 +1,12 @@
+# Marin corrections; source details and examples from formula-sources.md.
+id = "FAT-008"
+equation = "S_e = k_a k_b k_c k_d k_e k_f S'_e"
+source = '[SH11-SM6] uses "Eq. (6-17)" throughout: Prob. 6-1 S_e = k_a k_b S\'_e = (0.868)(0.969)(510) = 429 MPa; Prob. 6-12 "Eq. (6-17) (labeling for shear): S_se = 0.80(0.90)(0.59)(34)". Also Eq. (6-18) k_a = a S_ut^b, Eq. (6-19) k_b = 1.24 d^-0.107, Eq. (6-25) k_c = 0.85 axial / 0.59 torsion, Eq. (6-10) S\'_e = 0.5 S_ut.'
+source_status = "secondary"
+source_url = 'https://www.secs.oakland.edu/~latcha/ME4300/SM_PDF/CH6.pdf'
+assumptions = ['Equation and example as documented in docs/formulas.md FAT-008.']
+validity = 'steel with an endurance limit; each factor from the material, surface, size, load, temperature and reliability; MPa.'
+units = "See equation and validity; stresses in MPa unless stated, SI-consistent inputs."
+code = 'scad-checks metal_strength::fatigue (Marin endurance limit)'
+reference_test = "formula_fat_008_reference"
+negative_test = "formula_fat_008_negative"

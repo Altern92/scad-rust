@@ -48,6 +48,7 @@ fn motion_sweep_records_are_sampled_and_traceable() {
         assert!(value["derived_from"]["requirement_source"]["sha256"].is_string());
         assert_eq!(value["derived_from"]["solver"], "scad-mesh motion sweep");
         assert_eq!(value["measured"]["value"], clearance);
+        assert_eq!(value["formulas"], json!(["GEAR-013"]));
         assert_eq!(value["measured"]["limit"], 0.5);
         assert!(
             value["assumptions"][0]
@@ -427,4 +428,17 @@ fn principal_axis_handles_both_jacobi_rotation_signs() {
             "{degrees}: {axes:?}"
         );
     }
+}
+
+#[test]
+fn formula_gear_013_reference() {
+    let warnings = bevel_undercut_warnings(["p", "w"], 24.0, 24.0, 90.0, 20.0);
+    assert!(warnings.is_empty());
+}
+
+#[test]
+fn formula_gear_013_negative() {
+    let warnings = bevel_undercut_warnings(["p", "w"], 12.0, 40.0, 90.0, 20.0);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("12.5 virtual teeth"));
 }

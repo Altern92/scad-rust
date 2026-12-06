@@ -1,0 +1,12 @@
+# Distribution of external load; source details and examples from formula-sources.md.
+id = "BOLT-005"
+equation = 'C = k_b/(k_b + k_m); F_b = F_i + C F_ext'
+source = '[RP1228] p. 13 (PDF p. 17), "Fatigue (Cyclic) Loading of Bolts": "F_b = F_i + (K_b/(K_b + K_c)) F_e, where F_b is the total bolt load ... K_b is the spring constant of the bolt and K_c is the spring constant of the clamped faces". Also [SH9-8] slide 60 eq. (f) C = k_b/(k_b + k_m), and slide 61 eq. (8-24) F_b = C P + F_i.'
+source_status = "verified"
+source_url = 'https://ntrs.nasa.gov/api/citations/19900009424/downloads/19900009424.pdf'
+assumptions = ['Equation and example as documented in docs/formulas.md BOLT-005.']
+validity = 'linear preloaded joint before separation (F_m > 0); N.'
+units = "See equation and validity; stresses in MPa unless stated, SI-consistent inputs."
+code = 'scad-checks metal_strength::bolted (load distribution)'
+reference_test = "formula_bolt_005_reference"
+negative_test = "formula_bolt_005_negative"

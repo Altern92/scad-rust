@@ -1,0 +1,12 @@
+# Simplified bending stress of a weld group; source details and examples from formula-sources.md.
+id = "WELD-004"
+equation = 'sigma = M c / I_w'
+source = '[SH9-9] slide 30 "Fillet Welds Loaded in Bending" (Fig. 9-17): I_u = b d^2/2, I = 0.707 h I_u, tau\'\' = M c / I = (M d/2)/(0.707 h b d^2/2) = 1.414 M/(b d h). Shigley calls this a throat (shear) stress, not a normal stress.'
+source_status = "secondary"
+source_url = 'https://web.itu.edu.tr/~halit/Makel/Ch_9_slides_m.pdf'
+assumptions = ['Equation and example as documented in docs/formulas.md WELD-004.', 'The code does not compute sigma = M c / I directly; it computes an out-of-plane fz term from line second moments sxx, syy, sxy and throat t, then combines that component vectorially with direct and torsional shear. Shigley treats the cited bending expression as shear stress.']
+validity = 'linear-elastic bending of the weld group treated as lines; M in N mm, c in mm, I in mm^4, sigma in MPa.'
+units = "See equation and validity; stresses in MPa unless stated, SI-consistent inputs."
+code = 'scad-checks metal_strength::weld (line second-moment out-of-plane stress)'
+reference_test = "formula_weld_004_reference"
+negative_test = "formula_weld_004_negative"
