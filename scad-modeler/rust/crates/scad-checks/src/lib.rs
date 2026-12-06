@@ -68,7 +68,7 @@ pub(crate) fn records_schema_valid(command: &str, records: &[serde_json::Value])
     let schema: serde_json::Value =
         serde_json::from_str(include_str!("../../../../schema/result.schema.json"))
             .unwrap_or_default();
-    let doc = serde_json::json!({"schema_version": "0.1", "command": command, "exit_code": 0,
+    let doc = serde_json::json!({"schema_version": "1.0", "command": command, "exit_code": 0,
         "verdict": "PASS", "records": records});
     jsonschema::validator_for(&schema).is_ok_and(|v| v.is_valid(&doc))
 }
@@ -84,7 +84,7 @@ pub(crate) fn schema_valid_records(outcome: &scad_core::Outcome) -> Vec<serde_js
         .as_ref()
         .and_then(|json| json["records"].as_array().cloned())
         .unwrap_or_default();
-    let doc = serde_json::json!({"schema_version": "0.1", "command": "test", "exit_code": 0, "verdict": "PASS", "records": records});
+    let doc = serde_json::json!({"schema_version": "1.0", "command": "test", "exit_code": 0, "verdict": "PASS", "records": records});
     assert!(
         jsonschema::validator_for(&schema).is_ok_and(|v| v.is_valid(&doc)),
         "records do not validate: {doc:#}"
