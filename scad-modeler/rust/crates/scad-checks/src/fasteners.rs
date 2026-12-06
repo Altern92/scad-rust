@@ -1,6 +1,8 @@
 //! Positioned fastener path, engagement, mounting, and host-hole checks.
 use scad_core::model::{ResolveError, resolve_name};
-use scad_core::record::{EvidenceClass, Geometry, Judged, Record, Source};
+use scad_core::record::{
+    Bound, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense, Source,
+};
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::boolean::intersection;
 use scad_mesh::{Containment, Mesh, Point, sampling};
@@ -37,6 +39,79 @@ fn sampled_record(id: String, passed: bool, stls: &[PathBuf], spec: &Path) -> Re
         "finite sampling: 12-point rings every {STEP} mm along each fastener axis"
     ));
     record.derived_from.solver = Some("scad-mesh point containment (fasteners)".into());
+    record.derived_from.geometry = stls
+        .iter()
+        .map(|path| Geometry {
+            path: path.display().to_string(),
+            sha256: crate::validate::hash(path),
+            repaired: false,
+        })
+        .collect();
+    record.derived_from.requirement_source = Some(Source {
+        name: spec.display().to_string(),
+        sha256: crate::validate::hash(spec),
+    });
+    record
+}
+
+fn tool_record(
+    id: String,
+    stls: &[PathBuf],
+    spec: &Path,
+    overlap_mm3: f64,
+    uncertainty_mm3: f64,
+    blocked: bool,
+) -> Record {
+    let interval = Interval {
+        lo: (overlap_mm3 - uncertainty_mm3).max(0.0),
+        hi: overlap_mm3 + uncertainty_mm3,
+        bound: Bound::Empirical,
+        basis: "empirical Boolean volume uncertainty from the tool-envelope facet deviation".into(),
+    };
+    let verdict = if blocked { Judged::Fail } else { Judged::Pass };
+    let mut record = Record::new(
+        id,
+        "fasteners",
+        env!("CARGO_PKG_VERSION"),
+        verdict,
+        EvidenceClass::Measured,
+    );
+    record.measured = Some(Measured {
+        value: overlap_mm3,
+        unit: "mm^3 tool/part intersection".into(),
+        uncertainty: Some(interval),
+        limit: uncertainty_mm3,
+        sense: Sense::AtMost,
+    });
+    record.assumptions.push(format!(
+        "blocked when measured intersection volume exceeds the empirical facet-deviation uncertainty ({uncertainty_mm3:.6} mm^3)"
+    ));
+    record.derived_from.solver =
+        Some("scad-mesh Boolean intersection (fastener tool access)".into());
+    record.derived_from.geometry = stls
+        .iter()
+        .map(|path| Geometry {
+            path: path.display().to_string(),
+            sha256: crate::validate::hash(path),
+            repaired: false,
+        })
+        .collect();
+    record.derived_from.requirement_source = Some(Source {
+        name: spec.display().to_string(),
+        sha256: crate::validate::hash(spec),
+    });
+    record
+}
+
+fn inconclusive_tool_record(id: String, stls: &[PathBuf], spec: &Path) -> Record {
+    let mut record = Record::new(
+        id,
+        "fasteners",
+        env!("CARGO_PKG_VERSION"),
+        Judged::Inconclusive,
+        EvidenceClass::Unknown,
+    );
+    record.derived_from.solver = Some("fastener tool access input validation".into());
     record.derived_from.geometry = stls
         .iter()
         .map(|path| Geometry {
@@ -110,7 +185,7 @@ fn val(v: &Value, key: &str, default: f64) -> Result<f64, String> {
 fn fastener_numbers(f: &Value) -> Result<(), String> {
     type Range = fn(f64, &str) -> Result<f64, String>;
     let any: Range = |x, _| Ok(x); // positions along the axis may be negative
-    let fields: [(&str, Range); 13] = [
+    let fields: [(&str, Range); 15] = [
         ("d", num::positive),
         ("length", num::positive),
         ("pitch", num::positive),
@@ -124,6 +199,8 @@ fn fastener_numbers(f: &Value) -> Result<(), String> {
         ("bite_from", any),
         ("insert_from", any),
         ("nut_at", any),
+        ("tool_length_mm", num::positive),
+        ("wrench_width_mm", num::positive),
     ];
     for (key, range) in fields {
         if let Some(x) = num::optional(f.get(key).filter(|x| !x.is_null()), key)? {
@@ -134,6 +211,29 @@ fn fastener_numbers(f: &Value) -> Result<(), String> {
 }
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
+}
+fn inferred_drive_type(f: &Value) -> Option<&'static str> {
+    let kind = ["head_type", "head", "spec"]
+        .iter()
+        .find_map(|key| text(f, key))?
+        .to_ascii_lowercase();
+    if kind.contains("socket cap")
+        || kind.contains("socket-head cap")
+        || kind.contains("socket head cap")
+    {
+        Some("hex_key")
+    } else if kind.contains("hex head") || kind.contains("hex-head") {
+        Some("wrench")
+    } else if (kind.contains("pan") || kind.contains("flat"))
+        && (kind.contains("slot") || kind.contains("phillips"))
+    {
+        Some("screwdriver")
+    } else {
+        None
+    }
+}
+fn drive_is_wrench(f: &Value) -> bool {
+    text(f, "drive_type").or_else(|| inferred_drive_type(f)) == Some("wrench")
 }
 fn dot(a: Point, b: Point) -> f64 {
     (0..3).map(|i| a[i] * b[i]).sum()
@@ -418,6 +518,114 @@ fn check_one(
     let mut seen = BTreeSet::new();
     errs.retain(|e| seen.insert(e.split(" at ").next().unwrap_or(e).to_string()));
     (errs, warns)
+}
+
+/// A faceted cylinder representing the straight shank of a tool, aligned to `axis`.
+fn tool_cylinder(center: Point, axis: Point, radius: f64, length: f64) -> Mesh {
+    let axis = normalized(axis);
+    let basis = if axis[2].abs() < 0.9 {
+        [0., 0., 1.]
+    } else {
+        [1., 0., 0.]
+    };
+    let u = normalized(cross(axis, basis));
+    let v = cross(axis, u);
+    let mut vertices = Vec::with_capacity(50);
+    for z in [0., length] {
+        for i in 0..24 {
+            let a = std::f64::consts::TAU * i as f64 / 24.;
+            vertices.push(add(
+                add(center, scale(axis, z)),
+                add(scale(u, radius * a.cos()), scale(v, radius * a.sin())),
+            ));
+        }
+    }
+    vertices.push(center);
+    vertices.push(add(center, scale(axis, length)));
+    let mut faces = Vec::with_capacity(92);
+    for i in 0..24u32 {
+        let j = (i + 1) % 24;
+        faces.push([i, j, i + 24]);
+        faces.push([j, j + 24, i + 24]);
+        faces.push([48, j, i]);
+        faces.push([49, i + 24, j + 24]);
+    }
+    Mesh { vertices, faces }
+}
+
+#[derive(Debug)]
+struct ToolAccess {
+    blocked: Vec<(String, f64, f64)>,
+    overlap_mm3: f64,
+    uncertainty_mm3: f64,
+}
+
+fn tool_access(
+    f: &Value,
+    meshes: &[(String, std::rc::Rc<Mesh>, Containment)],
+) -> Result<ToolAccess, String> {
+    let Some(drive) = text(f, "drive_type").or_else(|| inferred_drive_type(f)) else {
+        return Err("no drive_type".to_owned());
+    };
+    let start = vec3(f, "start")?;
+    let axis = normalized(vec3(f, "axis")?);
+    let hd = val(f, "head_d", 0.)?;
+    let hh = val(f, "head_h", 0.)?;
+    if hd <= 0. || hh <= 0. {
+        return Err("missing head geometry (head_d/head_h)".into());
+    }
+    let (radius, length) = match drive {
+        // Hex-key circumscribed diameter is based on the M3 ISO 4762 key size (2.5 mm AF).
+        // The value is a conservative tool shank envelope; projects can override it.
+        "hex_key" => (2.5 / 3.0_f64.sqrt(), val(f, "tool_length_mm", 50.)?),
+        // 4 mm is this checker's fallback #2 screwdriver shaft envelope; it is an
+        // explicit catalog default because metal_parts.scad has no screwdriver shaft table.
+        "screwdriver" => (2.0, val(f, "tool_length_mm", 50.)?),
+        "wrench" => {
+            if nut_dimensions(f)?.is_none() {
+                return Err("missing nut geometry (nut_at/nut_h) for wrench drive".into());
+            }
+            let width = val(
+                f,
+                "wrench_width_mm",
+                val(f, "nut_d", nut_af(val(f, "d", 0.)?))?,
+            )?;
+            (width / 2., val(f, "tool_length_mm", 50.)?)
+        }
+        other => return Err(format!("unknown drive_type {other:?}")),
+    };
+    let outward = scale(axis, -1.);
+    let head_top = add(start, scale(outward, hh));
+    let from = add(head_top, scale(outward, 0.2));
+    let tool = tool_cylinder(from, outward, radius, length);
+    // The faceted tool cylinder is inscribed. Bound its omitted curved sliver by the
+    // maximum radial chord deviation times the cylindrical surface area.
+    let facet_deviation = radius * (1.0 - (std::f64::consts::PI / 24.0).cos());
+    let uncertainty_mm3 = (2.0 * std::f64::consts::PI * radius * length
+        + 2.0 * std::f64::consts::PI * radius * radius)
+        * facet_deviation;
+    let mut blocked = Vec::new();
+    let mut overlap_mm3: f64 = 0.0;
+    for (part, mesh, _) in meshes {
+        let overlap = intersection(mesh, &tool)
+            .map_err(|error| format!("Boolean intersection failed for {part}: {error}"))?;
+        let volume = overlap.metrics().volume.abs();
+        overlap_mm3 = overlap_mm3.max(volume);
+        if volume > uncertainty_mm3 {
+            let distance = overlap
+                .vertices
+                .iter()
+                .map(|point| dot(sub(*point, head_top), outward))
+                .fold(f64::INFINITY, f64::min)
+                .max(0.);
+            blocked.push((part.clone(), distance, volume));
+        }
+    }
+    Ok(ToolAccess {
+        blocked,
+        overlap_mm3,
+        uncertainty_mm3,
+    })
 }
 
 #[allow(
@@ -1327,6 +1535,7 @@ pub(crate) fn run_with_assets(
     let mut lines = Vec::new();
     let mut records = Vec::new();
     let mut untraceable = Vec::new();
+    let mut pending_tool_records = Vec::new();
     let spec = project.join(fasteners_path);
     let mut record = |id: String, passed: bool| {
         if let Err(message) =
@@ -1336,6 +1545,8 @@ pub(crate) fn run_with_assets(
         }
     };
     let mut nbad = 0;
+    let mut ntool_unknown = 0;
+    let mut ntool_blocked = 0;
     for f in &fs {
         let (errs, warns) = check_one(f, &meshes, &inserts);
         record(
@@ -1349,6 +1560,51 @@ pub(crate) fn run_with_assets(
             text(f, "name").unwrap_or("?")
         ));
         lines.extend(errs.into_iter().chain(warns).map(|e| format!("       {e}")));
+
+        let name = text(f, "name").unwrap_or("?");
+        match tool_access(f, &meshes) {
+            Ok(access) => {
+                let blocked = !access.blocked.is_empty();
+                if blocked {
+                    ntool_blocked += 1;
+                }
+                for (part, distance, _) in &access.blocked {
+                    lines.push(format!(
+                        "FAIL tool cannot reach {name}: blocked by {part} at {distance:.1} mm from the head"
+                    ));
+                }
+                lines.push(format!(
+                    "{} tool access {name}: maximum measured overlap {:.4} mm³; {}",
+                    if blocked { "FAIL" } else { "PASS" },
+                    access.overlap_mm3,
+                    if drive_is_wrench(f) {
+                        "wrench head width cylinder approximation"
+                    } else {
+                        "tool shank envelope"
+                    }
+                ));
+                pending_tool_records.push(tool_record(
+                    format!("fasteners tool access {name}"),
+                    stls,
+                    &spec,
+                    access.overlap_mm3,
+                    access.uncertainty_mm3,
+                    blocked,
+                ));
+            }
+            Err(message) if message == "no drive_type" => {
+                lines.push(format!("NOT CHECKED tool access {name}: no drive_type"));
+            }
+            Err(message) => {
+                ntool_unknown += 1;
+                lines.push(format!("INCONCLUSIVE tool access {name}: {message}"));
+                pending_tool_records.push(inconclusive_tool_record(
+                    format!("fasteners tool access {name}"),
+                    stls,
+                    &spec,
+                ));
+            }
+        }
     }
     let cross = crossings(&fs);
     for i in 0..cross.len() {
@@ -1401,9 +1657,17 @@ pub(crate) fn run_with_assets(
             )
         }
     ));
+    drop(record);
+    for tool_record in pending_tool_records {
+        if let Err(message) = scad_core::record::push(&tool_record, &mut records) {
+            untraceable.push(message);
+        }
+    }
     // FAIL first; a PASS that cannot be traced to hashed inputs is INCONCLUSIVE, never PASS.
-    let verdict = if nbad > 0 || !cross.is_empty() || mbad > 0 {
+    let verdict = if nbad > 0 || !cross.is_empty() || mbad > 0 || ntool_blocked > 0 {
         Verdict::Fail
+    } else if ntool_unknown > 0 {
+        Verdict::Inconclusive("fasteners-tool-access-unknown".to_owned())
     } else if untraceable.is_empty() {
         Verdict::Pass
     } else {
