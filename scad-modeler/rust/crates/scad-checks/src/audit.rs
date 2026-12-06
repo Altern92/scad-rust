@@ -1,0 +1,548 @@
+//! Informational audit of measured feature candidates against project declarations.
+
+use crate::scad_render::Scratch;
+use scad_core::{ExitMap, Outcome, Verdict};
+use scad_mesh::Point;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+pub const EXIT_MAP: ExitMap = ExitMap {
+    pass: 0,
+    fail: 0,
+    degraded: Some(2),
+    usage: 4,
+    extra: &[],
+};
+
+const CLEARANCE: &[(f64, &str)] = &[(3.4, "M3"), (4.5, "M4"), (5.5, "M5"), (6.6, "M6")];
+const TAP: &[(f64, &str)] = &[(2.5, "M3"), (3.3, "M4"), (4.2, "M5"), (5.0, "M6")];
+const DIAMETER_TOL_MM: f64 = 0.2;
+
+#[derive(Clone)]
+struct MeasuredFeature {
+    part: String,
+    kind: String,
+    point: Point,
+    axis: Point,
+    diameter: f64,
+}
+
+#[derive(Clone)]
+struct FastenerAxis {
+    point: Point,
+    axis: Point,
+    diameter: f64,
+}
+
+fn read_json(path: &Path) -> Value {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn vec3(value: &Value) -> Option<Point> {
+    let values = value.as_array().filter(|values| values.len() == 3)?;
+    Some([
+        values[0].as_f64()?,
+        values[1].as_f64()?,
+        values[2].as_f64()?,
+    ])
+}
+
+fn dot(a: Point, b: Point) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn sub(a: Point, b: Point) -> Point {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn bolt_size(diameter: f64) -> Option<(&'static str, &'static str)> {
+    CLEARANCE
+        .iter()
+        .map(|(value, size)| (*value, *size, "clearance"))
+        .chain(TAP.iter().map(|(value, size)| (*value, *size, "tap")))
+        .find(|(value, _, _)| (diameter - value).abs() <= DIAMETER_TOL_MM)
+        .map(|(_, size, fit)| (size, fit))
+}
+
+fn axes_match(point: Point, axis: Point, fastener: &FastenerAxis) -> bool {
+    let axis_norm = dot(axis, axis).sqrt();
+    let fast_norm = dot(fastener.axis, fastener.axis).sqrt();
+    if axis_norm <= 1e-12 || fast_norm <= 1e-12 {
+        return false;
+    }
+    let cosine = (dot(axis, fastener.axis) / (axis_norm * fast_norm))
+        .abs()
+        .clamp(0.0, 1.0);
+    let angle = cosine.acos().to_degrees();
+    let unit_axis = [
+        axis[0] / axis_norm,
+        axis[1] / axis_norm,
+        axis[2] / axis_norm,
+    ];
+    let delta = sub(point, fastener.point);
+    let perpendicular = sub(
+        delta,
+        [
+            unit_axis[0] * dot(delta, unit_axis),
+            unit_axis[1] * dot(delta, unit_axis),
+            unit_axis[2] * dot(delta, unit_axis),
+        ],
+    );
+    angle <= 2.0 && dot(perpendicular, perpendicular).sqrt() <= 0.2
+}
+
+fn fastener_axes(value: &Value) -> Vec<FastenerAxis> {
+    value["fasteners"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|fastener| {
+            Some(FastenerAxis {
+                point: vec3(&fastener["start"])?,
+                axis: vec3(&fastener["axis"])?,
+                diameter: fastener["d"].as_f64()?,
+            })
+        })
+        .collect()
+}
+
+fn fastener_diameter_matches(hole: f64, fastener_d: f64, size: &str, fit: &str) -> bool {
+    if fit == "clearance" {
+        // fasteners.json d is the nominal thread diameter; the kit table is the
+        // catalogued ISO 273 medium-clearance bore for that designation.
+        let expected = CLEARANCE
+            .iter()
+            .find(|(_, candidate)| *candidate == size)
+            .map(|(d, _)| *d);
+        expected.is_some_and(|expected| {
+            (hole - expected).abs() <= DIAMETER_TOL_MM
+                && (fastener_d - thread_diameter(size)).abs() <= 0.2
+        })
+    } else {
+        let expected = TAP
+            .iter()
+            .find(|(_, candidate)| *candidate == size)
+            .map(|(d, _)| *d);
+        expected.is_some_and(|expected| {
+            (hole - expected).abs() <= DIAMETER_TOL_MM
+                && (fastener_d - thread_diameter(size)).abs() <= 0.2
+        })
+    }
+}
+
+fn thread_diameter(size: &str) -> f64 {
+    match size {
+        "M3" => 3.0,
+        "M4" => 4.0,
+        "M5" => 5.0,
+        "M6" => 6.0,
+        _ => f64::NAN,
+    }
+}
+
+fn part_has_load_case(project: &Path, part: &str) -> bool {
+    let matches_case = |case: &Value| {
+        case["part"].as_str().is_some_and(|name| {
+            Path::new(name)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem.eq_ignore_ascii_case(part))
+        })
+    };
+    ["fea.json", "loads.json", "behavior.json"]
+        .iter()
+        .map(|name| read_json(&project.join(name)))
+        .any(|value| {
+            ["cases", "load_cases", "loads"]
+                .iter()
+                .filter_map(|key| value[key].as_array())
+                .flatten()
+                .any(matches_case)
+        })
+}
+
+fn finding(kind: &str, part: &str, message: String, measured: Value) -> Value {
+    json!({"kind":kind,"part":part,"message":message,"measured":measured})
+}
+
+fn audit_features(
+    project: &Path,
+    features: &[MeasuredFeature],
+) -> (Vec<Value>, usize, usize, usize) {
+    let fasteners = fastener_axes(&read_json(&project.join("fasteners.json")));
+    let bolt_holes = features
+        .iter()
+        .filter_map(|feature| {
+            if feature.kind != "hole" {
+                return None;
+            }
+            let (size, fit) = bolt_size(feature.diameter)?;
+            Some((feature, size, fit))
+        })
+        .collect::<Vec<_>>();
+    let mut matched = vec![false; bolt_holes.len()];
+    for (index, (hole, size, fit)) in bolt_holes.iter().enumerate() {
+        matched[index] = fasteners.iter().any(|fastener| {
+            axes_match(hole.point, hole.axis, fastener)
+                && fastener_diameter_matches(hole.diameter, fastener.diameter, size, fit)
+        });
+    }
+    let mut findings = Vec::new();
+    for (index, (hole, _, _)) in bolt_holes.iter().enumerate() {
+        if !matched[index] {
+            let message = format!(
+                "hole Ø{:.1} at [{:.2}, {:.2}, {:.2}] in {} has no fasteners.json entry",
+                hole.diameter, hole.point[0], hole.point[1], hole.point[2], hole.part
+            );
+            findings.push(finding(
+                "undeclared_hole",
+                &hole.part,
+                message,
+                json!({"diameter_mm":hole.diameter,"axis_point_mm":hole.point,"axis_direction":hole.axis}),
+            ));
+        }
+    }
+    let joints = read_json(&project.join("joints.json"));
+    for motion in joints["motion"].as_array().into_iter().flatten() {
+        let drivers = motion["drivers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        let id = motion["id"].as_str().unwrap_or("?");
+        if !drivers.is_empty()
+            && motion.get("range_deg").is_none()
+            && motion.get("end_stops").is_none()
+        {
+            findings.push(finding(
+                "motion_without_end_positions",
+                "",
+                format!("motion '{id}' has no end positions"),
+                json!({}),
+            ));
+        }
+        for driver in drivers {
+            let part = driver["part"].as_str().unwrap_or("?");
+            if !part_has_load_case(project, part) {
+                findings.push(finding(
+                    "driven_part_without_load_case",
+                    part,
+                    format!("driven part '{part}' has no load case"),
+                    json!({}),
+                ));
+            }
+        }
+    }
+    let count = bolt_holes.len();
+    let declared = matched.iter().filter(|is_matched| **is_matched).count();
+    (findings, count, declared, count - declared)
+}
+
+fn project_sources(project: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(project.join("parts"))
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("scad"))
+        })
+        .collect()
+}
+
+fn report(findings: Vec<Value>, bolt_count: usize, declared: usize, undeclared: usize) -> Outcome {
+    let mut lines = vec![format!(
+        "{bolt_count} bolt-size holes found, {declared} declared, {undeclared} undeclared"
+    )];
+    lines.extend(
+        findings
+            .iter()
+            .filter_map(|finding| finding["message"].as_str())
+            .map(|message| format!("UNVERIFIED: {message}")),
+    );
+    let mut outcome = Outcome::new(Verdict::Pass, lines);
+    outcome.json = Some(json!({"data":{"audit":findings}}));
+    outcome
+}
+
+/// Render project part sources, discover their measured mesh features, and compare them to declarations.
+pub fn run(project: &Path) -> Outcome {
+    if !project.is_dir() {
+        return Outcome::new(
+            Verdict::Usage(format!(
+                "project directory not found: {}",
+                project.display()
+            )),
+            Vec::new(),
+        );
+    }
+    let sources = project_sources(project);
+    let Ok(scratch) = Scratch::new() else {
+        return Outcome::new(
+            Verdict::Degraded("audit could not render any parts".into()),
+            vec!["NOT CHECKED: scratch directory unavailable".into()],
+        );
+    };
+    let mut features = Vec::new();
+    let mut rendered = 0usize;
+    for (index, source) in sources.iter().enumerate() {
+        let stl = scratch.join(format!("part-{index}.stl"));
+        if scratch
+            .render(source, &stl, None, std::time::Duration::from_secs(300))
+            .is_err()
+        {
+            continue;
+        }
+        let Ok(mesh) = scad_mesh::load(&stl) else {
+            continue;
+        };
+        rendered += 1;
+        let part = source
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("part")
+            .to_owned();
+        features.extend(
+            scad_mesh::feature_discovery::discover(&mesh)
+                .into_iter()
+                .map(|feature| MeasuredFeature {
+                    part: part.clone(),
+                    kind: feature.kind.to_owned(),
+                    point: feature.axis_point,
+                    axis: feature.axis_direction,
+                    diameter: feature.diameter_mm,
+                }),
+        );
+    }
+    if rendered == 0 {
+        return Outcome::new(
+            Verdict::Degraded("audit could not render any parts".into()),
+            vec!["NOT CHECKED: no rendered part meshes available".into()],
+        );
+    }
+    let (findings, bolt_count, declared, undeclared) = audit_features(project, &features);
+    report(findings, bolt_count, declared, undeclared)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_PROJECT: AtomicUsize = AtomicUsize::new(0);
+
+    fn project() -> PathBuf {
+        let id = NEXT_PROJECT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("scad-audit-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap_or_default();
+        path
+    }
+
+    fn triangle(mesh: &mut scad_mesh::Mesh, points: [Point; 3]) {
+        let start = u32::try_from(mesh.vertices.len()).unwrap_or_default();
+        mesh.vertices.extend(points);
+        mesh.faces.push([start, start + 1, start + 2]);
+    }
+
+    fn plate_with_holes(diameters: &[f64]) -> scad_mesh::Mesh {
+        let mut mesh = scad_mesh::Mesh::default();
+        let (xmin, xmax, ymin, ymax, zmin, zmax) = (-100.0, 100.0, -20.0, 20.0, 0.0, 10.0);
+        for points in [
+            [[xmin, ymin, zmin], [xmin, ymin, zmax], [xmax, ymin, zmax]],
+            [[xmin, ymin, zmin], [xmax, ymin, zmax], [xmax, ymin, zmin]],
+            [[xmax, ymax, zmin], [xmax, ymax, zmax], [xmin, ymax, zmax]],
+            [[xmax, ymax, zmin], [xmin, ymax, zmax], [xmin, ymax, zmin]],
+            [[xmin, ymax, zmin], [xmin, ymax, zmax], [xmin, ymin, zmax]],
+            [[xmin, ymax, zmin], [xmin, ymin, zmax], [xmin, ymin, zmin]],
+            [[xmax, ymin, zmin], [xmax, ymin, zmax], [xmax, ymax, zmax]],
+            [[xmax, ymin, zmin], [xmax, ymax, zmax], [xmax, ymax, zmin]],
+        ] {
+            triangle(&mut mesh, points);
+        }
+        let segments = 48usize;
+        for (index, diameter) in diameters.iter().enumerate() {
+            let x = if diameters.len() == 1 {
+                0.0
+            } else {
+                (index as f64 - (diameters.len() - 1) as f64 / 2.0) * 40.0
+            };
+            let radius = diameter / 2.0;
+            for i in 0..segments {
+                let j = (i + 1) % segments;
+                let angle = std::f64::consts::TAU * i as f64 / segments as f64;
+                let next = std::f64::consts::TAU * j as f64 / segments as f64;
+                let bottom = [x + radius * angle.cos(), radius * angle.sin(), zmin];
+                let top = [bottom[0], bottom[1], zmax];
+                let next_bottom = [x + radius * next.cos(), radius * next.sin(), zmin];
+                let next_top = [next_bottom[0], next_bottom[1], zmax];
+                triangle(&mut mesh, [bottom, top, next_bottom]);
+                triangle(&mut mesh, [next_bottom, top, next_top]);
+            }
+        }
+        mesh
+    }
+
+    fn discovered_holes(diameters: &[f64]) -> Vec<MeasuredFeature> {
+        scad_mesh::feature_discovery::discover(&plate_with_holes(diameters))
+            .into_iter()
+            .filter(|feature| feature.kind == "hole")
+            .map(|feature| MeasuredFeature {
+                part: "plate".into(),
+                kind: feature.kind.into(),
+                point: feature.axis_point,
+                axis: feature.axis_direction,
+                diameter: feature.diameter_mm,
+            })
+            .collect()
+    }
+
+    fn write_fasteners(root: &Path, features: &[MeasuredFeature]) {
+        let fasteners = features
+            .iter()
+            .map(|feature| json!({"start":feature.point,"axis":feature.axis,"d":3.0}))
+            .collect::<Vec<_>>();
+        std::fs::write(
+            root.join("fasteners.json"),
+            json!({"fasteners":fasteners}).to_string(),
+        )
+        .unwrap_or_default();
+    }
+
+    #[test]
+    fn reports_only_unmatched_catalog_sized_holes_with_positions() {
+        let root = project();
+        let features = discovered_holes(&[3.4, 3.4, 3.4, 3.4]);
+        assert_eq!(
+            features.len(),
+            4,
+            "mesh feature discovery should find all four holes"
+        );
+        write_fasteners(&root, &features[..2]);
+        let (findings, total, declared, undeclared) = audit_features(&root, &features);
+        assert_eq!((total, declared, undeclared), (4, 2, 2));
+        assert!(findings.iter().all(|item| {
+            item["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(" at ["))
+                && item["measured"]["diameter_mm"].as_f64().is_some()
+                && item["measured"]["axis_point_mm"].as_array().is_some()
+        }));
+        assert!(
+            findings
+                .iter()
+                .all(|item| item["kind"] == "undeclared_hole"),
+            "{findings:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn all_declared_holes_and_non_fastener_diameter_are_not_reported() {
+        let root = project();
+        let features = discovered_holes(&[3.4, 3.4, 20.0]);
+        assert!(features.iter().any(|feature| feature.diameter > 19.0));
+        write_fasteners(&root, &features[..2]);
+        let (findings, total, declared, undeclared) = audit_features(&root, &features);
+        assert_eq!((total, declared, undeclared), (2, 2, 0));
+        assert!(findings.is_empty(), "{findings:?}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn motion_without_range_and_driver_without_load_case_are_reported() {
+        let root = project();
+        std::fs::write(
+            root.join("joints.json"),
+            r#"{"motion":[{"id":"lift","drivers":[{"part":"motor"}]}]}"#,
+        )
+        .unwrap_or_default();
+        let (findings, _, _, _) = audit_features(&root, &[]);
+        assert!(
+            findings
+                .iter()
+                .any(|item| item["message"] == "motion 'lift' has no end positions")
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|item| item["message"] == "driven part 'motor' has no load case")
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn driver_load_case_in_fea_json_suppresses_load_finding() {
+        let root = project();
+        std::fs::write(
+            root.join("joints.json"),
+            r#"{"motion":[{"id":"lift","range_deg":[0,90],"drivers":[{"part":"motor"}]}]}"#,
+        )
+        .unwrap_or_default();
+        std::fs::write(root.join("fea.json"), r#"{"cases":[{"part":"motor"}]}"#)
+            .unwrap_or_default();
+        let (findings, _, _, _) = audit_features(&root, &[]);
+        assert!(findings.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn gear_reduction_declarations_report_drivers_without_load_cases() {
+        let root = project();
+        std::fs::write(
+            root.join("joints.json"),
+            include_str!("../../../../examples/gear_reduction/joints.json"),
+        )
+        .unwrap_or_default();
+        let (findings, _, _, _) = audit_features(&root, &[]);
+        assert!(
+            findings
+                .iter()
+                .any(|item| { item["message"] == "driven part 'pinion' has no load case" })
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|item| { item["message"] == "driven part 'spur' has no load case" })
+        );
+        assert!(
+            !findings
+                .iter()
+                .any(|item| item["kind"] == "motion_without_end_positions")
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn report_keeps_findings_unverified_and_exposes_audit_json() {
+        let item = finding(
+            "undeclared_hole",
+            "plate",
+            "hole Ø3.4 at [1.00, 2.00, 3.00] in plate has no fasteners.json entry".into(),
+            json!({"diameter_mm":3.4,"axis_point_mm":[1.0,2.0,3.0]}),
+        );
+        let outcome = report(vec![item], 4, 2, 2);
+        assert!(matches!(outcome.verdict, Verdict::Pass));
+        assert!(outcome.lines[0].contains("4 bolt-size holes found, 2 declared, 2 undeclared"));
+        assert!(outcome.lines[1].starts_with("UNVERIFIED:"));
+        assert_eq!(
+            outcome
+                .json
+                .as_ref()
+                .and_then(|value| value["data"]["audit"].as_array())
+                .map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(
+            outcome
+                .json
+                .as_ref()
+                .and_then(|value| value["data"]["audit"][0]["measured"]["diameter_mm"].as_f64()),
+            Some(3.4)
+        );
+    }
+}

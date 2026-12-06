@@ -127,6 +127,17 @@
         "usage": 4
       }
     },
+    "audit": {
+      "flags": {
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 0,
+        "degraded": 2,
+        "usage": 4
+      }
+    },
     "env-gate": {
       "flags": {
         "project-dir": true,

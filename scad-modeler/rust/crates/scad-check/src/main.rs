@@ -20,8 +20,8 @@ mod mcp;
 mod output;
 mod stop_gate;
 use cmd::{
-    analysis, approvals, assembly, diff, geometry, list, meta, plan, project, requirements, step,
-    validate, validation_log,
+    analysis, approvals, assembly, audit, diff, geometry, list, meta, plan, project, requirements,
+    step, validate, validation_log,
 };
 use output::{CliOutput, emit_with_result};
 use std::ffi::OsString;
@@ -62,6 +62,8 @@ enum Command {
     BoreCandidates(geometry::BoreCandidates),
     /// Discover measured cylindrical hole and shaft candidates from rendered part meshes.
     DiscoverFeatures(geometry::DiscoverFeatures),
+    /// Compare discovered mesh features with project declarations and report unverified findings.
+    Audit(audit::Audit),
     /// Check OpenSCAD availability and installed library identities.
     EnvGate(validate::EnvGate),
     /// Validate the Stage 0 design manifest.
@@ -181,6 +183,7 @@ fn run(cli: Cli) -> CliOutput {
         Command::MotionSweep(args) => args.run(),
         Command::BoreCandidates(args) => args.run(),
         Command::DiscoverFeatures(args) => args.run(),
+        Command::Audit(args) => args.run(),
         Command::EnvGate(args) => args.run(),
         Command::CheckIntake(args) => args.run(),
         Command::CheckAssumptions(args) => args.run(),
