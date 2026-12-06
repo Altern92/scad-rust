@@ -283,6 +283,16 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
         }
         let lo = axial.iter().copied().fold(f64::INFINITY, f64::min);
         let hi = axial.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        // shortcut: a hole that opens onto the inner face of a pocket is reported as blind;
+        // through is reserved for walls that reach both part-wide axial bounding planes.
+        let mesh_axial = mesh
+            .vertices
+            .iter()
+            .map(|p| dot(*p, axis))
+            .collect::<Vec<_>>();
+        let mesh_lo = mesh_axial.iter().copied().fold(f64::INFINITY, f64::min);
+        let mesh_hi = mesh_axial.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let through = (lo - mesh_lo).abs() <= 1e-3 && (hi - mesh_hi).abs() <= 1e-3;
         angles.sort_by(f64::total_cmp);
         angles.dedup_by(|a, b| (*a - *b).abs() < 0.015);
         let largest = (0..angles.len())
@@ -316,7 +326,7 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
             axis_direction: direction,
             diameter_mm: radius * 2.0,
             depth_mm: hi - lo,
-            through: false,
+            through,
             angular_coverage_deg: coverage,
             triangle_count: group.len(),
             fit_residual_mm: residual,
@@ -340,6 +350,158 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn triangle(mesh: &mut Mesh, points: [Point; 3]) {
+        let start = u32::try_from(mesh.vertices.len()).expect("small fixed test mesh");
+        mesh.vertices.extend(points);
+        mesh.faces.push([start, start + 1, start + 2]);
+    }
+
+    fn quad(mesh: &mut Mesh, a: Point, b: Point, c: Point, d: Point) {
+        triangle(mesh, [a, b, c]);
+        triangle(mesh, [a, c, d]);
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn box_with_holes(size: Point, holes: &[(f64, Option<f64>)], segments: usize) -> Mesh {
+        let [sx, sy, sz] = size;
+        let (xmin, xmax, ymin, ymax, zmin, zmax) = (
+            -sx / 2.0,
+            sx / 2.0,
+            -sy / 2.0,
+            sy / 2.0,
+            -sz / 2.0,
+            sz / 2.0,
+        );
+        let mut mesh = Mesh::default();
+        // Four outer box walls. The two end faces are formed as n-gon rings below.
+        quad(
+            &mut mesh,
+            [xmin, ymin, zmin],
+            [xmin, ymin, zmax],
+            [xmax, ymin, zmax],
+            [xmax, ymin, zmin],
+        );
+        quad(
+            &mut mesh,
+            [xmax, ymax, zmin],
+            [xmax, ymax, zmax],
+            [xmin, ymax, zmax],
+            [xmin, ymax, zmin],
+        );
+        quad(
+            &mut mesh,
+            [xmin, ymax, zmin],
+            [xmin, ymax, zmax],
+            [xmin, ymin, zmax],
+            [xmin, ymin, zmin],
+        );
+        quad(
+            &mut mesh,
+            [xmax, ymin, zmin],
+            [xmax, ymin, zmax],
+            [xmax, ymax, zmax],
+            [xmax, ymax, zmin],
+        );
+
+        let count = holes.len();
+        for (hole_index, &(diameter, depth)) in holes.iter().enumerate() {
+            let radius = diameter / 2.0;
+            let center_x = if count == 1 {
+                0.0
+            } else {
+                (hole_index as f64 - (count - 1) as f64 / 2.0) * (sx / count as f64)
+            };
+            let wall_lo = depth.map_or(zmin, |d| zmax - d);
+            let mut bottom = Vec::with_capacity(segments);
+            let mut top = Vec::with_capacity(segments);
+            for i in 0..segments {
+                let angle = std::f64::consts::TAU * i as f64 / segments as f64;
+                let x = center_x + radius * angle.cos();
+                let y = radius * angle.sin();
+                bottom.push([x, y, wall_lo]);
+                top.push([x, y, zmax]);
+            }
+            for i in 0..segments {
+                let j = (i + 1) % segments;
+                // Inward normals mark a concave cylindrical wall (a hole).
+                triangle(&mut mesh, [bottom[i], top[i], bottom[j]]);
+                triangle(&mut mesh, [bottom[j], top[i], top[j]]);
+            }
+            if depth.is_some() {
+                let center = [center_x, 0.0, wall_lo];
+                for i in 0..segments {
+                    let j = (i + 1) % segments;
+                    triangle(&mut mesh, [center, bottom[j], bottom[i]]);
+                }
+            }
+
+            // End-face material ring: each polygon edge is joined radially to the
+            // rectangular bounding plane, preserving the n-gon hole boundary.
+            let bottom_end = if depth.is_none() {
+                (0..segments)
+                    .map(|i| {
+                        let angle = std::f64::consts::TAU * i as f64 / segments as f64;
+                        [center_x + radius * angle.cos(), radius * angle.sin(), zmin]
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            for (ring, z, reverse, is_bottom) in
+                [(&top, zmax, false, false), (&bottom_end, zmin, true, true)]
+            {
+                if depth.is_some() && is_bottom {
+                    continue;
+                }
+                for i in 0..segments {
+                    let j = (i + 1) % segments;
+                    let angle = std::f64::consts::TAU * i as f64 / segments as f64;
+                    let next_angle = std::f64::consts::TAU * j as f64 / segments as f64;
+                    let outer = |a: f64| {
+                        let dx = a.cos();
+                        let dy = a.sin();
+                        let tx = if dx > 1e-9 {
+                            (xmax - center_x) / dx
+                        } else if dx < -1e-9 {
+                            (xmin - center_x) / dx
+                        } else {
+                            f64::INFINITY
+                        };
+                        let ty = if dy > 1e-9 {
+                            ymax / dy
+                        } else if dy < -1e-9 {
+                            ymin / dy
+                        } else {
+                            f64::INFINITY
+                        };
+                        let r = tx.min(ty);
+                        [center_x + r * dx, r * dy, z]
+                    };
+                    let oa = outer(angle);
+                    let ob = outer(next_angle);
+                    if reverse {
+                        triangle(&mut mesh, [ring[i], ob, oa]);
+                        triangle(&mut mesh, [ring[i], ring[j], ob]);
+                    } else {
+                        triangle(&mut mesh, [ring[i], oa, ob]);
+                        triangle(&mut mesh, [ring[i], ob, ring[j]]);
+                    }
+                }
+            }
+        }
+        mesh
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn box_with_hole(
+        size: Point,
+        hole_d: f64,
+        depth_or_through: Option<f64>,
+        segments: usize,
+    ) -> Mesh {
+        box_with_holes(size, &[(hole_d, depth_or_through)], segments)
+    }
 
     #[allow(clippy::cast_possible_truncation)]
     fn tube(radius: f64, height: f64, inward: bool) -> Mesh {
@@ -383,6 +545,56 @@ mod tests {
         assert!((shaft.depth_mm - 12.0).abs() < 1e-6);
         assert_eq!(shaft.triangle_count, 96);
         assert!(shaft.fit_residual_mm < 0.01);
+    }
+
+    fn find_hole(mesh: &Mesh, diameter: f64) -> FeatureCandidate {
+        discover(mesh)
+            .into_iter()
+            .find(|candidate| {
+                candidate.kind == "hole" && (candidate.diameter_mm - diameter).abs() < 0.1
+            })
+            .unwrap_or_else(|| panic!("missing Ø{diameter} hole candidate: {:?}", discover(mesh)))
+    }
+
+    #[test]
+    fn mesh_only_box_has_a_measured_through_hole() {
+        let mesh = box_with_hole([20.0, 20.0, 10.0], 5.0, None, 32);
+        let hole = find_hole(&mesh, 5.0);
+        let polygon_inscribed = 5.0 * (std::f64::consts::PI / 32.0).cos();
+        let polygon_circumscribed = 5.0 / (std::f64::consts::PI / 32.0).cos();
+        assert!(hole.diameter_mm >= polygon_inscribed && hole.diameter_mm <= polygon_circumscribed);
+        assert!(hole.through);
+        assert!((hole.depth_mm - 10.0).abs() <= 0.01);
+    }
+
+    #[test]
+    fn mesh_only_box_has_a_blind_hole() {
+        let mesh = box_with_hole([20.0, 20.0, 10.0], 3.0, Some(4.0), 32);
+        let hole = find_hole(&mesh, 3.0);
+        assert!(!hole.through);
+        assert!((hole.depth_mm - 4.0).abs() <= 0.01);
+    }
+
+    #[test]
+    fn mesh_only_box_discovers_both_through_and_blind_holes() {
+        let mesh = box_with_holes([20.0, 20.0, 10.0], &[(5.0, None), (3.0, Some(4.0))], 32);
+        let holes = discover(&mesh)
+            .into_iter()
+            .filter(|candidate| candidate.kind == "hole")
+            .collect::<Vec<_>>();
+        assert_eq!(holes.len(), 2, "{holes:?}");
+        let through = holes
+            .iter()
+            .find(|candidate| candidate.through)
+            .expect("through hole");
+        let blind = holes
+            .iter()
+            .find(|candidate| !candidate.through)
+            .expect("blind hole");
+        assert!((through.diameter_mm - 5.0).abs() < 0.05);
+        assert!((through.depth_mm - 10.0).abs() <= 0.01);
+        assert!((blind.diameter_mm - 3.0).abs() < 0.05);
+        assert!((blind.depth_mm - 4.0).abs() <= 0.01);
     }
 
     #[test]
