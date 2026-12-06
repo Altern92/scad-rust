@@ -249,42 +249,62 @@ fn scalar_geometry_and_legacy_repr_helpers_keep_signs_and_boundaries() {
 
 #[test]
 fn fastener_records_judge_measurements_and_missing_hash_as_inconclusive() {
-    let path = std::env::temp_dir().join("fasteners-record-missing.stl");
-    let (pass, inc) = fastener_record(
-        "pass".into(),
-        4.0,
-        0.1,
-        3.0,
-        Sense::AtLeast,
-        &path,
-        "joints.json",
-        false,
-    );
-    assert!(inc); // no geometry digest
-    assert_eq!(pass["verdict"], "INCONCLUSIVE");
-    let (fail, _) = fastener_record(
-        "fail".into(),
-        1.0,
-        0.1,
-        3.0,
-        Sense::AtLeast,
-        &path,
-        "joints.json",
-        false,
-    );
-    assert_eq!(fail["verdict"], "INCONCLUSIVE");
-    let (straddle, _) = fastener_record(
-        "straddle".into(),
-        3.0,
-        0.3,
-        3.0,
-        Sense::AtLeast,
-        &path,
-        "joints.json",
-        false,
-    );
-    assert_eq!(straddle["verdict"], "INCONCLUSIVE");
-    assert_eq!(straddle["measured"]["uncertainty"]["bound"], "empirical");
+    let path = std::env::temp_dir().join(format!("fasteners-record-{}.stl", std::process::id()));
+    std::fs::write(&path, b"mesh").unwrap();
+    let missing_path = path.with_file_name("fasteners-record-missing.stl");
+    macro_rules! make {
+        ($id:expr, $geometry:expr, $value:expr, $uncertainty:expr, $verdict:expr) => {
+            FastenerRecord {
+                id: $id.into(),
+                value: $value,
+                limit: 3.0,
+                sense: Sense::AtLeast,
+                geometry: $geometry,
+                source: "fasteners.json",
+                evidence: EvidenceClass::Estimated,
+                uncertainty: $uncertainty,
+                verdict: $verdict,
+            }
+        };
+    }
+    let mut records = Vec::new();
+    assert!(!fastener_record(
+        make!("pass", &path, 4., None, Judged::Pass),
+        &mut records
+    ));
+    assert_eq!(records[0]["verdict"], "PASS");
+    records.clear();
+    assert!(!fastener_record(
+        make!("fail", &path, 1., None, Judged::Fail),
+        &mut records
+    ));
+    assert_eq!(records[0]["verdict"], "FAIL");
+    records.clear();
+    let interval = Interval {
+        lo: 2.9,
+        hi: 3.1,
+        bound: Bound::Empirical,
+        basis: "test sampling".into(),
+    };
+    assert!(!fastener_record(
+        make!("straddle", &path, 3., Some(interval), Judged::Inconclusive),
+        &mut records
+    ));
+    assert_eq!(records[0]["verdict"], "INCONCLUSIVE");
+    records.clear();
+    assert!(fastener_record(
+        make!("missing-hash", &missing_path, 4., None, Judged::Pass),
+        &mut records
+    ));
+    assert_eq!(records[0]["verdict"], "INCONCLUSIVE");
+    assert!(records[0]["derived_from"]["geometry"][0]["sha256"].is_null());
+    records.clear();
+    assert!(!fastener_record(
+        make!("missing-hash-fail", &missing_path, 1., None, Judged::Fail),
+        &mut records
+    ));
+    assert_eq!(records[0]["verdict"], "FAIL");
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]

@@ -28,72 +28,61 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     ],
 };
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "The record fields mirror independent measured inputs and provenance."
-)]
-fn fastener_record(
+struct FastenerRecord<'a> {
     id: String,
     value: f64,
-    uncertainty: f64,
     limit: f64,
     sense: Sense,
-    path: &Path,
-    source: &str,
-    heuristic: bool,
-) -> (Value, bool) {
-    let interval = Interval {
-        lo: value - uncertainty,
-        hi: value + uncertainty,
-        bound: Bound::Empirical,
-        basis: "fasteners mesh sampling: 0.5 mm axial step and 12-point rings; empirical estimate"
-            .into(),
-    };
-    let mut verdict = scad_core::record::judge(&interval, limit, sense);
-    let digest = crate::validate::hash(path);
-    if digest.is_none() {
-        verdict = Judged::Inconclusive;
-    }
-    let class = if heuristic {
-        EvidenceClass::Heuristic
-    } else {
-        EvidenceClass::Measured
-    };
+    geometry: &'a Path,
+    source: &'a str,
+    evidence: EvidenceClass,
+    uncertainty: Option<Interval>,
+    verdict: Judged,
+}
+
+fn fastener_record(input: FastenerRecord<'_>, records: &mut Vec<Value>) -> bool {
     let mut record = Record::new(
-        id.clone(),
+        input.id,
         "fasteners",
         env!("CARGO_PKG_VERSION"),
-        verdict,
-        class,
+        input.verdict,
+        input.evidence,
     );
     record.measured = Some(Measured {
-        value,
+        value: input.value,
         unit: "mm".into(),
-        uncertainty: Some(interval.clone()),
-        limit,
-        sense,
+        uncertainty: input.uncertainty,
+        limit: input.limit,
+        sense: input.sense,
     });
     record.derived_from.geometry.push(Geometry {
-        path: path.display().to_string(),
-        sha256: digest.clone(),
+        path: input.geometry.display().to_string(),
+        sha256: crate::validate::hash(input.geometry),
         repaired: false,
     });
     record.derived_from.solver = Some("scad-mesh fasteners checker".into());
     record.derived_from.requirement_source = Some(scad_core::record::Source {
-        name: source.into(),
+        name: input.source.into(),
         sha256: None,
     });
     record.resolve = json!({"action":"render with finer $fn, smaller pitch or step, then recheck"});
-    let value = json!({
-        "id": id, "check": "fasteners", "checker_version": env!("CARGO_PKG_VERSION"),
-        "verdict": verdict.as_str(), "evidence_class": class.as_str(), "severity": "error", "applicability": "applies",
-        "assumptions": [], "formulas": [],
-        "measured": {"value": value, "unit": "mm", "uncertainty": {"lo": interval.lo, "hi": interval.hi, "bound": "empirical", "basis": interval.basis}, "limit": limit, "sense": if sense == Sense::AtLeast {"at_least"} else {"at_most"}},
-        "resolve": {"action": "render with finer $fn, smaller pitch or step, then recheck"},
-        "derived_from": {"geometry": [{"path": path.display().to_string(), "sha256": digest, "repaired": false}], "solver": "scad-mesh fasteners checker", "material_source": null, "requirement_source": {"name": source, "sha256": null}},
-        "environment": {"openscad": null, "libs_lock_sha256": null, "os": std::env::consts::OS, "arch": std::env::consts::ARCH}
-    });
-    (value, verdict == Judged::Inconclusive)
+    if record
+        .derived_from
+        .geometry
+        .iter()
+        .any(|geometry| geometry.sha256.as_deref().is_none_or(str::is_empty))
+    {
+        let is_pass = record.verdict == Judged::Pass;
+        match record.to_value_untraceable() {
+            Ok(value) => records.push(value),
+            Err(_) => return true,
+        }
+        is_pass
+    } else {
+        let before = records.len();
+        let pushed = scad_core::record::push(&record, records);
+        pushed.is_err() || records.len() == before
+    }
 }
 
 /// Whether declared `name` selects the mesh `stem`: the exact stem, else the one
@@ -1377,24 +1366,28 @@ pub(crate) fn run_with_assets(
         if let Some((nut_at, nut_height)) = nut_dimensions(f).ok().flatten() {
             let value = val(f, "length", 0.).unwrap_or(0.) - nut_at - nut_height;
             let limit = 2. * pitch(f);
-            let source = if text(f, "pitch").is_some() {
-                "fasteners.json pitch; Bethune sec 6-11"
-            } else {
-                "fasteners.json diameter and standard pitch; Bethune sec 6-11"
-            };
             if let Some(path) = meshes.iter().find_map(|m| mesh_paths.get(&m.0)) {
-                let (record, inconclusive) = fastener_record(
-                    format!("fasteners:{name}:bolt-protrusion"),
-                    value,
-                    STEP / 2.,
-                    limit,
-                    Sense::AtLeast,
-                    path,
-                    source,
-                    false,
+                let point = Interval {
+                    lo: value,
+                    hi: value,
+                    bound: Bound::Empirical,
+                    basis: "exact arithmetic on declared fasteners.json values".into(),
+                };
+                let verdict = scad_core::record::judge(&point, limit, Sense::AtLeast);
+                inconclusive_record |= fastener_record(
+                    FastenerRecord {
+                        id: format!("fasteners:{name}:bolt-protrusion"),
+                        value,
+                        limit,
+                        sense: Sense::AtLeast,
+                        geometry: path,
+                        source: "fasteners.json",
+                        evidence: EvidenceClass::Estimated,
+                        uncertainty: None,
+                        verdict,
+                    },
+                    &mut records,
                 );
-                inconclusive_record |= inconclusive;
-                records.push(record);
             }
         }
         let (errs, warns) = check_one(f, &meshes, &inserts);

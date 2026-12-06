@@ -255,11 +255,26 @@ impl Record {
 
     /// The JSON record. A PASS that needed repaired geometry is reported INCONCLUSIVE.
     pub fn to_value(&self) -> Result<Value, RecordError> {
-        if let Some(g) = self
-            .derived_from
-            .geometry
-            .iter()
-            .find(|g| g.sha256.as_deref().is_none_or(str::is_empty))
+        self.to_value_inner(false)
+    }
+
+    /// Serialize a finding whose source geometry is unhashable. A PASS is downgraded because
+    /// it cannot be traced to its input; FAIL and INCONCLUSIVE keep their verdicts.
+    pub fn to_value_untraceable(&self) -> Result<Value, RecordError> {
+        let mut record = self.clone();
+        if record.verdict == Judged::Pass {
+            record.verdict = Judged::Inconclusive;
+        }
+        record.to_value_inner(true)
+    }
+
+    fn to_value_inner(&self, allow_missing_hash: bool) -> Result<Value, RecordError> {
+        if !allow_missing_hash
+            && let Some(g) = self
+                .derived_from
+                .geometry
+                .iter()
+                .find(|g| g.sha256.as_deref().is_none_or(str::is_empty))
         {
             return Err(RecordError::MissingHash(g.path.clone()));
         }
@@ -332,11 +347,15 @@ pub fn push(record: &Record, records: &mut Vec<Value>) -> Result<(), String> {
             records.push(value);
             Ok(())
         }
-        Err(error) if record.verdict == Judged::Pass => Err(format!(
-            "INCONCLUSIVE: {}: no validation record for {} ({error:?}): the result is not traceable",
+        Err(RecordError::MissingHash(path)) if record.verdict == Judged::Pass => Err(format!(
+            "INCONCLUSIVE: {}: no validation record for {} (missing SHA-256 for {path}): the result is not traceable",
             record.check, record.id
         )),
-        Err(_) => Ok(()),
+        Err(RecordError::MissingHash(_)) => Ok(()),
+        Err(error) => Err(format!(
+            "{}: invalid validation record {} ({error:?})",
+            record.check, record.id
+        )),
     }
 }
 
