@@ -744,16 +744,14 @@ mod tests {
     }
 
     fn check_hole(inner_diameter: f64, facets: usize, expected: f64) -> Outcome {
-        let path = std::env::temp_dir().join(format!(
-            "scad-features-polygon-{}-{facets}-{}.scad",
-            std::process::id(),
-            inner_diameter.to_bits()
+        // Unique per call: tests with the same hole run in parallel threads of one process.
+        let stem = std::env::temp_dir().join(format!(
+            "scad-features-polygon-{facets}-{}-{}",
+            inner_diameter.to_bits(),
+            scad_core::unique_suffix()
         ));
-        let stl = std::env::temp_dir().join(format!(
-            "scad-features-polygon-{}-{facets}-{}.stl",
-            std::process::id(),
-            inner_diameter.to_bits()
-        ));
+        let path = stem.with_extension("scad");
+        let stl = stem.with_extension("stl");
         fs::write(&stl, "").unwrap();
         fs::write(
             &path,
