@@ -2063,15 +2063,15 @@ fn matching_delimiter(text: &str, start: usize, open: u8, close: u8) -> Option<u
     }
     None
 }
-static SCAD_CALL: std::sync::LazyLock<Option<Regex>> =
-    std::sync::LazyLock::new(|| Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(").ok());
-static SCAD_DYNAMIC: std::sync::LazyLock<Option<Regex>> =
-    std::sync::LazyLock::new(|| Regex::new(r"\b(?:import|surface|text|textmetrics)\s*\(").ok());
-static SCAD_RANDS: std::sync::LazyLock<Option<Regex>> =
-    std::sync::LazyLock::new(|| Regex::new(r"\brands\s*\(").ok());
+pub(crate) static SCAD_CALL: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| crate::static_regex(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\("));
+pub(crate) static SCAD_DYNAMIC: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| crate::static_regex(r"\b(?:import|surface|text|textmetrics)\s*\("));
+pub(crate) static SCAD_RANDS: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| crate::static_regex(r"\brands\s*\("));
 
 fn scad_calls(text: &str) -> Option<Vec<String>> {
-    let re = SCAD_CALL.as_ref()?;
+    let re = &*SCAD_CALL;
     Some(re.captures_iter(text).map(|c| c[1].to_owned()).collect())
 }
 
@@ -2094,10 +2094,10 @@ fn top_level_args(args: &str) -> Vec<&str> {
 }
 
 fn dynamic_primitive(text: &str) -> Option<bool> {
-    if SCAD_DYNAMIC.as_ref()?.is_match(text) {
+    if SCAD_DYNAMIC.is_match(text) {
         return Some(true);
     }
-    for m in SCAD_RANDS.as_ref()?.find_iter(text) {
+    for m in SCAD_RANDS.find_iter(text) {
         let open = m.end() - 1;
         let close = matching_delimiter(text, open, b'(', b')')?;
         let parts = top_level_args(&text[open + 1..close]);
