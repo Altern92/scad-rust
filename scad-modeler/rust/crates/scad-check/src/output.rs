@@ -3,7 +3,7 @@
 use scad_core::{ExitMap, Outcome, Verdict};
 use std::path::PathBuf;
 
-pub(crate) const RESULT_SCHEMA_VERSION: &str = "1.1";
+pub(crate) const RESULT_SCHEMA_VERSION: &str = "1.2";
 
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(crate) struct CliOutput {

@@ -182,6 +182,8 @@ impl Part {
 struct Exceptions {
     skipped: BTreeMap<String, (&'static str, String)>,
     press_fit: BTreeMap<String, BTreeMap<String, Point>>,
+    insert_direction: BTreeMap<String, Point>,
+    order: Option<Vec<String>>,
 }
 
 impl Exceptions {
@@ -224,6 +226,25 @@ impl Exceptions {
                 .insert(b.clone(), direction);
             result.press_fit.entry(b).or_default().insert(a, direction);
         }
+        for entry in declarations(&doc, "insert_direction")? {
+            let part = part_name(entry.get("part").ok_or("'part'")?)?;
+            let direction = normalize(num::finite_array::<3>(
+                entry.get("direction").ok_or("'direction'")?,
+                "insert_direction",
+            )?)
+            .filter(|direction| direction.iter().all(|value| value.is_finite()))
+            .ok_or("insert_direction must be non-zero")?;
+            result.insert_direction.insert(part, direction);
+        }
+        let order = doc.get("order").or_else(|| doc.get("sequence"));
+        if let Some(order) = order {
+            let values = order.as_array().ok_or("order must be an array")?;
+            let mut parsed = Vec::new();
+            for value in values {
+                parsed.push(part_name(value)?);
+            }
+            result.order = Some(parsed);
+        }
         Ok(result)
     }
 
@@ -235,6 +256,22 @@ impl Exceptions {
             .filter(|(_, axis)| dot(**axis, direction) >= 0.999)
             .map(|(other, _)| other.as_str())
             .collect()
+    }
+
+    fn insertion_order(
+        &self,
+        inferred_removal: &[String],
+        parts: &BTreeMap<String, Part>,
+    ) -> Option<Vec<String>> {
+        let order = self
+            .order
+            .clone()
+            .unwrap_or_else(|| inferred_removal.iter().rev().cloned().collect());
+        let unique: BTreeSet<_> = order.iter().collect();
+        (unique.len() == parts.len()
+            && order.len() == parts.len()
+            && order.iter().all(|name| parts.contains_key(name)))
+        .then_some(order)
     }
 }
 
@@ -332,6 +369,95 @@ impl Search<'_> {
         })
     }
 
+    fn check_insertion(&self, order: &[String], lines: &mut Vec<String>) -> (Verdict, Value) {
+        let axes = [
+            [1., 0., 0.],
+            [-1., 0., 0.],
+            [0., 1., 0.],
+            [0., -1., 0.],
+            [0., 0., 1.],
+            [0., 0., -1.],
+        ];
+        let mut findings = Vec::new();
+        for (index, part) in order.iter().enumerate() {
+            let prior = &order[..index];
+            let mut candidates = axes.to_vec();
+            if let Some(&declared) = self.exceptions.insert_direction.get(part) {
+                candidates.push(declared);
+            }
+            let declared = self.exceptions.insert_direction.get(part);
+            let mut blocked = Vec::new();
+            let mut unknown = false;
+            let mut chosen = None;
+            for direction in candidates {
+                let Some(matrix_direction) = self
+                    .directions
+                    .iter()
+                    .position(|candidate| dot(*candidate, scale(direction, -1.)) > 0.999_999)
+                else {
+                    unknown = true;
+                    continue;
+                };
+                let mut blockers = Vec::new();
+                let mut direction_unknown = false;
+                // Same rule as removal: a declared press fit along this path is not a blocker.
+                let pressed = self
+                    .exceptions
+                    .declared(part, self.directions[matrix_direction]);
+                for obstacle in prior {
+                    if pressed.contains(obstacle.to_lowercase().as_str()) {
+                        continue;
+                    }
+                    match self
+                        .matrix
+                        .get(&(part.clone(), obstacle.clone(), matrix_direction))
+                    {
+                        Some(&"free") => {}
+                        Some(&"blocked") => blockers.push(obstacle.clone()),
+                        _ => direction_unknown = true,
+                    }
+                }
+                if blockers.is_empty() && !direction_unknown {
+                    chosen = Some(direction);
+                    break;
+                }
+                unknown |= direction_unknown;
+                if !blockers.is_empty() {
+                    blocked.push((direction, blockers));
+                }
+            }
+            if let Some(direction) = chosen {
+                if declared.is_some_and(|d| dot(*d, direction) < 0.999_999) {
+                    lines.push(format!("INFO: insertion, declared direction for {part} is blocked; using {direction:?}"));
+                }
+                lines.push(format!(
+                    "PASS: insertion, {part} can be inserted along {direction:?} after {}",
+                    prior.join(", ")
+                ));
+                findings.push(serde_json::json!({"part":part,"state":"free","direction":direction,"after":prior}));
+            } else if unknown {
+                lines.push(format!(
+                    "INCONCLUSIVE: insertion, order/sweep data for {part} is unknown"
+                ));
+                findings.push(serde_json::json!({"part":part,"state":"unknown","after":prior}));
+                return (
+                    Verdict::Inconclusive("unknown insertion sweep".into()),
+                    serde_json::Value::Array(findings),
+                );
+            } else {
+                let detail = blocked
+                    .iter()
+                    .map(|(d, blockers)| format!("{d:?}: {}", blockers.join(", ")))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                lines.push(format!("FAIL: part {part} cannot be inserted after [{}]: blocked along all directions by {detail}", prior.join(", ")));
+                findings.push(serde_json::json!({"part":part,"state":"blocked","blocked":blocked.iter().map(|(d,b)|serde_json::json!({"direction":d,"by":b})).collect::<Vec<_>>(),"after":prior}));
+                return (Verdict::Fail, serde_json::Value::Array(findings));
+            }
+        }
+        (Verdict::Pass, serde_json::Value::Array(findings))
+    }
+
     fn find_order(&self, mut lines: Vec<String>) -> Outcome {
         lines.push(
             "BLOCKING MATRIX (F=free, B=blocked, ?=unknown; sampled steps use 5% of the smaller mesh thickness estimate; initial contact is baseline):"
@@ -366,6 +492,25 @@ impl Search<'_> {
                 state_at(0), state_at(1), state_at(2), state_at(3), state_at(4), state_at(5),
                 other[0], other[1], other[2]
             ));
+        }
+        if let Some(declared_order) = self.exceptions.order.as_deref() {
+            let unique: BTreeSet<_> = declared_order.iter().collect();
+            if unique.len() != self.parts.len()
+                || declared_order.len() != self.parts.len()
+                || declared_order
+                    .iter()
+                    .any(|name| !self.parts.contains_key(name))
+            {
+                lines.push("INCONCLUSIVE: insertion order is unknown or incomplete".into());
+                return Outcome::new(
+                    Verdict::Inconclusive("unknown insertion order".into()),
+                    lines,
+                );
+            }
+            let (verdict, insertion) = self.check_insertion(declared_order, &mut lines);
+            let mut outcome = Outcome::new(verdict, lines);
+            outcome.json = Some(serde_json::json!({"data":{"insertion":insertion}}));
+            return outcome;
         }
         let mut remaining: BTreeSet<_> = self.parts.keys().map(String::as_str).collect();
         let mut overlap: BTreeMap<&str, BTreeSet<&str>> = self
@@ -479,6 +624,21 @@ impl Search<'_> {
         } else {
             format!(", {} excepted", self.exceptions.skipped.len())
         };
+        let insertion_order = self.exceptions.insertion_order(
+            &order
+                .iter()
+                .map(|(name, _)| (*name).to_owned())
+                .collect::<Vec<_>>(),
+            &self.parts,
+        );
+        let Some(insertion_order) = insertion_order else {
+            lines.push("INCONCLUSIVE: insertion order is unknown or incomplete".into());
+            return Outcome::new(
+                Verdict::Inconclusive("unknown insertion order".into()),
+                lines,
+            );
+        };
+        let (insertion_verdict, insertion) = self.check_insertion(&insertion_order, &mut lines);
         lines.push(format!(
             "PASS: assembly_sequence, {} part(s) can be removed one by one{excluded}",
             order.len()
@@ -493,7 +653,10 @@ impl Search<'_> {
             "Assembly order = reverse of the above. Straight translations only; one static check."
                 .into(),
         );
-        Outcome::new(Verdict::Pass, lines)
+        let verdict = insertion_verdict;
+        let mut outcome = Outcome::new(verdict, lines);
+        outcome.json = Some(serde_json::json!({"data":{"insertion":insertion}}));
+        outcome
     }
 }
 
@@ -656,6 +819,16 @@ pub(crate) fn run_with_assets(
             }
         }
     }
+    for &direction in exceptions.insert_direction.values() {
+        for direction in [direction, scale(direction, -1.)] {
+            if !search_directions
+                .iter()
+                .any(|known| dot(*known, direction) > 0.999_999)
+            {
+                search_directions.push(direction);
+            }
+        }
+    }
     let started = Instant::now();
     let mut matrix = BTreeMap::new();
     for (a, moving) in &parts {
@@ -790,14 +963,76 @@ pub(crate) fn run_with_assets(
         })
         .collect();
     let mut outcome = search.find_order(lines);
-    outcome.json = Some(serde_json::json!({"data":{"blocking_matrix":matrix_json}}));
+    if let Some(json) = outcome.json.as_mut() {
+        json["data"]["blocking_matrix"] = serde_json::json!(matrix_json);
+    } else {
+        outcome.json = Some(serde_json::json!({"data":{"blocking_matrix":matrix_json}}));
+    }
+    if let Some(insertion) = outcome
+        .json
+        .as_ref()
+        .and_then(|json| json["data"]["insertion"].as_array())
+    {
+        use scad_core::record::{EvidenceClass, Judged, Record};
+        let judged = match outcome.verdict {
+            Verdict::Pass => Judged::Pass,
+            Verdict::Fail => Judged::Fail,
+            _ => Judged::Inconclusive,
+        };
+        let mut record = Record::new(
+            "assembly insertion",
+            "assembly-insertion",
+            env!("CARGO_PKG_VERSION"),
+            judged,
+            EvidenceClass::Sampled,
+        );
+        record.resolve = serde_json::Value::Array(insertion.clone());
+        record.assumptions.push(
+            "linear translation collision checks use sampled steps from the blocking matrix".into(),
+        );
+        record.derived_from.solver = Some("scad-mesh assembly blocking matrix".into());
+        record.derived_from.geometry = stls_for_records(positioned, &search.parts);
+        let mut records = Vec::new();
+        if let Err(message) = scad_core::record::push(&record, &mut records) {
+            outcome.verdict = Verdict::Inconclusive("untraceable insertion pass".into());
+            outcome.lines.push(message);
+        }
+        if let Some(json) = outcome.json.as_mut() {
+            json["records"] = serde_json::json!(records);
+        }
+    }
     outcome
+}
+
+fn stls_for_records(
+    positioned: &Path,
+    parts: &BTreeMap<String, Part>,
+) -> Vec<scad_core::record::Geometry> {
+    parts
+        .keys()
+        .map(|name| {
+            let path = positioned.join(format!("{name}.stl"));
+            scad_core::record::Geometry {
+                path: path.display().to_string(),
+                sha256: crate::validate::hash(&path),
+                repaired: false,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod formula_registry_tests {
-    use super::{Exceptions, Part, Search, directions, dot, normalize, run_with_assets, travel};
-    use std::{fs, path::PathBuf, time::SystemTime};
+    use super::{
+        Exceptions, Part, Point, QueryMesh, Search, Verdict, directions, dot, normalize,
+        run_with_assets, travel,
+    };
+    use std::{
+        collections::BTreeMap,
+        fs,
+        path::PathBuf,
+        time::{Instant, SystemTime},
+    };
 
     fn write_box_stl(path: &std::path::Path, min: [f32; 3], max: [f32; 3]) {
         let vertices = [
@@ -987,6 +1222,120 @@ mod formula_registry_tests {
                 [1., 0., 0.]
             ),
             0.
+        );
+    }
+
+    fn insertion_search(declared: Option<Point>, blocked: &[usize]) -> Search<'static> {
+        let (root, positioned) = temp_project();
+        write_box_stl(&positioned.join("cage.stl"), [0., 0., 0.], [1., 1., 1.]);
+        write_box_stl(&positioned.join("part.stl"), [0., 0., 0.], [1., 1., 1.]);
+        // Keep the temp files alive for the lifetime of the test process; the query meshes own data.
+        std::mem::forget(root);
+        let mut parts = BTreeMap::new();
+        for name in ["cage", "part"] {
+            let mesh = scad_mesh::load(positioned.join(format!("{name}.stl"))).unwrap();
+            let query = std::rc::Rc::new(QueryMesh::new(&mesh).unwrap());
+            parts.insert(name.to_owned(), Part::build(&mesh, 0., query).unwrap());
+        }
+        let dirs = directions();
+        let matrix = dirs
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                (
+                    ("part".to_owned(), "cage".to_owned(), index),
+                    if blocked.contains(&index) {
+                        "blocked"
+                    } else {
+                        "free"
+                    },
+                )
+            })
+            .collect();
+        let mut exceptions = Box::new(Exceptions::default());
+        if let Some(direction) = declared {
+            exceptions.insert_direction.insert("part".into(), direction);
+        }
+        let exceptions = Box::leak(exceptions);
+        Search {
+            parts,
+            directions: dirs,
+            exceptions,
+            time_budget: 30.,
+            started: Instant::now(),
+            matrix,
+        }
+    }
+
+    #[test]
+    fn insertion_reports_free_negative_z_for_lid_order() {
+        let search = insertion_search(None, &[0, 1, 2, 3, 5]);
+        let mut lines = Vec::new();
+        let (verdict, data) = search.check_insertion(&["cage".into(), "part".into()], &mut lines);
+        assert_eq!(verdict, Verdict::Pass);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("part can be inserted along [0.0, 0.0, -1.0]"))
+        );
+        assert_eq!(data[1]["state"], "free");
+    }
+
+    #[test]
+    fn insertion_fail_names_cage_as_blocker_in_each_direction() {
+        let dirs = directions();
+        let all: Vec<_> = (0..dirs.len()).collect();
+        let search = insertion_search(None, &all);
+        let mut lines = Vec::new();
+        let (verdict, _) = search.check_insertion(&["cage".into(), "part".into()], &mut lines);
+        assert_eq!(verdict, Verdict::Fail);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("part cannot be inserted after [cage]")
+                    && line.contains("cage"))
+        );
+    }
+
+    #[test]
+    fn declared_press_fit_opens_the_insertion_path_only_along_its_axis() {
+        let dirs = directions();
+        let all: Vec<_> = (0..dirs.len()).collect();
+        let mut search = insertion_search(None, &all);
+        let mut exceptions = Box::new(Exceptions::default());
+        // Removal of part along +Z through the press fit means insertion along -Z.
+        exceptions
+            .press_fit
+            .entry("part".into())
+            .or_default()
+            .insert("cage".into(), [0., 0., 1.]);
+        search.exceptions = Box::leak(exceptions);
+        let mut lines = Vec::new();
+        let (verdict, _) = search.check_insertion(&["cage".into(), "part".into()], &mut lines);
+        assert_eq!(verdict, Verdict::Pass, "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("part can be inserted along [0.0, 0.0, -1.0]")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn blocked_declared_insertion_direction_falls_back_to_free_axis() {
+        let search = insertion_search(Some([0., 0., 1.]), &[5]);
+        let mut lines = Vec::new();
+        let (verdict, _) = search.check_insertion(&["cage".into(), "part".into()], &mut lines);
+        assert_eq!(verdict, Verdict::Pass);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("declared direction for part is blocked"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("PASS: insertion, part can be inserted along"))
         );
     }
 
