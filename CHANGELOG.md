@@ -22,6 +22,8 @@ Stable output for agents and CI, and an isolated validator.
   INCONCLUSIVE (exit 2) naming limit and measured count; `budget.json` can raise limits, invalid values are a usage error.
 - **R12 decision.** The pure-Rust boolean backend stays behind the `manifold-rust` feature: Manifold C++ remains a
   required dependency, build times were equal (29 s), so switching would not simplify install or CI.
+- **Motion sweep: swallowed declared contacts** (merged before the tag, PR #93). A declared contact whose overlap at
+  any motion sample exceeds 25 % of the smaller part's volume fails, as `collisions` already did for the static pose.
 
 ## 1.1.0 — 2026-12-06
 
