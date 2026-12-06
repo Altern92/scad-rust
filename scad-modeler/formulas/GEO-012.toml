@@ -5,7 +5,7 @@ source_status = "verified"
 source_url = "https://mathworld.wolfram.com/EuclideanMotion.html ; https://en.wikipedia.org/wiki/Rigid_transformation"
 assumptions = ["R orthogonal and det R = +1; reflections (det R = -1) are not proper rigid motion"]
 validity = "p and t in mm"
-units = "see equation and code"
+units = "p and t in mm"
 code = "scad-checks motion_sweep::driver_pose / pose transform"
 reference_test = "formula_geo_012_reference_rigid_transform"
 negative_test = "formula_geo_012_negative_reflection_rejected"
