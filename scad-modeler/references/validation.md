@@ -486,8 +486,35 @@ The codes are fixed per command and listed by `scad-check list --exit-map`
 | `bore-candidates` | FAIL = 4, usage = 2 |
 | `check-collisions`, `motion-sweep`, `check-printability`, `check-fasteners`, `check-intake`, `check-subfeature-overlap`, `acceptance`, `check-metal-strength`, `emit-part`, STEP commands | degraded = 2, not 5 |
 
+`check-collisions` also uses exit `5` when its measured interval crosses a limit;
+its legacy degraded result remains exit `2`.
+
 A missing solver follows the "not checked" rule: `check-fea` without Gmsh
 returns `2` if nothing was measured, `5` if an earlier refinement level was.
+
+### Collision Validation Records
+
+`check-collisions` and `validate` emit one Validation Record v2 entry for each
+part pair whose bounds bring it within the checker's query reach. Each entry
+has a stable pair `id`, `check: "collisions"`, `checker_version`, a verdict,
+and `evidence_class`. `derived_from.geometry` lists both input STL paths and
+their SHA-256 digests; a missing digest forces a non-failing result to
+`INCONCLUSIVE`. A computed signed clearance (negative for penetration) or
+declared interference depth appears in `measured` with its unit, limit, sense,
+and uncertainty interval. `resolve.limit_source` identifies the `joints.json`
+contact range or `--min-clearance` option that supplied the limit.
+
+Each measured interval states its basis and whether it is a `proven bound` or an
+`empirical estimate`. Collision contact and distance queries operate directly on
+the input triangle meshes, so records use a zero-width `proven bound` interval
+and `BOUNDED` evidence for the mesh measurement. STL facet error relative to a
+design surface does not widen a mesh-to-mesh result. There is no sampled or
+voxel approximation in this check, so collision records do not use empirical
+intervals and no straddling-interval test path applies. Missing hashes still
+make a PASS record INCONCLUSIVE while preserving FAIL verdicts. The `exit 5`
+code remains available for an inconclusive measured interval if an approximate
+measurement path is introduced later; the current exact mesh-query path does
+not produce one.
 
 **Do not renumber a command silently** — scripts branch on these values. When
 writing a fixture, derive the expected code from `scad-check list --exit-map`

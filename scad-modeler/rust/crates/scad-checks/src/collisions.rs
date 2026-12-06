@@ -1,4 +1,7 @@
 use scad_core::model::{ResolveError, resolve_name};
+use scad_core::record::{
+    Bound, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense, Source, judge,
+};
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
     Mesh, boolean,
@@ -15,7 +18,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[],
+    extra: &[("collisions-uncertain", 5)],
 };
 const NOISE_FLOOR: f64 = 0.5;
 
@@ -238,6 +241,196 @@ fn overlap_volume(intersection: Option<&Mesh>) -> Option<f64> {
         .is_volume
         .then(|| mesh.metrics().volume)
         .filter(|volume| volume.is_finite())
+}
+
+fn collision_records(
+    parts: &[Part],
+    contacts: &[Value],
+    failures: &[String],
+    min_clearance: f64,
+    touch_tolerance: f64,
+    near_miss_tolerance: f64,
+    requirement: Option<&Path>,
+) -> (Vec<Value>, bool) {
+    let mut records = Vec::new();
+    let mut uncertain = false;
+    let reach = min_clearance.max(touch_tolerance).max(near_miss_tolerance) + 1e-6;
+    for left in 0..parts.len() {
+        for right in left + 1..parts.len() {
+            let (a, b) = (&parts[left], &parts[right]);
+            let label = make_label(&a.path, &b.path);
+            let pair_failed = failures.iter().any(|failure| failure.contains(&label));
+            if match_contact(contacts, &a.path, &b.path).is_none()
+                && bounds_gap(a, b).is_some_and(|gap| gap > reach)
+            {
+                continue;
+            }
+            let declaration = match_contact(contacts, &a.path, &b.path);
+            // The collision check treats non-volume meshes as unreliable. Do not turn a
+            // zero/ambiguous query result from those meshes into a measured interval that can
+            // promote the legacy degraded check to exit 5.
+            let query_is_reliable =
+                a.watertight && b.watertight && a.prepared.is_some() && b.prepared.is_some();
+            let contact = query_is_reliable
+                .then(|| {
+                    contact(
+                        &a.query,
+                        &QueryPose::IDENTITY,
+                        &b.query,
+                        &QueryPose::IDENTITY,
+                        reach,
+                    )
+                })
+                .transpose()
+                .ok()
+                .flatten()
+                .flatten();
+            let signed = contact.map(|hit| {
+                let distance = hit.signed_distance;
+                if distance.abs() <= 1e-8 {
+                    0.0
+                } else {
+                    distance
+                }
+            });
+            let exact_intersection = (query_is_reliable && bounds_gap(a, b) == Some(0.0))
+                .then(|| match (&a.prepared, &b.prepared) {
+                    (Some(a), Some(b)) => boolean::intersection_prepared(a, b),
+                    _ => boolean::intersection(&a.mesh, &b.mesh),
+                })
+                .transpose()
+                .ok()
+                .flatten();
+            let boolean_overlap = exact_intersection
+                .as_ref()
+                .is_some_and(|intersection| !intersection.faces.is_empty());
+            let exact_mesh_measurement = boolean_overlap
+                || (exact_intersection.is_some()
+                    && signed.is_some_and(|distance| distance <= 1e-8));
+            let exact_contact_depth = exact_mesh_measurement
+                .then_some(exact_intersection.as_ref())
+                .flatten()
+                .and_then(|intersection| {
+                    bounded_depth(
+                        signed.map(|distance| (-distance).max(0.0)),
+                        Some(intersection),
+                        &a.mesh,
+                        &b.mesh,
+                    )
+                });
+            let (value, limit, sense, unit, source) = if let Some(decl) = declaration {
+                let (lo, _) = range(decl);
+                let depth =
+                    exact_contact_depth.or_else(|| signed.map(|distance| (-distance).max(0.0)));
+                (depth, lo, Sense::AtLeast, "mm interference", requirement)
+            } else {
+                let gap = query_is_reliable
+                    .then(|| {
+                        signed.filter(|distance| *distance < 0.0).or_else(|| {
+                            distance(
+                                &a.query,
+                                &QueryPose::IDENTITY,
+                                &b.query,
+                                &QueryPose::IDENTITY,
+                            )
+                            .ok()
+                        })
+                    })
+                    .flatten();
+                (gap, min_clearance, Sense::AtLeast, "mm clearance", None)
+            };
+            // Contact and distance queries operate directly on the input triangle meshes;
+            // their reported values are exact for those meshes. STL-vs-design chord error
+            // does not apply to mesh-vs-mesh collision measurements.
+            let resolution = 0.0;
+            let mut r = Record::new(
+                format!("collision:{}:{}", stem(&a.path), stem(&b.path)),
+                "collisions",
+                env!("CARGO_PKG_VERSION"),
+                Judged::Inconclusive,
+                EvidenceClass::Bounded,
+            );
+            r.derived_from.geometry = [a, b]
+                .iter()
+                .map(|part| Geometry {
+                    path: part.path.display().to_string(),
+                    sha256: crate::validate::hash(&part.path),
+                    repaired: false,
+                })
+                .collect();
+            r.derived_from.solver = Some("scad-mesh contact and distance queries".into());
+            r.derived_from.requirement_source = source.map(|path| Source {
+                name: path.display().to_string(),
+                sha256: crate::validate::hash(path),
+            });
+            r.assumptions = vec!["rigid bodies".into(), "nominal mesh geometry".into()];
+            if let Some(value) = value {
+                let interval = Interval {
+                    lo: value - resolution,
+                    hi: value + resolution,
+                    bound: Bound::Proven,
+                    basis: "proven bound: exact triangle-mesh contact and distance queries".into(),
+                };
+                let mut verdict = judge(&interval, limit, sense);
+                let mut limit_uncertain = verdict == Judged::Inconclusive;
+                if pair_failed {
+                    verdict = Judged::Fail;
+                }
+                let missing_hash = r
+                    .derived_from
+                    .geometry
+                    .iter()
+                    .any(|g| g.sha256.as_deref().is_none_or(str::is_empty));
+                if missing_hash && verdict == Judged::Pass {
+                    verdict = Judged::Inconclusive;
+                }
+                if !pair_failed && let Some(decl) = declaration {
+                    let upper = range(decl).1;
+                    if interval.lo > upper {
+                        verdict = Judged::Fail;
+                    } else if interval.hi > upper && interval.lo <= upper {
+                        verdict = Judged::Inconclusive;
+                        limit_uncertain = true;
+                    }
+                }
+                uncertain |= limit_uncertain;
+                r.verdict = verdict;
+                r.measured = Some(Measured {
+                    value,
+                    unit: unit.into(),
+                    uncertainty: Some(interval),
+                    limit,
+                    sense,
+                });
+                r.resolve = json!({
+                    "limit_source": if declaration.is_some() {
+                        requirement.map_or_else(|| "joints.json contact expected_interference_mm".to_owned(), |path| path.display().to_string())
+                    } else {
+                        "--min-clearance option".to_owned()
+                    },
+                    "declared_interference_range_mm": declaration.map(range),
+                    "mesh_resolution_mm": resolution,
+                    "on_inconclusive": "render finer with higher $fn or reduce the mesh pitch/step, then recheck",
+                });
+            } else {
+                // Preserve the checker's legacy degraded result when the mesh query could not
+                // produce a measurement. The record is inconclusive, but no interval crossed a
+                // limit because there is no measured value to compare.
+            }
+            if r.derived_from
+                .geometry
+                .iter()
+                .any(|g| g.sha256.as_deref().is_none_or(str::is_empty))
+                && r.verdict != Judged::Fail
+            {
+                r.verdict = Judged::Inconclusive;
+            }
+            if let Ok(value) = r.to_value() {
+                records.push(value);
+            }
+        }
+    }
+    (records, uncertain)
 }
 
 fn piece_depth(mesh: &Mesh) -> Option<f64> {
@@ -860,28 +1053,51 @@ pub(crate) fn run_with_assets(
         touch_tolerance,
         near_miss_tolerance,
     );
+    let (records, records_uncertain) = collision_records(
+        &parts,
+        &contacts,
+        &failures,
+        min_clearance,
+        touch_tolerance,
+        near_miss_tolerance,
+        expected_contacts,
+    );
+    let with_records = |mut outcome: Outcome| {
+        outcome.json = Some(json!({"records": records}));
+        outcome
+    };
     let mut lines = prefix;
     lines.extend(notes.into_iter().map(|note| format!("  {note}")));
     if !failures.is_empty() {
         lines.push("FAIL:".to_owned());
         lines.extend(failures.into_iter().map(|failure| format!("  - {failure}")));
         lines.push("Fix these at the source -- a wrong parameter or a wrong layout position. Do not raise --min-clearance or add a contact declaration just to silence a real overlap.".to_owned());
-        return failed(lines);
+        return with_records(failed(lines));
     }
     let scope = format!(
         "{} parts, static pose, min-clearance {:.3} mm",
         paths.len(),
         min_clearance
     );
+    if records_uncertain {
+        lines.push("INCONCLUSIVE: collision measurement interval crosses its limit or geometry hash is missing -- render finer with higher $fn or reduce the mesh pitch/step, then recheck".to_owned());
+        return with_records(Outcome::new(
+            Verdict::Inconclusive("collisions-uncertain".to_owned()),
+            lines,
+        ));
+    }
     if degraded || pair_degraded {
         lines.push(format!("DEGRADED: no failures found, but some results are unreliable ({scope}). Treat as not checked."));
-        return Outcome::new(Verdict::Degraded("mesh-query-unreliable".to_owned()), lines);
+        return with_records(Outcome::new(
+            Verdict::Degraded("mesh-query-unreliable".to_owned()),
+            lines,
+        ));
     }
     lines.push(format!(
         "OK: no unintended interference and no clearance violations ({scope})."
     ));
     lines.push("Note: this is one static configuration only -- it says nothing about interference through motion or assembly feasibility.".to_owned());
-    Outcome::new(Verdict::Pass, lines)
+    with_records(Outcome::new(Verdict::Pass, lines))
 }
 
 #[cfg(test)]
@@ -914,6 +1130,177 @@ mod containment_tests {
                 [3, 0, 4],
                 [3, 4, 7],
             ],
+        }
+    }
+
+    fn cylinder(x: f64, radius: f64, segments: usize) -> Mesh {
+        let mut vertices = Vec::new();
+        for z in [0.0, 1.0] {
+            for i in 0..segments {
+                let angle = std::f64::consts::TAU * i as f64 / segments as f64;
+                vertices.push([x + radius * angle.cos(), radius * angle.sin(), z]);
+            }
+        }
+        let bottom_center = u32::try_from(vertices.len()).unwrap();
+        vertices.push([x, 0.0, 0.0]);
+        let top_center = u32::try_from(vertices.len()).unwrap();
+        vertices.push([x, 0.0, 1.0]);
+        let n = u32::try_from(segments).unwrap();
+        let mut faces = Vec::new();
+        for i in 0..n {
+            let next = (i + 1) % n;
+            faces.extend([
+                [i, next, n + next],
+                [i, n + next, n + i],
+                [bottom_center, next, i],
+                [top_center, n + i, n + next],
+            ]);
+        }
+        Mesh { vertices, faces }
+    }
+
+    fn make_pair(a: Mesh, b: Mesh, files_exist: bool) -> (Vec<Part>, Vec<PathBuf>) {
+        let paths = [
+            std::env::temp_dir().join(format!(
+                "collision-record-{}-a.stl",
+                scad_core::unique_suffix()
+            )),
+            std::env::temp_dir().join(format!(
+                "collision-record-{}-b.stl",
+                scad_core::unique_suffix()
+            )),
+        ];
+        if files_exist {
+            for (path, mesh) in paths.iter().zip([&a, &b]) {
+                scad_mesh::write_stl(&mut fs::File::create(path).unwrap(), mesh).unwrap();
+            }
+        }
+        let parts = [a, b]
+            .into_iter()
+            .zip(&paths)
+            .map(|(mesh, path)| Part {
+                query: std::rc::Rc::new(QueryMesh::new(&mesh).unwrap()),
+                prepared: boolean::PreparedSolid::new(&mesh)
+                    .ok()
+                    .map(std::rc::Rc::new),
+                bounds: mesh.metrics().bounds,
+                watertight: mesh.topology().is_watertight,
+                mesh: std::rc::Rc::new(mesh),
+                path: path.clone(),
+            })
+            .collect();
+        (parts, paths.to_vec())
+    }
+
+    #[test]
+    fn collision_records_cover_pass_fail_and_missing_hash() {
+        let (parts, paths) = make_pair(cube(0., 1.), cube(4., 5.), true);
+        let (records, uncertain) = collision_records(&parts, &[], &[], 1., 0.05, 10., None);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["verdict"], "PASS");
+        assert_eq!(records[0]["checker_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(records[0]["evidence_class"], "BOUNDED");
+        assert!((records[0]["measured"]["value"].as_f64().unwrap() - 27.0_f64.sqrt()).abs() < 1e-9);
+        assert_eq!(records[0]["measured"]["limit"], 1.0);
+        assert_eq!(
+            records[0]["measured"]["uncertainty"]["lo"],
+            records[0]["measured"]["value"]
+        );
+        assert_eq!(
+            records[0]["measured"]["uncertainty"]["hi"],
+            records[0]["measured"]["value"]
+        );
+        assert_eq!(records[0]["measured"]["uncertainty"]["bound"], "proven");
+        assert_eq!(
+            records[0]["resolve"]["limit_source"],
+            "--min-clearance option"
+        );
+        assert!(
+            records[0]["derived_from"]["geometry"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|geometry| geometry["sha256"]
+                    .as_str()
+                    .is_some_and(|hash| hash.len() == 64))
+        );
+        assert!(!uncertain);
+        for path in paths {
+            let _ = fs::remove_file(path);
+        }
+
+        let (parts, paths) = make_pair(cube(0., 3.), cube(0., 3.), false);
+        let (records, uncertain) = collision_records(&parts, &[], &[], 3., 0.05, 10., None);
+        assert_eq!(records[0]["verdict"], "FAIL", "{records:?}");
+        assert_eq!(records[0]["evidence_class"], "BOUNDED");
+        assert!(
+            !uncertain,
+            "a missing hash must not hide an established FAIL"
+        );
+        // Missing traceability must not downgrade an already established FAIL.
+        assert!(
+            records[0]["derived_from"]["geometry"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["sha256"].is_null())
+        );
+        let _ = paths;
+
+        let (parts, _) = make_pair(cube(0., 1.), cube(4., 5.), false);
+        let (records, uncertain) = collision_records(&parts, &[], &[], 1., 0.05, 10., None);
+        assert_eq!(records[0]["verdict"], "INCONCLUSIVE");
+        assert!(
+            !uncertain,
+            "missing traceability changes the record verdict, not the legacy check exit"
+        );
+    }
+
+    #[test]
+    fn curved_meshes_touching_at_zero_clearance_pass_with_proven_interval() {
+        let (parts, paths) = make_pair(cylinder(0.0, 1.0, 48), cylinder(2.0, 1.0, 48), true);
+        let (records, uncertain) = collision_records(&parts, &[], &[], 0.0, 0.05, 1.0, None);
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0]["verdict"], "PASS", "{records:?}");
+        assert_eq!(records[0]["evidence_class"], "BOUNDED");
+        assert_eq!(records[0]["measured"]["value"], 0.0);
+        assert_eq!(records[0]["measured"]["uncertainty"]["lo"], 0.0);
+        assert_eq!(records[0]["measured"]["uncertainty"]["hi"], 0.0);
+        assert_eq!(records[0]["measured"]["uncertainty"]["bound"], "proven");
+        assert!(!uncertain);
+        for path in paths {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn resting_lid_with_remote_screw_hole_facets_has_exact_zero_uncertainty() {
+        let body = cube(0.0, 1.0);
+        let mut lid = cube(1.0, 2.0);
+        // A separate closed, faceted screw-hole-like feature in the same STL makes the
+        // overall mesh resolution coarse while leaving the planar contact region unchanged.
+        let remote_hole = cylinder(5.0, 0.5, 16);
+        let offset = u32::try_from(lid.vertices.len()).unwrap();
+        lid.vertices.extend(remote_hole.vertices);
+        lid.faces.extend(
+            remote_hole
+                .faces
+                .into_iter()
+                .map(|face| face.map(|vertex| vertex + offset)),
+        );
+        let (parts, paths) = make_pair(body, lid, true);
+        let (records, uncertain) = collision_records(&parts, &[], &[], 0.0, 0.05, 1.0, None);
+
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0]["verdict"], "PASS", "{records:?}");
+        assert_eq!(records[0]["evidence_class"], "BOUNDED");
+        assert_eq!(records[0]["measured"]["value"], 0.0);
+        assert_eq!(records[0]["measured"]["uncertainty"]["lo"], 0.0);
+        assert_eq!(records[0]["measured"]["uncertainty"]["hi"], 0.0);
+        assert_eq!(records[0]["measured"]["uncertainty"]["bound"], "proven");
+        assert!(!uncertain);
+        for path in paths {
+            let _ = fs::remove_file(path);
         }
     }
 
