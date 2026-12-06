@@ -58,30 +58,9 @@ fn measured(
     }
 }
 
-fn append_record(records: &mut Vec<Value>, record: &Record) {
-    // A missing digest cannot support PASS; retain the explicit inconclusive finding in the
-    // record stream when the shared push helper rejects its untraceable geometry.
+fn append_record(records: &mut Vec<Value>, untraceable: &mut Vec<String>, record: &Record) {
     if let Err(message) = scad_core::record::push(record, records) {
-        let mut value = json!({
-            "id": record.id,
-            "check": record.check,
-            "checker_version": record.checker_version,
-            "verdict": "INCONCLUSIVE",
-            "evidence_class": record.evidence_class.as_str(),
-            "severity": record.severity,
-            "applicability": record.applicability,
-            "assumptions": record.assumptions,
-            "formulas": record.formulas,
-            "measured": record.measured.as_ref().map(|m| json!({"value":m.value,"unit":m.unit,"uncertainty":m.uncertainty.as_ref().map(|u| json!({"lo":u.lo,"hi":u.hi,"bound":"empirical","basis":u.basis})),"limit":m.limit,"sense":match m.sense { Sense::AtMost => "at_most", Sense::AtLeast => "at_least" }})),
-            "resolve": record.resolve,
-            "derived_from": {"geometry": record.derived_from.geometry.iter().map(|g| json!({"path":g.path,"sha256":g.sha256,"repaired":g.repaired})).collect::<Vec<_>>(),"solver":record.derived_from.solver,"material_source":null,"requirement_source":null},
-            "environment": {"openscad":null,"libs_lock_sha256":null,"os":std::env::consts::OS,"arch":std::env::consts::ARCH},
-        });
-        let _ = message;
-        if let Some(object) = value.as_object_mut() {
-            object.insert("assumptions".into(), json!(record.assumptions));
-        }
-        records.push(value);
+        untraceable.push(message);
     }
 }
 
@@ -1154,6 +1133,7 @@ pub(crate) fn run_with_assets(
     let mut failures = Vec::new();
     let mut degraded = false;
     let mut records = Vec::new();
+    let mut untraceable = Vec::new();
     let topology = mesh.topology();
     let watertight = topology.is_watertight;
     if !watertight {
@@ -1180,6 +1160,7 @@ pub(crate) fn run_with_assets(
     let overhang_value = overhang.worst_angle.unwrap_or(90.0);
     append_record(
         &mut records,
+        &mut untraceable,
         &record(
             "printability overhang",
             overhang_verdict,
@@ -1266,6 +1247,7 @@ pub(crate) fn run_with_assets(
             };
             append_record(
                 &mut records,
+                &mut untraceable,
                 &record(
                     "printability wall thickness",
                     verdict,
@@ -1285,6 +1267,7 @@ pub(crate) fn run_with_assets(
         } else {
             append_record(
                 &mut records,
+                &mut untraceable,
                 &record(
                     "printability wall thickness",
                     Judged::Inconclusive,
@@ -1373,10 +1356,11 @@ pub(crate) fn run_with_assets(
                     {
                         interval.bound = Bound::Proven;
                     }
-                    append_record(&mut records, &drain_record);
+                    append_record(&mut records, &mut untraceable, &drain_record);
                 } else if let Some((_, pitch)) = drain.undecided {
                     append_record(
                         &mut records,
+                        &mut untraceable,
                         &record(
                             "printability drain path",
                             Judged::Inconclusive,
@@ -1496,6 +1480,16 @@ pub(crate) fn run_with_assets(
         return Outcome {
             json: Some(json!({"records":records})),
             ..Outcome::new(Verdict::Fail, lines)
+        };
+    }
+    if !untraceable.is_empty() {
+        lines.extend(untraceable);
+        return Outcome {
+            json: Some(json!({"records":records})),
+            ..Outcome::new(
+                Verdict::Inconclusive("printability-untraceable".into()),
+                lines,
+            )
         };
     }
     if degraded {
