@@ -2736,7 +2736,10 @@ pub fn current_receipt(project: &Path) -> Result<Value, String> {
         .map_err(str::to_owned)
 }
 
-fn verified_receipt(project: &Path, build: &Path) -> Result<(Value, Vec<PathBuf>), &'static str> {
+pub(crate) fn verified_receipt(
+    project: &Path,
+    build: &Path,
+) -> Result<(Value, Vec<PathBuf>), &'static str> {
     let record: Value = fs::read(build.join(".validation_state.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())

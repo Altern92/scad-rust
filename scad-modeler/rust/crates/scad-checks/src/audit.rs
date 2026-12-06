@@ -342,6 +342,32 @@ const FMEA_MODES: &[&str] = &[
     "other",
 ];
 
+fn fmea_verdict(names: &[&str], checks: &Value) -> (&'static str, Option<String>, Option<String>) {
+    let statuses = names
+        .iter()
+        .map(|name| {
+            (
+                *name,
+                checks.get(*name).and_then(|value| value["status"].as_str()),
+            )
+        })
+        .collect::<Vec<_>>();
+    if let Some((name, _)) = statuses.iter().find(|(_, status)| *status == Some("FAIL")) {
+        return ("FAIL", Some((*name).to_owned()), None);
+    }
+    if let Some((name, status)) = statuses.iter().find(|(_, status)| *status != Some("PASS")) {
+        return (
+            "UNVERIFIED",
+            Some((*name).to_owned()),
+            Some(format!("check {name} is {}", status.unwrap_or("NOT RUN"))),
+        );
+    }
+    if names.is_empty() {
+        return ("UNVERIFIED", None, Some("no executed check".to_owned()));
+    }
+    ("PASS", names.first().map(|name| (*name).to_owned()), None)
+}
+
 fn fmea(
     project: &Path,
     features: &[MeasuredFeature],
@@ -375,7 +401,15 @@ fn fmea(
         .iter()
         .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(str::to_owned))
         .collect();
-    let checks = read_json(&project.join("build/.validation_state.json"))["checks"].clone();
+    let receipt_project = project
+        .canonicalize()
+        .unwrap_or_else(|_| project.to_path_buf());
+    let receipt =
+        crate::validate::verified_receipt(&receipt_project, &receipt_project.join("build"));
+    let (checks, receipt_reason) = match receipt {
+        Ok((record, _)) => (record["checks"].clone(), None),
+        Err(reason) => (Value::Null, Some(reason)),
+    };
     let mut result = Vec::new();
     let mut lines = Vec::new();
     let mut unverified = 0;
@@ -408,31 +442,40 @@ fn fmea(
         let names = entry["covered_by"]
             .as_array()
             .ok_or_else(|| format!("fmea entry {id} missing covered_by array"))?;
-        let executed = names
-            .iter()
-            .filter_map(Value::as_str)
-            .filter_map(|name| {
-                checks
-                    .get(name)
-                    .map(|v| (name, v["status"].as_str().unwrap_or("SKIP")))
-            })
-            .collect::<Vec<_>>();
-        let failing = executed.iter().find(|(_, status)| *status == "FAIL");
-        let passing = executed.iter().find(|(_, status)| *status == "PASS");
-        let (verdict, covered, check) = if let Some((name, _)) = failing {
-            ("FAIL", false, Some(*name))
-        } else if let Some((name, _)) = passing {
-            ("PASS", true, Some(*name))
+        let declared_names = names.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+        let (verdict, covered, check, reason) = if let Some(reason) = receipt_reason {
+            ("UNVERIFIED", false, None, Some(reason.to_owned()))
         } else {
-            ("UNVERIFIED", false, None)
+            let (verdict, check, reason) = fmea_verdict(&declared_names, &checks);
+            (verdict, verdict == "PASS", check, reason)
         };
         if verdict == "UNVERIFIED" {
             unverified += 1;
-            lines.push(format!(
-                "UNVERIFIED: failure mode {id} ({mode}) on {part} has no executed check"
-            ));
+            if let Some(reason) = receipt_reason {
+                if lines.is_empty() {
+                    lines.push(format!(
+                        "UNVERIFIED: FMEA coverage needs a fresh validate --all receipt ({reason})"
+                    ));
+                }
+            } else if reason.as_deref() == Some("no executed check") {
+                lines.push(format!(
+                    "UNVERIFIED: failure mode {id} ({mode}) on {part} has no executed check"
+                ));
+            } else if let Some(reason) = &reason {
+                lines.push(format!(
+                    "UNVERIFIED: failure mode {id} ({mode}) on {part}: {reason}"
+                ));
+            } else {
+                lines.push(format!(
+                    "UNVERIFIED: failure mode {id} ({mode}) on {part} has no executed check"
+                ));
+            }
         }
-        result.push(json!({"id":id,"failure_mode":mode,"part":part,"feature":entry.get("feature"),"effect":entry["effect"],"covered_by":names,"severity":entry["severity"],"verdict":verdict,"covered":covered,"check":check}));
+        let mut row = json!({"id":id,"failure_mode":mode,"part":part,"feature":entry.get("feature"),"effect":entry["effect"],"covered_by":names,"severity":entry["severity"],"verdict":verdict,"covered":covered,"check":check});
+        if let Some(reason) = reason {
+            row["reason"] = json!(reason);
+        }
+        result.push(row);
     }
     Ok((result, lines, unverified))
 }
@@ -569,25 +612,75 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("fmea.json"), r#"[{"id":"FM-1","failure_mode":"gear jam","part":"gear","effect":"jam","covered_by":["absent","dimensions"],"severity":8}]"#).unwrap();
         let (entries, lines, count) = fmea(&dir, &[]).unwrap();
-        assert_eq!(entries[0]["verdict"], "FAIL");
+        assert_eq!(entries[0]["verdict"], "UNVERIFIED");
         assert!(!entries[0]["covered"].as_bool().unwrap());
-        assert_eq!(count, 0);
-        assert!(lines.is_empty());
+        assert_eq!(count, 1);
+        assert!(lines[0].contains("fresh validate --all receipt"));
         std::fs::write(
             dir.join("build/.validation_state.json"),
             r#"{"checks":{"dimensions":{"status":"PASS"}}}"#,
         )
         .unwrap();
         let (entries, _, _) = fmea(&dir, &[]).unwrap();
-        assert_eq!(entries[0]["verdict"], "PASS");
-        assert_eq!(entries[0]["covered"], true);
+        assert_eq!(entries[0]["verdict"], "UNVERIFIED");
+        assert_eq!(entries[0]["covered"], false);
         std::fs::write(dir.join("fmea.json"), r#"[{"id":"FM-2","failure_mode":"fatigue","part":"gear","effect":"break","covered_by":["absent"],"severity":4}]"#).unwrap();
         let (_, lines, count) = fmea(&dir, &[]).unwrap();
         assert_eq!(count, 1);
         assert_eq!(
             lines[0],
-            "UNVERIFIED: failure mode FM-2 (fatigue) on gear has no executed check"
+            "UNVERIFIED: FMEA coverage needs a fresh validate --all receipt (no signed validation receipt)"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fmea_check_verdict_requires_all_pass_and_keeps_fail_precedence() {
+        let checks =
+            json!({"A":{"status":"PASS"},"B":{"status":"INCONCLUSIVE"},"C":{"status":"FAIL"}});
+        assert_eq!(fmea_verdict(&["A", "B"], &checks).0, "UNVERIFIED");
+        assert_eq!(fmea_verdict(&["A", "missing"], &checks).0, "UNVERIFIED");
+        assert_eq!(fmea_verdict(&["A", "C"], &checks).0, "FAIL");
+        assert_eq!(fmea_verdict(&["A"], &checks).0, "PASS");
+    }
+
+    #[test]
+    fn fmea_requires_fresh_signed_receipt_for_pass_and_rejects_edited_sources() {
+        let dir = project();
+        std::fs::create_dir_all(dir.join("parts")).unwrap();
+        std::fs::write(dir.join("parts/gear.scad"), "cube(10);\n").unwrap();
+        std::fs::create_dir_all(dir.join("build")).unwrap();
+        std::fs::write(
+            dir.join("fmea.json"),
+            r#"[{"id":"FM-1","failure_mode":"gear jam","part":"gear","effect":"jam","covered_by":["env"],"severity":8}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("build/.validation_state.json"),
+            r#"{"checks":{"dimensions":{"status":"PASS"}}}"#,
+        )
+        .unwrap();
+        let (entries, lines, count) = fmea(&dir, &[]).unwrap();
+        assert_eq!(entries[0]["verdict"], "UNVERIFIED");
+        assert_eq!(count, 1);
+        assert!(lines[0].contains("fresh validate --all receipt"));
+
+        crate::validate::run(&dir, None);
+        let canonical_dir = dir.canonicalize().unwrap();
+        crate::validate::verified_receipt(&canonical_dir, &canonical_dir.join("build"))
+            .expect("validate --all should create a current signed receipt");
+        let (entries, _, _) = fmea(&dir, &[]).unwrap();
+        assert_eq!(entries[0]["verdict"], "PASS");
+        assert_eq!(entries[0]["check"], "env");
+
+        let part = dir.join("parts/gear.scad");
+        let mut source = std::fs::read_to_string(&part).unwrap();
+        source.push_str("\n// changed after validation\n");
+        std::fs::write(part, source).unwrap();
+        let (entries, lines, count) = fmea(&dir, &[]).unwrap();
+        assert_eq!(entries[0]["verdict"], "UNVERIFIED");
+        assert_eq!(count, 1);
+        assert!(lines[0].contains("SCAD sources changed"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

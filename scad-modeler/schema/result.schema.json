@@ -33,7 +33,7 @@
               "failure_mode": {"enum": ["shaft fracture", "gear jam", "bearing overload", "bolt loosening", "resonance", "overheating", "fatigue", "other"]},
               "part": {"type": "string", "x-untrusted": true}, "feature": {"type": ["string", "null"], "x-untrusted": true}, "effect": {"type": "string", "x-untrusted": true},
               "covered_by": {"type": "array", "items": {"type": "string", "x-untrusted": true}}, "severity": {"type": "integer", "minimum": 1, "maximum": 10},
-              "verdict": {"enum": ["PASS", "FAIL", "UNVERIFIED"]}, "covered": {"type": "boolean"}, "check": {"type": ["string", "null"], "x-untrusted": true}
+              "verdict": {"enum": ["PASS", "FAIL", "UNVERIFIED"]}, "covered": {"type": "boolean"}, "check": {"type": ["string", "null"], "x-untrusted": true}, "reason": {"type": "string", "x-untrusted": false}
             }}},
             "coverage": {"type": "object", "required": ["unverified"], "properties": {"unverified": {"type": "integer", "minimum": 0}}}
           }
