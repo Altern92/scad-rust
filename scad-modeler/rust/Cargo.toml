@@ -20,6 +20,7 @@ jsonschema = { version = "=0.63.0", default-features = false }
 regex = "1"
 sha2 = "=0.10.9"
 serde_norway = "0.9.42"
+toml = "=0.9.12"
 glob = "0.3"
 scad-core = { path = "crates/scad-core" }
 scad-mesh = { path = "crates/scad-mesh" }
