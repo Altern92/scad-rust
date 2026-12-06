@@ -34,15 +34,20 @@ impl Validate {
                 .as_ref()
                 .and_then(|p| std::fs::read(p).ok())
                 .and_then(|b| serde_json::from_slice(&b).ok());
+            let current_openscad = outcome
+                .json
+                .as_ref()
+                .and_then(|v| v.get("openscad_version"))
+                .and_then(serde_json::Value::as_str);
             let safe = prior.as_ref().is_some_and(|p| {
                 p.get("scad_check_version")
                     .and_then(serde_json::Value::as_str)
                     == Some(env!("CARGO_PKG_VERSION"))
-                    && p.get("openscad_version")
-                        == outcome
-                            .json
-                            .as_ref()
-                            .and_then(|v| v.get("openscad_version"))
+                    && versions_match(
+                        p.get("openscad_version")
+                            .and_then(serde_json::Value::as_str),
+                        current_openscad,
+                    )
                     && p.get("inputs")
                         .and_then(serde_json::Value::as_object)
                         .is_some()
@@ -69,6 +74,11 @@ impl Validate {
                         outcome.lines.push(format!("  RERUN {check} (removed)"));
                     }
                 }
+            } else {
+                // Without a complete current input map, the result cannot support reuse.
+                // Fall back to the checks announced by this full validation run.
+                let reruns = unavailable_input_reruns(&outcome.lines);
+                outcome.lines.extend(reruns);
             }
         }
         CliOutput::from_outcome(outcome, validate::EXIT_MAP)
@@ -83,9 +93,22 @@ fn check_inputs_unchanged(
     prior.and_then(|map| map.get(check)) == Some(current)
 }
 
+fn versions_match(prior: Option<&str>, current: Option<&str>) -> bool {
+    prior.is_some() && prior == current
+}
+
+fn unavailable_input_reruns(lines: &[String]) -> Vec<String> {
+    lines
+        .iter()
+        .filter_map(|line| line.strip_prefix("CHECK_RESULT "))
+        .filter_map(|check| check.split_once('=').map(|(check, _)| check))
+        .map(|check| format!("  RERUN {check} (input map unavailable)"))
+        .collect()
+}
+
 #[cfg(test)]
 mod incremental_plan_tests {
-    use super::check_inputs_unchanged;
+    use super::{check_inputs_unchanged, unavailable_input_reruns, versions_match};
     use serde_json::{Map, json};
 
     #[test]
@@ -102,6 +125,35 @@ mod incremental_plan_tests {
             Some(&prior),
             "dimensions",
             &current
+        ));
+    }
+
+    #[test]
+    fn missing_current_input_map_reruns_every_announced_check() {
+        let lines = vec![
+            "CHECK_RESULT dimensions=PASS".into(),
+            "CHECK_RESULT collisions=FAIL".into(),
+            "COVERAGE: 1 passed".into(),
+        ];
+        assert_eq!(
+            unavailable_input_reruns(&lines),
+            [
+                "  RERUN dimensions (input map unavailable)",
+                "  RERUN collisions (input map unavailable)"
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_or_different_openscad_version_prevents_reuse() {
+        assert!(versions_match(
+            Some("OpenSCAD 2026.01"),
+            Some("OpenSCAD 2026.01")
+        ));
+        assert!(!versions_match(None, None));
+        assert!(!versions_match(
+            Some("OpenSCAD 2026.01"),
+            Some("OpenSCAD 2026.02")
         ));
     }
 }
