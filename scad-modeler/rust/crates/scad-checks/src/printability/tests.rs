@@ -1,0 +1,429 @@
+use super::Face;
+use super::samples;
+use super::{PrintProcess, inplace_gaps, print_bodies, thickest_section};
+use scad_core::Verdict;
+use scad_mesh::Mesh;
+use std::path::Path;
+
+#[test]
+fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
+    use scad_core::record::{EvidenceClass, Geometry, Judged, Record};
+    use serde_json::Value;
+
+    let stl = std::env::temp_dir().join(format!("printability-record-{}.stl", std::process::id()));
+    std::fs::write(&stl, b"fixture").unwrap();
+    let pass = super::record(
+        "printability wall thickness",
+        Judged::Pass,
+        EvidenceClass::Sampled,
+        &stl,
+        Some(super::measured(
+            1.0,
+            0.0,
+            "mm",
+            0.8,
+            scad_core::record::Sense::AtLeast,
+            "2 face samples",
+        )),
+        vec!["2 face samples".into()],
+    );
+    let fail = super::record(
+        "printability overhang",
+        Judged::Fail,
+        EvidenceClass::Sampled,
+        &stl,
+        Some(super::measured(
+            30.0,
+            0.0,
+            "deg",
+            45.0,
+            scad_core::record::Sense::AtLeast,
+            "4 face samples",
+        )),
+        vec!["4 face samples".into()],
+    );
+    let mut records = Vec::<Value>::new();
+    super::append_record(&mut records, &pass);
+    super::append_record(&mut records, &fail);
+    assert_eq!(records[0]["verdict"], "PASS");
+    assert_eq!(records[0]["evidence_class"], "SAMPLED");
+    assert_eq!(records[0]["checker_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        records[0]["derived_from"]["geometry"][0]["sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_eq!(records[0]["environment"]["openscad"], Value::Null);
+    assert_eq!(records[0]["environment"]["libs_lock_sha256"], Value::Null);
+    assert_eq!(records[1]["verdict"], "FAIL");
+    assert_eq!(records[1]["evidence_class"], "SAMPLED");
+
+    let mut missing = Record::new(
+        "printability missing hash",
+        "printability",
+        env!("CARGO_PKG_VERSION"),
+        Judged::Pass,
+        EvidenceClass::Sampled,
+    );
+    missing.derived_from.geometry.push(Geometry {
+        path: stl.display().to_string(),
+        sha256: None,
+        repaired: false,
+    });
+    super::append_record(&mut records, &missing);
+    assert_eq!(records[2]["verdict"], "INCONCLUSIVE");
+    assert!(records[2]["derived_from"]["geometry"][0]["sha256"].is_null());
+    let _ = std::fs::remove_file(stl);
+}
+
+#[test]
+fn printability_numpy_choice_rng_matches_pinned_default_rng() {
+    let ids = samples(2048, 1500);
+    assert_eq!(ids.len(), 1500);
+    assert_eq!(ids[0], 1950);
+    assert_eq!(ids[1], 221);
+    assert_eq!(ids[2], 707);
+    assert_eq!(ids.iter().sum::<usize>(), 1_544_007);
+}
+
+#[test]
+fn bridges_fail_only_when_the_span_exceeds_the_limit() {
+    let overhang = super::p38_overhang::Overhang {
+        total_down_area: 40.0,
+        worst_angle: Some(0.0),
+        regions: Vec::new(),
+        bridges: vec![(20.0, 5.0, [0.0; 3]), (20.0, 5.5, [0.0; 3])],
+        small: 0,
+        arcs: 0,
+        kept_faces: Vec::new(),
+    };
+    let mut lines = Vec::new();
+    let mut failures = Vec::new();
+    super::report_overhang(&overhang, [0.0, 0.0, 1.0], 45.0, &mut lines, &mut failures);
+    assert!(lines.iter().any(|line| line.ends_with("ok (<= 5 mm)")));
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].contains("spans 5.5 mm > 5 mm"));
+}
+
+#[test]
+fn printability_degraded_and_usage_paths_are_covered() {
+    let fs = [Face {
+        center: [0.0, 0.0, 1.0],
+        normal: [0.0, 0.0, -1.0],
+        area: 1.0,
+    }];
+    let overhang = super::p38_overhang::analyze(&Mesh::default(), &fs, [0.0, 0.0, 1.0], 45.0, 0.05);
+    assert!(overhang.regions.is_empty());
+    assert_eq!(overhang.total_down_area, 0.0);
+    assert_eq!(overhang.worst_angle, None);
+    let result = super::run(
+        Path::new("missing-printability.stl"),
+        [0.0, 0.0, 1.0],
+        45.0,
+        0.4,
+        None,
+        1500,
+        0.05,
+    );
+    assert!(matches!(result.verdict, Verdict::Usage(_)));
+
+    let path = std::env::temp_dir().join(format!("printability-open-{}.stl", std::process::id()));
+    let triangle = "solid open\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid open\n";
+    let written = std::fs::write(&path, triangle);
+    assert!(written.is_ok());
+    let degraded = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05);
+    // NaN/out-of-range thresholds silently disabled checks before (adversarial review 2026-12-05).
+    let bad = [
+        (f64::NAN, 0.4, None, 0.05),
+        (90.5, 0.4, None, 0.05),
+        (-1.0, 0.4, None, 0.05),
+        (45.0, f64::NAN, None, 0.05),
+        (45.0, 0.0, None, 0.05),
+        (45.0, 0.4, Some(f64::NAN), 0.05),
+        (45.0, 0.4, Some(-1.0), 0.05),
+        (45.0, 0.4, None, f64::NAN),
+    ];
+    for (deg, nozzle, wall, eps) in bad {
+        let r = super::run(&path, [0.0, 0.0, 1.0], deg, nozzle, wall, 1500, eps);
+        assert!(
+            matches!(r.verdict, Verdict::Usage(_)),
+            "{deg} {nozzle} {wall:?} {eps} must be a usage error"
+        );
+    }
+    let bed = super::PrintabilityOptions {
+        bed: Some([f64::INFINITY, 200.0, 200.0]),
+        ..Default::default()
+    };
+    let r = super::run_with_options(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05, bed);
+    assert!(matches!(r.verdict, Verdict::Usage(_)), "infinite bed");
+    // A 1e-300 mm layer used to loop for ever over layer slices.
+    let thin = super::PrintabilityOptions {
+        layer: Some(1e-300),
+        ..Default::default()
+    };
+    let r = super::run_with_options(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05, thin);
+    assert!(matches!(r.verdict, Verdict::Usage(_)), "sub-0.01 mm layer");
+    let removed = std::fs::remove_file(&path);
+    assert!(removed.is_ok());
+    assert!(matches!(degraded.verdict, Verdict::Degraded(_)));
+}
+
+// Thingi10K 103081 (closed, 6 misoriented edges) PASSed: flipped faces invert the
+// face-normal overhang test, so inconsistent winding is not checked (bench/external).
+#[test]
+fn inconsistent_winding_is_degraded_not_pass() {
+    let mut mesh = cube([0.0; 3], [10.0; 3], false);
+    mesh.faces[6] = [1, 6, 2]; // one side triangle flipped: closed but not oriented
+
+    let path =
+        std::env::temp_dir().join(format!("printability-winding-{}.stl", std::process::id()));
+    let written =
+        std::fs::File::create(&path).and_then(|mut file| scad_mesh::write_stl(&mut file, &mesh));
+    assert!(written.is_ok());
+    let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05);
+    let removed = std::fs::remove_file(&path);
+    assert!(removed.is_ok());
+    assert!(
+        matches!(result.verdict, Verdict::Degraded(_)),
+        "{:?} {:?}",
+        result.verdict,
+        result.lines
+    );
+}
+
+fn cube(lo: [f64; 3], hi: [f64; 3], reverse: bool) -> Mesh {
+    let vertices = vec![
+        [lo[0], lo[1], lo[2]],
+        [hi[0], lo[1], lo[2]],
+        [hi[0], hi[1], lo[2]],
+        [lo[0], hi[1], lo[2]],
+        [lo[0], lo[1], hi[2]],
+        [hi[0], lo[1], hi[2]],
+        [hi[0], hi[1], hi[2]],
+        [lo[0], hi[1], hi[2]],
+    ];
+    let outward = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let faces = outward
+        .into_iter()
+        .map(|face| {
+            if reverse {
+                [face[0], face[2], face[1]]
+            } else {
+                face
+            }
+        })
+        .collect();
+    Mesh { vertices, faces }
+}
+
+fn extruded_square_frame() -> Mesh {
+    let outline = [
+        [-10.0, -10.0],
+        [10.0, -10.0],
+        [10.0, 10.0],
+        [-10.0, 10.0],
+        [-3.0, -3.0],
+        [3.0, -3.0],
+        [3.0, 3.0],
+        [-3.0, 3.0],
+    ];
+    let vertices = [-10.0, 10.0]
+        .into_iter()
+        .flat_map(|z| outline.map(|[x, y]| [x, y, z]))
+        .collect::<Vec<_>>();
+    let mut faces = Vec::new();
+    let mut quad = |a: u32, b: u32, c: u32, d: u32| {
+        faces.push([a, b, c]);
+        faces.push([a, c, d]);
+    };
+    for i in 0..4u32 {
+        let j = (i + 1) % 4;
+        quad(i, j, j + 8, i + 8);
+        quad(4 + j, 4 + i, 4 + i + 8, 4 + j + 8);
+        quad(8 + i, 8 + j, 12 + j, 12 + i);
+        quad(j, i, 4 + i, 4 + j);
+    }
+    Mesh { vertices, faces }
+}
+
+#[test]
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
+fn process_defaults_and_trapped_cavity_detection() {
+    assert_eq!(PrintProcess::Fdm.default_gap(), 0.5);
+    assert_eq!(PrintProcess::Sla.default_gap(), 0.5);
+    assert_eq!(PrintProcess::Sls.default_gap(), 0.6);
+    let outer = cube([0.0; 3], [10.0; 3], false);
+    let inner = cube([2.0; 3], [4.0; 3], true);
+    let mut nested = outer.clone();
+    let offset = nested.vertices.len() as u32;
+    nested.vertices.extend(inner.vertices);
+    nested
+        .faces
+        .extend(inner.faces.into_iter().map(|face| face.map(|i| i + offset)));
+    let (solids, cavities) = print_bodies(&nested);
+    assert_eq!(cavities.len(), 1);
+    assert_eq!(solids[0].faces.len(), nested.faces.len());
+}
+
+#[test]
+// Numeric values are bounded by the validated geometry and sampling limits in this routine.
+#[allow(clippy::cast_possible_truncation)]
+fn restricted_drain_detects_unreachable_core_and_accepts_open_convex_volume() {
+    let outer = cube([0.0; 3], [20.0; 3], false);
+    let mut hollow = outer.clone();
+    let inner = cube([5.0; 3], [15.0; 3], true);
+    let offset = hollow.vertices.len() as u32;
+    hollow.vertices.extend(inner.vertices);
+    hollow
+        .faces
+        .extend(inner.faces.into_iter().map(|face| face.map(|i| i + offset)));
+
+    let drain = super::restricted_drain(&hollow, 3.5, None);
+    assert!(
+        !drain.unresolved,
+        "small fixture should fit the bounded grid"
+    );
+    assert!(drain.trapped.is_some(), "sealed cavity has no 3.5 mm route");
+    let clear = super::restricted_drain(&outer, 3.5, None);
+    assert!(!clear.unresolved);
+    assert!(
+        clear.trapped.is_none() && clear.undecided.is_none(),
+        "solid convex positive control has no trapped core"
+    );
+    assert!(super::is_cardinal_extrusion(&extruded_square_frame()));
+    assert!(!super::is_cardinal_extrusion(&hollow));
+    // Convexity skips the drain grid, so an inside-out (negative volume) hollow must not pass as convex.
+    let inverted = |mesh: &Mesh| Mesh {
+        vertices: mesh.vertices.clone(),
+        faces: mesh.faces.iter().map(|[a, b, c]| [*a, *c, *b]).collect(),
+    };
+    assert!(super::is_convex(&outer) && super::is_convex(&inverted(&outer)));
+    assert!(!super::is_convex(&hollow) && !super::is_convex(&inverted(&hollow)));
+}
+
+#[test]
+fn restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tests/fixtures/printability_small_vent/"
+    );
+    let narrow = scad_mesh::load(format!("{fixture}vent_2mm.stl")).unwrap();
+    let wide = scad_mesh::load(format!("{fixture}vent_4mm.stl")).unwrap();
+    let drain = super::restricted_drain(&narrow, 3.5, None);
+    assert!(
+        !drain.unresolved,
+        "2 mm vent fixture must fit the bounded grid"
+    );
+    assert!(
+        drain.trapped.is_some(),
+        "2 mm vent cannot drain a 3.5 mm route"
+    );
+    let drain = super::restricted_drain(&wide, 3.5, None);
+    assert!(!drain.unresolved, "4 mm control must fit the bounded grid");
+    assert!(
+        drain.trapped.is_none() && drain.undecided.is_none(),
+        "4 mm vent should drain the cavity"
+    );
+}
+
+fn drain_fixture(name: &str) -> super::Drain {
+    let path = format!(
+        "{}/../../../tests/fixtures/printability_drain_resolution/{name}.stl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let drain = super::restricted_drain(&scad_mesh::load(path).unwrap(), 3.5, None);
+    assert!(!drain.unresolved, "{name} must fit the voxel budget");
+    drain
+}
+
+#[test]
+fn restricted_drain_never_passes_vents_under_three_and_a_half_mm() {
+    // Old grid tolerance passed 2.8 and 3.4 mm vents (route margin sqrt(3)*pitch).
+    let vent = drain_fixture("vent_2_8mm");
+    assert!(
+        vent.trapped.is_some(),
+        "2.8 mm vent is definitely too small"
+    );
+    let vent = drain_fixture("vent_3_4mm");
+    assert!(
+        vent.trapped.is_some() || vent.undecided.is_some(),
+        "3.4 mm vent must not pass"
+    );
+    let vent = drain_fixture("vent_5mm");
+    assert!(
+        vent.trapped.is_none() && vent.undecided.is_none(),
+        "5 mm vent drains"
+    );
+}
+
+#[test]
+fn restricted_drain_finds_thin_cavity_behind_pinhole_but_not_open_groove() {
+    // Old code only looked for cores that fit a 3.5 mm ball, so thin cavities passed.
+    assert!(drain_fixture("flat_3mm_pinhole").trapped.is_some());
+    assert!(drain_fixture("plate_1_5mm_pinhole").trapped.is_some());
+    let groove = drain_fixture("groove_3mm_open");
+    assert!(
+        groove.trapped.is_none() && groove.undecided.is_none(),
+        "open groove drains"
+    );
+}
+
+#[test]
+fn build_volume_uses_declared_bed_and_build_axis() {
+    let part = cube([0.0; 3], [300.0, 40.0, 15.0], false);
+    let default_extents = super::build_extents(&part, [0.0, 0.0, 1.0]);
+    let turned_extents = super::build_extents(&part, [1.0, 0.0, 0.0]);
+    assert_eq!(default_extents, [300.0, 40.0, 15.0]);
+    assert_eq!(turned_extents, [40.0, 15.0, 300.0]);
+
+    let mut lines = Vec::new();
+    let mut failures = Vec::new();
+    super::report_build_volume(default_extents, None, &mut lines, &mut failures);
+    assert!(lines[1].starts_with("WARN: BUILD VOLUME"));
+    assert!(failures.is_empty());
+
+    let bed = Some([100.0, 50.0, 350.0]);
+    super::report_build_volume(default_extents, bed, &mut lines, &mut failures);
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].contains("fit after a 90 deg turn (extents 40.0 x 15.0 x 300.0)"));
+
+    failures.clear();
+    super::report_build_volume(turned_extents, bed, &mut lines, &mut failures);
+    assert!(failures.is_empty());
+    assert!(lines.last().unwrap().ends_with("-- fits."));
+}
+
+#[test]
+fn separated_cubes_report_an_in_place_gap_and_thick_core() {
+    let left = cube([0.0; 3], [2.0; 3], false);
+    let right = cube([2.4, 0.0, 0.0], [4.4, 2.0, 2.0], false);
+    let gaps = inplace_gaps(&[left.clone(), right], 1.0);
+    assert_eq!(gaps.len(), 1);
+    assert!((gaps[0].0 - 0.4).abs() < 1e-6);
+    let (thick, _, _) = thickest_section(&left, 4.0).expect("closed cube has a thick section");
+    assert!(thick > 1.5);
+}
+
+#[test]
+fn voxel_pass_is_identical_sequentially_and_in_parallel() {
+    let mesh = cube([0.0; 3], [2.0; 3], false);
+    let sequential = super::thickest_section_with_mode(&mesh, 4.0, false);
+    let parallel = super::thickest_section_with_mode(&mesh, 4.0, true);
+    assert_eq!(sequential, parallel);
+}
