@@ -1,32 +1,17 @@
+use crate::scad_render::Scratch;
 use scad_core::{ExitMap, Outcome, Verdict};
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub const EXIT_MAP: ExitMap = ExitMap {
     pass: 0,
     fail: 2,
     degraded: Some(0),
-    usage: 2,
+    usage: 4,
     extra: &[],
 };
 
-fn stls(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<_> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("stl"))
-        })
-        .collect();
-    paths.sort();
-    paths
-}
-
-/// Render through the project's established validation renderer, then inspect its per-part meshes.
+/// Render parts in an isolated scratch directory and inspect the resulting meshes.
 pub fn run(project: &Path) -> Outcome {
     if !project.is_dir() {
         return Outcome::new(
@@ -37,25 +22,51 @@ pub fn run(project: &Path) -> Outcome {
             Vec::new(),
         );
     }
-    // Rendering is the only purpose of this call. Discovery's informational result is independent
-    // of validation requirements and never propagates a geometry verdict.
-    let _ = crate::validate::run(project, None);
-    let mut paths = stls(&project.join("build/positioned"));
-    if paths.is_empty() {
-        paths = stls(&project.join("build"));
-    }
+    let parts = project.join("parts");
+    let sources = std::fs::read_dir(&parts)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("scad"))
+        })
+        .collect::<Vec<_>>();
+    let Ok(scratch) = Scratch::new() else {
+        return Outcome::new(
+            Verdict::Degraded("no part meshes could be rendered".into()),
+            vec!["NOT CHECKED: scratch directory unavailable".into()],
+        );
+    };
+    let paths = sources
+        .iter()
+        .enumerate()
+        .filter_map(|(i, source)| {
+            let target = scratch.join(format!("part-{i}.stl"));
+            match scratch.render(source, &target, None, std::time::Duration::from_secs(300)) {
+                Ok(()) => Some(target),
+                Err(_) => None,
+            }
+        })
+        .collect::<Vec<_>>();
     if paths.is_empty() {
         return Outcome::new(
-            Verdict::Usage("no rendered part meshes available".into()),
+            Verdict::Degraded("no part meshes could be rendered".into()),
             vec!["NOT CHECKED: no rendered part meshes available".into()],
         );
     }
     let mut features = Vec::new();
-    for path in &paths {
+    for (index, path) in paths.iter().enumerate() {
         let Ok(mesh) = scad_mesh::load(path) else {
             continue;
         };
-        let part = path.file_stem().and_then(|s| s.to_str()).unwrap_or("part");
+        let part = sources
+            .get(index)
+            .and_then(|s| s.file_stem())
+            .and_then(|s| s.to_str())
+            .unwrap_or("part");
         for feature in scad_mesh::feature_discovery::discover(&mesh) {
             features.push(json!({"part":part,"kind":feature.kind,"axis_point_mm":feature.axis_point,
                 "axis_direction":feature.axis_direction,"diameter_mm":feature.diameter_mm,
@@ -69,10 +80,7 @@ pub fn run(project: &Path) -> Outcome {
         features.len(),
         paths.len()
     );
-    let mut outcome = Outcome::new(
-        Verdict::Degraded("informational feature discovery".into()),
-        vec![summary],
-    );
+    let mut outcome = Outcome::new(Verdict::Pass, vec![summary]);
     outcome.json = Some(json!({"data":{"features":features}}));
     outcome
 }

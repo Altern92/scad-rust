@@ -124,7 +124,7 @@
         "pass": 0,
         "fail": 2,
         "degraded": 0,
-        "usage": 2
+        "usage": 4
       }
     },
     "env-gate": {
