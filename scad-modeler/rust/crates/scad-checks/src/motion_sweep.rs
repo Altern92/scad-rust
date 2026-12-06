@@ -173,7 +173,7 @@ fn add_motion_record_scope(
             .retain(|assumption| !assumption.contains("clash narrower than the sampling step"));
         if unresolved.is_empty() {
             record.assumptions.push(
-                "single-driver pair intervals certified by conservative advancement using measured mesh distances and a vertex-speed bound".into(),
+                "pair intervals certified by conservative advancement using measured mesh distances and summed vertex-speed bounds for all driven members".into(),
             );
         } else {
             record.assumptions.push(format!(
@@ -758,19 +758,31 @@ fn pair_measure(
 const CA_MAX_ITERATIONS: usize = 64;
 const CA_MIN_RANGE_FRACTION: f64 = 1e-6;
 
-/// A pair is continuously bounded only when exactly one of its members has a
-/// single rigid driver. Other drivers in the motion do not affect this pair.
-fn pair_driver<'a>(pair: &Pair, resolved: &'a [(Value, usize)]) -> Option<(&'a Value, usize)> {
+/// A pair is continuously bounded when each member has exactly one supported
+/// rigid driver. Other drivers in the motion do not affect this pair.
+fn pair_drivers<'a>(
+    pair: &Pair,
+    resolved: &'a [(Value, usize)],
+) -> Option<Vec<(&'a Value, usize)>> {
     let drivers: Vec<_> = resolved
         .iter()
         .filter(|(_, ix)| *ix == pair.a || *ix == pair.b)
         .collect();
-    if drivers.len() != 1 {
-        return None;
+    let for_part = |part| {
+        let matches: Vec<_> = drivers.iter().filter(|(_, ix)| *ix == part).collect();
+        if matches.len() != 1 {
+            return None;
+        }
+        let (driver, ix) = *matches[0];
+        let kind = string(driver.get("type"), "revolute");
+        matches!(kind.as_str(), "revolute" | "prismatic").then_some((driver, *ix))
+    };
+    match (for_part(pair.a), for_part(pair.b)) {
+        (Some(a), Some(b)) => Some(vec![a, b]),
+        (Some(a), None) if drivers.len() == 1 => Some(vec![a]),
+        (None, Some(b)) if drivers.len() == 1 => Some(vec![b]),
+        _ => None,
     }
-    let (driver, ix) = drivers[0];
-    let kind = string(driver.get("type"), "revolute");
-    matches!(kind.as_str(), "revolute" | "prismatic").then_some((driver, *ix))
 }
 
 fn driver_speed_bound(driver: &Value, part: &Part) -> Option<f64> {
@@ -796,13 +808,16 @@ fn driver_speed_bound(driver: &Value, part: &Part) -> Option<f64> {
 fn advance_pair_interval(
     pair: &Pair,
     parts: &[Part],
-    driver: &Value,
-    moving: usize,
+    drivers: &[(&Value, usize)],
     lo: f64,
     hi: f64,
     required: f64,
 ) -> Result<Vec<f64>, String> {
-    let speed = driver_speed_bound(driver, &parts[moving])
+    let speed = drivers
+        .iter()
+        .try_fold(0.0, |sum, (driver, moving)| {
+            driver_speed_bound(driver, &parts[*moving]).map(|speed| sum + speed)
+        })
         .ok_or_else(|| "non-finite or invalid driver speed bound".to_owned())?;
     if speed == 0.0 {
         return Ok(Vec::new());
@@ -812,12 +827,13 @@ fn advance_pair_interval(
     let mut t = lo;
     let mut additions = Vec::new();
     for _ in 0..CA_MAX_ITERATIONS {
-        let ta = driver_pose(driver, t)?;
-        let (pose_a, pose_b) = if moving == pair.a {
-            (&ta, &QueryPose::IDENTITY)
-        } else {
-            (&QueryPose::IDENTITY, &ta)
-        };
+        let poses: Result<BTreeMap<_, _>, _> = drivers
+            .iter()
+            .map(|(driver, part)| driver_pose(driver, t).map(|pose| (*part, pose)))
+            .collect();
+        let poses = poses?;
+        let pose_a = poses.get(&pair.a).unwrap_or(&QueryPose::IDENTITY);
+        let pose_b = poses.get(&pair.b).unwrap_or(&QueryPose::IDENTITY);
         let (distance, hit, _) = pair_measure(&parts[pair.a], pose_a, &parts[pair.b], pose_b)?;
         // `pair_measure` returns positive penetration depth for a hit. For the
         // Lipschitz bound, restore signed distance and honor declared fit depth.
@@ -843,12 +859,13 @@ fn advance_pair_interval(
             // contact; if it does not, the interval remains INCONCLUSIVE.
             let probe = (t + minimum_step).min(hi);
             if probe > t {
-                let pose = driver_pose(driver, probe)?;
-                let (probe_a, probe_b) = if moving == pair.a {
-                    (&pose, &QueryPose::IDENTITY)
-                } else {
-                    (&QueryPose::IDENTITY, &pose)
-                };
+                let poses: Result<BTreeMap<_, _>, _> = drivers
+                    .iter()
+                    .map(|(driver, part)| driver_pose(driver, probe).map(|pose| (*part, pose)))
+                    .collect();
+                let poses = poses?;
+                let probe_a = poses.get(&pair.a).unwrap_or(&QueryPose::IDENTITY);
+                let probe_b = poses.get(&pair.b).unwrap_or(&QueryPose::IDENTITY);
                 let (probe_distance, probe_hit, _) =
                     pair_measure(&parts[pair.a], probe_a, &parts[pair.b], probe_b)?;
                 let probe_signed = if probe_hit {
@@ -1909,8 +1926,11 @@ fn run_one(
         Ok(results)
     };
     let has_continuous_pair = pairs.iter().any(|pair| {
-        pair_driver(pair, &resolved)
-            .is_some_and(|(driver, ix)| driver_speed_bound(driver, &parts[ix]).is_some())
+        pair_drivers(pair, &resolved).is_some_and(|drivers| {
+            drivers
+                .iter()
+                .all(|(driver, ix)| driver_speed_bound(driver, &parts[*ix]).is_some())
+        })
     });
     let mut results = None;
     if let Some(period) =
@@ -1965,7 +1985,7 @@ fn run_one(
         if results.iter().any(|result| result.3.contains(&pair_index)) {
             continue;
         }
-        let Some((driver, moving_part)) = pair_driver(pair, &resolved) else {
+        let Some(drivers) = pair_drivers(pair, &resolved) else {
             sampled_pairs += 1;
             continue;
         };
@@ -1975,8 +1995,7 @@ fn run_one(
             let extra = match advance_pair_interval(
                 pair,
                 parts,
-                driver,
-                moving_part,
+                &drivers,
                 bounds[0],
                 bounds[1],
                 pair.required,

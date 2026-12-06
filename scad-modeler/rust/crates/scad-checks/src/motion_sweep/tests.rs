@@ -478,11 +478,28 @@ fn ccd_miss_table_matches_current_motion_sweep() {
     let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../bench/ccd/miss_cases.tsv");
     let text = fs::read_to_string(&table).unwrap();
     let mut misses = 0;
+    let mut coupled_rows = 0;
+    let mut coupled_detected = 0;
     let mut unresolved = Vec::new();
     for (line_no, row) in text.lines().enumerate().skip(1) {
         let fields: Vec<_> = row.split('\t').collect();
         assert_eq!(fields.len(), 10, "row {}", line_no + 1);
         let expected = fields[1] == "true";
+        if fields[0].starts_with("coupled_") {
+            let radius: f64 = fields[3].parse().unwrap();
+            let thickness: f64 = fields[4].parse().unwrap();
+            let outcome = coupled_revolute_run(radius, radius, thickness);
+            let detected = outcome.verdict == Verdict::Fail;
+            assert_eq!(
+                detected, expected,
+                "{} stale detection row: {outcome:?}",
+                fields[0]
+            );
+            assert_eq!(fields[9] == "true", !detected);
+            coupled_rows += 1;
+            coupled_detected += usize::from(detected);
+            continue;
+        }
         let step: f64 = fields[2].parse().unwrap();
         let radius: f64 = fields[3].parse().unwrap();
         let thickness: f64 = fields[4].parse().unwrap();
@@ -563,6 +580,15 @@ fn ccd_miss_table_matches_current_motion_sweep() {
     assert_eq!(
         misses, 0,
         "all previously missed contacts must now be detected: {unresolved:?}"
+    );
+    assert_eq!(
+        coupled_rows, 20,
+        "the coupled-motion table section must have 20 rows"
+    );
+    assert_eq!(coupled_detected, 20, "coupled-motion cases detected");
+    eprintln!(
+        "coupled CCD benchmark: {coupled_detected} detected, {} missed",
+        coupled_rows - coupled_detected
     );
 }
 
@@ -679,6 +705,27 @@ fn generate_ccd_miss_table_from_motion_sweep_runs() {
             let _ = fs::remove_dir_all(dir);
         }
     }
+    for radius in [2.0_f64, 3.0, 4.0, 5.0] {
+        for thickness in [0.05_f64, 0.1, 0.15, 0.2, 0.25] {
+            let outcome = coupled_revolute_run(radius, radius, thickness);
+            let detected = outcome.verdict == Verdict::Fail;
+            rows.push(
+                [
+                    format!("coupled_r{radius}_w{thickness}"),
+                    detected.to_string(),
+                    "192".to_owned(),
+                    radius.to_string(),
+                    thickness.to_string(),
+                    (2.0 * radius * std::f64::consts::PI / 180.0).to_string(),
+                    (thickness / radius).to_string(),
+                    "0".to_owned(),
+                    "true".to_owned(),
+                    (!detected).to_string(),
+                ]
+                .join("\t"),
+            );
+        }
+    }
     fs::write(table, format!("{}\n", rows.join("\n"))).unwrap();
 }
 
@@ -744,6 +791,98 @@ fn r200_narrow_rotational_contact_is_found_between_samples() {
     let _ = fs::remove_dir_all(dir);
 }
 
+fn coupled_revolute_run(radius_a: f64, radius_b: f64, cube_side: f64) -> Outcome {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-motion-coupled-revolute-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.stl");
+    let b = dir.join("b.stl");
+    let joints = dir.join("joints.json");
+    let half = cube_side / 2.0;
+    scad_mesh::write_stl(
+        &mut fs::File::create(&a).unwrap(),
+        &cube(
+            [radius_a - half, -half, -half],
+            [radius_a + half, half, half],
+        ),
+    )
+    .unwrap();
+    scad_mesh::write_stl(
+        &mut fs::File::create(&b).unwrap(),
+        &cube(
+            [-half, -half, radius_b - half],
+            [half, half, radius_b + half],
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &joints,
+        r#"{"motion":[{"id":"coupled-revolute","range_deg":[0,192],"step_deg":192,"drivers":[{"part":"a","type":"revolute","axis":[0,0,1]},{"part":"b","type":"revolute","axis":[1,0,0],"ratio":-1}]}]}"#,
+    )
+    .unwrap();
+    let outcome = run(&joints, &[a, b], None, None);
+    let _ = fs::remove_dir_all(dir);
+    outcome
+}
+
+#[test]
+fn coupled_revolute_cubes_colliding_only_between_coarse_samples_fail_continuously() {
+    let outcome = coupled_revolute_run(2.0, 2.0, 0.05);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(text.contains("continuous collision found"), "{text}");
+    assert!(
+        text.contains("continuous conservative advancement"),
+        "{text}"
+    );
+}
+
+#[test]
+fn coupled_revolute_pair_with_half_millimetre_margin_is_certified() {
+    let outcome = coupled_revolute_run(2.0, 3.0, 0.5);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(text.contains("intervals certified"), "{text}");
+}
+
+#[test]
+fn coupled_advancement_exhaustion_is_inconclusive() {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-motion-coupled-exhaustion-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.stl");
+    let b = dir.join("b.stl");
+    let joints = dir.join("joints.json");
+    scad_mesh::write_stl(
+        &mut fs::File::create(&a).unwrap(),
+        &cube([999.5, -0.5, -0.5], [1000.5, 0.5, 0.5]),
+    )
+    .unwrap();
+    scad_mesh::write_stl(
+        &mut fs::File::create(&b).unwrap(),
+        &cube([1001.5, -0.5, -0.5], [1002.5, 0.5, 0.5]),
+    )
+    .unwrap();
+    fs::write(
+        &joints,
+        r#"{"motion":[{"id":"coupled-gear-like","range_deg":[0,100],"step_deg":100,"drivers":[{"part":"a","type":"revolute","axis":[0,0,1]},{"part":"b","type":"revolute","axis":[0,0,1]}]}]}"#,
+    )
+    .unwrap();
+    let outcome = run(&joints, &[a, b], None, None);
+    let text = format!("{outcome:?}");
+    let _ = fs::remove_dir_all(dir);
+    assert!(text.contains("INCONCLUSIVE"), "{text}");
+    assert!(!matches!(outcome.verdict, Verdict::Pass), "{text}");
+    assert!(
+        text.contains("continuous advancement left unresolved intervals"),
+        "{text}"
+    );
+}
+
 #[test]
 fn close_linear_pass_is_certified_without_inventing_contact() {
     let dir = std::env::temp_dir().join(format!(
@@ -779,7 +918,7 @@ fn close_linear_pass_is_certified_without_inventing_contact() {
 #[test]
 fn unresolved_near_contact_interval_is_inconclusive() {
     let moving = prepared_part("moving.stl", cube([0.0; 3], [1.0; 3]));
-    let fixed = prepared_part("fixed.stl", cube([-1.0001, 0.0, 0.0], [-0.0001, 1.0, 1.0]));
+    let fixed = prepared_part("fixed.stl", cube([1.01, 0.0, 0.0], [2.01, 1.0, 1.0]));
     let parts = [moving, fixed];
     let pair = Pair {
         a: 0,
@@ -789,10 +928,18 @@ fn unresolved_near_contact_interval_is_inconclusive() {
         declared_joint_type: None,
         declared_window: None,
     };
-    let driver = json!({"part":"moving","type":"prismatic","axis":[1,0,0]});
+    let driver = json!({"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":100.0});
+    let co_moving_driver = json!({"part":"fixed","type":"prismatic","axis":[1,0,0],"ratio":100.0});
 
-    let error = advance_pair_interval(&pair, &parts, &driver, 0, 0.0, 1000.0, 0.0)
-        .expect_err("a minimum-step probe moving away cannot certify the interval");
+    let error = advance_pair_interval(
+        &pair,
+        &parts,
+        &[(&driver, 0), (&co_moving_driver, 1)],
+        0.0,
+        1000.0,
+        0.0,
+    )
+    .expect_err("a minimum-step probe cannot certify a co-moving near-contact pair");
     assert!(error.contains("moving.stl <-> fixed.stl interval [0.000000000, 1000.000000000]"));
 }
 
