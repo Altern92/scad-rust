@@ -1,7 +1,7 @@
 //! Informational audit of measured feature candidates against project declarations.
 
 use crate::scad_render::Scratch;
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict, components};
 use scad_mesh::Point;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -25,6 +25,7 @@ struct MeasuredFeature {
     point: Point,
     axis: Point,
     diameter: f64,
+    depth: f64,
 }
 
 #[derive(Clone)]
@@ -175,11 +176,29 @@ fn audit_features(
     let fasteners = fastener_axes(&read_json(&project.join("fasteners.json")));
     let joints = read_json(&project.join("joints.json"));
     // A bore on its own part's motion axis is a declared shaft seat, not an undeclared bolt hole.
-    let driver_axes: Vec<(String, FastenerAxis)> = joints["motion"]
+    let motion_drivers = joints["motion"]
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|motion| motion["drivers"].as_array().into_iter().flatten())
+        .collect::<Vec<_>>();
+    let driver_axes: Vec<(String, FastenerAxis)> = motion_drivers
+        .iter()
+        .copied()
+        .filter_map(|driver| {
+            Some((
+                driver["part"].as_str()?.to_owned(),
+                FastenerAxis {
+                    point: vec3(&driver["origin"]).unwrap_or([0.0; 3]),
+                    axis: vec3(&driver["axis"])?,
+                    diameter: 0.0,
+                },
+            ))
+        })
+        .collect();
+    let bearing_axes: Vec<(String, FastenerAxis)> = motion_drivers
+        .into_iter()
+        .filter(|driver| matches!(driver["type"].as_str(), Some("bearing" | "revolute")))
         .filter_map(|driver| {
             Some((
                 driver["part"].as_str()?.to_owned(),
@@ -213,6 +232,27 @@ fn audit_features(
         });
     }
     let mut findings = Vec::new();
+    for seat in features
+        .iter()
+        .filter(|feature| feature.kind == "bearing_seat_candidate")
+    {
+        for bearing in components::matches_bearing_seat(seat.diameter, seat.depth) {
+            let declared = bearing_axes
+                .iter()
+                .any(|(part, axis)| *part == seat.part && axes_match(seat.point, seat.axis, axis));
+            if !declared {
+                findings.push(finding(
+                    "undeclared_bearing_joint",
+                    &seat.part,
+                    format!(
+                        "bearing seat for {} in {} has no declared bearing joint",
+                        bearing.id, seat.part
+                    ),
+                    json!({"bearing_id":bearing.id,"diameter_mm":seat.diameter,"depth_mm":seat.depth,"axis_point_mm":seat.point,"axis_direction":seat.axis}),
+                ));
+            }
+        }
+    }
     for (index, (hole, _, _)) in bolt_holes.iter().enumerate() {
         if !matched[index] {
             let message = format!(
@@ -343,6 +383,7 @@ pub fn run(project: &Path) -> Outcome {
                     point: feature.axis_point,
                     axis: feature.axis_direction,
                     diameter: feature.diameter_mm,
+                    depth: feature.depth_mm,
                 }),
         );
     }
@@ -378,6 +419,7 @@ pub fn run(project: &Path) -> Outcome {
                     point: feature.axis_point,
                     axis: feature.axis_direction,
                     diameter: feature.diameter_mm,
+                    depth: feature.depth_mm,
                 }),
         );
     }
@@ -427,11 +469,59 @@ mod tests {
             point: [38.8, 0.0, 4.0],
             axis: [0.0, 0.0, 1.0],
             diameter: 5.0,
+            depth: 7.0,
         };
         let (findings, _, _, undeclared) = audit_features(&dir, &[hole("gear"), hole("frame")]);
         assert_eq!(undeclared, 1, "{findings:?}");
         assert!(
             findings.iter().any(|f| f["part"] == "frame"),
+            "{findings:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn bearing_seat() -> MeasuredFeature {
+        MeasuredFeature {
+            part: "shaft".into(),
+            kind: "bearing_seat_candidate".into(),
+            point: [4.0, 0.0, 0.0],
+            axis: [0.0, 0.0, 1.0],
+            diameter: 22.03,
+            depth: 7.0,
+        }
+    }
+
+    #[test]
+    fn matched_bearing_seat_without_joint_is_reported_unverified() {
+        let dir = project();
+        let (findings, _, _, _) = audit_features(&dir, &[bearing_seat()]);
+        assert!(
+            findings.iter().any(|finding| {
+                finding["message"] == "bearing seat for 608 in shaft has no declared bearing joint"
+                    && finding["kind"] == "undeclared_bearing_joint"
+            }),
+            "{findings:?}"
+        );
+        let outcome = report(findings, 0, 0, 0);
+        assert!(outcome.lines.iter().any(|line| {
+            line == "UNVERIFIED: bearing seat for 608 in shaft has no declared bearing joint"
+        }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn matched_bearing_seat_with_revolute_on_same_axis_has_no_finding() {
+        let dir = project();
+        std::fs::write(
+            dir.join("joints.json"),
+            r#"{"motion":[{"drivers":[{"part":"shaft","type":"revolute","axis":[0,0,1],"origin":[4,0,0]}]}]}"#,
+        )
+        .expect("write joints declaration");
+        let (findings, _, _, _) = audit_features(&dir, &[bearing_seat()]);
+        assert!(
+            findings
+                .iter()
+                .all(|finding| finding["kind"] != "undeclared_bearing_joint"),
             "{findings:?}"
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -485,6 +575,7 @@ mod tests {
                 point: feature.axis_point,
                 axis: feature.axis_direction,
                 diameter: feature.diameter_mm,
+                depth: feature.depth_mm,
             })
             .collect()
     }

@@ -1,5 +1,5 @@
 use crate::scad_render::Scratch;
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict, components};
 use serde_json::json;
 use std::path::Path;
 
@@ -10,6 +10,46 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     usage: 4,
     extra: &[],
 };
+
+fn annotate_bearing_seat(
+    mut item: serde_json::Value,
+    feature: &scad_mesh::feature_discovery::FeatureCandidate,
+    lines: &mut Vec<String>,
+) -> serde_json::Value {
+    if feature.kind != "bearing_seat_candidate" {
+        return item;
+    }
+    let matches = components::matches_bearing_seat(feature.diameter_mm, feature.depth_mm);
+    if !matches.is_empty() {
+        item["matches"] = json!(
+            matches
+                .iter()
+                .map(|bearing| json!({
+                    "id": bearing.id,
+                    "D": bearing.D,
+                    "B": bearing.B,
+                    "source_url": bearing.source_url
+                }))
+                .collect::<Vec<_>>()
+        );
+        for bearing in matches {
+            let manufacturer = bearing
+                .source
+                .split_whitespace()
+                .next()
+                .unwrap_or("unknown");
+            lines.push(format!(
+                "bearing seat Ø{:.2} x {:.1} fits {} ({}, {})",
+                feature.diameter_mm,
+                feature.depth_mm,
+                bearing.id,
+                manufacturer,
+                bearing.source_status
+            ));
+        }
+    }
+    item
+}
 
 /// Render parts in an isolated scratch directory and inspect the resulting meshes.
 pub fn run(project: &Path) -> Outcome {
@@ -58,6 +98,7 @@ pub fn run(project: &Path) -> Outcome {
         );
     }
     let mut features = Vec::new();
+    let mut bearing_lines = Vec::new();
     for (index, path) in paths.iter().enumerate() {
         let Ok(mesh) = scad_mesh::load(path) else {
             continue;
@@ -68,12 +109,14 @@ pub fn run(project: &Path) -> Outcome {
             .and_then(|s| s.to_str())
             .unwrap_or("part");
         for feature in scad_mesh::feature_discovery::discover(&mesh) {
-            features.push(json!({"part":part,"kind":feature.kind,"axis_point_mm":feature.axis_point,
+            let mut item = json!({"part":part,"kind":feature.kind,"axis_point_mm":feature.axis_point,
                 "axis_direction":feature.axis_direction,"diameter_mm":feature.diameter_mm,
                 "depth_mm":feature.depth_mm,"through":feature.through,
                 "angular_coverage_deg":feature.angular_coverage_deg,"triangle_count":feature.triangle_count,
                 "fit_residual_mm":feature.fit_residual_mm,"confidence":feature.confidence,
-                "size_x_mm":feature.size_x_mm,"size_y_mm":feature.size_y_mm,"open_sides":feature.open_sides}));
+                "size_x_mm":feature.size_x_mm,"size_y_mm":feature.size_y_mm,"open_sides":feature.open_sides});
+            item = annotate_bearing_seat(item, &feature, &mut bearing_lines);
+            features.push(item);
         }
     }
     let summary = format!(
@@ -81,7 +124,9 @@ pub fn run(project: &Path) -> Outcome {
         features.len(),
         paths.len()
     );
-    let mut outcome = Outcome::new(Verdict::Pass, vec![summary]);
+    let mut lines = vec![summary];
+    lines.extend(bearing_lines);
+    let mut outcome = Outcome::new(Verdict::Pass, lines);
     outcome.json = Some(json!({"data":{"features":features}}));
     outcome
 }
@@ -89,6 +134,49 @@ pub fn run(project: &Path) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn candidate(diameter: f64, depth: f64) -> scad_mesh::feature_discovery::FeatureCandidate {
+        scad_mesh::feature_discovery::FeatureCandidate {
+            kind: "bearing_seat_candidate",
+            axis_point: [0.0; 3],
+            axis_direction: [0.0, 0.0, 1.0],
+            diameter_mm: diameter,
+            depth_mm: depth,
+            through: false,
+            angular_coverage_deg: 360.0,
+            triangle_count: 12,
+            fit_residual_mm: 0.0,
+            confidence: 1.0,
+            size_x_mm: None,
+            size_y_mm: None,
+            open_sides: None,
+        }
+    }
+
+    #[test]
+    fn bearing_seat_output_contains_sorted_matches_and_the_sourced_human_line() {
+        let feature = candidate(22.03, 7.0);
+        let mut lines = Vec::new();
+        let item = annotate_bearing_seat(json!({"kind": feature.kind}), &feature, &mut lines);
+        assert_eq!(
+            item["matches"],
+            json!([{"id":"608","D":22.0,"B":7.0,"source_url":"https://www.skf.com/group/products/rolling-bearings/ball-bearings/deep-groove-ball-bearings/productid-608"}])
+        );
+        assert_eq!(lines, ["bearing seat Ø22.03 x 7.0 fits 608 (SKF, primary)"]);
+    }
+
+    #[test]
+    fn unmatched_seat_has_no_match_field_or_human_claim() {
+        let feature = candidate(21.9, 7.0);
+        let mut lines = Vec::new();
+        let item = annotate_bearing_seat(json!({"kind": feature.kind}), &feature, &mut lines);
+        assert!(item.get("matches").is_none());
+        assert!(lines.is_empty());
+        let too_deep = candidate(22.03, 12.0);
+        let item = annotate_bearing_seat(json!({"kind": too_deep.kind}), &too_deep, &mut lines);
+        assert!(item.get("matches").is_none());
+        assert!(lines.is_empty());
+    }
 
     #[test]
     fn gear_reduction_keeps_its_two_five_mm_through_holes() {

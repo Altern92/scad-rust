@@ -1,3 +1,4 @@
+pub mod components;
 pub mod formula;
 pub mod frame;
 pub mod markers;
@@ -6,6 +7,9 @@ pub mod num;
 pub mod record;
 pub mod tessellation;
 pub mod units;
+
+#[cfg(test)]
+mod component_registry;
 
 /// Semantic result of a checker, independent of its process exit convention.
 #[derive(Clone, Debug, Eq, PartialEq)]

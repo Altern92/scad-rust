@@ -1,0 +1,94 @@
+# Deep groove ball bearings, single row, open. Dimensions in mm.
+# Read by hand from the SKF product pages on 2026-12-06 (Technical specification -> Dimensions:
+# Bore diameter, Outside diameter, Width). source_status = "primary" means a manufacturer's own page.
+# Not listed on SKF product pages (redirect to search): 688, 6900, 6901 -- deliberately absent.
+
+[[bearing]]
+id = "608"
+d = 8.0
+D = 22.0
+B = 7.0
+source = "SKF product page, 608 Deep groove ball bearing, Technical specification, Dimensions"
+source_url = "https://www.skf.com/group/products/rolling-bearings/ball-bearings/deep-groove-ball-bearings/productid-608"
+source_status = "primary"
+accessed = "2026-12-06"
+
+[[bearing]]
+id = "625"
+d = 5.0
+D = 16.0
+B = 5.0
+source = "SKF product page, 625 Deep groove ball bearing, Technical specification, Dimensions"
+source_url = "https://www.skf.com/group/products/rolling-bearings/ball-bearings/deep-groove-ball-bearings/productid-625"
+source_status = "primary"
+accessed = "2026-12-06"
+
+[[bearing]]
+id = "626"
+d = 6.0
+D = 19.0
+B = 6.0
+source = "SKF product page, 626 Deep groove ball bearing, Technical specification, Dimensions"
+source_url = "https://www.skf.com/group/products/rolling-bearings/ball-bearings/deep-groove-ball-bearings/productid-626"
+source_status = "primary"
+accessed = "2026-12-06"
+
+[[bearing]]
+id = "6000"
+d = 10.0
+D = 26.0
+B = 8.0
+source = "SKF product page, 6000 Deep groove ball bearing, Technical specification, Dimensions"
+source_url = "https://www.skf.com/group/products/rolling-bearings/ball-bearings/deep-groove-ball-bearings/productid-6000"
+source_status = "primary"
+accessed = "2026-12-06"
+
+[[bearing]]
+id = "6001"
+d = 12.0
+D = 28.0
+B = 8.0
+source = "SKF product page, 6001 Deep groove ball bearing, Technical specification, Dimensions"
+source_url = "https://www.skf.com/group/products/rolling-bearings/ball-bearings/deep-groove-ball-bearings/productid-6001"
+source_status = "primary"
+accessed = "2026-12-06"
+
+[[bearing]]
+id = "6002"
+d = 15.0
+D = 32.0
+B = 9.0
+source = "SKF product page, 6002 Deep groove ball bearing, Technical specification, Dimensions"
+source_url = "https://www.skf.com/group/products/rolling-bearings/ball-bearings/deep-groove-ball-bearings/productid-6002"
+source_status = "primary"
+accessed = "2026-12-06"
+
+[[bearing]]
+id = "6200"
+d = 10.0
+D = 30.0
+B = 9.0
+source = "SKF product page, 6200 Deep groove ball bearing, Technical specification, Dimensions"
+source_url = "https://www.skf.com/group/products/rolling-bearings/ball-bearings/deep-groove-ball-bearings/productid-6200"
+source_status = "primary"
+accessed = "2026-12-06"
+
+[[bearing]]
+id = "6201"
+d = 12.0
+D = 32.0
+B = 10.0
+source = "SKF product page, 6201 Deep groove ball bearing, Technical specification, Dimensions"
+source_url = "https://www.skf.com/group/products/rolling-bearings/ball-bearings/deep-groove-ball-bearings/productid-6201"
+source_status = "primary"
+accessed = "2026-12-06"
+
+[[bearing]]
+id = "6202"
+d = 15.0
+D = 35.0
+B = 11.0
+source = "SKF product page, 6202 Deep groove ball bearing, Technical specification, Dimensions"
+source_url = "https://www.skf.com/group/products/rolling-bearings/ball-bearings/deep-groove-ball-bearings/productid-6202"
+source_status = "primary"
+accessed = "2026-12-06"
