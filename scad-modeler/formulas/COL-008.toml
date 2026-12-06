@@ -1,0 +1,11 @@
+id = "COL-008"
+equation = "r = Vol(A∩B) / min(Vol(A), Vol(B))"
+source = "Wikipedia, “Overlap coefficient” (Szymkiewicz–Simpson), set-cardinality definition; volume form uses Lebesgue measure."
+source_status = "secondary"
+source_url = "https://en.wikipedia.org/wiki/Overlap_coefficient"
+assumptions = ["positive finite volumes; feature overlap uses extracted feature solids"]
+validity = "dimensionless, [0,1]"
+units = "mm"
+code = "scad-checks subfeature_overlap::overlap_volume"
+reference_test = "formula_col_008_reference_half_overlap"
+negative_test = "formula_col_008_negative_containment_exceeds_limit"

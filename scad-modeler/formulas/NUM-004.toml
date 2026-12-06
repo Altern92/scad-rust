@@ -1,0 +1,11 @@
+id = "NUM-004"
+equation = "e_a=|x-x_ref|; e_r=|x-x_ref|/|x_ref|"
+source = "E. W. Weisstein, “Absolute Error” and “Relative Error,” MathWorld. Repository relative error is the modulus of MathWorld’s signed relative error."
+source_status = "verified"
+source_url = "https://mathworld.wolfram.com/AbsoluteError.html ; https://mathworld.wolfram.com/RelativeError.html"
+assumptions = ["x_ref != 0; repository takes the absolute value (modulus) of relative error"]
+validity = "absolute error has x unit; relative error dimensionless"
+units = "see equation and code"
+code = "scad-checks check_sensitivity relative change and diff comparisons"
+reference_test = "formula_num_004_reference_relative_change"
+negative_test = "formula_num_004_negative_relative_tolerance_fails"

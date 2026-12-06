@@ -1,0 +1,11 @@
+id = "COL-001"
+equation = "d(A,B) = min(||a-b||)"
+source = "Wikipedia, “Distance (mathematics),” section “Distance between sets”: distance is the infimum of point-pair distances; for non-empty compact solids the minimum is attained."
+source_status = "secondary"
+source_url = "https://en.wikipedia.org/wiki/Distance_(mathematics)"
+assumptions = ["non-empty compact sets in R^3; distance is nonnegative and does not encode penetration"]
+validity = "non-empty compact sets; mm"
+units = "mm"
+code = "scad-checks fasteners::seg_dist, bore_reachability distance"
+reference_test = "formula_col_001_reference_unit_spheres"
+negative_test = "formula_col_001_negative_overlapping_spheres"

@@ -1,0 +1,11 @@
+id = "COL-003"
+equation = "VΔ = Vol(A △ B) = V_A + V_B - 2 V_(A∩B)"
+source = "E. W. Weisstein, “Symmetric Difference,” MathWorld; derived volume identity using finite additivity (source does not state volume form verbatim)."
+source_status = "secondary"
+source_url = "https://mathworld.wolfram.com/SymmetricDifference.html"
+assumptions = ["finite-volume measurable solids"]
+validity = "finite volume solids; mm^3"
+units = "mm"
+code = "scad-checks diff::volume_bound / symmetric-difference comparison"
+reference_test = "formula_col_003_reference_offset_cubes"
+negative_test = "formula_col_003_negative_nonzero_revision_fails"

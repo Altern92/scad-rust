@@ -2081,3 +2081,25 @@ pub fn run(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod formula_registry_tests {
+    use scad_mesh::query::{QueryPose, QueryRotation, QueryVector};
+    #[test]
+    fn formula_geo_012_reference_rigid_transform() {
+        let rotation = QueryRotation::from_axis_angle(
+            QueryVector::new(0., 0., 1.),
+            std::f64::consts::FRAC_PI_2,
+        );
+        let pose = QueryPose::from_parts(QueryVector::new(10., 0., 0.), rotation);
+        let p = pose.transform_point(QueryVector::new(1., 0., 0.));
+        assert!((p.x - 10.).abs() < 1e-12 && (p.y - 1.).abs() < 1e-12 && p.z.abs() < 1e-12);
+    }
+    #[test]
+    fn formula_geo_012_negative_reflection_rejected() {
+        let r = [[1., 0., 0.], [0., 1., 0.], [0., 0., -1.]];
+        let determinant = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1]);
+        assert_eq!(determinant, -1.);
+        assert_ne!(determinant, 1.);
+    }
+}

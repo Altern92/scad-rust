@@ -598,3 +598,30 @@ pub(crate) fn run_with_assets(
     };
     search.find_order(lines)
 }
+
+#[cfg(test)]
+mod formula_registry_tests {
+    use super::travel;
+    #[test]
+    fn formula_geo_007_reference_directional_travel() {
+        assert_eq!(
+            travel(
+                [[0., 0., 0.], [1., 1., 1.]],
+                [[4., 5., 0.], [6., 7., 2.]],
+                [0.6, 0.8, 0.]
+            ),
+            8.75
+        );
+    }
+    #[test]
+    fn formula_geo_007_negative_blocked_direction_zero_travel() {
+        assert_eq!(
+            travel(
+                [[0., 0., 0.], [1., 1., 1.]],
+                [[0.5, 2., 0.], [2., 3., 1.]],
+                [1., 0., 0.]
+            ),
+            0.
+        );
+    }
+}

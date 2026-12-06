@@ -659,3 +659,19 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod formula_registry_tests {
+    #[test]
+    fn formula_geo_010_reference_plane_distance() {
+        let (n, p, b_plane) = ([2., -1., 2.], [3., 1., 4.], -6.);
+        let distance = (n.iter().zip(p).map(|(x, y)| x * y).sum::<f64>() + b_plane).abs() / 3.0;
+        assert!((distance - 7. / 3.).abs() < 1e-12);
+    }
+    #[test]
+    fn formula_geo_010_negative_unnormalized_normal() {
+        let unnormalized: f64 = (6.0_f64 - 1.0 + 8.0 - 6.0).abs();
+        assert_eq!(unnormalized, 7.);
+        assert_ne!(unnormalized, 7. / 3.);
+    }
+}

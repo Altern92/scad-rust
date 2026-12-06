@@ -1418,3 +1418,29 @@ pub(crate) fn run_with_assets(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod formula_registry_tests {
+    use super::seg_dist;
+    #[test]
+    fn formula_col_001_reference_unit_spheres() {
+        assert!(
+            (seg_dist([0., 0., 0.], [0., 0., 0.], [5., 0., 0.], [5., 0., 0.]) - 5.).abs() < 1e-12
+        );
+    }
+    #[test]
+    fn formula_col_001_negative_overlapping_spheres() {
+        let gap = seg_dist([0., 0., 0.], [0., 0., 0.], [1.5, 0., 0.], [1.5, 0., 0.]) - 1. - 1.;
+        assert!(gap < 0.);
+    }
+    #[test]
+    fn formula_geo_002_reference_point_distance() {
+        assert!(
+            (seg_dist([1., 2., 3.], [1., 2., 3.], [4., 6., 3.], [4., 6., 3.]) - 5.).abs() < 1e-12
+        );
+    }
+    #[test]
+    fn formula_geo_002_negative_clearance_limit() {
+        assert!(seg_dist([1., 2., 3.], [1., 2., 3.], [4., 6., 3.], [4., 6., 3.]) < 5.5);
+    }
+}

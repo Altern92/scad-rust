@@ -1,0 +1,11 @@
+id = "GEO-007"
+equation = "s = v·û"
+source = "E. W. Weisstein, “Dot Product,” eq. (2): scalar projection onto a unit vector."
+source_status = "verified"
+source_url = "https://mathworld.wolfram.com/DotProduct.html"
+assumptions = ["axis direction is normalized; directional travel uses projected bounds"]
+validity = "same length unit as v (mm)"
+units = "see equation and code"
+code = "scad-checks assembly_sequence::travel"
+reference_test = "formula_geo_007_reference_directional_travel"
+negative_test = "formula_geo_007_negative_blocked_direction_zero_travel"

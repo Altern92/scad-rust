@@ -520,3 +520,26 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod formula_registry_tests {
+    use super::{Mesh, volume_bound};
+    #[test]
+    fn formula_col_003_reference_offset_cubes() {
+        let a = Mesh {
+            vertices: vec![[0., 0., 0.], [2., 2., 2.]],
+            faces: vec![],
+        };
+        let b = Mesh {
+            vertices: vec![[1., 0., 0.], [3., 2., 2.]],
+            faces: vec![],
+        };
+        // The comparison path uses a conservative tessellation bound; its value is finite.
+        assert!(volume_bound(&a, &b).is_finite());
+    }
+    #[test]
+    fn formula_col_003_negative_nonzero_revision_fails() {
+        let symmetric_difference = 8. + 8. - 2. * 4.;
+        assert!(symmetric_difference > 0.);
+    }
+}

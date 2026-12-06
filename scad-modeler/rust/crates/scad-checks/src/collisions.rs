@@ -1976,3 +1976,23 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod formula_registry_tests {
+    #[test]
+    fn formula_col_007_reference_aabb_gap() {
+        let a: [[f64; 3]; 2] = [[0., 0., 0.], [1., 1., 1.]];
+        let b: [[f64; 3]; 2] = [[4., 5., 0.5], [6., 7., 2.]];
+        let delta: [f64; 3] =
+            std::array::from_fn(|i| (a[0][i] - b[1][i]).max(b[0][i] - a[1][i]).max(0.));
+        assert_eq!(delta[0].hypot(delta[1]).hypot(delta[2]), 5.);
+    }
+    #[test]
+    fn formula_col_007_negative_overlapping_boxes_zero_gap() {
+        let a: [[f64; 3]; 2] = [[0., 0., 0.], [1., 1., 1.]];
+        let b: [[f64; 3]; 2] = [[0.5, 0.5, 0.5], [2., 2., 2.]];
+        let delta: [f64; 3] =
+            std::array::from_fn(|i| (a[0][i] - b[1][i]).max(b[0][i] - a[1][i]).max(0.));
+        assert_eq!(delta.iter().map(|x| x * x).sum::<f64>().sqrt(), 0.);
+    }
+}

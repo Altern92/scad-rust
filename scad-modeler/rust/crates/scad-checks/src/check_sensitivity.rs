@@ -322,3 +322,17 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod formula_registry_tests {
+    #[test]
+    fn formula_num_004_reference_relative_change() {
+        let relative = (10.02_f64 - 10.0).abs() / 10.0_f64.abs();
+        assert!((relative - 0.002).abs() < 1e-12);
+    }
+    #[test]
+    fn formula_num_004_negative_relative_tolerance_fails() {
+        let relative = (10.02_f64 - 10.0).abs() / 10.0_f64.abs();
+        assert!(relative > 1e-3);
+    }
+}

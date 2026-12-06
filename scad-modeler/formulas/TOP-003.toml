@@ -1,0 +1,11 @@
+id = "TOP-003"
+equation = "Each edge of a closed manifold surface belongs to exactly two faces."
+source = "S. Marschner, Cornell CS 569 Lecture 14 “Triangle meshes,” p. 2; CGAL Polygon Mesh Processing User Manual, Polygon Mesh definition."
+source_status = "secondary"
+source_url = "https://www.cs.cornell.edu/courses/cs569/2008sp/slides/14meshes.pdf ; https://doc.cgal.org/latest/Polygon_mesh_processing/index.html"
+assumptions = ["closed manifold triangle mesh; edge endpoints are vertex index pairs after welding"]
+validity = "combinatorial"
+units = "see equation and code"
+code = "scad-checks check_topology edge incidence"
+reference_test = "formula_top_003_reference_tetrahedron_incidence"
+negative_test = "formula_top_003_negative_open_cube_boundary_edge"

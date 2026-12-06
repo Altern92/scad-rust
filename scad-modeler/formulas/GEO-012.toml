@@ -1,0 +1,11 @@
+id = "GEO-012"
+equation = "p' = R p + t"
+source = "E. W. Weisstein, “Euclidean Motion,” affine map with orthogonal linear part; Wikipedia, “Rigid transformation,” requires RᵀR=I and det R=+1 for proper rigid motion."
+source_status = "verified"
+source_url = "https://mathworld.wolfram.com/EuclideanMotion.html ; https://en.wikipedia.org/wiki/Rigid_transformation"
+assumptions = ["R orthogonal and det R = +1; reflections (det R = -1) are not proper rigid motion"]
+validity = "p and t in mm"
+units = "see equation and code"
+code = "scad-checks motion_sweep::driver_pose / pose transform"
+reference_test = "formula_geo_012_reference_rigid_transform"
+negative_test = "formula_geo_012_negative_reflection_rejected"

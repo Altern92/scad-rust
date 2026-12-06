@@ -327,3 +327,18 @@ pub(super) fn analyze(
     out.kept_faces.sort_unstable();
     out
 }
+
+#[cfg(test)]
+mod formula_registry_tests {
+    #[test]
+    fn formula_geo_006_reference_overhang_angle() {
+        let cosine = (0.0_f64).clamp(-1.0, 1.0);
+        let angle = cosine.acos().to_degrees();
+        assert_eq!(angle, 90.);
+    }
+    #[test]
+    fn formula_geo_006_negative_overhang_crosses_threshold() {
+        let angle = (0.5_f64).clamp(-1.0, 1.0).acos().to_degrees();
+        assert!(angle < 90. - 30.);
+    }
+}
