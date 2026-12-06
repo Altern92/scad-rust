@@ -112,6 +112,29 @@ struct Node {
 }
 
 impl Node {
+    fn has_boundary_point(&self, triangles: &[Triangle], point: Point) -> bool {
+        if !self.bounds.contains(point) {
+            return false;
+        }
+        if let Some([left, right]) = &self.children {
+            left.has_boundary_point(triangles, point) || right.has_boundary_point(triangles, point)
+        } else {
+            triangles[self.range.clone()]
+                .iter()
+                .any(|&triangle| on_triangle(triangle, point))
+        }
+    }
+}
+
+/// Location of a point relative to a closed triangle surface.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PointClassification {
+    Inside,
+    Outside,
+    OnBoundary,
+}
+
+impl Node {
     fn build(triangles: &mut [Triangle], start: usize) -> Self {
         let mut bounds = Bounds::new(triangles[0][0]);
         let mut oriented_area = [0.0; 3];
@@ -217,24 +240,29 @@ impl Containment {
     /// Classify points against a closed surface. Refine to exact angles when
     /// the BVH error interval crosses the winding threshold.
     pub fn contains(&self, point: Point) -> bool {
+        self.classify(point) != PointClassification::Outside
+    }
+
+    /// Classify a point, distinguishing the surface from the enclosed volume.
+    pub fn classify(&self, point: Point) -> PointClassification {
         if !self.root.bounds.contains(point) {
-            return false;
+            return PointClassification::Outside;
         }
-        if self
-            .triangles
-            .iter()
-            .any(|&triangle| on_triangle(triangle, point))
-        {
-            return true;
+        if self.root.has_boundary_point(&self.triangles, point) {
+            return PointClassification::OnBoundary;
         }
         let (estimate, error) = self.root.approximate(&self.triangles, point);
         let absolute = estimate.abs();
         if absolute - error > TAU + 1e-12 {
-            true
+            PointClassification::Inside
         } else if absolute + error < TAU - 1e-12 {
-            false
+            PointClassification::Outside
         } else {
-            self.winding_number(point).abs() > 0.5
+            if self.winding_number(point).abs() > 0.5 {
+                PointClassification::Inside
+            } else {
+                PointClassification::Outside
+            }
         }
     }
 }
@@ -244,7 +272,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn boundary_point_on_cube_face_is_inside() {
+    fn cube_boundary_classifies_face_edge_and_vertex() {
         let mesh = Mesh {
             vertices: vec![
                 [0., 0., 0.],
@@ -272,6 +300,10 @@ mod tests {
             ],
         };
         let c = Containment::new(&mesh).unwrap();
-        assert!(c.contains([0.5, 0.5, 0.0]));
+        for point in [[0.5, 0.5, 0.0], [0.5, 0.0, 0.0], [0.0, 0.0, 0.0]] {
+            assert_eq!(c.classify(point), PointClassification::OnBoundary);
+        }
+        assert_eq!(c.classify([0.5, 0.5, 1e-12]), PointClassification::Inside);
+        assert_eq!(c.classify([0.5, 0.5, -1e-12]), PointClassification::Outside);
     }
 }
