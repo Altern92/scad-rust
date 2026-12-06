@@ -25,6 +25,8 @@ const STATIC_SOLVE_RELATIVE_TOLERANCE: f64 = 1e-8;
 
 pub(super) struct Level {
     pub dofs: usize,
+    pub element_count: usize,
+    pub mesh_volume: f64,
     pub stress: f64,
     pub stress_at: Point,
     pub displacement: f64,
@@ -635,6 +637,24 @@ pub(super) fn level(
         return Err("FEA needs at least one fixed selector".into());
     }
     let n = mesh.points.len();
+    let mesh_volume = mesh
+        .cells
+        .iter()
+        .map(|cell| {
+            let corners = [
+                mesh.points[cell[0]],
+                mesh.points[cell[1]],
+                mesh.points[cell[2]],
+                mesh.points[cell[3]],
+            ];
+            element::barycentric_gradients(corners).map(|(_, volume)| volume)
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .sum::<f64>();
+    if !mesh_volume.is_finite() || mesh_volume <= 0.0 || mesh.cells.is_empty() {
+        return Err("FEA mesh must have positive finite volume and elements".into());
+    }
     let mut constrained = BTreeSet::<(usize, usize)>::new();
     let mut near = Vec::<Point>::new();
     for selector in fixed {
@@ -772,6 +792,8 @@ pub(super) fn level(
     }
     Ok(Level {
         dofs: n * 3,
+        element_count: mesh.cells.len(),
+        mesh_volume,
         stress: peak,
         stress_at,
         displacement: displacement_max,

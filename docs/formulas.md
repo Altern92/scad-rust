@@ -212,6 +212,33 @@ u_y^2=\sum_i\left(\frac{\partial f}{\partial x_i}\right)^2u_i^2+2\sum_{i<j}\frac
 
 First-order uncertainty propagation as described in NIST TN 1297. Source: JCGM 100; NIST TN 1297.
 
+### NUM-009. Richardson extrapolation and grid convergence index (GCI)
+
+For three systematically refined grids ordered fine-to-coarse, let $\phi_1,\phi_2,\phi_3$ be the
+computed quantity. In 3D, compute the characteristic mesh size from the mesh itself as
+$h=(V/N)^{1/3}$, where $V$ is the summed element volume and $N$ is the element count (Celik et al.,
+equation 1); then $r_{21}=h_2/h_1$, $r_{32}=h_3/h_2$. With equal refinement ratio $r$,
+$p=|\ln|e_{32}/e_{21}||/\ln r$, where $e_{21}=\phi_2-\phi_1$ and $e_{32}=\phi_3-\phi_2$.
+For unequal ratios, solve the Celik et al. fixed-point equation
+
+```math
+p=\frac{1}{\ln r_{21}}\left|\ln\left|\frac{e_{32}}{e_{21}}\right|+q(p)\right|,
+\qquad q(p)=\ln\left(\frac{r_{21}^{p}-s}{r_{32}^{p}-s}\right),
+\qquad s=\operatorname{sign}(e_{32}/e_{21})
+```
+
+Then $\phi_{ext}=(r_{21}^{p}\phi_1-\phi_2)/(r_{21}^{p}-1)$ and
+$GCI_{21}=F_s |(\phi_1-\phi_2)/\phi_1|/(r_{21}^{p}-1)$;
+$GCI_{32}=F_s |(\phi_2-\phi_3)/\phi_2|/(r_{32}^{p}-1)$. The implementation reports $e_a$,
+$e_{ext}$, and both GCIs as percentages, with $F_s=1.25$ for three grids. Opposite signs of
+$e_{21}$ and $e_{32}$ are oscillatory; ratios at or below 1.3, fewer than three grids, or identical
+$\phi$ values do not support a convergence result. These are empirical estimates, not proven error
+bounds.
+
+Source: Celik, I. B., Ghia, U., Roache, P. J., Freitas, C. J., Coleman, H., and Raad, P. E. (2008),
+“Procedure for Estimation and Reporting of Uncertainty Due to Discretization in CFD Applications,”
+*Journal of Fluids Engineering* 130(7), 078001, equations 3a–7, doi:10.1115/1.2960953.
+
 ## F04. Volume, mass and moments of inertia
 
 Relevant to `scad-mesh`, `check-strength`, `check-dynamics`, FEA and optimization.
