@@ -253,7 +253,8 @@ impl Record {
         }
     }
 
-    /// The JSON record. A PASS that needed repaired geometry is reported INCONCLUSIVE.
+    /// The JSON record. Missing hashes reject PASS records; an already inconclusive or failing
+    /// record remains serializable so its missing traceability stays visible.
     pub fn to_value(&self) -> Result<Value, RecordError> {
         if self.verdict == Judged::Pass
             && let Some(g) = self

@@ -1,5 +1,6 @@
 //! Positioned fastener path, engagement, mounting, and host-hole checks.
 use scad_core::model::{ResolveError, resolve_name};
+use scad_core::record::{EvidenceClass, Geometry, Judged, Record, Source};
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::boolean::intersection;
 use scad_mesh::{Containment, Mesh, Point, sampling};
@@ -19,6 +20,37 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     usage: 4,
     extra: &[("unknown insert", 4), ("unknown into_material", 4)],
 };
+
+/// P66 record for one sampled fastener or mount result. check_one and the mount rules test
+/// finite point sets (rings of 12 points every STEP mm along the axis), so the class is SAMPLED
+/// and no single scalar is claimed; the geometry is every positioned STL those points were
+/// tested against, the requirement source is fasteners.json.
+fn sampled_record(id: String, passed: bool, stls: &[PathBuf], spec: &Path) -> Record {
+    let mut record = Record::new(
+        id,
+        "fasteners",
+        env!("CARGO_PKG_VERSION"),
+        if passed { Judged::Pass } else { Judged::Fail },
+        EvidenceClass::Sampled,
+    );
+    record.assumptions.push(format!(
+        "finite sampling: 12-point rings every {STEP} mm along each fastener axis"
+    ));
+    record.derived_from.solver = Some("scad-mesh point containment (fasteners)".into());
+    record.derived_from.geometry = stls
+        .iter()
+        .map(|path| Geometry {
+            path: path.display().to_string(),
+            sha256: crate::validate::hash(path),
+            repaired: false,
+        })
+        .collect();
+    record.derived_from.requirement_source = Some(Source {
+        name: spec.display().to_string(),
+        sha256: crate::validate::hash(spec),
+    });
+    record
+}
 
 /// Whether declared `name` selects the mesh `stem`: the exact stem, else the one
 /// case-insensitive match (shared rule, scad_core::model::resolve_name).
@@ -1293,9 +1325,23 @@ pub(crate) fn run_with_assets(
         }
     }
     let mut lines = Vec::new();
+    let mut records = Vec::new();
+    let mut untraceable = Vec::new();
+    let spec = project.join(fasteners_path);
+    let mut record = |id: String, passed: bool| {
+        if let Err(message) =
+            scad_core::record::push(&sampled_record(id, passed, stls, &spec), &mut records)
+        {
+            untraceable.push(message);
+        }
+    };
     let mut nbad = 0;
     for f in &fs {
         let (errs, warns) = check_one(f, &meshes, &inserts);
+        record(
+            format!("fasteners {}", text(f, "name").unwrap_or("?")),
+            errs.is_empty(),
+        );
         nbad += usize::from(!errs.is_empty());
         lines.push(format!(
             "{}{}",
@@ -1305,6 +1351,9 @@ pub(crate) fn run_with_assets(
         lines.extend(errs.into_iter().chain(warns).map(|e| format!("       {e}")));
     }
     let cross = crossings(&fs);
+    for i in 0..cross.len() {
+        record(format!("fasteners crossing {}", i + 1), false);
+    }
     lines.extend(cross.iter().map(|e| format!("FAIL {e}")));
     let mut mbad = 0;
     for m in &mounts {
@@ -1312,6 +1361,7 @@ pub(crate) fn run_with_assets(
         let on = text(m, "on").unwrap_or("?");
         let k = mount_count(m, &fs, &meshes);
         let need = m.get("min").and_then(Value::as_i64).unwrap_or(1).max(0) as usize;
+        let mbad_before = mbad;
         if k.is_none() {
             lines.push(format!("FAIL mount {part} -> {on}: part matches no positioned STL -- Hint: name a positioned STL (file name without .stl) in the mount's \"part\""));
             mbad += 1;
@@ -1331,6 +1381,10 @@ pub(crate) fn run_with_assets(
                 mbad += 1;
             }
         }
+        record(
+            format!("fasteners mount {part} -> {on}"),
+            mbad == mbad_before,
+        );
     }
     lines.push(format!(
         "fasteners: {}/{} OK, {} crossing pair(s){}",
@@ -1347,14 +1401,19 @@ pub(crate) fn run_with_assets(
             )
         }
     ));
-    Outcome::new(
-        if nbad > 0 || !cross.is_empty() || mbad > 0 {
-            Verdict::Fail
-        } else {
-            Verdict::Pass
-        },
-        lines,
-    )
+    // FAIL first; a PASS that cannot be traced to hashed inputs is INCONCLUSIVE, never PASS.
+    let verdict = if nbad > 0 || !cross.is_empty() || mbad > 0 {
+        Verdict::Fail
+    } else if untraceable.is_empty() {
+        Verdict::Pass
+    } else {
+        lines.extend(untraceable);
+        Verdict::Inconclusive("fasteners-untraceable".to_owned())
+    };
+    Outcome {
+        json: Some(serde_json::json!({ "records": records })),
+        ..Outcome::new(verdict, lines)
+    }
 }
 
 #[cfg(test)]

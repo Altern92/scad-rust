@@ -670,3 +670,77 @@ fn purchased_define_names_must_be_identifiers_and_nut_must_exceed_bolt() {
     assert!(nut_dimensions(&nut(3.0)).is_err());
     assert!(nut_dimensions(&nut(5.5)).is_ok());
 }
+
+// P66: every fastener and mount result is a SAMPLED Validation Record with hashed inputs.
+#[test]
+fn fastener_and_mount_results_carry_sampled_records_with_hashed_inputs() {
+    let screw = json!({"name": "s1", "start": [20, 20, 13], "axis": [0, 0, -1], "d": 3, "length": 8, "into": "frame"});
+    for (min, mount_ok) in [(1, true), (2, false)] {
+        let (dir, out) = mount_project(&json!({
+            "fasteners": [screw.clone()],
+            "mounts": [{"part": "bracket", "on": "frame", "min": min, "covered_ok": [[15, 15, 10]]}]
+        }));
+        let records = out.json.as_ref().unwrap()["records"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let by_id = |id: &str| {
+            records
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap_or_else(|| panic!("{id}: {records:#?}"))
+                .clone()
+        };
+        // The record verdict is the checker's own result for that fastener / mount.
+        let text = out.lines.join("\n");
+        let fastener = by_id("fasteners s1");
+        let fastener_ok = text.contains("OK   s1");
+        assert_eq!(
+            fastener["verdict"],
+            if fastener_ok { "PASS" } else { "FAIL" },
+            "{text}"
+        );
+        assert_eq!(fastener["evidence_class"], "SAMPLED");
+        let geometry = fastener["derived_from"]["geometry"].as_array().unwrap();
+        assert_eq!(geometry.len(), 2, "{fastener:#}");
+        assert!(
+            geometry
+                .iter()
+                .all(|g| g["sha256"].as_str().is_some_and(|h| h.len() == 64))
+        );
+        assert!(fastener["derived_from"]["requirement_source"]["sha256"].is_string());
+        let mount = by_id("fasteners mount bracket -> frame");
+        assert_eq!(
+            mount["verdict"],
+            if mount_ok { "PASS" } else { "FAIL" },
+            "{text}"
+        );
+        let all_pass = records.iter().all(|r| r["verdict"] == "PASS");
+        assert_eq!(matches!(out.verdict, Verdict::Pass), all_pass, "{out:?}");
+        assert!(!mount_ok || all_pass == fastener_ok);
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+// P66: a PASS whose geometry cannot be hashed is not recorded and becomes INCONCLUSIVE;
+// a FAIL with the same gap stays a FAIL.
+#[test]
+fn untraceable_fastener_pass_is_inconclusive_and_fail_stays_fail() {
+    let missing = std::env::temp_dir().join(format!(
+        "scad-fasteners-missing-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    let spec = Path::new("fasteners.json");
+    let mut records = Vec::new();
+    let pass = sampled_record(
+        "fasteners s1".into(),
+        true,
+        std::slice::from_ref(&missing),
+        spec,
+    );
+    let message = scad_core::record::push(&pass, &mut records).unwrap_err();
+    assert!(message.starts_with("INCONCLUSIVE: fasteners:"), "{message}");
+    assert!(records.is_empty());
+    let fail = sampled_record("fasteners s1".into(), false, &[missing], spec);
+    assert_eq!(scad_core::record::push(&fail, &mut records), Ok(()));
+}
