@@ -139,6 +139,10 @@ fn sensitivity_records_measure_all_quantities_on_pass_and_fail() {
     assert_eq!(doc["verdict"], "PASS");
     let record = &doc["records"][0];
     assert_eq!(record["verdict"], "PASS");
+    assert!(
+        record.get("parametric").is_none(),
+        "a PASS carries no fix diagnostic: {record:#}"
+    );
     let quantities = &record["resolve"]["measured"]["quantities"];
     assert_eq!(quantities["x"]["change"].as_f64(), Some(2.0));
     assert!(

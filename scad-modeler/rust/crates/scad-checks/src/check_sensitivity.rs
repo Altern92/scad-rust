@@ -227,9 +227,10 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     }
 }
 
-/// The FAIL record for a parameter the part ignores, with its parametric diagnostic: the part
-/// itself plus the parts beside it that use the parameter (dependencies::affected). No allowed
-/// range: re-rendering only shows that the geometry does not follow the parameter.
+/// The measured record for one SENSITIVE_TO parameter: before/after re-render quantities always;
+/// on FAIL (the part ignores the parameter) also the parametric diagnostic naming the part and
+/// the parts beside it that use the parameter (dependencies::affected), like check_fits a PASS
+/// carries no diagnostic. No allowed range: re-rendering only shows whether the geometry follows.
 struct SensitivityRecordInput<'a> {
     scad: &'a Path,
     stl: &'a Path,
@@ -283,7 +284,7 @@ fn sensitivity_record(input: SensitivityRecordInput<'_>) -> Record {
         repaired: false,
     }];
     record.derived_from.solver = Some("OpenSCAD re-render at value x1.5".into());
-    record.parametric = Some(Parametric {
+    record.parametric = unchanged.then(|| Parametric {
         parameter: name.to_owned(),
         value: Some(value),
         allowed: None,
