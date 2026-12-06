@@ -2359,6 +2359,94 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
             )]);
         }
     };
+    // Declaration-only budget checks precede every OpenSCAD process, including --version.
+    let all = target.is_none();
+    let parts = files(&project.join("parts"), "scad");
+    let chosen = if let Some(target) = target {
+        if target.extension().is_some_and(|ext| ext == "scad") {
+            vec![project.join(target)]
+        } else {
+            let mut filename = target.as_os_str().to_os_string();
+            filename.push(".scad");
+            vec![project.join("parts").join(filename)]
+        }
+    } else {
+        full_render_sources(&project, &parts)
+    };
+    let budget_path = project.join("budget.json");
+    let budget: crate::budget::Budget = if budget_path.exists() {
+        match fs::read(&budget_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        {
+            Some(value) => match crate::budget::Budget::from_value(&value) {
+                Ok(budget) => budget,
+                Err(reason) => {
+                    return Outcome::new(Verdict::Usage("invalid budget.json".into()), Vec::new())
+                        .with_stderr(vec![format!("ERROR: invalid budget.json: {reason}")]);
+                }
+            },
+            None => {
+                return Outcome::new(Verdict::Usage("invalid budget.json".into()), Vec::new())
+                    .with_stderr(vec![
+                        "ERROR: invalid budget.json: could not parse JSON".into(),
+                    ]);
+            }
+        }
+    } else {
+        crate::budget::Budget::default()
+    };
+    let json_files = [
+        "joints.json",
+        "behavior.json",
+        "attachments.json",
+        "scad_tests.json",
+        "acceptance.json",
+        "budget.json",
+    ];
+    let json_depth = json_files
+        .iter()
+        .filter_map(|name| fs::read(project.join(name)).ok())
+        .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .map(|value| crate::budget::max_depth(&value, 0))
+        .max()
+        .unwrap_or(0);
+    let motion_count = fs::read(project.join("joints.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .map(|value| crate::budget::motion_samples(&value))
+        .unwrap_or(0);
+    let early_limit = if chosen.len() > budget.parts {
+        Some(("parts", budget.parts, chosen.len()))
+    } else if json_depth > budget.json_nesting_depth {
+        Some(("json_nesting_depth", budget.json_nesting_depth, json_depth))
+    } else if motion_count > budget.motion_samples {
+        Some(("motion_samples", budget.motion_samples, motion_count))
+    } else {
+        None
+    };
+    if let Some((name, limit, measured)) = early_limit {
+        let detail = format!("{name} limit {limit} exceeded: measured count {measured}");
+        let mut outcome = Outcome::new(
+            Verdict::Degraded("inconclusive".into()),
+            vec![
+                "CHECK_RESULT budget=INCONCLUSIVE".into(),
+                format!("  -> {detail}"),
+            ],
+        );
+        let mut record = scad_core::record::Record::new(
+            "validate budget",
+            "budget",
+            env!("CARGO_PKG_VERSION"),
+            scad_core::record::Judged::Inconclusive,
+            scad_core::record::EvidenceClass::Estimated,
+        );
+        record.assumptions.push(detail);
+        let mut records = Vec::new();
+        let _ = scad_core::record::push(&record, &mut records);
+        outcome.json = Some(json!({"records": records}));
+        return outcome;
+    }
     let openscad = crate::process::openscad().into_os_string();
     let mut gate = env_gate::run(&project, Some(openscad.clone()), env_gate::Mode::Check);
     if gate.verdict != Verdict::Pass {
@@ -2406,7 +2494,6 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
             )]);
         }
     };
-    let all = target.is_none();
     let mode = target.map_or_else(
         || "--all".into(),
         |target| target.to_string_lossy().into_owned(),
@@ -2446,18 +2533,121 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         announced: vec![("env".into(), Status::Pass, Vec::new())],
         openscad_version,
     };
-    let parts = files(&project.join("parts"), "scad");
-    let chosen = if let Some(target) = target {
-        if target.extension().is_some_and(|ext| ext == "scad") {
-            vec![project.join(target)]
-        } else {
-            let mut filename = target.as_os_str().to_os_string();
-            filename.push(".scad");
-            vec![project.join("parts").join(filename)]
+    // The declaration-only checks above already ran before OpenSCAD was started.
+    let mut budget_problem = None;
+    let mut budget_unavailable = None;
+    let mut csg_max_depth = 0usize;
+    let mut csg_boolean_count = 0usize;
+    for source in &chosen {
+        let name = source.file_name().unwrap_or_default().to_string_lossy();
+        let exported = Scratch::new()
+            .map_err(|e| e.to_string())
+            .and_then(|scratch| {
+                let csg = scratch.join(format!("{name}.csg"));
+                scratch
+                    .export_csg(source, &csg, crate::process::render_timeout())
+                    .map_err(|error| match error {
+                        crate::scad_render::RenderError::Io(e) => e.to_string(),
+                        crate::scad_render::RenderError::TimedOut => {
+                            crate::process::timeout_message()
+                        }
+                        crate::scad_render::RenderError::Failed(e) => e,
+                    })?;
+                let text = fs::read_to_string(&csg).map_err(|e| e.to_string())?;
+                crate::budget::csg_stats(&text).map_err(|e| e.to_string())
+            });
+        let (depth, bools) = match exported {
+            Ok(stats) => stats,
+            Err(error) => {
+                budget_unavailable
+                    .get_or_insert_with(|| format!("CSG export for {name} unavailable: {error}"));
+                continue;
+            }
+        };
+        csg_max_depth = csg_max_depth.max(depth);
+        csg_boolean_count = csg_boolean_count.saturating_add(bools);
+        if depth > budget.csg_nesting_depth {
+            budget_problem.get_or_insert_with(|| {
+                format!(
+                    "csg_nesting_depth limit {} exceeded: measured count {} in {name}",
+                    budget.csg_nesting_depth, depth
+                )
+            });
         }
-    } else {
-        full_render_sources(&project, &parts)
-    };
+        if bools > budget.boolean_operations {
+            budget_problem.get_or_insert_with(|| {
+                format!(
+                    "boolean_operations limit {} exceeded: measured count {} in {name}",
+                    budget.boolean_operations, bools
+                )
+            });
+        }
+    }
+    if budget_problem.is_none() {
+        budget_problem = budget_unavailable;
+    }
+    let csg_unavailable = budget_problem
+        .as_deref()
+        .is_some_and(|detail| detail.starts_with("CSG export for "));
+    if let Some(detail) = budget_problem {
+        // A measured CSG limit breach takes precedence over unavailable exports from
+        // other parts; either result stops before rendering.
+        if detail.starts_with("CSG export for ") {
+            let mut record = scad_core::record::Record::new(
+                "validate budget",
+                "budget",
+                env!("CARGO_PKG_VERSION"),
+                scad_core::record::Judged::Inconclusive,
+                scad_core::record::EvidenceClass::Estimated,
+            );
+            record.assumptions.push(detail.clone());
+            let _ = scad_core::record::push(&record, &mut run.pending_records);
+            run.announce("budget", Status::Inconclusive, &detail);
+        } else {
+            let msg = detail.clone();
+            let mut outcome = Outcome::new(
+                Verdict::Degraded("inconclusive".into()),
+                vec![
+                    "CHECK_RESULT budget=INCONCLUSIVE".into(),
+                    format!("  -> {msg}"),
+                ],
+            );
+            let record = scad_core::record::Record::new(
+                "validate budget",
+                "budget",
+                env!("CARGO_PKG_VERSION"),
+                scad_core::record::Judged::Inconclusive,
+                scad_core::record::EvidenceClass::Estimated,
+            );
+            let mut record = record;
+            record.assumptions.push(detail.clone());
+            let mut records = Vec::new();
+            let _ = scad_core::record::push(&record, &mut records);
+            outcome.json = Some(json!({"records": records}));
+            return outcome;
+        }
+    }
+    if !csg_unavailable {
+        let mut budget_record = scad_core::record::Record::new(
+            "validate budget",
+            "budget",
+            env!("CARGO_PKG_VERSION"),
+            scad_core::record::Judged::Pass,
+            scad_core::record::EvidenceClass::Estimated,
+        );
+        budget_record.assumptions.push(format!(
+        "OpenSCAD evaluated CSG counts: maximum nesting depth {csg_max_depth}; boolean operations {csg_boolean_count}; selected parts {}",
+        chosen.len()
+    ));
+        let mut budget_records = Vec::new();
+        let _ = scad_core::record::push(&budget_record, &mut budget_records);
+        run.pending_records.extend(budget_records);
+        run.announce(
+            "budget",
+            Status::Pass,
+            "complexity is within configured limits",
+        );
+    }
     let sources = if all {
         full_source_snapshot(&project, &chosen)
     } else {
@@ -2571,6 +2761,55 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
             printable += usize::from(!assembly);
             stls.extend(mesh);
         }
+    }
+    let triangle_count = stls
+        .iter()
+        .map(|path| crate::budget::stl_triangles(path))
+        .sum::<usize>();
+    if triangle_count > budget.stl_triangles {
+        let detail = format!(
+            "stl_triangles limit {} exceeded: measured count {}",
+            budget.stl_triangles, triangle_count
+        );
+        let mut outcome = Outcome::new(
+            Verdict::Degraded("inconclusive".into()),
+            vec![
+                "CHECK_RESULT budget=INCONCLUSIVE".into(),
+                format!("  -> {detail}"),
+            ],
+        );
+        let mut record = scad_core::record::Record::new(
+            "validate budget",
+            "budget",
+            env!("CARGO_PKG_VERSION"),
+            scad_core::record::Judged::Inconclusive,
+            scad_core::record::EvidenceClass::Measured,
+        );
+        record.measured = Some(scad_core::record::Measured {
+            value: triangle_count as f64,
+            unit: "triangles".into(),
+            uncertainty: None,
+            limit: budget.stl_triangles as f64,
+            sense: scad_core::record::Sense::AtMost,
+        });
+        record.derived_from.geometry = stls
+            .iter()
+            .filter_map(|path| {
+                hash(path).map(|sha256| scad_core::record::Geometry {
+                    path: path
+                        .strip_prefix(&project)
+                        .unwrap_or(path)
+                        .display()
+                        .to_string(),
+                    sha256: Some(sha256),
+                    repaired: false,
+                })
+            })
+            .collect();
+        let mut records = Vec::new();
+        let _ = scad_core::record::push(&record, &mut records);
+        outcome.json = Some(json!({"records": records}));
+        return outcome;
     }
     run.announce("step", step_status, "");
     run.step_unavailable = step_status > Status::Pass;
