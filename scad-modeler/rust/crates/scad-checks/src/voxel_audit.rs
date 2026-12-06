@@ -27,9 +27,8 @@ fn record(path: &Path, pitch: f64, enclosed_volume: f64) -> Record {
         sha256: crate::validate::hash(path),
         repaired: false,
     });
-    record.derived_from.solver = Some(
-        "scad-mesh exact separable Euclidean distance transform and winding classification".into(),
-    );
+    record.derived_from.solver =
+        Some("scad-mesh scanline winding classification and axis-run gap sampling".into());
     let uncertainty = pitch.powi(3);
     record.measured = Some(Measured {
         value: enclosed_volume.max(0.0),

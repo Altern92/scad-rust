@@ -104,6 +104,153 @@ fn component(
     }
 }
 
+fn projected_triangle_contains(triangle: [Point; 3], y: f64, z: f64) -> Result<bool, ()> {
+    use robust::Coord;
+    let [a, b, c] = triangle;
+    let point = Coord { x: y, y: z };
+    let project = |p: Point| Coord { x: p[1], y: p[2] };
+    let (a2, b2, c2) = (project(a), project(b), project(c));
+    let signs = [
+        robust::orient2d(a2, b2, point),
+        robust::orient2d(b2, c2, point),
+        robust::orient2d(c2, a2, point),
+    ];
+    if signs.contains(&0.0) {
+        return Err(());
+    }
+    Ok(signs.iter().all(|s| *s > 0.0) || signs.iter().all(|s| *s < 0.0))
+}
+
+/// Classify the volume by casting one x-directed scanline through each y-z grid column.
+#[allow(clippy::cast_possible_truncation, clippy::chunks_exact_to_as_chunks)]
+fn scanline_grid(
+    mesh: &Mesh,
+    containment: &Containment,
+    dims: [usize; 3],
+    low: Point,
+    pitch: f64,
+) -> Vec<bool> {
+    let [nx, ny, nz] = dims;
+    let mut columns = vec![Vec::<usize>::new(); ny * nz];
+    for (face_index, face) in mesh.faces.iter().enumerate() {
+        let triangle = face.map(|index| mesh.vertices[index as usize]);
+        let min_y = triangle.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+        let max_y = triangle
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let min_z = triangle.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
+        let max_z = triangle
+            .iter()
+            .map(|p| p[2])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let index_range = |min: f64, max: f64, axis: usize, len: usize| {
+            let first = ((min - low[axis]) / pitch - 0.5).ceil().max(0.0) as usize;
+            let last = ((max - low[axis]) / pitch - 0.5)
+                .floor()
+                .min((len - 1) as f64) as usize;
+            (first <= last).then_some(first..=last)
+        };
+        if let (Some(ys), Some(zs)) = (
+            index_range(min_y, max_y, 1, ny),
+            index_range(min_z, max_z, 2, nz),
+        ) {
+            for z in zs.clone() {
+                for y in ys.clone() {
+                    columns[z * ny + y].push(face_index);
+                }
+            }
+        }
+    }
+
+    let mut solid = vec![false; nx * ny * nz];
+    for z in 0..nz {
+        let pz = low[2] + (z as f64 + 0.5) * pitch;
+        for y in 0..ny {
+            let py = low[1] + (y as f64 + 0.5) * pitch;
+            let candidates = &columns[z * ny + y];
+            let mut hits = Vec::new();
+            let mut fallback = false;
+            for &face_index in candidates {
+                let triangle = mesh.faces[face_index].map(|index| mesh.vertices[index as usize]);
+                let [a, b, c] = triangle;
+                let projected_area = robust::orient2d(
+                    robust::Coord { x: a[1], y: a[2] },
+                    robust::Coord { x: b[1], y: b[2] },
+                    robust::Coord { x: c[1], y: c[2] },
+                );
+                if projected_area == 0.0 {
+                    continue;
+                }
+                match projected_triangle_contains(triangle, py, pz) {
+                    Err(()) => {
+                        fallback = true;
+                        break;
+                    }
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                }
+                let u = [b[1] - a[1], b[2] - a[2]];
+                let v = [c[1] - a[1], c[2] - a[2]];
+                let det = u[0] * v[1] - u[1] * v[0];
+                if det == 0.0 {
+                    continue;
+                }
+                let normal = [
+                    det,
+                    (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
+                    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]),
+                ];
+                let x = a[0] - (normal[1] * (py - a[1]) + normal[2] * (pz - a[2])) / normal[0];
+                if x.is_finite() {
+                    hits.push(x);
+                }
+            }
+            hits.sort_by(f64::total_cmp);
+            if hits.len() % 2 != 0 {
+                fallback = true;
+            }
+            if fallback {
+                for x in 0..nx {
+                    let index = (z * ny + y) * nx + x;
+                    let point = [low[0] + (x as f64 + 0.5) * pitch, py, pz];
+                    solid[index] = containment.classify(point) != PointClassification::Outside;
+                }
+                continue;
+            }
+            for pair in hits.chunks_exact(2) {
+                for x in 0..nx {
+                    let px = low[0] + (x as f64 + 0.5) * pitch;
+                    if px >= pair[0] && px <= pair[1] {
+                        solid[(z * ny + y) * nx + x] = true;
+                    }
+                }
+            }
+        }
+    }
+    solid
+}
+
+#[cfg(test)]
+fn classify_grid(containment: &Containment, dims: [usize; 3], low: Point, pitch: f64) -> Vec<bool> {
+    let [nx, ny, nz] = dims;
+    let mut solid = vec![false; nx * ny * nz];
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let point = [
+                    low[0] + (x as f64 + 0.5) * pitch,
+                    low[1] + (y as f64 + 0.5) * pitch,
+                    low[2] + (z as f64 + 0.5) * pitch,
+                ];
+                solid[(z * ny + y) * nx + x] =
+                    containment.classify(point) != PointClassification::Outside;
+            }
+        }
+    }
+    solid
+}
+
 /// Sample a closed mesh on a cubic grid and find enclosed voids and narrow gaps.
 pub fn voxel_audit(mesh: &Mesh, pitch: f64) -> Result<VoxelAudit, String> {
     voxel_audit_with_min_gap(mesh, pitch, 0.4)
@@ -150,21 +297,8 @@ pub fn voxel_audit_with_min_gap(
     }
     let low = [xmin - pitch, ymin - pitch, zmin - pitch];
     let containment = Containment::new(mesh).ok_or_else(|| "mesh is not closed".to_owned())?;
-    let mut solid = vec![false; count];
+    let solid = scanline_grid(mesh, &containment, dims, low, pitch);
     let [nx, ny, nz] = dims;
-    for z in 0..nz {
-        for y in 0..ny {
-            for x in 0..nx {
-                let i = (z * ny + y) * nx + x;
-                let p = [
-                    low[0] + (x as f64 + 0.5) * pitch,
-                    low[1] + (y as f64 + 0.5) * pitch,
-                    low[2] + (z as f64 + 0.5) * pitch,
-                ];
-                solid[i] = containment.classify(p) != PointClassification::Outside;
-            }
-        }
-    }
     let mut reachable = vec![false; count];
     let mut queue = VecDeque::new();
     for z in 0..nz {
@@ -266,13 +400,19 @@ pub fn voxel_audit_with_min_gap(
                 }
             }
             let mean = part.iter().map(|&j| widths[j]).sum::<f64>() / part.len() as f64;
-            gaps.push(component(
+            let gap = component(
                 &part,
                 dims,
                 low,
                 pitch,
-                Some([mean - pitch, mean + pitch]),
-            ));
+                Some([(mean - pitch).max(0.0), mean + pitch]),
+            );
+            let mut extents =
+                std::array::from_fn::<_, 3, _>(|axis| gap.bounds[1][axis] - gap.bounds[0][axis]);
+            extents.sort_by(f64::total_cmp);
+            if extents[1] + pitch * 1e-9 >= 2.0 * min_gap {
+                gaps.push(gap);
+            }
         }
     }
     Ok(VoxelAudit {
@@ -392,7 +532,10 @@ mod tests {
         let fine = voxel_audit_with_min_gap(&bridged_blocks(1), 0.05, 0.4).unwrap();
         assert_eq!(fine.gaps.len(), 1, "{fine:?}");
         let [lo, hi] = fine.gaps[0].width.unwrap();
-        assert!(lo <= 0.2 && hi >= 0.2 && hi - lo <= 0.1 + 1e-9, "{lo} {hi}");
+        assert!(
+            (lo - 0.15).abs() < 1e-9 && (hi - 0.25).abs() < 1e-9,
+            "{lo} {hi}"
+        );
     }
 
     #[test]
@@ -414,6 +557,43 @@ mod tests {
             "{} vs {expected}",
             result.cavities[0].volume
         );
+    }
+
+    #[test]
+    fn scanline_matches_classifier_on_spherical_cavity_mesh() {
+        let mesh = voxel_surface([20; 3], 0.5, |[x, y, z]| {
+            let p = [x as f64 + 0.25, y as f64 + 0.25, z as f64 + 0.25];
+            p.iter().map(|v| (v - 5.0).powi(2)).sum::<f64>() >= 9.0
+        });
+        let containment = Containment::new(&mesh).unwrap();
+        let dims = [22; 3];
+        let low = [-0.5; 3];
+        assert_eq!(
+            scanline_grid(&mesh, &containment, dims, low, 0.5),
+            classify_grid(&containment, dims, low, 0.5)
+        );
+    }
+
+    #[test]
+    fn scanline_falls_back_for_columns_through_cube_vertices() {
+        let mesh = voxel_surface([4; 3], 1.0, |_| true);
+        let containment = Containment::new(&mesh).unwrap();
+        let dims = [6; 3];
+        let low = [-0.5; 3];
+        assert_eq!(
+            scanline_grid(&mesh, &containment, dims, low, 1.0),
+            classify_grid(&containment, dims, low, 1.0)
+        );
+    }
+
+    #[test]
+    fn v_groove_apex_is_not_reported_as_a_narrow_gap() {
+        let mesh = voxel_surface([20, 20, 8], 1.0, |[x, y, _]| {
+            let groove_floor = 10 + x.abs_diff(10);
+            y < groove_floor
+        });
+        let result = voxel_audit_with_min_gap(&mesh, 1.0, 1.5).unwrap();
+        assert!(result.gaps.is_empty(), "{result:?}");
     }
 
     #[test]

@@ -123,6 +123,12 @@ fn voxel_audit_cli_emits_sampled_record_and_optional_data() {
     assert!(document["data"]["voxel_audit"].is_array());
     assert_eq!(document["records"][0]["evidence_class"], "SAMPLED");
     assert_eq!(document["records"][0]["verdict"], "ADVISORY");
+    assert!(
+        document["records"][0]["derived_from"]["solver"]
+            .as_str()
+            .unwrap()
+            .contains("scanline")
+    );
     assert!(document["records"][0]["measured"]["uncertainty"].is_object());
     let schema: serde_json::Value =
         serde_json::from_str(include_str!("../../../../schema/result.schema.json")).unwrap();
