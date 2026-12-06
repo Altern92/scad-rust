@@ -590,7 +590,17 @@ fn scenarios(project: &Path) -> Result<(Vec<Value>, Vec<String>, usize), String>
             let mut all_pass = true;
             for (_, name, source) in named {
                 if source == "motion" {
-                    all_pass = false;
+                    let status = receipt
+                        .as_ref()
+                        .and_then(|r| r["checks"]["mechanics"]["status"].as_str());
+                    match status {
+                        Some("FAIL") => {
+                            found = true;
+                            failed = true;
+                        }
+                        Some("PASS") => found = true,
+                        _ => all_pass = false,
+                    }
                     continue;
                 }
                 let check = if source == "loads.json" {
@@ -609,12 +619,17 @@ fn scenarios(project: &Path) -> Result<(Vec<Value>, Vec<String>, usize), String>
                         "PASS" => {}
                         _ => all_pass = false,
                     }
-                    if source == "loads.json"
-                        && let (Some(stress), Some(allow)) = (
-                            record["measured"]["value"].as_f64(),
-                            record["measured"]["limit"].as_f64().filter(|v| *v > 0.0),
-                        )
-                    {
+                    if source == "loads.json" {
+                        let Some((stress, allow)) = record["measured"]
+                            .as_object()
+                            .and_then(|m| {
+                                Some((m.get("value")?.as_f64()?, m.get("limit")?.as_f64()?))
+                            })
+                            .filter(|(_, allow)| *allow > 0.0)
+                        else {
+                            all_pass = false;
+                            continue;
+                        };
                         let ratio = stress / allow;
                         if utilisation.as_ref().is_none_or(|(best, _)| ratio > *best) {
                             utilisation = Some((ratio, name.clone()));
