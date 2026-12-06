@@ -1289,3 +1289,39 @@ fn composed_speed_bound_covers_measured_vertex_speed_for_nested_revolutes() {
         "bound {bound} < measured {measured}"
     );
 }
+
+#[test]
+fn declared_resting_contact_sliding_in_plane_falls_back_to_sampling_not_inconclusive() {
+    // pipeline_bench control ctl_motion_hinge: a lid resting on a plate turns about the plate normal; the distance is
+    // zero throughout, so conservative advancement can never certify an interval (v1.3.0 Full CI false alarm).
+    let dir = std::env::temp_dir().join(format!(
+        "scad-motion-resting-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let base = dir.join("base.stl");
+    let cover = dir.join("cover.stl");
+    let joints = dir.join("joints.json");
+    scad_mesh::write_stl(
+        &mut fs::File::create(&base).unwrap(),
+        &cube([0.0, 0.0, 0.0], [40.0, 20.0, 5.0]),
+    )
+    .unwrap();
+    scad_mesh::write_stl(
+        &mut fs::File::create(&cover).unwrap(),
+        &cube([0.0, 0.0, 5.0], [40.0, 20.0, 7.0]),
+    )
+    .unwrap();
+    let declared = r#"{"static":["base"],"contacts":[{"pair":["base","cover"],"joint_type":"resting","expected_interference_mm":[0.0,0.05]}],"motion":[{"id":"swing","range_deg":[0,90],"step_deg":15,"drivers":[{"part":"cover","type":"revolute","axis":[0,0,1],"origin":[20,10,0]}]}]}"#;
+    fs::write(&joints, declared).unwrap();
+    let outcome = run(&joints, &[base.clone(), cover.clone()], None, None);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(text.contains("declared contact"), "{text}");
+    assert!(text.contains("sampled, not continuous"), "{text}");
+    // negative: the same motion without the declared contact is a collision, never PASS
+    fs::write(&joints, declared.replace(r#"{"pair":["base","cover"],"joint_type":"resting","expected_interference_mm":[0.0,0.05]}"#, "")).unwrap();
+    let outcome = run(&joints, &[base, cover], None, None);
+    assert_ne!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    let _ = fs::remove_dir_all(dir);
+}
