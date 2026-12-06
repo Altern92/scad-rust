@@ -6,7 +6,7 @@ FROM ubuntu:24.04 AS runtime
 ARG OPENSCAD_ASSET=OpenSCAD-2026.06.04-x86_64.AppImage
 ARG OPENSCAD_SHA256=898fb86e7dd39d7743a91ac24fc562aaf9c3a72ba1cc1cb7dc0db763658c8c12
 ARG BOSL2_REF=8bf2408c2a5f5e10abfac93f9fb00d01739618ca
-ARG GMSH_VERSION=4.11.1+ds2-3build2
+ARG GMSH_VERSION=4.12.1+ds1-1.1build2
 
 ENV DEBIAN_FRONTEND=noninteractive
 # OpenSCAD's runtime libraries: the headless rendering list ci-fast.yml installs (libfuse2t64 not
