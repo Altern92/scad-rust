@@ -455,6 +455,32 @@ mod tests {
     }
 
     #[test]
+    fn missing_geometry_hash_does_not_hide_a_fail_record() {
+        let mut r = Record::new("k", "fits", "1", Judged::Fail, EvidenceClass::Measured);
+        r.derived_from.geometry = vec![geometry(None, false)];
+        let value = r.to_value().unwrap_or_default();
+        assert_eq!(value["verdict"], "FAIL");
+        assert!(value["derived_from"]["geometry"][0]["sha256"].is_null());
+    }
+
+    #[test]
+    fn missing_geometry_hash_is_retained_on_an_inconclusive_record() {
+        let mut r = Record::new(
+            "k",
+            "fits",
+            "1",
+            Judged::Inconclusive,
+            EvidenceClass::Measured,
+        );
+        r.derived_from.geometry = vec![geometry(None, false)];
+        let mut records = Vec::new();
+        assert_eq!(push(&r, &mut records), Ok(()));
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["verdict"], "INCONCLUSIVE");
+        assert!(records[0]["derived_from"]["geometry"][0]["sha256"].is_null());
+    }
+
+    #[test]
     fn repaired_geometry_turns_pass_into_inconclusive_only() {
         let mut r = Record::new("k", "fits", "1", Judged::Pass, EvidenceClass::Measured);
         r.derived_from.geometry = vec![geometry(Some(SHA), true)];

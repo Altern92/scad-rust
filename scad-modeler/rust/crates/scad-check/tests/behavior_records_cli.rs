@@ -1,0 +1,204 @@
+//! Behavior records are exercised through the checker CLI using positioned mesh inputs.
+
+#![allow(clippy::panic, clippy::unwrap_used)]
+
+use serde_json::Value;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new(label: &str) -> Self {
+        let path = env::temp_dir().join(format!(
+            "scad-behavior-records-{label}-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        fs::create_dir_all(path.join("parts")).unwrap();
+        fs::create_dir_all(path.join("build/positioned")).unwrap();
+        Self(path)
+    }
+
+    fn write_cube(&self, name: &str, offset_x: f32) -> PathBuf {
+        fs::write(self.0.join(format!("parts/{name}.scad")), "cube(1);").unwrap();
+        let path = self.0.join(format!("build/positioned/{name}.stl"));
+        write_cube_stl(&path, offset_x);
+        path
+    }
+
+    fn behavior(&self, text: &str) {
+        fs::write(self.0.join("behavior.json"), text).unwrap();
+    }
+
+    fn run(&self) -> (Output, Value) {
+        let result_path = self.0.join("result.json");
+        let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args(["check-behavior", "--project-dir"])
+            .arg(&self.0)
+            .args(["--result-json"])
+            .arg(&result_path)
+            .env_remove("OPENSCAD")
+            .output()
+            .unwrap();
+        let json = fs::read(&result_path)
+            .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+            .unwrap_or_else(|_| Value::Null);
+        (output, json)
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_cube_stl(path: &Path, offset_x: f32) {
+    let vertices = [
+        [offset_x, 0.0, 0.0],
+        [offset_x + 1.0, 0.0, 0.0],
+        [offset_x + 1.0, 1.0, 0.0],
+        [offset_x, 1.0, 0.0],
+        [offset_x, 0.0, 1.0],
+        [offset_x + 1.0, 0.0, 1.0],
+        [offset_x + 1.0, 1.0, 1.0],
+        [offset_x, 1.0, 1.0],
+    ];
+    let faces = [
+        [0, 2, 1],
+        [0, 3, 2], // bottom
+        [4, 5, 6],
+        [4, 6, 7], // top
+        [0, 1, 5],
+        [0, 5, 4], // front
+        [1, 2, 6],
+        [1, 6, 5], // right
+        [2, 3, 7],
+        [2, 7, 6], // back
+        [3, 0, 4],
+        [3, 4, 7], // left
+    ];
+    let mut bytes = vec![0_u8; 80];
+    bytes.extend(u32::try_from(faces.len()).unwrap().to_le_bytes());
+    for face in faces {
+        bytes.extend([0_u8; 12]);
+        for index in face {
+            for coordinate in vertices[index] {
+                bytes.extend(coordinate.to_le_bytes());
+            }
+        }
+        bytes.extend([0_u8; 2]);
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+fn record_for<'a>(result: &'a Value, gate: &str) -> &'a Value {
+    result["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == format!("behavior {gate}"))
+        .unwrap_or_else(|| panic!("missing behavior {gate} record: {result}"))
+}
+
+#[test]
+fn passing_judged_behavior_gates_emit_sampled_records_with_mesh_hashes() {
+    let project = Project::new("pass");
+    project.write_cube("a", 0.0);
+    project.behavior(r#"{"bodies":{"a":{"render":[{"PART":"a"}]}},"joints":[]}"#);
+
+    let (output, result) = project.run();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    for gate in ["holds", "moves"] {
+        let record = record_for(&result, gate);
+        assert_eq!(record["verdict"], "PASS");
+        assert_eq!(record["evidence_class"], "SAMPLED");
+        assert_eq!(record["measured"]["value"], 0.0);
+        assert!(
+            record["derived_from"]["geometry"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|geometry| {
+                    let Some(path) = geometry["path"].as_str() else {
+                        return false;
+                    };
+                    let evidence = project.0.join(path);
+                    path.starts_with("build/behavior/evidence/")
+                        && evidence.is_file()
+                        && geometry["sha256"]
+                            .as_str()
+                            .is_some_and(|hash| hash.len() == 64)
+                })
+        );
+    }
+    assert_eq!(result["records"].as_array().unwrap().len(), 2);
+    assert!(
+        result["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|record| { record["id"] != "behavior stands" })
+    );
+}
+
+#[test]
+fn overlapping_declared_clearance_pair_emits_fail_record_with_failure_count() {
+    let project = Project::new("overlap");
+    project.write_cube("a", 0.0);
+    project.write_cube("b", 0.5);
+    project.behavior(
+        r#"{"bodies":{"a":{"render":[{"PART":"a"}]},"b":{"render":[{"PART":"b"}]}},"joints":[],"clearance":{"pairs":[{"a":"a","b":"b","min":0.1}]}}"#,
+    );
+
+    let (output, result) = project.run();
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let record = record_for(&result, "moves");
+    assert_eq!(record["verdict"], "FAIL");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let fail_count = stdout
+        .lines()
+        .filter(|line| line.starts_with("FAIL moves:"))
+        .count();
+    assert!(fail_count > 0, "{stdout}");
+    assert_eq!(record["measured"]["value"], fail_count as f64);
+}
+
+#[test]
+fn missing_ground_declaration_does_not_emit_stands_record() {
+    let project = Project::new("no-ground");
+    project.write_cube("a", 0.0);
+    project.behavior(r#"{"bodies":{"a":{"render":[{"PART":"a"}]}},"joints":[]}"#);
+
+    let (output, result) = project.run();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        result["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|record| { record["id"] != "behavior stands" })
+    );
+    assert_eq!(result["records"].as_array().unwrap().len(), 2);
+    record_for(&result, "holds");
+    record_for(&result, "moves");
+}
