@@ -65,6 +65,7 @@ INCONCLUSIVE, never as PASS.
   regressions. Unlike a vision-model feedback loop (CADCodeVerify, Alrashedy et al. 2025), the feedback here is the
   deterministic checks, not images.
 - **Component library** — bearings, fasteners, motors with source and reliability tag (extends the fastener catalog).
+  Bearings and fasteners done in v1.3.0; motors moved to v1.4.
 
 ## v1.4 — physics with evidence
 

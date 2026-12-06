@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.3.0 — 2026-12-06
+
+Mechanisms and undeclared defects: motion is checked between samples, and the validator finds what was not declared.
+
+- **Continuous collision detection.** A benchmark first measured where sampled `motion-sweep` misses collisions
+  (CCD-0, #94); conservative advancement then covers linear motion and rotation about a fixed axis (CCD-1/2, #102),
+  coupled driven pairs (CCD-3, #114) and composed drivers per part (CCD-4, #118). An interval whose distance bound
+  cannot stay above the required gap is split or INCONCLUSIVE, never PASS.
+- **Kinematic graph.** Joints with degrees of freedom, Grübler mobility per grounded assembly (#101).
+- **Assembly.** Blocking matrix along ±x/±y/±z and declared directions from collision sweeps (#96); straight-line
+  insertion path per part (#113); hex-key/screwdriver envelope reaches each declared fastener, sized by the ISO 4762
+  key for the thread (#104, #105).
+- **Feature discovery and audit.** `discover-features` finds undeclared cylindrical holes and shafts (#107), bearing
+  seats, counterbores and rectangular pockets (#112); a stepped bore whose walls together span the part counts as
+  through, so real bearing seats over a shoulder are found (#123); a round bore floor is no longer a pocket (#125,
+  checked on rendered STL). `scad-check audit` compares candidates with declarations and lists missing checks as
+  unverified (#111). Threads and gears are not discovered yet.
+- **Voxel whole-part audit** for narrow gaps and enclosed cavities, with the voxel pitch as uncertainty (#119).
+- **Robust containment.** On-surface classification with exact `robust::orient3d`/`orient2d` on candidate triangles: a point on the surface is OnBoundary instead of whichever side the f64 winding sum gave (#103).
+- **Joint contact records.** validate writes MEASURED joint-contact records with intervals (#108).
+- **Render cache** resolves libraries the way OpenSCAD does; a part is uncacheable only when dynamic input is
+  reachable from it (#110), so BOSL2 projects can use the cache.
+- **`scad-check repair`.** From a failing fit it proposes a parameter change, re-renders, reruns the dependent checks
+  and accepts only if the FAIL is gone and nothing got worse; protected parameters and locked limits are never touched
+  (#121). A wrong declared gain is corrected by a secant through two renders. Gate measured on three validate-clean
+  projects (#124): 6/6 seeded fit FAILs fixed in ≤ 2 tries, 0 regressions, 9/9 negative cases refused, self-test
+  catches every proposal when validation is bypassed.
+- **Component library.** Bearings from a sourced table; bearing seats name matching bearings (#123). Fastener tables
+  (ISO 4762 key and head, DIN 934 and ISO 4032 nuts) come from Bossard data with source and status; a nut size missing
+  from the chosen table uses the other table, then 1.8·d, each with a warning (#126).
+- **For coding agents.** `AGENTS.md` and `examples/minimal_fit/`, a project `validate --all` accepts; a test shows
+  each rule is load-bearing (#127).
+- **Moved to v1.4:** skipping unchanged checks (incremental step 2), P65 Feature and Material types, motors in the
+  component library.
+
 ## 1.2.0 — 2026-12-06
 
 Stable output for agents and CI, and an isolated validator.
