@@ -7,6 +7,16 @@ The hidden global `--result-json <path>` option writes the command's structured 
 envelope to the given path. It is intentionally omitted from individual command help;
 the MCP server uses it to capture child results without parsing human-readable output.
 
+The result envelope follows the frozen `scad-modeler/schema/result.schema.json` contract.
+`schema_version` is `1.0`; the defined fields and their meanings are stable. Its required
+top-level fields are `schema_version`, `command`, `exit_code`, `verdict` and `records`.
+Command-specific fields such as `data` and `requirements` are optional. A minor schema
+version may add optional fields only. Removing or renaming a field, changing its meaning
+or type, making an optional field required, or tightening what existing valid files accept
+requires a major version. Readers accept unknown optional fields and retain a compatibility
+path for `0.1` receipts. `--result-json` does not change stdout: human-readable output,
+including `CHECK_RESULT` lines, stays unchanged.
+
 For `joints.json` contacts, optional `param` names the `params.scad` scalar that controls
 the fit. Optional `gain` is the declared linear change in clearance, in millimetres per
 unit of that parameter. `check-fits` reports the current parameter value, dependent parts,
