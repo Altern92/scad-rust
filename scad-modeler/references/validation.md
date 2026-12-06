@@ -502,6 +502,18 @@ Behavior checks attach Validation Record v2 entries for each judged gate (`holds
 finding measurement and interval, the behavior declaration as requirement source, and input
 geometry paths with SHA-256 digests. A missing geometry digest makes the record inconclusive.
 
+Each record uses the gate name as its ID and `behavior` as its check. `measured.value` is the
+computed number of distinct failing findings for that gate (zero for PASS), `unit` is `failing
+sampled findings`, and `limit` is zero with `sense: at_most`. `uncertainty` contains the observed
+count interval across the finite pose set and is marked `empirical`; this describes the sampled
+poses and does not claim a proven bound between them. The current `behavior.json` pose grid lists
+explicit values rather than a sampling step, so no continuous-motion step bound is inferred.
+`derived_from.geometry` lists every positioned input STL path and SHA-256, while
+`derived_from.requirement_source` identifies `behavior.json`. A PASS whose geometry hash is missing
+is emitted as INCONCLUSIVE with the missing digest retained as null; a FAIL remains FAIL even when
+its digest is missing. Gates skipped because their required declaration is absent do not produce
+records.
+
 Every declaration file says what SHOULD touch. INC-2026-11-18-01: a double-wishbone axle passed
 every gate while its arms floated, because the rod ends that join arm and upright (purchased)
 were never modelled. `behavior.json` (copy `templates/behavior.json`) lists every **body**: one or

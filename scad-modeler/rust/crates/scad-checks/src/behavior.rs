@@ -2,7 +2,7 @@
 //! clearance, ground support, stops, and joint mobility.
 use scad_core::model::Model;
 use scad_core::record::{
-    Bound, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense, Source,
+    Bound, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense, Source, judge,
 };
 use scad_core::{Outcome, Verdict, num};
 use scad_mesh::{
@@ -26,12 +26,66 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("geometry query", 5)],
+    extra: &[
+        ("geometry query", 5),
+        ("behavior-untraceable", 5),
+        ("positioned geometry unavailable", 5),
+    ],
 };
 const MAX_GAP: f64 = 1.0;
 const VOL_EPS: f64 = 0.01;
 const STOP_TOUCH: f64 = 0.05;
 const PIECE_MIN: f64 = 0.01;
+
+fn sampled_gate_record(
+    gate: &str,
+    value: f64,
+    unit: &str,
+    interval: Interval,
+    limit: f64,
+    geometry: Vec<Geometry>,
+    requirement_source: Option<Source>,
+) -> Record {
+    let verdict = judge(&interval, limit, Sense::AtMost);
+    let mut record = Record::new(
+        format!("behavior {gate}"),
+        "behavior",
+        env!("CARGO_PKG_VERSION"),
+        verdict,
+        EvidenceClass::Sampled,
+    );
+    record.assumptions.push(
+        "measurement is sampled over the finite declared pose set; no interpolation between poses is claimed".into(),
+    );
+    record.derived_from.solver = Some("scad-mesh behavior pose sampling".into());
+    record.derived_from.requirement_source = requirement_source;
+    record.derived_from.geometry = geometry;
+    record.measured = Some(Measured {
+        value,
+        unit: unit.into(),
+        uncertainty: Some(interval),
+        limit,
+        sense: Sense::AtMost,
+    });
+    if record.verdict == Judged::Inconclusive {
+        record.resolve = json!({
+            "reason": "sample interval straddles the declared limit",
+            "hint": "use a finer pose step or move the measured value farther inside the declared limit, then rerun validate"
+        });
+    }
+    if record.verdict == Judged::Pass
+        && (record.derived_from.geometry.is_empty()
+            || record
+                .derived_from
+                .geometry
+                .iter()
+                .any(|geometry| geometry.sha256.as_deref().is_none_or(str::is_empty)))
+    {
+        record.verdict = Judged::Inconclusive;
+        record.resolve = json!({"reason": "input STL sha256 unavailable", "hint": "restore readable positioned geometry and rerun validate"});
+    }
+    record
+}
 
 pub(crate) static SOURCE_TOKEN: LazyLock<regex::Regex> = LazyLock::new(|| {
     crate::static_regex(
@@ -1433,21 +1487,64 @@ fn run_inner(
     for pose in &poses {
         let ptxt = pose_text(pose);
         let mut meshes = BTreeMap::new();
-        let jobs = names
-            .iter()
-            .filter_map(|name| {
-                let spec = &bodies[name];
-                let is_static = spec.get("static").is_some_and(truth);
-                (!is_static || !static_cache.contains_key(name))
-                    .then(|| (name.clone(), spec.clone(), pose.clone(), is_static))
-            })
-            .collect::<Vec<_>>();
-        for (name, result) in render_pose_bodies(&renderer, jobs).map_err(|error| {
-            fail(vec![format!("FAIL render: a body did not render, nothing about it is known -- Hint: fix the OpenSCAD error below in the body's scad / render parameters in behavior.json:\n{error}"), "BEHAVIOR: render failure".into()])
-        })? {
-            let m = result.map_err(|error| {
+        let positioned_only = joints.is_empty() && poses_decl.is_none();
+        let rendered = if positioned_only {
+            names
+                .iter()
+                .map(|name| {
+                    let spec = &bodies[name];
+                    let part = arr(spec.get("render"))
+                        .iter()
+                        .map(|render| s(render, "PART").trim_matches('"'))
+                        .find(|part| !part.is_empty())
+                        .unwrap_or(name);
+                    let instance = model
+                        .instances
+                        .iter()
+                        .find(|instance| instance.id.0.eq_ignore_ascii_case(part));
+                    let result = instance
+                        .ok_or_else(|| format!("no positioned STL for body {name} (part {part})"))
+                        .and_then(|instance| {
+                            scad_mesh::load(&instance.stl)
+                                .map_err(|error| format!("{}: {error}", instance.stl.display()))
+                        });
+                    (name.clone(), result)
+                })
+                .collect()
+        } else {
+            let jobs = names
+                .iter()
+                .filter_map(|name| {
+                    let spec = &bodies[name];
+                    let is_static = spec.get("static").is_some_and(truth);
+                    (!is_static || !static_cache.contains_key(name))
+                        .then(|| (name.clone(), spec.clone(), pose.clone(), is_static))
+                })
+                .collect::<Vec<_>>();
+            render_pose_bodies(&renderer, jobs).map_err(|error| {
                 fail(vec![format!("FAIL render: a body did not render, nothing about it is known -- Hint: fix the OpenSCAD error below in the body's scad / render parameters in behavior.json:\n{error}"), "BEHAVIOR: render failure".into()])
-            })?;
+            })?
+        };
+        for (name, result) in rendered {
+            let m = match result {
+                Ok(mesh) => mesh,
+                Err(error) if positioned_only => {
+                    return Err(Outcome::new(
+                        Verdict::Inconclusive("positioned geometry unavailable".into()),
+                        vec![format!(
+                            "INCONCLUSIVE behavior: no validation record for body {name}: {error}"
+                        )],
+                    ));
+                }
+                Err(error) => {
+                    return Err(fail(vec![
+                        format!(
+                            "FAIL render: a body did not render, nothing about it is known -- Hint: fix the OpenSCAD error below in the body's scad / render parameters in behavior.json:\n{error}"
+                        ),
+                        "BEHAVIOR: render failure".into(),
+                    ]));
+                }
+            };
             let is_static = bodies[&name].get("static").is_some_and(truth);
             let body = Rc::new(BodyMesh::new(m));
             if is_static {
@@ -2222,6 +2319,7 @@ fn run_inner(
         }
     }
     let mut total = 0;
+    let mut judged_gates = Vec::new();
     for gate in ["holds", "moves", "stands", "kinematics"] {
         let list = fails.entry(gate).or_default();
         for (_, (_, msg, count)) in per_pose.iter().filter(|((g, _), _)| g == gate) {
@@ -2247,40 +2345,17 @@ fn run_inner(
         } else {
             "FAIL"
         };
+        if !state.starts_with("SKIP") {
+            judged_gates.push((gate, list.is_empty(), seen.len()));
+        }
         lines.push(format!("{}: {state}", gate.to_uppercase()));
     }
     lines.push(format!("BEHAVIOR: {pose_count} pose(s), {} bodies, {} joints, {} declared clearance pair(s), {total} failure(s)",names.len(),joints.len(),pair_clear.len()));
     let mut records = Vec::new();
-    for gate in ["holds", "moves", "stands", "kinematics"] {
-        let state = lines
-            .iter()
-            .find(|line| line.starts_with(&format!("{}: ", gate.to_uppercase())))
-            .map(String::as_str)
-            .unwrap_or("");
-        if state.contains("SKIP") {
-            continue;
-        }
-        let judged = if state.ends_with("PASS") {
-            Judged::Pass
-        } else {
-            Judged::Fail
-        };
-        let count = lines
-            .iter()
-            .filter(|line| line.starts_with(&format!("FAIL {gate}:")))
-            .count() as f64;
-        let mut record = Record::new(
-            format!("behavior {gate}"),
-            "behavior",
-            env!("CARGO_PKG_VERSION"),
-            judged,
-            EvidenceClass::Sampled,
-        );
-        record
-            .assumptions
-            .push(format!("finite pose sampling: {pose_count} sampled poses"));
-        record.derived_from.solver = Some("scad-mesh behavior pose sampling".into());
-        record.derived_from.requirement_source = fs::read(&bp).ok().map(|bytes| Source {
+    let mut untraceable = Vec::new();
+    for (gate, passed, failures) in judged_gates {
+        let count = failures as f64;
+        let requirement_source = fs::read(&bp).ok().map(|bytes| Source {
             name: bp
                 .strip_prefix(project)
                 .unwrap_or(&bp)
@@ -2288,7 +2363,7 @@ fn run_inner(
                 .to_string(),
             sha256: Some(format!("{:x}", Sha256::digest(bytes))),
         });
-        record.derived_from.geometry = model
+        let geometry = model
             .instances
             .iter()
             .map(|instance| Geometry {
@@ -2297,45 +2372,43 @@ fn run_inner(
                 repaired: false,
             })
             .collect();
-        record.measured = Some(Measured {
-            value: count,
-            unit: "failing sampled findings".into(),
-            uncertainty: Some(Interval {
-                lo: count,
-                hi: count,
-                bound: Bound::Empirical,
-                basis: format!("observed across {pose_count} sampled poses"),
-            }),
-            limit: 0.0,
-            sense: Sense::AtMost,
-        });
-        let missing_hash = record
-            .derived_from
-            .geometry
-            .iter()
-            .any(|g| g.sha256.is_none());
-        if missing_hash {
-            record.verdict = Judged::Inconclusive;
+        let interval = Interval {
+            lo: count,
+            hi: count,
+            bound: Bound::Empirical,
+            basis: format!("observed over {pose_count} sampled poses"),
+        };
+        let record = sampled_gate_record(
+            gate,
+            count,
+            "failing sampled findings",
+            interval,
+            0.0,
+            geometry,
+            requirement_source,
+        );
+        // A FAIL stays reportable when its input geometry hash is unavailable.
+        if record.verdict == Judged::Inconclusive {
+            let reason = if passed {
+                "the sampled result is not traceable to a geometry hash"
+            } else {
+                "the sampled interval straddles the declared limit"
+            };
+            untraceable.push(format!(
+                "INCONCLUSIVE: behavior: gate {gate}: {reason}; restore readable positioned geometry or refine the sample, then rerun validate"
+            ));
         }
-        let mut value = record.to_value().unwrap_or_else(|_| json!({
-            "id": record.id, "check": record.check, "checker_version": record.checker_version,
-            "verdict": "INCONCLUSIVE", "evidence_class": record.evidence_class.as_str(),
-            "severity": record.severity, "applicability": record.applicability,
-            "assumptions": record.assumptions, "formulas": record.formulas,
-            "measured": record.measured.as_ref().map(|m| json!({"value":m.value,"unit":m.unit,"uncertainty":m.uncertainty.as_ref().map(|u| json!({"lo":u.lo,"hi":u.hi,"bound":"empirical","basis":u.basis})),"limit":m.limit,"sense":"at_most"})),
-            "resolve": record.resolve,
-            "derived_from": {"geometry": record.derived_from.geometry.iter().map(|g| json!({"path":g.path,"sha256":g.sha256,"repaired":g.repaired})).collect::<Vec<_>>(), "solver":record.derived_from.solver, "requirement_source":record.derived_from.requirement_source.as_ref().map(|s| json!({"name":s.name,"sha256":s.sha256})), "material_source":null},
-            "environment": {"openscad":null,"libs_lock_sha256":null,"os":std::env::consts::OS,"arch":std::env::consts::ARCH}
-        }));
-        if missing_hash {
-            value["verdict"] = json!("INCONCLUSIVE");
+        if let Err(message) = scad_core::record::push(&record, &mut records) {
+            untraceable.push(message);
         }
-        records.push(value);
     }
     let verdict = if total > 0 {
         Verdict::Fail
-    } else {
+    } else if untraceable.is_empty() {
         Verdict::Pass
+    } else {
+        lines.extend(untraceable);
+        Verdict::Inconclusive("behavior-untraceable".to_owned())
     };
     Ok(Outcome {
         json: Some(json!({"records": records})),
@@ -2353,8 +2426,14 @@ pub fn run(
 
 #[cfg(test)]
 mod behavior_declaration_tests {
-    use super::{BodyMesh, EXIT_MAP, Renderer, checked_measurement, mesh_distance, read_behavior};
-    use scad_core::Verdict;
+    use super::{
+        BodyMesh, EXIT_MAP, Renderer, checked_measurement, mesh_distance, read_behavior,
+        sampled_gate_record,
+    };
+    use scad_core::{
+        Verdict,
+        record::{Bound, EvidenceClass, Geometry, Interval, Judged, Source},
+    };
     use scad_mesh::{Mesh, boolean};
     use sha2::{Digest, Sha256};
     use std::{collections::BTreeSet, env, fs, path::PathBuf};
@@ -2399,6 +2478,124 @@ mod behavior_declaration_tests {
         ));
         assert!(fs::write(&path, json).is_ok());
         path
+    }
+
+    fn sample_interval(lo: f64, hi: f64) -> Interval {
+        Interval {
+            lo,
+            hi,
+            bound: Bound::Empirical,
+            basis: "finite behavior pose sample".into(),
+        }
+    }
+
+    fn hashed_geometry() -> Vec<Geometry> {
+        vec![Geometry {
+            path: "build/positioned/link.stl".into(),
+            sha256: Some("a".repeat(64)),
+            repaired: false,
+        }]
+    }
+
+    fn behavior_source() -> Option<Source> {
+        Some(Source {
+            name: "behavior.json".into(),
+            sha256: Some("b".repeat(64)),
+        })
+    }
+
+    #[test]
+    fn behavior_sample_pass_record_contains_measurement_limit_source_and_hash() {
+        let record = sampled_gate_record(
+            "holds",
+            0.0,
+            "failing sampled findings",
+            sample_interval(0.0, 0.0),
+            0.0,
+            hashed_geometry(),
+            behavior_source(),
+        );
+        assert_eq!(record.verdict, Judged::Pass);
+        assert_eq!(record.evidence_class, EvidenceClass::Sampled);
+        let value = record.to_value().unwrap();
+        assert_eq!(value["measured"]["value"], 0.0);
+        assert_eq!(value["measured"]["limit"], 0.0);
+        assert_eq!(
+            value["derived_from"]["requirement_source"]["name"],
+            "behavior.json"
+        );
+        assert_eq!(
+            value["derived_from"]["geometry"][0]["sha256"]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
+    }
+
+    #[test]
+    fn behavior_sample_fail_record_stays_fail_without_geometry_hash() {
+        let mut geometry = hashed_geometry();
+        geometry[0].sha256 = None;
+        let record = sampled_gate_record(
+            "kinematics",
+            1.0,
+            "deg",
+            sample_interval(1.0, 1.0),
+            0.0,
+            geometry,
+            behavior_source(),
+        );
+        assert_eq!(record.verdict, Judged::Fail);
+        let mut records = Vec::new();
+        assert_eq!(scad_core::record::push(&record, &mut records), Ok(()));
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["verdict"], "FAIL");
+        assert!(records[0]["derived_from"]["geometry"][0]["sha256"].is_null());
+    }
+
+    #[test]
+    fn behavior_sample_interval_straddling_limit_is_inconclusive_exit_five() {
+        let record = sampled_gate_record(
+            "kinematics",
+            5.0,
+            "deg",
+            sample_interval(4.5, 5.5),
+            5.0,
+            hashed_geometry(),
+            behavior_source(),
+        );
+        assert_eq!(record.verdict, Judged::Inconclusive);
+        assert_eq!(
+            EXIT_MAP.code_for(&Verdict::Inconclusive("behavior-untraceable".into())),
+            5
+        );
+        assert_eq!(record.to_value().unwrap()["verdict"], "INCONCLUSIVE");
+        assert!(
+            record.to_value().unwrap()["resolve"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("finer pose step")
+        );
+    }
+
+    #[test]
+    fn behavior_sample_pass_with_missing_hash_is_inconclusive_record() {
+        let mut geometry = hashed_geometry();
+        geometry[0].sha256 = None;
+        let record = sampled_gate_record(
+            "holds",
+            0.0,
+            "failing sampled findings",
+            sample_interval(0.0, 0.0),
+            0.0,
+            geometry,
+            behavior_source(),
+        );
+        assert_eq!(record.verdict, Judged::Inconclusive);
+        let value = record.to_value().unwrap();
+        assert_eq!(value["verdict"], "INCONCLUSIVE");
+        assert!(value["derived_from"]["geometry"][0]["sha256"].is_null());
     }
 
     #[test]
