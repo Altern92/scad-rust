@@ -259,7 +259,7 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
 - [ ] `[E]` **Result schema** (first; v0.1 in PR #33: `scad-modeler/schema/result.schema.json`, hidden `--result-json`,
   compatibility test; not frozen) — one stable JSON result format (from the Validation Record v2) for every command,
   with a schema file and a compatibility test; `CHECK_RESULT` lines stay for humans.
-- [ ] `[G]` **MCP interface** (PR #37: `scad-check mcp`, tools validate, measure, check_rules, emit_part; child process
+- [x] `[G]` **MCP interface** (done: PR #37 tools validate, measure, check_rules, emit_part; PR #49 coverage tool (G9); undeclared arguments refused, no tool approves, signs or changes limits, input text returned only under `untrusted`; PR #37: `scad-check mcp`, tools validate, measure, check_rules, emit_part; child process
   per call with timeout and a throwaway receipt key; open: `coverage` tool, G9) — `scad-check mcp` over stdio with JSON schemas for validate, measure, emit-part, check-rules,
   coverage; returns the result schema above, no free-text parsing. Tool annotations (`readOnlyHint`,
   `destructiveHint`) are hints, not access control: the server itself refuses to change acceptance limits, approve
@@ -293,7 +293,7 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
 - [ ] **R12 Spike: pure-Rust Manifold** (`larsbrubaker/manifold-rust`) — switch only if all tests pass,
   `mesh_boolean.tsv` matches, and CI or install gets measurably simpler; map its `NotClosed`/`Cancelled` errors to
   FAIL/INCONCLUSIVE, never PASS.
-- [ ] `[G]` **P68 Short path for one part** — measure first (measured in PR #37, `bench/2026-12-05/p68-baseline.json`: 7 part-task runs, median 33 tool calls,
+- [x] `[G]` **P68 Short path for one part** — done: baseline PR #37, short SKILL.md router PR #49 with `skill_commands.rs` checking every named command against `scad-check --help`; measure first (measured in PR #37, `bench/2026-12-05/p68-baseline.json`: 7 part-task runs, median 33 tool calls,
   10 Bash, 166 s; the earlier "37 commands / 17 min" had no source), then a short
   `SKILL.md` router with a reading budget and a CI test that every command it names exists in `scad-check --help`.
 
