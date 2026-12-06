@@ -26,7 +26,7 @@ RUN_UID="$(id -u)" RUN_GID="$(id -g)"
 MOUNTS=(--mount "type=bind,src=$PROJECT,dst=/in,readonly" --mount "type=bind,src=$OUT,dst=/out")
 if [[ -n "$KEY" ]]; then
   [[ -f "$KEY" ]] || { echo "key file not found: $KEY" >&2; exit 2; }
-  KEY_MODE="$(stat -f '%Lp' "$KEY" 2>/dev/null || stat -c '%a' "$KEY")"
+  KEY_MODE="$(stat -c '%a' "$KEY" 2>/dev/null || stat -f '%Lp' "$KEY")"  # GNU first: GNU 'stat -f' succeeds with filesystem info
   [[ "$KEY_MODE" == 400 ]] || { echo "key file must have mode 0400 (found $KEY_MODE)" >&2; exit 2; }
   MOUNTS+=(--mount "type=bind,src=$KEY,dst=/run/secrets/receipt.key,readonly")
 fi

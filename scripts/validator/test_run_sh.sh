@@ -18,9 +18,16 @@ if has_required_flags --read-only --cap-drop ALL --security-opt no-new-privilege
   echo "missing --network none was not rejected" >&2; exit 1
 fi
 
+fail() { echo "FAIL: $*" >&2; exit 1; }
 OUTPUT="$(DOCKER=echo "$HERE/run.sh" "$TMP/project with spaces" --key "$TMP/key" --out "$TMP/out")"
-for flag in "${CHECK_FLAGS[@]}"; do [[ "$OUTPUT" == *"$flag"* ]] || { echo "missing flag: $flag" >&2; exit 1; }; done
-[[ "$OUTPUT" == *"$TMP/project with spaces:/in,readonly"* ]]
-[[ "$OUTPUT" == *"$TMP/key:/run/secrets/receipt.key,readonly"* ]]
-[[ "$OUTPUT" == *"--tmpfs /scratch:rw"* ]]
+# Explicit `|| fail`: bash 3.2 (macOS) does not stop `set -e` on a failing [[ ]].
+has_required_flags $OUTPUT || fail "isolation flag missing in: $OUTPUT"
+REAL="$(cd -- "$TMP" && pwd -P)"
+[[ "$OUTPUT" == *"src=$REAL/project with spaces,dst=/in,readonly"* ]] || fail "project not mounted read-only with its spaced path"
+[[ "$OUTPUT" == *"src=$REAL/key,dst=/run/secrets/receipt.key,readonly"* ]] || fail "key not mounted read-only"
+[[ "$OUTPUT" == *"--tmpfs /scratch:rw"* ]] || fail "no /scratch tmpfs"
+chmod 600 "$TMP/key"
+if DOCKER=echo "$HERE/run.sh" "$TMP/project with spaces" --key "$TMP/key" --out "$TMP/out" >/dev/null 2>&1; then
+  fail "a key readable beyond 0400 was accepted"
+fi
 echo "validator run.sh isolation flags passed"
