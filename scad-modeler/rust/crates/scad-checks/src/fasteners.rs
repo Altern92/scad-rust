@@ -178,6 +178,28 @@ fn number(v: &Value) -> Option<f64> {
     num::finite(v, "").ok()
 }
 /// null keeps meaning "use the default" here, as it always has in fasteners.json.
+/// ISO 4762 socket head cap screw hex key size s (mm across flats) for nominal thread d.
+fn iso_4762_key_af(d: f64) -> Option<f64> {
+    const KEYS: [(f64, f64); 14] = [
+        (1.6, 1.5),
+        (2., 1.5),
+        (2.5, 2.),
+        (3., 2.5),
+        (4., 3.),
+        (5., 4.),
+        (6., 5.),
+        (8., 6.),
+        (10., 8.),
+        (12., 10.),
+        (14., 12.),
+        (16., 14.),
+        (20., 17.),
+        (24., 19.),
+    ];
+    KEYS.iter()
+        .find(|(m, _)| (m - d).abs() < 1e-9)
+        .map(|(_, s)| *s)
+}
 fn val(v: &Value, key: &str, default: f64) -> Result<f64, String> {
     num::optional(v.get(key).filter(|x| !x.is_null()), key).map(|x| x.unwrap_or(default))
 }
@@ -185,7 +207,7 @@ fn val(v: &Value, key: &str, default: f64) -> Result<f64, String> {
 fn fastener_numbers(f: &Value) -> Result<(), String> {
     type Range = fn(f64, &str) -> Result<f64, String>;
     let any: Range = |x, _| Ok(x); // positions along the axis may be negative
-    let fields: [(&str, Range); 15] = [
+    let fields: [(&str, Range); 16] = [
         ("d", num::positive),
         ("length", num::positive),
         ("pitch", num::positive),
@@ -200,6 +222,7 @@ fn fastener_numbers(f: &Value) -> Result<(), String> {
         ("insert_from", any),
         ("nut_at", any),
         ("tool_length_mm", num::positive),
+        ("tool_d_mm", num::positive),
         ("wrench_width_mm", num::positive),
     ];
     for (key, range) in fields {
@@ -575,9 +598,21 @@ fn tool_access(
         return Err("missing head geometry (head_d/head_h)".into());
     }
     let (radius, length) = match drive {
-        // Hex-key circumscribed diameter is based on the M3 ISO 4762 key size (2.5 mm AF).
-        // The value is a conservative tool shank envelope; projects can override it.
-        "hex_key" => (2.5 / 3.0_f64.sqrt(), val(f, "tool_length_mm", 50.)?),
+        // Hex-key envelope = circumradius (s/sqrt 3) of the ISO 4762 key size s for the thread d;
+        // `tool_d_mm` overrides it (e.g. ball-end or other head standards).
+        "hex_key" => {
+            let radius = match val(f, "tool_d_mm", 0.)? {
+                d if d > 0. => d / 2.,
+                _ => {
+                    let d = val(f, "d", 0.)?;
+                    let s = iso_4762_key_af(d).ok_or_else(|| {
+                        format!("no ISO 4762 hex key size for d={d} mm; set tool_d_mm")
+                    })?;
+                    s / 3.0_f64.sqrt()
+                }
+            };
+            (radius, val(f, "tool_length_mm", 50.)?)
+        }
         // 4 mm is this checker's fallback #2 screwdriver shaft envelope; it is an
         // explicit catalog default because metal_parts.scad has no screwdriver shaft table.
         "screwdriver" => (2.0, val(f, "tool_length_mm", 50.)?),
