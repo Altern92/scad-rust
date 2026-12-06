@@ -18,3 +18,11 @@ proptest.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+default = []
+manifold-rust = ["dep:manifold-rust"]
+
+[dependencies.manifold-rust]
+version = "=0.19.6"
+optional = true
