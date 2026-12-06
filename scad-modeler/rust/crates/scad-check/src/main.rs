@@ -60,6 +60,8 @@ enum Command {
     MotionSweep(assembly::MotionSweep),
     /// List subtracted cylindrical bore candidates from exported OpenSCAD CSG.
     BoreCandidates(geometry::BoreCandidates),
+    /// Discover measured cylindrical hole and shaft candidates from rendered part meshes.
+    DiscoverFeatures(geometry::DiscoverFeatures),
     /// Check OpenSCAD availability and installed library identities.
     EnvGate(validate::EnvGate),
     /// Validate the Stage 0 design manifest.
@@ -178,6 +180,7 @@ fn run(cli: Cli) -> CliOutput {
         Command::CheckFasteners(args) => args.run(),
         Command::MotionSweep(args) => args.run(),
         Command::BoreCandidates(args) => args.run(),
+        Command::DiscoverFeatures(args) => args.run(),
         Command::EnvGate(args) => args.run(),
         Command::CheckIntake(args) => args.run(),
         Command::CheckAssumptions(args) => args.run(),

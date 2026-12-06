@@ -1,0 +1,300 @@
+//! Mesh-only discovery of faceted cylindrical surface patches.
+//!
+//! This is deliberately a candidate finder: it reports geometric measurements and
+//! confidence, and makes no manufacturing or acceptance claim.
+
+use crate::{Mesh, Point};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeatureCandidate {
+    pub kind: &'static str,
+    pub axis_point: Point,
+    pub axis_direction: Point,
+    pub diameter_mm: f64,
+    pub depth_mm: f64,
+    pub through: bool,
+    pub angular_coverage_deg: f64,
+    pub triangle_count: usize,
+    pub fit_residual_mm: f64,
+    pub confidence: f64,
+}
+
+fn dot(a: Point, b: Point) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn sub(a: Point, b: Point) -> Point {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn add(a: Point, b: Point) -> Point {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn mul(a: Point, s: f64) -> Point {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn cross(a: Point, b: Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn unit(a: Point) -> Option<Point> {
+    let n = dot(a, a).sqrt();
+    (n > 1e-10).then(|| mul(a, 1.0 / n))
+}
+
+#[derive(Clone)]
+struct Face {
+    n: Point,
+    center: Point,
+    vertices: [Point; 3],
+}
+
+fn faces(mesh: &Mesh) -> Vec<Face> {
+    mesh.faces
+        .iter()
+        .filter_map(|f| {
+            let p = f
+                .map(|i| mesh.vertices.get(i as usize).copied())
+                .into_iter()
+                .collect::<Option<Vec<_>>>()?;
+            let [a, b, c] = [p[0], p[1], p[2]];
+            let n = unit(cross(sub(b, a), sub(c, a)))?;
+            Some(Face {
+                n,
+                center: mul(add(add(a, b), c), 1.0 / 3.0),
+                vertices: [a, b, c],
+            })
+        })
+        .collect()
+}
+
+fn circle_fit(points: &[Point], axis: Point) -> Option<(Point, f64, f64, Point, Point)> {
+    if points.len() < 6 {
+        return None;
+    }
+    let refv = if axis[0].abs() < 0.8 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let u = unit(cross(axis, refv))?;
+    let v = cross(axis, u);
+    let origin = points.iter().copied().fold([0.0; 3], add);
+    let origin = mul(origin, 1.0 / points.len() as f64);
+    // Algebraic least squares: x²+y² + A*x+B*y+C=0.
+    let mut m = [[0.0; 4]; 3];
+    for &p in points {
+        let q = sub(p, origin);
+        let x = dot(q, u);
+        let y = dot(q, v);
+        let z = -(x * x + y * y);
+        for (r, val) in [x, y, 1.0].into_iter().enumerate() {
+            m[r][0] += val * x;
+            m[r][1] += val * y;
+            m[r][2] += val;
+            m[r][3] += val * z;
+        }
+    }
+    for col in 0..3 {
+        let pivot = (col..3).max_by(|&a, &b| m[a][col].abs().total_cmp(&m[b][col].abs()))?;
+        if m[pivot][col].abs() < 1e-12 {
+            return None;
+        }
+        m.swap(col, pivot);
+        let d = m[col][col];
+        for value in m[col].iter_mut().skip(col) {
+            *value /= d;
+        }
+        for r in 0..3 {
+            if r != col {
+                let f = m[r][col];
+                for j in col..4 {
+                    m[r][j] -= f * m[col][j]
+                }
+            }
+        }
+    }
+    let x = -m[0][3] / 2.0;
+    let y = -m[1][3] / 2.0;
+    let r2 = x * x + y * y - m[2][3];
+    if r2 <= 0.0 {
+        return None;
+    }
+    let radius = r2.sqrt();
+    let center = add(origin, add(mul(u, x), mul(v, y)));
+    let residual = (points
+        .iter()
+        .map(|p| {
+            let q = sub(*p, center);
+            (dot(q, q) - dot(q, axis).powi(2)).sqrt() - radius
+        })
+        .map(|e| e * e)
+        .sum::<f64>()
+        / points.len() as f64)
+        .sqrt();
+    Some((center, radius, residual, u, v))
+}
+
+/// Find cylindrical patches from mesh facet normals and vertex distances.
+/// Planar facets are excluded by requiring their normals to be perpendicular to the fitted axis.
+pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
+    let fs = faces(mesh);
+    if fs.len() < 8 {
+        return Vec::new();
+    }
+    let mut axes = Vec::<Point>::new();
+    // Facet normals around a cylinder lie in the same plane. Their cross products
+    // provide candidate cylinder axes without relying on declared dimensions.
+    for i in 0..fs.len() {
+        for j in i + 1..fs.len().min(i + 80) {
+            if let Some(a) = unit(cross(fs[i].n, fs[j].n))
+                && !axes.iter().any(|b| dot(*b, a).abs() > 0.9999)
+            {
+                axes.push(a)
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for axis in axes {
+        let selected: Vec<&Face> = fs
+            .iter()
+            .filter(|f| dot(f.n, axis).abs() < 0.01746)
+            .collect();
+        if selected.len() < 6 {
+            continue;
+        }
+        let points: Vec<Point> = selected.iter().flat_map(|f| f.vertices).collect();
+        let Some((center, radius, residual, u, v)) = circle_fit(&points, axis) else {
+            continue;
+        };
+        if radius < 0.25 || residual > radius * 0.08 {
+            continue;
+        }
+        let mut group = Vec::new();
+        let mut inward = 0usize;
+        for f in &selected {
+            let q = sub(f.center, center);
+            let radial = sub(q, mul(axis, dot(q, axis)));
+            let d = dot(radial, radial).sqrt();
+            if (d - radius).abs() <= residual.max(radius * 0.025) + 0.02 {
+                group.push(*f);
+                if dot(f.n, radial) < 0.0 {
+                    inward += 1
+                }
+            }
+        }
+        if group.len() < 6 {
+            continue;
+        }
+        let mut axial = Vec::new();
+        let mut angles = Vec::new();
+        for f in &group {
+            for p in f.vertices {
+                let q = sub(p, center);
+                axial.push(dot(q, axis));
+                let radial = sub(q, mul(axis, dot(q, axis)));
+                angles.push(dot(radial, v).atan2(dot(radial, u)));
+            }
+        }
+        let lo = axial.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = axial.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        angles.sort_by(f64::total_cmp);
+        angles.dedup_by(|a, b| (*a - *b).abs() < 0.015);
+        let largest = (0..angles.len())
+            .map(|i| {
+                let next = if i + 1 == angles.len() {
+                    angles[0] + std::f64::consts::TAU
+                } else {
+                    angles[i + 1]
+                };
+                next - angles[i]
+            })
+            .fold(0.0, f64::max);
+        let coverage = (360.0 - largest.to_degrees()).clamp(0.0, 360.0);
+        let direction = if axis
+            .iter()
+            .find(|x| x.abs() > 1e-8)
+            .is_some_and(|x| *x < 0.0)
+        {
+            mul(axis, -1.0)
+        } else {
+            axis
+        };
+        let confidence = (coverage / 360.0) * (1.0 - residual / (radius * 0.08)).clamp(0.0, 1.0);
+        let candidate = FeatureCandidate {
+            kind: if inward * 2 >= group.len() {
+                "hole"
+            } else {
+                "shaft"
+            },
+            axis_point: center,
+            axis_direction: direction,
+            diameter_mm: radius * 2.0,
+            depth_mm: hi - lo,
+            through: false,
+            angular_coverage_deg: coverage,
+            triangle_count: group.len(),
+            fit_residual_mm: residual,
+            confidence,
+        };
+        if !out.iter().any(|f: &FeatureCandidate| {
+            f.kind == candidate.kind
+                && (f.diameter_mm - candidate.diameter_mm).abs() < 0.1
+                && dot(f.axis_direction, candidate.axis_direction).abs() > 0.999
+        }) {
+            out.push(candidate)
+        }
+    }
+    out.sort_by(|a, b| a.diameter_mm.total_cmp(&b.diameter_mm));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn tube(radius: f64, height: f64, inward: bool) -> Mesh {
+        let n = 48usize;
+        let mut mesh = Mesh::default();
+        for z in [0.0, height] {
+            for i in 0..n {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                mesh.vertices.push([radius * a.cos(), radius * a.sin(), z]);
+            }
+        }
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let a = i as u32;
+            let b = j as u32;
+            let c = (n + i) as u32;
+            let d = (n + j) as u32;
+            let pair = if inward {
+                [[a, c, b], [b, c, d]]
+            } else {
+                [[a, b, c], [b, d, c]]
+            };
+            mesh.faces.extend(pair);
+        }
+        mesh
+    }
+
+    #[test]
+    fn mesh_only_discovery_measures_a_cylindrical_wall() {
+        let mesh = tube(4.0, 12.0, false);
+        let candidates = discover(&mesh);
+        let shaft = candidates
+            .iter()
+            .find(|f| f.kind == "shaft")
+            .expect("shaft candidate");
+        assert!(
+            (shaft.diameter_mm - 8.0).abs() < 0.05,
+            "{}",
+            shaft.diameter_mm
+        );
+        assert!((shaft.depth_mm - 12.0).abs() < 1e-6);
+        assert_eq!(shaft.triangle_count, 96);
+        assert!(shaft.fit_residual_mm < 0.01);
+    }
+}
