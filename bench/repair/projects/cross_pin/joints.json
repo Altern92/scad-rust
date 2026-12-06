@@ -1,0 +1,1 @@
+{"_comment":"Horizontal d8 cross pin along x; true gain 2.0.","contacts":[{"pair":["peg","hole"],"fit":{"peg":"peg","hole":"hole","clearance_mm":0.3,"param":"pin_gap","gain":2.0,"axis":[1,0,0],"at":[0,0,0]}}]}

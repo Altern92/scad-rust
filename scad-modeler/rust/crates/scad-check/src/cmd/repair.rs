@@ -252,17 +252,33 @@ fn candidate(p: &Value) -> Option<(String, f64, f64, f64, f64)> {
     if ![from, lo, hi].iter().all(|x| x.is_finite()) || hi <= lo {
         return None;
     }
+    Some((name, from, inward(from, lo, hi), lo, hi))
+}
+
+/// The point of [lo, hi] nearest to `from`, moved inward by 10 % of the width (never on the boundary).
+fn inward(from: f64, lo: f64, hi: f64) -> f64 {
     let width = hi - lo;
-    let target = if from < lo {
-        lo + width * 0.1
-    } else if from > hi {
-        hi - width * 0.1
-    } else if from - lo < hi - from {
+    if from < lo || (from <= hi && from - lo < hi - from) {
         lo + width * 0.1
     } else {
         hi - width * 0.1
-    };
-    Some((name, from, target, lo, hi))
+    }
+}
+
+/// Next allowed range from two runs, each (value, allowed lo, allowed hi). check_fits centres the range at
+/// value + (want - clearance) / gain, so d = centre - value changes with the value at the rate -measured/declared
+/// gain: a straight line through the two d's finds where d = 0, and the declared gain cancels out.
+fn secant(first: (f64, f64, f64), second: (f64, f64, f64)) -> Option<(f64, f64, f64)> {
+    let d = |(value, lo, hi): (f64, f64, f64)| (lo + hi) / 2.0 - value;
+    let (d0, d1, dv) = (d(first), d(second), second.0 - first.0);
+    if (d1 - d0).abs() < 1e-12 || dv.abs() < 1e-12 {
+        return None;
+    }
+    let centre = second.0 - d1 * dv / (d1 - d0);
+    let half = (second.2 - second.1) / 2.0 * (dv / (d1 - d0)).abs();
+    let (lo, hi) = (centre - half, centre + half);
+    (centre.is_finite() && half.is_finite() && half > 0.0)
+        .then(|| (inward(second.0, lo, hi), lo, hi))
 }
 
 fn repair_with<F: Fn(&Path) -> Run>(project: &Path, max: usize, run: F) -> CliOutput {
@@ -327,12 +343,13 @@ fn repair_with<F: Fn(&Path) -> Run>(project: &Path, max: usize, run: F) -> CliOu
             .or_else(|| new_fail_record(&before.records, &after.records));
         let mut still = is_still_failing(&after.records);
         if (worsened.is_some() || still || !guards_unchanged) && max > 1 {
-            // A full second validation can supply a measured gain and a tighter allowed range.
-            // Never make this secant attempt from declared gain alone.
-            if let Some(measured_fit) = fit_failures(&after.records).into_iter().find(|r| {
-                (r.get("id") == fit.get("id") || r["parametric"]["parameter"] == param)
-                    && r["parametric"]["gain_source"] == "measured"
-            }) && let Some((_, _, secant_to, _, _)) = candidate(measured_fit)
+            // Second try from two real renders (secant): a wrong declared gain cancels out, so it is never a retry
+            // from the declared gain alone. Without a second failing fit record there is nothing to measure.
+            if let Some(second) = fit_failures(&after.records)
+                .into_iter()
+                .find(|r| r.get("id") == fit.get("id") || r["parametric"]["parameter"] == param)
+                && let Some((_, v1, _, lo1, hi1)) = candidate(second)
+                && let Some((secant_to, _, _)) = secant((from, lo, hi), (v1, lo1, hi1))
                 && (secant_to - final_to).abs() > f64::EPSILON
             {
                 let mut secant = changed.clone();
@@ -501,6 +518,46 @@ mod tests {
         assert!(contents.contains("gap = 0.20;"));
         assert!(contents.contains("other = 3;"));
         assert_eq!(hashes, fs::read(p.0.join("params.scad")).unwrap());
+    }
+    #[test]
+    fn wrong_declared_gain_is_corrected_by_a_secant_from_two_renders() {
+        // True clearance is 2 * gap (hole d + 2 * gap) but the fit declares gain 1, as check_fits reports it:
+        // allowed = gap + (want - clearance) / 1 +- tol. The first proposal misses; the second must not.
+        let p = Temp::new().unwrap();
+        fs::write(p.0.join("params.scad"), "gap = 0.02;\n").unwrap();
+        let output = repair_with(&p.0, 2, |dir| {
+            let gap = scad_checks::check_sensitivity::value_of(
+                "gap",
+                &fs::read_to_string(dir.join("params.scad")).unwrap(),
+                &[],
+            )
+            .unwrap();
+            let (want, tol, clearance) = (0.2, 0.05, 2.0 * gap);
+            let fail = (clearance - want).abs() > tol;
+            let centre = gap + (want - clearance);
+            Run {
+                records: if fail {
+                    vec![
+                        json!({"id":"fit:peg:hole","check":"fits","verdict":"FAIL","parametric":{"parameter":"gap","value":gap,"allowed":{"lo":centre - tol,"hi":centre + tol}}}),
+                    ]
+                } else {
+                    vec![]
+                },
+                checks: vec![("fits".into(), if fail { "FAIL" } else { "PASS" }.into())],
+            }
+        });
+        let repair = &output.data.unwrap()["repair"][0];
+        assert_eq!(repair["accepted"], true, "{}", output.stdout);
+        assert_eq!(repair["tries"], 2);
+        let to = repair["to"].as_f64().unwrap();
+        assert!((0.075..=0.125).contains(&to), "{to}");
+        assert_eq!(output.exit_code, 0);
+    }
+    #[test]
+    fn secant_needs_two_distinct_measurements() {
+        assert!(secant((0.1, 0.0, 0.2), (0.1, 0.0, 0.2)).is_none());
+        // Same distance to the range at two values: no information about the gain.
+        assert!(secant((0.1, 0.2, 0.3), (0.2, 0.3, 0.4)).is_none());
     }
     #[test]
     fn fake_validation_rejects_worse_check_by_name() {

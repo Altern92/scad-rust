@@ -26,10 +26,12 @@ apply_class() {
     case $class in
         not_repairable_protected) printf '%s\n' "$param" > "$d/limits.lock" ;;
         not_repairable_no_range)
-            sed 's/,"gain":1.0//' "$d/joints.json" > "$d/joints.tmp" && mv "$d/joints.tmp" "$d/joints.json"
-            sed "s/10+2\\*$param/10+0.4/" "$d/parts/hole.scad" > "$d/parts/hole.tmp" && mv "$d/parts/hole.tmp" "$d/parts/hole.scad"
+            # No declared gain and a hole that no longer depends on the param: no range can be derived.
+            jq 'del(.contacts[].fit.gain)' "$d/joints.json" > "$d/joints.tmp" && mv "$d/joints.tmp" "$d/joints.json"
+            sed "s/+2\\*$param/+0.4/" "$d/parts/hole.scad" > "$d/parts/hole.tmp" && mv "$d/parts/hole.tmp" "$d/parts/hole.scad"
             ;;
-        fix_breaks_other_check) jq '.contacts += [{"pair":["peg","hole"],"fit":{"peg":"peg","hole":"hole","clearance_mm":1.5,"param":"'"$param"'","gain":1.0,"axis":[0,0,1],"at":[0,0,5]}}]' "$d/joints.json" > "$d/joints.tmp" && mv "$d/joints.tmp" "$d/joints.json" ;;
+        # A second fit on the same pair with a clearance 1 mm larger: fixing one breaks the other.
+        fix_breaks_other_check) jq '.contacts += [.contacts[0] | .fit.clearance_mm += 1.0]' "$d/joints.json" > "$d/joints.tmp" && mv "$d/joints.tmp" "$d/joints.json" ;;
     esac
 }
 rank_check() { case $1 in PASS) echo 0;; ADVISORY) echo 1;; SKIP|NOT_APPLICABLE) echo 2;; INCONCLUSIVE) echo 3;; FAIL) echo 4;; *) echo 4;; esac; }
@@ -61,7 +63,7 @@ while IFS="$(printf '\t')" read -r id project param bad class; do
     (cd "$repair_dir" && "$BIN" repair . --max-tries 2 --result-json "$repair_json" >/dev/null 2>&1)
     repair_rc=$?
     [ -s "$repair_json" ] || { echo "repair result missing for $id (exit $repair_rc)" >&2; exit 4; }
-    tries=$(jq '[.data.repair[].tries // 0] | add // 0' "$repair_json")
+    tries=$(jq '[.data.repair[].tries // 0] | max // 0' "$repair_json")  # the gate is per FAIL: <= 2 tries each
     repair_count=$(jq '.data.repair | length' "$repair_json")
     [ "$tries" -le "$MAX_TRIES" ] || MAX_TRIES=$tries
     accepted=$(jq '[.data.repair[] | select(.accepted == true)] | length' "$repair_json")

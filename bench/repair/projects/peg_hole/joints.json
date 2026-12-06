@@ -1,1 +1,1 @@
-{"contacts":[{"pair":["peg","hole"],"fit":{"peg":"peg","hole":"hole","clearance_mm":0.5,"param":"fit_gap","gain":1.0,"axis":[0,0,1],"at":[0,0,5]}}]}
+{"_comment":"Vertical d10 clearance fit; the hole is d+2*fit_gap, so the declared gain 2.0 is the true diametral gain.","contacts":[{"pair":["peg","hole"],"fit":{"peg":"peg","hole":"hole","clearance_mm":0.5,"param":"fit_gap","gain":2.0,"axis":[0,0,1],"at":[0,0,0]}}]}
