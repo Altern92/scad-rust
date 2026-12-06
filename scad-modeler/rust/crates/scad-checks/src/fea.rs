@@ -4,7 +4,7 @@ pub(crate) mod modal;
 mod solve;
 
 use scad_core::record::{self, Environment, EvidenceClass, Geometry, Judged, Record};
-use scad_core::{ExitMap, Outcome, Verdict, num};
+use scad_core::{ExitMap, Outcome, Verdict, convergence, num};
 use scad_mesh::Point;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -240,16 +240,20 @@ impl<'a> Case<'a> {
 
 #[allow(clippy::float_cmp)]
 fn pair_changes(values: &[solve::Level], get: impl Fn(&solve::Level) -> f64) -> [f64; 2] {
-    let start = values.len() - 3;
-    std::array::from_fn(|i| {
-        let left = get(&values[start + i]);
-        let right = get(&values[start + i + 1]);
+    let change = |left: &solve::Level, right: &solve::Level| {
+        let left = get(left);
+        let right = get(right);
         if left == right {
             0.0
         } else {
             (right - left).abs() / right.abs()
         }
-    })
+    };
+    if values.len() == 2 {
+        return [0.0, change(&values[0], &values[1])];
+    }
+    let start = values.len() - 3;
+    std::array::from_fn(|i| change(&values[start + i], &values[start + i + 1]))
 }
 
 fn location([x, y, z]: Point) -> String {
@@ -271,6 +275,18 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
     let limit = case
         .max_disp
         .map_or(String::new(), |limit| format!(" (limit {limit})"));
+    let convergence_pairs = measurements
+        .iter()
+        .rev()
+        .take(3)
+        .map(|level| {
+            (
+                (level.mesh_volume / level.element_count as f64).cbrt(),
+                level.stress,
+            )
+        })
+        .collect::<Vec<_>>();
+    let convergence_result = convergence::analyze(&convergence_pairs);
     let head = format!(
         "fea {}: {} levels, DOFs {dofs}; peak von Mises {:.2} MPa at {} (changes {}), max |u| {:.4} mm{limit} (changes {})",
         case.name,
@@ -281,19 +297,6 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
         fin.displacement,
         change_text(displacement_changes)
     );
-    if stress_changes
-        .into_iter()
-        .chain(displacement_changes)
-        .any(|change| !change.is_finite() || change >= 0.05)
-    {
-        let peaks = measurements
-            .iter()
-            .map(|level| format!("{:.1}", level.stress))
-            .collect::<Vec<_>>()
-            .join(" / ");
-        lines.push(format!("WARN NOT CONVERGED {head}; peak von Mises {peaks} MPa -- Hint: refine the sampled levels and review the supports and loads (limit 5 % on both of the last two pairs)"));
-        return Verdict::Degraded("not converged".into());
-    }
     let factor = if fin.stress == 0.0 {
         f64::INFINITY
     } else {
@@ -317,17 +320,64 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
             location(fin.displacement_at)
         ));
     }
+    if !failures.is_empty() {
+        lines.push(format!(
+            "FAIL {head}; safety factor {:.2} (yield {}, target {})",
+            factor, case.yield_source, case.safety
+        ));
+        lines.extend(failures.iter().map(|message| format!("       {message}")));
+        return Verdict::Fail;
+    }
+    let divergent = match convergence_result {
+        Ok(result) => {
+            match result.status {
+                convergence::Status::Divergent => true,
+                convergence::Status::Oscillatory => {
+                    lines.push(format!(
+                        "WARN INCONCLUSIVE {head}; Richardson mesh sequence is oscillatory"
+                    ));
+                    return Verdict::Degraded("oscillatory mesh convergence".into());
+                }
+                convergence::Status::NotEnoughRefinement(reason) => {
+                    lines.push(format!("WARN INCONCLUSIVE {head}; Richardson mesh convergence unavailable: {reason}"));
+                    return Verdict::Degraded("insufficient mesh refinement".into());
+                }
+                convergence::Status::Monotone => false,
+            }
+        }
+        Err(error) => {
+            lines.push(format!(
+                "WARN INCONCLUSIVE {head}; Richardson mesh convergence unavailable: {error}"
+            ));
+            return Verdict::Degraded("invalid mesh convergence input".into());
+        }
+    };
+    if stress_changes
+        .into_iter()
+        .chain(displacement_changes)
+        .any(|change| !change.is_finite() || change >= 0.05)
+    {
+        let peaks = measurements
+            .iter()
+            .map(|level| format!("{:.1}", level.stress))
+            .collect::<Vec<_>>()
+            .join(" / ");
+        lines.push(format!("WARN NOT CONVERGED {head}; peak von Mises {peaks} MPa -- Hint: refine the sampled levels and review the supports and loads (limit 5 % on both of the last two pairs)"));
+        return Verdict::Degraded("not converged".into());
+    }
+    if divergent {
+        lines.push(format!(
+            "WARN INCONCLUSIVE {head}; Richardson mesh sequence is divergent"
+        ));
+        return Verdict::Degraded("divergent mesh convergence".into());
+    }
     let state = if failures.is_empty() { "OK  " } else { "FAIL" };
     lines.push(format!(
         "{state} {head}; safety factor {factor:.2} (yield {}, target {})",
         case.yield_source, case.safety
     ));
     lines.extend(failures.iter().map(|message| format!("       {message}")));
-    if failures.is_empty() {
-        Verdict::Pass
-    } else {
-        Verdict::Fail
-    }
+    Verdict::Pass
 }
 
 fn judge_cap(
@@ -641,6 +691,8 @@ mod verdict_tests {
         (0..3)
             .map(|i| Level {
                 dofs: dofs[i],
+                element_count: dofs[i] / 3,
+                mesh_volume: 1.0,
                 stress: vm[i],
                 stress_at: [10.0, 0.0, 10.0],
                 displacement: u[i],
@@ -663,8 +715,8 @@ mod verdict_tests {
             &levels(vm, u, [4000, 20000, 110000]),
             &mut lines,
         );
-        assert_eq!(verdict, expected);
         let text = lines.join("\n");
+        assert_eq!(verdict, expected, "{text}");
         for needle in contains {
             assert!(text.contains(needle), "missing {needle:?} in {text}");
         }
@@ -732,9 +784,130 @@ mod verdict_tests {
             [1.0, 1.01, 1.012],
             200.0,
             Some(2.0),
-            Verdict::Pass,
-            &["max |u| 1.0120 mm (limit 2)"],
+            Verdict::Degraded("insufficient mesh refinement".into()),
+            &[
+                "max |u| 1.0120 mm (limit 2)",
+                "identical adjacent phi values",
+            ],
         );
+    }
+
+    #[test]
+    fn fea_convergence_gap_maps_to_exit_five() {
+        let c = case("coarse-ratio", 200.0, None);
+        let mut measurements = levels(
+            [50.0, 51.0, 51.3],
+            [0.19, 0.1905, 0.1906],
+            [4000, 20000, 110000],
+        );
+        measurements[0].element_count = 300;
+        measurements[1].element_count = 200;
+        measurements[2].element_count = 250;
+        let mut lines = vec![];
+        let verdict = judge(&c, &measurements, &mut lines);
+        assert_eq!(
+            verdict,
+            Verdict::Degraded("insufficient mesh refinement".into())
+        );
+        assert_eq!(EXIT_MAP.code_for(&verdict), 5);
+        assert!(
+            lines
+                .join("\n")
+                .contains("mesh levels do not refine enough (r21=")
+        );
+    }
+
+    #[test]
+    fn non_increasing_element_counts_make_mesh_refinement_inconclusive() {
+        let mut measurements = levels(
+            [50.0, 51.0, 51.3],
+            [0.19, 0.1905, 0.1906],
+            [4000, 20000, 110000],
+        );
+        measurements[0].element_count = 300;
+        measurements[1].element_count = 200;
+        measurements[2].element_count = 250;
+        let mut lines = vec![];
+        let verdict = judge(
+            &case("non-refining", 200.0, None),
+            &measurements,
+            &mut lines,
+        );
+        let output = lines.join("\n");
+        assert_eq!(EXIT_MAP.code_for(&verdict), 5, "{output}");
+        assert!(
+            output.contains("mesh levels do not refine enough (r21="),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn two_grids_and_identical_stresses_map_to_inconclusive_exit_five() {
+        let mut two_grid_case = case("two-grids", 200.0, None);
+        two_grid_case.sizes = vec![2.5, 1.25];
+        let mut lines = vec![];
+        let mut two_levels = levels([50.0, 51.0, 0.0], [0.19, 0.1905, 0.0], [4000, 20000, 0]);
+        two_levels.truncate(2);
+        let verdict = judge(&two_grid_case, &two_levels, &mut lines);
+        assert_eq!(
+            verdict,
+            Verdict::Degraded("insufficient mesh refinement".into())
+        );
+        assert_eq!(EXIT_MAP.code_for(&verdict), 5);
+        assert!(lines.join("\n").contains("two grids only"));
+
+        let mut lines = vec![];
+        let verdict = judge(
+            &case("identical-stress", 200.0, None),
+            &levels(
+                [50.0, 50.0, 50.0],
+                [0.19, 0.1905, 0.1906],
+                [4000, 20000, 110000],
+            ),
+            &mut lines,
+        );
+        assert_eq!(
+            verdict,
+            Verdict::Degraded("insufficient mesh refinement".into())
+        );
+        assert_eq!(EXIT_MAP.code_for(&verdict), 5);
+        assert!(lines.join("\n").contains("identical adjacent phi values"));
+    }
+
+    #[test]
+    fn failure_precedes_oscillatory_mesh_convergence() {
+        let mut lines = vec![];
+        let verdict = judge(
+            &case("failed-oscillation", 10.0, None),
+            &levels(
+                [10.0, 12.0, 11.0],
+                [0.19, 0.1905, 0.1906],
+                [4000, 20000, 110000],
+            ),
+            &mut lines,
+        );
+        assert_eq!(verdict, Verdict::Fail);
+        assert_eq!(EXIT_MAP.code_for(&verdict), 3);
+        assert!(lines.join("\n").contains("FAIL fea failed-oscillation"));
+    }
+
+    #[test]
+    fn failing_record_survives_missing_geometry_hash() {
+        let mut record = Record::new(
+            "missing-failed-mesh",
+            "fea",
+            "test",
+            Judged::Fail,
+            EvidenceClass::Simulated,
+        );
+        record.derived_from.geometry = vec![Geometry {
+            path: "part.stl".into(),
+            sha256: None,
+            repaired: false,
+        }];
+        let mut records = Vec::new();
+        record::push(&record, &mut records).unwrap();
+        assert_eq!(records[0]["verdict"], "FAIL");
     }
 
     #[test]
