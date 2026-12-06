@@ -1059,6 +1059,51 @@ mod tests {
         );
     }
 
+    fn fixture_mesh(name: &str) -> Mesh {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name);
+        crate::load(path).expect("load committed STL fixture")
+    }
+
+    #[test]
+    fn openscad_round_bearing_seat_fixture_is_not_a_pocket() {
+        let features = discover(&fixture_mesh("bearing_seat_housing.stl"));
+        assert!(
+            !features.iter().any(|f| f.kind == "pocket"),
+            "round seat annulus must not be reported as a pocket: {features:?}"
+        );
+        assert!(
+            features.iter().any(|f| {
+                matches!(f.kind, "counterbore" | "bearing_seat_candidate")
+                    && (f.diameter_mm - 22.02).abs() <= 0.15
+            }),
+            "expected Ø22.02 seat candidate: {features:?}"
+        );
+    }
+
+    #[test]
+    fn openscad_rounded_rectangle_fixture_is_one_pocket() {
+        let features = discover(&fixture_mesh("rounded_pocket_plate.stl"));
+        let pockets = features
+            .iter()
+            .filter(|feature| feature.kind == "pocket")
+            .collect::<Vec<_>>();
+        assert_eq!(pockets.len(), 1, "{features:?}");
+        let pocket = pockets[0];
+        // 0.1 mm covers float32 STL coordinates and faceted corner tessellation while
+        // remaining small relative to the 2 mm corner radius.
+        assert!(
+            (pocket.size_x_mm.unwrap() - 20.0).abs() <= 0.1,
+            "{pocket:?}"
+        );
+        assert!(
+            (pocket.size_y_mm.unwrap() - 10.0).abs() <= 0.1,
+            "{pocket:?}"
+        );
+        assert!((pocket.depth_mm - 3.0).abs() <= 0.05, "{pocket:?}");
+    }
+
     #[test]
     fn cube_and_through_slot_do_not_report_pockets() {
         assert!(

@@ -55,6 +55,15 @@ fn annotate_bearing_seat(
     item
 }
 
+fn diameter_json(feature: &scad_mesh::feature_discovery::FeatureCandidate) -> serde_json::Value {
+    // Pockets have rectangular floor extents, so their circular diameter is not applicable.
+    feature
+        .kind
+        .ne("pocket")
+        .then_some(feature.diameter_mm)
+        .map_or(serde_json::Value::Null, |diameter| json!(diameter))
+}
+
 /// Render parts in an isolated scratch directory and inspect the resulting meshes.
 pub fn run(project: &Path) -> Outcome {
     if !project.is_dir() {
@@ -114,7 +123,7 @@ pub fn run(project: &Path) -> Outcome {
             .unwrap_or("part");
         for feature in scad_mesh::feature_discovery::discover(&mesh) {
             let mut item = json!({"part":part,"kind":feature.kind,"axis_point_mm":feature.axis_point,
-                "axis_direction":feature.axis_direction,"diameter_mm":feature.diameter_mm,
+                "axis_direction":feature.axis_direction,"diameter_mm":diameter_json(&feature),
                 "depth_mm":feature.depth_mm,"through":feature.through,
                 "angular_coverage_deg":feature.angular_coverage_deg,"triangle_count":feature.triangle_count,
                 "fit_residual_mm":feature.fit_residual_mm,"confidence":feature.confidence,
@@ -155,6 +164,16 @@ mod tests {
             size_y_mm: None,
             open_sides: None,
         }
+    }
+
+    #[test]
+    fn pocket_diameter_is_null_in_feature_json() {
+        let mut feature = candidate(0.0, 3.0);
+        feature.kind = "pocket";
+        assert_eq!(diameter_json(&feature), serde_json::Value::Null);
+        feature.kind = "hole";
+        feature.diameter_mm = 22.0;
+        assert_eq!(diameter_json(&feature), json!(22.0));
     }
 
     #[test]
