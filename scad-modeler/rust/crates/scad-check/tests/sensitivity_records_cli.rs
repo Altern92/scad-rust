@@ -1,5 +1,4 @@
-//! G6 (NEXT.md [G] Parametric diagnostics): a check-sensitivity FAIL carries a record naming the
-//! parameter and its dependent parts; a PASS carries none; stdout is unchanged by --result-json.
+//! Sensitivity records carry the real re-render measurements for both passing and failing checks.
 #![allow(clippy::unwrap_used)]
 #![cfg(unix)]
 
@@ -64,7 +63,7 @@ fn run(dir: &Path, changed_mesh: &Path, extra: &[&str]) -> Output {
 }
 
 #[test]
-fn sensitivity_fail_names_parameter_and_parts_and_pass_has_no_record() {
+fn sensitivity_records_measure_all_quantities_on_pass_and_fail() {
     use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("scad-sens-rec-{}", scad_core::unique_suffix()));
     std::fs::create_dir_all(dir.join("parts")).unwrap();
@@ -117,15 +116,51 @@ fn sensitivity_fail_names_parameter_and_parts_and_pass_has_no_record() {
         serde_json::json!(["box", "lid"]),
         "{p:#}"
     );
+    let measured = &record["resolve"]["measured"]["quantities"];
+    for quantity in ["x", "y", "z", "volume", "area", "diagonal"] {
+        assert!(
+            measured[quantity]["before"].is_number(),
+            "{quantity}: {measured:#}"
+        );
+        assert!(
+            measured[quantity]["after"].is_number(),
+            "{quantity}: {measured:#}"
+        );
+        assert!(
+            measured[quantity]["change"].is_number(),
+            "{quantity}: {measured:#}"
+        );
+        assert!(measured[quantity]["uncertainty"].as_f64().unwrap() > 0.0);
+    }
 
     let passing = run(&dir, &dir.join("bigger.stl"), &["--result-json", out_s]);
     assert_eq!(passing.status.code(), Some(0));
     let doc: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
     assert_eq!(doc["verdict"], "PASS");
+    let record = &doc["records"][0];
+    assert_eq!(record["verdict"], "PASS");
+    assert!(
+        record.get("parametric").is_none(),
+        "a PASS carries no fix diagnostic: {record:#}"
+    );
+    let quantities = &record["resolve"]["measured"]["quantities"];
+    assert_eq!(quantities["x"]["change"].as_f64(), Some(2.0));
+    assert!(
+        quantities["x"]["change"].as_f64().unwrap()
+            > quantities["x"]["uncertainty"].as_f64().unwrap()
+    );
+    let requirement = scad_checks::requirements::Requirement {
+        id: "direction".into(),
+        check: "sensitivity".into(),
+        record_id: Some("parts/lid.scad SENSITIVE_TO[wall]".into()),
+        min_evidence: None,
+        motion_range: None,
+        parameter_effect: Some(("x".into(), true)),
+    };
     assert_eq!(
-        doc["records"],
-        serde_json::json!([]),
-        "a PASS carries no parametric record"
+        scad_checks::requirements::matrix(&[&requirement], std::slice::from_ref(record))[0].verdict,
+        scad_checks::requirements::Covered::Pass,
+        "a real check-sensitivity record must cover the selected direction requirement"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
