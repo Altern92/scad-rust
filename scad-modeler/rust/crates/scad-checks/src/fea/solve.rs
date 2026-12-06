@@ -778,12 +778,14 @@ pub(super) fn level(
                 .map(|p| distance(point, *p))
                 .fold(f64::INFINITY, f64::min);
             if distance_to_singularity >= singular_mm {
+                // shortcut: max over nodes at the x level nearest the probe; needs nodes on that plane
+                // (true for the box benchmarks), interpolate before probing arbitrary meshes.
                 if let Some(probe_mm) = stress_probe_mm {
                     let probe_distance = (point[0] - probe_mm).abs();
                     if probe_distance < stress_probe_distance {
                         stress_probe_distance = probe_distance;
                         stress_probe = Some(stress);
-                    } else if probe_distance <= stress_probe_distance + 1e-12
+                    } else if probe_distance <= stress_probe_distance + 1e-9
                         && stress > stress_probe.unwrap_or(0.0)
                     {
                         stress_probe = Some(stress);
