@@ -24,6 +24,20 @@
       "type": "object",
       "description": "Command-specific measurements (optional).",
       "properties": {
+        "voxel_audit": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "pitch_mm", "min_gap_mm", "cavities", "gaps"],
+            "properties": {
+              "path": {"type": "string", "x-untrusted": true},
+              "pitch_mm": {"type": "number", "exclusiveMinimum": 0},
+              "min_gap_mm": {"type": "number", "exclusiveMinimum": 0},
+              "cavities": {"$ref": "#/$defs/voxel_components"},
+              "gaps": {"$ref": "#/$defs/voxel_components"}
+            }
+          }
+        },
         "extents": {"type": "array", "items": {"type": "object", "required": ["path", "x", "y", "z"], "properties": {
           "path": {"type": "string", "x-untrusted": true}, "x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}
         }}},
@@ -55,6 +69,21 @@
     }
   },
   "$defs": {
+    "voxel_components": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["volume_mm3", "volume_interval_mm3", "bounds_uncertainty_mm", "bounds_mm", "width_interval_mm", "voxel_count"],
+        "properties": {
+          "volume_mm3": {"type": "number", "minimum": 0},
+          "volume_interval_mm3": {"type": "array", "prefixItems": [{"type": "number", "minimum": 0}, {"type": "number", "minimum": 0}], "minItems": 2, "maxItems": 2},
+          "bounds_uncertainty_mm": {"type": "number", "exclusiveMinimum": 0},
+          "bounds_mm": {"type": "array", "prefixItems": [{"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}], "minItems": 2, "maxItems": 2},
+          "width_interval_mm": {"type": ["array", "null"], "prefixItems": [{"type": "number"}, {"type": "number", "minimum": 0}], "minItems": 2, "maxItems": 2},
+          "voxel_count": {"type": "integer", "minimum": 1}
+        }
+      }
+    },
     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "source": {
       "type": ["object", "null"],

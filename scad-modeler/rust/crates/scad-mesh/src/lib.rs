@@ -16,11 +16,13 @@ pub mod query;
 pub mod sampling;
 mod section;
 mod topology;
+mod voxel;
 
 pub use contains::{Containment, PointClassification};
 pub use metrics::Metrics;
 pub use section::Section;
 pub use topology::Topology;
+pub use voxel::{VoxelAudit, VoxelComponent, voxel_audit, voxel_audit_with_min_gap};
 
 pub type Point = [f64; 3];
 

@@ -5,7 +5,7 @@ use crate::output::CliOutput;
 use scad_checks::{
     attachment, bore_candidates, bore_reachability, check_connectivity, check_features,
     check_proportions, check_sensitivity, check_silhouette, check_topology, dimensions,
-    printability, slicer_oracle, stl_extent, subfeature_overlap, validation_log,
+    printability, slicer_oracle, stl_extent, subfeature_overlap, validation_log, voxel_audit,
 };
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -33,6 +33,25 @@ impl StlExtent {
     pub(crate) fn run(self) -> CliOutput {
         let Self { files } = self;
         CliOutput::from_outcome(stl_extent::run(&files), stl_extent::EXIT_MAP)
+    }
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct VoxelAudit {
+    #[arg(required = true)]
+    stls: Vec<PathBuf>,
+    #[arg(long, default_value_t = 0.1, value_parser = finite_arg)]
+    pitch: f64,
+    #[arg(long, default_value_t = 0.4, value_parser = finite_arg)]
+    min_gap: f64,
+}
+
+impl VoxelAudit {
+    pub(crate) fn run(self) -> CliOutput {
+        CliOutput::from_outcome(
+            voxel_audit::run(&self.stls, self.pitch, self.min_gap),
+            voxel_audit::EXIT_MAP,
+        )
     }
 }
 

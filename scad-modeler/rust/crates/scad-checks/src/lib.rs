@@ -58,6 +58,7 @@ pub mod subfeature_overlap;
 pub mod validate;
 pub mod validation_log;
 mod volume_formula;
+pub mod voxel_audit;
 /// Compile a regex literal that is fixed at build time. The one allowed panic
 /// site for static patterns; `every_static_regex_compiles` forces each of them.
 #[allow(clippy::expect_used)]

@@ -237,6 +237,14 @@
         "usage": 4
       }
     },
+    "voxel-audit": {
+      "flags": {
+        "pitch": true,
+        "min-gap": true,
+        "help": false
+      },
+      "exit_map": null
+    },
     "diff": {
       "flags": {
         "help": false
