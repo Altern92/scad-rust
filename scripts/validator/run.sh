@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() { echo "Usage: $0 <project-dir> [--key <host key file>] [--out <host directory>] [-- scad-check args]" >&2; exit 2; }
+[[ $# -ge 1 ]] || usage
+PROJECT="$(cd -- "$1" && pwd -P)"
+shift
+KEY=""
+OUT="./validator-out"
+ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --key) [[ $# -ge 2 ]] || usage; KEY="$(cd -- "$(dirname -- "$2")" && pwd -P)/$(basename -- "$2")"; shift 2 ;;
+    --out) [[ $# -ge 2 ]] || usage; OUT="$2"; shift 2 ;;
+    --) shift; ARGS=("$@"); break ;;
+    *) usage ;;
+  esac
+done
+OUT="$(mkdir -p -- "$OUT" && cd -- "$OUT" && pwd -P)"
+DOCKER_BIN="${DOCKER:-docker}"
+IMAGE="${VALIDATOR_IMAGE:-scad-rust-validator:local}"
+PIDS="${VALIDATOR_PIDS:-256}" MEMORY="${VALIDATOR_MEMORY:-4g}" CPUS="${VALIDATOR_CPUS:-2}"
+RUN_UID="$(id -u)" RUN_GID="$(id -g)"
+[[ "$RUN_UID" != 0 ]] || { echo "run the validator as a non-root host user" >&2; exit 2; }
+
+MOUNTS=(--mount "type=bind,src=$PROJECT,dst=/in,readonly" --mount "type=bind,src=$OUT,dst=/out")
+if [[ -n "$KEY" ]]; then
+  [[ -f "$KEY" ]] || { echo "key file not found: $KEY" >&2; exit 2; }
+  KEY_MODE="$(stat -c '%a' "$KEY" 2>/dev/null || stat -f '%Lp' "$KEY")"  # GNU first: GNU 'stat -f' succeeds with filesystem info
+  [[ "$KEY_MODE" == 400 ]] || { echo "key file must have mode 0400 (found $KEY_MODE)" >&2; exit 2; }
+  MOUNTS+=(--mount "type=bind,src=$KEY,dst=/run/secrets/receipt.key,readonly")
+fi
+CMD=(validate --all --result-json /scratch/result.json)
+if [[ ${#ARGS[@]} -gt 0 ]]; then CMD=("${ARGS[@]}"); fi
+
+set +e
+"$DOCKER_BIN" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --pids-limit "$PIDS" --memory "$MEMORY" --cpus "$CPUS" --user "$RUN_UID:$RUN_GID" \
+  --tmpfs "/scratch:rw,noexec,nosuid,size=4g,uid=$RUN_UID,gid=$RUN_GID,mode=700" \
+  --tmpfs "/tmp:rw,noexec,nosuid,size=64m,mode=1777" --env HOME=/scratch "${MOUNTS[@]}" \
+  --workdir /scratch "$IMAGE" /bin/sh -c \
+  'mkdir -p /scratch/project /scratch/build && cp -R /in/. /scratch/project/ && rm -rf /scratch/project/build && ln -s /scratch/build /scratch/project/build && cd /scratch/project || exit 2; xvfb-run -a scad-check "$@"; rc=$?; cp -f /scratch/result.json /out/result.json 2>/dev/null || true; cp -f /scratch/build/.validation_state.json /out/.validation_state.json 2>/dev/null || true; exit "$rc"' sh "${CMD[@]}"
+RC=$?
+set -e
+exit "$RC"
