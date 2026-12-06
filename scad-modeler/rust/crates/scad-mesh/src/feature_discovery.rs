@@ -551,6 +551,8 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
         if (floor[axis_index] - bounds[axis_index].0).abs() <= 0.01 {
             continue;
         }
+        // Require long, straight wall runs: short polygon facets can touch a circular bore's
+        // bounding box, while rounded rectangular pockets retain substantial straight sides.
         let walls = fs
             .iter()
             .filter(|f| {
@@ -564,6 +566,18 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
                                 || (p[other[0]] - ext[1]).abs() <= 0.01
                                 || (p[other[1]] - ext[2]).abs() <= 0.01
                                 || (p[other[1]] - ext[3]).abs() <= 0.01)
+                    })
+                    && other.iter().any(|&k| {
+                        let (lo, hi) = f
+                            .vertices
+                            .iter()
+                            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                                (lo.min(p[k]), hi.max(p[k]))
+                            });
+                        hi - lo
+                            >= 0.25
+                                * (ext[if k == other[0] { 1 } else { 3 }]
+                                    - ext[if k == other[0] { 0 } else { 2 }])
                     })
                     && f.vertices
                         .iter()
@@ -940,6 +954,20 @@ mod tests {
         m
     }
 
+    fn round_seat_in_block() -> Mesh {
+        let mut mesh = box_with_hole([40.0, 40.0, 12.0], 12.0, None, 160);
+        let mut seat = stepped_hole_mesh_from(12.0, 22.02, 7.0, 12.0, 0.0);
+        // Align the helper's top to the block top; its through wall shares the existing bore.
+        let offset = u32::try_from(mesh.vertices.len()).unwrap();
+        for p in &mut seat.vertices {
+            p[2] -= 6.0;
+        }
+        mesh.vertices.append(&mut seat.vertices);
+        mesh.faces
+            .extend(seat.faces.into_iter().map(|f| f.map(|i| i + offset)));
+        mesh
+    }
+
     fn pocket_plate_without_floor() -> Mesh {
         let mut mesh = pocket_plate();
         mesh.faces.truncate(mesh.faces.len() - 2);
@@ -1017,6 +1045,63 @@ mod tests {
         );
         assert!((pocket.depth_mm - 3.0).abs() <= 0.05, "{pocket:?}");
         assert_eq!(pocket.open_sides, Some(0));
+    }
+
+    #[test]
+    fn round_bearing_seat_floor_is_not_a_pocket() {
+        let features = discover(&round_seat_in_block());
+        assert!(!features.iter().any(|f| f.kind == "pocket"), "{features:?}");
+        assert!(
+            features
+                .iter()
+                .any(|f| f.kind == "bearing_seat_candidate" || f.kind == "counterbore"),
+            "{features:?}"
+        );
+    }
+
+    fn fixture_mesh(name: &str) -> Mesh {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name);
+        crate::load(path).expect("load committed STL fixture")
+    }
+
+    #[test]
+    fn openscad_round_bearing_seat_fixture_is_not_a_pocket() {
+        let features = discover(&fixture_mesh("bearing_seat_housing.stl"));
+        assert!(
+            !features.iter().any(|f| f.kind == "pocket"),
+            "round seat annulus must not be reported as a pocket: {features:?}"
+        );
+        assert!(
+            features.iter().any(|f| {
+                matches!(f.kind, "counterbore" | "bearing_seat_candidate")
+                    && (f.diameter_mm - 22.02).abs() <= 0.15
+            }),
+            "expected Ø22.02 seat candidate: {features:?}"
+        );
+    }
+
+    #[test]
+    fn openscad_rounded_rectangle_fixture_is_one_pocket() {
+        let features = discover(&fixture_mesh("rounded_pocket_plate.stl"));
+        let pockets = features
+            .iter()
+            .filter(|feature| feature.kind == "pocket")
+            .collect::<Vec<_>>();
+        assert_eq!(pockets.len(), 1, "{features:?}");
+        let pocket = pockets[0];
+        // 0.1 mm covers float32 STL coordinates and faceted corner tessellation while
+        // remaining small relative to the 2 mm corner radius.
+        assert!(
+            (pocket.size_x_mm.unwrap() - 20.0).abs() <= 0.1,
+            "{pocket:?}"
+        );
+        assert!(
+            (pocket.size_y_mm.unwrap() - 10.0).abs() <= 0.1,
+            "{pocket:?}"
+        );
+        assert!((pocket.depth_mm - 3.0).abs() <= 0.05, "{pocket:?}");
     }
 
     #[test]
