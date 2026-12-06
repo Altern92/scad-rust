@@ -243,7 +243,12 @@
         "min-gap": true,
         "help": false
       },
-      "exit_map": null
+      "exit_map": {
+        "pass": 0,
+        "fail": 0,
+        "degraded": 2,
+        "usage": 4
+      }
     },
     "diff": {
       "flags": {

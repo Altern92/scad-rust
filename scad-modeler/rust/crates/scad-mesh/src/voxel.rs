@@ -52,93 +52,6 @@ pub struct VoxelAudit {
     pub gaps: Vec<VoxelComponent>,
 }
 
-fn edt_1d(input: &[f64]) -> Vec<f64> {
-    let n = input.len();
-    let candidates: Vec<usize> = (0..n).filter(|&i| input[i].is_finite()).collect();
-    let Some(&first) = candidates.first() else {
-        return vec![f64::INFINITY; n];
-    };
-    let mut sites = vec![0usize; candidates.len()];
-    let mut borders = vec![0.0; candidates.len() + 1];
-    let mut k = 0usize;
-    sites[0] = first;
-    borders[0] = f64::NEG_INFINITY;
-    borders[1] = f64::INFINITY;
-    for &q in candidates.iter().skip(1) {
-        let mut s;
-        loop {
-            let p = sites[k];
-            s = ((input[q] + (q * q) as f64) - (input[p] + (p * p) as f64))
-                / (2.0 * (q as f64 - p as f64));
-            if s > borders[k] || k == 0 {
-                break;
-            }
-            k -= 1;
-        }
-        if s <= borders[k] && k == 0 {
-            sites[0] = q;
-            borders[1] = f64::INFINITY;
-        } else {
-            k += 1;
-            sites[k] = q;
-            borders[k] = s;
-            borders[k + 1] = f64::INFINITY;
-        }
-    }
-    let last = k;
-    let mut result = vec![f64::INFINITY; n];
-    k = 0;
-    for (q, value) in result.iter_mut().enumerate() {
-        while k < last && borders[k + 1] < q as f64 {
-            k += 1;
-        }
-        let delta = q as f64 - sites[k] as f64;
-        *value = delta * delta + input[sites[k]];
-    }
-    result
-}
-
-fn edt_3d(grid: &mut [f64], dims: [usize; 3]) {
-    let [nx, ny, nz] = dims;
-    let mut line = Vec::new();
-    for z in 0..nz {
-        for y in 0..ny {
-            line.clear();
-            for x in 0..nx {
-                line.push(grid[(z * ny + y) * nx + x]);
-            }
-            let out = edt_1d(&line);
-            for (x, v) in out.into_iter().enumerate() {
-                grid[(z * ny + y) * nx + x] = v;
-            }
-        }
-    }
-    for z in 0..nz {
-        for x in 0..nx {
-            line.clear();
-            for y in 0..ny {
-                line.push(grid[(z * ny + y) * nx + x]);
-            }
-            let out = edt_1d(&line);
-            for (y, v) in out.into_iter().enumerate() {
-                grid[(z * ny + y) * nx + x] = v;
-            }
-        }
-    }
-    for y in 0..ny {
-        for x in 0..nx {
-            line.clear();
-            for z in 0..nz {
-                line.push(grid[(z * ny + y) * nx + x]);
-            }
-            let out = edt_1d(&line);
-            for (z, v) in out.into_iter().enumerate() {
-                grid[(z * ny + y) * nx + x] = v;
-            }
-        }
-    }
-}
-
 const NEIGHBORS: [[isize; 3]; 6] = [
     [-1, 0, 0],
     [1, 0, 0],
@@ -238,7 +151,6 @@ pub fn voxel_audit_with_min_gap(
     let low = [xmin - pitch, ymin - pitch, zmin - pitch];
     let containment = Containment::new(mesh).ok_or_else(|| "mesh is not closed".to_owned())?;
     let mut solid = vec![false; count];
-    let mut distances = vec![f64::INFINITY; count];
     let [nx, ny, nz] = dims;
     for z in 0..nz {
         for y in 0..ny {
@@ -250,13 +162,9 @@ pub fn voxel_audit_with_min_gap(
                     low[2] + (z as f64 + 0.5) * pitch,
                 ];
                 solid[i] = containment.classify(p) != PointClassification::Outside;
-                if solid[i] {
-                    distances[i] = 0.0;
-                }
             }
         }
     }
-    edt_3d(&mut distances, dims);
     let mut reachable = vec![false; count];
     let mut queue = VecDeque::new();
     for z in 0..nz {
@@ -299,21 +207,46 @@ pub fn voxel_audit_with_min_gap(
             cavities.push(component(&part, dims, low, pitch, None));
         }
     }
+    // Gap width = length of the empty run between two solid voxels along an axis (any run touching
+    // the grid edge is open space, not a gap). Sampling at voxel centres makes it exact to ±pitch.
+    // shortcut: axis runs read a slanted gap as up to √3 wider, upgrade to EDT-based widths if
+    // slanted slots matter.
+    let mut run_width = vec![f64::INFINITY; count];
+    let strides = [1, nx, nx * ny];
+    for axis in 0..3 {
+        let len = dims[axis];
+        let stride = strides[axis];
+        for start in 0..count {
+            let coordinate = (start / stride) % len;
+            if coordinate != 0 {
+                continue;
+            }
+            let mut k = 0;
+            while k < len {
+                if solid[start + k * stride] {
+                    k += 1;
+                    continue;
+                }
+                let first = k;
+                while k < len && !solid[start + k * stride] {
+                    k += 1;
+                }
+                if first > 0 && k < len {
+                    let width = (k - first) as f64 * pitch;
+                    for j in first..k {
+                        let cell = &mut run_width[start + j * stride];
+                        *cell = cell.min(width);
+                    }
+                }
+            }
+        }
+    }
     let mut narrow = vec![false; count];
     let mut widths = vec![0.0; count];
     for i in 0..count {
-        if !solid[i] && reachable[i] {
-            let width = (2.0 * distances[i].sqrt() - 1.0) * pitch;
-            let x = i % nx;
-            let y = (i / nx) % ny;
-            let z = i / (nx * ny);
-            let opposite = (x > 0 && x + 1 < nx && solid[i - 1] && solid[i + 1])
-                || (y > 0 && y + 1 < ny && solid[i - nx] && solid[i + nx])
-                || (z > 0 && z + 1 < nz && solid[i - nx * ny] && solid[i + nx * ny]);
-            if width < min_gap && opposite {
-                narrow[i] = true;
-                widths[i] = width;
-            }
+        if !solid[i] && reachable[i] && run_width[i] < min_gap {
+            narrow[i] = true;
+            widths[i] = run_width[i];
         }
     }
     let mut gap_seen = vec![false; count];
@@ -410,7 +343,11 @@ mod tests {
         });
         let result = voxel_audit(&mesh, 0.5).unwrap();
         assert_eq!(result.cavities.len(), 1);
-        assert!((result.cavities[0].volume - 64.0).abs() <= 3.0 * 0.5 * 20.0 * 20.0);
+        // Grid-aligned 4 mm cube at 0.5 mm pitch: at most one voxel layer of error around it.
+        assert!(
+            (result.cavities[0].volume - 64.0).abs() <= 5.0_f64.powi(3) - 64.0,
+            "{result:?}"
+        );
         // check_connectivity counts the negative-volume disconnected shell the same way.
         let connectivity_cavities = mesh
             .split()
@@ -447,6 +384,15 @@ mod tests {
         );
         let wide = voxel_audit_with_min_gap(&bridged_blocks(10), 0.2, 0.4).unwrap();
         assert!(wide.gaps.is_empty(), "{wide:?}");
+    }
+
+    #[test]
+    fn gap_several_voxels_wide_is_reported_with_its_width() {
+        // 0.2 mm gap sampled at 0.05 mm: four empty voxels across, not one.
+        let fine = voxel_audit_with_min_gap(&bridged_blocks(1), 0.05, 0.4).unwrap();
+        assert_eq!(fine.gaps.len(), 1, "{fine:?}");
+        let [lo, hi] = fine.gaps[0].width.unwrap();
+        assert!(lo <= 0.2 && hi >= 0.2 && hi - lo <= 0.1 + 1e-9, "{lo} {hi}");
     }
 
     #[test]
