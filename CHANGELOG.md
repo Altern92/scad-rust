@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.1.0 — 2026-12-06
+
+One verification core: every check reads the same model of parts and joints, and results carry evidence.
+
+- **Engineering model (P65).** One in-memory model (Part, Instance, Body, Joint, Scenario) with stable IDs
+  and one name rule; validate builds it once and behavior, dynamics and drawing resolve through it. Name
+  resolution is proven on a case-sensitive file system (D12). Feature and Material types moved to v1.2.
+- **Validation Record v2 (P66).** fits, strength, metal strength, dynamics, dimensions, features, stackup,
+  printability, motion sweep, FEA, collisions, fasteners and behavior write one record per judged result:
+  checker version, geometry SHA-256, measured value with its interval, limit and its source, verdict and
+  evidence class. A PASS whose geometry hash is missing becomes INCONCLUSIVE; a FAIL stays FAIL.
+  Declaration-only checks (e.g. joints) keep validate's synthesized UNKNOWN/HEURISTIC record.
+- **Measurement uncertainty (P64).** Intervals marked proven bound or empirical; an interval straddling the
+  limit is INCONCLUSIVE (exit 5) and names what would resolve it. Mesh-vs-mesh collision results are exact
+  for the STL (zero-width proven interval).
+- **Formula registry.** 48 entries in `scad-modeler/formulas/`, each with source, status, units, validity,
+  and a reference and negative test that run the checker's own code; `docs/formula-usage.md` maps every
+  verdict-changing calculation to its ID.
+- **Project tests.** `scad_tests.json` gains coaxial, motion-range and parameter-effect-direction
+  requirements; coverage matrix, approval status and the fail-closed release gate.
+- **Units in types.** `Length`, `Angle`, `Force`, `Stress` and frame-tagged points at the strength and
+  motion-sweep boundaries.
+- **Reference projects.** Plate, enclosure with lid and gear_reduction with broken variants run in ci-full.
+- Fixes: printability no longer passes an untraceable result; check_features temp-file race (ci-full flake);
+  behavior records hash the STL actually measured.
+
 ## 1.0.0 — 2026-12-04
 
 - First stable release; same code as rc.2 apart from tests.
