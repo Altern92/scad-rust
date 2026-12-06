@@ -747,6 +747,7 @@ fn example_gear_reduction_validates_in_a_path_with_spaces() {
         return;
     };
     let project = Project::named("Spaced gear example");
+    let result_json = project.0.join("result.json");
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/gear_reduction");
     let sources = [
         "assembly.scad",
@@ -764,7 +765,8 @@ fn example_gear_reduction_validates_in_a_path_with_spaces() {
     let result = project
         .binary()
         .env("OPENSCAD", openscad)
-        .args(["validate", "--all"])
+        .args(["validate", "--all", "--result-json"])
+        .arg(&result_json)
         .output()
         .unwrap();
     let stdout = verify_success(&result);
@@ -776,6 +778,7 @@ fn example_gear_reduction_validates_in_a_path_with_spaces() {
         "38.845 mm",
         "202 positions",
         "0.139 mm",
+        "signed distance",
     ] {
         assert!(stdout.contains(term), "missing {term}: {stdout}");
     }
@@ -785,6 +788,17 @@ fn example_gear_reduction_validates_in_a_path_with_spaces() {
     for path in sources {
         assert_eq!(source_hashes[path].as_str().unwrap().len(), 64);
     }
+    let result: Value = serde_json::from_slice(&fs::read(result_json).unwrap()).unwrap();
+    let contacts: Vec<_> = result["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|record| record["check"] == "joint-contact")
+        .collect();
+    assert!(!contacts.is_empty(), "{result:#}");
+    assert!(contacts.iter().all(|record| {
+        record["evidence_class"] == "MEASURED" && record["measured"]["value"].is_number()
+    }));
 }
 
 fn validate_snapshot(output: &Output, result_path: &Path) -> Value {
@@ -828,6 +842,7 @@ fn changed_checks(
                     let stage = match check {
                         "motion-sweep" => "mechanics",
                         "joint-graph" => "joints",
+                        "joint-contact" => "joints",
                         other => other,
                     };
                     map.entry(stage.to_owned())

@@ -488,6 +488,17 @@ mod tests {
     }
 
     #[test]
+    fn push_retains_a_fail_record_when_geometry_hash_is_missing() {
+        let mut r = Record::new("k", "fits", "1", Judged::Fail, EvidenceClass::Measured);
+        r.derived_from.geometry = vec![geometry(None, false)];
+        let mut records = Vec::new();
+        assert_eq!(push(&r, &mut records), Ok(()));
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["verdict"], "FAIL");
+        assert!(records[0]["derived_from"]["geometry"][0]["sha256"].is_null());
+    }
+
+    #[test]
     fn missing_geometry_hash_is_retained_on_an_inconclusive_record() {
         let mut r = Record::new(
             "k",
