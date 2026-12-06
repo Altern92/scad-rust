@@ -48,13 +48,15 @@ struct RecordContext<'a> {
 }
 
 /// Diagnostic only (NEXT.md [G] Parametric diagnostics): a fit's declared `"param"` and the
-/// parts that depend on it (dependencies::affected over params.scad and parts/*.scad). An
-/// allowed range needs a declared `"gain"` (mm of clearance per unit of the parameter): a linear
-/// estimate from an AI declaration, so ESTIMATED. Never changes a verdict.
+/// parts that depend on it (dependencies::affected over params.scad and parts/*.scad). A declared
+/// `"gain"` is an ESTIMATED diagnostic. Without one, a failing fit can be probed by a
+/// bounded scratch re-render. Neither diagnostic changes a verdict.
 fn parametric(
     fit: &Value,
     ctx: &RecordContext,
     clearance: Option<(f64, f64, f64)>,
+    measured_gain: Option<(f64, f64, f64, f64, Vec<Geometry>)>,
+    measure_requested: bool,
 ) -> Option<Parametric> {
     let name = fit.get("param")?.as_str().filter(|name| {
         name.chars()
@@ -91,11 +93,49 @@ fn parametric(
         .and_then(Value::as_f64)
         .filter(|gain| gain.is_finite() && *gain != 0.0);
     // |C + gain * (p - value) - want| <= tol, solved for p.
-    let allowed = match (clearance, value, gain) {
+    let measured_attempted = measured_gain.is_some();
+    let measured_controls = measured_gain
+        .as_ref()
+        .is_some_and(|(g, delta, width, _, _)| {
+            g.is_finite() && delta.is_finite() && *delta > 0.0 && g.abs() >= width / delta
+        });
+    let measured_gain = measured_gain.as_ref().filter(|(g, delta, width, _, _)| {
+        g.is_finite() && delta.is_finite() && *delta > 0.0 && g.abs() >= width / delta
+    });
+    let chosen_gain = gain
+        .map(|g| (g, "declared"))
+        .or_else(|| measured_gain.map(|(g, _, _, _, _)| (*g, "measured")));
+    let mut next_render = None;
+    let allowed = match (clearance, value, chosen_gain) {
         (Some((c, want, tol)), Some(value), Some(gain)) => {
-            let a = value + (want - tol - c) / gain;
-            let b = value + (want + tol - c) / gain;
-            Some((a.min(b), a.max(b)))
+            let c = if gain.1 == "measured" {
+                measured_gain?.3
+            } else {
+                c
+            };
+            let a = value + (want - tol - c) / gain.0;
+            let b = value + (want + tol - c) / gain.0;
+            let (lo, hi) = (a.min(b), a.max(b));
+            if gain.1 == "measured" {
+                let delta = measured_gain?.1;
+                let bound = (value - delta, value + 2.0 * delta);
+                if hi < bound.0 {
+                    next_render = Some(bound.0);
+                    None
+                } else if lo > bound.1 {
+                    next_render = Some(bound.1);
+                    None
+                } else {
+                    if lo < bound.0 {
+                        next_render = Some(bound.0);
+                    } else if hi > bound.1 {
+                        next_render = Some(bound.1);
+                    }
+                    Some((lo.max(bound.0), hi.min(bound.1)))
+                }
+            } else {
+                Some((lo, hi))
+            }
         }
         _ => None,
     };
@@ -108,7 +148,142 @@ fn parametric(
             .requirement
             .as_ref()
             .map_or_else(|| "joints.json".to_owned(), |source| source.name.clone()),
+        gain_source: chosen_gain
+            .filter(|(_, source)| *source == "measured")
+            .map(|(_, source)| source.to_owned()),
+        next_render,
+        diagnostic: if measure_requested {
+            Some(if measured_controls {
+                next_render.map_or_else(
+                    || "measured gain from a bounded re-render".to_owned(),
+                    |next| format!("measured gain; render {name}={next:.6} next"),
+                )
+            } else if measured_attempted {
+                "parameter does not control this fit at the measured interval".to_owned()
+            } else {
+                "gain not measured (OpenSCAD unavailable, render failed, or parameter owner ambiguous)".to_owned()
+            })
+        } else {
+            None
+        },
+        gain: if chosen_gain.is_some_and(|(_, source)| source == "measured") {
+            measured_gain.map(|(g, _, _, _, _)| *g)
+        } else {
+            None
+        },
+        delta: if chosen_gain.is_some_and(|(_, source)| source == "measured") {
+            measured_gain.map(|(_, d, _, _, _)| *d)
+        } else {
+            None
+        },
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rerender_gain(
+    fit: &Value,
+    ctx: &RecordContext,
+    pn: &str,
+    hn: &str,
+    peg: &Part,
+    hole: &Part,
+    centre: Point,
+    axis: Point,
+    clearance_now: f64,
+    interval_width: f64,
+) -> Option<(f64, f64, f64, f64, Vec<Geometry>)> {
+    if fit.get("gain").is_some() {
+        return None;
+    }
+    let parameter = fit.get("param")?.as_str()?;
+    if !parameter
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        || !parameter
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    let sources: Vec<PathBuf> = std::iter::once(ctx.project.join("params.scad"))
+        .chain(ctx.model.parts.iter().map(|p| p.scad.clone()))
+        .filter(|p| p.is_file())
+        .collect();
+    let first = sources.first().and_then(|p| fs::read_to_string(p).ok())?;
+    let rest = sources
+        .iter()
+        .skip(1)
+        .filter_map(|p| fs::read_to_string(p).ok())
+        .collect::<Vec<_>>();
+    let value = crate::check_sensitivity::value_of(parameter, &first, &rest)?;
+    let delta = (value.abs() * 0.1).max(0.1);
+    // Find which fit members depend on the parameter and re-render only those members. The
+    // unchanged member stays the exact mesh used for the original clearance measurement.
+    let parts_dir = ctx.project.join("parts");
+    let mut owners = BTreeSet::new();
+    for source in std::iter::once(ctx.project.join("params.scad"))
+        .chain(ctx.model.parts.iter().map(|part| part.scad.clone()))
+        .filter(|source| source.is_file())
+    {
+        if let Some(affected) = crate::dependencies::affected(&source, parameter, Some(&parts_dir))
+        {
+            owners.extend(affected);
+        }
+    }
+    let mut owners: BTreeSet<String> = [pn, hn]
+        .into_iter()
+        .filter(|part| owners.contains(*part))
+        .map(str::to_owned)
+        .collect();
+    if owners.is_empty() {
+        owners.extend([pn.to_owned(), hn.to_owned()]);
+    }
+    let scratch = crate::scad_render::Scratch::new().ok()?;
+    let mut geometries = Vec::new();
+    // Both clearances come from fresh renders made the same way: the existing STL may differ
+    // from a re-render at the same value ($fn, renderer), which would pollute the gain.
+    let mut clearance_at = |at: f64, tag: &str| -> Option<f64> {
+        let mut changed_peg = None;
+        let mut changed_hole = None;
+        for owner in &owners {
+            let out = scratch.join(format!("{owner}-{tag}.stl"));
+            if !crate::validate::render_positioned_part(ctx.project, owner, parameter, at, &out) {
+                return None;
+            }
+            geometries.push(Geometry {
+                path: out.to_string_lossy().into_owned(),
+                sha256: crate::validate::hash(&out),
+                repaired: false,
+            });
+            let mesh = scad_mesh::load(&out).ok()?;
+            let rendered = Part {
+                query: std::rc::Rc::new(QueryMesh::new(&mesh).ok()?),
+                mesh: std::rc::Rc::new(mesh),
+                path: out.to_string_lossy().into_owned(),
+                sha256: None,
+            };
+            match owner.as_str() {
+                name if name == pn => changed_peg = Some(rendered),
+                name if name == hn => changed_hole = Some(rendered),
+                _ => {}
+            }
+        }
+        let pd = section_dia(changed_peg.as_ref().unwrap_or(peg), centre, axis).ok()??;
+        let hd = section_dia(changed_hole.as_ref().unwrap_or(hole), centre, axis).ok()??;
+        Some(hd - pd)
+    };
+    let c0 = clearance_at(value, "base")?;
+    let c1 = clearance_at(value + delta, "delta")?;
+    let result = (
+        (c1 - c0) / delta,
+        delta,
+        interval_width,
+        clearance_now,
+        geometries,
+    );
+    scratch.keep();
+    Some(result)
 }
 
 fn fit_record(
@@ -592,7 +767,7 @@ fn measure_fit(
         let mut record = fit_record(peg, hole, pn, hn, judged, EvidenceClass::Measured, ctx);
         record.formulas = vec![formula::TOL_001, formula::TOL_002];
         if judged != Judged::Pass {
-            record.parametric = parametric(fit, ctx, None);
+            record.parametric = parametric(fit, ctx, None, None, false);
         }
         if let Some((_, _, _, d, lo, hi)) = band.first().filter(|_| bad.is_empty()) {
             let (limit, sense) = if d < lo {
@@ -697,7 +872,34 @@ fn measure_fit(
         let mut record = fit_record(peg, hole, pn, hn, judged, class, ctx);
         record.formulas = vec![formula::TOL_004, formula::NUM_001, formula::NUM_007];
         if judged != Judged::Pass {
-            record.parametric = parametric(fit, ctx, Some((c, want, tol)));
+            let measured_gain = if judged == Judged::Fail {
+                cen.and_then(|centre| {
+                    rerender_gain(
+                        fit,
+                        ctx,
+                        pn,
+                        hn,
+                        peg,
+                        hole,
+                        centre,
+                        ax,
+                        c,
+                        uncertainty.as_ref().map_or(0.0, |u| (u.hi - u.lo).abs()),
+                    )
+                })
+            } else {
+                None
+            };
+            if let Some((_, _, _, _, geometry)) = &measured_gain {
+                record.derived_from.geometry.extend(geometry.clone());
+            }
+            record.parametric = parametric(
+                fit,
+                ctx,
+                Some((c, want, tol)),
+                measured_gain,
+                judged == Judged::Fail && fit.get("gain").is_none(),
+            );
         }
         record.measured = Some(scad_core::record::Measured {
             value: error,
@@ -1351,6 +1553,23 @@ mod tests {
     fn clearance_without_an_inferable_facet_count_is_inconclusive_near_the_limit() {
         let o = clearance_fit(6, 10.2, 0.2, 0.05);
         assert_eq!(EXIT_MAP.code_for(&o.verdict), 5, "{o:?}");
+        let with_parameter = fit_case_with(
+            6,
+            10.2,
+            10.0,
+            r#""clearance_mm":0.2,"param":"lid_gap""#,
+            0.05,
+            &PARAM_FILES,
+        );
+        assert_eq!(
+            with_parameter.verdict,
+            Verdict::Inconclusive("gauge".into())
+        );
+        assert!(
+            record(&with_parameter)["parametric"]
+                .get("diagnostic")
+                .is_none()
+        );
         // A clearance far outside the tolerance still fails.
         assert_eq!(clearance_fit(6, 10.2, 2.0, 0.05).verdict, Verdict::Fail);
     }
@@ -1449,6 +1668,7 @@ mod tests {
         );
         assert_eq!(allowed["evidence_class"], "ESTIMATED");
         assert_eq!(allowed["basis"], scad_core::record::DECLARED_GAIN_BASIS);
+        assert!(p.get("gain_source").is_none());
         assert_eq!(
             without_parametric(with_gain),
             without_parametric(base.clone()),
@@ -1463,11 +1683,21 @@ mod tests {
             0.05,
             &PARAM_FILES,
         );
-        assert_eq!(record(&no_gain)["parametric"]["allowed"], Value::Null);
+        let no_gain_record = &record(&no_gain)["parametric"];
         assert_eq!(
-            record(&no_gain)["parametric"]["dependent_parts"],
-            json!(["hole"])
+            no_gain.verdict,
+            Verdict::Fail,
+            "missing data must not hide FAIL"
         );
+        assert_eq!(no_gain_record["dependent_parts"], json!(["hole"]));
+        // The fit needs lid_gap ~= 0.5, outside this probe's [0.1, 0.4] domain. A measured
+        // slope must report the next boundary to render instead of extrapolating.
+        if no_gain_record["gain_source"] == "measured" {
+            assert_eq!(no_gain_record["allowed"], Value::Null, "{no_gain_record:#}");
+            assert!((no_gain_record["next_render"].as_f64().unwrap() - 0.4).abs() < 1e-6);
+        } else {
+            assert_eq!(no_gain_record["allowed"], Value::Null);
+        }
         // A negative gain still gives lo <= hi.
         let negative = fit_case_with(
             128,
@@ -1482,6 +1712,163 @@ mod tests {
             allowed["lo"].as_f64() <= allowed["hi"].as_f64(),
             "{allowed:#}"
         );
+    }
+
+    #[test]
+    fn failing_fit_measures_gain_from_a_positioned_rerender_when_openscad_is_available() {
+        use std::process::Command;
+        if let Ok(output) = Command::new(crate::process::openscad())
+            .arg("--version")
+            .output()
+        {
+            if !output.status.success() {
+                eprintln!(
+                    "SKIP: measured fit gain needs working OpenSCAD; --version failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+                return;
+            }
+        } else {
+            eprintln!("SKIP: measured fit gain needs OpenSCAD, but it is unavailable");
+            return;
+        }
+        let root =
+            std::env::temp_dir().join(format!("scad-fit-gain-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(root.join("parts")).unwrap();
+        fs::create_dir_all(root.join("build/positioned")).unwrap();
+        // The target range (0.45..0.55) lies inside the measured probe's allowed domain
+        // [value - delta, value + 2*delta] = [0.3, 0.6].
+        fs::write(root.join("params.scad"), "gap = 0.4;\n").unwrap();
+        fs::write(
+            root.join("parts/hole.scad"),
+            "include <../params.scad>\nmodule part_hole() { difference() { cylinder(d=12,h=10,$fn=128); translate([0,0,-1]) cylinder(d=10+gap,h=12,$fn=128); } }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("parts/peg.scad"),
+            "module part_peg() { cylinder(d=10,h=10,$fn=128); }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("assembly.scad"),
+            "include <parts/hole.scad>\ninclude <parts/peg.scad>\nMODE = is_undef(MODE) ? \"assembly\" : MODE;\nPART = is_undef(PART) ? \"\" : PART;\nif (MODE == \"part\") { if (PART == \"hole\") part_hole(); else if (PART == \"peg\") part_peg(); }\n",
+        )
+        .unwrap();
+        let scratch = crate::scad_render::Scratch::new().unwrap();
+        for part in ["hole", "peg"] {
+            let dest = root.join("build/positioned").join(format!("{part}.stl"));
+            let defines = vec!["MODE=\"part\"".to_owned(), format!("PART=\"{part}\"")];
+            let result = scratch.render_many(
+                &root.join("assembly.scad"),
+                &dest,
+                &defines,
+                std::time::Duration::from_secs(60),
+            );
+            result.unwrap_or_else(|_| panic!("OpenSCAD failed while rendering the measured-gain fixture; run this test outside the sandbox"));
+        }
+        let joints = root.join("joints.json");
+        fs::write(&joints, r#"{"contacts":[{"pair":["peg","hole"],"fit":{"peg":"peg","hole":"hole","clearance_mm":0.5,"param":"gap","axis":[0,0,1],"at":[0,0,5]}}]}"#).unwrap();
+        let outcome = run(
+            &root,
+            None,
+            Some(&joints),
+            FitOptions {
+                tolerance: 0.05,
+                measurement_tolerance: 0.01,
+                near_distance: 0.3,
+                minimum_area: 1.0,
+                strict: false,
+            },
+        );
+        let no_param_joints = root.join("no-param-joints.json");
+        fs::write(&no_param_joints, r#"{"contacts":[{"pair":["peg","hole"],"fit":{"peg":"peg","hole":"hole","clearance_mm":0.5,"axis":[0,0,1],"at":[0,0,5]}}]}"#).unwrap();
+        let no_param_outcome = run(
+            &root,
+            None,
+            Some(&no_param_joints),
+            FitOptions {
+                tolerance: 0.05,
+                measurement_tolerance: 0.01,
+                near_distance: 0.3,
+                minimum_area: 1.0,
+                strict: false,
+            },
+        );
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Fail,
+            "diagnostic must not change verdict: {outcome:?}"
+        );
+        assert_eq!(no_param_outcome.verdict, outcome.verdict);
+        assert_eq!(
+            outcome.lines, no_param_outcome.lines,
+            "diagnostic must not change stdout lines"
+        );
+        let measured = record(&outcome)["parametric"].clone();
+        assert_eq!(measured["gain_source"], "measured", "{measured:#}");
+        assert_eq!(measured["allowed"]["evidence_class"], "MEASURED");
+        assert_eq!(measured["allowed"]["bound"], "empirical");
+        assert!(
+            (measured["gain"].as_f64().unwrap_or(0.0) - 1.0).abs() < 0.03,
+            "{measured:#}"
+        );
+        assert!((measured["allowed"]["lo"].as_f64().unwrap() - 0.45).abs() < 0.02);
+        assert!((measured["allowed"]["hi"].as_f64().unwrap() - 0.55).abs() < 0.02);
+        assert!(measured["allowed"]["lo"].as_f64().unwrap() >= 0.3);
+        assert!(measured["allowed"]["hi"].as_f64().unwrap() <= 0.6);
+        assert!(
+            record(&outcome)["derived_from"]["geometry"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|geometry| {
+                    geometry["path"]
+                        .as_str()
+                        .is_some_and(|path| Path::new(path).is_file())
+                        && geometry["sha256"]
+                            .as_str()
+                            .is_some_and(|hash| hash.len() == 64)
+                }),
+            "the record must retain the re-rendered mesh that was measured"
+        );
+        fs::write(
+            root.join("parts/hole.scad"),
+            "include <../params.scad>\nmodule part_hole() { difference() { cylinder(d=12,h=10,$fn=128); translate([0,0,-1]) cylinder(d=10,h=12,$fn=128); } }\n",
+        )
+        .unwrap();
+        let hole = root.join("build/positioned/hole.stl");
+        let defines = vec!["MODE=\"part\"".to_owned(), "PART=\"hole\"".to_owned()];
+        scratch
+            .render_many(
+                &root.join("assembly.scad"),
+                &hole,
+                &defines,
+                std::time::Duration::from_secs(60),
+            )
+            .unwrap_or_else(|_| panic!("OpenSCAD failed while rendering the non-controlling parameter fixture; run this test outside the sandbox"));
+        let unaffected = run(
+            &root,
+            None,
+            Some(&joints),
+            FitOptions {
+                tolerance: 0.05,
+                measurement_tolerance: 0.01,
+                near_distance: 0.3,
+                minimum_area: 1.0,
+                strict: false,
+            },
+        );
+        let diagnostic = record(&unaffected)["parametric"].clone();
+        assert_eq!(unaffected.verdict, Verdict::Fail);
+        assert_eq!(diagnostic["allowed"], Value::Null, "{diagnostic:#}");
+        assert!(
+            diagnostic["diagnostic"]
+                .as_str()
+                .unwrap_or("")
+                .contains("does not control"),
+            "{diagnostic:#}"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

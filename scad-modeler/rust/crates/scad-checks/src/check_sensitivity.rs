@@ -290,6 +290,11 @@ fn sensitivity_record(input: SensitivityRecordInput<'_>) -> Record {
         allowed: None,
         dependent_parts: parts.into_iter().map(PartId).collect(),
         declared_by: format!("// SENSITIVE_TO in {}", scad.display()),
+        gain_source: None,
+        next_render: None,
+        diagnostic: None,
+        gain: None,
+        delta: None,
     });
     record.resolve = serde_json::json!({
         "measured": {

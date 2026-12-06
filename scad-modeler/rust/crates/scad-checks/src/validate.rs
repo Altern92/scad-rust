@@ -1491,6 +1491,39 @@ fn render(
     Ok((status, log))
 }
 
+/// Render one part exactly as `assembly()` positions it, into the caller's scratch directory.
+pub(crate) fn render_positioned_part(
+    project: &Path,
+    part: &str,
+    parameter: &str,
+    value: f64,
+    destination: &Path,
+) -> bool {
+    let assembly = project.join("assembly.scad");
+    let source = if assembly.is_file() {
+        assembly
+    } else {
+        project.join("parts").join(format!("{part}.scad"))
+    };
+    if !source.is_file() {
+        return false;
+    }
+    let defines = if source.file_name().is_some_and(|n| n == "assembly.scad") {
+        vec![
+            "MODE=\"part\"".to_owned(),
+            format!("PART=\"{part}\""),
+            format!("{parameter}={value:.12}"),
+        ]
+    } else {
+        vec![format!("{parameter}={value:.12}")]
+    };
+    let backend = env_string("BACKEND", "Manifold");
+    matches!(
+        render(&backend, project, &source, destination, &defines, false),
+        Ok((Rendered::Geometry, _))
+    )
+}
+
 /// `include <f>` / `use <f>` anywhere on a line: OpenSCAD reads them after code too, so a line-start
 /// match missed dependencies. A match in a comment that names no file only turns caching off.
 const SCAD_DEPENDENCY: &str = r"\b(?:include|use)\s*<([^>]+)>";

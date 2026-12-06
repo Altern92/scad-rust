@@ -170,6 +170,11 @@ fn parametric_data_and_untrusted_fields_validate_and_are_optional() {
         allowed: Some((0.1, 0.3)),
         dependent_parts: vec![PartId("lid".into())],
         declared_by: "joints.json".into(),
+        gain_source: None,
+        next_render: None,
+        diagnostic: None,
+        gain: None,
+        delta: None,
     });
     let value = record.to_value().unwrap_or_default();
     assert_eq!(

@@ -184,19 +184,43 @@ pub struct Parametric {
     pub allowed: Option<(f64, f64)>,
     pub dependent_parts: Vec<crate::model::PartId>,
     pub declared_by: String,
+    pub gain_source: Option<String>,
+    pub next_render: Option<f64>,
+    pub diagnostic: Option<String>,
+    pub gain: Option<f64>,
+    pub delta: Option<f64>,
 }
 
 impl Parametric {
     fn to_value(&self) -> Value {
-        json!({
+        let measured = self.gain_source.as_deref() == Some("measured");
+        let mut value = json!({
             "parameter": self.parameter,
             "value": self.value,
-            "allowed": self.allowed.map(|(lo, hi)| json!({
-                "lo": lo, "hi": hi, "basis": DECLARED_GAIN_BASIS, "evidence_class": "ESTIMATED",
-            })),
+            "allowed": self.allowed.map(|(lo, hi)| {
+                let mut allowed = json!({
+                    "lo": lo, "hi": hi,
+                    "basis": if measured { "measured gain from re-rendered mesh" } else { DECLARED_GAIN_BASIS },
+                    "evidence_class": if measured { "MEASURED" } else { "ESTIMATED" },
+                });
+                if measured { allowed["bound"] = json!("empirical"); }
+                allowed
+            }),
             "dependent_parts": self.dependent_parts.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(),
             "declared_by": self.declared_by,
-        })
+        });
+        if measured {
+            value["gain_source"] = json!("measured");
+            value["gain"] = json!(self.gain);
+            value["delta"] = json!(self.delta);
+        }
+        if let Some(next) = self.next_render {
+            value["next_render"] = json!(next);
+        }
+        if let Some(diagnostic) = &self.diagnostic {
+            value["diagnostic"] = json!(diagnostic);
+        }
+        value
     }
 }
 
