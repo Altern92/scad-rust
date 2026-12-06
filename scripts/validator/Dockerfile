@@ -17,7 +17,7 @@ RUN apt-get purge -y curl git && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin validator \
     && mkdir -p /in /scratch \
     && chown validator:validator /scratch
-COPY --from=builder /src/target/release/scad-check /usr/local/bin/scad-check
+COPY --from=builder /src/scad-modeler/rust/target/release/scad-check /usr/local/bin/scad-check
 ENV OPENSCAD=/usr/local/bin/openscad \
     OPENSCADPATH=/opt/openscad-libraries \
     SCAD_RECEIPT_KEY=/run/secrets/receipt.key
