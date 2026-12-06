@@ -87,11 +87,20 @@ pub fn unique_suffix() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    format!("{nanos}-{n}")
+    // nextest runs every test in its own process, so the counter alone repeats across processes and
+    // macOS clocks tick in microseconds: the pid keeps simultaneous tests out of each other's dirs.
+    format!("{}-{nanos}-{n}", std::process::id())
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn unique_suffix_names_the_process_so_parallel_test_processes_never_share_a_dir() {
+        let a = unique_suffix();
+        assert!(a.starts_with(&format!("{}-", std::process::id())), "{a}");
+        assert_ne!(a, unique_suffix());
+    }
     use super::{ExitMap, Verdict, unique_suffix};
 
     #[test]
