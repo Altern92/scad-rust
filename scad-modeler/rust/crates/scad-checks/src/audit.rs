@@ -173,10 +173,32 @@ fn audit_features(
     features: &[MeasuredFeature],
 ) -> (Vec<Value>, usize, usize, usize) {
     let fasteners = fastener_axes(&read_json(&project.join("fasteners.json")));
+    let joints = read_json(&project.join("joints.json"));
+    // A bore on its own part's motion axis is a declared shaft seat, not an undeclared bolt hole.
+    let driver_axes: Vec<(String, FastenerAxis)> = joints["motion"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|motion| motion["drivers"].as_array().into_iter().flatten())
+        .filter_map(|driver| {
+            Some((
+                driver["part"].as_str()?.to_owned(),
+                FastenerAxis {
+                    point: vec3(&driver["origin"]).unwrap_or([0.0; 3]),
+                    axis: vec3(&driver["axis"])?,
+                    diameter: 0.0,
+                },
+            ))
+        })
+        .collect();
     let bolt_holes = features
         .iter()
         .filter_map(|feature| {
-            if feature.kind != "hole" {
+            if feature.kind != "hole"
+                || driver_axes.iter().any(|(part, axis)| {
+                    *part == feature.part && axes_match(feature.point, feature.axis, axis)
+                })
+            {
                 return None;
             }
             let (size, fit) = bolt_size(feature.diameter)?;
@@ -205,7 +227,6 @@ fn audit_features(
             ));
         }
     }
-    let joints = read_json(&project.join("joints.json"));
     for motion in joints["motion"].as_array().into_iter().flatten() {
         let drivers = motion["drivers"]
             .as_array()
@@ -290,7 +311,48 @@ pub fn run(project: &Path) -> Outcome {
     };
     let mut features = Vec::new();
     let mut rendered = 0usize;
+    let mut notes = Vec::new();
+    // Fastener and motion axes are in the assembly frame: use validate's positioned meshes when they exist.
+    let mut positioned: Vec<PathBuf> = std::fs::read_dir(project.join("build/positioned"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("stl"))
+        })
+        .collect();
+    positioned.sort();
+    for path in &positioned {
+        let Ok(mesh) = scad_mesh::load(path) else {
+            continue;
+        };
+        rendered += 1;
+        let part = path
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .unwrap_or("part")
+            .to_owned();
+        features.extend(
+            scad_mesh::feature_discovery::discover(&mesh)
+                .into_iter()
+                .map(|feature| MeasuredFeature {
+                    part: part.clone(),
+                    kind: feature.kind.to_owned(),
+                    point: feature.axis_point,
+                    axis: feature.axis_direction,
+                    diameter: feature.diameter_mm,
+                }),
+        );
+    }
+    if rendered == 0 {
+        notes.push("NOTE: part-local frames (no build/positioned; run validate first): fastener and motion axes are matched as if every part sat at the origin".to_owned());
+    }
     for (index, source) in sources.iter().enumerate() {
+        if !positioned.is_empty() {
+            break;
+        }
         let stl = scratch.join(format!("part-{index}.stl"));
         if scratch
             .render(source, &stl, None, std::time::Duration::from_secs(300))
@@ -326,7 +388,9 @@ pub fn run(project: &Path) -> Outcome {
         );
     }
     let (findings, bolt_count, declared, undeclared) = audit_features(project, &features);
-    report(findings, bolt_count, declared, undeclared)
+    let mut outcome = report(findings, bolt_count, declared, undeclared);
+    outcome.lines.splice(0..0, notes);
+    outcome
 }
 
 #[cfg(test)]
@@ -347,6 +411,30 @@ mod tests {
         let start = u32::try_from(mesh.vertices.len()).unwrap_or_default();
         mesh.vertices.extend(points);
         mesh.faces.push([start, start + 1, start + 2]);
+    }
+
+    #[test]
+    fn bore_on_its_own_motion_axis_is_not_an_undeclared_bolt_hole() {
+        let dir = project();
+        std::fs::write(
+            dir.join("joints.json"),
+            r#"{"motion":[{"id":"m","range_deg":[0,360],"drivers":[{"part":"gear","type":"revolute","axis":[0,0,1],"origin":[38.8,0,0]}]}]}"#,
+        )
+        .unwrap();
+        let hole = |part: &str| MeasuredFeature {
+            part: part.into(),
+            kind: "hole".into(),
+            point: [38.8, 0.0, 4.0],
+            axis: [0.0, 0.0, 1.0],
+            diameter: 5.0,
+        };
+        let (findings, _, _, undeclared) = audit_features(&dir, &[hole("gear"), hole("frame")]);
+        assert_eq!(undeclared, 1, "{findings:?}");
+        assert!(
+            findings.iter().any(|f| f["part"] == "frame"),
+            "{findings:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn plate_with_holes(diameters: &[f64]) -> scad_mesh::Mesh {
