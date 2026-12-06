@@ -1,0 +1,1 @@
+{"scad":"assembly.scad","bodies":{"peg":{"render":[{"MODE":"part","PART":"peg"}],"density":1.24},"hole":{"render":[{"MODE":"part","PART":"hole"}],"density":1.24}},"joints":[{"a":"peg","b":"hole","max_gap":0.3,"why":"peg sits in the bore with the declared clearance"}]}

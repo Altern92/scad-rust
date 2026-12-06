@@ -1,0 +1,1 @@
+{"_comment":"Small d5 fit. gain 1.0 is deliberately half the true gain (2.0): the first proposal may miss and the secant second try must correct it.","contacts":[{"pair":["peg","hole"],"fit":{"peg":"peg","hole":"hole","clearance_mm":0.2,"param":"printed_tolerance","gain":1.0,"axis":[0,0,1],"at":[0,0,0]}}]}
