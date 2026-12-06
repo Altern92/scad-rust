@@ -290,6 +290,67 @@ fn static_entry_resolves_exactly_when_stems_differ_only_in_case() {
 }
 
 #[test]
+fn ccd_miss_table_matches_current_motion_sweep() {
+    let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../bench/ccd/miss_cases.tsv");
+    let text = fs::read_to_string(&table).unwrap();
+    let mut misses = 0;
+    for (line_no, row) in text.lines().enumerate().skip(1) {
+        let fields: Vec<_> = row.split('\t').collect();
+        assert_eq!(fields.len(), 10, "row {}", line_no + 1);
+        let expected = fields[1] == "true";
+        let step: f64 = fields[2].parse().unwrap();
+        let speed: f64 = fields[4].parse().unwrap();
+        let interval: f64 = fields[5].parse().unwrap();
+        let dir = std::env::temp_dir().join(format!("scad-ccd-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let moving = dir.join("moving.stl");
+        let fixed = dir.join("fixed.stl");
+        // The current TSV contains linear blade/post fixtures. The combined
+        // contact width is the blade thickness plus the post width.
+        let blade_thickness: f64 = fields[3].parse().unwrap();
+        let post_width = blade_thickness;
+        let combined_width = blade_thickness + post_width;
+        assert!((interval - combined_width / speed).abs() < 1e-9);
+        let (post_min, post_max): (f64, f64) = if fields[0] == "linear_gap_miss" {
+            (1.522, 1.523)
+        } else {
+            (1.45, 1.55)
+        };
+        scad_mesh::write_stl(
+            &mut fs::File::create(&moving).unwrap(),
+            &cube(
+                [0.0, -blade_thickness / 2.0, 0.0],
+                [blade_thickness, blade_thickness / 2.0, blade_thickness],
+            ),
+        )
+        .unwrap();
+        scad_mesh::write_stl(
+            &mut fs::File::create(&fixed).unwrap(),
+            &cube(
+                [post_min, -post_width / 2.0, 0.0],
+                [post_max, post_width / 2.0, blade_thickness],
+            ),
+        )
+        .unwrap();
+        let joints = dir.join("joints.json");
+        fs::write(&joints, format!(r#"{{"static":["fixed"],"motion":[{{"id":"ccd","range_deg":[0,10],"step_deg":{step},"drivers":[{{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":{speed}}}]}}]}}"#)).unwrap();
+        let outcome = run(&joints, &[moving, fixed], None, None);
+        let detected = outcome.verdict == Verdict::Fail;
+        assert_eq!(
+            detected, expected,
+            "{} stale detection row: {outcome:?}",
+            fields[0]
+        );
+        assert!(interval > 0.0);
+        if !detected {
+            misses += 1;
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+    assert!(misses > 0, "table must retain a known miss");
+}
+
+#[test]
 fn containment_detects_full_cube_overlap_but_preserves_cavity_clearance() {
     let cube_2mm = cube([4.0, 4.0, 4.0], [6.0, 6.0, 6.0]);
     let solid = cube([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);

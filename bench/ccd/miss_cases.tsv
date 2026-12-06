@@ -1,0 +1,4 @@
+case	detected	step_deg	thickness_mm	vmax_mm_per_deg	contact_interval_deg	motion	mesh_pair	analytic_contact	category
+linear_gap_miss	false	4	0.001	1	0.002	linear	blade/post	1.522..1.523	predicted_miss
+linear_hit	true	0.5	0.1	1	0.2	linear	blade/post	1.45..1.55	control
+linear_gap_miss_fine	true	0.1	0.1	1	0.2	linear	blade/post	1.45..1.55	control
