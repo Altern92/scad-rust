@@ -1242,6 +1242,36 @@ impl Validation<'_> {
         if let Some(artifacts) = rendered_artifacts.as_ref() {
             all_inputs.extend(artifacts.clone());
         }
+        // `sources` can be narrowed to the checked/rendered part in some validate
+        // paths. The plan is intentionally conservative: include every part's SCAD
+        // include/use closure so changing a part can never leave a dependent check
+        // looking reusable merely because its positioned STL was unavailable.
+        let part_sources = files(&self.project.join("parts"), "scad");
+        if let Ok(part_hashes) = snapshot(self.project, input_sources(self.project, &part_sources))
+        {
+            all_inputs.extend(part_hashes);
+        }
+        // Mesh-backed checks consume the positioned instances produced by `assembly`.
+        // Tie every announced check to that exact mesh set and to the source closure
+        // for each part represented by a positioned mesh. In particular motion-sweep
+        // reads these meshes even though its verdict is announced as `mechanics`.
+        let positioned = self.build.join("positioned");
+        let positioned_stls = files(&positioned, "stl");
+        if !positioned_stls.is_empty() {
+            if let Ok(meshes) = snapshot(self.project, positioned_stls.iter().cloned()) {
+                all_inputs.extend(meshes);
+            }
+            for source in positioned_part_sources(self.project, &positioned_stls, &self.model) {
+                if let (Some(digest), Ok(relative)) =
+                    (hash(&source), source.strip_prefix(self.project))
+                {
+                    all_inputs.insert(
+                        relative.to_string_lossy().replace('\\', "/"),
+                        Value::String(digest),
+                    );
+                }
+            }
+        }
         for name in [
             "libs.lock",
             "joints.json",
@@ -1767,11 +1797,53 @@ fn has_dynamic_render_input(text: &str) -> bool {
 #[allow(clippy::items_after_test_module)]
 mod render_cache_tests {
     use super::{
-        Rendered, has_dynamic_render_input, outcome_from_json, outcome_to_json, render,
-        render_cache_key_for_version, verdict_cache_key,
+        Rendered, has_dynamic_render_input, outcome_from_json, outcome_to_json,
+        positioned_part_sources, render, render_cache_key_for_version, verdict_cache_key,
     };
     use scad_core::{Outcome, Verdict};
     use std::fs;
+    use std::path::PathBuf;
+
+    #[test]
+    fn positioned_mesh_dependencies_include_each_part_and_its_include_closure() {
+        let project = std::env::temp_dir().join(format!(
+            "scad-positioned-inputs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(project.join("parts")).unwrap();
+        let project = fs::canonicalize(project).unwrap();
+        fs::write(
+            project.join("parts/pinion.scad"),
+            "use <gear_common.scad>\ncube(1);",
+        )
+        .unwrap();
+        fs::write(project.join("parts/gear_common.scad"), "module gear() {}\n").unwrap();
+        let meshes = vec![project.join("build/positioned/pinion.stl")];
+
+        let part_id = scad_core::model::PartId("pinion".into());
+        let model = scad_core::model::Model {
+            parts: vec![scad_core::model::Part {
+                id: part_id.clone(),
+                scad: PathBuf::from("parts/pinion.scad"),
+            }],
+            instances: vec![scad_core::model::Instance {
+                id: scad_core::model::InstanceId("pinion".into()),
+                part: Some(part_id),
+                stl: PathBuf::from("build/positioned/pinion.stl"),
+            }],
+            ..Default::default()
+        };
+        let sources = positioned_part_sources(&project, &meshes, &model);
+        assert!(sources.contains(&fs::canonicalize(project.join("parts/pinion.scad")).unwrap()));
+        assert!(
+            sources.contains(&fs::canonicalize(project.join("parts/gear_common.scad")).unwrap())
+        );
+        fs::remove_dir_all(project).unwrap();
+    }
 
     #[test]
     fn dynamic_openscad_inputs_disable_render_caching() {
@@ -2055,6 +2127,38 @@ fn input_sources(project: &Path, chosen: &[PathBuf]) -> BTreeSet<PathBuf> {
         }
     }
     visited
+}
+
+fn positioned_part_sources(
+    project: &Path,
+    meshes: &[PathBuf],
+    model: &scad_core::model::Model,
+) -> BTreeSet<PathBuf> {
+    let used_parts = meshes
+        .iter()
+        .filter_map(|mesh| {
+            let instance_name = mesh.file_stem()?.to_str()?;
+            model
+                .instances
+                .iter()
+                .find(|instance| instance.id.0 == instance_name)
+                .and_then(|instance| instance.part.as_ref())
+                .and_then(|part_id| model.parts.iter().find(|part| part.id == *part_id))
+                .map(|part| part.scad.clone())
+        })
+        .collect::<BTreeSet<_>>();
+    let parts = used_parts
+        .into_iter()
+        .map(|source| {
+            if source.is_absolute() {
+                source
+            } else {
+                project.join(source)
+            }
+        })
+        .filter(|source| source.is_file())
+        .collect::<Vec<_>>();
+    input_sources(project, &parts)
 }
 
 fn full_render_sources(project: &Path, parts: &[PathBuf]) -> Vec<PathBuf> {

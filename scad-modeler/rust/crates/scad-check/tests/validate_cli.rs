@@ -561,7 +561,13 @@ fn changed_checks(
         if let Some(records) = doc["records"].as_array() {
             for record in records {
                 if let Some(check) = record["check"].as_str() {
-                    map.entry(check.to_owned())
+                    // Records carry the tool's id; validate runs motion-sweep as its "mechanics" stage.
+                    let stage = if check == "motion-sweep" {
+                        "mechanics"
+                    } else {
+                        check
+                    };
+                    map.entry(stage.to_owned())
                         .or_default()
                         .push(record.clone());
                 }
