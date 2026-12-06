@@ -72,7 +72,8 @@ pub fn run(project: &Path) -> Outcome {
                 "axis_direction":feature.axis_direction,"diameter_mm":feature.diameter_mm,
                 "depth_mm":feature.depth_mm,"through":feature.through,
                 "angular_coverage_deg":feature.angular_coverage_deg,"triangle_count":feature.triangle_count,
-                "fit_residual_mm":feature.fit_residual_mm,"confidence":feature.confidence}));
+                "fit_residual_mm":feature.fit_residual_mm,"confidence":feature.confidence,
+                "size_x_mm":feature.size_x_mm,"size_y_mm":feature.size_y_mm,"open_sides":feature.open_sides}));
         }
     }
     let summary = format!(

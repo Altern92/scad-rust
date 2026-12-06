@@ -17,6 +17,12 @@ pub struct FeatureCandidate {
     pub triangle_count: usize,
     pub fit_residual_mm: f64,
     pub confidence: f64,
+    /// Larger diameter for stepped bores, or floor X extent for pockets.
+    pub size_x_mm: Option<f64>,
+    /// Smaller diameter for stepped bores, or floor Y extent for pockets.
+    pub size_y_mm: Option<f64>,
+    /// Number of open sides for a pocket.
+    pub open_sides: Option<usize>,
 }
 
 fn dot(a: Point, b: Point) -> f64 {
@@ -331,6 +337,9 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
             triangle_count: group.len(),
             fit_residual_mm: residual,
             confidence,
+            size_x_mm: None,
+            size_y_mm: None,
+            open_sides: None,
         };
         // shortcut: arcs under 90 deg (gear tooth flanks, fillets) are dropped; partial bores need a lower limit later.
         if candidate.diameter_mm < 0.5 || candidate.angular_coverage_deg < 90.0 {
@@ -349,6 +358,150 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
         }
     }
     out.sort_by(|a, b| a.diameter_mm.total_cmp(&b.diameter_mm));
+    // Detect coaxial, distinct-diameter hole walls joined by a planar step.
+    let holes = out
+        .iter()
+        .filter(|f| f.kind == "hole")
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut additions = Vec::new();
+    for (i, a) in holes.iter().enumerate() {
+        for b in holes.iter().skip(i + 1) {
+            if (a.diameter_mm - b.diameter_mm).abs() < 0.1 {
+                continue;
+            }
+            let (large, small) = if a.diameter_mm > b.diameter_mm {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            let delta = sub(large.axis_point, small.axis_point);
+            let along = dot(delta, small.axis_direction);
+            let offset = sub(delta, mul(small.axis_direction, along));
+            let angle = dot(large.axis_direction, small.axis_direction)
+                .abs()
+                .clamp(0.0, 1.0)
+                .acos()
+                .to_degrees();
+            if dot(offset, offset).sqrt() > 0.05 || angle > 1.0 {
+                continue;
+            }
+            let step = (large.depth_mm - small.depth_mm).abs();
+            if step <= 0.01 {
+                continue;
+            }
+            let mut candidate = large.clone();
+            candidate.kind = if small.through
+                && (1.5..=2.2).contains(&(large.diameter_mm / small.diameter_mm))
+            {
+                "counterbore"
+            } else if !large.through && small.through {
+                "bearing_seat_candidate"
+            } else {
+                "stepped_bore"
+            };
+            candidate.depth_mm = large.depth_mm;
+            candidate.size_x_mm = Some(large.diameter_mm);
+            candidate.size_y_mm = Some(small.diameter_mm);
+            candidate.confidence = candidate.confidence.min(0.6);
+            additions.push(candidate);
+        }
+    }
+    out.extend(additions);
+    // Group coplanar triangles into candidate floors; axis-aligned inward walls
+    // provide the pocket boundary evidence.
+    let bounds = (0..3)
+        .map(|k| {
+            (
+                mesh.vertices
+                    .iter()
+                    .map(|p| p[k])
+                    .fold(f64::INFINITY, f64::min),
+                mesh.vertices
+                    .iter()
+                    .map(|p| p[k])
+                    .fold(f64::NEG_INFINITY, f64::max),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut used = vec![false; fs.len()];
+    for seed in 0..fs.len() {
+        if used[seed] {
+            continue;
+        }
+        let axis_index = (0..3).find(|&k| fs[seed].n[k].abs() > 0.999);
+        let Some(axis_index) = axis_index else {
+            continue;
+        };
+        let mut group = Vec::new();
+        for i in seed..fs.len() {
+            if (dot(fs[i].n, fs[seed].n) - 1.0).abs() < 1e-6
+                && (fs[i].center[axis_index] - fs[seed].center[axis_index]).abs() < 1e-5
+            {
+                used[i] = true;
+                group.push(i);
+            }
+        }
+        let points = group
+            .iter()
+            .flat_map(|&i| fs[i].vertices)
+            .collect::<Vec<_>>();
+        if points.len() < 6 {
+            continue;
+        }
+        let mut ext = [
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        let other = (0..3).filter(|&k| k != axis_index).collect::<Vec<_>>();
+        for p in &points {
+            ext[0] = ext[0].min(p[other[0]]);
+            ext[1] = ext[1].max(p[other[0]]);
+            ext[2] = ext[2].min(p[other[1]]);
+            ext[3] = ext[3].max(p[other[1]]);
+        }
+        let area = (ext[1] - ext[0]) * (ext[3] - ext[2]);
+        if area < 1.0 {
+            continue;
+        }
+        let floor = points.iter().copied().fold([0.0; 3], add);
+        let floor = mul(floor, 1.0 / points.len() as f64);
+        let top = bounds[axis_index].1;
+        if (floor[axis_index] - top).abs() < 1e-5 {
+            continue;
+        }
+        let walls = fs
+            .iter()
+            .filter(|f| {
+                f.n[axis_index].abs() < 0.01
+                    && dot(f.n, sub(floor, f.center)) > 1e-5
+                    && f.center[axis_index] > floor[axis_index].min(top) - 1e-5
+                    && f.center[axis_index] < floor[axis_index].max(top) + 1e-5
+            })
+            .count();
+        if walls < 3 {
+            continue;
+        }
+        let mut c = FeatureCandidate {
+            kind: "pocket",
+            axis_point: floor,
+            axis_direction: fs[seed].n,
+            diameter_mm: 0.0,
+            depth_mm: (top - floor[axis_index]).abs(),
+            through: false,
+            angular_coverage_deg: 0.0,
+            triangle_count: group.len(),
+            fit_residual_mm: 0.0,
+            confidence: 0.5,
+            size_x_mm: Some(ext[1] - ext[0]),
+            size_y_mm: Some(ext[3] - ext[2]),
+            open_sides: Some(0),
+        };
+        c.confidence = (0.5 + (walls.min(4) as f64 - 3.0) * 0.1).min(0.6);
+        out.push(c);
+    }
     out
 }
 
@@ -578,6 +731,17 @@ mod tests {
         let hole = find_hole(&mesh, 3.0);
         assert!(!hole.through);
         assert!((hole.depth_mm - 4.0).abs() <= 0.01);
+    }
+
+    #[test]
+    fn plain_through_hole_does_not_create_a_stepped_bore() {
+        let mesh = box_with_hole([20.0, 20.0, 10.0], 3.4, None, 48);
+        let candidates = discover(&mesh);
+        assert_eq!(candidates.iter().filter(|c| c.kind == "hole").count(), 1);
+        assert!(!candidates.iter().any(|c| matches!(
+            c.kind,
+            "stepped_bore" | "counterbore" | "bearing_seat_candidate"
+        )));
     }
 
     #[test]
