@@ -1788,3 +1788,89 @@ fn missing_openscad_exits_before_writing_a_receipt() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("CHECK_RESULT env=FAIL"));
     assert!(!project.0.join("build/.validation_state.json").exists());
 }
+
+/// AGENTS.md points new projects at examples/minimal_fit; this keeps it clean and proves each rule AGENTS.md
+/// states is load-bearing (dropping any one of them makes validate fail).
+#[test]
+fn example_minimal_fit_is_clean_and_each_agents_md_rule_is_load_bearing() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/minimal_fit");
+    let files = [
+        "params.scad",
+        "assembly.scad",
+        "joints.json",
+        "behavior.json",
+        "parts/peg.scad",
+        "parts/hole.scad",
+    ];
+    // (rule, file, from, to): None for `from` deletes the file.
+    let run = |mutation: Option<(&str, Option<&str>, &str)>| {
+        let project = Project::named("minimal-fit");
+        for path in files {
+            fs::copy(example.join(path), project.0.join(path)).unwrap();
+        }
+        if let Some((path, from, to)) = mutation {
+            let target = project.0.join(path);
+            match from {
+                Some(from) => {
+                    let text = fs::read_to_string(&target).unwrap();
+                    assert!(text.contains(from), "{path} lacks {from:?}");
+                    fs::write(&target, text.replacen(from, to, 1)).unwrap();
+                }
+                None => fs::remove_file(&target).unwrap(),
+            }
+        }
+        let out = project
+            .binary()
+            .env("OPENSCAD", &openscad)
+            .env("SCAD_NO_CACHE", "1")
+            .args(["validate", "--all"])
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let (code, stdout) = run(None);
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(stdout.contains(", 0 failed,"), "{stdout}");
+    assert!(stdout.contains("CHECK_RESULT fits=PASS"), "{stdout}");
+    for (rule, mutation, failing) in [
+        (
+            "a part file renders on its own",
+            ("parts/peg.scad", Some("\npeg();"), ""),
+            "render=FAIL",
+        ),
+        (
+            "retention is declared",
+            ("parts/peg.scad", Some("// NO_RETENTION"), "// retention"),
+            "joints=FAIL",
+        ),
+        (
+            "two printable parts need behavior.json",
+            ("behavior.json", None, ""),
+            "behavior=FAIL",
+        ),
+        (
+            "size checks are declared",
+            ("parts/peg.scad", Some("// NO_BBOX"), "// bbox"),
+            "declarations=FAIL",
+        ),
+        // clearance_mm is diametral: a radial reading (gap = clearance) doubles the measured clearance.
+        (
+            "clearance_mm is diametral",
+            ("params.scad", Some("0.25"), "0.50"),
+            "fits=FAIL",
+        ),
+    ] {
+        let (code, stdout) = run(Some(mutation));
+        assert_ne!(code, Some(0), "{rule}: {stdout}");
+        assert!(
+            stdout.contains(&format!("CHECK_RESULT {failing}")),
+            "{rule}: {stdout}"
+        );
+    }
+}
