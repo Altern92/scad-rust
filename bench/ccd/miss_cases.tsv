@@ -169,3 +169,13 @@ coupled_r5_w0.1	true	192	5	0.1	0.17453292519943295	0.02	0	true	false
 coupled_r5_w0.15	true	192	5	0.15	0.17453292519943295	0.03	0	true	false
 coupled_r5_w0.2	true	192	5	0.2	0.17453292519943295	0.04	0	true	false
 coupled_r5_w0.25	true	192	5	0.25	0.17453292519943295	0.05	0	true	false
+composed_p0	true	4	0	0.02	1.0	0.04	0	true	false
+composed_p1	true	4	0	0.02	1.0	0.04	0.01	true	false
+composed_p2	true	4	0	0.02	1.0	0.04	0.02	true	false
+composed_p3	true	4	0	0.02	1.0	0.04	0.03	true	false
+composed_p4	true	4	0	0.02	1.0	0.04	0.04	true	false
+composed_p5	true	4	0	0.02	1.0	0.04	0.05	true	false
+composed_p6	true	4	0	0.02	1.0	0.04	0.06	true	false
+composed_p7	true	4	0	0.02	1.0	0.04	0.07	true	false
+composed_p8	true	4	0	0.02	1.0	0.04	0.08	true	false
+composed_p9	true	4	0	0.02	1.0	0.04	0.09	true	false
