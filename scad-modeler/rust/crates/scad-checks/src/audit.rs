@@ -17,6 +17,17 @@ pub const EXIT_MAP: ExitMap = ExitMap {
 const CLEARANCE: &[(f64, &str)] = &[(3.4, "M3"), (4.5, "M4"), (5.5, "M5"), (6.6, "M6")];
 const TAP: &[(f64, &str)] = &[(2.5, "M3"), (3.3, "M4"), (4.2, "M5"), (5.0, "M6")];
 const DIAMETER_TOL_MM: f64 = 0.2;
+const SCENARIO_KINDS: &[&str] = &[
+    "normal",
+    "max_load",
+    "min_temperature",
+    "max_temperature",
+    "emergency_stop",
+    "jammed",
+    "transport",
+    "assembly",
+    "maintenance",
+];
 
 #[derive(Clone)]
 struct MeasuredFeature {
@@ -480,6 +491,189 @@ fn fmea(
     Ok((result, lines, unverified))
 }
 
+fn scenarios(project: &Path) -> Result<(Vec<Value>, Vec<String>, usize), String> {
+    let path = project.join("scenarios.json");
+    if !path.is_file() {
+        return Ok((Vec::new(), Vec::new(), 0));
+    }
+    let required: Value = serde_json::from_slice(&std::fs::read(&path).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("scenarios.json: {e}"))?;
+    let required = required["required"]
+        .as_array()
+        .ok_or("scenarios.json must contain required array")?;
+    let mut declared = Vec::new();
+    for row in required {
+        let id = row["id"].as_str().ok_or("scenario missing id")?;
+        let kind = row["kind"]
+            .as_str()
+            .ok_or_else(|| format!("scenario {id} missing kind"))?;
+        if !SCENARIO_KINDS.contains(&kind) {
+            return Err(format!("scenario {id} has invalid kind {kind}"));
+        }
+        if row["reason"].as_str().is_none() {
+            return Err(format!("scenario {id} missing reason"));
+        }
+        declared.push((id.to_owned(), kind.to_owned()));
+    }
+    let mut cover = Vec::<(String, String, String)>::new();
+    for file in ["loads.json", "metal_loads.json"] {
+        let value = read_json(&project.join(file));
+        for case in value["cases"].as_array().into_iter().flatten() {
+            let name = case["name"].as_str().unwrap_or("None");
+            for id in case["scenarios"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                cover.push((id.into(), format!("{file} cases[{name}]"), file.into()));
+            }
+        }
+    }
+    let joints = read_json(&project.join("joints.json"));
+    for motion in joints["motion"].as_array().into_iter().flatten() {
+        let name = motion["id"].as_str().unwrap_or("None");
+        for id in motion["scenarios"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            cover.push((
+                id.into(),
+                format!("joints.json motion[{name}]"),
+                "motion".into(),
+            ));
+        }
+    }
+    for (id, _, _) in &cover {
+        if !declared.iter().any(|(required, _)| required == id) {
+            return Err(format!("scenario reference names unknown id {id}"));
+        }
+    }
+    let receipt_project = project
+        .canonicalize()
+        .unwrap_or_else(|_| project.to_path_buf());
+    let receipt =
+        crate::validate::verified_receipt(&receipt_project, &receipt_project.join("build"));
+    let (receipt, receipt_reason) = match receipt {
+        Ok((r, _)) => (Some(r), None),
+        Err(e) => (None, Some(e.to_owned())),
+    };
+    let records = receipt.as_ref().and_then(|r| r["records"].as_array());
+    let mut rows = Vec::new();
+    let mut lines = Vec::new();
+    let mut unverified = 0;
+    for (id, kind) in declared {
+        let named = cover
+            .iter()
+            .filter(|(scenario, _, _)| scenario == &id)
+            .collect::<Vec<_>>();
+        let names = named
+            .iter()
+            .map(|(_, name, _)| name.clone())
+            .collect::<Vec<_>>();
+        let temperature = matches!(kind.as_str(), "min_temperature" | "max_temperature");
+        let reason = if temperature {
+            Some("no temperature-dependent material data".to_owned())
+        } else if named.is_empty() {
+            Some("has no load case or motion".to_owned())
+        } else {
+            receipt_reason.clone()
+        };
+        let mut verdict = "UNVERIFIED";
+        let mut worst_case = None;
+        let mut utilisation: Option<(f64, String)> = None;
+        if reason.is_none() {
+            let mut found = false;
+            let mut failed = false;
+            let mut all_pass = true;
+            for (_, name, source) in named {
+                if source == "motion" {
+                    let status = receipt
+                        .as_ref()
+                        .and_then(|r| r["checks"]["mechanics"]["status"].as_str());
+                    match status {
+                        Some("FAIL") => {
+                            found = true;
+                            failed = true;
+                        }
+                        Some("PASS") => found = true,
+                        _ => all_pass = false,
+                    }
+                    continue;
+                }
+                let check = if source == "loads.json" {
+                    "strength"
+                } else {
+                    "metal"
+                };
+                let record = records
+                    .into_iter()
+                    .flatten()
+                    .find(|r| r["check"] == check && r["id"].as_str() == Some(name.as_str()));
+                if let Some(record) = record {
+                    found = true;
+                    match record["verdict"].as_str().unwrap_or("") {
+                        "FAIL" => failed = true,
+                        "PASS" => {}
+                        _ => all_pass = false,
+                    }
+                    if source == "loads.json" {
+                        let Some((stress, allow)) = record["measured"]
+                            .as_object()
+                            .and_then(|m| {
+                                Some((m.get("value")?.as_f64()?, m.get("limit")?.as_f64()?))
+                            })
+                            .filter(|(_, allow)| *allow > 0.0)
+                        else {
+                            all_pass = false;
+                            continue;
+                        };
+                        let ratio = stress / allow;
+                        if utilisation.as_ref().is_none_or(|(best, _)| ratio > *best) {
+                            utilisation = Some((ratio, name.clone()));
+                        }
+                    }
+                } else {
+                    all_pass = false;
+                }
+            }
+            verdict = if failed {
+                "FAIL"
+            } else if found && all_pass {
+                "PASS"
+            } else {
+                "UNVERIFIED"
+            };
+            worst_case = utilisation.map(|(_, name)| name);
+        }
+        let reason = match (verdict, reason) {
+            ("UNVERIFIED", None) => {
+                Some("a covering check has no PASS record in the receipt".to_owned())
+            }
+            (_, reason) => reason,
+        };
+        if verdict == "FAIL" {
+            lines.push(format!(
+                "FAIL: scenario {id} ({kind}): a covering case or motion failed"
+            ));
+        }
+        if let Some(reason) = &reason {
+            unverified += 1;
+            if names.is_empty() {
+                lines.push(format!(
+                    "UNVERIFIED: scenario {id} ({kind}) has no load case or motion"
+                ));
+            } else {
+                lines.push(format!("UNVERIFIED: scenario {id} ({kind}): {reason}"));
+            }
+        }
+        rows.push(json!({"id":id,"kind":kind,"covered_by":names,"verdict":verdict,"worst_case":worst_case,"reason":reason}));
+    }
+    Ok((rows, lines, unverified))
+}
+
 /// Render project part sources, discover their measured mesh features, and compare them to declarations.
 pub fn run(project: &Path) -> Outcome {
     if !project.is_dir() {
@@ -580,6 +774,14 @@ pub fn run(project: &Path) -> Outcome {
     }
     let (findings, bolt_count, declared, undeclared) = audit_features(project, &features);
     let mut outcome = report(findings, bolt_count, declared, undeclared);
+    match scenarios(project) {
+        Ok((rows, lines, unverified)) => {
+            outcome.lines.extend(lines);
+            outcome.json.get_or_insert_with(|| json!({"data":{}}))["data"]["scenarios"] =
+                json!({"required":rows,"coverage":{"unverified":unverified}});
+        }
+        Err(error) => return Outcome::new(Verdict::Usage(error), Vec::new()),
+    }
     match fmea(project, &features) {
         Ok((entries, lines, unverified)) => {
             outcome.lines.extend(lines);
@@ -598,6 +800,69 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT_PROJECT: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn scenarios_report_missing_coverage_and_reject_unknown_references() {
+        let dir = project();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("scenarios.json"),
+            r#"{"required":[{"id":"normal","kind":"normal","reason":"daily use"}]}"#,
+        )
+        .unwrap();
+        let (rows, lines, count) = scenarios(&dir).unwrap();
+        assert_eq!(rows[0]["verdict"], "UNVERIFIED");
+        assert_eq!(count, 1);
+        assert!(
+            lines[0].contains("UNVERIFIED: scenario normal (normal) has no load case or motion")
+        );
+        std::fs::write(
+            dir.join("loads.json"),
+            r#"{"cases":[{"name":"c1","scenarios":["ghost"]}]}"#,
+        )
+        .unwrap();
+        assert!(scenarios(&dir).unwrap_err().contains("unknown id ghost"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn temperature_scenarios_are_unverified_even_with_named_case() {
+        let dir = project();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("scenarios.json"),
+            r#"{"required":[{"id":"hot","kind":"max_temperature","reason":"hot environment"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("loads.json"),
+            r#"{"cases":[{"name":"c1","scenarios":["hot"]}]}"#,
+        )
+        .unwrap();
+        let (rows, lines, count) = scenarios(&dir).unwrap();
+        assert_eq!(rows[0]["verdict"], "UNVERIFIED");
+        assert_eq!(rows[0]["reason"], "no temperature-dependent material data");
+        assert_eq!(count, 1);
+        assert!(lines[0].contains("no temperature-dependent material data"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn scenarios_reject_kinds_outside_closed_list() {
+        let dir = project();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("scenarios.json"),
+            r#"{"required":[{"id":"x","kind":"whatever","reason":"test"}]}"#,
+        )
+        .unwrap();
+        assert!(
+            scenarios(&dir)
+                .unwrap_err()
+                .contains("scenario x has invalid kind whatever")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn fmea_reports_unexecuted_check_and_keeps_fail_over_missing_data() {
@@ -1002,5 +1267,64 @@ mod tests {
                 .and_then(|value| value["data"]["audit"][0]["measured"]["diameter_mm"].as_f64()),
             Some(3.4)
         );
+    }
+    #[test]
+    fn scenario_worst_case_and_verdict_come_from_a_fresh_signed_receipt() {
+        if std::env::var_os("OPENSCAD").is_none() {
+            eprintln!("skipping: OPENSCAD is not set");
+            return;
+        }
+        // stress = F * 50 mm * 2 mm / (10 * 4^3 / 12 mm^4): 5 N -> 9.4 MPa, 8 N -> 15.0 MPa, 20 N -> 37.5 MPa;
+        // PETG X-Y allowable 21.5 MPa at safety 2 (strength.rs); hand-checked against the CHECK lines.
+        let dir = project();
+        std::fs::create_dir_all(dir.join("parts")).unwrap();
+        std::fs::write(dir.join("params.scad"), "bar_t = 4;\n").unwrap();
+        std::fs::write(
+            dir.join("parts/bar.scad"),
+            "include <../params.scad>\n// NO_BBOX: test bar\n// NO_THROUGH_HOLES_CHECK: solid bar\n// NO_RETENTION: held by the test support\nmodule bar() { cube([60, 10, bar_t]); }\nbar();\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("assembly.scad"),
+            "include <params.scad>\nuse <parts/bar.scad>\nbar();\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("scenarios.json"),
+            r#"{"required":[{"id":"use","kind":"normal","reason":"everyday handling"}]}"#,
+        )
+        .unwrap();
+        let loads = |heavy: f64| {
+            format!(
+                r#"{{"cases":[{{"name":"light","part":"bar","support":[0,5,2],"at":[50,5,2],"force_N":[0,0,-5],"print_up":[0,0,1],"material":"PETG Basic","safety":2.0,"scenarios":["use"]}},{{"name":"heavy","part":"bar","support":[0,5,2],"at":[50,5,2],"force_N":[0,0,-{heavy}],"print_up":[0,0,1],"material":"PETG Basic","safety":2.0,"scenarios":["use"]}}]}}"#
+            )
+        };
+        // AC-4: no receipt yet -> UNVERIFIED with the receipt reason
+        std::fs::write(dir.join("loads.json"), loads(8.0)).unwrap();
+        let (rows, lines, count) = scenarios(&dir).unwrap();
+        assert_eq!(rows[0]["verdict"], "UNVERIFIED");
+        assert_eq!(count, 1);
+        assert!(lines[0].contains("scenario use (normal)"), "{lines:?}");
+        // AC-2: both cases pass -> PASS, worst case is the 8 N case
+        crate::validate::run(&dir, None);
+        let (rows, lines, count) = scenarios(&dir).unwrap();
+        assert_eq!(rows[0]["verdict"], "PASS", "{rows:?} {lines:?}");
+        assert_eq!(rows[0]["worst_case"], "loads.json cases[heavy]");
+        assert_eq!(count, 0);
+        // AC-3: one case fails -> FAIL, never PASS
+        std::fs::write(dir.join("loads.json"), loads(20.0)).unwrap();
+        crate::validate::run(&dir, None);
+        let (rows, lines, _) = scenarios(&dir).unwrap();
+        assert_eq!(rows[0]["verdict"], "FAIL", "{rows:?}");
+        assert!(
+            lines.iter().any(|l| l.starts_with("FAIL: scenario use")),
+            "{lines:?}"
+        );
+        // AC-4: a source edited after validation -> UNVERIFIED again
+        std::fs::write(dir.join("params.scad"), "bar_t = 5;\n").unwrap();
+        let (rows, _, count) = scenarios(&dir).unwrap();
+        assert_eq!(rows[0]["verdict"], "UNVERIFIED");
+        assert_eq!(count, 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

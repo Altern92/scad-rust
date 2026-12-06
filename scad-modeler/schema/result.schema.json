@@ -38,6 +38,7 @@
             "coverage": {"type": "object", "required": ["unverified"], "properties": {"unverified": {"type": "integer", "minimum": 0}}}
           }
         },
+        "scenarios": {"type": "object", "required": ["required", "coverage"], "properties": {"required": {"type": "array", "items": {"type": "object", "required": ["id", "kind", "covered_by", "verdict", "worst_case", "reason"], "properties": {"id": {"type": "string", "x-untrusted": true}, "kind": {"enum": ["normal", "max_load", "min_temperature", "max_temperature", "emergency_stop", "jammed", "transport", "assembly", "maintenance"]}, "covered_by": {"type": "array", "items": {"type": "string", "x-untrusted": true}}, "verdict": {"enum": ["PASS", "FAIL", "INCONCLUSIVE", "UNVERIFIED"]}, "worst_case": {"type": ["string", "null"], "x-untrusted": true}, "reason": {"type": ["string", "null"], "x-untrusted": true}}}}, "coverage": {"type": "object", "required": ["unverified"], "properties": {"unverified": {"type": "integer", "minimum": 0}}}}},
         "voxel_audit": {
           "type": "array",
           "items": {
