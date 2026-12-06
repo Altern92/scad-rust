@@ -647,6 +647,12 @@ no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, 
   PROVEN > BOUNDED > MEASURED > SIMULATED > SAMPLED > ESTIMATED > HEURISTIC > UNKNOWN; SIMULATED, SAMPLED
   and MEASURED are not truly comparable, so a minimum is a rank, not a kind. Most checks still emit
   UNKNOWN records, so a MEASURED+ profile blocks them: that is the intended result.
+- `check-fasteners` records (P66): one SAMPLED record per fastener (`fasteners <name>`), per mount
+  (`fasteners mount <part> -> <on>`) and per crossing pair (`fasteners crossing <n>`), verdict = the
+  checker's own result. Geometry = every positioned STL the sample points were tested against (sha256),
+  requirement source = `fasteners.json` (sha256). No scalar or interval is claimed: the rules test
+  12-point rings every 0.5 mm along each axis. A PASS whose inputs cannot be hashed is INCONCLUSIVE
+  (exit 5); a FAIL stays FAIL.
 
 **Two gates, opposite failure modes.** The stop hook (`hook stop-gate`) is **fail-open**: it is a
 reminder for the agent, exits 0 on its own errors and can be disabled (`SCAD_STOP_GATE=0`). The release
