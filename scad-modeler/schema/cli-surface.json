@@ -52,6 +52,8 @@
       "flags": {
         "project-dir": true,
         "all": false,
+        "since": true,
+        "plan": false,
         "help": false
       },
       "exit_map": {
