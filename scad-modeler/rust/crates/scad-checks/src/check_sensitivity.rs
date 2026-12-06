@@ -25,7 +25,7 @@ pub(crate) static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
 pub(crate) static INCLUDE: LazyLock<Regex> =
     LazyLock::new(|| crate::static_regex(r"(?m)^\s*(?:include|use)\s*<([^>]+)>"));
 
-pub(crate) fn value_of(name: &str, source: &str, includes: &[String]) -> Option<f64> {
+pub fn value_of(name: &str, source: &str, includes: &[String]) -> Option<f64> {
     let matches = Regex::new(&format!(
         r"{}\s*=\s*(-?(?:[0-9]+\.?[0-9]*|\.[0-9]+))\s*;",
         regex::escape(name),

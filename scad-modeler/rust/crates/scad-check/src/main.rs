@@ -20,8 +20,8 @@ mod mcp;
 mod output;
 mod stop_gate;
 use cmd::{
-    analysis, approvals, assembly, audit, diff, geometry, list, meta, plan, project, requirements,
-    step, validate, validation_log,
+    analysis, approvals, assembly, audit, diff, geometry, list, meta, plan, project, repair,
+    requirements, step, validate, validation_log,
 };
 use output::{CliOutput, emit_with_result};
 use std::ffi::OsString;
@@ -52,6 +52,8 @@ enum Command {
     List(list::List),
     /// Render and validate an entire project or one SCAD part.
     Validate(validate::Validate),
+    /// Propose parameter changes that repair failing fits in a temporary project copy.
+    Repair(repair::Repair),
     /// Check declared supports, clearances and movement across poses.
     CheckBehavior(assembly::CheckBehavior),
     /// Check fastener paths through positioned meshes.
@@ -180,6 +182,7 @@ fn run(cli: Cli) -> CliOutput {
         Command::ValidateSchema(args) => args.run(),
         Command::List(args) => args.run(),
         Command::Validate(args) => args.run(),
+        Command::Repair(args) => args.run(),
         Command::CheckBehavior(args) => args.run(),
         Command::CheckFasteners(args) => args.run(),
         Command::MotionSweep(args) => args.run(),

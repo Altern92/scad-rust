@@ -30,6 +30,16 @@ impl List {
         let mut stdout = String::from("list\nversion\ndoctor\nselftest\nvalidate-schema\n");
         let commands = [
             ("validate", validate::EXIT_MAP),
+            (
+                "repair",
+                scad_core::ExitMap {
+                    pass: 0,
+                    fail: 3,
+                    degraded: None,
+                    usage: 4,
+                    extra: &[],
+                },
+            ),
             ("audit", scad_checks::audit::EXIT_MAP),
             (
                 "doctor",
