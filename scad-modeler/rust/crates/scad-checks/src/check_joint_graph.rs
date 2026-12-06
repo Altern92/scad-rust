@@ -65,6 +65,20 @@ fn string_value(v: &Value) -> String {
     }
 }
 
+fn expected_interference(declaration: &Value) -> (f64, f64) {
+    let values = key(declaration, "expected_interference_mm").and_then(Value::as_array);
+    (
+        values
+            .and_then(|values| values.first())
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0),
+        values
+            .and_then(|values| values.get(1))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0),
+    )
+}
+
 fn truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
@@ -132,6 +146,7 @@ fn edges_and_holders(
 }
 
 const MAX_GAP_MM: f64 = 1.0;
+const CONTACT_MESH_DEVIATION_MM: f64 = 0.005;
 
 fn length(vector: Point) -> f64 {
     vector
@@ -269,6 +284,7 @@ impl PurchasedBridges {
 
 fn contact_geometry(
     edges: &[(Value, Value)],
+    contacts: &[Value],
     positioned: &Path,
     behavior: Option<&Value>,
     mut assets: Option<&mut crate::mesh_assets::MeshAssets>,
@@ -290,6 +306,7 @@ fn contact_geometry(
     let mut meshes: BTreeMap<String, std::rc::Rc<Mesh>> = BTreeMap::new();
     let mut info = Vec::new();
     let mut failures = Vec::new();
+    let mut records = Vec::new();
     let mut measured = 0;
     for (left, right) in edges {
         // Exact stem wins, else one case-insensitive match; an unknown name stays as written.
@@ -348,6 +365,7 @@ fn contact_geometry(
         let via = (gap > MAX_GAP_MM)
             .then(|| bridges.between(&left.to_lowercase(), &right.to_lowercase()))
             .flatten();
+        let bridged = via.is_some();
         if let Some(via) = via {
             info.push(format!(
                 "INFO: contact_geometry, {left} and {right} are {gap:.1} mm apart, bridged by purchased {via} (behavior.json; the behavior gate measures those joints)"
@@ -357,15 +375,137 @@ fn contact_geometry(
                 "FAIL: contact_geometry, {left} and {right} are declared joined but are {gap:.1} mm apart (cap {MAX_GAP_MM:.1} mm) -- Hint: move the part onto its support or add the part that bridges the gap"
             ));
         }
+        // The legacy contact geometry verdict is based on the sampled unsigned gap and must
+        // remain unchanged. The record carries the signed triangle-mesh contact measurement.
+        if let Some(declaration) = contacts.iter().find(|contact| {
+            let Some(names) = key(contact, "pair").and_then(Value::as_array) else {
+                return false;
+            };
+            names.len() == 2
+                && ((string_value(&names[0]).eq_ignore_ascii_case(left)
+                    && string_value(&names[1]).eq_ignore_ascii_case(right))
+                    || (string_value(&names[0]).eq_ignore_ascii_case(right)
+                        && string_value(&names[1]).eq_ignore_ascii_case(left)))
+        }) {
+            let a_path = &stls[left];
+            let b_path = &stls[right];
+            let a_query = match QueryMesh::new(&meshes[left]) {
+                Ok(query) => query,
+                Err(error) => return usage(format!("cannot query {}: {error}", a_path.display())),
+            };
+            let b_query = match QueryMesh::new(&meshes[right]) {
+                Ok(query) => query,
+                Err(error) => return usage(format!("cannot query {}: {error}", b_path.display())),
+            };
+            let query_distance = match scad_mesh::query::contact(
+                &a_query,
+                &QueryPose::IDENTITY,
+                &b_query,
+                &QueryPose::IDENTITY,
+                MAX_GAP_MM,
+            ) {
+                Ok(Some(contact)) => contact.signed_distance,
+                Ok(None) => gap,
+                Err(error) => return usage(format!("cannot measure {left} <-> {right}: {error}")),
+            };
+            let overlap = (gap <= 1e-8)
+                .then(|| scad_mesh::boolean::intersection(&meshes[left], &meshes[right]).ok())
+                .flatten();
+            let signed_distance = overlap
+                .as_ref()
+                .and_then(|intersection| {
+                    crate::collisions::bounded_depth(
+                        None,
+                        Some(intersection),
+                        &meshes[left],
+                        &meshes[right],
+                    )
+                })
+                .filter(|depth| *depth > 0.0)
+                .map_or(query_distance, |depth| -depth);
+            info.push(format!(
+                "INFO: joint-contact, {left} <-> {right}: signed distance {signed_distance:.3} mm (negative = interference)"
+            ));
+            let (declared_lo, declared_hi) = expected_interference(declaration);
+            let has_range = key(declaration, "expected_interference_mm").is_some();
+            // The verdict is the existing contact rule (gap <= MAX_GAP_MM or bridged), so the record's limit is that
+            // rule too; the declared interference window is context in `resolve`, not the pass/fail line.
+            let limit = MAX_GAP_MM;
+            let verdict = if gap <= MAX_GAP_MM || bridged {
+                scad_core::record::Judged::Pass
+            } else {
+                scad_core::record::Judged::Fail
+            };
+            // STL coordinates are stored as f32. Carry the repository's empirical 0.005 mm
+            // mesh deviation floor so rounded contact dimensions remain inside the interval.
+            let resolution = CONTACT_MESH_DEVIATION_MM;
+            let mut record = scad_core::record::Record::new(
+                format!("joint-contact:{left}:{right}"),
+                "joint-contact",
+                env!("CARGO_PKG_VERSION"),
+                verdict,
+                scad_core::record::EvidenceClass::Measured,
+            );
+            record.derived_from.geometry = [a_path, b_path]
+                .iter()
+                .map(|path| scad_core::record::Geometry {
+                    path: path.display().to_string(),
+                    sha256: crate::validate::hash(path),
+                    repaired: false,
+                })
+                .collect();
+            record.derived_from.solver = Some("scad-mesh contact and distance queries".into());
+            record.derived_from.requirement_source = Some(scad_core::record::Source {
+                name: "joints.json".into(),
+                sha256: crate::validate::hash(
+                    &positioned
+                        .parent()
+                        .and_then(Path::parent)
+                        .unwrap_or(positioned)
+                        .join("joints.json"),
+                ),
+            });
+            record.assumptions = vec!["rigid bodies".into(), "nominal mesh geometry".into()];
+            let interval = scad_core::record::Interval {
+                lo: signed_distance - resolution,
+                hi: signed_distance + resolution,
+                bound: scad_core::record::Bound::Empirical,
+                basis: "empirical 0.005 mm mesh deviation floor".into(),
+            };
+            record.measured = Some(scad_core::record::Measured {
+                value: signed_distance,
+                unit: "mm signed distance (negative = interference)".into(),
+                uncertainty: Some(interval),
+                limit,
+                sense: scad_core::record::Sense::AtMost,
+            });
+            record.resolve = serde_json::json!({
+                "declared_interference_range_mm": if has_range { serde_json::json!([declared_lo, declared_hi]) } else { Value::Null },
+                "signed_distance_window_mm": if has_range { serde_json::json!([-declared_hi, -declared_lo]) } else { serde_json::json!([0.0, 0.0]) },
+                "mesh_resolution_mm": resolution,
+                "verdict_source": "existing contact_geometry result",
+            });
+            if let Err(message) = scad_core::record::push(&record, &mut records)
+                && record.verdict == scad_core::record::Judged::Pass
+            {
+                record.verdict = scad_core::record::Judged::Inconclusive;
+                info.push(message);
+                let _ = scad_core::record::push(&record, &mut records);
+            }
+        }
     }
     if failures.is_empty() {
         info.push(format!(
             "PASS: contact_geometry, {measured} declared joint(s) touch within {MAX_GAP_MM:.1} mm or are bridged by modelled purchased parts (INFO lines)"
         ));
-        Outcome::new(Verdict::Pass, info)
+        let mut outcome = Outcome::new(Verdict::Pass, info);
+        outcome.json = Some(serde_json::json!({"records": records}));
+        outcome
     } else {
         info.extend(failures);
-        Outcome::new(Verdict::Fail, info)
+        let mut outcome = Outcome::new(Verdict::Fail, info);
+        outcome.json = Some(serde_json::json!({"records": records}));
+        outcome
     }
 }
 
@@ -575,7 +715,13 @@ pub(crate) fn run_with_assets(
     let (edges, singles, holders, contact_edges) = edges_and_holders(&joints, &attachments);
     if let Some(positioned) = geometry.filter(|path| !path.as_os_str().is_empty()) {
         let behavior = json(&project.join("behavior.json")).ok().flatten();
-        return contact_geometry(&edges, positioned, behavior.as_ref(), assets);
+        return contact_geometry(
+            &edges,
+            array(key(&joints, "contacts")),
+            positioned,
+            behavior.as_ref(),
+            assets,
+        );
     }
     // Every declared name resolves once to a printable part: exact, else one case-insensitive
     // match; case-only duplicates are a usage error. A joints.json contact must also name a
@@ -808,6 +954,167 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn write_box_stl(path: &Path, x0: f64, x1: f64) {
+        let mesh = scad_mesh::Mesh {
+            vertices: vec![
+                [x0, 0.0, 0.0],
+                [x1, 0.0, 0.0],
+                [x1, 1.0, 0.0],
+                [x0, 1.0, 0.0],
+                [x0, 0.0, 1.0],
+                [x1, 0.0, 1.0],
+                [x1, 1.0, 1.0],
+                [x0, 1.0, 1.0],
+            ],
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        };
+        let mut file = fs::File::create(path).unwrap();
+        scad_mesh::write_stl(&mut file, &mesh).unwrap();
+    }
+
+    fn geometry_project(a: (f64, f64), b: (f64, f64), joints: &str) -> Temp {
+        let project = Temp::new();
+        fs::write(project.path().join("parts/a.scad"), "cube(1);\n").unwrap();
+        fs::write(project.path().join("parts/b.scad"), "cube(1);\n").unwrap();
+        fs::write(project.path().join("joints.json"), joints).unwrap();
+        let positioned = project.path().join("build/positioned");
+        fs::create_dir_all(&positioned).unwrap();
+        write_box_stl(&positioned.join("a.stl"), a.0, a.1);
+        write_box_stl(&positioned.join("b.stl"), b.0, b.1);
+        project
+    }
+
+    #[test]
+    fn geometry_contact_records_measured_touching_pair() {
+        let p = geometry_project(
+            (0.0, 1.0),
+            (1.0, 2.0),
+            r#"{"contacts":[{"pair":["a","b"],"joint_type":"touching"}]}"#,
+        );
+        let outcome = run(p.path(), Some(&p.path().join("build/positioned")));
+        assert_eq!(outcome.verdict, Verdict::Pass);
+        let record = &outcome.json.as_ref().unwrap()["records"][0];
+        assert_eq!(record["check"], "joint-contact");
+        assert_eq!(record["evidence_class"], "MEASURED");
+        assert_eq!(record["measured"]["value"], 0.0);
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.contains("signed distance 0.000 mm"))
+        );
+    }
+
+    #[test]
+    fn gear_reduction_contacts_emit_measured_records_without_openscad() {
+        let project = Temp::new();
+        fs::write(project.path().join("parts/pinion.scad"), "cube(1);\n").unwrap();
+        fs::write(project.path().join("parts/spur.scad"), "cube(1);\n").unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../examples/gear_reduction/joints.json");
+        fs::copy(fixture, project.path().join("joints.json")).unwrap();
+        let positioned = project.path().join("build/positioned");
+        fs::create_dir_all(&positioned).unwrap();
+        write_box_stl(&positioned.join("pinion.stl"), 0.0, 1.0);
+        write_box_stl(&positioned.join("spur.stl"), 1.25, 2.25);
+
+        let outcome = run(project.path(), Some(&positioned));
+        assert_eq!(outcome.verdict, Verdict::Pass);
+        let records = outcome.json.as_ref().unwrap()["records"]
+            .as_array()
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["check"], "joint-contact");
+        assert_eq!(records[0]["evidence_class"], "MEASURED");
+        assert_eq!(records[0]["measured"]["value"], 0.25);
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.contains("signed distance 0.250 mm"))
+        );
+    }
+
+    #[test]
+    fn press_fit_records_negative_point_one_mm_interference() {
+        let p = geometry_project(
+            (0.0, 1.0),
+            (0.9, 1.9),
+            r#"{"contacts":[{"pair":["a","b"],"joint_type":"press_fit","expected_interference_mm":[0.05,0.15],"derivation":"test overlap"}]}"#,
+        );
+        let outcome = run(p.path(), Some(&p.path().join("build/positioned")));
+        assert_eq!(outcome.verdict, Verdict::Pass);
+        let measured = &outcome.json.as_ref().unwrap()["records"][0]["measured"];
+        assert!(
+            (measured["value"].as_f64().unwrap() + 0.1).abs() < 1e-5,
+            "{measured}"
+        );
+        assert!(measured["uncertainty"]["lo"].as_f64().unwrap() <= -0.1);
+        assert!(measured["uncertainty"]["hi"].as_f64().unwrap() >= -0.1);
+    }
+
+    #[test]
+    fn record_limit_agrees_with_its_verdict_when_declared_window_differs() {
+        // Declared gear-style interference 0.5–2.0 mm, but the parts sit 0.3 mm apart: the contact rule passes
+        // (gap <= 1 mm), so value <= limit must hold on the PASS record.
+        let p = geometry_project(
+            (0.0, 1.0),
+            (1.3, 2.3),
+            r#"{"contacts":[{"pair":["a","b"],"joint_type":"gear_mesh","expected_interference_mm":[0.5,2.0],"derivation":"test"}]}"#,
+        );
+        let outcome = run(p.path(), Some(&p.path().join("build/positioned")));
+        let record = &outcome.json.as_ref().unwrap()["records"][0];
+        assert_eq!(record["verdict"], "PASS", "{record}");
+        let value = record["measured"]["value"].as_f64().unwrap();
+        let limit = record["measured"]["limit"].as_f64().unwrap();
+        assert!(
+            value <= limit,
+            "PASS record violates its own limit: {value} > {limit}"
+        );
+        assert_eq!(
+            record["resolve"]["declared_interference_range_mm"],
+            serde_json::json!([0.5, 2.0])
+        );
+    }
+
+    #[test]
+    fn two_mm_gap_record_fails_exactly_when_geometry_check_fails() {
+        let p = geometry_project(
+            (0.0, 1.0),
+            (3.0, 4.0),
+            r#"{"contacts":[{"pair":["a","b"],"joint_type":"touching"}]}"#,
+        );
+        let outcome = run(p.path(), Some(&p.path().join("build/positioned")));
+        assert_eq!(outcome.verdict, Verdict::Fail);
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.starts_with("FAIL: contact_geometry"))
+        );
+        assert_eq!(
+            outcome.json.as_ref().unwrap()["records"][0]["verdict"],
+            "FAIL"
+        );
+        assert_eq!(
+            outcome.json.as_ref().unwrap()["records"][0]["measured"]["value"],
+            2.0
+        );
     }
     #[test]
     fn connected_and_retained_graph_passes() {
