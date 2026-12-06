@@ -4,6 +4,7 @@ use scad_mesh::query::{QueryMesh, QueryPose};
 use scad_mesh::sampling::sample_surface_seed_zero;
 use scad_mesh::{Containment, Mesh, Point};
 use serde_json::Value;
+use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -372,6 +373,134 @@ pub fn run(project: &Path, geometry: Option<&Path>) -> Outcome {
     run_with_assets(project, geometry, None)
 }
 
+/// Compute the spatial Grübler–Kutzbach estimate from declared joint types.
+/// Declared motion values are inputs only; no mesh-derived evidence is claimed.
+fn kinematics(joints: &Value, parts: &[String]) -> (Value, Vec<String>, bool) {
+    let contacts = array(key(joints, "contacts"));
+    let mut parent: BTreeMap<String, String> =
+        parts.iter().map(|p| (p.clone(), p.clone())).collect();
+    fn root(parent: &mut BTreeMap<String, String>, n: &str) -> String {
+        let p = parent.get(n).cloned().unwrap_or_else(|| n.to_owned());
+        if p == n {
+            return p;
+        }
+        let r = root(parent, &p);
+        parent.insert(n.to_owned(), r.clone());
+        r
+    }
+    let mut rows = Vec::new();
+    let mut unknown = false;
+    for c in contacts {
+        let Some(pair) = key(c, "pair")
+            .and_then(Value::as_array)
+            .filter(|p| p.len() == 2)
+        else {
+            continue;
+        };
+        let a = string_value(&pair[0]);
+        let b = string_value(&pair[1]);
+        let ty = key(c, "joint_type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_lowercase();
+        let dof = match ty.as_str() {
+            "fixed" | "press_fit" | "glued" | "snap" => Some(0),
+            "revolute" | "hinge" | "prismatic" => Some(1),
+            "cylindrical" => Some(2),
+            "ball" => Some(3),
+            "planar" => Some(3),
+            "gear_mesh" | "external_gear_mesh" | "internal_gear_mesh" => Some(6),
+            _ => None,
+        };
+        // `touching` is a unilateral contact, not a joint: like an empty type it adds no constraint.
+        if ty == "touching" {
+            continue;
+        }
+        if dof.is_none() && !ty.is_empty() {
+            unknown = true;
+        }
+        if parent.contains_key(&a) && parent.contains_key(&b) {
+            let ra = root(&mut parent, &a);
+            let rb = root(&mut parent, &b);
+            parent.insert(ra, rb);
+        }
+        rows.push((a, b, ty, dof));
+    }
+    let mut drivers: BTreeMap<String, usize> = BTreeMap::new();
+    for motion in array(key(joints, "motion")) {
+        for d in array(key(motion, "drivers")) {
+            if let Some(part) = key(d, "part").and_then(Value::as_str)
+                && parent.contains_key(part)
+            {
+                let r = root(&mut parent, part);
+                *drivers.entry(r).or_default() += 1;
+            }
+        }
+    }
+    let static_names: BTreeSet<String> = array(key(joints, "static"))
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let mut comps: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for p in parts {
+        let r = root(&mut parent, p);
+        comps.entry(r).or_default().push(p.clone());
+    }
+    let mut findings = Vec::new();
+    let mut output = Vec::new();
+    for (r, members) in comps {
+        let es: Vec<_> = rows
+            .iter()
+            .filter(|(a, _, _, _)| members.contains(a))
+            .collect();
+        if es.is_empty() {
+            continue;
+        }
+        let mut fsum = 0i32;
+        let mut unknown_here = false;
+        let mut gear_couplings = 0i32;
+        for (_, _, ty, f) in &es {
+            if matches!(
+                ty.as_str(),
+                "gear_mesh" | "external_gear_mesh" | "internal_gear_mesh"
+            ) {
+                gear_couplings += 1;
+            } else if let Some(f) = f {
+                fsum += 6 - *f;
+            } else if !ty.is_empty() {
+                unknown_here = true;
+                findings.push(format!("ADVISORY: kinematics, unknown joint type '{ty}' in {} -- mobility cannot be computed",members.join(", ")));
+            }
+        }
+        let n = i32::try_from(members.len()).unwrap_or(i32::MAX);
+        let m = 6 * (n - 1) - fsum - gear_couplings;
+        let l = i32::try_from(es.len()).unwrap_or(i32::MAX) - n + 1;
+        let d = i32::try_from(drivers.get(&r).copied().unwrap_or(0)).unwrap_or(i32::MAX);
+        let grounded = members.iter().any(|p| static_names.contains(p))
+            || key(joints, "frame")
+                .and_then(Value::as_str)
+                .is_some_and(|f| members.contains(&f.to_owned()));
+        if !grounded {
+            continue;
+        } // Existing floating-part rule owns this case.
+        let msg = if m < 0 {
+            Some("statically indeterminate (over-constrained)".to_owned())
+        } else if m > d {
+            Some(format!("under-constrained: {} uncontrolled DOF", m - d))
+        } else if m < d {
+            Some("over-constrained or redundant drivers".to_owned())
+        } else {
+            None
+        };
+        if let Some(msg) = msg {
+            findings.push(format!("ADVISORY: kinematics, {msg} (M={m}, drivers={d}, loops={l}) -- The Grübler estimate assumes generic geometry; parallel axes, coincident constraints, and paradoxical linkages can change actual mobility, so this mismatch is inconclusive without geometric analysis."));
+        }
+        output.push(serde_json::json!({"parts":members,"nodes":n,"edges":es.len(),"mobility":m,"loops":l,"drivers":d,"grounded":grounded,"unknown_joint_types":unknown_here}));
+    }
+    (serde_json::json!({"components":output}), findings, unknown)
+}
+
 pub(crate) fn run_with_assets(
     project: &Path,
     geometry: Option<&Path>,
@@ -569,7 +698,39 @@ pub(crate) fn run_with_assets(
         return Outcome::new(Verdict::Fail, lines);
     }
     lines.push(format!("PASS: joints, {} part(s) each have a joint ({} excused by NO_JOINT) and a declared retention ({} by NO_JOINT/NO_RETENTION)",parts.len(),excused.len(),ret_excused.len()));
-    Outcome::new(Verdict::Pass, lines)
+    let (data, findings, unknown) = kinematics(&joints, &parts);
+    let mismatch = !findings.is_empty();
+    lines.extend(findings);
+    // The joints verdict stays the declaration-graph verdict; the Grübler estimate is advisory and its own record is
+    // INCONCLUSIVE on any mismatch or unknown type (never PASS), so it cannot turn existing projects into exit 2.
+    let mut outcome = Outcome::new(Verdict::Pass, lines);
+    let mut result = serde_json::Map::new();
+    result.insert("data".into(), serde_json::json!({"kinematics": data}));
+    let mut record = scad_core::record::Record::new(
+        "declared assembly kinematics",
+        "joint-graph",
+        env!("CARGO_PKG_VERSION"),
+        if unknown || mismatch {
+            scad_core::record::Judged::Inconclusive
+        } else {
+            scad_core::record::Judged::Pass
+        },
+        scad_core::record::EvidenceClass::Estimated,
+    );
+    record.derived_from.solver = Some("spatial Grübler–Kutzbach arithmetic".into());
+    record.assumptions.push("joint types, static parts, and motion drivers are declared inputs; special geometry can change mobility".into());
+    if let Ok(bytes) = fs::read(project.join("joints.json")) {
+        record.derived_from.requirement_source = Some(scad_core::record::Source {
+            name: "joints.json".into(),
+            sha256: Some(format!("{:x}", sha2::Sha256::digest(bytes))),
+        });
+    }
+    let mut records = Vec::new();
+    if scad_core::record::push(&record, &mut records).is_ok() {
+        result.insert("records".into(), serde_json::Value::Array(records));
+    }
+    outcome.json = Some(serde_json::Value::Object(result));
+    outcome
 }
 
 fn usage(message: String) -> Outcome {
@@ -579,10 +740,57 @@ fn usage(message: String) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::run;
+    use super::{kinematics, run};
     use scad_core::Verdict;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn gear_coupling_gives_one_driven_mobility() {
+        let value = serde_json::json!({"static":["frame"],"contacts":[{"pair":["frame","pinion"],"joint_type":"revolute"},{"pair":["frame","spur"],"joint_type":"revolute"},{"pair":["pinion","spur"],"joint_type":"gear_mesh"}],"motion":[{"drivers":[{"part":"pinion","type":"revolute"}]}]});
+        let (data, findings, unknown) =
+            kinematics(&value, &["frame".into(), "pinion".into(), "spur".into()]);
+        assert_eq!(data["components"][0]["mobility"], 1);
+        assert_eq!(data["components"][0]["drivers"], 1);
+        assert!(findings.is_empty());
+        assert!(!unknown);
+    }
+    #[test]
+    fn four_bar_spatial_mismatch_is_inconclusive_with_caveat() {
+        let value = serde_json::json!({"static":["a"],"contacts":[{"pair":["a","b"],"joint_type":"revolute"},{"pair":["b","c"],"joint_type":"revolute"},{"pair":["c","d"],"joint_type":"revolute"},{"pair":["d","a"],"joint_type":"revolute"}]});
+        let (data, findings, _) =
+            kinematics(&value, &["a".into(), "b".into(), "c".into(), "d".into()]);
+        assert_eq!(data["components"][0]["mobility"], -2);
+        assert_eq!(data["components"][0]["loops"], 1);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.contains("ADVISORY")
+                    && f.contains("parallel axes, coincident constraints"))
+        );
+    }
+    #[test]
+    fn undriven_slider_is_under_constrained_and_unknown_never_passes() {
+        let slider = serde_json::json!({"static":["base"],"contacts":[{"pair":["base","slider"],"joint_type":"prismatic"}]});
+        let (_, findings, _) = kinematics(&slider, &["base".into(), "slider".into()]);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.contains("under-constrained: 1 uncontrolled DOF"))
+        );
+        let unknown = serde_json::json!({"static":["base"],"contacts":[{"pair":["base","slider"],"joint_type":"screw_mystery"}]});
+        let (_, findings, has_unknown) = kinematics(&unknown, &["base".into(), "slider".into()]);
+        assert!(has_unknown);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.contains("unknown joint type 'screw_mystery'"))
+        );
+        let hinge = serde_json::json!({"static":["box"],"contacts":[{"pair":["box","lid"],"joint_type":"hinge"},{"pair":["box","lid"],"joint_type":"touching"}],"motion":[{"drivers":[{"part":"lid"}]}]});
+        let (data, findings, has_unknown) = kinematics(&hinge, &["box".into(), "lid".into()]);
+        assert!(!has_unknown && findings.is_empty(), "{findings:?}");
+        assert_eq!(data["components"][0]["mobility"], 1);
+    }
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
