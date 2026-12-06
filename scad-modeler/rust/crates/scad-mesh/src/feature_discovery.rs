@@ -1,0 +1,645 @@
+//! Mesh-only discovery of faceted cylindrical surface patches.
+//!
+//! This is deliberately a candidate finder: it reports geometric measurements and
+//! confidence, and makes no manufacturing or acceptance claim.
+
+use crate::{Mesh, Point};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeatureCandidate {
+    pub kind: &'static str,
+    pub axis_point: Point,
+    pub axis_direction: Point,
+    pub diameter_mm: f64,
+    pub depth_mm: f64,
+    pub through: bool,
+    pub angular_coverage_deg: f64,
+    pub triangle_count: usize,
+    pub fit_residual_mm: f64,
+    pub confidence: f64,
+}
+
+fn dot(a: Point, b: Point) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn sub(a: Point, b: Point) -> Point {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn add(a: Point, b: Point) -> Point {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn mul(a: Point, s: f64) -> Point {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn cross(a: Point, b: Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn unit(a: Point) -> Option<Point> {
+    let n = dot(a, a).sqrt();
+    (n > 1e-10).then(|| mul(a, 1.0 / n))
+}
+
+#[derive(Clone)]
+struct Face {
+    n: Point,
+    center: Point,
+    vertices: [Point; 3],
+}
+
+fn faces(mesh: &Mesh) -> Vec<Face> {
+    mesh.faces
+        .iter()
+        .filter_map(|f| {
+            let p = f
+                .map(|i| mesh.vertices.get(i as usize).copied())
+                .into_iter()
+                .collect::<Option<Vec<_>>>()?;
+            let [a, b, c] = [p[0], p[1], p[2]];
+            let n = unit(cross(sub(b, a), sub(c, a)))?;
+            Some(Face {
+                n,
+                center: mul(add(add(a, b), c), 1.0 / 3.0),
+                vertices: [a, b, c],
+            })
+        })
+        .collect()
+}
+
+fn circle_fit(points: &[Point], axis: Point) -> Option<(Point, f64, f64, Point, Point)> {
+    if points.len() < 6 {
+        return None;
+    }
+    let refv = if axis[0].abs() < 0.8 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let u = unit(cross(axis, refv))?;
+    let v = cross(axis, u);
+    let origin = points.iter().copied().fold([0.0; 3], add);
+    let origin = mul(origin, 1.0 / points.len() as f64);
+    // Algebraic least squares: x²+y² + A*x+B*y+C=0.
+    let mut m = [[0.0; 4]; 3];
+    for &p in points {
+        let q = sub(p, origin);
+        let x = dot(q, u);
+        let y = dot(q, v);
+        let z = -(x * x + y * y);
+        for (r, val) in [x, y, 1.0].into_iter().enumerate() {
+            m[r][0] += val * x;
+            m[r][1] += val * y;
+            m[r][2] += val;
+            m[r][3] += val * z;
+        }
+    }
+    for col in 0..3 {
+        let pivot = (col..3).max_by(|&a, &b| m[a][col].abs().total_cmp(&m[b][col].abs()))?;
+        if m[pivot][col].abs() < 1e-12 {
+            return None;
+        }
+        m.swap(col, pivot);
+        let d = m[col][col];
+        for value in m[col].iter_mut().skip(col) {
+            *value /= d;
+        }
+        for r in 0..3 {
+            if r != col {
+                let f = m[r][col];
+                for j in col..4 {
+                    m[r][j] -= f * m[col][j]
+                }
+            }
+        }
+    }
+    let x = -m[0][3] / 2.0;
+    let y = -m[1][3] / 2.0;
+    let r2 = x * x + y * y - m[2][3];
+    if r2 <= 0.0 {
+        return None;
+    }
+    let radius = r2.sqrt();
+    let center = add(origin, add(mul(u, x), mul(v, y)));
+    let residual = (points
+        .iter()
+        .map(|p| {
+            let q = sub(*p, center);
+            (dot(q, q) - dot(q, axis).powi(2)).sqrt() - radius
+        })
+        .map(|e| e * e)
+        .sum::<f64>()
+        / points.len() as f64)
+        .sqrt();
+    Some((center, radius, residual, u, v))
+}
+
+/// Find cylindrical patches from mesh facet normals and vertex distances.
+/// Planar facets are excluded by requiring their normals to be perpendicular to the fitted axis.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::iter_over_hash_type,
+    clippy::unwrap_used,
+    clippy::needless_range_loop
+)]
+pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
+    let fs = faces(mesh);
+    if fs.len() < 8 {
+        return Vec::new();
+    }
+    use std::collections::{HashMap, VecDeque};
+    // Build deterministic face adjacency after welding coordinates to 1 micron.
+    let mut edges: HashMap<[[i64; 3]; 2], Vec<usize>> = HashMap::new();
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        for k in 0..3 {
+            let a = mesh.vertices[f[k] as usize].map(|x| (x * 1_000_000.0).round() as i64);
+            let b =
+                mesh.vertices[f[(k + 1) % 3] as usize].map(|x| (x * 1_000_000.0).round() as i64);
+            let key = if a <= b { [a, b] } else { [b, a] };
+            edges.entry(key).or_default().push(fi);
+        }
+    }
+    let mut adjacent = vec![Vec::new(); fs.len()];
+    for linked in edges.values() {
+        for &a in linked {
+            for &b in linked {
+                if a != b && !adjacent[a].contains(&b) {
+                    adjacent[a].push(b);
+                }
+            }
+        }
+    }
+    // Region grow across smooth normal transitions. Cylinder facets are
+    // connected even though their normals rotate around the fitted axis.
+    let mut seen = vec![false; fs.len()];
+    let mut regions = Vec::<Vec<usize>>::new();
+    for seed in 0..fs.len() {
+        if seen[seed] {
+            continue;
+        }
+        seen[seed] = true;
+        let mut q = VecDeque::from([seed]);
+        let mut region = Vec::new();
+        while let Some(i) = q.pop_front() {
+            region.push(i);
+            for &j in &adjacent[i] {
+                if !seen[j] && dot(fs[i].n, fs[j].n).abs() >= 0.94 {
+                    seen[j] = true;
+                    q.push_back(j);
+                }
+            }
+        }
+        if region.len() >= 6 {
+            regions.push(region);
+        }
+    }
+    let mut out = Vec::new();
+    for region in regions {
+        // The smallest eigenvector of sum(n*n^T), found by inverse iteration
+        // on a positive shift of the covariance matrix.
+        let mut cov = [[0.0; 3]; 3];
+        for &i in &region {
+            for r in 0..3 {
+                for c in 0..3 {
+                    cov[r][c] += fs[i].n[r] * fs[i].n[c];
+                }
+            }
+        }
+        let mut axis = unit([0.71, 0.53, 0.46]).unwrap();
+        for _ in 0..32 {
+            let mut a = [[0.0; 4]; 3];
+            for r in 0..3 {
+                for c in 0..3 {
+                    a[r][c] = cov[r][c] + if r == c { 1.0 } else { 0.0 };
+                }
+                a[r][3] = axis[r];
+            }
+            for c in 0..3 {
+                let p = (c..3)
+                    .max_by(|&x, &y| a[x][c].abs().total_cmp(&a[y][c].abs()))
+                    .unwrap();
+                a.swap(c, p);
+                let d = a[c][c];
+                if d.abs() < 1e-14 {
+                    break;
+                }
+                for k in c..4 {
+                    a[c][k] /= d;
+                }
+                for r in 0..3 {
+                    if r != c {
+                        let v = a[r][c];
+                        for k in c..4 {
+                            a[r][k] -= v * a[c][k];
+                        }
+                    }
+                }
+            }
+            axis = unit([a[0][3], a[1][3], a[2][3]]).unwrap_or(axis);
+        }
+        if region.iter().any(|&i| dot(fs[i].n, axis).abs() > 0.02) {
+            continue;
+        }
+        let selected: Vec<&Face> = region.iter().map(|&i| &fs[i]).collect();
+        if selected.len() < 6 {
+            continue;
+        }
+        let points: Vec<Point> = selected.iter().flat_map(|f| f.vertices).collect();
+        let Some((center, radius, residual, u, v)) = circle_fit(&points, axis) else {
+            continue;
+        };
+        if radius < 0.25 || residual > radius * 0.08 {
+            continue;
+        }
+        let mut group = Vec::new();
+        let mut signs = Vec::new();
+        for f in &selected {
+            let q = sub(f.center, center);
+            let radial = sub(q, mul(axis, dot(q, axis)));
+            let d = dot(radial, radial).sqrt();
+            if (d - radius).abs() <= residual.max(radius * 0.025) + 0.02 {
+                group.push(*f);
+                signs.push(dot(f.n, radial));
+            }
+        }
+        if group.len() < 6 {
+            continue;
+        }
+        let inward = signs.iter().filter(|&&s| s < 0.0).count();
+        if inward != 0 && inward != signs.len() {
+            continue;
+        }
+        let mut axial = Vec::new();
+        let mut angles = Vec::new();
+        for f in &group {
+            for p in f.vertices {
+                let q = sub(p, center);
+                axial.push(dot(q, axis));
+                let radial = sub(q, mul(axis, dot(q, axis)));
+                angles.push(dot(radial, v).atan2(dot(radial, u)));
+            }
+        }
+        let lo = axial.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = axial.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        // shortcut: a hole that opens onto the inner face of a pocket is reported as blind;
+        // through is reserved for walls that reach both part-wide axial bounding planes.
+        let mesh_axial = mesh
+            .vertices
+            .iter()
+            .map(|p| dot(*p, axis))
+            .collect::<Vec<_>>();
+        let mesh_lo = mesh_axial.iter().copied().fold(f64::INFINITY, f64::min);
+        let mesh_hi = mesh_axial.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let through = (lo - mesh_lo).abs() <= 1e-3 && (hi - mesh_hi).abs() <= 1e-3;
+        angles.sort_by(f64::total_cmp);
+        angles.dedup_by(|a, b| (*a - *b).abs() < 0.015);
+        let largest = (0..angles.len())
+            .map(|i| {
+                let next = if i + 1 == angles.len() {
+                    angles[0] + std::f64::consts::TAU
+                } else {
+                    angles[i + 1]
+                };
+                next - angles[i]
+            })
+            .fold(0.0, f64::max);
+        let coverage = (360.0 - largest.to_degrees()).clamp(0.0, 360.0);
+        let direction = if axis
+            .iter()
+            .find(|x| x.abs() > 1e-8)
+            .is_some_and(|x| *x < 0.0)
+        {
+            mul(axis, -1.0)
+        } else {
+            axis
+        };
+        let confidence = (coverage / 360.0) * (1.0 - residual / (radius * 0.08)).clamp(0.0, 1.0);
+        let candidate = FeatureCandidate {
+            kind: if inward * 2 >= group.len() {
+                "hole"
+            } else {
+                "shaft"
+            },
+            axis_point: center,
+            axis_direction: direction,
+            diameter_mm: radius * 2.0,
+            depth_mm: hi - lo,
+            through,
+            angular_coverage_deg: coverage,
+            triangle_count: group.len(),
+            fit_residual_mm: residual,
+            confidence,
+        };
+        // shortcut: arcs under 90 deg (gear tooth flanks, fillets) are dropped; partial bores need a lower limit later.
+        if candidate.diameter_mm < 0.5 || candidate.angular_coverage_deg < 90.0 {
+            continue;
+        }
+        // Same feature only when the axis lines coincide; equal parallel holes elsewhere are separate candidates.
+        if !out.iter().any(|f: &FeatureCandidate| {
+            let offset = sub(candidate.axis_point, f.axis_point);
+            let along = dot(offset, f.axis_direction);
+            f.kind == candidate.kind
+                && (f.diameter_mm - candidate.diameter_mm).abs() < 0.1
+                && dot(f.axis_direction, candidate.axis_direction).abs() > 0.999
+                && (dot(offset, offset) - along * along).max(0.0).sqrt() < 0.1
+        }) {
+            out.push(candidate)
+        }
+    }
+    out.sort_by(|a, b| a.diameter_mm.total_cmp(&b.diameter_mm));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn triangle(mesh: &mut Mesh, points: [Point; 3]) {
+        let start = u32::try_from(mesh.vertices.len()).expect("small fixed test mesh");
+        mesh.vertices.extend(points);
+        mesh.faces.push([start, start + 1, start + 2]);
+    }
+
+    fn quad(mesh: &mut Mesh, a: Point, b: Point, c: Point, d: Point) {
+        triangle(mesh, [a, b, c]);
+        triangle(mesh, [a, c, d]);
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn box_with_holes(size: Point, holes: &[(f64, Option<f64>)], segments: usize) -> Mesh {
+        let [sx, sy, sz] = size;
+        let (xmin, xmax, ymin, ymax, zmin, zmax) = (
+            -sx / 2.0,
+            sx / 2.0,
+            -sy / 2.0,
+            sy / 2.0,
+            -sz / 2.0,
+            sz / 2.0,
+        );
+        let mut mesh = Mesh::default();
+        // Four outer box walls. The two end faces are formed as n-gon rings below.
+        quad(
+            &mut mesh,
+            [xmin, ymin, zmin],
+            [xmin, ymin, zmax],
+            [xmax, ymin, zmax],
+            [xmax, ymin, zmin],
+        );
+        quad(
+            &mut mesh,
+            [xmax, ymax, zmin],
+            [xmax, ymax, zmax],
+            [xmin, ymax, zmax],
+            [xmin, ymax, zmin],
+        );
+        quad(
+            &mut mesh,
+            [xmin, ymax, zmin],
+            [xmin, ymax, zmax],
+            [xmin, ymin, zmax],
+            [xmin, ymin, zmin],
+        );
+        quad(
+            &mut mesh,
+            [xmax, ymin, zmin],
+            [xmax, ymin, zmax],
+            [xmax, ymax, zmax],
+            [xmax, ymax, zmin],
+        );
+
+        let count = holes.len();
+        for (hole_index, &(diameter, depth)) in holes.iter().enumerate() {
+            let radius = diameter / 2.0;
+            let center_x = if count == 1 {
+                0.0
+            } else {
+                (hole_index as f64 - (count - 1) as f64 / 2.0) * (sx / count as f64)
+            };
+            let wall_lo = depth.map_or(zmin, |d| zmax - d);
+            let mut bottom = Vec::with_capacity(segments);
+            let mut top = Vec::with_capacity(segments);
+            for i in 0..segments {
+                let angle = std::f64::consts::TAU * i as f64 / segments as f64;
+                let x = center_x + radius * angle.cos();
+                let y = radius * angle.sin();
+                bottom.push([x, y, wall_lo]);
+                top.push([x, y, zmax]);
+            }
+            for i in 0..segments {
+                let j = (i + 1) % segments;
+                // Inward normals mark a concave cylindrical wall (a hole).
+                triangle(&mut mesh, [bottom[i], top[i], bottom[j]]);
+                triangle(&mut mesh, [bottom[j], top[i], top[j]]);
+            }
+            if depth.is_some() {
+                let center = [center_x, 0.0, wall_lo];
+                for i in 0..segments {
+                    let j = (i + 1) % segments;
+                    triangle(&mut mesh, [center, bottom[j], bottom[i]]);
+                }
+            }
+
+            // End-face material ring: each polygon edge is joined radially to the
+            // rectangular bounding plane, preserving the n-gon hole boundary.
+            let bottom_end = if depth.is_none() {
+                (0..segments)
+                    .map(|i| {
+                        let angle = std::f64::consts::TAU * i as f64 / segments as f64;
+                        [center_x + radius * angle.cos(), radius * angle.sin(), zmin]
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            for (ring, z, reverse, is_bottom) in
+                [(&top, zmax, false, false), (&bottom_end, zmin, true, true)]
+            {
+                if depth.is_some() && is_bottom {
+                    continue;
+                }
+                for i in 0..segments {
+                    let j = (i + 1) % segments;
+                    let angle = std::f64::consts::TAU * i as f64 / segments as f64;
+                    let next_angle = std::f64::consts::TAU * j as f64 / segments as f64;
+                    let outer = |a: f64| {
+                        let dx = a.cos();
+                        let dy = a.sin();
+                        let tx = if dx > 1e-9 {
+                            (xmax - center_x) / dx
+                        } else if dx < -1e-9 {
+                            (xmin - center_x) / dx
+                        } else {
+                            f64::INFINITY
+                        };
+                        let ty = if dy > 1e-9 {
+                            ymax / dy
+                        } else if dy < -1e-9 {
+                            ymin / dy
+                        } else {
+                            f64::INFINITY
+                        };
+                        let r = tx.min(ty);
+                        [center_x + r * dx, r * dy, z]
+                    };
+                    let oa = outer(angle);
+                    let ob = outer(next_angle);
+                    if reverse {
+                        triangle(&mut mesh, [ring[i], ob, oa]);
+                        triangle(&mut mesh, [ring[i], ring[j], ob]);
+                    } else {
+                        triangle(&mut mesh, [ring[i], oa, ob]);
+                        triangle(&mut mesh, [ring[i], ob, ring[j]]);
+                    }
+                }
+            }
+        }
+        mesh
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn box_with_hole(
+        size: Point,
+        hole_d: f64,
+        depth_or_through: Option<f64>,
+        segments: usize,
+    ) -> Mesh {
+        box_with_holes(size, &[(hole_d, depth_or_through)], segments)
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn tube(radius: f64, height: f64, inward: bool) -> Mesh {
+        let n = 48usize;
+        let mut mesh = Mesh::default();
+        for z in [0.0, height] {
+            for i in 0..n {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                mesh.vertices.push([radius * a.cos(), radius * a.sin(), z]);
+            }
+        }
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let a = i as u32;
+            let b = j as u32;
+            let c = (n + i) as u32;
+            let d = (n + j) as u32;
+            let pair = if inward {
+                [[a, c, b], [b, c, d]]
+            } else {
+                [[a, b, c], [b, d, c]]
+            };
+            mesh.faces.extend(pair);
+        }
+        mesh
+    }
+
+    #[test]
+    fn mesh_only_discovery_measures_a_cylindrical_wall() {
+        let mesh = tube(4.0, 12.0, false);
+        let candidates = discover(&mesh);
+        let shaft = candidates
+            .iter()
+            .find(|f| f.kind == "shaft")
+            .expect("shaft candidate");
+        assert!(
+            (shaft.diameter_mm - 8.0).abs() < 0.05,
+            "{}",
+            shaft.diameter_mm
+        );
+        assert!((shaft.depth_mm - 12.0).abs() < 1e-6);
+        assert_eq!(shaft.triangle_count, 96);
+        assert!(shaft.fit_residual_mm < 0.01);
+    }
+
+    fn find_hole(mesh: &Mesh, diameter: f64) -> FeatureCandidate {
+        discover(mesh)
+            .into_iter()
+            .find(|candidate| {
+                candidate.kind == "hole" && (candidate.diameter_mm - diameter).abs() < 0.1
+            })
+            .unwrap_or_else(|| panic!("missing Ø{diameter} hole candidate: {:?}", discover(mesh)))
+    }
+
+    #[test]
+    fn mesh_only_box_has_a_measured_through_hole() {
+        let mesh = box_with_hole([20.0, 20.0, 10.0], 5.0, None, 32);
+        let hole = find_hole(&mesh, 5.0);
+        let polygon_inscribed = 5.0 * (std::f64::consts::PI / 32.0).cos();
+        let polygon_circumscribed = 5.0 / (std::f64::consts::PI / 32.0).cos();
+        assert!(hole.diameter_mm >= polygon_inscribed && hole.diameter_mm <= polygon_circumscribed);
+        assert!(hole.through);
+        assert!((hole.depth_mm - 10.0).abs() <= 0.01);
+    }
+
+    #[test]
+    fn mesh_only_box_has_a_blind_hole() {
+        let mesh = box_with_hole([20.0, 20.0, 10.0], 3.0, Some(4.0), 32);
+        let hole = find_hole(&mesh, 3.0);
+        assert!(!hole.through);
+        assert!((hole.depth_mm - 4.0).abs() <= 0.01);
+    }
+
+    #[test]
+    fn equal_parallel_holes_at_different_places_are_both_reported() {
+        let mesh = box_with_holes([20.0, 20.0, 10.0], &[(5.0, None), (5.0, None)], 32);
+        let holes = discover(&mesh)
+            .into_iter()
+            .filter(|candidate| candidate.kind == "hole")
+            .count();
+        assert_eq!(holes, 2);
+    }
+
+    #[test]
+    fn mesh_only_box_discovers_both_through_and_blind_holes() {
+        let mesh = box_with_holes([20.0, 20.0, 10.0], &[(5.0, None), (3.0, Some(4.0))], 32);
+        let holes = discover(&mesh)
+            .into_iter()
+            .filter(|candidate| candidate.kind == "hole")
+            .collect::<Vec<_>>();
+        assert_eq!(holes.len(), 2, "{holes:?}");
+        let through = holes
+            .iter()
+            .find(|candidate| candidate.through)
+            .expect("through hole");
+        let blind = holes
+            .iter()
+            .find(|candidate| !candidate.through)
+            .expect("blind hole");
+        assert!((through.diameter_mm - 5.0).abs() < 0.05);
+        assert!((through.depth_mm - 10.0).abs() <= 0.01);
+        assert!((blind.diameter_mm - 3.0).abs() < 0.05);
+        assert!((blind.depth_mm - 4.0).abs() <= 0.01);
+    }
+
+    #[test]
+    fn mesh_only_discovery_does_not_report_planar_cube_faces() {
+        let mut mesh = Mesh::default();
+        let v = [
+            [-1.0, -1.0, -1.0],
+            [1.0, -1.0, -1.0],
+            [1.0, 1.0, -1.0],
+            [-1.0, 1.0, -1.0],
+            [-1.0, -1.0, 1.0],
+            [1.0, -1.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [-1.0, 1.0, 1.0],
+        ];
+        mesh.vertices.extend(v);
+        mesh.faces.extend([
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ]);
+        assert!(discover(&mesh).is_empty());
+    }
+}

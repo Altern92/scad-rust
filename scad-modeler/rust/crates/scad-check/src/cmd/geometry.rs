@@ -11,6 +11,20 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 #[derive(Debug, clap::Args)]
+pub(crate) struct DiscoverFeatures {
+    project: PathBuf,
+}
+
+impl DiscoverFeatures {
+    pub(crate) fn run(self) -> CliOutput {
+        CliOutput::from_outcome(
+            scad_checks::feature_discovery::run(&self.project),
+            scad_checks::feature_discovery::EXIT_MAP,
+        )
+    }
+}
+
+#[derive(Debug, clap::Args)]
 pub(crate) struct StlExtent {
     pub(crate) files: Vec<PathBuf>,
 }

@@ -9,6 +9,7 @@ use std::{
 
 pub mod boolean;
 mod contains;
+pub mod feature_discovery;
 pub mod geometry_stats;
 mod metrics;
 pub mod query;

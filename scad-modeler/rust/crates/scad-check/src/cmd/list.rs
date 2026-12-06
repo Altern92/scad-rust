@@ -56,6 +56,10 @@ impl List {
             ("motion-sweep", motion_sweep::EXIT_MAP),
             ("acceptance", acceptance::EXIT_MAP),
             ("bore-candidates", bore_candidates::EXIT_MAP),
+            (
+                "discover-features",
+                scad_checks::feature_discovery::EXIT_MAP,
+            ),
             ("check-assumptions", CHECK_ASSUMPTIONS_EXIT),
             ("check-bore-reachability", bore_reachability::EXIT_MAP),
             ("check-dependencies", dependencies::EXIT_MAP),
