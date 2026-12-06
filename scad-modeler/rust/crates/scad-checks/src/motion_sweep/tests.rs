@@ -102,6 +102,58 @@ fn motion_sweep_records_are_sampled_and_traceable() {
 }
 
 #[test]
+fn motion_record_distinguishes_certified_and_unresolved_intervals() {
+    let make_record = || {
+        let mut record = Record::new(
+            "motion sweep test",
+            "motion-sweep",
+            env!("CARGO_PKG_VERSION"),
+            Judged::Inconclusive,
+            EvidenceClass::Sampled,
+        );
+        record.assumptions.push(
+            "a clash narrower than the sampling step can be missed between sampled poses".into(),
+        );
+        record
+    };
+
+    let mut certified = make_record();
+    add_motion_record_scope(&mut certified, 1, 0, &[]);
+    assert!(
+        certified
+            .assumptions
+            .iter()
+            .any(|a| a.contains("intervals certified"))
+    );
+    assert!(
+        !certified
+            .assumptions
+            .iter()
+            .any(|a| a.contains("clash narrower"))
+    );
+
+    let mut unresolved = make_record();
+    add_motion_record_scope(
+        &mut unresolved,
+        1,
+        0,
+        &["arm.stl <-> wall.stl interval [2.0, 3.0]".into()],
+    );
+    assert!(
+        unresolved
+            .assumptions
+            .iter()
+            .any(|a| a.contains("left unresolved intervals"))
+    );
+    assert!(
+        unresolved
+            .assumptions
+            .iter()
+            .any(|a| a.contains("[2.0, 3.0]"))
+    );
+}
+
+#[test]
 fn scalar_helpers_preserve_exact_arithmetic_and_float_spelling() {
     assert_eq!(cross([2.0, 3.0, 5.0], [7.0, 11.0, 13.0]), [-16.0, 9.0, 1.0]);
     assert_eq!(py_num(2.0), "2.0");
@@ -626,6 +678,395 @@ fn declared_press_fit_with_surface_interference_passes_motion_sweep() {
     assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
 }
 
+fn vertical_cylinder(center_x: f64, radius: f64, height: f64) -> Mesh {
+    let segments = 48_u32;
+    let mut vertices = Vec::new();
+    for z in [0.0, height] {
+        for i in 0..segments {
+            let angle = f64::from(i) * std::f64::consts::TAU / f64::from(segments);
+            vertices.push([center_x + radius * angle.cos(), radius * angle.sin(), z]);
+        }
+    }
+    let bottom_center = u32::try_from(vertices.len()).expect("small fixed cylinder mesh");
+    vertices.push([center_x, 0.0, 0.0]);
+    let top_center = u32::try_from(vertices.len()).expect("small fixed cylinder mesh");
+    vertices.push([center_x, 0.0, height]);
+    let mut faces = Vec::new();
+    for i in 0..segments {
+        let next = (i + 1) % segments;
+        faces.push([i, next, i + segments]);
+        faces.push([next, next + segments, i + segments]);
+        faces.push([bottom_center, next, i]);
+        faces.push([top_center, i + segments, next + segments]);
+    }
+    Mesh { vertices, faces }
+}
+#[test]
+fn ccd_miss_table_matches_current_motion_sweep() {
+    let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../bench/ccd/miss_cases.tsv");
+    let text = fs::read_to_string(&table).unwrap();
+    let mut misses = 0;
+    let mut unresolved = Vec::new();
+    for (line_no, row) in text.lines().enumerate().skip(1) {
+        let fields: Vec<_> = row.split('\t').collect();
+        assert_eq!(fields.len(), 10, "row {}", line_no + 1);
+        let expected = fields[1] == "true";
+        let step: f64 = fields[2].parse().unwrap();
+        let radius: f64 = fields[3].parse().unwrap();
+        let thickness: f64 = fields[4].parse().unwrap();
+        let speed: f64 = fields[5].parse().unwrap();
+        let interval: f64 = fields[6].parse().unwrap();
+        let phase: f64 = fields[7].parse().unwrap();
+        let dir = std::env::temp_dir().join(format!("scad-ccd-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let moving = dir.join("moving.stl");
+        let fixed = dir.join("fixed.stl");
+        let linear = fields[0].starts_with("linear_");
+        if linear {
+            assert!((interval - 2.0 * thickness / speed).abs() < 1e-9);
+            scad_mesh::write_stl(
+                &mut fs::File::create(&moving).unwrap(),
+                &cube(
+                    [-thickness / 2.0, -thickness / 2.0, 0.0],
+                    [thickness / 2.0, thickness / 2.0, thickness],
+                ),
+            )
+            .unwrap();
+            scad_mesh::write_stl(
+                &mut fs::File::create(&fixed).unwrap(),
+                &cube(
+                    [5.0 - thickness / 2.0, -thickness / 2.0, 0.0],
+                    [5.0 + thickness / 2.0, thickness / 2.0, thickness],
+                ),
+            )
+            .unwrap();
+        } else {
+            assert!((speed - radius * std::f64::consts::PI / 180.0).abs() < 1e-9);
+            let expected_interval = 2.0 * (thickness / radius).asin().to_degrees();
+            assert!((interval - expected_interval).abs() < 1e-8);
+            scad_mesh::write_stl(
+                &mut fs::File::create(&moving).unwrap(),
+                &cube(
+                    [0.0, -thickness / 2.0, 0.0],
+                    [radius + 2.0 * thickness, thickness / 2.0, thickness],
+                ),
+            )
+            .unwrap();
+            scad_mesh::write_stl(
+                &mut fs::File::create(&fixed).unwrap(),
+                &vertical_cylinder(radius, thickness / 2.0, thickness),
+            )
+            .unwrap();
+        }
+        let joints = dir.join("joints.json");
+        let lo = -10.0 + phase;
+        let hi = 10.0 + phase;
+        let driver = if linear {
+            format!(r#"{{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":{speed}}}"#)
+        } else {
+            r#"{"part":"moving","type":"revolute","axis":[0,0,1],"origin":[0,0,0]}"#.to_owned()
+        };
+        fs::write(&joints, format!(r#"{{"static":["fixed"],"motion":[{{"id":"ccd","range_deg":[{lo},{hi}],"step_deg":{step},"drivers":[{driver}]}}]}}"#)).unwrap();
+        let outcome = run(&joints, &[moving, fixed], None, None);
+        let detected = outcome.verdict == Verdict::Fail;
+        assert_eq!(
+            detected, expected,
+            "{} stale detection row: {outcome:?}",
+            fields[0]
+        );
+        assert!(interval > 0.0);
+        let predicted = if linear {
+            2.0 * thickness < speed * step
+        } else {
+            thickness < speed * step
+        };
+        assert_eq!(fields[8] == "true", predicted);
+        assert_eq!(fields[9] == "true", !detected);
+        if !detected {
+            misses += 1;
+            unresolved.push(format!("{}: {outcome:?}", fields[0]));
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+    assert_eq!(
+        misses, 0,
+        "all previously missed contacts must now be detected: {unresolved:?}"
+    );
+}
+
+#[test]
+fn generate_ccd_miss_table_from_motion_sweep_runs() {
+    if std::env::var_os("CCD_WRITE_TABLE").is_none() {
+        return;
+    }
+    let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../bench/ccd/miss_cases.tsv");
+    let mut rows = vec!["case\tdetected\tstep_deg\tradius_mm\tthickness_mm\tvmax_mm_per_deg\tcontact_interval_deg\tphase_deg\tpredicted_miss\tobserved_miss".to_owned()];
+    for radius in [10.0_f64, 50.0, 200.0] {
+        for thickness in [0.2_f64, 1.0, 3.0] {
+            for step in [1.0_f64, 2.0, 4.0] {
+                for phase_ix in 0..5 {
+                    let phase = step * [0.0, 0.13, 0.31, 0.57, 0.83][phase_ix];
+                    let id = format!("rot_r{radius}_w{thickness}_s{step}_p{phase_ix}");
+                    let fields = [
+                        id,
+                        String::new(),
+                        step.to_string(),
+                        radius.to_string(),
+                        thickness.to_string(),
+                        (radius * std::f64::consts::PI / 180.0).to_string(),
+                        (2.0 * (thickness / radius).asin().to_degrees()).to_string(),
+                        phase.to_string(),
+                        (thickness < radius * std::f64::consts::PI / 180.0 * step).to_string(),
+                        String::new(),
+                    ];
+                    // This test uses the same fixture and actual checker as the replay test.
+                    let dir = std::env::temp_dir()
+                        .join(format!("scad-ccd-gen-{}", scad_core::unique_suffix()));
+                    fs::create_dir_all(&dir).unwrap();
+                    let moving = dir.join("moving.stl");
+                    let fixed = dir.join("fixed.stl");
+                    scad_mesh::write_stl(
+                        &mut fs::File::create(&moving).unwrap(),
+                        &cube(
+                            [0.0, -thickness / 2.0, 0.0],
+                            [radius + 2.0 * thickness, thickness / 2.0, thickness],
+                        ),
+                    )
+                    .unwrap();
+                    scad_mesh::write_stl(
+                        &mut fs::File::create(&fixed).unwrap(),
+                        &vertical_cylinder(radius, thickness / 2.0, thickness),
+                    )
+                    .unwrap();
+                    let joints = dir.join("joints.json");
+                    fs::write(&joints, format!(r#"{{"static":["fixed"],"motion":[{{"id":"ccd","range_deg":[{},{}],"step_deg":{},"drivers":[{{"part":"moving","type":"revolute","axis":[0,0,1]}}]}}]}}"#, -10.0 + phase, 10.0 + phase, step)).unwrap();
+                    let detected =
+                        run(&joints, &[moving, fixed], None, None).verdict == Verdict::Fail;
+                    rows.push(
+                        fields
+                            .iter()
+                            .enumerate()
+                            .map(|(i, v)| {
+                                if i == 1 {
+                                    detected.to_string()
+                                } else if i == 9 {
+                                    (!detected).to_string()
+                                } else {
+                                    v.clone()
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\t"),
+                    );
+                    let _ = fs::remove_dir_all(dir);
+                }
+            }
+        }
+    }
+    for step in [1.0_f64, 2.0, 4.0] {
+        for phase_ix in 0..5 {
+            let thickness = 0.2;
+            let speed = 1.0;
+            let phase = step * [0.0, 0.13, 0.31, 0.57, 0.83][phase_ix];
+            let predicted = 2.0 * thickness < speed * step;
+            let mut fields = vec![
+                format!("linear_s{step}_p{phase_ix}"),
+                String::new(),
+                step.to_string(),
+                "0".into(),
+                thickness.to_string(),
+                speed.to_string(),
+                (2.0 * thickness / speed).to_string(),
+                phase.to_string(),
+                predicted.to_string(),
+                String::new(),
+            ];
+            let dir = std::env::temp_dir().join(format!(
+                "scad-ccd-linear-gen-{}",
+                scad_core::unique_suffix()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            let moving = dir.join("moving.stl");
+            let fixed = dir.join("fixed.stl");
+            let mesh = cube(
+                [-thickness / 2.0, -thickness / 2.0, 0.0],
+                [thickness / 2.0, thickness / 2.0, thickness],
+            );
+            scad_mesh::write_stl(&mut fs::File::create(&moving).unwrap(), &mesh).unwrap();
+            let post = cube(
+                [5.0 - thickness / 2.0, -thickness / 2.0, 0.0],
+                [5.0 + thickness / 2.0, thickness / 2.0, thickness],
+            );
+            scad_mesh::write_stl(&mut fs::File::create(&fixed).unwrap(), &post).unwrap();
+            let joints = dir.join("joints.json");
+            fs::write(&joints, format!(r#"{{"static":["fixed"],"motion":[{{"id":"ccd","range_deg":[{},{}],"step_deg":{},"drivers":[{{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":{speed}}}]}}]}}"#, -10.0 + phase, 10.0 + phase, step)).unwrap();
+            let detected = run(&joints, &[moving, fixed], None, None).verdict == Verdict::Fail;
+            fields[1] = detected.to_string();
+            fields[9] = (!detected).to_string();
+            rows.push(fields.join("\t"));
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+    fs::write(table, format!("{}\n", rows.join("\n"))).unwrap();
+}
+
+#[test]
+fn coarse_linear_sweep_detects_contact_between_end_samples() {
+    let dir =
+        std::env::temp_dir().join(format!("scad-motion-linear-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&dir).unwrap();
+    let moving = dir.join("moving.stl");
+    let fixed = dir.join("fixed.stl");
+    let joints = dir.join("joints.json");
+    // The overlap lasts 0.004 parameter units around t=2.13. The existing
+    // 0.2-unit refinement grid misses it; conservative advancement must find it.
+    scad_mesh::write_stl(
+        &mut fs::File::create(&moving).unwrap(),
+        &cube([-2.131, -0.001, -0.001], [-2.129, 0.001, 0.001]),
+    )
+    .unwrap();
+    scad_mesh::write_stl(
+        &mut fs::File::create(&fixed).unwrap(),
+        &cube([-0.001; 3], [0.001; 3]),
+    )
+    .unwrap();
+    fs::write(&joints, r#"{"static":["fixed"],"motion":[{"id":"linear","range_deg":[0,4],"step_deg":4,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0]}]}]}"#).unwrap();
+
+    let outcome = run(&joints, &[moving, fixed], None, None);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(text.contains("continuous collision found"), "{text}");
+    assert!(text.contains("interval ["), "{text}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn r200_narrow_rotational_contact_is_found_between_samples() {
+    let dir = std::env::temp_dir().join(format!("scad-motion-r200-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&dir).unwrap();
+    let moving = dir.join("moving.stl");
+    let fixed = dir.join("fixed.stl");
+    let joints = dir.join("joints.json");
+    scad_mesh::write_stl(
+        &mut fs::File::create(&moving).unwrap(),
+        &cube([199.9, -0.1, -0.1], [200.1, 0.1, 0.1]),
+    )
+    .unwrap();
+    let angle = 2.13_f64.to_radians();
+    let center = [200.0 * angle.cos(), 200.0 * angle.sin(), 0.0];
+    scad_mesh::write_stl(
+        &mut fs::File::create(&fixed).unwrap(),
+        &cube(
+            [center[0] - 0.1, center[1] - 0.1, -0.1],
+            [center[0] + 0.1, center[1] + 0.1, 0.1],
+        ),
+    )
+    .unwrap();
+    fs::write(&joints, r#"{"static":["fixed"],"motion":[{"id":"r200","range_deg":[0,4],"step_deg":4,"drivers":[{"part":"moving","type":"revolute","axis":[0,0,1]}]}]}"#).unwrap();
+
+    let outcome = run(&joints, &[moving, fixed], None, None);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(text.contains("continuous collision found"), "{text}");
+    assert!(text.contains("interval ["), "{text}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn close_linear_pass_is_certified_without_inventing_contact() {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-motion-close-pass-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let moving = dir.join("moving.stl");
+    let fixed = dir.join("fixed.stl");
+    let joints = dir.join("joints.json");
+    scad_mesh::write_stl(
+        &mut fs::File::create(&moving).unwrap(),
+        &cube([-0.002, -0.001, -0.001], [0.0, 0.001, 0.001]),
+    )
+    .unwrap();
+    scad_mesh::write_stl(
+        &mut fs::File::create(&fixed).unwrap(),
+        &cube([0.0002, -0.001, -0.001], [0.0022, 0.001, 0.001]),
+    )
+    .unwrap();
+    fs::write(&joints, r#"{"static":["fixed"],"motion":[{"id":"close-pass","range_deg":[0,4],"step_deg":4,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":0.00001}]}]}"#).unwrap();
+
+    let outcome = run(&joints, &[moving, fixed], None, None);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(
+        text.contains("continuous conservative advancement"),
+        "{text}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn unresolved_near_contact_interval_is_inconclusive() {
+    let moving = prepared_part("moving.stl", cube([0.0; 3], [1.0; 3]));
+    let fixed = prepared_part("fixed.stl", cube([-1.0001, 0.0, 0.0], [-0.0001, 1.0, 1.0]));
+    let parts = [moving, fixed];
+    let pair = Pair {
+        a: 0,
+        b: 1,
+        allow: None,
+        required: 0.0,
+        declared_joint_type: None,
+        declared_window: None,
+    };
+    let driver = json!({"part":"moving","type":"prismatic","axis":[1,0,0]});
+
+    let error = advance_pair_interval(&pair, &parts, &driver, 0, 0.0, 1000.0, 0.0)
+        .expect_err("a minimum-step probe moving away cannot certify the interval");
+    assert!(error.contains("moving.stl <-> fixed.stl interval [0.000000000, 1000.000000000]"));
+}
+
+#[test]
+fn declared_contact_keeps_motion_clearance_unless_it_overrides_it() {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-motion-contact-clearance-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let moving = dir.join("moving.stl");
+    let fixed = dir.join("fixed.stl");
+    let joints = dir.join("joints.json");
+    scad_mesh::write_stl(
+        &mut fs::File::create(&moving).unwrap(),
+        &cube([-0.002, -0.001, -0.001], [0.0, 0.001, 0.001]),
+    )
+    .unwrap();
+    scad_mesh::write_stl(
+        &mut fs::File::create(&fixed).unwrap(),
+        &cube([0.0, -0.001, -0.001], [0.002, 0.001, 0.001]),
+    )
+    .unwrap();
+    fs::write(
+        &joints,
+        r#"{"static":["fixed"],"contacts":[{"pair":["moving","fixed"],"joint_type":"hinge","expected_interference_mm":[0,0.1]}],"motion":[{"id":"contact-clearance","range_deg":[0,2],"step_deg":2,"min_clearance_mm":0.3,"drivers":[{"part":"moving","type":"revolute","axis":[0,0,1]}]}]}"#,
+    )
+    .unwrap();
+
+    let outcome = run(&joints, &[moving.clone(), fixed.clone()], None, None);
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+
+    let joints_text = fs::read_to_string(&joints).unwrap();
+    fs::write(
+        &joints,
+        joints_text.replace(
+            "expected_interference_mm\":[0,0.1]",
+            "expected_interference_mm\":[0,0.1],\"min_clearance_mm\":0",
+        ),
+    )
+    .unwrap();
+    let outcome = run(&joints, &[moving, fixed], None, None);
+    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[test]
 fn driver_transform_rotates_about_declared_origin_and_handles_groups() {
     let driver =
@@ -675,6 +1116,16 @@ fn gear_period_requires_agreeing_tooth_pitch() {
     assert_eq!(periodicity(&same), Some(18.0));
     let mismatch = json!({"drivers":[{"type":"revolute","teeth":20,"ratio":1.0},{"type":"revolute","teeth":40,"ratio":-1.0}]});
     assert_eq!(periodicity(&mismatch), None);
+}
+
+#[test]
+fn continuous_period_shortcut_requires_mesh_symmetry_to_numerical_precision() {
+    let driver = json!({"type":"revolute","axis":[0,0,1],"origin":[0,0,0]});
+    let symmetric = cube([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]);
+    assert!(symmetry(&symmetric, &driver, 90.0, 1e-10).is_some());
+
+    let asymmetric = cube([-1.0, -0.9, -1.0], [1.0, 0.9, 1.0]);
+    assert!(symmetry(&asymmetric, &driver, 90.0, 1e-10).is_none());
 }
 
 #[test]
