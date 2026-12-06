@@ -846,6 +846,39 @@ fn tool_access_passes_open_plate_and_names_lid_ten_mm_above_head() {
 }
 
 #[test]
+fn hex_key_envelope_follows_the_iso_4762_key_size() {
+    // M10 key is 8 mm AF (circumradius 4.62 mm). A collar above the head with a 3 mm bore blocks it;
+    // the former fixed M3 key envelope (1.44 mm) slipped through.
+    let m10 = json!({"name":"m10", "start":[0,0,10], "axis":[0,0,-1],
+        "d":10, "length":30, "head_d":16, "head_h":10, "drive_type":"hex_key"});
+    let collar = positioned(
+        "collar",
+        revolved(&[(10., 25.), (10., 28.), (3., 28.), (3., 25.)], 64),
+    );
+    let blocked = tool_access(&m10, std::slice::from_ref(&collar)).unwrap();
+    assert!(
+        blocked.blocked.iter().any(|(part, _, _)| part == "collar"),
+        "{blocked:?}"
+    );
+    // An M3 key fits through the same 3 mm bore.
+    let m3 = json!({"name":"m3", "start":[0,0,10], "axis":[0,0,-1],
+        "d":3, "length":10, "head_d":5.5, "head_h":3, "drive_type":"hex_key"});
+    assert!(
+        tool_access(&m3, std::slice::from_ref(&collar))
+            .unwrap()
+            .blocked
+            .is_empty()
+    );
+    // Unlisted size without an override is an input problem, not a PASS.
+    let odd = json!({"name":"odd", "start":[0,0,10], "axis":[0,0,-1],
+        "d":7, "length":10, "head_d":11, "head_h":7, "drive_type":"hex_key"});
+    assert!(tool_access(&odd, &[]).unwrap_err().contains("tool_d_mm"));
+    let overridden = json!({"name":"odd", "start":[0,0,10], "axis":[0,0,-1],
+        "d":7, "length":10, "head_d":11, "head_h":7, "drive_type":"hex_key", "tool_d_mm":5});
+    assert!(tool_access(&overridden, &[]).is_ok());
+}
+
+#[test]
 fn unknown_tool_drive_is_inconclusive_input() {
     let fastener = json!({"name":"bolt A", "start":[0,0,0], "axis":[0,0,1],
         "head_d":8, "head_h":3, "drive_type":"sonic"});
