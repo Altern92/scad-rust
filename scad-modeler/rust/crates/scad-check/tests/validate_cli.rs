@@ -776,7 +776,7 @@ fn example_gear_reduction_validates_in_a_path_with_spaces() {
         "CHECK_RESULT collisions=PASS",
         "CHECK_RESULT mechanics=PASS",
         "38.845 mm",
-        "202 positions",
+        "continuous conservative advancement: 1 pair(s)",
         "0.139 mm",
         "signed distance",
     ] {
