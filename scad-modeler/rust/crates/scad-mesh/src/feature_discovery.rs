@@ -332,13 +332,18 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
             fit_residual_mm: residual,
             confidence,
         };
-        if candidate.diameter_mm < 0.5 {
+        // shortcut: arcs under 90 deg (gear tooth flanks, fillets) are dropped; partial bores need a lower limit later.
+        if candidate.diameter_mm < 0.5 || candidate.angular_coverage_deg < 90.0 {
             continue;
         }
+        // Same feature only when the axis lines coincide; equal parallel holes elsewhere are separate candidates.
         if !out.iter().any(|f: &FeatureCandidate| {
+            let offset = sub(candidate.axis_point, f.axis_point);
+            let along = dot(offset, f.axis_direction);
             f.kind == candidate.kind
                 && (f.diameter_mm - candidate.diameter_mm).abs() < 0.1
                 && dot(f.axis_direction, candidate.axis_direction).abs() > 0.999
+                && (dot(offset, offset) - along * along).max(0.0).sqrt() < 0.1
         }) {
             out.push(candidate)
         }
@@ -573,6 +578,16 @@ mod tests {
         let hole = find_hole(&mesh, 3.0);
         assert!(!hole.through);
         assert!((hole.depth_mm - 4.0).abs() <= 0.01);
+    }
+
+    #[test]
+    fn equal_parallel_holes_at_different_places_are_both_reported() {
+        let mesh = box_with_holes([20.0, 20.0, 10.0], &[(5.0, None), (5.0, None)], 32);
+        let holes = discover(&mesh)
+            .into_iter()
+            .filter(|candidate| candidate.kind == "hole")
+            .count();
+        assert_eq!(holes, 2);
     }
 
     #[test]
