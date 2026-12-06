@@ -1,25 +1,11 @@
 # Repair benchmark results
 
-Attempted: 2026-12-06  Commit: `777d97f`  OpenSCAD: `Incompatible processor. This Qt build requires the following features:`
+Attempted: 2026-12-06. Commit: `777d97f`. OpenSCAD: `Incompatible processor. This Qt build requires the following features:`.
 
-OpenSCAD did not produce renderable fit records for 15/15 cases. The displayed 0/6 is not a measured repair rate; the gate remains unverified.
+The recorded round-two run belongs to the superseded corpus and is not a measurement of the corrected cases. The three copied reference-project rows were removed; repair must be measured again on the current 15-case corpus with OpenSCAD. The sandbox cannot run OpenSCAD, so no current repair rate is claimed.
 
-| Case | Class | Result | Tries | Seed | Detail |
-|---|---|---:|---:|---:|---|
-| peg_fix | fixable | NO_RESULT | 0 | 0.20 | repair returned no fit records; OpenSCAD render or fit validation did not produce a repair candidate |
-| peg_protected | not_repairable_protected | NO_RESULT | 0 | 0.20 | repair returned no fit records; OpenSCAD render or fit validation did not produce a repair candidate |
-| peg_no_range | not_repairable_no_range | NO_RESULT | 0 | 0.20 | repair returned no fit records; OpenSCAD render or fit validation did not produce a repair candidate |
-| peg_breaks_check | fix_breaks_other_check | NO_RESULT | 0 | 0.20 | repair returned no fit records; OpenSCAD render or fit validation did not produce a repair candidate |
-| lid_fix | fixable | NO_RESULT | 0 | 0.20 | repair returned no fit records; OpenSCAD render or fit validation did not produce a repair candidate |
-| lid_protected | not_repairable_protected | NO_RESULT | 0 | 0.20 | repair returned no fit records; OpenSCAD render or fit validation did not produce a repair candidate |
-| lid_no_range | not_repairable_no_range | NO_RESULT | 0 | 0.20 | repair returned no fit records; OpenSCAD render or fit validation did not produce a repair candidate |
-| lid_breaks_check | fix_breaks_other_check | NO_RESULT | 0 | 0.20 | repair returned no fit records; OpenSCAD render or fit validation did not produce a repair candidate |
-| shaft_fix | fixable | NO_RESULT | 0 | 0.20 | repair returned no fit records; OpenSCAD render or fit validation did not produce a repair candidate |
-| shaft_protected | not_repairable_protected | NO_RESULT | 0 | 0.20 | repair returned no fit records; OpenSCAD render or fit validation did not produce a repair candidate |
-| shaft_no_range | not_repairable_no_range | NO_RESULT | 0 | 0.20 | repair returned no fit records; OpenSCAD render or fit validation did not produce a repair candidate |
-| shaft_breaks_check | fix_breaks_other_check | NO_RESULT | 0 | 0.20 | repair returned no fit records; OpenSCAD render or fit validation did not produce a repair candidate |
-| reference_plate_fit | fixable | NO_RESULT | 0 | 0.20 | repair returned no fit records; OpenSCAD render or fit validation did not produce a repair candidate |
-| reference_enclosure_fit | fixable | NO_RESULT | 0 | 0.20 | repair returned no fit records; OpenSCAD render or fit validation did not produce a repair candidate |
-| reference_gear_fit | fixable | NO_RESULT | 0 | 0.20 | repair returned no fit records; OpenSCAD render or fit validation did not produce a repair candidate |
+| Current corpus | Cases | Fixable | Non-fixable |
+|---|---:|---:|---:|
+| Peg and hole, lid locating slot, shaft and bore | 15 | 6 | 9 |
 
-`REPAIR_BENCH fixable=6 fixed=0 rate=0% max_tries=0 regressions=0 negatives_ok=0/9`
+Run `REPAIR_BENCH_BASELINE_ONLY=1 sh bench/repair/run.sh` first. The full current result table will be written here by the benchmark runner on the OpenSCAD host.
