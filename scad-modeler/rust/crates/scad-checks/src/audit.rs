@@ -648,6 +648,17 @@ fn scenarios(project: &Path) -> Result<(Vec<Value>, Vec<String>, usize), String>
             };
             worst_case = utilisation.map(|(_, name)| name);
         }
+        let reason = match (verdict, reason) {
+            ("UNVERIFIED", None) => {
+                Some("a covering check has no PASS record in the receipt".to_owned())
+            }
+            (_, reason) => reason,
+        };
+        if verdict == "FAIL" {
+            lines.push(format!(
+                "FAIL: scenario {id} ({kind}): a covering case or motion failed"
+            ));
+        }
         if let Some(reason) = &reason {
             unverified += 1;
             if names.is_empty() {
@@ -1251,5 +1262,64 @@ mod tests {
                 .and_then(|value| value["data"]["audit"][0]["measured"]["diameter_mm"].as_f64()),
             Some(3.4)
         );
+    }
+    #[test]
+    fn scenario_worst_case_and_verdict_come_from_a_fresh_signed_receipt() {
+        if std::env::var_os("OPENSCAD").is_none() {
+            eprintln!("skipping: OPENSCAD is not set");
+            return;
+        }
+        // stress = F * 50 mm * 2 mm / (10 * 4^3 / 12 mm^4): 5 N -> 9.4 MPa, 8 N -> 15.0 MPa, 20 N -> 37.5 MPa;
+        // PETG X-Y allowable 21.5 MPa at safety 2 (strength.rs); hand-checked against the CHECK lines.
+        let dir = project();
+        std::fs::create_dir_all(dir.join("parts")).unwrap();
+        std::fs::write(dir.join("params.scad"), "bar_t = 4;\n").unwrap();
+        std::fs::write(
+            dir.join("parts/bar.scad"),
+            "include <../params.scad>\n// NO_BBOX: test bar\n// NO_THROUGH_HOLES_CHECK: solid bar\n// NO_RETENTION: held by the test support\nmodule bar() { cube([60, 10, bar_t]); }\nbar();\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("assembly.scad"),
+            "include <params.scad>\nuse <parts/bar.scad>\nbar();\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("scenarios.json"),
+            r#"{"required":[{"id":"use","kind":"normal","reason":"everyday handling"}]}"#,
+        )
+        .unwrap();
+        let loads = |heavy: f64| {
+            format!(
+                r#"{{"cases":[{{"name":"light","part":"bar","support":[0,5,2],"at":[50,5,2],"force_N":[0,0,-5],"print_up":[0,0,1],"material":"PETG Basic","safety":2.0,"scenarios":["use"]}},{{"name":"heavy","part":"bar","support":[0,5,2],"at":[50,5,2],"force_N":[0,0,-{heavy}],"print_up":[0,0,1],"material":"PETG Basic","safety":2.0,"scenarios":["use"]}}]}}"#
+            )
+        };
+        // AC-4: no receipt yet -> UNVERIFIED with the receipt reason
+        std::fs::write(dir.join("loads.json"), loads(8.0)).unwrap();
+        let (rows, lines, count) = scenarios(&dir).unwrap();
+        assert_eq!(rows[0]["verdict"], "UNVERIFIED");
+        assert_eq!(count, 1);
+        assert!(lines[0].contains("scenario use (normal)"), "{lines:?}");
+        // AC-2: both cases pass -> PASS, worst case is the 8 N case
+        crate::validate::run(&dir, None);
+        let (rows, lines, count) = scenarios(&dir).unwrap();
+        assert_eq!(rows[0]["verdict"], "PASS", "{rows:?} {lines:?}");
+        assert_eq!(rows[0]["worst_case"], "loads.json cases[heavy]");
+        assert_eq!(count, 0);
+        // AC-3: one case fails -> FAIL, never PASS
+        std::fs::write(dir.join("loads.json"), loads(20.0)).unwrap();
+        crate::validate::run(&dir, None);
+        let (rows, lines, _) = scenarios(&dir).unwrap();
+        assert_eq!(rows[0]["verdict"], "FAIL", "{rows:?}");
+        assert!(
+            lines.iter().any(|l| l.starts_with("FAIL: scenario use")),
+            "{lines:?}"
+        );
+        // AC-4: a source edited after validation -> UNVERIFIED again
+        std::fs::write(dir.join("params.scad"), "bar_t = 5;\n").unwrap();
+        let (rows, _, count) = scenarios(&dir).unwrap();
+        assert_eq!(rows[0]["verdict"], "UNVERIFIED");
+        assert_eq!(count, 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
