@@ -1,0 +1,11 @@
+id = "FAT-007"
+equation = "(sigma_a/S_e)^2 + (sigma_m/S_y)^2 = 1/n^2 (ASME elliptic)"
+source = "University of Anbar, “3.1 Characterizing Fluctuating Stresses,” p. 6, eq. 3-25 (Shigley 9th ed. §6-12 lecture notes; single unattributed lecture source)."
+source_status = "secondary"
+source_url = "https://www.uoanbar.edu.iq/eStoreImages/Bank/3250.pdf"
+assumptions = ["positive mean stress only; implementation clamps compressive mean stress to zero", "uses yield strength S_y in the mean-stress term"]
+validity = "sigma_m >= 0; stresses and strengths in MPa"
+units = "sigma_a, sigma_m, S_e, S_y in MPa; n dimensionless"
+code = "scad-checks metal_strength::fatigue, criterion=asme"
+reference_test = "formula_fat_007_reference"
+negative_test = "formula_fat_007_negative"

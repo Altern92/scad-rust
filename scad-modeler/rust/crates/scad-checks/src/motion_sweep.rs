@@ -98,6 +98,7 @@ fn sweep_record(
         .assumptions
         .push("a clash narrower than the sampling step can be missed between sampled poses".into());
     record.derived_from.solver = Some("scad-mesh motion sweep".into());
+    record.formulas = vec![scad_core::formula::GEAR_013];
     record.derived_from.requirement_source = fs::read(joints).ok().map(|bytes| Source {
         name: joints
             .strip_prefix(project)

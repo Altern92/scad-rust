@@ -1,0 +1,11 @@
+id = "FAT-008"
+equation = "S_e = k_a k_b k_c k_d k_e k_f S_e_prime (implementation k_f = 1)"
+source = "Shigley’s Mechanical Engineering Design, 11th edition, Chapter 6 Solutions Manual, Prob. 6-1 (Eq. 6-17), Prob. 6-12 (Eq. 6-17; shear), Eqs. (6-18), (6-19), (6-25), and (6-10); manual applies only factors differing from 1."
+source_status = "secondary"
+source_url = "https://www.secs.oakland.edu/~latcha/ME4300/SM_PDF/CH6.pdf"
+assumptions = ["built-in surface, size, loading and reliability factor tables; temperature factor defaults to 1", "implementation uses k_f = 1; steel S_e_prime = min(0.5 S_ut, 700 MPa)"]
+validity = "empirical steel endurance-limit model; k_b fit range d = 2.79..254 mm"
+units = "S_e, S_e_prime in MPa; d in mm; correction factors dimensionless"
+code = "scad-checks metal_strength::fatigue; reported corrected Se"
+reference_test = "formula_fat_008_reference"
+negative_test = "formula_fat_008_negative"

@@ -1,0 +1,11 @@
+id = "BOLT-004"
+equation = "1/k_b = sum_i L_i/(E_i A_i); uniform section k_b = E A/L"
+source = "Shigley’s Mechanical Engineering Design, 9th edition, Chapter 8 publisher slides, slide 41, Eqs. (8-15)–(8-17), “Bolt Stiffness.”"
+source_status = "secondary"
+source_url = "https://web.itu.edu.tr/~halit/Makel/Ch_8_slides_m.pdf"
+assumptions = ["linear elastic axial stiffness; threaded and unthreaded portions act in series", "head and nut compliance ignored"]
+validity = "positive section lengths, moduli and areas"
+units = "E in MPa; A in mm^2; L in mm; k_b in N/mm"
+code = "scad-checks metal_strength::bolted; kb"
+reference_test = "formula_bolt_004_reference"
+negative_test = "formula_bolt_004_negative"

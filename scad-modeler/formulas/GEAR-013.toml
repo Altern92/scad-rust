@@ -1,0 +1,11 @@
+id = "GEAR-013"
+equation = "z_min ~= 2 / sin^2(alpha); bevel virtual teeth z_v = z / cos(delta)"
+source = "KHK Gears, Gear Technical Reference, Technical Data §3.5 “Undercutting,” eqs. (3.6)–(3.7), printed p. 604 (PDF p. 12): m <= (mz/2) sin^2(alpha), hence z = 2/sin^2(alpha); manufacturer reference."
+source_status = "verified"
+source_url = "https://khkgears.us/media/izojpong/gear_guide1.pdf"
+assumptions = ["uncorrected full-depth rack, addendum coefficient 1, profile shift x = 0", "bevel code also applies the virtual-tooth relation z_v = z/cos(delta); its ISO 23509 / Shigley basis was not checked"]
+validity = "0 < alpha < 90 degrees; z dimensionless"
+units = "z teeth; alpha, delta in degrees"
+code = "scad-checks motion_sweep::bevel_undercut_warnings"
+reference_test = "formula_gear_013_reference"
+negative_test = "formula_gear_013_negative"

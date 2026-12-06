@@ -1,0 +1,11 @@
+id = "WELD-001"
+equation = "a = s/sqrt(2) ~= 0.707 s"
+source = "Shigley’s Mechanical Engineering Design, 9th edition, Chapter 9 publisher slides, slides 12, 16 (Eq. 9-3), and 19, effective throat of equal-leg fillet weld."
+source_status = "secondary"
+source_url = "https://web.itu.edu.tr/~halit/Makel/Ch_9_slides_m.pdf"
+assumptions = ["equal-leg fillet weld, 45-degree throat; no penetration credit"]
+validity = "equal legs; flat or convex face"
+units = "leg s and throat a in mm"
+code = "scad-checks metal_strength::weld; throat"
+reference_test = "formula_weld_001_reference"
+negative_test = "formula_weld_001_negative"

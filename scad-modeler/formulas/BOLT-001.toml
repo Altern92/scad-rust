@@ -1,0 +1,11 @@
+id = "BOLT-001"
+equation = "A_s ~= (pi/4)(d - 0.9382 P)^2"
+source = "ISO 898-1:1978, §7, Table 6, “Minimum ultimate tensile loads — ISO metric coarse thread,” nominal stress area (M10 58.0 mm²; M16 157 mm²), PDF p. 11 / printed p. 7. Formula source: Fastenal, “Mechanical Properties of Metric Fasteners,” rev. 3-6-09, p. 2, “Tensile Stress Area”; Shigley’s Mechanical Engineering Design, 9th edition, Chapter 8 publisher slides, slide 10. Only ISO table values were checked; the formula clause itself is secondary."
+source_status = "secondary"
+source_url = "https://cdn.standards.iteh.ai/samples/5291/9c875b35e8694252b211cfb32c338cae/ISO-898-1-1978.pdf ; https://crafter.fastenal.com/static-assets/pdfs/Mechanical_Properties_of_Metric_Fasteners.pdf ; https://web.itu.edu.tr/~halit/Makel/Ch_8_slides_m.pdf"
+assumptions = ["formula uses average pitch and minor diameters for ISO metric 60-degree external thread", "only the ISO 898-1 table values were checked (M10 At 57.99 vs 58.0 mm2); equation source is secondary"]
+validity = "basic metric thread dimensions; positive d and pitch P; table comparison is nominal coarse thread"
+units = "d, P in mm; A_s in mm^2"
+code = "scad-checks metal_strength::bolted; At"
+reference_test = "formula_bolt_001_reference"
+negative_test = "formula_bolt_001_negative"

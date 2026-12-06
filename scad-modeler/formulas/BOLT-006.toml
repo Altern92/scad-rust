@@ -1,0 +1,11 @@
+id = "BOLT-006"
+equation = "F_m = F_i - (1-C)F_ext"
+source = "Shigley’s Mechanical Engineering Design, 9th edition, Chapter 8 publisher slides, slide 61, Eq. (8-25); derived by statics also from R. T. Barrett, Fastener Design Manual, NASA Reference Publication 1228, March 1990, p. 13. Shigley uses the opposite sign convention: repo clamp force is positive, so repo F_m = -(Shigley Eq. 8-25)."
+source_status = "verified"
+source_url = "https://web.itu.edu.tr/~halit/Makel/Ch_8_slides_m.pdf ; https://ntrs.nasa.gov/api/citations/19900009424/downloads/19900009424.pdf"
+assumptions = ["repo defines clamp force as positive; Shigley Eq. (8-25) has the opposite sign", "linear joint relation is valid while clamp force remains nonnegative"]
+validity = "0 <= F_ext <= F_sep for valid clamped-joint state"
+units = "F_i, F_m, F_ext in N; C dimensionless"
+code = "scad-checks metal_strength::bolted; remaining clamp force (implicit in n0)"
+reference_test = "formula_bolt_006_reference"
+negative_test = "formula_bolt_006_negative"

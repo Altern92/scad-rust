@@ -1,0 +1,11 @@
+id = "WELD-003"
+equation = "tau = F/A_w (mean direct shear)"
+source = "Shigley’s Mechanical Engineering Design, 9th edition, Chapter 9 publisher slides, slide 16, Eq. (9-3): load carried in shear over minimum throat area."
+source_status = "secondary"
+source_url = "https://web.itu.edu.tr/~halit/Makel/Ch_9_slides_m.pdf"
+assumptions = ["nominal uniform throat shear for direct load; implementation also adds line-method torsional shear vectorially"]
+validity = "positive throat area; linear elastic nominal model"
+units = "F in N; A_w in mm^2; tau in MPa"
+code = "scad-checks metal_strength::weld; direct shear and group result"
+reference_test = "formula_weld_003_reference"
+negative_test = "formula_weld_003_negative"

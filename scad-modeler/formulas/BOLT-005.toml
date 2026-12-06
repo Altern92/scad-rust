@@ -1,0 +1,11 @@
+id = "BOLT-005"
+equation = "C = k_b/(k_b+k_m); F_b = F_i + C F_ext"
+source = "R. T. Barrett, Fastener Design Manual, NASA Reference Publication 1228, March 1990, p. 13 (PDF p. 17), “Fatigue (Cyclic) Loading of Bolts”; Shigley’s Mechanical Engineering Design, 9th edition, Chapter 8 publisher slides, slides 60–61, Eq. (8-24)."
+source_status = "verified"
+source_url = "https://ntrs.nasa.gov/api/citations/19900009424/downloads/19900009424.pdf ; https://web.itu.edu.tr/~halit/Makel/Ch_8_slides_m.pdf"
+assumptions = ["linear preloaded joint before separation; member stiffness is computed with the Shigley joint model"]
+validity = "0 <= F_ext < F_sep; 0 <= C < 1"
+units = "C dimensionless; forces in N; stiffnesses in N/mm"
+code = "scad-checks metal_strength::bolted; C and bolt load share"
+reference_test = "formula_bolt_005_reference"
+negative_test = "formula_bolt_005_negative"

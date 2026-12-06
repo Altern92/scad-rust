@@ -1,0 +1,11 @@
+id = "WELD-004"
+equation = "Shigley reference: tau_doubleprime = M c/I_w; code instead computes out-of-plane fz term from line second moments and throat t, then combines it vectorially with shear (vz)."
+source = "Shigley’s Mechanical Engineering Design, 9th edition, Chapter 9 publisher slides, slide 30, Fig. 9-17, “Fillet Welds Loaded in Bending”: I_u = b d^2/2 and tau double-prime = M c/I; Shigley describes this as throat shear stress. The repository does not compute sigma = M c/I directly: its weld code forms the fz term from sxx, syy, sxy and throat t, adds it to direct z shear, and combines vz vectorially with vx and vy."
+source_status = "secondary"
+source_url = "https://web.itu.edu.tr/~halit/Makel/Ch_9_slides_m.pdf"
+assumptions = ["line-method weld group; code does not evaluate M c/I directly", "out-of-plane force fz at offset (ax, ay) produces line-second-moment term added to direct shear vz; resultant is vector magnitude of vx, vy, vz", "Shigley treats the cited bending quantity as throat shear, not normal stress"]
+validity = "linear elastic line-model weld group"
+units = "coordinates and offsets in mm; force in N; line moments sxx, syy, sxy in mm^3; t in mm; stresses in MPa"
+code = "scad-checks metal_strength::weld; fz line-second-moment contribution"
+reference_test = "formula_weld_004_reference"
+negative_test = "formula_weld_004_negative"

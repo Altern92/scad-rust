@@ -1,0 +1,11 @@
+id = "FAT-009"
+equation = "K_f = 1 + q (K_t - 1)"
+source = "Shigley’s Mechanical Engineering Design, 11th edition, Chapter 6 Solutions Manual, Prob. 6-12 and 6-14, Eq. (6-32); C. Furlong, WPI ME-3320 Lecture 15, p. 4, “Stress Concentration Factors.”"
+source_status = "secondary"
+source_url = "https://www.secs.oakland.edu/~latcha/ME4300/SM_PDF/CH6.pdf ; https://users.wpi.edu/~cfurlong/me3320/lect15/Lect15.pdf"
+assumptions = ["q is notch sensitivity; code returns 1 when K_t = 1"]
+validity = "0 <= q <= 1 and K_t >= 1"
+units = "K_t, q, K_f dimensionless"
+code = "scad-checks metal_strength::fatigue, reported Kf"
+reference_test = "formula_fat_009_reference"
+negative_test = "formula_fat_009_negative"

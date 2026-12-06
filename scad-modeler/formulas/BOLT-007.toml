@@ -1,0 +1,11 @@
+id = "BOLT-007"
+equation = "F_sep = F_i/(1-C)"
+source = "Shigley’s Mechanical Engineering Design, 9th edition, Chapter 8 publisher slides, slide 68, Eq. (8-30), “Joint Separation Factor”; separation load follows by setting BOLT-006 clamp force to zero; NASA RP-1228 p. 13 supports the underlying relation."
+source_status = "verified"
+source_url = "https://web.itu.edu.tr/~halit/Makel/Ch_8_slides_m.pdf ; https://ntrs.nasa.gov/api/citations/19900009424/downloads/19900009424.pdf"
+assumptions = ["idealized linear preloaded joint; F_sep is the external load at zero remaining clamp force"]
+validity = "C < 1"
+units = "F_sep, F_i in N; C dimensionless"
+code = "scad-checks metal_strength::bolted; n0=F_sep/F_ext"
+reference_test = "formula_bolt_007_reference"
+negative_test = "formula_bolt_007_negative"
