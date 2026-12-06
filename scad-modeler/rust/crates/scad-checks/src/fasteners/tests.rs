@@ -162,6 +162,66 @@ fn nut_envelope_checks_blockage_seating_and_modeled_nut_self_exclusion() {
 }
 
 #[test]
+fn iso_4032_m10_16_3_mm_space_fits_but_din_934_default_does_not() {
+    // Walls leave 16.3 mm across flats around the nut. The generated nut prism clears
+    // with ISO 4032's sourced 16 mm AF and intersects with DIN 934's sourced 17 mm AF.
+    let fastener = json!({"d":10, "nut_at":20, "nut_h":8});
+    let seat = positioned("seat", cube([-8.15, -8.15, -10.0], [8.15, 8.15, -9.8]));
+    let wall_a = positioned("wall_a", cube([8.2, -10., -18.], [8.4, 10., -10.]));
+    let wall_b = positioned("wall_b", cube([-8.4, -10., -18.], [-8.2, 10., -10.]));
+    let meshes = [seat, wall_a, wall_b];
+    let check = |standard: Option<&str>| {
+        let mut f = fastener.clone();
+        if let Some(standard) = standard {
+            f["nut_standard"] = json!(standard);
+        }
+        check_nut(&f, &meshes, [0., 0., 10.], [0., 0., -1.], 10., 16., 20., 8.)
+    };
+    assert!(
+        !check(Some("ISO 4032"))
+            .iter()
+            .any(|error| error.contains("nut overlaps part material"))
+    );
+    assert!(
+        check(None)
+            .iter()
+            .any(|error| error.contains("nut overlaps part material"))
+    );
+}
+
+#[test]
+fn missing_catalog_nut_size_keeps_explicit_fallback() {
+    assert_eq!(nut_af(4.0, "ISO 4032"), 7.2);
+    let fastener = json!({"name":"M4", "d":4, "nut_standard":"ISO 4032", "nut_at":4, "nut_h":4.7});
+    let (_, warnings) = check_one(&fastener, &[], &Value::Null);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning == "nut AF not in ISO 4032 table, assumed 1.8*d")
+    );
+}
+
+#[test]
+fn nut_standard_accepts_only_the_two_catalog_options() {
+    assert!(fastener_numbers(&json!({"nut_standard":"DIN 934"})).is_ok());
+    assert!(fastener_numbers(&json!({"nut_standard":"ISO 4032"})).is_ok());
+    assert!(fastener_numbers(&json!({"nut_standard":"ISO 9999"})).is_err());
+}
+
+#[test]
+fn m24_iso_4762_requires_explicit_tool_diameter() {
+    let fastener = json!({
+        "start": [0,0,0], "axis": [0,0,-1], "d": 24, "length": 40,
+        "head_d": 36, "head_h": 16.8, "drive_type": "hex_key"
+    });
+    assert!(
+        tool_access(&fastener, &[])
+            .unwrap_err()
+            .contains("no ISO 4762 hex key size for d=24 mm")
+    );
+}
+
+#[test]
 fn nut_inside_part_material_fails_with_part_and_measurements() {
     let fastener = json!({"name":"M10 bolt", "d":10, "nut_d":17, "nut_at":20, "nut_h":8});
     let part = positioned("housing", cube([-12., -12., -15.], [12., 12., -8.]));

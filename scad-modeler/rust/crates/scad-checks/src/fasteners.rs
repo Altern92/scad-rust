@@ -1,4 +1,5 @@
 //! Positioned fastener path, engagement, mounting, and host-hole checks.
+use scad_core::components::{nuts, socket_head_cap_screws};
 use scad_core::model::{ResolveError, resolve_name};
 use scad_core::record::{
     Bound, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense, Source,
@@ -178,27 +179,12 @@ fn number(v: &Value) -> Option<f64> {
     num::finite(v, "").ok()
 }
 /// null keeps meaning "use the default" here, as it always has in fasteners.json.
-/// ISO 4762 socket head cap screw hex key size s (mm across flats) for nominal thread d.
+/// ISO 4762 socket head cap screw hex key size (mm across flats) for nominal thread d.
 fn iso_4762_key_af(d: f64) -> Option<f64> {
-    const KEYS: [(f64, f64); 14] = [
-        (1.6, 1.5),
-        (2., 1.5),
-        (2.5, 2.),
-        (3., 2.5),
-        (4., 3.),
-        (5., 4.),
-        (6., 5.),
-        (8., 6.),
-        (10., 8.),
-        (12., 10.),
-        (14., 12.),
-        (16., 14.),
-        (20., 17.),
-        (24., 19.),
-    ];
-    KEYS.iter()
-        .find(|(m, _)| (m - d).abs() < 1e-9)
-        .map(|(_, s)| *s)
+    socket_head_cap_screws()
+        .iter()
+        .find(|row| row.standard == "ISO 4762" && (row.d - d).abs() < 1e-9)
+        .map(|row| row.s)
 }
 fn val(v: &Value, key: &str, default: f64) -> Result<f64, String> {
     num::optional(v.get(key).filter(|x| !x.is_null()), key).map(|x| x.unwrap_or(default))
@@ -228,6 +214,12 @@ fn fastener_numbers(f: &Value) -> Result<(), String> {
     for (key, range) in fields {
         if let Some(x) = num::optional(f.get(key).filter(|x| !x.is_null()), key)? {
             range(x, key)?;
+        }
+    }
+    if let Some(standard) = f.get("nut_standard").filter(|value| !value.is_null()) {
+        match standard.as_str() {
+            Some("DIN 934" | "ISO 4032") => {}
+            _ => return Err("nut_standard must be `DIN 934` or `ISO 4032`".into()),
         }
     }
     Ok(())
@@ -529,6 +521,12 @@ fn check_one(
         }
     }
     if let Some((nut_at, nut_height)) = nut_dimensions(f).ok().flatten() {
+        if nut_catalog_af(d, nut_standard(f)).is_none() {
+            warns.push(format!(
+                "nut AF not in {} table, assumed 1.8*d",
+                nut_standard(f)
+            ));
+        }
         errs.extend(check_nut(f, meshes, s, ax, d, hd, nut_at, nut_height));
         let protrusion = l - nut_at - nut_height;
         if protrusion < p2 - 0.01 {
@@ -623,7 +621,7 @@ fn tool_access(
             let width = val(
                 f,
                 "wrench_width_mm",
-                val(f, "nut_d", nut_af(val(f, "d", 0.)?))?,
+                val(f, "nut_d", nut_af(val(f, "d", 0.)?, nut_standard(f)))?,
             )?;
             (width / 2., val(f, "tool_length_mm", 50.)?)
         }
@@ -696,9 +694,10 @@ fn check_nut(
         .filter(|candidate| matches.first().is_none_or(|nut| nut.0 != candidate.0))
         .collect();
     let face = add(start, scale(axis, nut_at));
-    // The catalog's standard metric nut across-flats values; explicit nut_d remains
-    // the caller override. 0.01 mm³ is the volume tolerance for Boolean noise/contact.
-    let af = val(f, "nut_d", nut_af(d)).unwrap_or_else(|_| nut_af(d));
+    // explicit nut_d remains the caller override. 0.01 mm³ is the volume tolerance for Boolean noise/contact.
+    let standard = nut_standard(f);
+    let catalog_af = nut_catalog_af(d, standard);
+    let af = val(f, "nut_d", catalog_af.unwrap_or(1.8 * d)).unwrap_or(1.8 * d);
     let nut = hex_prism(face, axis, af, nut_height, bore);
     let mut overlaps = Vec::new();
     for (name, mesh, _) in &others {
@@ -758,26 +757,19 @@ fn check_nut(
     errors
 }
 
-fn nut_af(d: f64) -> f64 {
-    const TABLE: &[(f64, f64)] = &[
-        (3., 5.5),
-        (4., 7.),
-        (5., 8.),
-        (6., 10.),
-        (8., 13.),
-        (10., 17.),
-        (12., 19.),
-        (14., 22.),
-        (16., 24.),
-        (18., 27.),
-        (20., 30.),
-        (22., 32.),
-        (24., 36.),
-    ];
-    TABLE
+fn nut_standard(f: &Value) -> &str {
+    text(f, "nut_standard").unwrap_or("DIN 934")
+}
+
+fn nut_catalog_af(d: f64, standard: &str) -> Option<f64> {
+    nuts()
         .iter()
-        .find(|(size, _)| (*size - d).abs() < 1e-6)
-        .map_or(1.8 * d, |(_, af)| *af)
+        .find(|row| row.standard == standard && (row.d - d).abs() < 1e-6)
+        .map(|row| row.s)
+}
+
+fn nut_af(d: f64, standard: &str) -> f64 {
+    nut_catalog_af(d, standard).unwrap_or(1.8 * d)
 }
 
 fn hex_prism(face: Point, axis: Point, af: f64, height: f64, bore: f64) -> Mesh {
