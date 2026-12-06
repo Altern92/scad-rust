@@ -674,7 +674,7 @@ fn purchased_define_names_must_be_identifiers_and_nut_must_exceed_bolt() {
 // P66: every fastener and mount result is a SAMPLED Validation Record with hashed inputs.
 #[test]
 fn fastener_and_mount_results_carry_sampled_records_with_hashed_inputs() {
-    let screw = json!({"name": "s1", "start": [20, 20, 13], "axis": [0, 0, -1], "d": 3, "length": 8, "into": "frame"});
+    let screw = json!({"name": "s1", "start": [20, 20, 13], "axis": [0, 0, -1], "d": 3, "length": 8, "into": "frame", "head_d": 8, "head_h": 2, "drive_type": "hex_key"});
     for (min, mount_ok) in [(1, true), (2, false)] {
         let (dir, out) = mount_project(&json!({
             "fasteners": [screw.clone()],
@@ -709,6 +709,11 @@ fn fastener_and_mount_results_carry_sampled_records_with_hashed_inputs() {
                 .all(|g| g["sha256"].as_str().is_some_and(|h| h.len() == 64))
         );
         assert!(fastener["derived_from"]["requirement_source"]["sha256"].is_string());
+        let tool = by_id("fasteners tool access s1");
+        assert_eq!(tool["verdict"], "PASS", "{text}");
+        assert_eq!(tool["evidence_class"], "MEASURED", "{tool:#}");
+        assert_eq!(tool["measured"]["unit"], "mm^3 tool/part intersection");
+        assert!(tool["measured"]["uncertainty"].is_object());
         let mount = by_id("fasteners mount bracket -> frame");
         assert_eq!(
             mount["verdict"],
@@ -720,6 +725,41 @@ fn fastener_and_mount_results_carry_sampled_records_with_hashed_inputs() {
         assert!(!mount_ok || all_pass == fastener_ok);
         let _ = fs::remove_dir_all(dir);
     }
+}
+
+#[test]
+fn missing_drive_is_not_checked_but_explicit_unknown_drive_is_inconclusive() {
+    let screw = json!({"name": "s1", "start": [20, 20, 13], "axis": [0, 0, -1], "d": 3, "length": 8, "thread_from": 8, "head_d": 8, "head_h": 2});
+    let (dir, unchecked) = mount_project(&json!({"fasteners": [screw]}));
+    let text = unchecked.lines.join("\n");
+    assert!(
+        !matches!(unchecked.verdict, Verdict::Inconclusive(_)),
+        "{unchecked:?}"
+    );
+    assert!(
+        text.contains("NOT CHECKED tool access s1: no drive_type"),
+        "{text}"
+    );
+    let _ = fs::remove_dir_all(dir);
+
+    let mut screw = json!({"name": "s1", "start": [20, 20, 13], "axis": [0, 0, -1], "d": 3, "length": 8, "thread_from": 8, "head_d": 8, "head_h": 2});
+    screw["drive_type"] = json!("ultrasonic");
+    let (dir, unknown) = mount_project(&json!({"fasteners": [screw]}));
+    let text = unknown.lines.join("\n");
+    // This fixture already fails its legacy pilot check; FAIL retains priority over tool INCONCLUSIVE.
+    assert!(matches!(unknown.verdict, Verdict::Fail), "{unknown:?}");
+    assert!(
+        text.contains("INCONCLUSIVE tool access s1: unknown drive_type"),
+        "{text}"
+    );
+    let tool = unknown.json.as_ref().unwrap()["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == "fasteners tool access s1")
+        .unwrap();
+    assert_eq!(tool["verdict"], "INCONCLUSIVE");
+    let _ = fs::remove_dir_all(dir);
 }
 
 // P66: a PASS whose geometry cannot be hashed is not recorded and becomes INCONCLUSIVE;
@@ -743,4 +783,110 @@ fn untraceable_fastener_pass_is_inconclusive_and_fail_stays_fail() {
     assert!(records.is_empty());
     let fail = sampled_record("fasteners s1".into(), false, &[missing], spec);
     assert_eq!(scad_core::record::push(&fail, &mut records), Ok(()));
+}
+
+#[test]
+fn tool_access_passes_open_plate_and_names_lid_ten_mm_above_head() {
+    let fastener = json!({"name":"bolt A", "start":[0,0,10], "axis":[0,0,-1],
+        "d":4, "length":15, "head_d":8, "head_h":3, "drive_type":"hex_key"});
+    let plate_mesh = revolved(&[(10., 7.), (10., 10.), (2., 10.), (2., 7.)], 64);
+    let plate = positioned("plate", plate_mesh.clone());
+    let open = tool_access(&fastener, std::slice::from_ref(&plate)).unwrap();
+    assert!(open.blocked.is_empty(), "{open:?}");
+    assert_eq!(open.overlap_mm3, 0.0);
+
+    // Head top is z=13; the lid begins at z=23, ten mm above it.
+    let lid_mesh = cube([-10., -10., 23.], [10., 10., 24.]);
+    let lid = positioned("lid", lid_mesh.clone());
+    let blocked = tool_access(&fastener, &[plate, lid]).unwrap();
+    assert!(
+        blocked
+            .blocked
+            .iter()
+            .any(|(part, distance, _)| { part == "lid" && (*distance - 10.0).abs() < 0.1 }),
+        "{blocked:?}"
+    );
+
+    let dir = std::env::temp_dir().join(format!(
+        "scad-fasteners-tool-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("fasteners.json"),
+        json!({"fasteners":[fastener]}).to_string(),
+    )
+    .unwrap();
+    let plate_path = dir.join("plate.stl");
+    scad_mesh::write_stl(&mut fs::File::create(&plate_path).unwrap(), &plate_mesh).unwrap();
+    let open_run = run(
+        &dir,
+        Path::new("fasteners.json"),
+        std::slice::from_ref(&plate_path),
+    );
+    assert_eq!(open_run.verdict, Verdict::Pass, "{open_run:?}");
+    assert!(
+        open_run
+            .lines
+            .iter()
+            .any(|line| line.contains("PASS tool access bolt A")),
+        "{open_run:?}"
+    );
+
+    let lid_path = dir.join("lid.stl");
+    scad_mesh::write_stl(&mut fs::File::create(&lid_path).unwrap(), &lid_mesh).unwrap();
+    let blocked_run = run(&dir, Path::new("fasteners.json"), &[plate_path, lid_path]);
+    let lines = blocked_run.lines.join("\n");
+    assert_eq!(blocked_run.verdict, Verdict::Fail, "{blocked_run:?}");
+    assert!(
+        lines.contains("FAIL tool cannot reach bolt A: blocked by lid at 10.0 mm from the head"),
+        "{lines}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn unknown_tool_drive_is_inconclusive_input() {
+    let fastener = json!({"name":"bolt A", "start":[0,0,0], "axis":[0,0,1],
+        "head_d":8, "head_h":3, "drive_type":"sonic"});
+    let error = tool_access(&fastener, &[]).unwrap_err();
+    assert!(error.contains("unknown drive_type"), "{error}");
+}
+
+#[test]
+fn tool_access_without_explicit_or_catalogued_drive_is_not_checked() {
+    let fastener = json!({"name":"plain bolt", "start":[0,0,0], "axis":[0,0,1],
+        "head_d":8, "head_h":3});
+    assert_eq!(inferred_drive_type(&fastener), None);
+    assert_eq!(tool_access(&fastener, &[]).unwrap_err(), "no drive_type");
+    let cap = json!({"spec":"socket cap screw", "head_d":8, "head_h":3});
+    assert_eq!(inferred_drive_type(&cap), Some("hex_key"));
+}
+
+#[test]
+fn metal_parts_iso_4762_catalog_name_implies_hex_key_drive() {
+    let catalog_entry = json!({"spec":"ISO 4762 hexagon socket head cap screw"});
+    assert_eq!(inferred_drive_type(&catalog_entry), Some("hex_key"));
+}
+
+#[test]
+fn tool_access_record_is_measured_and_missing_hash_does_not_hide_fail() {
+    let missing = std::env::temp_dir().join(format!(
+        "scad-fasteners-tool-missing-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    let record = tool_record(
+        "fasteners tool access bolt".into(),
+        std::slice::from_ref(&missing),
+        &missing,
+        2.0,
+        0.1,
+        true,
+    );
+    assert_eq!(record.evidence_class, EvidenceClass::Measured);
+    assert_eq!(record.verdict, Judged::Fail);
+    assert!(record.measured.as_ref().unwrap().uncertainty.is_some());
+    let mut records = Vec::new();
+    assert_eq!(scad_core::record::push(&record, &mut records), Ok(()));
+    assert_eq!(records[0]["verdict"], "FAIL");
 }
