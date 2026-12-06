@@ -12,6 +12,7 @@ pub(crate) mod list;
 pub(crate) mod meta;
 pub(crate) mod plan;
 pub(crate) mod project;
+pub(crate) mod repair;
 pub(crate) mod requirements;
 pub(crate) mod step;
 pub(crate) mod validate;
