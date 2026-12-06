@@ -16,7 +16,7 @@ pub mod sampling;
 mod section;
 mod topology;
 
-pub use contains::Containment;
+pub use contains::{Containment, PointClassification};
 pub use metrics::Metrics;
 pub use section::Section;
 pub use topology::Topology;
