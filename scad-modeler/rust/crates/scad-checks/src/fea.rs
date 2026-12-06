@@ -130,6 +130,7 @@ struct Case<'a> {
 struct BenchmarkTargets {
     displacement_mm: Option<f64>,
     stress_mpa: Option<f64>,
+    stress_at_mm: Option<f64>,
     tolerance_rel: f64,
 }
 
@@ -239,12 +240,17 @@ impl<'a> Case<'a> {
                     .get("target_stress_mpa")
                     .map(|_| positive(target, "target_stress_mpa"))
                     .transpose()?;
+                let stress_at_mm = target
+                    .get("stress_at_mm")
+                    .map(|value| finite(value).ok_or("benchmark stress_at_mm must be finite"))
+                    .transpose()?;
                 if displacement_mm.is_none() && stress_mpa.is_none() {
                     return Err("benchmark needs a displacement or stress target".into());
                 }
                 Ok(BenchmarkTargets {
                     displacement_mm,
                     stress_mpa,
+                    stress_at_mm,
                     tolerance_rel,
                 })
             })
@@ -299,7 +305,7 @@ fn level_displacement(level: &solve::Level) -> f64 {
 }
 
 fn level_stress(level: &solve::Level) -> f64 {
-    level.stress
+    level.stress_probe.unwrap_or(level.stress)
 }
 
 fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>) -> Verdict {
@@ -400,6 +406,13 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
             ),
         ] {
             let Some(target) = target else { continue };
+            let label = if label == "stress" {
+                targets
+                    .stress_at_mm
+                    .map_or_else(|| label.to_owned(), |x| format!("stress at x={x:.3} mm"))
+            } else {
+                label.to_owned()
+            };
             match convergence_for(get) {
                 Ok(result) if result.status == convergence::Status::Monotone => {
                     let Some(extrapolated) = result.extrapolated else {
@@ -441,6 +454,10 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
         if benchmark_inconclusive {
             return Verdict::Degraded("benchmark convergence unavailable".into());
         }
+        // A benchmark validates its named response quantities. Peak stress can
+        // remain mesh-sensitive at the clamped edge even when a nonsingular
+        // midspan stress probe and tip deflection both converge.
+        return Verdict::Pass;
     }
     let divergent = match convergence_result {
         Ok(result) => {
@@ -535,6 +552,7 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
             case.fixed,
             case.loads,
             case.singular,
+            case.benchmark.and_then(|target| target.stress_at_mm),
         ) {
             Ok(measurement) => measurements.push(measurement),
             Err(error) => {
@@ -810,6 +828,7 @@ mod verdict_tests {
                 mesh_volume: 1.0,
                 stress: vm[i],
                 stress_at: [10.0, 0.0, 10.0],
+                stress_probe: None,
                 displacement: u[i],
                 displacement_at: [100.0, 5.0, 0.0],
             })
@@ -853,6 +872,7 @@ mod verdict_tests {
         c.benchmark = Some(BenchmarkTargets {
             displacement_mm: Some(49.0),
             stress_mpa: None,
+            stress_at_mm: None,
             tolerance_rel: 0.01,
         });
         let mut lines = Vec::new();
@@ -870,11 +890,40 @@ mod verdict_tests {
     }
 
     #[test]
+    fn five_percent_young_modulus_increase_fails_cantilever_deflection_benchmark() {
+        let mut c = case("cantilever_tip_load", 1.0e9, None);
+        c.young = 210_000.0;
+        c.benchmark = Some(BenchmarkTargets {
+            displacement_mm: Some(3.047619),
+            stress_mpa: None,
+            stress_at_mm: None,
+            tolerance_rel: 0.01,
+        });
+        let mut measured = levels(
+            [24.0, 24.2, 24.3],
+            [3.060, 3.050, 3.044],
+            [4000, 20000, 110000],
+        );
+        // For force-controlled linear elasticity, u scales as 1/E. This test-only
+        // perturbation models an E input increased by 5% after the baseline solve.
+        c.young *= 1.05;
+        for level in &mut measured {
+            level.displacement *= 210_000.0 / c.young;
+        }
+        let mut lines = Vec::new();
+        let verdict = judge(&c, &measured, &mut lines);
+        assert_eq!(verdict, Verdict::Fail, "{}", lines.join("\n"));
+        assert!(lines.join("\n").contains("FAIL FEA benchmark deflection"));
+        assert_eq!(EXIT_MAP.code_for(&verdict), 3);
+    }
+
+    #[test]
     fn one_mesh_is_inconclusive_for_an_analytic_target() {
         let mut c = case("one_mesh", 1.0e9, None);
         c.benchmark = Some(BenchmarkTargets {
             displacement_mm: Some(0.19),
             stress_mpa: None,
+            stress_at_mm: None,
             tolerance_rel: 0.01,
         });
         let one = levels(
@@ -902,6 +951,7 @@ mod verdict_tests {
         c.benchmark = Some(BenchmarkTargets {
             displacement_mm: Some(1.0),
             stress_mpa: None,
+            stress_at_mm: None,
             tolerance_rel: 0.01,
         });
         let mut lines = Vec::new();

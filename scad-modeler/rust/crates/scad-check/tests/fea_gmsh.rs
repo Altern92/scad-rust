@@ -1,6 +1,101 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::{path::PathBuf, process::Command};
+use std::{
+    fs,
+    path::PathBuf,
+    process::Command,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+fn scratch(label: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "scad-fea-{label}-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn make_cantilever(dir: &std::path::Path) -> PathBuf {
+    let source = dir.join("cantilever.scad");
+    let stl = dir.join("cantilever.stl");
+    fs::write(&source, "cube([1000, 50, 50]);\n").unwrap();
+    let openscad = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    let output = Command::new(openscad)
+        .args(["-o"])
+        .arg(&stl)
+        .arg(&source)
+        .output()
+        .expect("run brokered OpenSCAD");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stl.metadata().unwrap().len() > 84);
+    stl
+}
+
+fn benchmark_targets() -> (f64, f64, f64) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../bench/fea/benchmarks.toml");
+    let text = fs::read_to_string(path).unwrap();
+    let block = text
+        .split("[[benchmark]]")
+        .find(|block| block.contains("id = \"cantilever_tip_load\""))
+        .unwrap();
+    let number = |key: &str| -> f64 {
+        block
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once('=')?;
+                (name.trim() == key).then(|| value.trim().parse().unwrap())
+            })
+            .unwrap_or_else(|| panic!("missing {key} in cantilever benchmark TOML"))
+    };
+    let displacement_mm = number("target_tip_deflection_m") * 1000.0;
+    let stress_mpa = number("target_bending_stress_at_mid_length_pa") / 1_000_000.0;
+    let tolerance = number("tolerance_rel");
+    assert!((displacement_mm - 3.047619).abs() < 1e-12);
+    assert!((stress_mpa - 24.0).abs() < 1e-12);
+    assert!((tolerance - 0.01).abs() < 1e-12);
+    (displacement_mm, stress_mpa, tolerance)
+}
+
+fn write_benchmark_case(dir: &std::path::Path, young: f64, levels: &[f64]) {
+    let (deflection, stress, tolerance) = benchmark_targets();
+    let sizes = levels
+        .iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    fs::write(
+        dir.join("fea.json"),
+        format!(
+            r#"{{"cases":[{{
+      "name":"cantilever_tip_load","part":"cantilever.stl","E_mpa":{young},"nu":0.3,
+      "yield_mpa":250,"safety":1,"h_mm":[{sizes}],"singular_mm":0,
+      "fixed":[{{"plane":"x","at":0,"dof":"xyz"}}],
+      "loads":[{{"plane":"x","at":1000,"force_N":[0,0,-1000]}}],
+      "benchmark":{{"target_displacement_mm":{deflection},"target_stress_mpa":{stress},
+        "stress_at_mm":500,"tolerance_rel":{tolerance}}}
+    }}]}}"#
+        ),
+    )
+    .unwrap();
+}
+
+fn run_fea(dir: &std::path::Path, gmsh: Option<&std::ffi::OsStr>) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_scad-check"));
+    command.args(["check-fea", "--project-dir"]).arg(dir);
+    if let Some(gmsh) = gmsh {
+        command.env("GMSH", gmsh);
+    }
+    command.output().expect("run scad-check check-fea")
+}
 
 #[test]
 fn check_fea_real_beam_when_gmsh_is_available() {
@@ -134,4 +229,62 @@ fn check_fea_load_scaling_and_reversal_on_the_real_cantilever() {
     let (ub, _) = run(&[-1000.0, 1000.0]);
     assert!(ub < 1e-3 * u, "F and -F: u {ub}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cantilever_analytic_benchmark_gates_measured_mesh_series() {
+    let gmsh = std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
+    if !Command::new(&gmsh)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        assert!(
+            std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+            "gmsh is required"
+        );
+        eprintln!("SKIP cantilever analytic FEA benchmark: Gmsh is missing");
+        return;
+    }
+    let dir = scratch("cantilever-benchmark");
+    make_cantilever(&dir);
+    write_benchmark_case(&dir, 210_000.0, &[40.0, 20.0, 10.0]);
+    let output = run_fea(&dir, None);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.contains("PASS FEA benchmark deflection:"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("PASS FEA benchmark stress at x=500.000 mm:"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("measured ")
+            && stdout.contains("extrapolated ")
+            && stdout.contains("target ")
+            && stdout.contains("relative error ")
+            && stdout.contains("GCI "),
+        "{stdout}"
+    );
+    eprintln!("{stdout}");
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cantilever_benchmark_reports_missing_gmsh_as_not_checked() {
+    let dir = scratch("cantilever-no-gmsh");
+    make_cantilever(&dir);
+    write_benchmark_case(&dir, 210_000.0, &[20.0, 10.0, 5.0]);
+    let missing = dir.join("gmsh-does-not-exist");
+    let output = run_fea(&dir, Some(missing.as_os_str()));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    assert!(
+        stdout.contains("cannot start Gmsh") && stdout.contains("not checked"),
+        "{stdout}"
+    );
+    let _ = fs::remove_dir_all(dir);
 }
