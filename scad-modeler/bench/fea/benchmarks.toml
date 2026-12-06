@@ -1,0 +1,83 @@
+# Reference values for FEA verification (scad-rust v1.4). Gathered 2026-12-06 by a research agent
+# (WebFetch/PDF reading; Gemini cross-check; Perplexity failed) and recomputed independently by Claude in python3:
+# every numeric value below matched to the digits shown. source_status: "primary" = the source text was read;
+# "secondary" = a document reproducing the original was read (NAFEMS originals are paywalled).
+# Instance inputs (dimensions, loads, steel density) are chosen for the test and are not claims about the world.
+
+[[benchmark]]
+id = "cantilever_tip_load"
+formula = "delta = P*L^3/(3*E*I); sigma = P*x*(h/2)/I at distance x from the free end; I = b*h^3/12"
+validity = "Euler-Bernoulli: L/h > 10, small deflection, linear elastic; Timoshenko shear adds ~0.78*(h/L)^2 to delta (nu=0.3), 0.2 % at L/h = 20"
+instance = "E = 210e9 Pa, L = 1 m, b = h = 0.05 m, P = 1000 N"
+target_tip_deflection_m = 3.047619e-3
+target_bending_stress_at_mid_length_pa = 24.0e6
+tolerance_rel = 0.01
+tolerance_note = "1 % on deflection with quadratic tets, >= 2 elements through h; read stress at x = L/2, never at the clamped root (singular)"
+source = "Bucciarelli, MIT 1.050 Solid Mechanics notes, ch. 10, table End-loaded Cantilever: v_max = P L^3/(3EI)"
+source_url = "https://web.mit.edu/1.105/emech10_04.pdf"
+source_status = "primary"
+
+[[benchmark]]
+id = "plate_hole_tension"
+formula = "Kt_net = 2 + 0.284*(1-d/W) - 0.600*(1-d/W)^2 + 1.32*(1-d/W)^3 (Howland fit, Peterson chart 4.1); Kt_gross = Kt_net/(1-d/W); Kt_infinite = 3 (Kirsch)"
+validity = "thin plate, plane stress, linear elastic, d/W <= 0.5, plate length >= 2 W"
+target_kt_net = { "0.1" = 2.7319, "0.3" = 2.3576, "0.5" = 2.1570 }
+target_kt_gross = { "0.1" = 3.0354, "0.3" = 3.3679, "0.5" = 4.3140 }
+tolerance_rel = 0.03
+tolerance_note = "sigma_max at the hole edge on the line through the centre perpendicular to the load; Heywood and Roark fits differ by <= 1.5 %"
+source = "Deghboudj, Satha, Boukhedena, UPB Sci. Bull. Series D, eqs. 2, 8-10, table 1 (Howland/Heywood values match to 3 decimals); MIT 2.002 Lab 4 notes eqs. 4-9"
+source_url = "https://www.scientificbulletin.upb.ro/static/pdfs/rezeef_601718.pdf"
+source_status = "secondary"
+
+[[benchmark]]
+id = "thick_cylinder_internal_pressure"
+formula = "Lame, p_o = 0: sigma_t(ri) = p*(ro^2+ri^2)/(ro^2-ri^2); sigma_r(ri) = -p; sigma_t(ro) = 2*p*ri^2/(ro^2-ri^2); closed ends sigma_l = p*ri^2/(ro^2-ri^2)"
+validity = "linear elastic, isotropic, away from end caps; independent of E and nu"
+instance = "ri = 0.1 m, ro = 0.2 m, p = 100e6 Pa"
+target_hoop_inner_pa = 166.6667e6
+target_radial_inner_pa = -100.0e6
+target_hoop_outer_pa = 66.6667e6
+target_axial_closed_pa = 33.3333e6
+tolerance_rel = 0.01
+source = "Budynas & Nisbett, Shigley's Mechanical Engineering Design 8th ed., eqs. 3-49, 3-51, as reproduced in McGraw-Hill tutorial 3-14, eqs. T-1..T-3"
+source_url = "https://highered.mheducation.com/sites/dl/free/0071311130/365764/Ch03_Section14_Pressure_Vessel_Design.pdf"
+source_status = "primary"
+
+[[benchmark]]
+id = "nafems_le1_elliptic_membrane"
+formula = "none (NAFEMS reference value)"
+geometry = "quarter model; inner ellipse (x/2)^2 + y^2 = 1, outer ellipse (x/3.25)^2 + (y/2.75)^2 = 1; thickness 0.1 m; plane stress"
+material = "E = 210e9 Pa, nu = 0.3"
+load = "10e6 Pa uniform outward normal pressure on the outer edge; symmetry on x = 0 and y = 0"
+target_sigma_yy_at_D_pa = 92.7e6
+target_point_D_m = [2.0, 0.0]
+tolerance_rel = 0.02
+tolerance_note = "COMSOL converged 92.658 MPa; Abaqus CPS8 fine 92.81 MPa; linear elements are ~8 % low"
+source = "NAFEMS TNSB Rev. 3 (1990) test LE1, read via COMSOL model doc 'Stress Analysis of an Elliptic Membrane' (v6.4) and Altair OS-V 0010"
+source_url = "https://doc.comsol.com/6.4/doc/com.comsol.help.models.sme.elliptic_membrane/models.sme.elliptic_membrane.pdf"
+source_status = "secondary"
+
+[[benchmark]]
+id = "cantilever_modal"
+formula = "f_n = (beta_n L)^2 / (2 pi L^2) * sqrt(E I / (rho A)); beta_n L roots of cos(x) cosh(x) = -1"
+validity = "slender beam, rotary inertia and shear neglected (error grows with mode number)"
+beta_l = [1.875104, 4.694091, 7.854757]
+instance = "E = 210e9 Pa, rho = 7850 kg/m3 (chosen), L = 1 m, b = h = 0.05 m"
+target_frequencies_hz = [41.78, 261.80, 733.06]
+tolerance_rel = [0.01, 0.03, 0.03]
+source = "roots computed (bisection, Claude and the research agent independently); Blevins (1981) coefficient 3.516 quoted in OSTI 1666205"
+source_url = "https://www.osti.gov/servlets/purl/1666205"
+source_status = "primary"
+
+[[benchmark]]
+id = "gci_worked_example"
+formula = "Celik et al. 2008 eqs. 3-7: p = |ln|e32/e21|| / ln r (constant r); phi_ext = (r^p phi1 - phi2)/(r^p - 1); GCI21 = 1.25 * |(phi1-phi2)/phi1| / (r^p - 1)"
+inputs = { phi = [0.97050, 0.96854, 0.96178], r = 2.0 }
+target_p = 1.78617
+target_phi_ext = 0.971300
+target_gci21_percent = 0.1031
+tolerance_rel = 1e-4
+rules = "three grids, r > 1.3; Fs = 1.25 for >= 3 grids, 3.0 for 2 grids; e32/e21 < 0 = oscillatory convergence"
+source = "Celik, Ghia, Roache, Freitas, Coleman, Raad, J. Fluids Eng. 130(7) 078001 (2008), DOI 10.1115/1.2960953; worked example from NASA NPARC spatial convergence page"
+source_url = "https://www.grc.nasa.gov/www/wind/valid/tutorial/spatconv.html"
+source_status = "primary"

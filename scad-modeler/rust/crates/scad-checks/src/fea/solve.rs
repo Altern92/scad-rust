@@ -29,6 +29,7 @@ pub(super) struct Level {
     pub mesh_volume: f64,
     pub stress: f64,
     pub stress_at: Point,
+    pub stress_probe: Option<f64>,
     pub displacement: f64,
     pub displacement_at: Point,
 }
@@ -625,6 +626,7 @@ pub(super) fn level(
     fixed: &[Value],
     loads: &[Value],
     singular_mm: f64,
+    stress_probe_mm: Option<f64>,
 ) -> Result<Level, String> {
     if !young.is_finite() || young <= 0.0 || !poisson.is_finite() || !(0.0..0.5).contains(&poisson)
     {
@@ -753,6 +755,8 @@ pub(super) fn level(
     }
     let mut peak = 0.0;
     let mut stress_at = [0.0; 3];
+    let mut stress_probe = None;
+    let mut stress_probe_distance = f64::INFINITY;
     let mut eligible = 0usize;
     for cell in &mesh.cells {
         let corners = [
@@ -774,6 +778,19 @@ pub(super) fn level(
                 .map(|p| distance(point, *p))
                 .fold(f64::INFINITY, f64::min);
             if distance_to_singularity >= singular_mm {
+                // shortcut: max over nodes at the x level nearest the probe; needs nodes on that plane
+                // (true for the box benchmarks), interpolate before probing arbitrary meshes.
+                if let Some(probe_mm) = stress_probe_mm {
+                    let probe_distance = (point[0] - probe_mm).abs();
+                    if probe_distance < stress_probe_distance {
+                        stress_probe_distance = probe_distance;
+                        stress_probe = Some(stress);
+                    } else if probe_distance <= stress_probe_distance + 1e-9
+                        && stress > stress_probe.unwrap_or(0.0)
+                    {
+                        stress_probe = Some(stress);
+                    }
+                }
                 eligible += 1;
                 if stress > peak {
                     peak = stress;
@@ -796,6 +813,7 @@ pub(super) fn level(
         mesh_volume,
         stress: peak,
         stress_at,
+        stress_probe,
         displacement: displacement_max,
         displacement_at,
     })
@@ -838,7 +856,7 @@ mod tests {
             serde_json::json!({"box":[[0.0,0.0,1.0],[0.0,0.0,1.0]],"dof":"y"}),
         ];
         let loads = [serde_json::json!({"plane":"x","at":1.0,"force_N":[1.0,0.0,0.0]})];
-        let solved = level(&quadratic, 1000.0, 0.3, &fixed, &loads, 0.0)?;
+        let solved = level(&quadratic, 1000.0, 0.3, &fixed, &loads, 0.0, None)?;
         let exact_displacement = 0.001 * (1.0_f64 + 2.0 * 0.3_f64.powi(2)).sqrt();
         assert!(
             (solved.displacement - exact_displacement).abs() < 2e-8,
@@ -897,7 +915,7 @@ mod tests {
         let mesh = cantilever()?;
         let fixed = [serde_json::json!({"plane":"x","at":0.0,"dof":"xyz"})];
         let load = |f: f64| serde_json::json!({"plane":"x","at":40.0,"force_N":[0.0,0.0,f]});
-        let solve = |loads: &[Value]| level(&mesh, 210_000.0, 0.3, &fixed, loads, 0.0);
+        let solve = |loads: &[Value]| level(&mesh, 210_000.0, 0.3, &fixed, loads, 0.0, None);
         let base = solve(&[load(-100.0)])?;
         assert!(base.displacement > 1e-3, "u={}", base.displacement);
         let rel = |a: f64, b: f64| (a - b).abs() / b.abs();
