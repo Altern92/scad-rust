@@ -23,7 +23,7 @@ use cmd::{
     analysis, approvals, assembly, diff, geometry, list, meta, plan, project, requirements, step,
     validate, validation_log,
 };
-use output::{CliOutput, emit, emit_with_result};
+use output::{CliOutput, emit_with_result};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -232,6 +232,40 @@ fn run(cli: Cli) -> CliOutput {
     }
 }
 
+fn take_result_json(args: &[OsString]) -> (Option<PathBuf>, Vec<OsString>) {
+    let mut result_json = None;
+    let mut remaining = Vec::with_capacity(args.len());
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--result-json" {
+            if let Some(path) = iter.next() {
+                result_json = Some(PathBuf::from(path));
+            }
+        } else if let Some(value) = arg.to_string_lossy().strip_prefix("--result-json=") {
+            result_json = Some(PathBuf::from(value));
+        } else {
+            remaining.push(arg.clone());
+        }
+    }
+    (result_json, remaining)
+}
+
+fn command_name(args: &[OsString]) -> &str {
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if arg == "--result-json" {
+            let _ = iter.next();
+        } else if arg.to_string_lossy().starts_with("--result-json=") {
+            continue;
+        } else if let Some(name) = arg.to_str()
+            && !name.starts_with('-')
+        {
+            return name;
+        }
+    }
+    "help"
+}
+
 fn main() {
     // Keep crash as the only exit-1 path; normalize Rust panics at the CLI boundary.
     std::panic::set_hook(Box::new(|info| {
@@ -260,9 +294,19 @@ fn main() {
         std::process::exit(0);
     }
     let exit_code = if args.get(1).and_then(|arg| arg.to_str()) == Some("check-plan") {
-        emit(plan::check_plan_cli(&args[2..]))
+        let (result_json, command_args) = take_result_json(&args[2..]);
+        emit_with_result(
+            plan::check_plan_cli(&command_args),
+            result_json,
+            "check-plan",
+        )
     } else if args.get(1).and_then(|arg| arg.to_str()) == Some("validation-log") {
-        emit(validation_log::validation_log_cli(&args[2..]))
+        let (result_json, command_args) = take_result_json(&args[2..]);
+        emit_with_result(
+            validation_log::validation_log_cli(&command_args),
+            result_json,
+            "validation-log",
+        )
     } else if args.get(1).and_then(|arg| arg.to_str()) == Some("stl-extent") {
         // The oracle took every argument as a file; only `--result-json P` is lifted out.
         let (result_json, files) = geometry::stl_extent_args(&args[2..]);
@@ -276,7 +320,7 @@ fn main() {
         )
     } else {
         let parsed = Cli::command()
-            .try_get_matches_from(args)
+            .try_get_matches_from(args.clone())
             .and_then(|mut matches| {
                 let name = matches.subcommand_name().unwrap_or_default().to_owned();
                 Cli::from_arg_matches_mut(&mut matches)
@@ -297,8 +341,28 @@ fn main() {
                 } else {
                     4
                 };
-                let _ = error.print();
-                code
+                let (result_json, _) = take_result_json(&args);
+                if result_json.is_some() {
+                    let is_help = matches!(
+                        error.kind(),
+                        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+                    );
+                    let message = error.to_string();
+                    let output = CliOutput {
+                        stdout: if is_help {
+                            message.clone()
+                        } else {
+                            String::new()
+                        },
+                        stderr: if is_help { String::new() } else { message },
+                        exit_code: code,
+                        ..Default::default()
+                    };
+                    emit_with_result(output, result_json, command_name(&args))
+                } else {
+                    let _ = error.print();
+                    code
+                }
             }
         }
     };
