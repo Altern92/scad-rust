@@ -36,9 +36,10 @@ if [[ ${#ARGS[@]} -gt 0 ]]; then CMD=("${ARGS[@]}"); fi
 set +e
 "$DOCKER_BIN" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
   --pids-limit "$PIDS" --memory "$MEMORY" --cpus "$CPUS" --user "$RUN_UID:$RUN_GID" \
-  --tmpfs "/scratch:rw,noexec,nosuid,size=4g,uid=$RUN_UID,gid=$RUN_GID,mode=700" "${MOUNTS[@]}" \
-  --workdir /scratch/project "$IMAGE" /bin/sh -c \
-  'mkdir -p /scratch/project /scratch/build && cp -a /in/. /scratch/project/ && rm -rf /scratch/project/build && ln -s /scratch/build /scratch/project/build; xvfb-run -a scad-check "$@"; rc=$?; cp -f /scratch/result.json /out/result.json 2>/dev/null || true; cp -f /scratch/build/.validation_state.json /out/.validation_state.json 2>/dev/null || true; exit "$rc"' sh "${CMD[@]}"
+  --tmpfs "/scratch:rw,noexec,nosuid,size=4g,uid=$RUN_UID,gid=$RUN_GID,mode=700" \
+  --tmpfs "/tmp:rw,noexec,nosuid,size=64m,mode=1777" --env HOME=/scratch "${MOUNTS[@]}" \
+  --workdir /scratch "$IMAGE" /bin/sh -c \
+  'mkdir -p /scratch/project /scratch/build && cp -R /in/. /scratch/project/ && rm -rf /scratch/project/build && ln -s /scratch/build /scratch/project/build && cd /scratch/project || exit 2; xvfb-run -a scad-check "$@"; rc=$?; cp -f /scratch/result.json /out/result.json 2>/dev/null || true; cp -f /scratch/build/.validation_state.json /out/.validation_state.json 2>/dev/null || true; exit "$rc"' sh "${CMD[@]}"
 RC=$?
 set -e
 exit "$RC"

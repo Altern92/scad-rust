@@ -29,6 +29,7 @@ when it consumes prior validation state.
 | Processes | 256 pids | `VALIDATOR_PIDS` |
 | Container filesystem | Read-only | Fixed: `--read-only` |
 | Scratch | 4 GiB tmpfs | Fixed: `/scratch` tmpfs |
+| Temp | 64 MiB tmpfs, noexec | Fixed: `/tmp` (xvfb-run needs it); `HOME=/scratch` |
 
 Results are copied to the host `--out` directory (default `./validator-out`). Docker bind mount for this output
 directory is writable so the result JSON and receipt can leave the container. A compromised validator host or access
