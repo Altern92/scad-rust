@@ -450,22 +450,29 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
             // The bore exits when its walls together span the part along the axis; on a real mesh the
             // small wall starts at the shoulder, so small.through alone is false.
             let along_axis = |p: &Point| dot(*p, small.axis_direction);
-            let part_lo = mesh.vertices.iter().map(along_axis).fold(f64::INFINITY, f64::min);
-            let part_hi = mesh.vertices.iter().map(along_axis).fold(f64::NEG_INFINITY, f64::max);
+            let part_lo = mesh
+                .vertices
+                .iter()
+                .map(along_axis)
+                .fold(f64::INFINITY, f64::min);
+            let part_hi = mesh
+                .vertices
+                .iter()
+                .map(along_axis)
+                .fold(f64::NEG_INFINITY, f64::max);
             let bore_lo = large_ends[0].min(large_ends[1]).min(small_lo);
             let bore_hi = large_ends[0].max(large_ends[1]).max(small_hi);
             let bore_through = small.through
                 || ((bore_lo - part_lo).abs() <= 1e-3 && (bore_hi - part_hi).abs() <= 1e-3);
             let mut candidate = large.clone();
-            candidate.kind = if bore_through
-                && (1.5..=2.2).contains(&(large.diameter_mm / small.diameter_mm))
-            {
-                "counterbore"
-            } else if !large.through && bore_through {
-                "bearing_seat_candidate"
-            } else {
-                "stepped_bore"
-            };
+            candidate.kind =
+                if bore_through && (1.5..=2.2).contains(&(large.diameter_mm / small.diameter_mm)) {
+                    "counterbore"
+                } else if !large.through && bore_through {
+                    "bearing_seat_candidate"
+                } else {
+                    "stepped_bore"
+                };
             candidate.depth_mm = large.depth_mm;
             candidate.size_x_mm = Some(large.diameter_mm);
             candidate.size_y_mm = Some(small.diameter_mm);
@@ -979,10 +986,15 @@ mod tests {
         );
         let mut blind = stepped_hole_mesh_from(12.0, 22.0, 7.0, 12.0, 7.0);
         // Extend the part 5 mm past the small bore: the stepped bore no longer exits.
-        triangle(&mut blind, [[30.0, 0.0, 17.0], [31.0, 0.0, 17.0], [30.0, 1.0, 17.0]]);
+        triangle(
+            &mut blind,
+            [[30.0, 0.0, 17.0], [31.0, 0.0, 17.0], [30.0, 1.0, 17.0]],
+        );
         let blind = discover(&blind);
         assert!(
-            !blind.iter().any(|f| f.kind == "bearing_seat_candidate" || f.kind == "counterbore"),
+            !blind
+                .iter()
+                .any(|f| f.kind == "bearing_seat_candidate" || f.kind == "counterbore"),
             "{blind:?}"
         );
         assert!(blind.iter().any(|f| f.kind == "stepped_bore"), "{blind:?}");
