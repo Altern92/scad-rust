@@ -40,7 +40,7 @@ pub enum Mode {
     LibrariesJson,
 }
 
-fn library_roots(search: Option<&OsStr>, user: Option<&OsStr>) -> Vec<PathBuf> {
+pub(crate) fn library_roots(search: Option<&OsStr>, user: Option<&OsStr>) -> Vec<PathBuf> {
     let mut roots: Vec<_> = search.into_iter().flat_map(env::split_paths).collect();
     roots.retain(|path| !path.as_os_str().is_empty());
     if let Some(user) = user {

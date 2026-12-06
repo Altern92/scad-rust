@@ -1680,27 +1680,73 @@ fn render_cache_key_for_version(
     defines: &[String],
     version: &[u8],
 ) -> Option<String> {
-    fn walk(path: &Path, seen: &mut BTreeSet<PathBuf>, hash: &mut Sha256) -> Option<()> {
+    // Same search order OpenSCAD uses: OPENSCADPATH, then the user and system library folders.
+    let library_paths = crate::env_gate::library_roots(
+        env::var_os("OPENSCADPATH").as_deref(),
+        env::var_os("HOME").as_deref(),
+    );
+    render_cache_key_for_version_with_library_paths(
+        project,
+        source,
+        backend,
+        defines,
+        version,
+        &library_paths,
+    )
+}
+
+fn render_cache_key_for_version_with_library_paths(
+    project: &Path,
+    source: &Path,
+    backend: &str,
+    defines: &[String],
+    version: &[u8],
+    library_paths: &[PathBuf],
+) -> Option<String> {
+    fn walk(
+        path: &Path,
+        library_paths: &[PathBuf],
+        seen: &mut BTreeSet<PathBuf>,
+        hash: &mut Sha256,
+        texts: &mut Vec<(PathBuf, String)>,
+    ) -> Option<()> {
         let path = fs::canonicalize(path).ok()?;
         if !seen.insert(path.clone()) {
             return Some(());
         }
         let bytes = fs::read(&path).ok()?;
-        let text = String::from_utf8_lossy(&bytes);
-        if has_dynamic_render_input(&text) {
-            return None;
-        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        texts.push((path.clone(), text.clone()));
         hash.update(path.to_string_lossy().as_bytes());
         hash.update(&bytes);
         let include = Regex::new(SCAD_DEPENDENCY).ok()?;
         for capture in include.captures_iter(&text) {
-            let child = path.parent()?.join(capture.get(1)?.as_str());
-            walk(&child, seen, hash)?;
+            let relative = Path::new(capture.get(1)?.as_str());
+            let local = path.parent()?.join(relative);
+            let child = if local.is_file() {
+                local
+            } else {
+                library_paths
+                    .iter()
+                    .map(|root| root.join(relative))
+                    .find(|candidate| candidate.is_file())?
+            };
+            walk(&child, library_paths, seen, hash, texts)?;
         }
         Some(())
     }
     let mut hash = Sha256::new();
-    walk(source, &mut BTreeSet::new(), &mut hash)?;
+    let mut texts = Vec::new();
+    walk(
+        source,
+        library_paths,
+        &mut BTreeSet::new(),
+        &mut hash,
+        &mut texts,
+    )?;
+    if reachable_dynamic_input(&texts, library_paths)? {
+        return None;
+    }
     hash.update(backend.as_bytes());
     for define in defines {
         // length prefix: ["W=1", "0"] and ["W=10"] must not share a key
@@ -1820,10 +1866,252 @@ fn outcome_from_json(value: Option<&Value>) -> Option<Outcome> {
     })
 }
 
+#[cfg(test)]
 fn has_dynamic_render_input(text: &str) -> bool {
     ["rands", "text", "textmetrics", "import", "surface"]
         .iter()
         .any(|name| Regex::new(&format!(r"\b{name}\s*\(")).is_ok_and(|regex| regex.is_match(text)))
+}
+
+// Returns true when dynamic input is reachable from project-owned top-level code.
+// Parsing is deliberately conservative: malformed declarations or unbalanced braces disable caching.
+fn reachable_dynamic_input(files: &[(PathBuf, String)], library_paths: &[PathBuf]) -> Option<bool> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    // One validate renders several parts over the same library closure; analyse each closure once.
+    static MEMO: LazyLock<Mutex<HashMap<String, Option<bool>>>> = LazyLock::new(Default::default);
+    let mut key = Sha256::new();
+    for (path, text) in files {
+        key.update(path.to_string_lossy().as_bytes());
+        key.update((text.len() as u64).to_le_bytes());
+        key.update(text.as_bytes());
+    }
+    let key = format!("{:x}", key.finalize());
+    if let Some(hit) = MEMO.lock().ok().and_then(|memo| memo.get(&key).copied()) {
+        return hit;
+    }
+    let result = reachable_dynamic_input_uncached(files, library_paths);
+    if let Ok(mut memo) = MEMO.lock() {
+        memo.insert(key, result);
+    }
+    result
+}
+
+fn reachable_dynamic_input_uncached(
+    files: &[(PathBuf, String)],
+    _library_paths: &[PathBuf],
+) -> Option<bool> {
+    let mut definitions = std::collections::BTreeMap::<String, String>::new();
+    let mut roots = Vec::new();
+    for (_, text) in files {
+        let clean = strip_scad_comments_and_strings(text)?;
+        let (top, defs) = split_scad_definitions(&clean)?;
+        // Top-level code of an included library runs too (assignments, asserts, echo), so every file's top is a root.
+        roots.push(top);
+        for (name, body) in defs {
+            // Same name in several files: keep every body, so no definition can hide a dynamic one.
+            let entry = definitions.entry(name).or_default();
+            entry.push('\n');
+            entry.push_str(&body);
+        }
+    }
+    let mut pending = roots;
+    let mut visited = BTreeSet::new();
+    while let Some(code) = pending.pop() {
+        if dynamic_primitive(&code)? {
+            return Some(true);
+        }
+        for call in scad_calls(&code)? {
+            if visited.insert(call.clone())
+                && let Some(body) = definitions.get(&call)
+            {
+                pending.push(body.clone());
+            }
+        }
+    }
+    Some(false)
+}
+
+fn strip_scad_comments_and_strings(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = bytes.to_vec();
+    let (mut i, mut block, mut string, mut escape) = (0, false, false, false);
+    while i < bytes.len() {
+        if block {
+            if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                out[i] = b' ';
+                out[i + 1] = b' ';
+                i += 2;
+                block = false;
+            } else {
+                if bytes[i] != b'\n' {
+                    out[i] = b' ';
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if string {
+            if bytes[i] != b'\n' {
+                out[i] = b' ';
+            }
+            if escape {
+                escape = false;
+            } else if bytes[i] == b'\\' {
+                escape = true;
+            } else if bytes[i] == b'"' {
+                string = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            out[i] = b' ';
+            string = true;
+            i += 1;
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            out[i] = b' ';
+            out[i + 1] = b' ';
+            i += 2;
+            block = true;
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                out[i] = b' ';
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    (!block && !string)
+        .then(|| String::from_utf8(out).ok())
+        .flatten()
+}
+
+fn split_scad_definitions(text: &str) -> Option<(String, Vec<(String, String)>)> {
+    let re = Regex::new(r"\b(module|function)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(").ok()?;
+    let mut top = String::new();
+    let mut defs = Vec::new();
+    let mut last = 0;
+    for cap in re.captures_iter(text) {
+        let start = cap.get(0)?.start();
+        // A definition nested inside one already taken stays part of its parent's body (scanned with it).
+        if start < last {
+            continue;
+        }
+        let open = text[cap.get(0)?.end() - 1..].find('(')? + cap.get(0)?.end() - 1;
+        let close = matching_delimiter(text, open, b'(', b')')?;
+        let after_args = text[close + 1..].trim_start();
+        let body_start = text.len() - after_args.len();
+        let (body, end) = if cap.get(1)?.as_str() == "function" {
+            let equals = text[body_start..].strip_prefix('=')?;
+            let expression_start = body_start + 1 + (equals.len() - equals.trim_start().len());
+            let end = find_scad_statement_end(text, expression_start)?;
+            (text[expression_start..end].to_owned(), end)
+        } else if after_args.starts_with('{') {
+            let end = matching_delimiter(text, body_start, b'{', b'}')?;
+            (text[body_start + 1..end].to_owned(), end)
+        } else {
+            // `module m() cube(1);` has a single statement as its body.
+            let end = find_scad_statement_end(text, body_start)?;
+            (text[body_start..end].to_owned(), end)
+        };
+        top.push_str(&text[last..start]);
+        defs.push((cap[2].to_owned(), body));
+        last = end + 1;
+    }
+    top.push_str(&text[last..]);
+    Some((top, defs))
+}
+fn find_scad_statement_end(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut parens = 0usize;
+    let mut brackets = 0usize;
+    let mut braces = 0usize;
+    for (index, byte) in bytes.iter().enumerate().skip(start) {
+        match byte {
+            b'(' => parens += 1,
+            b')' => parens = parens.checked_sub(1)?,
+            b'[' => brackets += 1,
+            b']' => brackets = brackets.checked_sub(1)?,
+            b'{' => braces += 1,
+            b'}' => braces = braces.checked_sub(1)?,
+            b';' if parens == 0 && brackets == 0 && braces == 0 => return Some(index),
+            _ => {}
+        }
+    }
+    None
+}
+fn matching_delimiter(text: &str, start: usize, open: u8, close: u8) -> Option<usize> {
+    let mut depth = 0;
+    for (i, b) in text.as_bytes().iter().enumerate().skip(start) {
+        if *b == open {
+            depth += 1;
+        } else if *b == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+            if depth < 0 {
+                return None;
+            }
+        }
+    }
+    None
+}
+pub(crate) static SCAD_CALL: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| crate::static_regex(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\("));
+pub(crate) static SCAD_DYNAMIC: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| crate::static_regex(r"\b(?:import|surface|text|textmetrics)\s*\("));
+pub(crate) static SCAD_RANDS: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| crate::static_regex(r"\brands\s*\("));
+
+fn scad_calls(text: &str) -> Option<Vec<String>> {
+    let re = &*SCAD_CALL;
+    Some(re.captures_iter(text).map(|c| c[1].to_owned()).collect())
+}
+
+/// Split call arguments at top-level commas only (`max(a, b)` stays one argument).
+fn top_level_args(args: &str) -> Vec<&str> {
+    let (mut depth, mut start, mut out) = (0i32, 0, Vec::new());
+    for (i, b) in args.bytes().enumerate() {
+        match b {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b',' if depth == 0 => {
+                out.push(args[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(args[start..].trim());
+    out
+}
+
+fn dynamic_primitive(text: &str) -> Option<bool> {
+    if SCAD_DYNAMIC.is_match(text) {
+        return Some(true);
+    }
+    for m in SCAD_RANDS.find_iter(text) {
+        let open = m.end() - 1;
+        let close = matching_delimiter(text, open, b'(', b')')?;
+        let parts = top_level_args(&text[open + 1..close]);
+        let literal = |value: &str| value.trim().parse::<f64>().is_ok();
+        let seeded = parts.get(3).is_some_and(|seed| literal(seed))
+            || parts.iter().any(|arg| {
+                arg.split_once('=')
+                    .is_some_and(|(name, value)| name.trim() == "seed_value" && literal(value))
+            });
+        if !seeded {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 #[cfg(test)]
@@ -1890,6 +2178,220 @@ mod render_cache_tests {
             assert!(has_dynamic_render_input(expression), "{expression}");
         }
         assert!(!has_dynamic_render_input("cube(10);"));
+    }
+
+    #[test]
+    fn nested_definitions_do_not_panic_and_stay_in_the_parent_body() {
+        let text = "module outer() { function inner(x) = x; module deep() { rands(0,1,1); } deep(); }\nouter();\n";
+        let (top, defs) = super::split_scad_definitions(text).expect("parses");
+        assert_eq!(defs.len(), 1, "{defs:?}");
+        assert!(top.contains("outer();"));
+        assert!(defs[0].1.contains("rands(0,1,1)"));
+    }
+
+    #[test]
+    fn rands_seed_is_the_fourth_top_level_argument() {
+        assert_eq!(
+            super::dynamic_primitive("x = rands(0, max(a, b), 3);"),
+            Some(true)
+        );
+        assert_eq!(
+            super::dynamic_primitive("x = rands(0, max(a, b), 3, 42);"),
+            Some(false)
+        );
+        assert_eq!(
+            super::dynamic_primitive("x = rands(0, 1, 3, seed_value = 7);"),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn library_top_level_dynamic_code_is_reachable() {
+        let lib: PathBuf = "/lib/l.scad".into();
+        let files = vec![
+            (
+                "/p/part.scad".into(),
+                "include <l.scad>\ncube(1);\n".to_owned(),
+            ),
+            (lib.clone(), "jitter = rands(0, 1, 1);\n".to_owned()),
+        ];
+        assert_eq!(
+            super::reachable_dynamic_input(&files, &["/lib".into()]),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn braceless_module_body_ends_at_its_statement() {
+        let text = "module a() cube(1);\nmodule b() { rands(0,1,1); }\na();\n";
+        let (top, defs) = super::split_scad_definitions(text).expect("parses");
+        assert_eq!(defs.len(), 2, "{defs:?}");
+        assert!(
+            !defs[0].1.contains("rands"),
+            "a's body swallowed b: {defs:?}"
+        );
+        assert!(top.contains("a();"));
+    }
+
+    #[test]
+    fn reachable_dynamic_analysis_follows_calls_and_ignores_comments_and_seeded_rands() {
+        let paths = [];
+        assert_eq!(
+            super::reachable_dynamic_input(
+                &[("p.scad".into(), "// rands(1,2,3)\ncube(1);".into())],
+                &paths
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            super::reachable_dynamic_input(&[("p.scad".into(), "module broken( {".into())], &paths),
+            None,
+            "parse failures must disable caching"
+        );
+        assert_eq!(
+            super::reachable_dynamic_input(
+                &[(
+                    "p.scad".into(),
+                    "module a(){b();} module b(){rands(0,1,3);} a();".into()
+                )],
+                &paths
+            ),
+            Some(true),
+            "a project call must follow module A to module B to rands"
+        );
+        assert_eq!(
+            super::reachable_dynamic_input(&[("p.scad".into(), "rands(0,1,3,42);".into())], &paths),
+            Some(false)
+        );
+        assert_eq!(
+            super::reachable_dynamic_input(
+                &[(
+                    "p.scad".into(),
+                    "function a() = b(); function b() = rands(0,1,3); a();".into()
+                )],
+                &paths
+            ),
+            Some(true),
+            "expression-bodied functions participate in reachability"
+        );
+        let library = std::env::temp_dir().join("scad-cache-analysis-library");
+        assert_eq!(
+            super::reachable_dynamic_input(
+                &[
+                    (
+                        library.join("lib.scad"),
+                        "module label(){text(\"hi\");}".into()
+                    ),
+                    ("p.scad".into(), "cube(1);".into())
+                ],
+                &[library]
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            super::reachable_dynamic_input(
+                &[("p.scad".into(), "// rands(0,1,3)\ncube(1);".into())],
+                &paths
+            ),
+            Some(false),
+            "comments do not introduce calls"
+        );
+    }
+
+    #[test]
+    fn library_cache_tracks_closure_and_reachable_dynamic_module_use()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("render-key-{}", scad_core::unique_suffix()));
+        let project = root.join("project");
+        let library_root = root.join("libraries");
+        let library = library_root.join("Fake");
+        fs::create_dir_all(&project)?;
+        fs::create_dir_all(&library)?;
+        let source = project.join("model.scad");
+        let libfile = library.join("random.scad");
+        fs::write(&source, "use <Fake/random.scad>\ncube(1);\n")?;
+        fs::write(
+            &libfile,
+            "module a() { b(); } module b() { x = rands(0,1,1)[0]; cube(x); } module label(){text(\"unused\");}\n",
+        )?;
+        let paths = [library_root.clone()];
+        let key = super::render_cache_key_for_version_with_library_paths(
+            &project,
+            &source,
+            "Manifold",
+            &[],
+            b"test",
+            &paths,
+        );
+        assert!(key.is_some(), "unused rands module in library is cacheable");
+        fs::write(&source, "use <Fake/random.scad>\na();\n")?;
+        assert!(
+            super::render_cache_key_for_version_with_library_paths(
+                &project,
+                &source,
+                "Manifold",
+                &[],
+                b"test",
+                &paths,
+            )
+            .is_none(),
+            "transitive call to random module is uncacheable"
+        );
+        fs::write(&source, "use <Fake/random.scad>\ncube(1);\n")?;
+        fs::write(
+            &libfile,
+            "module a() { b(); } module b() { x = rands(0,1,1)[0]; cube(x); } module label(){text(\"unused\");} // changed\n",
+        )?;
+        assert_ne!(
+            key,
+            super::render_cache_key_for_version_with_library_paths(
+                &project,
+                &source,
+                "Manifold",
+                &[],
+                b"test",
+                &paths,
+            )
+        );
+        // OpenSCAD resolves the including directory first, then library roots in order.
+        fs::create_dir_all(project.join("Fake"))?;
+        fs::write(project.join("Fake/random.scad"), "module a(){}\n")?;
+        let local_first = super::render_cache_key_for_version_with_library_paths(
+            &project,
+            &source,
+            "Manifold",
+            &[],
+            b"test",
+            &paths,
+        );
+        fs::write(&libfile, "changed in path entry\n")?;
+        assert_eq!(
+            local_first,
+            super::render_cache_key_for_version_with_library_paths(
+                &project,
+                &source,
+                "Manifold",
+                &[],
+                b"test",
+                &paths,
+            ),
+            "a local include shadows library path entries"
+        );
+        fs::write(&source, "use <Absent/missing.scad>\ncube(1);\n")?;
+        assert!(
+            super::render_cache_key_for_version_with_library_paths(
+                &project,
+                &source,
+                "Manifold",
+                &[],
+                b"test",
+                &paths,
+            )
+            .is_none(),
+            "unresolved include must disable caching"
+        );
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

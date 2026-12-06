@@ -32,9 +32,9 @@ lib "$P/lib_v1" 20; part ../lib_v1/widths.scad
 warm mv '^CACHED: build/plate.stl'
 lib "$t/new" 30; mv "$t/new/widths.scad" "$P/lib_v1/widths.scad"; swapped mv
 
-# library resolved through OPENSCADPATH (outside the include closure the key can hash)
+# library resolved through OPENSCADPATH: the key resolves it like OpenSCAD and hashes it, so it may be cached
 lib "$t/libpath" 20; part widths.scad
-warm openscadpath 'render: 0 of 1 renders reused'
+warm openscadpath '^CACHED: build/plate.stl'
 lib "$t/libpath" 30; swapped openscadpath
 
 # check-fasteners instances: the assembly uses a library outside the project tree

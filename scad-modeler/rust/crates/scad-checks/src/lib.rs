@@ -100,7 +100,7 @@ mod static_regex_tests {
 
     #[test]
     fn every_static_regex_compiles() {
-        let all: [&LazyLock<regex::Regex>; 24] = [
+        let all: [&LazyLock<regex::Regex>; 27] = [
             &crate::check_features::DECLARATION,
             &crate::check_sensitivity::DECLARATION,
             &crate::check_sensitivity::INCLUDE,
@@ -125,6 +125,9 @@ mod static_regex_tests {
             &crate::volume_formula::VOL_MARKER,
             &crate::volume_formula::MASS_MARKER,
             &crate::volume_formula::PI_MARKER,
+            &crate::validate::SCAD_CALL,
+            &crate::validate::SCAD_DYNAMIC,
+            &crate::validate::SCAD_RANDS,
         ];
         for regex in all {
             LazyLock::force(regex);
