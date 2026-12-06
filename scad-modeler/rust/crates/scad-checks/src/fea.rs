@@ -123,6 +123,14 @@ struct Case<'a> {
     loads: &'a [Value],
     cap: usize,
     singular: f64,
+    benchmark: Option<BenchmarkTargets>,
+}
+
+#[derive(Clone, Copy)]
+struct BenchmarkTargets {
+    displacement_mm: Option<f64>,
+    stress_mpa: Option<f64>,
+    tolerance_rel: f64,
 }
 
 impl<'a> Case<'a> {
@@ -219,6 +227,28 @@ impl<'a> Case<'a> {
                 .ok_or("singular_mm must be finite and nonnegative")?,
             None => 2.0 * sizes[0],
         };
+        let benchmark = case
+            .get("benchmark")
+            .map(|target| -> Result<BenchmarkTargets, String> {
+                let tolerance_rel = positive(target, "tolerance_rel")?;
+                let displacement_mm = target
+                    .get("target_displacement_mm")
+                    .map(|_| positive(target, "target_displacement_mm"))
+                    .transpose()?;
+                let stress_mpa = target
+                    .get("target_stress_mpa")
+                    .map(|_| positive(target, "target_stress_mpa"))
+                    .transpose()?;
+                if displacement_mm.is_none() && stress_mpa.is_none() {
+                    return Err("benchmark needs a displacement or stress target".into());
+                }
+                Ok(BenchmarkTargets {
+                    displacement_mm,
+                    stress_mpa,
+                    tolerance_rel,
+                })
+            })
+            .transpose()?;
         Ok(Self {
             name,
             stl,
@@ -234,6 +264,7 @@ impl<'a> Case<'a> {
             loads,
             cap,
             singular,
+            benchmark,
         })
     }
 }
@@ -249,6 +280,9 @@ fn pair_changes(values: &[solve::Level], get: impl Fn(&solve::Level) -> f64) -> 
             (right - left).abs() / right.abs()
         }
     };
+    if values.len() < 2 {
+        return [0.0; 2];
+    }
     if values.len() == 2 {
         return [0.0, change(&values[0], &values[1])];
     }
@@ -258,6 +292,14 @@ fn pair_changes(values: &[solve::Level], get: impl Fn(&solve::Level) -> f64) -> 
 
 fn location([x, y, z]: Point) -> String {
     format!("({x:.1}, {y:.1}, {z:.1})")
+}
+
+fn level_displacement(level: &solve::Level) -> f64 {
+    level.displacement
+}
+
+fn level_stress(level: &solve::Level) -> f64 {
+    level.stress
 }
 
 fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>) -> Verdict {
@@ -327,6 +369,78 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
         ));
         lines.extend(failures.iter().map(|message| format!("       {message}")));
         return Verdict::Fail;
+    }
+    if let Some(targets) = case.benchmark {
+        let convergence_for = |get: fn(&solve::Level) -> f64| {
+            let grids = measurements
+                .iter()
+                .rev()
+                .take(3)
+                .map(|level| {
+                    (
+                        (level.mesh_volume / level.element_count as f64).cbrt(),
+                        get(level),
+                    )
+                })
+                .collect::<Vec<_>>();
+            convergence::analyze(&grids)
+        };
+        let mut benchmark_failed = false;
+        let mut benchmark_inconclusive = false;
+        for (label, target, get) in [
+            (
+                "deflection",
+                targets.displacement_mm,
+                level_displacement as fn(&solve::Level) -> f64,
+            ),
+            (
+                "stress",
+                targets.stress_mpa,
+                level_stress as fn(&solve::Level) -> f64,
+            ),
+        ] {
+            let Some(target) = target else { continue };
+            match convergence_for(get) {
+                Ok(result) if result.status == convergence::Status::Monotone => {
+                    let Some(extrapolated) = result.extrapolated else {
+                        benchmark_inconclusive = true;
+                        lines.push(format!(
+                            "INCONCLUSIVE FEA benchmark {label}: extrapolation unavailable"
+                        ));
+                        continue;
+                    };
+                    let relative_error = (extrapolated - target).abs() / target;
+                    let measured = get(fin);
+                    let gci = result.gci_fine_percent.unwrap_or(f64::NAN);
+                    let passed = relative_error <= targets.tolerance_rel;
+                    lines.push(format!(
+                        "{} FEA benchmark {label}: measured {measured:.6}, extrapolated {extrapolated:.6}, target {target:.6}, relative error {:.3} %, GCI {:.3} % (tolerance {:.3} %) ",
+                        if passed { "PASS" } else { "FAIL" },
+                        relative_error * 100.0,
+                        gci,
+                        targets.tolerance_rel * 100.0
+                    ));
+                    benchmark_failed |= !passed;
+                }
+                Ok(result) => {
+                    benchmark_inconclusive = true;
+                    lines.push(format!(
+                        "INCONCLUSIVE FEA benchmark {label}: convergence status {:?}",
+                        result.status
+                    ));
+                }
+                Err(error) => {
+                    benchmark_inconclusive = true;
+                    lines.push(format!("INCONCLUSIVE FEA benchmark {label}: {error}"));
+                }
+            }
+        }
+        if benchmark_failed {
+            return Verdict::Fail;
+        }
+        if benchmark_inconclusive {
+            return Verdict::Degraded("benchmark convergence unavailable".into());
+        }
     }
     let divergent = match convergence_result {
         Ok(result) => {
@@ -639,6 +753,7 @@ mod verdict_tests {
             loads: &[],
             cap: 400_000,
             singular: 0.0,
+            benchmark: None,
         }
     }
 
@@ -730,6 +845,77 @@ mod verdict_tests {
                 _ => 99,
             }
         );
+    }
+
+    #[test]
+    fn analytic_target_gate_fails_when_extrapolated_result_misses_by_five_percent() {
+        let mut c = case("cantilever_tip_load", 1.0e9, None);
+        c.benchmark = Some(BenchmarkTargets {
+            displacement_mm: Some(49.0),
+            stress_mpa: None,
+            tolerance_rel: 0.01,
+        });
+        let mut lines = Vec::new();
+        let verdict = judge(
+            &c,
+            &levels(
+                [50.0, 51.0, 51.3],
+                [0.19, 0.1905, 0.1906],
+                [4000, 20000, 110000],
+            ),
+            &mut lines,
+        );
+        assert_eq!(verdict, Verdict::Fail, "{}", lines.join("\n"));
+        assert!(lines.join("\n").contains("FAIL FEA benchmark deflection"));
+    }
+
+    #[test]
+    fn one_mesh_is_inconclusive_for_an_analytic_target() {
+        let mut c = case("one_mesh", 1.0e9, None);
+        c.benchmark = Some(BenchmarkTargets {
+            displacement_mm: Some(0.19),
+            stress_mpa: None,
+            tolerance_rel: 0.01,
+        });
+        let one = levels(
+            [50.0, 50.0, 50.0],
+            [0.19, 0.19, 0.19],
+            [4000, 20000, 110000],
+        );
+        let mut lines = Vec::new();
+        let verdict = judge(&c, &one[..1], &mut lines);
+        assert_eq!(
+            verdict,
+            Verdict::Degraded("benchmark convergence unavailable".into())
+        );
+        assert!(
+            lines
+                .join("\n")
+                .contains("INCONCLUSIVE FEA benchmark deflection")
+        );
+        assert_eq!(EXIT_MAP.code_for(&verdict), 5);
+    }
+
+    #[test]
+    fn safety_failure_precedes_missing_benchmark_convergence() {
+        let mut c = case("fail_and_missing", 1.0, None);
+        c.benchmark = Some(BenchmarkTargets {
+            displacement_mm: Some(1.0),
+            stress_mpa: None,
+            tolerance_rel: 0.01,
+        });
+        let mut lines = Vec::new();
+        let verdict = judge(
+            &c,
+            &levels(
+                [50.0, 51.0, 51.3],
+                [0.19, 0.1905, 0.1906],
+                [4000, 20000, 110000],
+            ),
+            &mut lines,
+        );
+        assert_eq!(verdict, Verdict::Fail);
+        assert!(!lines.join("\n").contains("INCONCLUSIVE FEA benchmark"));
     }
     #[test]
     fn frozen_fea_stub_series_verdicts() {
