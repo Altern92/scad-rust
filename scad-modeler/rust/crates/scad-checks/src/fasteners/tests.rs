@@ -190,14 +190,39 @@ fn iso_4032_m10_16_3_mm_space_fits_but_din_934_default_does_not() {
 }
 
 #[test]
-fn missing_catalog_nut_size_keeps_explicit_fallback() {
-    assert_eq!(nut_af(4.0, "ISO 4032"), 7.2);
-    let fastener = json!({"name":"M4", "d":4, "nut_standard":"ISO 4032", "nut_at":4, "nut_h":4.7});
-    let (_, warnings) = check_one(&fastener, &[], &Value::Null);
+fn nut_size_missing_from_chosen_table_uses_the_other_sourced_table_then_1_8_d() {
+    let warning = |d: f64, standard: &str| {
+        let fastener = json!({"name":"n", "d":d, "nut_standard":standard, "nut_at":4, "nut_h":4.7});
+        check_one(&fastener, &[], &Value::Null).1
+    };
+    // M4 is only in DIN 934, M20 only in ISO 4032 (Bossard BN 116 / BN 1983); before review M20 became 1.8*d = 36 mm.
+    assert_eq!(
+        nut_af(4.0, "ISO 4032"),
+        nut_catalog_af(4.0, "DIN 934").unwrap()
+    );
+    assert_eq!(nut_af(20.0, "DIN 934"), 30.0);
     assert!(
-        warnings
+        warning(20.0, "DIN 934")
             .iter()
-            .any(|warning| warning == "nut AF not in ISO 4032 table, assumed 1.8*d")
+            .any(|w| w == "nut AF for M20 not in DIN 934 table, using ISO 4032 (30 mm)")
+    );
+    assert!(
+        warning(4.0, "ISO 4032")
+            .iter()
+            .any(|w| w.starts_with("nut AF for M4 not in ISO 4032 table, using DIN 934"))
+    );
+    // in neither table: the explicit guess stays, with its warning
+    assert_eq!(nut_af(22.0, "DIN 934"), 1.8 * 22.0);
+    assert!(
+        warning(22.0, "ISO 4032")
+            .iter()
+            .any(|w| w == "nut AF not in ISO 4032 table, assumed 1.8*d")
+    );
+    // in the chosen table: no warning
+    assert!(
+        !warning(8.0, "ISO 4032")
+            .iter()
+            .any(|w| w.contains("nut AF"))
     );
 }
 

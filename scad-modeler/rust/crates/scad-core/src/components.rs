@@ -132,7 +132,7 @@ mod tests {
             (16.0, 18.0, 21.0)
         );
         // The supplied source file has no ISO 4032 M3 entry; keep it absent so runtime
-        // behavior uses the explicit 1.8*d fallback instead of inventing source data.
+        // behavior falls back to the sourced DIN 934 row instead of inventing ISO data.
         assert!(
             !nuts()
                 .iter()

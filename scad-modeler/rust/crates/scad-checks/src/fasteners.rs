@@ -521,11 +521,13 @@ fn check_one(
         }
     }
     if let Some((nut_at, nut_height)) = nut_dimensions(f).ok().flatten() {
-        if nut_catalog_af(d, nut_standard(f)).is_none() {
-            warns.push(format!(
-                "nut AF not in {} table, assumed 1.8*d",
-                nut_standard(f)
-            ));
+        let chosen = nut_standard(f);
+        match nut_lookup(d, chosen) {
+            Some((_, used)) if used == chosen => {}
+            Some((af, used)) => warns.push(format!(
+                "nut AF for M{d} not in {chosen} table, using {used} ({af} mm)"
+            )),
+            None => warns.push(format!("nut AF not in {chosen} table, assumed 1.8*d")),
         }
         errs.extend(check_nut(f, meshes, s, ax, d, hd, nut_at, nut_height));
         let protrusion = l - nut_at - nut_height;
@@ -696,8 +698,7 @@ fn check_nut(
     let face = add(start, scale(axis, nut_at));
     // explicit nut_d remains the caller override. 0.01 mm³ is the volume tolerance for Boolean noise/contact.
     let standard = nut_standard(f);
-    let catalog_af = nut_catalog_af(d, standard);
-    let af = val(f, "nut_d", catalog_af.unwrap_or(1.8 * d)).unwrap_or(1.8 * d);
+    let af = val(f, "nut_d", nut_af(d, standard)).unwrap_or_else(|_| nut_af(d, standard));
     let nut = hex_prism(face, axis, af, nut_height, bore);
     let mut overlaps = Vec::new();
     for (name, mesh, _) in &others {
@@ -768,8 +769,21 @@ fn nut_catalog_af(d: f64, standard: &str) -> Option<f64> {
         .map(|row| row.s)
 }
 
+/// AF from the chosen table, else from the other sourced table, with the table actually used; the 1.8*d guess
+/// was up to 20 % too wide for M20 and M24 (job 60 review).
+fn nut_lookup(d: f64, standard: &str) -> Option<(f64, &'static str)> {
+    let order = if standard == "ISO 4032" {
+        ["ISO 4032", "DIN 934"]
+    } else {
+        ["DIN 934", "ISO 4032"]
+    };
+    order
+        .into_iter()
+        .find_map(|table| nut_catalog_af(d, table).map(|af| (af, table)))
+}
+
 fn nut_af(d: f64, standard: &str) -> f64 {
-    nut_catalog_af(d, standard).unwrap_or(1.8 * d)
+    nut_lookup(d, standard).map_or(1.8 * d, |(af, _)| af)
 }
 
 fn hex_prism(face: Point, axis: Point, af: f64, height: f64, bore: f64) -> Mesh {
