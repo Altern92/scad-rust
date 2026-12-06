@@ -1957,6 +1957,7 @@ fn run_one(
     };
     let mut continuous_pairs = 0usize;
     let mut unresolved_intervals = Vec::new();
+    let mut ccd_failures: Vec<(usize, f64)> = Vec::new();
     let mut sampled_pairs = 0usize;
     for (pair_index, pair) in pairs.iter().enumerate() {
         // A measured failure already decides this pair; never let a later
@@ -1990,30 +1991,28 @@ fn run_one(
             };
             for t in extra {
                 let (w, p, c, swallowed) = sample(t)?;
-                if c.contains(&pair_index) {
-                    lines.push(format!(
-                        "  FAIL  continuous collision found for {} <-> {} in interval [{:.6}, {:.6}]",
-                        base(&parts[pair.a].path),
-                        base(&parts[pair.b].path),
-                        bounds[0],
-                        bounds[1]
-                    ));
+                // Conservative advancement stops at the first time of contact (distance reaches the threshold), so a
+                // contact it reaches is the failure itself, even when the stopping sample only touches.
+                let kind = if c.contains(&pair_index)
+                    || (pair.allow.is_none() && p == Some(pair_index) && w <= pair.required)
+                {
+                    Some("collision found")
                 } else if pair.required > 0.0 && p == Some(pair_index) && w <= 0.0 {
+                    Some("clearance violation")
+                } else {
+                    None
+                };
+                if let Some(kind) = kind
+                    && !ccd_failures.iter().any(|(pi, _)| *pi == pair_index)
+                {
                     lines.push(format!(
-                        "  FAIL  continuous clearance violation for {} <-> {} in interval [{:.6}, {:.6}]",
+                        "  FAIL  continuous {kind} for {} <-> {} in interval [{:.6}, {:.6}] at t={t:.6}",
                         base(&parts[pair.a].path),
                         base(&parts[pair.b].path),
                         bounds[0],
                         bounds[1]
                     ));
-                } else if pair.allow.is_none() && p == Some(pair_index) && w <= pair.required {
-                    lines.push(format!(
-                        "  FAIL  continuous collision found for {} <-> {} in interval [{:.6}, {:.6}]",
-                        base(&parts[pair.a].path),
-                        base(&parts[pair.b].path),
-                        bounds[0],
-                        bounds[1]
-                    ));
+                    ccd_failures.push((pair_index, t));
                 }
                 results.push((t, w, p, c, swallowed));
             }
@@ -2050,7 +2049,8 @@ fn run_one(
         .filter(|r| {
             r.3.is_empty()
                 && r.2.is_some_and(|pi| {
-                    r.1 <= pairs[pi].required
+                    // Clearance equal to the requirement passes (>= contract); keep the old 1e-12 tolerance.
+                    r.1 < pairs[pi].required - 1e-12
                         && (pairs[pi].allow.is_none() || pairs[pi].required > 0.0)
                 })
         })
@@ -2103,7 +2103,8 @@ fn run_one(
         && violations.is_empty()
         && stop_fail.is_empty()
         && swallowed.is_empty()
-        && unresolved_intervals.is_empty();
+        && unresolved_intervals.is_empty()
+        && ccd_failures.is_empty();
     for f in &stop_fail {
         lines.push(format!("  FAIL  {f}"))
     }
@@ -2118,7 +2119,8 @@ fn run_one(
     } else {
         json!((worst.1 * 10000.0).round() / 10000.0)
     };
-    let concrete_failure = !clashes.is_empty()
+    let concrete_failure = !ccd_failures.is_empty()
+        || !clashes.is_empty()
         || !violations.is_empty()
         || !stop_fail.is_empty()
         || !swallowed.is_empty();
