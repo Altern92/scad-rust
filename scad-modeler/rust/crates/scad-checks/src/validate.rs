@@ -27,7 +27,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 1,
     degraded: Some(2),
     usage: 5,
-    extra: &[],
+    extra: &[("budget", 5)],
 };
 
 const PART_CHECKS: [&str; 7] = [
@@ -2360,6 +2360,53 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         }
     };
     let openscad = crate::process::openscad().into_os_string();
+    let budget_sources = files(&project, "scad");
+    let budget_stls = ["stl", "STL"]
+        .into_iter()
+        .flat_map(|extension| files(&project, extension))
+        .collect::<Vec<_>>();
+    match crate::budget::exceeded(&project, &budget_sources, &budget_stls) {
+        Err(error) => {
+            let mut outcome = Outcome::new(
+                Verdict::Usage(format!("invalid budget configuration: {error}")),
+                vec!["CHECK_RESULT budget=FAIL".into()],
+            )
+            .with_stderr(vec![format!("ERROR: invalid budget.json: {error}")]);
+            let mut records = Vec::new();
+            let record = scad_core::record::Record::new(
+                "validate budget configuration",
+                "budget",
+                env!("CARGO_PKG_VERSION"),
+                scad_core::record::Judged::Fail,
+                scad_core::record::EvidenceClass::Unknown,
+            );
+            let _ = scad_core::record::push(&record, &mut records);
+            outcome.json = Some(json!({"records": records}));
+            return outcome;
+        }
+        Ok(Some((limit, value, measured))) => {
+            let detail = format!("{limit} limit is {value}; measured {measured}");
+            let mut outcome = Outcome::new(
+                Verdict::Inconclusive("budget".into()),
+                vec![
+                    "CHECK_RESULT budget=INCONCLUSIVE".into(),
+                    format!("  -> {detail}"),
+                ],
+            );
+            let mut records = Vec::new();
+            let record = scad_core::record::Record::new(
+                format!("validate budget {limit}"),
+                "budget",
+                env!("CARGO_PKG_VERSION"),
+                scad_core::record::Judged::Inconclusive,
+                scad_core::record::EvidenceClass::Estimated,
+            );
+            let _ = scad_core::record::push(&record, &mut records);
+            outcome.json = Some(json!({"records": records}));
+            return outcome;
+        }
+        Ok(None) => {}
+    }
     let mut gate = env_gate::run(&project, Some(openscad.clone()), env_gate::Mode::Check);
     if gate.verdict != Verdict::Pass {
         let mut result = gate;
@@ -2644,4 +2691,41 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         render_unavailable,
         (all && !render_unavailable && !inputs_changed).then_some(stls.as_slice()),
     )
+}
+
+#[cfg(test)]
+mod budget_validate_tests {
+    use super::*;
+
+    #[test]
+    fn validate_stops_before_render_when_part_budget_is_exceeded() {
+        let root = std::env::temp_dir().join(format!("budget-validate-{}", std::process::id()));
+        let parts = root.join("parts");
+        fs::create_dir_all(&parts).unwrap();
+        fs::write(parts.join("one.scad"), "cube(1);\n").unwrap();
+        fs::write(root.join("budget.json"), r#"{"parts":0}"#).unwrap();
+        let outcome = run(&root, None);
+        assert_eq!(outcome.verdict, Verdict::Inconclusive("budget".into()));
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line == "CHECK_RESULT budget=INCONCLUSIVE")
+        );
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.contains("parts limit is 0; measured 1"))
+        );
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 5);
+        assert!(
+            outcome
+                .json
+                .as_ref()
+                .and_then(|json| json["records"].as_array())
+                .is_some_and(|records| !records.is_empty())
+        );
+        let _ = fs::remove_dir_all(root);
+    }
 }

@@ -863,3 +863,7 @@ inside the part's own mesh: a shelf 110 mm above its base passed every gate (rc 
 - `limits.lock` also pins `EXPECTED_BODIES`, `LIBRARY_FILE`, bare `PREVIEW_FILE`, loads `reach` and
   (any change) `material`, `print_up`, `support`, `at`, `part`, and `motion[].min_clearance_mm`;
   deleting the lock after it existed FAILs. The marker regexes live in `native Rust marker handling`.
+
+## Complexity budget
+
+`validate` checks project complexity before rendering. Projects may provide `budget.json` with non-negative integer limits: `stl_triangles` (10,000,000), `csg_nesting_depth` (512), `boolean_operations` (100,000), `parts` (10,000), `motion_samples` (1,000,000), and `json_nesting_depth` (512). Omitted fields use these defaults. Exceeding a limit reports `CHECK_RESULT budget=INCONCLUSIVE` and exits 5; malformed budget configuration is a usage error.

@@ -108,21 +108,26 @@ pub fn exceeded(
         let value: serde_json::Value =
             serde_json::from_slice(&fs::read(&budget_path).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("invalid budget.json: {e}"))?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| "invalid budget.json: expected an object".to_owned())?;
         let defaults = Budget::default();
-        let get = |key: &str, fallback: usize| {
-            value
-                .get(key)
-                .and_then(serde_json::Value::as_u64)
-                .and_then(|n| usize::try_from(n).ok())
-                .unwrap_or(fallback)
+        let get = |key: &str, fallback: usize| -> Result<usize, String> {
+            let Some(value) = object.get(key) else {
+                return Ok(fallback);
+            };
+            let number = value.as_u64().ok_or_else(|| {
+                format!("invalid budget.json: {key} must be a non-negative integer")
+            })?;
+            usize::try_from(number).map_err(|_| format!("invalid budget.json: {key} is too large"))
         };
         Budget {
-            stl_triangles: get("stl_triangles", defaults.stl_triangles),
-            csg_nesting_depth: get("csg_nesting_depth", defaults.csg_nesting_depth),
-            boolean_operations: get("boolean_operations", defaults.boolean_operations),
-            parts: get("parts", defaults.parts),
-            motion_samples: get("motion_samples", defaults.motion_samples),
-            json_nesting_depth: get("json_nesting_depth", defaults.json_nesting_depth),
+            stl_triangles: get("stl_triangles", defaults.stl_triangles)?,
+            csg_nesting_depth: get("csg_nesting_depth", defaults.csg_nesting_depth)?,
+            boolean_operations: get("boolean_operations", defaults.boolean_operations)?,
+            parts: get("parts", defaults.parts)?,
+            motion_samples: get("motion_samples", defaults.motion_samples)?,
+            json_nesting_depth: get("json_nesting_depth", defaults.json_nesting_depth)?,
         }
     } else {
         Budget::default()
