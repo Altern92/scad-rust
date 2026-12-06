@@ -1,0 +1,16 @@
+case_id	project	param	seeded_bad_value	expected_class
+peg_fix	projects/peg_hole	fit_gap	0.20	fixable
+peg_protected	projects/peg_hole	fit_gap	0.20	not_repairable_protected
+peg_no_range	projects/peg_hole	fit_gap	0.20	not_repairable_no_range
+peg_breaks_check	projects/peg_hole	fit_gap	0.20	fix_breaks_other_check
+lid_fix	projects/lid_slot	lid_slot_gap	0.20	fixable
+lid_protected	projects/lid_slot	lid_slot_gap	0.20	not_repairable_protected
+lid_no_range	projects/lid_slot	lid_slot_gap	0.20	not_repairable_no_range
+lid_breaks_check	projects/lid_slot	lid_slot_gap	0.20	fix_breaks_other_check
+shaft_fix	projects/shaft_bore	printed_tolerance	0.20	fixable
+shaft_protected	projects/shaft_bore	printed_tolerance	0.20	not_repairable_protected
+shaft_no_range	projects/shaft_bore	printed_tolerance	0.20	not_repairable_no_range
+shaft_breaks_check	projects/shaft_bore	printed_tolerance	0.20	fix_breaks_other_check
+reference_plate_fit	projects/reference_plate	fit_gap	0.20	fixable
+reference_enclosure_fit	projects/reference_enclosure	fit_gap	0.20	fixable
+reference_gear_fit	projects/reference_gear	fit_gap	0.20	fixable

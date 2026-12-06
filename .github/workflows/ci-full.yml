@@ -111,6 +111,8 @@ jobs:
         run: xvfb-run -a bash bench/pipeline_bench.sh
       - name: Run reference projects
         run: xvfb-run -a bash bench/reference/run.sh
+      - name: Run seeded fit repair benchmark
+        run: xvfb-run -a sh bench/repair/run.sh
       # public-dataset subset (bench/external/README.md): ~3 MB fetched by hash, no secrets, < 1 min
       - name: Run external benchmark subset
         env:
