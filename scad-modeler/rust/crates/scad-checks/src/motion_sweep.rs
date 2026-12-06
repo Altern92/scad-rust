@@ -160,6 +160,33 @@ fn sweep_record(
     }
     record
 }
+
+fn add_motion_record_scope(
+    record: &mut Record,
+    continuous_pairs: usize,
+    sampled_pairs: usize,
+    unresolved: &[String],
+) {
+    if continuous_pairs > 0 && sampled_pairs == 0 {
+        record
+            .assumptions
+            .retain(|assumption| !assumption.contains("clash narrower than the sampling step"));
+        if unresolved.is_empty() {
+            record.assumptions.push(
+                "single-driver pair intervals certified by conservative advancement using measured mesh distances and a vertex-speed bound".into(),
+            );
+        } else {
+            record.assumptions.push(format!(
+                "continuous advancement left unresolved intervals: {}",
+                unresolved.join("; ")
+            ));
+        }
+    } else if continuous_pairs > 0 {
+        record.assumptions.push(format!(
+            "{sampled_pairs} pair(s) remain sampled, not continuous; their clashes can occur between samples"
+        ));
+    }
+}
 fn number(v: Option<&Value>, default: f64) -> f64 {
     v.and_then(Value::as_f64).unwrap_or(default)
 }
@@ -726,6 +753,145 @@ fn pair_measure(
     distance(&a.query, pose_a, &b.query, pose_b)
         .map(|d| (d, false, None))
         .map_err(|e| e.to_string())
+}
+
+const CA_MAX_ITERATIONS: usize = 64;
+const CA_MIN_RANGE_FRACTION: f64 = 1e-6;
+
+/// A pair is continuously bounded only when exactly one of its members has a
+/// single rigid driver. Other drivers in the motion do not affect this pair.
+fn pair_driver<'a>(pair: &Pair, resolved: &'a [(Value, usize)]) -> Option<(&'a Value, usize)> {
+    let drivers: Vec<_> = resolved
+        .iter()
+        .filter(|(_, ix)| *ix == pair.a || *ix == pair.b)
+        .collect();
+    if drivers.len() != 1 {
+        return None;
+    }
+    let (driver, ix) = drivers[0];
+    let kind = string(driver.get("type"), "revolute");
+    matches!(kind.as_str(), "revolute" | "prismatic").then_some((driver, *ix))
+}
+
+fn driver_speed_bound(driver: &Value, part: &Part) -> Option<f64> {
+    let axis = unit(vec3(driver.get("axis"), [0.0, 0.0, 1.0]))?;
+    let ratio = number(driver.get("ratio"), 1.0).abs();
+    let speed = if string(driver.get("type"), "revolute") == "prismatic" {
+        ratio * norm(axis)
+    } else {
+        let origin = motion_origin(driver.get("origin"));
+        let radius = part
+            .mesh
+            .vertices
+            .iter()
+            .map(|point| norm(cross(sub(*point, origin), axis)))
+            .fold(0.0, f64::max);
+        ratio.to_radians() * radius
+    };
+    speed.is_finite().then_some(speed)
+}
+
+/// Returns additional sample parameters for a pair. `None` means the interval
+/// could not be certified or reduced to a measured failure within the limits.
+fn advance_pair_interval(
+    pair: &Pair,
+    parts: &[Part],
+    driver: &Value,
+    moving: usize,
+    lo: f64,
+    hi: f64,
+    required: f64,
+) -> Result<Vec<f64>, String> {
+    let speed = driver_speed_bound(driver, &parts[moving])
+        .ok_or_else(|| "non-finite or invalid driver speed bound".to_owned())?;
+    if speed == 0.0 {
+        return Ok(Vec::new());
+    }
+    let range = hi - lo;
+    let minimum_step = range * CA_MIN_RANGE_FRACTION;
+    let mut t = lo;
+    let mut additions = Vec::new();
+    for _ in 0..CA_MAX_ITERATIONS {
+        let ta = driver_pose(driver, t)?;
+        let (pose_a, pose_b) = if moving == pair.a {
+            (&ta, &QueryPose::IDENTITY)
+        } else {
+            (&QueryPose::IDENTITY, &ta)
+        };
+        let (distance, hit, _) = pair_measure(&parts[pair.a], pose_a, &parts[pair.b], pose_b)?;
+        // `pair_measure` returns positive penetration depth for a hit. For the
+        // Lipschitz bound, restore signed distance and honor declared fit depth.
+        let signed_distance = if hit { -distance } else { distance };
+        // A declared contact only overrides the ordinary collision threshold
+        // when there is no positive clearance requirement for this pair.
+        let threshold = if required > 0.0 {
+            required
+        } else {
+            pair.allow.map_or(required, |allowed| -allowed)
+        };
+        if signed_distance <= threshold {
+            additions.push(t);
+            return Ok(additions);
+        }
+        let remaining = hi - t;
+        if signed_distance - speed * remaining > threshold {
+            return Ok(additions);
+        }
+        let advance = (signed_distance - threshold) / speed;
+        if !advance.is_finite() || advance <= minimum_step {
+            // Probe one minimum step before giving up. It may find a measured
+            // contact; if it does not, the interval remains INCONCLUSIVE.
+            let probe = (t + minimum_step).min(hi);
+            if probe > t {
+                let pose = driver_pose(driver, probe)?;
+                let (probe_a, probe_b) = if moving == pair.a {
+                    (&pose, &QueryPose::IDENTITY)
+                } else {
+                    (&QueryPose::IDENTITY, &pose)
+                };
+                let (probe_distance, probe_hit, _) =
+                    pair_measure(&parts[pair.a], probe_a, &parts[pair.b], probe_b)?;
+                let probe_signed = if probe_hit {
+                    -probe_distance
+                } else {
+                    probe_distance
+                };
+                if probe_signed <= threshold {
+                    additions.push(probe);
+                    return Ok(additions);
+                }
+            }
+            return Err(format!(
+                "{} <-> {} interval [{:.9}, {:.9}]",
+                base(&parts[pair.a].path),
+                base(&parts[pair.b].path),
+                lo,
+                hi
+            ));
+        }
+        let next = (t + advance).min(hi);
+        if next <= t {
+            return Err(format!(
+                "{} <-> {} interval [{:.9}, {:.9}]",
+                base(&parts[pair.a].path),
+                base(&parts[pair.b].path),
+                lo,
+                hi
+            ));
+        }
+        t = next;
+        additions.push(t);
+        if t >= hi {
+            return Ok(additions);
+        }
+    }
+    Err(format!(
+        "{} <-> {} interval [{:.9}, {:.9}]",
+        base(&parts[pair.a].path),
+        base(&parts[pair.b].path),
+        lo,
+        hi
+    ))
 }
 
 // P79 undercut warning. A bevel gear acts like its virtual (Tredgold) spur gear with z_v = z / cos(delta), delta the
@@ -1742,13 +1908,24 @@ fn run_one(
         results.sort_by(|a, b| a.0.total_cmp(&b.0));
         Ok(results)
     };
+    let has_continuous_pair = pairs.iter().any(|pair| {
+        pair_driver(pair, &resolved)
+            .is_some_and(|(driver, ix)| driver_speed_bound(driver, &parts[ix]).is_some())
+    });
     let mut results = None;
     if let Some(period) =
         periodicity(m).filter(|p| *p < hi - lo && !clearance_requires_full_range(m, &pairs))
     {
         let deviation: Option<f64> = resolved
             .iter()
-            .map(|(d, i)| symmetry(&parts[*i].mesh, d, period, SYMMETRY_TOL_MM))
+            .map(|(d, i)| {
+                let tolerance = if has_continuous_pair {
+                    1e-10
+                } else {
+                    SYMMETRY_TOL_MM
+                };
+                symmetry(&parts[*i].mesh, d, period, tolerance)
+            })
             .sum();
         if let Some(deviation) = deviation {
             let short = sweep(lo, lo + period)?;
@@ -1774,10 +1951,86 @@ fn run_one(
             lines.push(format!("  gear periodicity refused: a driven part does not repeat after {period:.3}deg -- full range swept"))
         }
     }
-    let results = match results {
+    let mut results = match results {
         Some(r) => r,
         None => sweep(lo, hi)?,
     };
+    let mut continuous_pairs = 0usize;
+    let mut unresolved_intervals = Vec::new();
+    let mut ccd_failures: Vec<(usize, f64)> = Vec::new();
+    let mut sampled_pairs = 0usize;
+    for (pair_index, pair) in pairs.iter().enumerate() {
+        // A measured failure already decides this pair; never let a later
+        // unresolved interval downgrade it to INCONCLUSIVE.
+        if results.iter().any(|result| result.3.contains(&pair_index)) {
+            continue;
+        }
+        let Some((driver, moving_part)) = pair_driver(pair, &resolved) else {
+            sampled_pairs += 1;
+            continue;
+        };
+        continuous_pairs += 1;
+        let interval_ends: Vec<_> = results.iter().map(|r| r.0).collect();
+        for bounds in interval_ends.windows(2) {
+            let extra = match advance_pair_interval(
+                pair,
+                parts,
+                driver,
+                moving_part,
+                bounds[0],
+                bounds[1],
+                pair.required,
+            ) {
+                Ok(extra) => extra,
+                Err(interval) => {
+                    unresolved_intervals.push(format!(
+                        "{interval} (iteration or minimum-step limit reached)"
+                    ));
+                    break;
+                }
+            };
+            for t in extra {
+                let (w, p, c, swallowed) = sample(t)?;
+                // Conservative advancement stops at the first time of contact (distance reaches the threshold), so a
+                // contact it reaches is the failure itself, even when the stopping sample only touches.
+                let kind = if c.contains(&pair_index)
+                    || (pair.allow.is_none() && p == Some(pair_index) && w <= pair.required)
+                {
+                    Some("collision found")
+                } else if pair.required > 0.0 && p == Some(pair_index) && w <= 0.0 {
+                    Some("clearance violation")
+                } else {
+                    None
+                };
+                if let Some(kind) = kind
+                    && !ccd_failures.iter().any(|(pi, _)| *pi == pair_index)
+                {
+                    lines.push(format!(
+                        "  FAIL  continuous {kind} for {} <-> {} in interval [{:.6}, {:.6}] at t={t:.6}",
+                        base(&parts[pair.a].path),
+                        base(&parts[pair.b].path),
+                        bounds[0],
+                        bounds[1]
+                    ));
+                    ccd_failures.push((pair_index, t));
+                }
+                results.push((t, w, p, c, swallowed));
+            }
+        }
+        results.sort_by(|a, b| a.0.total_cmp(&b.0));
+        results.dedup_by(|a, b| a.0.to_bits() == b.0.to_bits());
+    }
+    if continuous_pairs > 0 {
+        lines.push(format!("  continuous conservative advancement: {continuous_pairs} pair(s), {} measured positions", results.len()));
+    }
+    if sampled_pairs > 0 {
+        lines.push("  sampled, not continuous: coupled or unsupported motion paths".into());
+    }
+    for interval in &unresolved_intervals {
+        lines.push(format!(
+            "  INCONCLUSIVE: motion '{id}' conservative advancement: {interval}"
+        ));
+    }
     let Some(worst) = results.iter().min_by(|a, b| a.1.total_cmp(&b.1)) else {
         return Err(format!("ERROR: motion '{id}' produced no sweep samples").into());
     };
@@ -1793,7 +2046,14 @@ fn run_one(
         .collect();
     let violations: Vec<_> = results
         .iter()
-        .filter(|r| r.3.is_empty() && r.2.is_some_and(|pi| r.1 < pairs[pi].required - 1e-12))
+        .filter(|r| {
+            r.3.is_empty()
+                && r.2.is_some_and(|pi| {
+                    // Clearance equal to the requirement passes (>= contract); keep the old 1e-12 tolerance.
+                    r.1 < pairs[pi].required - 1e-12
+                        && (pairs[pi].allow.is_none() || pairs[pi].required > 0.0)
+                })
+        })
         .collect();
     let mut stop_fail = Vec::new();
     if let Some(s) = stops
@@ -1839,8 +2099,12 @@ fn run_one(
             py_float_repr(pair.declared_window.map_or(0.0, |window| window.1)),
         ));
     }
-    let ok =
-        clashes.is_empty() && violations.is_empty() && stop_fail.is_empty() && swallowed.is_empty();
+    let ok = clashes.is_empty()
+        && violations.is_empty()
+        && stop_fail.is_empty()
+        && swallowed.is_empty()
+        && unresolved_intervals.is_empty()
+        && ccd_failures.is_empty();
     for f in &stop_fail {
         lines.push(format!("  FAIL  {f}"))
     }
@@ -1855,7 +2119,17 @@ fn run_one(
     } else {
         json!((worst.1 * 10000.0).round() / 10000.0)
     };
-    let out = json!({"id":m.get("id"),"pass":ok,"samples":results.len(),"swept_deg":[lo,hi],"step_deg":step,"min_clearance_required_mm":motion_length(m.get("min_clearance_mm"),0.0),"worst":{"t_deg":(worst.0*10000.0).round()/10000.0,"clearance_mm":clearance,"pair":worst_pair,"interfering":worst.1<0.0},"clash_t_deg":clashes.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"violation_t_deg":violations.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"swallowed_contact_t_deg":swallowed.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"stop_failures":stop_fail});
+    let concrete_failure = !ccd_failures.is_empty()
+        || !clashes.is_empty()
+        || !violations.is_empty()
+        || !stop_fail.is_empty()
+        || !swallowed.is_empty();
+    let status = if !unresolved_intervals.is_empty() && !concrete_failure {
+        "INCONCLUSIVE"
+    } else {
+        "CHECKED"
+    };
+    let out = json!({"id":m.get("id"),"pass":ok,"status":status,"continuous_pairs":continuous_pairs,"sampled_pairs":sampled_pairs,"unresolved_intervals":unresolved_intervals,"samples":results.len(),"swept_deg":[lo,hi],"step_deg":step,"min_clearance_required_mm":motion_length(m.get("min_clearance_mm"),0.0),"worst":{"t_deg":(worst.0*10000.0).round()/10000.0,"clearance_mm":clearance,"pair":worst_pair,"interfering":worst.1<0.0},"clash_t_deg":clashes.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"violation_t_deg":violations.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"swallowed_contact_t_deg":swallowed.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"stop_failures":stop_fail});
     if ok {
         lines.push(format!(
             "  PASS  '{id}': {} positions, worst clearance {:.3} mm at t={:.2}deg ({})",
@@ -1867,7 +2141,7 @@ fn run_one(
                 .map(|p| p.join(" <-> "))
                 .unwrap_or_default()
         ))
-    } else {
+    } else if concrete_failure {
         lines.push(format!("  FAIL  '{id}': {} positions", results.len()));
         if !clashes.is_empty() {
             let first = clashes[0];
@@ -1896,6 +2170,11 @@ fn run_one(
             lines.push(format!("    clearance below {} mm at t = {}..{}deg ({} positions); tightest {:.3} mm at t={:.2}deg ({}), required >= {} mm",number(m.get("min_clearance_mm"),0.0),py_float_repr(start.0),py_float_repr(end.0),violations.len(),worst.1,worst.0,worst_pair.as_ref().map(|p| p.join(" <-> ")).unwrap_or_default(),worst.2.map_or(motion_length(m.get("min_clearance_mm"), 0.0), |pi| pairs[pi].required)));
         }
         lines.push("    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion".into())
+    } else {
+        lines.push(format!(
+            "  INCONCLUSIVE  '{id}': {} positions; continuous intervals remain unresolved",
+            results.len()
+        ));
     }
     Ok((out, worst.1))
 }
@@ -2073,13 +2352,17 @@ pub fn run(
     for m in &motions {
         match run_one(m, &parts, stls, &contacts, step_override, &mut lines) {
             Ok((out, clearance)) => {
-                failed |= out["pass"] == false;
-                let judged = if out["pass"] == true {
+                let is_inconclusive = out["status"] == "INCONCLUSIVE";
+                failed |= out["pass"] == false && !is_inconclusive;
+                unverified |= is_inconclusive;
+                let judged = if is_inconclusive {
+                    Judged::Inconclusive
+                } else if out["pass"] == true {
                     Judged::Pass
                 } else {
                     Judged::Fail
                 };
-                let record = sweep_record(
+                let mut record = sweep_record(
                     &string(m.get("id"), "motion"),
                     judged,
                     usize::try_from(out["samples"].as_u64().unwrap_or(0)).unwrap_or(0),
@@ -2091,6 +2374,21 @@ pub fn run(
                     out["min_clearance_required_mm"].as_f64().unwrap_or(0.0),
                     joints,
                     stls,
+                );
+                let continuous_pairs = out["continuous_pairs"].as_u64().unwrap_or(0);
+                let sampled_pairs = out["sampled_pairs"].as_u64().unwrap_or(0);
+                let unresolved: Vec<_> = out["unresolved_intervals"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                add_motion_record_scope(
+                    &mut record,
+                    usize::try_from(continuous_pairs).unwrap_or(usize::MAX),
+                    usize::try_from(sampled_pairs).unwrap_or(usize::MAX),
+                    &unresolved,
                 );
                 let _ = scad_core::record::push(&record, &mut records);
                 outs.push(out);

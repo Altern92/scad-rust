@@ -102,6 +102,58 @@ fn motion_sweep_records_are_sampled_and_traceable() {
 }
 
 #[test]
+fn motion_record_distinguishes_certified_and_unresolved_intervals() {
+    let make_record = || {
+        let mut record = Record::new(
+            "motion sweep test",
+            "motion-sweep",
+            env!("CARGO_PKG_VERSION"),
+            Judged::Inconclusive,
+            EvidenceClass::Sampled,
+        );
+        record.assumptions.push(
+            "a clash narrower than the sampling step can be missed between sampled poses".into(),
+        );
+        record
+    };
+
+    let mut certified = make_record();
+    add_motion_record_scope(&mut certified, 1, 0, &[]);
+    assert!(
+        certified
+            .assumptions
+            .iter()
+            .any(|a| a.contains("intervals certified"))
+    );
+    assert!(
+        !certified
+            .assumptions
+            .iter()
+            .any(|a| a.contains("clash narrower"))
+    );
+
+    let mut unresolved = make_record();
+    add_motion_record_scope(
+        &mut unresolved,
+        1,
+        0,
+        &["arm.stl <-> wall.stl interval [2.0, 3.0]".into()],
+    );
+    assert!(
+        unresolved
+            .assumptions
+            .iter()
+            .any(|a| a.contains("left unresolved intervals"))
+    );
+    assert!(
+        unresolved
+            .assumptions
+            .iter()
+            .any(|a| a.contains("[2.0, 3.0]"))
+    );
+}
+
+#[test]
 fn scalar_helpers_preserve_exact_arithmetic_and_float_spelling() {
     assert_eq!(cross([2.0, 3.0, 5.0], [7.0, 11.0, 13.0]), [-16.0, 9.0, 1.0]);
     assert_eq!(py_num(2.0), "2.0");
@@ -175,30 +227,6 @@ fn cube(min: [f64; 3], max: [f64; 3]) -> Mesh {
         [3, 0, 4],
         [3, 4, 7],
     ];
-    Mesh { vertices, faces }
-}
-
-fn vertical_cylinder(center_x: f64, radius: f64, height: f64) -> Mesh {
-    let segments = 48_u32;
-    let mut vertices = Vec::new();
-    for z in [0.0, height] {
-        for i in 0..segments {
-            let angle = f64::from(i) * std::f64::consts::TAU / f64::from(segments);
-            vertices.push([center_x + radius * angle.cos(), radius * angle.sin(), z]);
-        }
-    }
-    let bottom_center = u32::try_from(vertices.len()).expect("small fixed cylinder mesh");
-    vertices.push([center_x, 0.0, 0.0]);
-    let top_center = u32::try_from(vertices.len()).expect("small fixed cylinder mesh");
-    vertices.push([center_x, 0.0, height]);
-    let mut faces = Vec::new();
-    for i in 0..segments {
-        let next = (i + 1) % segments;
-        faces.push([i, next, i + segments]);
-        faces.push([next, next + segments, i + segments]);
-        faces.push([bottom_center, next, i]);
-        faces.push([top_center, i + segments, next + segments]);
-    }
     Mesh { vertices, faces }
 }
 
@@ -334,10 +362,123 @@ fn static_entry_resolves_exactly_when_stems_differ_only_in_case() {
 }
 
 #[test]
+fn containment_detects_full_cube_overlap_but_preserves_cavity_clearance() {
+    let cube_2mm = cube([4.0, 4.0, 4.0], [6.0, 6.0, 6.0]);
+    let solid = cube([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    let part_a = prepared_part("a.stl", cube_2mm.clone());
+    let part_b = prepared_part("b.stl", solid);
+    let (depth, collides, volume) =
+        pair_measure(&part_a, &QueryPose::IDENTITY, &part_b, &QueryPose::IDENTITY)
+            .expect("Manifold containment");
+    assert!(collides);
+    assert!(depth > 0.0, "depth={depth}");
+    assert!(volume.is_some_and(|volume| volume > 0.0));
+    let shell = hollow_box([0.0; 3], [10.0; 3], [2.0; 3], [8.0; 3]);
+    let shell = prepared_part("shell.stl", shell);
+    let (clearance, collides, volume) =
+        pair_measure(&part_a, &QueryPose::IDENTITY, &shell, &QueryPose::IDENTITY)
+            .expect("Manifold cavity query");
+    assert!(!collides, "cube sits entirely in the hollow cavity");
+    assert_eq!(volume, None);
+    assert!((clearance - 2.0).abs() < 1e-6, "clearance={clearance}");
+    assert!(
+        bevel_undercut_warnings(["p", "w"], 8.0, 40.0, 90.0, 20.0)
+            .iter()
+            .any(|w| w.contains("virtual teeth"))
+    );
+    assert!(bevel_undercut_warnings(["p", "w"], 24.0, 24.0, 90.0, 20.0).is_empty());
+}
+
+#[test]
+fn pair_measure_uses_the_supplied_pose_for_queries_bounds_and_manifold() {
+    let moving = prepared_part("moving.stl", cube([0.0; 3], [1.0; 3]));
+    let fixed = prepared_part("fixed.stl", cube([1.5, 0.0, 0.0], [2.5, 1.0, 1.0]));
+    let (identity_distance, identity_hit, _) =
+        pair_measure(&moving, &QueryPose::IDENTITY, &fixed, &QueryPose::IDENTITY).unwrap();
+    assert!(!identity_hit);
+    assert!((identity_distance - 0.5).abs() < 1e-8);
+
+    let moved = QueryPose::translation(0.75, 0.0, 0.0);
+    let (_, moved_hit, volume) =
+        pair_measure(&moving, &moved, &fixed, &QueryPose::IDENTITY).unwrap();
+    assert!(moved_hit, "the translated part overlaps the fixed part");
+    assert!(volume.is_some_and(|volume| volume > 0.0));
+}
+
+fn rotating_pin_run(block_min_y: f64) -> Outcome {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-motion-swallowed-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let pin = dir.join("pin.stl");
+    let block = dir.join("block.stl");
+    let joints = dir.join("joints.json");
+    scad_mesh::write_stl(
+        &mut fs::File::create(&pin).unwrap(),
+        &cube([1.15, -0.05, -0.5], [1.25, 0.05, 0.5]),
+    )
+    .unwrap();
+    scad_mesh::write_stl(
+        &mut fs::File::create(&block).unwrap(),
+        &cube([-1.0, block_min_y, -1.0], [1.0, block_min_y + 2.0, 1.0]),
+    )
+    .unwrap();
+    fs::write(
+        &joints,
+        r#"{"static":["block"],"contacts":[{"pair":["pin","block"],"joint_type":"press_fit","expected_interference_mm":[0.0,0.15],"derivation":"test contact"}],"motion":[{"id":"pin-rotation","range_deg":[0,90],"step_deg":90,"drivers":[{"part":"pin","type":"revolute","axis":[0,0,1],"origin":[0,0,0]}]}]}"#,
+    )
+    .unwrap();
+    let outcome = run(&joints, &[pin, block], None, None);
+    let _ = fs::remove_dir_all(&dir);
+    outcome
+}
+
+#[test]
+fn declared_press_fit_fails_when_rotating_pin_is_swallowed_at_a_sample() {
+    let outcome = rotating_pin_run(0.2);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(text.contains("IMPLAUSIBLE DECLARED OVERLAP"), "{text}");
+    assert!(text.contains("t=90.00deg"), "{text}");
+}
+
+#[test]
+fn declared_press_fit_with_surface_interference_passes_motion_sweep() {
+    let outcome = rotating_pin_run(1.24);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+}
+
+fn vertical_cylinder(center_x: f64, radius: f64, height: f64) -> Mesh {
+    let segments = 48_u32;
+    let mut vertices = Vec::new();
+    for z in [0.0, height] {
+        for i in 0..segments {
+            let angle = f64::from(i) * std::f64::consts::TAU / f64::from(segments);
+            vertices.push([center_x + radius * angle.cos(), radius * angle.sin(), z]);
+        }
+    }
+    let bottom_center = u32::try_from(vertices.len()).expect("small fixed cylinder mesh");
+    vertices.push([center_x, 0.0, 0.0]);
+    let top_center = u32::try_from(vertices.len()).expect("small fixed cylinder mesh");
+    vertices.push([center_x, 0.0, height]);
+    let mut faces = Vec::new();
+    for i in 0..segments {
+        let next = (i + 1) % segments;
+        faces.push([i, next, i + segments]);
+        faces.push([next, next + segments, i + segments]);
+        faces.push([bottom_center, next, i]);
+        faces.push([top_center, i + segments, next + segments]);
+    }
+    Mesh { vertices, faces }
+}
+#[test]
 fn ccd_miss_table_matches_current_motion_sweep() {
     let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../bench/ccd/miss_cases.tsv");
     let text = fs::read_to_string(&table).unwrap();
     let mut misses = 0;
+    let mut unresolved = Vec::new();
     for (line_no, row) in text.lines().enumerate().skip(1) {
         let fields: Vec<_> = row.split('\t').collect();
         assert_eq!(fields.len(), 10, "row {}", line_no + 1);
@@ -415,10 +556,14 @@ fn ccd_miss_table_matches_current_motion_sweep() {
         assert_eq!(fields[9] == "true", !detected);
         if !detected {
             misses += 1;
+            unresolved.push(format!("{}: {outcome:?}", fields[0]));
         }
         let _ = fs::remove_dir_all(dir);
     }
-    assert!(misses > 0, "table must retain a known miss");
+    assert_eq!(
+        misses, 0,
+        "all previously missed contacts must now be detected: {unresolved:?}"
+    );
 }
 
 #[test]
@@ -538,92 +683,160 @@ fn generate_ccd_miss_table_from_motion_sweep_runs() {
 }
 
 #[test]
-fn containment_detects_full_cube_overlap_but_preserves_cavity_clearance() {
-    let cube_2mm = cube([4.0, 4.0, 4.0], [6.0, 6.0, 6.0]);
-    let solid = cube([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
-    let part_a = prepared_part("a.stl", cube_2mm.clone());
-    let part_b = prepared_part("b.stl", solid);
-    let (depth, collides, volume) =
-        pair_measure(&part_a, &QueryPose::IDENTITY, &part_b, &QueryPose::IDENTITY)
-            .expect("Manifold containment");
-    assert!(collides);
-    assert!(depth > 0.0, "depth={depth}");
-    assert!(volume.is_some_and(|volume| volume > 0.0));
-    let shell = hollow_box([0.0; 3], [10.0; 3], [2.0; 3], [8.0; 3]);
-    let shell = prepared_part("shell.stl", shell);
-    let (clearance, collides, volume) =
-        pair_measure(&part_a, &QueryPose::IDENTITY, &shell, &QueryPose::IDENTITY)
-            .expect("Manifold cavity query");
-    assert!(!collides, "cube sits entirely in the hollow cavity");
-    assert_eq!(volume, None);
-    assert!((clearance - 2.0).abs() < 1e-6, "clearance={clearance}");
-    assert!(
-        bevel_undercut_warnings(["p", "w"], 8.0, 40.0, 90.0, 20.0)
-            .iter()
-            .any(|w| w.contains("virtual teeth"))
-    );
-    assert!(bevel_undercut_warnings(["p", "w"], 24.0, 24.0, 90.0, 20.0).is_empty());
-}
-
-#[test]
-fn pair_measure_uses_the_supplied_pose_for_queries_bounds_and_manifold() {
-    let moving = prepared_part("moving.stl", cube([0.0; 3], [1.0; 3]));
-    let fixed = prepared_part("fixed.stl", cube([1.5, 0.0, 0.0], [2.5, 1.0, 1.0]));
-    let (identity_distance, identity_hit, _) =
-        pair_measure(&moving, &QueryPose::IDENTITY, &fixed, &QueryPose::IDENTITY).unwrap();
-    assert!(!identity_hit);
-    assert!((identity_distance - 0.5).abs() < 1e-8);
-
-    let moved = QueryPose::translation(0.75, 0.0, 0.0);
-    let (_, moved_hit, volume) =
-        pair_measure(&moving, &moved, &fixed, &QueryPose::IDENTITY).unwrap();
-    assert!(moved_hit, "the translated part overlaps the fixed part");
-    assert!(volume.is_some_and(|volume| volume > 0.0));
-}
-
-fn rotating_pin_run(block_min_y: f64) -> Outcome {
-    let dir = std::env::temp_dir().join(format!(
-        "scad-motion-swallowed-{}",
-        scad_core::unique_suffix()
-    ));
+fn coarse_linear_sweep_detects_contact_between_end_samples() {
+    let dir =
+        std::env::temp_dir().join(format!("scad-motion-linear-{}", scad_core::unique_suffix()));
     fs::create_dir_all(&dir).unwrap();
-    let pin = dir.join("pin.stl");
-    let block = dir.join("block.stl");
+    let moving = dir.join("moving.stl");
+    let fixed = dir.join("fixed.stl");
     let joints = dir.join("joints.json");
+    // The overlap lasts 0.004 parameter units around t=2.13. The existing
+    // 0.2-unit refinement grid misses it; conservative advancement must find it.
     scad_mesh::write_stl(
-        &mut fs::File::create(&pin).unwrap(),
-        &cube([1.15, -0.05, -0.5], [1.25, 0.05, 0.5]),
+        &mut fs::File::create(&moving).unwrap(),
+        &cube([-2.131, -0.001, -0.001], [-2.129, 0.001, 0.001]),
     )
     .unwrap();
     scad_mesh::write_stl(
-        &mut fs::File::create(&block).unwrap(),
-        &cube([-1.0, block_min_y, -1.0], [1.0, block_min_y + 2.0, 1.0]),
+        &mut fs::File::create(&fixed).unwrap(),
+        &cube([-0.001; 3], [0.001; 3]),
+    )
+    .unwrap();
+    fs::write(&joints, r#"{"static":["fixed"],"motion":[{"id":"linear","range_deg":[0,4],"step_deg":4,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0]}]}]}"#).unwrap();
+
+    let outcome = run(&joints, &[moving, fixed], None, None);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(text.contains("continuous collision found"), "{text}");
+    assert!(text.contains("interval ["), "{text}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn r200_narrow_rotational_contact_is_found_between_samples() {
+    let dir = std::env::temp_dir().join(format!("scad-motion-r200-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&dir).unwrap();
+    let moving = dir.join("moving.stl");
+    let fixed = dir.join("fixed.stl");
+    let joints = dir.join("joints.json");
+    scad_mesh::write_stl(
+        &mut fs::File::create(&moving).unwrap(),
+        &cube([199.9, -0.1, -0.1], [200.1, 0.1, 0.1]),
+    )
+    .unwrap();
+    let angle = 2.13_f64.to_radians();
+    let center = [200.0 * angle.cos(), 200.0 * angle.sin(), 0.0];
+    scad_mesh::write_stl(
+        &mut fs::File::create(&fixed).unwrap(),
+        &cube(
+            [center[0] - 0.1, center[1] - 0.1, -0.1],
+            [center[0] + 0.1, center[1] + 0.1, 0.1],
+        ),
+    )
+    .unwrap();
+    fs::write(&joints, r#"{"static":["fixed"],"motion":[{"id":"r200","range_deg":[0,4],"step_deg":4,"drivers":[{"part":"moving","type":"revolute","axis":[0,0,1]}]}]}"#).unwrap();
+
+    let outcome = run(&joints, &[moving, fixed], None, None);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(text.contains("continuous collision found"), "{text}");
+    assert!(text.contains("interval ["), "{text}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn close_linear_pass_is_certified_without_inventing_contact() {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-motion-close-pass-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let moving = dir.join("moving.stl");
+    let fixed = dir.join("fixed.stl");
+    let joints = dir.join("joints.json");
+    scad_mesh::write_stl(
+        &mut fs::File::create(&moving).unwrap(),
+        &cube([-0.002, -0.001, -0.001], [0.0, 0.001, 0.001]),
+    )
+    .unwrap();
+    scad_mesh::write_stl(
+        &mut fs::File::create(&fixed).unwrap(),
+        &cube([0.0002, -0.001, -0.001], [0.0022, 0.001, 0.001]),
+    )
+    .unwrap();
+    fs::write(&joints, r#"{"static":["fixed"],"motion":[{"id":"close-pass","range_deg":[0,4],"step_deg":4,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":0.00001}]}]}"#).unwrap();
+
+    let outcome = run(&joints, &[moving, fixed], None, None);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(
+        text.contains("continuous conservative advancement"),
+        "{text}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn unresolved_near_contact_interval_is_inconclusive() {
+    let moving = prepared_part("moving.stl", cube([0.0; 3], [1.0; 3]));
+    let fixed = prepared_part("fixed.stl", cube([-1.0001, 0.0, 0.0], [-0.0001, 1.0, 1.0]));
+    let parts = [moving, fixed];
+    let pair = Pair {
+        a: 0,
+        b: 1,
+        allow: None,
+        required: 0.0,
+        declared_joint_type: None,
+        declared_window: None,
+    };
+    let driver = json!({"part":"moving","type":"prismatic","axis":[1,0,0]});
+
+    let error = advance_pair_interval(&pair, &parts, &driver, 0, 0.0, 1000.0, 0.0)
+        .expect_err("a minimum-step probe moving away cannot certify the interval");
+    assert!(error.contains("moving.stl <-> fixed.stl interval [0.000000000, 1000.000000000]"));
+}
+
+#[test]
+fn declared_contact_keeps_motion_clearance_unless_it_overrides_it() {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-motion-contact-clearance-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let moving = dir.join("moving.stl");
+    let fixed = dir.join("fixed.stl");
+    let joints = dir.join("joints.json");
+    scad_mesh::write_stl(
+        &mut fs::File::create(&moving).unwrap(),
+        &cube([-0.002, -0.001, -0.001], [0.0, 0.001, 0.001]),
+    )
+    .unwrap();
+    scad_mesh::write_stl(
+        &mut fs::File::create(&fixed).unwrap(),
+        &cube([0.0, -0.001, -0.001], [0.002, 0.001, 0.001]),
     )
     .unwrap();
     fs::write(
         &joints,
-        r#"{"static":["block"],"contacts":[{"pair":["pin","block"],"joint_type":"press_fit","expected_interference_mm":[0.0,0.15],"derivation":"test contact"}],"motion":[{"id":"pin-rotation","range_deg":[0,90],"step_deg":90,"drivers":[{"part":"pin","type":"revolute","axis":[0,0,1],"origin":[0,0,0]}]}]}"#,
+        r#"{"static":["fixed"],"contacts":[{"pair":["moving","fixed"],"joint_type":"hinge","expected_interference_mm":[0,0.1]}],"motion":[{"id":"contact-clearance","range_deg":[0,2],"step_deg":2,"min_clearance_mm":0.3,"drivers":[{"part":"moving","type":"revolute","axis":[0,0,1]}]}]}"#,
     )
     .unwrap();
-    let outcome = run(&joints, &[pin, block], None, None);
-    let _ = fs::remove_dir_all(&dir);
-    outcome
-}
 
-#[test]
-fn declared_press_fit_fails_when_rotating_pin_is_swallowed_at_a_sample() {
-    let outcome = rotating_pin_run(0.2);
-    let text = format!("{outcome:?}");
-    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
-    assert!(text.contains("IMPLAUSIBLE DECLARED OVERLAP"), "{text}");
-    assert!(text.contains("t=90.00deg"), "{text}");
-}
+    let outcome = run(&joints, &[moving.clone(), fixed.clone()], None, None);
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
 
-#[test]
-fn declared_press_fit_with_surface_interference_passes_motion_sweep() {
-    let outcome = rotating_pin_run(1.24);
-    let text = format!("{outcome:?}");
-    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    let joints_text = fs::read_to_string(&joints).unwrap();
+    fs::write(
+        &joints,
+        joints_text.replace(
+            "expected_interference_mm\":[0,0.1]",
+            "expected_interference_mm\":[0,0.1],\"min_clearance_mm\":0",
+        ),
+    )
+    .unwrap();
+    let outcome = run(&joints, &[moving, fixed], None, None);
+    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -675,6 +888,16 @@ fn gear_period_requires_agreeing_tooth_pitch() {
     assert_eq!(periodicity(&same), Some(18.0));
     let mismatch = json!({"drivers":[{"type":"revolute","teeth":20,"ratio":1.0},{"type":"revolute","teeth":40,"ratio":-1.0}]});
     assert_eq!(periodicity(&mismatch), None);
+}
+
+#[test]
+fn continuous_period_shortcut_requires_mesh_symmetry_to_numerical_precision() {
+    let driver = json!({"type":"revolute","axis":[0,0,1],"origin":[0,0,0]});
+    let symmetric = cube([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]);
+    assert!(symmetry(&symmetric, &driver, 90.0, 1e-10).is_some());
+
+    let asymmetric = cube([-1.0, -0.9, -1.0], [1.0, 0.9, 1.0]);
+    assert!(symmetry(&asymmetric, &driver, 90.0, 1e-10).is_none());
 }
 
 #[test]
