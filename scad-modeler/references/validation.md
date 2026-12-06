@@ -525,16 +525,24 @@ or by running the checker once, not from memory.
 ## Assembly behaviour (`scad-check check-behavior`, P23, added 2026-11-18)
 
 Behavior checks attach Validation Record v2 entries for each judged gate (`holds`, `moves`,
-`stands`, and `kinematics`). Records carry the checker version, sampled evidence class, sampled
-finding measurement and interval, the behavior declaration as requirement source, and input
-geometry paths with SHA-256 digests. A missing geometry digest makes the record inconclusive.
+`stands`, and `kinematics`). Each record carries the checker package version, `SAMPLED` evidence
+class, the measured finding count and interval, `at_most` sense, the behavior declaration path and
+SHA-256 as its requirement source, the `scad-mesh behavior pose sampling` solver, and each STL
+rendered and loaded for the behavior measurement, preserved under `build/behavior/evidence/` with
+its SHA-256 digest. This also covers direct `check-behavior` runs without pre-positioned STL files.
+`record::push` serializes records into the check's
+`{"records":[...]}` outcome. A missing geometry digest makes a PASS record INCONCLUSIVE while a
+FAIL remains FAIL. `resolve.limit_source` names the `behavior.json` file that supplied the gate
+declarations; a PASS with no readable requirement source is INCONCLUSIVE.
 
 Each record uses the gate name as its ID and `behavior` as its check. `measured.value` is the
 computed number of distinct failing findings for that gate (zero for PASS), `unit` is `failing
-sampled findings`, and `limit` is zero with `sense: at_most`. `uncertainty` contains the observed
-count interval across the finite pose set and is marked `empirical`; this describes the sampled
+sampled findings`, and `limit` is zero with `sense: at_most` (the gate accepts zero failing
+findings). This computed finding count is not a physical clearance or angle. `uncertainty` contains the observed count interval across the finite pose set and is
+marked `empirical`, with its basis stating the sampled pose count. This describes only the sampled
 poses and does not claim a proven bound between them. The current `behavior.json` pose grid lists
-explicit values rather than a sampling step, so no continuous-motion step bound is inferred.
+explicit values rather than a uniform sampling step, so no continuous-motion step bound is
+inferred; refine the pose grid to investigate behavior between its declared poses.
 `derived_from.geometry` lists every positioned input STL path and SHA-256, while
 `derived_from.requirement_source` identifies `behavior.json`. A PASS whose geometry hash is missing
 is emitted as INCONCLUSIVE with the missing digest retained as null; a FAIL remains FAIL even when

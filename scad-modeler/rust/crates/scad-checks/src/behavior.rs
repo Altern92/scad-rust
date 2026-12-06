@@ -19,6 +19,7 @@ use std::{
     process::Command,
     rc::Rc,
     sync::LazyLock,
+    sync::{Arc, Mutex},
 };
 
 pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
@@ -67,14 +68,25 @@ fn sampled_gate_record(
         limit,
         sense: Sense::AtMost,
     });
+    let limit_source = record
+        .derived_from
+        .requirement_source
+        .as_ref()
+        .map(|source| source.name.clone());
+    record.resolve = json!({
+        "limit_source": limit_source,
+        "reason": "the gate passes when the computed failing-finding count is at most zero"
+    });
     if record.verdict == Judged::Inconclusive {
         record.resolve = json!({
             "reason": "sample interval straddles the declared limit",
+            "limit_source": limit_source,
             "hint": "use a finer pose step or move the measured value farther inside the declared limit, then rerun validate"
         });
     }
     if record.verdict == Judged::Pass
-        && (record.derived_from.geometry.is_empty()
+        && (record.derived_from.requirement_source.is_none()
+            || record.derived_from.geometry.is_empty()
             || record
                 .derived_from
                 .geometry
@@ -82,7 +94,7 @@ fn sampled_gate_record(
                 .any(|geometry| geometry.sha256.as_deref().is_none_or(str::is_empty)))
     {
         record.verdict = Judged::Inconclusive;
-        record.resolve = json!({"reason": "input STL sha256 unavailable", "hint": "restore readable positioned geometry and rerun validate"});
+        record.resolve = json!({"reason": "input source or STL sha256 unavailable", "limit_source": limit_source, "hint": "restore readable behavior.json and positioned geometry, then rerun validate"});
     }
     record
 }
@@ -412,6 +424,7 @@ struct Renderer {
     extra: Vec<(String, String)>,
     cache: PathBuf,
     run_cache: PathBuf,
+    measured_geometry: Arc<Mutex<BTreeMap<PathBuf, Geometry>>>,
 }
 // Each parallel render worker owns a run directory that its Drop removes, so names must never repeat.
 fn run_dir_name() -> String {
@@ -439,7 +452,46 @@ impl Renderer {
             extra,
             cache,
             run_cache,
+            measured_geometry: Arc::new(Mutex::new(BTreeMap::new())),
         })
+    }
+
+    fn geometry_evidence(&self) -> Vec<Geometry> {
+        self.measured_geometry
+            .lock()
+            .map(|geometry| geometry.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn preserve_measured_stl(&self, source: &Path) {
+        let Ok(bytes) = fs::read(source) else {
+            return;
+        };
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let evidence_dir = self.project.join("build/behavior/evidence");
+        if fs::create_dir_all(&evidence_dir).is_err() {
+            return;
+        }
+        let destination = evidence_dir.join(format!("{digest}.stl"));
+        let destination_matches = fs::read(&destination)
+            .ok()
+            .is_some_and(|stored| format!("{:x}", Sha256::digest(stored)) == digest);
+        if !destination_matches && fs::write(&destination, bytes).is_err() {
+            return;
+        }
+        let path = destination
+            .strip_prefix(&self.project)
+            .unwrap_or(&destination)
+            .display()
+            .to_string();
+        let geometry = Geometry {
+            path,
+            sha256: Some(digest),
+            repaired: false,
+        };
+        if let Ok(mut measured) = self.measured_geometry.lock() {
+            measured.insert(destination, geometry);
+        }
     }
     fn resolve_library(&self, parent: &Path, rel: &str) -> Option<PathBuf> {
         let local = parent.join(rel);
@@ -614,10 +666,11 @@ impl Renderer {
                 fs::read_to_string(echo_path).unwrap_or_default(),
             ));
         }
-        let mesh = load(target).map_err(|e| e.to_string())?;
+        let mesh = load(&target).map_err(|e| e.to_string())?;
         if mesh.faces.is_empty() {
             return Err(format!("empty render: {}", file.display()));
         }
+        self.preserve_measured_stl(&target);
         Ok((mesh, String::new()))
     }
 }
@@ -751,8 +804,10 @@ fn render_pose_bodies(
                 let project = renderer.project.clone();
                 let scad = renderer.scad.clone();
                 let extra = renderer.extra.clone();
+                let measured_geometry = renderer.measured_geometry.clone();
                 scope.spawn(move || {
                     let mut worker = Renderer::new(&project, scad, extra)?;
+                    worker.measured_geometry = measured_geometry;
                     Ok::<_, String>(
                         batch
                             .into_iter()
@@ -1505,6 +1560,7 @@ fn run_inner(
                     let result = instance
                         .ok_or_else(|| format!("no positioned STL for body {name} (part {part})"))
                         .and_then(|instance| {
+                            renderer.preserve_measured_stl(&instance.stl);
                             scad_mesh::load(&instance.stl)
                                 .map_err(|error| format!("{}: {error}", instance.stl.display()))
                         });
@@ -2363,15 +2419,7 @@ fn run_inner(
                 .to_string(),
             sha256: Some(format!("{:x}", Sha256::digest(bytes))),
         });
-        let geometry = model
-            .instances
-            .iter()
-            .map(|instance| Geometry {
-                path: instance.stl.display().to_string(),
-                sha256: crate::validate::hash(&instance.stl),
-                repaired: false,
-            })
-            .collect();
+        let geometry = renderer.geometry_evidence();
         let interval = Interval {
             lo: count,
             hi: count,
@@ -2395,7 +2443,7 @@ fn run_inner(
                 "the sampled interval straddles the declared limit"
             };
             untraceable.push(format!(
-                "INCONCLUSIVE: behavior: gate {gate}: {reason}; restore readable positioned geometry or refine the sample, then rerun validate"
+                "INCONCLUSIVE: behavior: gate {gate}: {reason}; restore readable behavior source and measured STL evidence, or refine the sample, then rerun validate"
             ));
         }
         if let Err(message) = scad_core::record::push(&record, &mut records) {
@@ -2485,7 +2533,7 @@ mod behavior_declaration_tests {
             lo,
             hi,
             bound: Bound::Empirical,
-            basis: "finite behavior pose sample".into(),
+            basis: "observed over 1 sampled poses".into(),
         }
     }
 
@@ -2517,13 +2565,28 @@ mod behavior_declaration_tests {
         );
         assert_eq!(record.verdict, Judged::Pass);
         assert_eq!(record.evidence_class, EvidenceClass::Sampled);
-        let value = record.to_value().unwrap();
+        assert_eq!(record.checker_version, env!("CARGO_PKG_VERSION"));
+        let mut records = Vec::new();
+        assert_eq!(scad_core::record::push(&record, &mut records), Ok(()));
+        let value = &records[0];
+        assert_eq!(value["evidence_class"], "SAMPLED");
         assert_eq!(value["measured"]["value"], 0.0);
         assert_eq!(value["measured"]["limit"], 0.0);
+        assert_eq!(value["measured"]["sense"], "at_most");
+        assert_eq!(value["measured"]["uncertainty"]["bound"], "empirical");
+        assert_eq!(
+            value["measured"]["uncertainty"]["basis"],
+            "observed over 1 sampled poses"
+        );
+        assert_eq!(
+            value["derived_from"]["solver"],
+            "scad-mesh behavior pose sampling"
+        );
         assert_eq!(
             value["derived_from"]["requirement_source"]["name"],
             "behavior.json"
         );
+        assert_eq!(value["resolve"]["limit_source"], "behavior.json");
         assert_eq!(
             value["derived_from"]["geometry"][0]["sha256"]
                 .as_str()
@@ -2596,6 +2659,21 @@ mod behavior_declaration_tests {
         let value = record.to_value().unwrap();
         assert_eq!(value["verdict"], "INCONCLUSIVE");
         assert!(value["derived_from"]["geometry"][0]["sha256"].is_null());
+    }
+
+    #[test]
+    fn behavior_sample_pass_without_requirement_source_is_inconclusive() {
+        let record = sampled_gate_record(
+            "holds",
+            0.0,
+            "failing sampled findings",
+            sample_interval(0.0, 0.0),
+            0.0,
+            hashed_geometry(),
+            None,
+        );
+        assert_eq!(record.verdict, Judged::Inconclusive);
+        assert!(record.to_value().unwrap()["resolve"]["limit_source"].is_null());
     }
 
     #[test]

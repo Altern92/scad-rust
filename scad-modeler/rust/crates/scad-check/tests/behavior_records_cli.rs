@@ -108,7 +108,7 @@ fn record_for<'a>(result: &'a Value, gate: &str) -> &'a Value {
 #[test]
 fn passing_judged_behavior_gates_emit_sampled_records_with_mesh_hashes() {
     let project = Project::new("pass");
-    let stl = project.write_cube("a", 0.0);
+    project.write_cube("a", 0.0);
     project.behavior(r#"{"bodies":{"a":{"render":[{"PART":"a"}]}},"joints":[]}"#);
 
     let (output, result) = project.run();
@@ -128,10 +128,17 @@ fn passing_judged_behavior_gates_emit_sampled_records_with_mesh_hashes() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|geometry| geometry["path"] == stl.display().to_string()
-                    && geometry["sha256"]
-                        .as_str()
-                        .is_some_and(|hash| hash.len() == 64))
+                .any(|geometry| {
+                    let Some(path) = geometry["path"].as_str() else {
+                        return false;
+                    };
+                    let evidence = project.0.join(path);
+                    path.starts_with("build/behavior/evidence/")
+                        && evidence.is_file()
+                        && geometry["sha256"]
+                            .as_str()
+                            .is_some_and(|hash| hash.len() == 64)
+                })
         );
     }
     assert_eq!(result["records"].as_array().unwrap().len(), 2);
