@@ -1231,6 +1231,52 @@ impl Validation<'_> {
             }
         }
         self.attach_records(rendered_artifacts.as_ref());
+        // A conservative per-check dependency set: every announced check is tied to all
+        // project sources/declarations and rendered meshes observed by this validate run.
+        // This intentionally over-approximates dependencies so the plan cannot miss changes.
+        let mut inputs = Map::new();
+        let mut all_inputs = record["sources"].as_object().cloned().unwrap_or_default();
+        if let Some(declarations) = record["declarations"].as_object() {
+            all_inputs.extend(declarations.clone());
+        }
+        if let Some(artifacts) = rendered_artifacts.as_ref() {
+            all_inputs.extend(artifacts.clone());
+        }
+        for name in [
+            "libs.lock",
+            "joints.json",
+            "limits.lock",
+            "attachments.json",
+            "behavior.json",
+            "loads.json",
+        ] {
+            let path = self.project.join(name);
+            if let Some(digest) = hash(&path) {
+                all_inputs.insert(name.into(), Value::String(digest));
+            }
+        }
+        if let Ok(entries) = fs::read_dir(&self.build) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|ext| ext == "stl")
+                    && let (Some(digest), Ok(relative)) =
+                        (hash(&path), path.strip_prefix(self.project))
+                {
+                    all_inputs.insert(
+                        relative.to_string_lossy().replace('\\', "/"),
+                        Value::String(digest),
+                    );
+                }
+            }
+        }
+        for (check, _, _) in &self.announced {
+            inputs.insert(check.clone(), Value::Object(all_inputs.clone()));
+        }
+        if let Some(json) = self.output.json.as_mut() {
+            json["inputs"] = Value::Object(inputs);
+            json["scad_check_version"] = json!(env!("CARGO_PKG_VERSION"));
+            json["openscad_version"] = json!(self.openscad_version);
+        }
         let [skip, pass, advisory, inconclusive, fail] = self.coverage;
         self.output.lines.push(format!("COVERAGE: {pass} passed, {fail} failed, {skip} not-applicable, {inconclusive} inconclusive, {advisory} advisory ({} checks reported{suffix}).", pass + fail + skip + inconclusive + advisory));
         self.output.lines.push(format!(
