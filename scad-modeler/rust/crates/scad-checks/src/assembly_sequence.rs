@@ -400,7 +400,14 @@ impl Search<'_> {
                 };
                 let mut blockers = Vec::new();
                 let mut direction_unknown = false;
+                // Same rule as removal: a declared press fit along this path is not a blocker.
+                let pressed = self
+                    .exceptions
+                    .declared(part, self.directions[matrix_direction]);
                 for obstacle in prior {
+                    if pressed.contains(obstacle.to_lowercase().as_str()) {
+                        continue;
+                    }
                     match self
                         .matrix
                         .get(&(part.clone(), obstacle.clone(), matrix_direction))
@@ -1287,6 +1294,30 @@ mod formula_registry_tests {
                 .iter()
                 .any(|line| line.contains("part cannot be inserted after [cage]")
                     && line.contains("cage"))
+        );
+    }
+
+    #[test]
+    fn declared_press_fit_opens_the_insertion_path_only_along_its_axis() {
+        let dirs = directions();
+        let all: Vec<_> = (0..dirs.len()).collect();
+        let mut search = insertion_search(None, &all);
+        let mut exceptions = Box::new(Exceptions::default());
+        // Removal of part along +Z through the press fit means insertion along -Z.
+        exceptions
+            .press_fit
+            .entry("part".into())
+            .or_default()
+            .insert("cage".into(), [0., 0., 1.]);
+        search.exceptions = Box::leak(exceptions);
+        let mut lines = Vec::new();
+        let (verdict, _) = search.check_insertion(&["cage".into(), "part".into()], &mut lines);
+        assert_eq!(verdict, Verdict::Pass, "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("part can be inserted along [0.0, 0.0, -1.0]")),
+            "{lines:?}"
         );
     }
 
