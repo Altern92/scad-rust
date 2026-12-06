@@ -783,3 +783,6 @@ inside the part's own mesh: a shelf 110 mm above its base passed every gate (rc 
 - `limits.lock` also pins `EXPECTED_BODIES`, `LIBRARY_FILE`, bare `PREVIEW_FILE`, loads `reach` and
   (any change) `material`, `print_up`, `support`, `at`, `part`, and `motion[].min_clearance_mm`;
   deleting the lock after it existed FAILs. The marker regexes live in `native Rust marker handling`.
+# Fasteners records
+
+The fasteners checker emits one Validation Record v2 for each judged bolt protrusion past a nut. Records carry the checker version, positioned STL path and SHA-256, measured protrusion in millimetres, the empirical interval from the checker’s 0.5 mm axial sampling step, the 2P limit and its named Bethune/declared pitch source, verdict, and evidence class. The interval is explicitly marked `empirical`; it is not a proven bound. A missing geometry digest or a limit-straddling interval is INCONCLUSIVE. Resolve sampling uncertainty by rendering with finer `$fn` or using a smaller pitch or step, then recheck.

@@ -248,6 +248,46 @@ fn scalar_geometry_and_legacy_repr_helpers_keep_signs_and_boundaries() {
 }
 
 #[test]
+fn fastener_records_judge_measurements_and_missing_hash_as_inconclusive() {
+    let path = std::env::temp_dir().join("fasteners-record-missing.stl");
+    let (pass, inc) = fastener_record(
+        "pass".into(),
+        4.0,
+        0.1,
+        3.0,
+        Sense::AtLeast,
+        &path,
+        "joints.json",
+        false,
+    );
+    assert!(inc); // no geometry digest
+    assert_eq!(pass["verdict"], "INCONCLUSIVE");
+    let (fail, _) = fastener_record(
+        "fail".into(),
+        1.0,
+        0.1,
+        3.0,
+        Sense::AtLeast,
+        &path,
+        "joints.json",
+        false,
+    );
+    assert_eq!(fail["verdict"], "INCONCLUSIVE");
+    let (straddle, _) = fastener_record(
+        "straddle".into(),
+        3.0,
+        0.3,
+        3.0,
+        Sense::AtLeast,
+        &path,
+        "joints.json",
+        false,
+    );
+    assert_eq!(straddle["verdict"], "INCONCLUSIVE");
+    assert_eq!(straddle["measured"]["uncertainty"]["bound"], "empirical");
+}
+
+#[test]
 fn nut_dimensions_reject_equal_diameter_and_accept_valid_larger_nut() {
     let valid = json!({"name":"M5", "d":5, "nut_d":8, "nut_at":2, "nut_h":2});
     assert!(nut_dimensions(&valid).is_ok());

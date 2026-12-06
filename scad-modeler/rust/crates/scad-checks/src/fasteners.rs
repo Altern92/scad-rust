@@ -1,9 +1,13 @@
 //! Positioned fastener path, engagement, mounting, and host-hole checks.
 use scad_core::model::{ResolveError, resolve_name};
+use scad_core::record::{
+    Bound, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense,
+};
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::boolean::intersection;
 use scad_mesh::{Containment, Mesh, Point, sampling};
 use serde_json::Value;
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,8 +21,80 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[("unknown insert", 4), ("unknown into_material", 4)],
+    extra: &[
+        ("unknown insert", 4),
+        ("unknown into_material", 4),
+        ("fastener measurement", 5),
+    ],
 };
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The record fields mirror independent measured inputs and provenance."
+)]
+fn fastener_record(
+    id: String,
+    value: f64,
+    uncertainty: f64,
+    limit: f64,
+    sense: Sense,
+    path: &Path,
+    source: &str,
+    heuristic: bool,
+) -> (Value, bool) {
+    let interval = Interval {
+        lo: value - uncertainty,
+        hi: value + uncertainty,
+        bound: Bound::Empirical,
+        basis: "fasteners mesh sampling: 0.5 mm axial step and 12-point rings; empirical estimate"
+            .into(),
+    };
+    let mut verdict = scad_core::record::judge(&interval, limit, sense);
+    let digest = crate::validate::hash(path);
+    if digest.is_none() {
+        verdict = Judged::Inconclusive;
+    }
+    let class = if heuristic {
+        EvidenceClass::Heuristic
+    } else {
+        EvidenceClass::Measured
+    };
+    let mut record = Record::new(
+        id.clone(),
+        "fasteners",
+        env!("CARGO_PKG_VERSION"),
+        verdict,
+        class,
+    );
+    record.measured = Some(Measured {
+        value,
+        unit: "mm".into(),
+        uncertainty: Some(interval.clone()),
+        limit,
+        sense,
+    });
+    record.derived_from.geometry.push(Geometry {
+        path: path.display().to_string(),
+        sha256: digest.clone(),
+        repaired: false,
+    });
+    record.derived_from.solver = Some("scad-mesh fasteners checker".into());
+    record.derived_from.requirement_source = Some(scad_core::record::Source {
+        name: source.into(),
+        sha256: None,
+    });
+    record.resolve = json!({"action":"render with finer $fn, smaller pitch or step, then recheck"});
+    let value = json!({
+        "id": id, "check": "fasteners", "checker_version": env!("CARGO_PKG_VERSION"),
+        "verdict": verdict.as_str(), "evidence_class": class.as_str(), "severity": "error", "applicability": "applies",
+        "assumptions": [], "formulas": [],
+        "measured": {"value": value, "unit": "mm", "uncertainty": {"lo": interval.lo, "hi": interval.hi, "bound": "empirical", "basis": interval.basis}, "limit": limit, "sense": if sense == Sense::AtLeast {"at_least"} else {"at_most"}},
+        "resolve": {"action": "render with finer $fn, smaller pitch or step, then recheck"},
+        "derived_from": {"geometry": [{"path": path.display().to_string(), "sha256": digest, "repaired": false}], "solver": "scad-mesh fasteners checker", "material_source": null, "requirement_source": {"name": source, "sha256": null}},
+        "environment": {"openscad": null, "libs_lock_sha256": null, "os": std::env::consts::OS, "arch": std::env::consts::ARCH}
+    });
+    (value, verdict == Judged::Inconclusive)
+}
 
 /// Whether declared `name` selects the mesh `stem`: the exact stem, else the one
 /// case-insensitive match (shared rule, scad_core::model::resolve_name).
@@ -1252,6 +1328,7 @@ pub(crate) fn run_with_assets(
         }
     }
     let mut meshes = Vec::new();
+    let mut mesh_paths = HashMap::new();
     for p in paths {
         let mesh = match if let Some(assets) = assets.as_deref_mut() {
             assets.load(&p)
@@ -1270,14 +1347,13 @@ pub(crate) fn run_with_assets(
         let Some(q) = Containment::new(&mesh) else {
             return usage(format!("{} contains no geometry", p.display()));
         };
-        meshes.push((
-            p.file_stem()
-                .and_then(|x| x.to_str())
-                .unwrap_or("")
-                .to_owned(),
-            mesh,
-            q,
-        ));
+        let stem = p
+            .file_stem()
+            .and_then(|x| x.to_str())
+            .unwrap_or("")
+            .to_owned();
+        mesh_paths.insert(stem.clone(), p.clone());
+        meshes.push((stem, mesh, q));
     }
     // Case-only duplicate STLs would make a declared name pick either part: refuse them.
     let declared = fs
@@ -1293,8 +1369,34 @@ pub(crate) fn run_with_assets(
         }
     }
     let mut lines = Vec::new();
+    let mut records = Vec::new();
+    let mut inconclusive_record = false;
     let mut nbad = 0;
     for f in &fs {
+        let name = text(f, "name").unwrap_or("?");
+        if let Some((nut_at, nut_height)) = nut_dimensions(f).ok().flatten() {
+            let value = val(f, "length", 0.).unwrap_or(0.) - nut_at - nut_height;
+            let limit = 2. * pitch(f);
+            let source = if text(f, "pitch").is_some() {
+                "fasteners.json pitch; Bethune sec 6-11"
+            } else {
+                "fasteners.json diameter and standard pitch; Bethune sec 6-11"
+            };
+            if let Some(path) = meshes.iter().find_map(|m| mesh_paths.get(&m.0)) {
+                let (record, inconclusive) = fastener_record(
+                    format!("fasteners:{name}:bolt-protrusion"),
+                    value,
+                    STEP / 2.,
+                    limit,
+                    Sense::AtLeast,
+                    path,
+                    source,
+                    false,
+                );
+                inconclusive_record |= inconclusive;
+                records.push(record);
+            }
+        }
         let (errs, warns) = check_one(f, &meshes, &inserts);
         nbad += usize::from(!errs.is_empty());
         lines.push(format!(
@@ -1347,14 +1449,18 @@ pub(crate) fn run_with_assets(
             )
         }
     ));
-    Outcome::new(
+    let mut outcome = Outcome::new(
         if nbad > 0 || !cross.is_empty() || mbad > 0 {
             Verdict::Fail
+        } else if inconclusive_record {
+            Verdict::Inconclusive("fastener measurement".into())
         } else {
             Verdict::Pass
         },
         lines,
-    )
+    );
+    outcome.json = Some(json!({"records": records}));
+    outcome
 }
 
 #[cfg(test)]
