@@ -159,6 +159,30 @@ fn cube(min: [f64; 3], max: [f64; 3]) -> Mesh {
     Mesh { vertices, faces }
 }
 
+fn vertical_cylinder(center_x: f64, radius: f64, height: f64) -> Mesh {
+    let segments = 48_u32;
+    let mut vertices = Vec::new();
+    for z in [0.0, height] {
+        for i in 0..segments {
+            let angle = f64::from(i) * std::f64::consts::TAU / f64::from(segments);
+            vertices.push([center_x + radius * angle.cos(), radius * angle.sin(), z]);
+        }
+    }
+    let bottom_center = u32::try_from(vertices.len()).expect("small fixed cylinder mesh");
+    vertices.push([center_x, 0.0, 0.0]);
+    let top_center = u32::try_from(vertices.len()).expect("small fixed cylinder mesh");
+    vertices.push([center_x, 0.0, height]);
+    let mut faces = Vec::new();
+    for i in 0..segments {
+        let next = (i + 1) % segments;
+        faces.push([i, next, i + segments]);
+        faces.push([next, next + segments, i + segments]);
+        faces.push([bottom_center, next, i]);
+        faces.push([top_center, i + segments, next + segments]);
+    }
+    Mesh { vertices, faces }
+}
+
 fn cone_mesh(axis: [f64; 3], shift: f64) -> Mesh {
     // Two coaxial rings on a linear cone flank, enough to identify its apex.
     let u = if axis[0].abs() > 0.5 {
@@ -299,41 +323,61 @@ fn ccd_miss_table_matches_current_motion_sweep() {
         assert_eq!(fields.len(), 10, "row {}", line_no + 1);
         let expected = fields[1] == "true";
         let step: f64 = fields[2].parse().unwrap();
-        let speed: f64 = fields[4].parse().unwrap();
-        let interval: f64 = fields[5].parse().unwrap();
+        let radius: f64 = fields[3].parse().unwrap();
+        let thickness: f64 = fields[4].parse().unwrap();
+        let speed: f64 = fields[5].parse().unwrap();
+        let interval: f64 = fields[6].parse().unwrap();
+        let phase: f64 = fields[7].parse().unwrap();
         let dir = std::env::temp_dir().join(format!("scad-ccd-{}", scad_core::unique_suffix()));
         fs::create_dir_all(&dir).unwrap();
         let moving = dir.join("moving.stl");
         let fixed = dir.join("fixed.stl");
-        // The current TSV contains linear blade/post fixtures. The combined
-        // contact width is the blade thickness plus the post width.
-        let blade_thickness: f64 = fields[3].parse().unwrap();
-        let post_width = blade_thickness;
-        let combined_width = blade_thickness + post_width;
-        assert!((interval - combined_width / speed).abs() < 1e-9);
-        let (post_min, post_max): (f64, f64) = if fields[0] == "linear_gap_miss" {
-            (1.522, 1.523)
+        let linear = fields[0].starts_with("linear_");
+        if linear {
+            assert!((interval - 2.0 * thickness / speed).abs() < 1e-9);
+            scad_mesh::write_stl(
+                &mut fs::File::create(&moving).unwrap(),
+                &cube(
+                    [-thickness / 2.0, -thickness / 2.0, 0.0],
+                    [thickness / 2.0, thickness / 2.0, thickness],
+                ),
+            )
+            .unwrap();
+            scad_mesh::write_stl(
+                &mut fs::File::create(&fixed).unwrap(),
+                &cube(
+                    [5.0 - thickness / 2.0, -thickness / 2.0, 0.0],
+                    [5.0 + thickness / 2.0, thickness / 2.0, thickness],
+                ),
+            )
+            .unwrap();
         } else {
-            (1.45, 1.55)
-        };
-        scad_mesh::write_stl(
-            &mut fs::File::create(&moving).unwrap(),
-            &cube(
-                [0.0, -blade_thickness / 2.0, 0.0],
-                [blade_thickness, blade_thickness / 2.0, blade_thickness],
-            ),
-        )
-        .unwrap();
-        scad_mesh::write_stl(
-            &mut fs::File::create(&fixed).unwrap(),
-            &cube(
-                [post_min, -post_width / 2.0, 0.0],
-                [post_max, post_width / 2.0, blade_thickness],
-            ),
-        )
-        .unwrap();
+            assert!((speed - radius * std::f64::consts::PI / 180.0).abs() < 1e-9);
+            let expected_interval = 2.0 * (thickness / radius).asin().to_degrees();
+            assert!((interval - expected_interval).abs() < 1e-8);
+            scad_mesh::write_stl(
+                &mut fs::File::create(&moving).unwrap(),
+                &cube(
+                    [0.0, -thickness / 2.0, 0.0],
+                    [radius + 2.0 * thickness, thickness / 2.0, thickness],
+                ),
+            )
+            .unwrap();
+            scad_mesh::write_stl(
+                &mut fs::File::create(&fixed).unwrap(),
+                &vertical_cylinder(radius, thickness / 2.0, thickness),
+            )
+            .unwrap();
+        }
         let joints = dir.join("joints.json");
-        fs::write(&joints, format!(r#"{{"static":["fixed"],"motion":[{{"id":"ccd","range_deg":[0,10],"step_deg":{step},"drivers":[{{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":{speed}}}]}}]}}"#)).unwrap();
+        let lo = -10.0 + phase;
+        let hi = 10.0 + phase;
+        let driver = if linear {
+            format!(r#"{{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":{speed}}}"#)
+        } else {
+            r#"{"part":"moving","type":"revolute","axis":[0,0,1],"origin":[0,0,0]}"#.to_owned()
+        };
+        fs::write(&joints, format!(r#"{{"static":["fixed"],"motion":[{{"id":"ccd","range_deg":[{lo},{hi}],"step_deg":{step},"drivers":[{driver}]}}]}}"#)).unwrap();
         let outcome = run(&joints, &[moving, fixed], None, None);
         let detected = outcome.verdict == Verdict::Fail;
         assert_eq!(
@@ -342,12 +386,135 @@ fn ccd_miss_table_matches_current_motion_sweep() {
             fields[0]
         );
         assert!(interval > 0.0);
+        let predicted = if linear {
+            2.0 * thickness < speed * step
+        } else {
+            thickness < speed * step
+        };
+        assert_eq!(fields[8] == "true", predicted);
+        assert_eq!(fields[9] == "true", !detected);
         if !detected {
             misses += 1;
         }
         let _ = fs::remove_dir_all(dir);
     }
     assert!(misses > 0, "table must retain a known miss");
+}
+
+#[test]
+fn generate_ccd_miss_table_from_motion_sweep_runs() {
+    if std::env::var_os("CCD_WRITE_TABLE").is_none() {
+        return;
+    }
+    let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../bench/ccd/miss_cases.tsv");
+    let mut rows = vec!["case\tdetected\tstep_deg\tradius_mm\tthickness_mm\tvmax_mm_per_deg\tcontact_interval_deg\tphase_deg\tpredicted_miss\tobserved_miss".to_owned()];
+    for radius in [10.0_f64, 50.0, 200.0] {
+        for thickness in [0.2_f64, 1.0, 3.0] {
+            for step in [1.0_f64, 2.0, 4.0] {
+                for phase_ix in 0..5 {
+                    let phase = step * [0.0, 0.13, 0.31, 0.57, 0.83][phase_ix];
+                    let id = format!("rot_r{radius}_w{thickness}_s{step}_p{phase_ix}");
+                    let fields = [
+                        id,
+                        String::new(),
+                        step.to_string(),
+                        radius.to_string(),
+                        thickness.to_string(),
+                        (radius * std::f64::consts::PI / 180.0).to_string(),
+                        (2.0 * (thickness / radius).asin().to_degrees()).to_string(),
+                        phase.to_string(),
+                        (thickness < radius * std::f64::consts::PI / 180.0 * step).to_string(),
+                        String::new(),
+                    ];
+                    // This test uses the same fixture and actual checker as the replay test.
+                    let dir = std::env::temp_dir()
+                        .join(format!("scad-ccd-gen-{}", scad_core::unique_suffix()));
+                    fs::create_dir_all(&dir).unwrap();
+                    let moving = dir.join("moving.stl");
+                    let fixed = dir.join("fixed.stl");
+                    scad_mesh::write_stl(
+                        &mut fs::File::create(&moving).unwrap(),
+                        &cube(
+                            [0.0, -thickness / 2.0, 0.0],
+                            [radius + 2.0 * thickness, thickness / 2.0, thickness],
+                        ),
+                    )
+                    .unwrap();
+                    scad_mesh::write_stl(
+                        &mut fs::File::create(&fixed).unwrap(),
+                        &vertical_cylinder(radius, thickness / 2.0, thickness),
+                    )
+                    .unwrap();
+                    let joints = dir.join("joints.json");
+                    fs::write(&joints, format!(r#"{{"static":["fixed"],"motion":[{{"id":"ccd","range_deg":[{},{}],"step_deg":{},"drivers":[{{"part":"moving","type":"revolute","axis":[0,0,1]}}]}}]}}"#, -10.0 + phase, 10.0 + phase, step)).unwrap();
+                    let detected =
+                        run(&joints, &[moving, fixed], None, None).verdict == Verdict::Fail;
+                    rows.push(
+                        fields
+                            .iter()
+                            .enumerate()
+                            .map(|(i, v)| {
+                                if i == 1 {
+                                    detected.to_string()
+                                } else if i == 9 {
+                                    (!detected).to_string()
+                                } else {
+                                    v.clone()
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\t"),
+                    );
+                    let _ = fs::remove_dir_all(dir);
+                }
+            }
+        }
+    }
+    for step in [1.0_f64, 2.0, 4.0] {
+        for phase_ix in 0..5 {
+            let thickness = 0.2;
+            let speed = 1.0;
+            let phase = step * [0.0, 0.13, 0.31, 0.57, 0.83][phase_ix];
+            let predicted = 2.0 * thickness < speed * step;
+            let mut fields = vec![
+                format!("linear_s{step}_p{phase_ix}"),
+                String::new(),
+                step.to_string(),
+                "0".into(),
+                thickness.to_string(),
+                speed.to_string(),
+                (2.0 * thickness / speed).to_string(),
+                phase.to_string(),
+                predicted.to_string(),
+                String::new(),
+            ];
+            let dir = std::env::temp_dir().join(format!(
+                "scad-ccd-linear-gen-{}",
+                scad_core::unique_suffix()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            let moving = dir.join("moving.stl");
+            let fixed = dir.join("fixed.stl");
+            let mesh = cube(
+                [-thickness / 2.0, -thickness / 2.0, 0.0],
+                [thickness / 2.0, thickness / 2.0, thickness],
+            );
+            scad_mesh::write_stl(&mut fs::File::create(&moving).unwrap(), &mesh).unwrap();
+            let post = cube(
+                [5.0 - thickness / 2.0, -thickness / 2.0, 0.0],
+                [5.0 + thickness / 2.0, thickness / 2.0, thickness],
+            );
+            scad_mesh::write_stl(&mut fs::File::create(&fixed).unwrap(), &post).unwrap();
+            let joints = dir.join("joints.json");
+            fs::write(&joints, format!(r#"{{"static":["fixed"],"motion":[{{"id":"ccd","range_deg":[{},{}],"step_deg":{},"drivers":[{{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":{speed}}}]}}]}}"#, -10.0 + phase, 10.0 + phase, step)).unwrap();
+            let detected = run(&joints, &[moving, fixed], None, None).verdict == Verdict::Fail;
+            fields[1] = detected.to_string();
+            fields[9] = (!detected).to_string();
+            rows.push(fields.join("\t"));
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+    fs::write(table, format!("{}\n", rows.join("\n"))).unwrap();
 }
 
 #[test]
