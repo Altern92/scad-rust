@@ -1242,3 +1242,50 @@ fn formula_gear_013_negative() {
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("12.5 virtual teeth"));
 }
+
+#[test]
+fn composed_speed_bound_covers_measured_vertex_speed_for_nested_revolutes() {
+    // Outer fast spin about the origin carries a slow inner spin whose axis is 60 mm out; after the
+    // inner half turn the part sits 80 mm from the outer axis, twice its rest distance.
+    let part = prepared_part("p.stl", cube([39.5, -0.5, -0.5], [40.5, 0.5, 0.5]));
+    let resolved = vec![
+        (
+            json!({"part":"p","type":"revolute","axis":[0,0,1],"origin":[0,0,0],"ratio":1.0}),
+            0,
+        ),
+        (
+            json!({"part":"p","type":"revolute","axis":[0,0,1],"origin":[60,0,0],"ratio":0.01}),
+            0,
+        ),
+        (
+            json!({"part":"p","type":"prismatic","axis":[0,0,1],"ratio":0.001}),
+            0,
+        ),
+    ];
+    let (lo, hi) = (0.0, 18_000.0);
+    let drivers: Vec<_> = resolved.iter().map(|(d, i)| (d, *i)).collect();
+    let bound = composed_speed_bound(&drivers, &part, lo, hi).unwrap();
+    let h = 1e-3;
+    let mut measured: f64 = 0.0;
+    for k in 0..=180 {
+        let t = lo + (hi - lo) * f64::from(k) / 180.0;
+        let a = composed_transforms(&resolved, t).unwrap()[&0];
+        let b = composed_transforms(&resolved, t + h).unwrap()[&0];
+        for v in &part.mesh.vertices {
+            let p = scad_mesh::query::QueryVector::new(v[0], v[1], v[2]);
+            let (pa, pb) = (
+                a.rotation * p + a.translation,
+                b.rotation * p + b.translation,
+            );
+            measured = measured.max((pb - pa).length() / h);
+        }
+    }
+    assert!(
+        measured > 1.3,
+        "the fixture must exercise the swing: {measured}"
+    );
+    assert!(
+        bound >= measured * (1.0 + 1e-6),
+        "bound {bound} < measured {measured}"
+    );
+}

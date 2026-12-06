@@ -650,7 +650,9 @@ fn driver_pose(d: &Value, t: f64) -> Result<QueryPose, String> {
     Ok(QueryPose::from_parts(translation, rotation))
 }
 
-/// Driver origins and axes are expressed in the part's world frame at t=0; listed drivers compose as P_n * ... * P_1.
+/// Driver origins and axes are given in the world frame at t=0. The last listed driver acts first on the
+/// part at rest and each earlier one carries the result: pose = P_1 * P_2 * ... * P_n
+/// (list a carriage slide before the spin it carries).
 fn composed_transforms(
     resolved: &[(Value, usize)],
     t: f64,
@@ -850,9 +852,13 @@ fn composed_speed_bound(drivers: &[(&Value, usize)], part: &Part, lo: f64, hi: f
             translation_reach += number(driver.get("ratio"), 1.0).abs() * max_t;
         }
     }
+    // Velocity of a point = sum over drivers of each driver's rate times the point's distance from
+    // that driver's axis after the inner (later listed) drivers have moved it. Walk inner to outer,
+    // growing the bounding-sphere centre's reach: all prismatic travel, plus 2x the centre's distance
+    // from each inner revolute axis (the chord of its swing).
     let mut swept_offset = translation_reach;
     let mut total = 0.0;
-    for (driver, _) in drivers {
+    for (driver, _) in drivers.iter().rev() {
         let axis = unit(vec3(driver.get("axis"), [0.0, 0.0, 1.0]))?;
         let ratio = number(driver.get("ratio"), 1.0).abs();
         if string(driver.get("type"), "revolute") == "prismatic" {
@@ -861,8 +867,7 @@ fn composed_speed_bound(drivers: &[(&Value, usize)], part: &Part, lo: f64, hi: f
             let origin = motion_origin(driver.get("origin"));
             let offset = norm(cross(sub(center, origin), axis)) + swept_offset;
             total += ratio.to_radians() * (offset + radius);
-            // An earlier revolute can swing the sphere centre around its axis.
-            swept_offset += offset + radius;
+            swept_offset += 2.0 * offset;
         }
     }
     total.is_finite().then_some(total)
