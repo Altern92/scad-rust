@@ -110,7 +110,9 @@ fn output(manifold: Manifold) -> Result<Mesh, CsgError> {
         .collect();
     let faces = gl
         .tri_verts
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|f| {
             let a = u32::try_from(f[0])
                 .map_err(|_| CsgError::InvalidInput("output index overflow".into()))?;
