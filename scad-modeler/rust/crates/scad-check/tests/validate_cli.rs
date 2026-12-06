@@ -824,11 +824,11 @@ fn changed_checks(
         if let Some(records) = doc["records"].as_array() {
             for record in records {
                 if let Some(check) = record["check"].as_str() {
-                    // Records carry the tool's id; validate runs motion-sweep as its "mechanics" stage.
-                    let stage = if check == "motion-sweep" {
-                        "mechanics"
-                    } else {
-                        check
+                    // Records carry the tool's id; validate runs these tools under other stage names.
+                    let stage = match check {
+                        "motion-sweep" => "mechanics",
+                        "joint-graph" => "joints",
+                        other => other,
                     };
                     map.entry(stage.to_owned())
                         .or_default()
