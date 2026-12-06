@@ -325,14 +325,17 @@ mod tests {
 
 #[cfg(test)]
 mod formula_registry_tests {
+    fn relative_change(value: f64, reference: f64, floor: f64) -> f64 {
+        (value - reference).abs() / reference.abs().max(floor)
+    }
     #[test]
     fn formula_num_004_reference_relative_change() {
-        let relative = (10.02_f64 - 10.0).abs() / 10.0_f64.abs();
+        let relative = relative_change(10.02, 10.0, 1e-12);
         assert!((relative - 0.002).abs() < 1e-12);
     }
     #[test]
     fn formula_num_004_negative_relative_tolerance_fails() {
-        let relative = (10.02_f64 - 10.0).abs() / 10.0_f64.abs();
+        let relative = relative_change(10.02, 10.0, 1e-12);
         assert!(relative > 1e-3);
     }
 }
