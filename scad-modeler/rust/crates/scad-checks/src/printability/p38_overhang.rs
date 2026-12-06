@@ -341,7 +341,8 @@ mod formula_registry_tests {
     }
     #[test]
     fn formula_geo_006_negative_overhang_crosses_threshold() {
-        let angle = vector_angle_from_cosine(0.5);
-        assert!(angle < 90. - 30.);
+        // cos 0.8 -> 36.87 deg, well clear of the 60 deg boundary (acos(0.5) rounds differently per libm).
+        let angle = vector_angle_from_cosine(0.8);
+        assert!((angle - 36.869_897_645_844_02).abs() < 1e-9 && angle < 90. - 30.);
     }
 }
