@@ -428,7 +428,9 @@ fn contact_geometry(
             ));
             let (declared_lo, declared_hi) = expected_interference(declaration);
             let has_range = key(declaration, "expected_interference_mm").is_some();
-            let limit = if has_range { -declared_lo } else { 0.0 };
+            // The verdict is the existing contact rule (gap <= MAX_GAP_MM or bridged), so the record's limit is that
+            // rule too; the declared interference window is context in `resolve`, not the pass/fail line.
+            let limit = MAX_GAP_MM;
             let verdict = if gap <= MAX_GAP_MM || bridged {
                 scad_core::record::Judged::Pass
             } else {
@@ -1064,6 +1066,30 @@ mod tests {
         );
         assert!(measured["uncertainty"]["lo"].as_f64().unwrap() <= -0.1);
         assert!(measured["uncertainty"]["hi"].as_f64().unwrap() >= -0.1);
+    }
+
+    #[test]
+    fn record_limit_agrees_with_its_verdict_when_declared_window_differs() {
+        // Declared gear-style interference 0.5–2.0 mm, but the parts sit 0.3 mm apart: the contact rule passes
+        // (gap <= 1 mm), so value <= limit must hold on the PASS record.
+        let p = geometry_project(
+            (0.0, 1.0),
+            (1.3, 2.3),
+            r#"{"contacts":[{"pair":["a","b"],"joint_type":"gear_mesh","expected_interference_mm":[0.5,2.0],"derivation":"test"}]}"#,
+        );
+        let outcome = run(p.path(), Some(&p.path().join("build/positioned")));
+        let record = &outcome.json.as_ref().unwrap()["records"][0];
+        assert_eq!(record["verdict"], "PASS", "{record}");
+        let value = record["measured"]["value"].as_f64().unwrap();
+        let limit = record["measured"]["limit"].as_f64().unwrap();
+        assert!(
+            value <= limit,
+            "PASS record violates its own limit: {value} > {limit}"
+        );
+        assert_eq!(
+            record["resolve"]["declared_interference_range_mm"],
+            serde_json::json!([0.5, 2.0])
+        );
     }
 
     #[test]
