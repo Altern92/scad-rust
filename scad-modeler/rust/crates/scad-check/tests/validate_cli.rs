@@ -524,6 +524,234 @@ fn example_gear_reduction_validates_in_a_path_with_spaces() {
     }
 }
 
+fn validate_snapshot(output: &Output, result_path: &Path) -> Value {
+    assert!(
+        output.status.code().is_some(),
+        "validate process terminated: {output:?}"
+    );
+    serde_json::from_slice(&fs::read(result_path).unwrap()).unwrap()
+}
+
+fn changed_checks(
+    before: &Value,
+    after: &Value,
+    before_stdout: &str,
+    after_stdout: &str,
+) -> std::collections::BTreeSet<String> {
+    let statuses = |stdout: &str| -> std::collections::BTreeMap<String, String> {
+        stdout
+            .lines()
+            .filter_map(|line| {
+                let (check, verdict) = line.strip_prefix("CHECK_RESULT ")?.split_once('=')?;
+                Some((check.to_owned(), verdict.to_owned()))
+            })
+            .collect()
+    };
+    let mut changed = std::collections::BTreeSet::new();
+    let old_status = statuses(before_stdout);
+    let new_status = statuses(after_stdout);
+    for check in old_status.keys().chain(new_status.keys()) {
+        if old_status.get(check) != new_status.get(check) {
+            changed.insert(check.clone());
+        }
+    }
+    let records_by_check = |doc: &Value| -> std::collections::BTreeMap<String, Vec<Value>> {
+        let mut map: std::collections::BTreeMap<String, Vec<Value>> =
+            std::collections::BTreeMap::new();
+        if let Some(records) = doc["records"].as_array() {
+            for record in records {
+                if let Some(check) = record["check"].as_str() {
+                    // Records carry the tool's id; validate runs motion-sweep as its "mechanics" stage.
+                    let stage = if check == "motion-sweep" {
+                        "mechanics"
+                    } else {
+                        check
+                    };
+                    map.entry(stage.to_owned())
+                        .or_default()
+                        .push(record.clone());
+                }
+            }
+        }
+        map
+    };
+    let old_records = records_by_check(before);
+    let new_records = records_by_check(after);
+    for check in old_records.keys().chain(new_records.keys()) {
+        if old_records.get(check) != new_records.get(check) {
+            changed.insert(check.clone());
+        }
+    }
+    changed
+}
+
+fn planned_checks(
+    stdout: &str,
+) -> (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+) {
+    let mut rerun = std::collections::BTreeSet::new();
+    let mut reuse = std::collections::BTreeSet::new();
+    for line in stdout.lines() {
+        let Some(line) = line.strip_prefix("  ") else {
+            continue;
+        };
+        if let Some(check) = line.strip_prefix("RERUN ") {
+            rerun.insert(check.split_whitespace().next().unwrap().to_owned());
+        } else if let Some(check) = line.strip_prefix("REUSE ") {
+            reuse.insert(check.to_owned());
+        }
+    }
+    (rerun, reuse)
+}
+
+fn soundness_holds(
+    changed: &std::collections::BTreeSet<String>,
+    rerun: &std::collections::BTreeSet<String>,
+) -> bool {
+    changed.is_subset(rerun)
+}
+
+fn rerun_set_from_input_maps(
+    prior: &serde_json::Map<String, Value>,
+    current: &serde_json::Map<String, Value>,
+) -> std::collections::BTreeSet<String> {
+    prior
+        .keys()
+        .chain(current.keys())
+        .filter(|check| prior.get(*check) != current.get(*check))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn since_plan_never_misses_changed_gear_reduction_checks() {
+    let (Some(openscad), Some(_libraries)) =
+        (env::var_os("OPENSCAD"), env::var_os("SCAD_TEST_BOSL2"))
+    else {
+        eprintln!(
+            "skipping incremental plan soundness test: OPENSCAD or SCAD_TEST_BOSL2 is missing"
+        );
+        return;
+    };
+    let project = Project::named("incremental gear reduction");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/gear_reduction");
+    fn copy_tree(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let dest = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &dest);
+            } else {
+                fs::copy(entry.path(), dest).unwrap();
+            }
+        }
+    }
+    copy_tree(&example, &project.0);
+    fs::write(project.0.join("limits.lock"), "{\"limits_locked\":true}\n").unwrap();
+    let baseline_result = project.0.join("baseline.json");
+    let run_full = |result: &Path| {
+        project
+            .binary()
+            .env("OPENSCAD", &openscad)
+            .env("SCAD_NO_CACHE", "1")
+            .args(["validate", "--all", "--result-json"])
+            .arg(result)
+            .output()
+            .unwrap()
+    };
+    let baseline_output = run_full(&baseline_result);
+    let baseline = validate_snapshot(&baseline_output, &baseline_result);
+    let baseline_stdout = String::from_utf8_lossy(&baseline_output.stdout).into_owned();
+    let edits = [
+        (
+            "parts/pinion.scad",
+            "thickness=gear_thickness,",
+            "thickness=gear_thickness+0.1,",
+        ),
+        ("joints.json", "0.05", "0.04"),
+        ("limits.lock", "true", "true "),
+    ];
+    for (index, (relative, from, to)) in edits.into_iter().enumerate() {
+        let path = project.0.join(relative);
+        let original = fs::read(&path).unwrap();
+        let original_text = String::from_utf8(original.clone()).unwrap();
+        assert!(
+            original_text.contains(from),
+            "fixture no longer contains {from} in {relative}"
+        );
+        fs::write(&path, original_text.replacen(from, to, 1)).unwrap();
+        let after_path = project.0.join(format!("after-{index}.json"));
+        let after_output = run_full(&after_path);
+        let after = validate_snapshot(&after_output, &after_path);
+        let after_stdout = String::from_utf8_lossy(&after_output.stdout).into_owned();
+        let changed = changed_checks(&baseline, &after, &baseline_stdout, &after_stdout);
+        let plan_output = project
+            .binary()
+            .env("OPENSCAD", &openscad)
+            .env("SCAD_NO_CACHE", "1")
+            .args(["validate", "--all", "--since"])
+            .arg(&baseline_result)
+            .arg("--plan")
+            .output()
+            .unwrap();
+        let plan_stdout = String::from_utf8_lossy(&plan_output.stdout).into_owned();
+        let (rerun, _) = planned_checks(&plan_stdout);
+        assert!(
+            soundness_holds(&changed, &rerun),
+            "edit {relative}: missed {:?}; plan was {plan_stdout}",
+            changed.difference(&rerun).collect::<Vec<_>>()
+        );
+
+        // Negative control: if a changed input is absent from both per-check maps, the
+        // planner reuses that check and this same soundness assertion detects the miss.
+        let Some(changed_check) = changed.iter().next() else {
+            fs::write(path, original).unwrap();
+            continue;
+        };
+        let current_inputs = after["inputs"][changed_check].as_object().unwrap();
+        let baseline_inputs = baseline["inputs"][changed_check].as_object().unwrap();
+        let mut broken_old = baseline_inputs.clone();
+        let mut broken_new = current_inputs.clone();
+        let changed_input = broken_old
+            .iter()
+            .find_map(|(key, old_hash)| {
+                (broken_new.get(key) != Some(old_hash)).then(|| key.clone())
+            })
+            .or_else(|| {
+                broken_new
+                    .keys()
+                    .find(|key| !broken_old.contains_key(*key))
+                    .cloned()
+            })
+            .expect("the edited fixture input must appear in this check's map");
+        // Isolate this edited dependency and model the collector omitting it from both maps.
+        // The plan then reuses this check, and the same soundness predicate must reject it.
+        broken_old.retain(|key, _| key == &changed_input);
+        broken_new.retain(|key, _| key == &changed_input);
+        broken_old.remove(&changed_input);
+        broken_new.remove(&changed_input);
+        assert_eq!(
+            broken_old, broken_new,
+            "negative control should make the edited dependency invisible"
+        );
+        let mut negative_old = serde_json::Map::new();
+        let mut negative_new = serde_json::Map::new();
+        negative_old.insert(changed_check.clone(), Value::Object(broken_old));
+        negative_new.insert(changed_check.clone(), Value::Object(broken_new));
+        let negative_rerun = rerun_set_from_input_maps(&negative_old, &negative_new);
+        let mut negative_changed = changed.clone();
+        negative_changed.insert(changed_check.clone());
+        assert!(
+            !soundness_holds(&negative_changed, &negative_rerun),
+            "negative control failed to expose omitted input for {changed_check}"
+        );
+        fs::write(path, original).unwrap();
+    }
+}
+
 #[test]
 fn shared_assembly_bounds_are_allowed_for_distinct_solid_geometry() {
     let Some(openscad) = env::var_os("OPENSCAD") else {

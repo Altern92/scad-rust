@@ -17,6 +17,10 @@ pub(crate) struct CliOutput {
     pub(crate) requirements: Option<serde_json::Value>,
     /// Command measurements for the envelope's optional `data` (e.g. stl-extent extents).
     pub(crate) data: Option<serde_json::Value>,
+    /// Optional per-check input hashes.
+    pub(crate) inputs: Option<serde_json::Value>,
+    pub(crate) scad_check_version: Option<String>,
+    pub(crate) openscad_version: Option<String>,
 }
 
 impl CliOutput {
@@ -58,6 +62,23 @@ impl CliOutput {
             .as_ref()
             .and_then(|json| json.get("data"))
             .cloned();
+        let inputs = outcome
+            .json
+            .as_ref()
+            .and_then(|json| json.get("inputs"))
+            .cloned();
+        let scad_check_version = outcome
+            .json
+            .as_ref()
+            .and_then(|json| json.get("scad_check_version"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let openscad_version = outcome
+            .json
+            .as_ref()
+            .and_then(|json| json.get("openscad_version"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         Self {
             stdout,
             stderr,
@@ -66,6 +87,9 @@ impl CliOutput {
             records,
             requirements,
             data,
+            inputs,
+            scad_check_version,
+            openscad_version,
         }
     }
 
@@ -77,6 +101,15 @@ impl CliOutput {
         });
         if let Some(rows) = &self.requirements {
             doc["requirements"] = rows.clone();
+        }
+        if let Some(inputs) = &self.inputs {
+            doc["inputs"] = inputs.clone();
+        }
+        if let Some(version) = &self.scad_check_version {
+            doc["scad_check_version"] = version.as_str().into();
+        }
+        if let Some(version) = &self.openscad_version {
+            doc["openscad_version"] = version.as_str().into();
         }
         if let (Some(data), Some(object)) = (&self.data, doc.as_object_mut()) {
             object.insert("data".into(), data.clone());
