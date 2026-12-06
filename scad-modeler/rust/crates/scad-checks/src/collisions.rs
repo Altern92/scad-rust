@@ -232,7 +232,9 @@ fn suggested_stub(a: &Path, b: &Path) -> String {
     serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_owned())
 }
 
-fn overlap_volume(intersection: Option<&Mesh>) -> Option<f64> {
+pub(crate) const MAX_DECLARED_OVERLAP_FRACTION: f64 = 0.25;
+
+pub(crate) fn overlap_volume(intersection: Option<&Mesh>) -> Option<f64> {
     let mesh = intersection?;
     if mesh.faces.is_empty() {
         return Some(0.0);
@@ -839,7 +841,9 @@ fn evaluate_pairs(
                             .volume
                             .abs()
                             .min(b.mesh.metrics().volume.abs());
-                        if min_own_volume > 0.0 && volume > 0.25 * min_own_volume {
+                        if min_own_volume > 0.0
+                            && volume > MAX_DECLARED_OVERLAP_FRACTION * min_own_volume
+                        {
                             failures.push(format!(
                                 "IMPLAUSIBLE DECLARED OVERLAP: {label} is declared '{joint_type}' ({}-{} mm, measured depth {depth:.3} mm), but the {volume:.2} mm^3 overlap is {:.0}% of the smaller part's own volume -- far beyond what a surface-level interference fit produces. This is gross overlap, not a press fit; Hint: fix the position/size at the source.",
                                 py_float(lo), py_float(hi), 100.0 * volume / min_own_volume
@@ -885,7 +889,7 @@ fn evaluate_pairs(
                     };
                     if let (Some(volume), Some(min_own_volume)) = (volume, min_own_volume)
                         && min_own_volume > 0.0
-                        && volume > 0.25 * min_own_volume
+                        && volume > MAX_DECLARED_OVERLAP_FRACTION * min_own_volume
                     {
                         failures.push(format!(
                             "IMPLAUSIBLE DECLARED OVERLAP: {label} is declared '{joint_type}' ({}-{} mm), but the {volume:.2} mm^3 overlap is {:.0}% of the smaller part's own volume -- far beyond what a surface-level interference fit produces. This is gross overlap, not a press fit; Hint: fix the position/size at the source.",

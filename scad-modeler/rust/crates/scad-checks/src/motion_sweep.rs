@@ -19,6 +19,7 @@ use scad_mesh::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
@@ -44,6 +45,7 @@ struct Part {
     query: QueryMesh,
     bounds: Option<[[f64; 3]; 2]>,
     volume: f64,
+    watertight: bool,
     prepared: Result<boolean::PreparedSolid, String>,
 }
 
@@ -130,7 +132,9 @@ fn sweep_record(
         })
         .collect();
     if !missing.is_empty() {
-        record.verdict = Judged::Inconclusive;
+        if record.verdict == Judged::Pass {
+            record.verdict = Judged::Inconclusive;
+        }
         record.assumptions.push(format!(
             "input geometry hash unavailable for: {}",
             missing.join(", ")
@@ -669,7 +673,7 @@ fn pair_measure(
     pose_a: &QueryPose,
     b: &Part,
     pose_b: &QueryPose,
-) -> Result<(f64, bool), String> {
+) -> Result<(f64, bool, Option<f64>), String> {
     let (Some(ba), Some(bb)) = (
         a.bounds.map(|b| pose_bounds(b, pose_a)),
         b.bounds.map(|b| pose_bounds(b, pose_b)),
@@ -678,7 +682,7 @@ fn pair_measure(
     };
     if !overlap(ba, bb) {
         return distance(&a.query, pose_a, &b.query, pose_b)
-            .map(|d| (d, false))
+            .map(|d| (d, false, None))
             .map_err(|e| e.to_string());
     }
     let ma = a
@@ -714,10 +718,13 @@ fn pair_measure(
         )
         .filter(|depth| depth.is_finite())
         .ok_or("cannot measure penetration depth")?;
-        return Ok((depth, true));
+        let overlap_volume = (a.watertight && b.watertight)
+            .then(|| crate::collisions::overlap_volume(Some(&inter)))
+            .flatten();
+        return Ok((depth, true, overlap_volume));
     }
     distance(&a.query, pose_a, &b.query, pose_b)
-        .map(|d| (d, false))
+        .map(|d| (d, false, None))
         .map_err(|e| e.to_string())
 }
 
@@ -1483,7 +1490,11 @@ struct Pair {
     b: usize,
     allow: Option<f64>,
     required: f64,
+    declared_joint_type: Option<String>,
+    declared_window: Option<(f64, f64)>,
 }
+type SwallowedContact = (usize, f64, f64, f64);
+type SampleEvaluation = (f64, Option<usize>, Vec<usize>, Vec<SwallowedContact>);
 fn py_float_repr(value: f64) -> String {
     let text = format!("{value}");
     if !text.contains('.') && !text.contains('e') && !text.contains('E') {
@@ -1497,21 +1508,36 @@ fn evaluate(
     parts: &[Part],
     pairs: &[Pair],
     transforms: &BTreeMap<usize, QueryPose>,
-) -> Result<(f64, Option<usize>, Vec<usize>), String> {
+) -> Result<SampleEvaluation, String> {
     let mut worst = f64::INFINITY;
     let mut wp = None;
     let mut clashes = Vec::new();
+    let mut swallowed = Vec::new();
     let mut margin = f64::INFINITY;
     for (pi, p) in pairs.iter().enumerate() {
         let pose_a = transforms.get(&p.a).unwrap_or(&QueryPose::IDENTITY);
         let pose_b = transforms.get(&p.b).unwrap_or(&QueryPose::IDENTITY);
-        let (d, hit) = pair_measure(&parts[p.a], pose_a, &parts[p.b], pose_b).map_err(|error| {
-            format!(
-                "{} <-> {}: {error}",
-                base(&parts[p.a].path),
-                base(&parts[p.b].path)
-            )
-        })?;
+        let (d, hit, volume) =
+            pair_measure(&parts[p.a], pose_a, &parts[p.b], pose_b).map_err(|error| {
+                format!(
+                    "{} <-> {}: {error}",
+                    base(&parts[p.a].path),
+                    base(&parts[p.b].path)
+                )
+            })?;
+        if hit
+            && p.allow.is_some()
+            && parts[p.a].watertight
+            && parts[p.b].watertight
+            && let Some(volume) = volume
+        {
+            let min_own_volume = parts[p.a].volume.min(parts[p.b].volume);
+            if min_own_volume > 0.0
+                && volume > crate::collisions::MAX_DECLARED_OVERLAP_FRACTION * min_own_volume
+            {
+                swallowed.push((pi, volume, 100.0 * volume / min_own_volume, d));
+            }
+        }
         if hit {
             if p.allow.is_some_and(|allowed| d <= allowed) {
                 let m = 0.0 - p.required;
@@ -1535,7 +1561,7 @@ fn evaluate(
             }
         }
     }
-    Ok((worst, wp, clashes))
+    Ok((worst, wp, clashes, swallowed))
 }
 
 enum SweepError {
@@ -1597,6 +1623,20 @@ fn run_one(
                 a,
                 b,
                 allow: c.map(|c| allowed_depth(Some(c))),
+                declared_joint_type: c.map(|c| string(c.get("joint_type"), "contact")),
+                declared_window: c.map(|c| {
+                    let values = c.get("expected_interference_mm").and_then(Value::as_array);
+                    (
+                        values
+                            .and_then(|values| values.first())
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0),
+                        values
+                            .and_then(|values| values.get(1))
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0),
+                    )
+                }),
                 required: c
                     .map(|c| {
                         motion_length(
@@ -1662,9 +1702,17 @@ fn run_one(
             .map(|(d, i)| driver_pose(d, t).map(|pose| (*i, pose)))
             .collect()
     };
+    let sample_cache: RefCell<BTreeMap<u64, SampleEvaluation>> = RefCell::new(BTreeMap::new());
     let sample = |t: f64| -> Result<_, SweepError> {
-        evaluate(parts, &pairs, &make_transforms(t)?)
-            .map_err(|error| SweepError::Geometry(format!("motion '{id}' at t={t:.2}: {error}")))
+        if let Some(result) = sample_cache.borrow().get(&t.to_bits()) {
+            return Ok(result.clone());
+        }
+        let result = evaluate(parts, &pairs, &make_transforms(t)?)
+            .map_err(|error| SweepError::Geometry(format!("motion '{id}' at t={t:.2}: {error}")))?;
+        sample_cache
+            .borrow_mut()
+            .insert(t.to_bits(), result.clone());
+        Ok(result)
     };
     // the step count is capped above, so the usize conversion cannot wrap
     let sweep = |lo: f64, hi: f64| -> Result<Vec<_>, SweepError> {
@@ -1672,8 +1720,8 @@ fn run_one(
         let mut results = Vec::new();
         for i in 0..steps {
             let t = lo + i as f64 * (hi - lo) / (steps - 1) as f64;
-            let (w, p, c) = sample(t)?;
-            results.push((t, w, p, c))
+            let (w, p, c, swallowed) = sample(t)?;
+            results.push((t, w, p, c, swallowed))
         }
         let wi = results
             .iter()
@@ -1687,8 +1735,8 @@ fn run_one(
         if fhi > flo {
             for i in 0..=20 {
                 let t = flo + i as f64 * (fhi - flo) / 20.0;
-                let (w, p, c) = sample(t)?;
-                results.push((t, w, p, c))
+                let (w, p, c, swallowed) = sample(t)?;
+                results.push((t, w, p, c, swallowed))
             }
         }
         results.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1734,6 +1782,15 @@ fn run_one(
         return Err(format!("ERROR: motion '{id}' produced no sweep samples").into());
     };
     let clashes: Vec<_> = results.iter().filter(|r| !r.3.is_empty()).collect();
+    let swallowed: Vec<_> = results
+        .iter()
+        .flat_map(|result| {
+            result
+                .4
+                .iter()
+                .map(move |(pi, volume, percent, depth)| (result.0, *pi, *volume, *percent, *depth))
+        })
+        .collect();
     let violations: Vec<_> = results
         .iter()
         .filter(|r| r.3.is_empty() && r.2.is_some_and(|pi| r.1 < pairs[pi].required - 1e-12))
@@ -1751,7 +1808,7 @@ fn run_one(
             let mut hit = None;
             for i in 1..=n {
                 let t = edge + sign * within * i as f64 / n as f64;
-                let (w, _, c) = sample(t)?;
+                let (w, _, c, _) = sample(t)?;
                 if !c.is_empty() || w <= 0.05 {
                     hit = Some(t);
                     break;
@@ -1768,7 +1825,22 @@ fn run_one(
             }
         }
     }
-    let ok = clashes.is_empty() && violations.is_empty() && stop_fail.is_empty();
+    for (t, pi, volume, percent, depth) in &swallowed {
+        let pair = &pairs[*pi];
+        let label = format!(
+            "{} <-> {}",
+            base(&parts[pair.a].path),
+            base(&parts[pair.b].path)
+        );
+        lines.push(format!(
+            "  FAIL  IMPLAUSIBLE DECLARED OVERLAP: {label} is declared '{}' ({}-{} mm, measured depth {depth:.3} mm) at sample t={t:.2}deg, but the {volume:.2} mm^3 overlap is {percent:.0}% of the smaller part's own volume -- far beyond what a surface-level interference fit produces. This is gross overlap, not a press fit; Hint: fix the position/size at the source.",
+            pair.declared_joint_type.as_deref().unwrap_or("contact"),
+            py_float_repr(pair.declared_window.map_or(0.0, |window| window.0)),
+            py_float_repr(pair.declared_window.map_or(0.0, |window| window.1)),
+        ));
+    }
+    let ok =
+        clashes.is_empty() && violations.is_empty() && stop_fail.is_empty() && swallowed.is_empty();
     for f in &stop_fail {
         lines.push(format!("  FAIL  {f}"))
     }
@@ -1783,7 +1855,7 @@ fn run_one(
     } else {
         json!((worst.1 * 10000.0).round() / 10000.0)
     };
-    let out = json!({"id":m.get("id"),"pass":ok,"samples":results.len(),"swept_deg":[lo,hi],"step_deg":step,"min_clearance_required_mm":motion_length(m.get("min_clearance_mm"),0.0),"worst":{"t_deg":(worst.0*10000.0).round()/10000.0,"clearance_mm":clearance,"pair":worst_pair,"interfering":worst.1<0.0},"clash_t_deg":clashes.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"violation_t_deg":violations.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"stop_failures":stop_fail});
+    let out = json!({"id":m.get("id"),"pass":ok,"samples":results.len(),"swept_deg":[lo,hi],"step_deg":step,"min_clearance_required_mm":motion_length(m.get("min_clearance_mm"),0.0),"worst":{"t_deg":(worst.0*10000.0).round()/10000.0,"clearance_mm":clearance,"pair":worst_pair,"interfering":worst.1<0.0},"clash_t_deg":clashes.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"violation_t_deg":violations.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"swallowed_contact_t_deg":swallowed.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"stop_failures":stop_fail});
     if ok {
         lines.push(format!(
             "  PASS  '{id}': {} positions, worst clearance {:.3} mm at t={:.2}deg ({})",
@@ -1963,6 +2035,7 @@ pub fn run(
             query,
             bounds,
             volume,
+            watertight: topology.is_watertight,
             prepared,
         })
     }

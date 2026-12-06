@@ -92,7 +92,11 @@ Calibration profiles (per printer/material/settings) should be stored and loaded
 - Sweeps each driver through its declared range at the given step resolution
 - Gear periodicity collapse: if all drivers are revolute with tooth counts that share a common period, sweep collapses to **one tooth pitch** (e.g., 18° for 20-tooth gear instead of 360°) — 20× speedup
 - Adaptive refinement: after coarse pass identifies the tightest pair/position, re-samples ±5° around that point at half the step size
-- Exempt contacts (press fits) declared in `joints.json` are skipped
+- Declared contacts are allowed only within their interference-depth window. At every overlapping sampled pose,
+  watertight pairs also use the collision check's mesh-boolean overlap volume; above 25% of the smaller part's own
+  volume, the sweep fails with `IMPLAUSIBLE DECLARED OVERLAP`, even when the penetration depth is within the window.
+  If the boolean engine cannot measure that overlap, the sample is unverified and the sweep is degraded rather than
+  passing silently. The overlap-volume threshold is shared with `check-collisions`.
 - Output: worst-case clearance value and the position where it occurs
 
 **Making motion_sweep automatic**: The trigger is the existence of a `motion` block in the design manifest (`design_manifest.json`, see §3). `validate_scad.sh --all` already auto-discovers `joints.json`; extending it to also look for `design_manifest.json.motion` and launch `scad-check motion-sweep` is a single conditional in the shell script. The motion block supplies everything needed: axes, ranges, ratios (with correct signs for opposite-rotation meshes), and tooth counts for periodicity detection.
