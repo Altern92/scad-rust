@@ -1,6 +1,89 @@
 //! Pre-render input complexity limits for `validate`.
 use std::{fs, path::Path};
 
+/// Parse the evaluated CSG tree emitted by OpenSCAD. The tokenizer deliberately treats quoted
+/// strings and comments as opaque so parentheses and apostrophes inside them cannot affect depth.
+pub fn csg_stats(src: &str) -> Result<(usize, usize), String> {
+    let mut tokens = Vec::new();
+    let mut chars = src.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '/' && chars.peek() == Some(&'/') {
+            chars.next();
+            for x in chars.by_ref() {
+                if x == '\n' {
+                    break;
+                }
+            }
+        } else if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            let mut prev = ' ';
+            for x in chars.by_ref() {
+                if prev == '*' && x == '/' {
+                    break;
+                }
+                prev = x;
+            }
+        } else if c == '"' {
+            while let Some(x) = chars.next() {
+                if x == '\\' {
+                    chars.next();
+                } else if x == '"' {
+                    break;
+                }
+            }
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let mut word = c.to_string();
+            while chars
+                .peek()
+                .is_some_and(|x| x.is_ascii_alphanumeric() || *x == '_')
+            {
+                word.push(chars.next().unwrap_or_default());
+            }
+            tokens.push(word);
+        } else if c == '{' || c == '}' || c == '(' || c == ')' {
+            tokens.push(c.to_string());
+        }
+    }
+    let mut depth = 0usize;
+    let mut max_depth = 0usize;
+    let mut bools = 0usize;
+    let mut parens = 0usize;
+    let mut previous = String::new();
+    for token in tokens {
+        if token == "{" {
+            // OpenSCAD emits ordinary CSG nodes (group, color, transform, ...) as
+            // function calls too. Only require the generic call shape here; the
+            // operation count is independent of whether the node has children.
+            if previous != ")" || parens != 0 {
+                return Err("unexpected CSG block".into());
+            }
+            depth += 1;
+            max_depth = max_depth.max(depth);
+        } else if token == "}" {
+            if depth == 0 {
+                return Err("unbalanced CSG block".into());
+            }
+            depth -= 1;
+        } else if token == "(" {
+            parens += 1;
+        } else if token == ")" {
+            if parens == 0 {
+                return Err("unbalanced CSG arguments".into());
+            }
+            parens -= 1;
+        } else if ["union", "difference", "intersection", "hull", "minkowski"]
+            .contains(&token.as_str())
+        {
+            bools += 1;
+        }
+        previous = token;
+    }
+    if depth != 0 || parens != 0 {
+        return Err("unbalanced CSG tree".into());
+    }
+    Ok((max_depth, bools))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Budget {
     pub stl_triangles: usize,
@@ -20,6 +103,27 @@ impl Default for Budget {
             parts: 10_000,
             motion_samples: 1_000_000,
             json_nesting_depth: 512,
+        }
+    }
+}
+
+impl Budget {
+    pub fn from_value(value: &serde_json::Value) -> Self {
+        let defaults = Self::default();
+        let get = |key: &str, fallback: usize| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(fallback)
+        };
+        Self {
+            stl_triangles: get("stl_triangles", defaults.stl_triangles),
+            csg_nesting_depth: get("csg_nesting_depth", defaults.csg_nesting_depth),
+            boolean_operations: get("boolean_operations", defaults.boolean_operations),
+            parts: get("parts", defaults.parts),
+            motion_samples: get("motion_samples", defaults.motion_samples),
+            json_nesting_depth: get("json_nesting_depth", defaults.json_nesting_depth),
         }
     }
 }
@@ -232,5 +336,23 @@ mod tests {
     fn json_depth_counts_nested_values() {
         let v: serde_json::Value = serde_json::from_str("{\"a\":[{}]}").unwrap();
         assert_eq!(max_depth(&v, 0), 2);
+    }
+
+    #[test]
+    fn csg_counts_evaluated_boolean_tree_and_ignores_quoted_apostrophes() {
+        let text = "// user's note: difference()\nunion() { cube(size=[1, 2, 3]); difference() { sphere(r=1); cube(1); } echo(\"it's only text { }\"); }";
+        assert_eq!(csg_stats(text), Ok((2, 2)));
+    }
+
+    #[test]
+    fn csg_accepts_non_boolean_nodes_and_nested_transform_arguments() {
+        let text =
+            "group() { multmatrix([[1, 0, 0], [0, 1, 0], [0, 0, 1]]) { union() { cube(1); } } }";
+        assert_eq!(csg_stats(text), Ok((3, 1)));
+    }
+
+    #[test]
+    fn csg_rejects_unbalanced_tree() {
+        assert!(csg_stats("union() { cube(1); ").is_err());
     }
 }

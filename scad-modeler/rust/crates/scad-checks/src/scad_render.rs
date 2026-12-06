@@ -134,4 +134,32 @@ impl Scratch {
         }
         Ok(())
     }
+
+    /// Export OpenSCAD's evaluated CSG tree without invoking a mesh backend.
+    pub(crate) fn export_csg(
+        &self,
+        scad: &Path,
+        destination: &Path,
+        timeout: Duration,
+    ) -> Result<(), RenderError> {
+        let stderr = self.join("stderr.txt");
+        let output = crate::process::run_with_timeout(
+            Command::new(crate::process::openscad())
+                .arg("-q")
+                .arg("-o")
+                .arg(destination)
+                .arg(scad),
+            timeout,
+        )
+        .map_err(|error| match error {
+            crate::process::RunError::Io(error) => RenderError::Io(error),
+            crate::process::RunError::TimedOut => RenderError::TimedOut,
+        })?;
+        fs::write(&stderr, &output.stderr)?;
+        if !output.status.success() || !destination.is_file() {
+            let text = fs::read_to_string(stderr).unwrap_or_default();
+            return Err(RenderError::Failed(text.trim().to_owned()));
+        }
+        Ok(())
+    }
 }
