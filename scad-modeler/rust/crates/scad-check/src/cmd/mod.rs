@@ -5,6 +5,7 @@ pub(crate) mod analysis;
 pub(crate) mod approvals;
 mod argparse;
 pub(crate) mod assembly;
+pub(crate) mod audit;
 pub(crate) mod diff;
 pub(crate) mod geometry;
 pub(crate) mod list;

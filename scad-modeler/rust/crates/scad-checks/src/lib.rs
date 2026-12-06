@@ -3,6 +3,7 @@
 pub mod acceptance;
 pub mod assembly_sequence;
 pub mod attachment;
+pub mod audit;
 pub mod behavior;
 pub mod bore_candidates;
 pub mod bore_reachability;
