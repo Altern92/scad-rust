@@ -358,12 +358,17 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                     .iter()
                     .filter(|r| r["check"] == "sensitivity" && r["evidence_class"] == "MEASURED")
                     .collect();
-                let delta = effect_records
-                    .iter()
-                    .find_map(|r| r["measured"]["quantities"][quantity]["change"].as_f64());
-                let uncertainty = effect_records
-                    .iter()
-                    .find_map(|r| r["measured"]["quantities"][quantity]["uncertainty"].as_f64());
+                let delta = effect_records.iter().find_map(|r| {
+                    r["resolve"]["measured"]["quantities"][quantity]["change"].as_f64()
+                });
+                let uncertainty = effect_records.iter().find_map(|r| {
+                    r["resolve"]["measured"]["quantities"][quantity]["uncertainty"]
+                        .as_f64()
+                        .or_else(|| {
+                            r["resolve"]["measured"]["quantities"][quantity]["render_tolerance"]
+                                .as_f64()
+                        })
+                });
                 match (delta, uncertainty) {
                     (Some(delta), Some(u)) if delta.abs() > u => {
                         if (delta > 0.0) == *increase {
@@ -420,13 +425,13 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
             let verdict =
                 if verdicts.contains(&"FAIL") || range_short || effect == Some(Covered::Fail) {
                     Covered::Fail
-                } else if range_unverified || effect == Some(Covered::Unverified) {
-                    Covered::Unverified
                 } else if verdicts
                     .iter()
                     .any(|v| !["PASS", "NOT_APPLICABLE", "ADVISORY"].contains(v))
                 {
                     Covered::Inconclusive
+                } else if range_unverified || effect == Some(Covered::Unverified) {
+                    Covered::Unverified
                 } else if effect == Some(Covered::Pass) {
                     Covered::Pass
                 } else if !verdicts.contains(&"PASS") {
@@ -1051,7 +1056,7 @@ pub(crate) mod tests {
         let measured = |verdict: &str, change: f64, uncertainty: f64| {
             serde_json::json!({
                 "id":"part SENSITIVE_TO[size]", "check":"sensitivity", "verdict":verdict,
-                "evidence_class":"MEASURED", "measured":{"quantities":{"x":{"change":change,"uncertainty":uncertainty}}}
+                "evidence_class":"MEASURED", "resolve":{"measured":{"quantities":{"x":{"change":change,"uncertainty":uncertainty}}}}
             })
         };
         assert_eq!(
@@ -1075,6 +1080,19 @@ pub(crate) mod tests {
         assert_eq!(
             matrix(&[&requirement], &[measured("FAIL", 0.0, 1.0)])[0].verdict,
             Covered::Fail
+        );
+        let failing_without_measurement = serde_json::json!({
+            "id":"part SENSITIVE_TO[size]", "check":"sensitivity", "verdict":"FAIL",
+            "evidence_class":"MEASURED"
+        });
+        assert_eq!(
+            matrix(&[&requirement], &[failing_without_measurement])[0].verdict,
+            Covered::Fail,
+            "a FAIL record must outrank missing direction measurement data"
+        );
+        assert_eq!(
+            matrix(&[&requirement], &[measured("INCONCLUSIVE", 0.0, 1.0)])[0].verdict,
+            Covered::Inconclusive
         );
     }
 

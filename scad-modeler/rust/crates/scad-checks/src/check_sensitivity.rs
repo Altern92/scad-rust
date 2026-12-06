@@ -50,17 +50,30 @@ pub(crate) fn value_of(name: &str, source: &str, includes: &[String]) -> Option<
     last
 }
 
-fn signature(path: &Path) -> std::io::Result<[f64; 4]> {
+const QUANTITIES: [&str; 6] = ["x", "y", "z", "volume", "area", "diagonal"];
+
+fn signature(path: &Path) -> std::io::Result<[f64; 6]> {
     let metrics = scad_mesh::load(path)?.metrics();
     let [low, high] = metrics
         .bounds
         .ok_or_else(|| std::io::Error::other("empty STL"))?;
+    let x = high[0] - low[0];
+    let y = high[1] - low[1];
+    let z = high[2] - low[2];
     Ok([
-        high[0] - low[0],
-        high[1] - low[1],
-        high[2] - low[2],
+        x,
+        y,
+        z,
         metrics.volume.abs(),
+        metrics.area,
+        (x * x + y * y + z * z).sqrt(),
     ])
+}
+
+/// Existing mesh equality threshold, also recorded as the uncertainty for each sensitivity
+/// quantity so downstream requirements cannot claim a direction inside the render tolerance.
+fn mesh_tolerance(value: f64) -> f64 {
+    1e-6 * value.abs().max(1.0)
 }
 
 fn error(message: impl std::fmt::Display) -> Outcome {
@@ -162,32 +175,43 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
             Ok(got) => got,
             Err(failure) => return error(failure),
         };
-        if got
+        let unchanged = got
             .into_iter()
             .zip(base)
-            .all(|(x, y)| (x - y).abs() <= 1e-6 * y.abs().max(1.0))
-        {
+            .all(|(x, y)| (x - y).abs() <= mesh_tolerance(y));
+        let sources: Vec<&Path> = std::iter::once(scad)
+            .chain(include_paths.iter().map(PathBuf::as_path))
+            .collect();
+        let record = sensitivity_record(SensitivityRecordInput {
+            scad,
+            stl,
+            stl_sha256: stl_sha256.as_ref(),
+            name,
+            value,
+            sources: &sources,
+            before: base,
+            after: got,
+            unchanged,
+        });
+        if unchanged {
             failures.push(format!("{name}: {} -> {} left bbox and volume unchanged -- the part does not use {name} (a hard-coded number where {name} was meant?) -- Hint: use {name} in the geometry in place of the literal",
                 general_six(value), general_six(changed)));
-            let sources: Vec<&Path> = std::iter::once(scad)
-                .chain(include_paths.iter().map(PathBuf::as_path))
-                .collect();
-            records.extend(
-                fail_record(scad, stl, stl_sha256.as_ref(), name, value, &sources)
-                    .to_value()
-                    .ok(),
-            );
         }
+        records.extend(record.to_value().ok());
     }
     if failures.is_empty() {
-        Outcome::new(
+        let outcome = Outcome::new(
             Verdict::Pass,
             vec![format!(
                 "PASS: sensitivity, {} follows {}",
                 scad.display(),
                 names.join(", ")
             )],
-        )
+        );
+        Outcome {
+            json: Some(serde_json::json!({"records": records})),
+            ..outcome
+        }
     } else {
         let outcome = Outcome::new(
             Verdict::Fail,
@@ -206,14 +230,30 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
 /// The FAIL record for a parameter the part ignores, with its parametric diagnostic: the part
 /// itself plus the parts beside it that use the parameter (dependencies::affected). No allowed
 /// range: re-rendering only shows that the geometry does not follow the parameter.
-fn fail_record(
-    scad: &Path,
-    stl: &Path,
-    stl_sha256: Option<&String>,
-    name: &str,
+struct SensitivityRecordInput<'a> {
+    scad: &'a Path,
+    stl: &'a Path,
+    stl_sha256: Option<&'a String>,
+    name: &'a str,
     value: f64,
-    sources: &[&Path],
-) -> Record {
+    sources: &'a [&'a Path],
+    before: [f64; 6],
+    after: [f64; 6],
+    unchanged: bool,
+}
+
+fn sensitivity_record(input: SensitivityRecordInput<'_>) -> Record {
+    let SensitivityRecordInput {
+        scad,
+        stl,
+        stl_sha256,
+        name,
+        value,
+        sources,
+        before,
+        after,
+        unchanged,
+    } = input;
     let parent = scad.parent().unwrap_or_else(|| Path::new("."));
     let stem = |path: &Path| path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
     let mut parts: BTreeSet<String> = stem(scad).into_iter().collect();
@@ -230,7 +270,11 @@ fn fail_record(
         format!("{} SENSITIVE_TO[{name}]", scad.display()),
         "sensitivity",
         env!("CARGO_PKG_VERSION"),
-        Judged::Fail,
+        if unchanged {
+            Judged::Fail
+        } else {
+            Judged::Pass
+        },
         EvidenceClass::Measured,
     );
     record.derived_from.geometry = vec![Geometry {
@@ -245,6 +289,18 @@ fn fail_record(
         allowed: None,
         dependent_parts: parts.into_iter().map(PartId).collect(),
         declared_by: format!("// SENSITIVE_TO in {}", scad.display()),
+    });
+    record.resolve = serde_json::json!({
+        "measured": {
+            "quantities": QUANTITIES.iter().enumerate().map(|(index, quantity)| {
+                let uncertainty = mesh_tolerance(before[index]);
+                (*quantity, serde_json::json!({
+                    "before": before[index], "after": after[index],
+                    "change": after[index] - before[index],
+                    "uncertainty": uncertainty, "render_tolerance": uncertainty,
+                }))
+            }).collect::<std::collections::BTreeMap<_, _>>()
+        }
     });
     record
 }

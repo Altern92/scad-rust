@@ -32,7 +32,8 @@
         "select": {
           "type": "object",
           "allOf": [
-            {"if": {"properties": {"check": {"const": "motion-sweep"}}, "required": ["check"]}, "then": {"required": ["id"]}}
+            {"if": {"properties": {"check": {"const": "motion-sweep"}}, "required": ["check"]}, "then": {"required": ["id"]}},
+            {"if": {"required": ["effect"]}, "then": {"properties": {"check": {"const": "sensitivity"}}}}
           ],
           "additionalProperties": false,
           "required": ["check"],
