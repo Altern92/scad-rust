@@ -49,6 +49,15 @@ fn unit(a: Point) -> Option<Point> {
     (n > 1e-10).then(|| mul(a, 1.0 / n))
 }
 
+fn triangle_area(vertices: [Point; 3]) -> f64 {
+    dot(
+        cross(sub(vertices[1], vertices[0]), sub(vertices[2], vertices[0])),
+        cross(sub(vertices[1], vertices[0]), sub(vertices[2], vertices[0])),
+    )
+    .sqrt()
+        * 0.5
+}
+
 #[derive(Clone)]
 struct Face {
     n: Point,
@@ -294,7 +303,7 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
         let mesh_axial = mesh
             .vertices
             .iter()
-            .map(|p| dot(*p, axis))
+            .map(|p| dot(sub(*p, center), axis))
             .collect::<Vec<_>>();
         let mesh_lo = mesh_axial.iter().copied().fold(f64::INFINITY, f64::min);
         let mesh_hi = mesh_axial.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -390,6 +399,54 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
             if step <= 0.01 {
                 continue;
             }
+            // Require mesh evidence for the planar shoulder between the two bores.
+            // The common shoulder is the end of the shorter cylindrical wall.
+            let large_half = large.depth_mm * 0.5;
+            let small_half = small.depth_mm * 0.5;
+            let large_ends = [
+                dot(large.axis_point, small.axis_direction) - large_half,
+                dot(large.axis_point, small.axis_direction) + large_half,
+            ];
+            let small_ends = [
+                dot(small.axis_point, small.axis_direction) - small_half,
+                dot(small.axis_point, small.axis_direction) + small_half,
+            ];
+            let small_lo = small_ends[0].min(small_ends[1]);
+            let small_hi = small_ends[0].max(small_ends[1]);
+            let shoulder = large_ends
+                .into_iter()
+                .filter(|end| *end >= small_lo - 0.05 && *end <= small_hi + 0.05)
+                .max_by(|x, y| {
+                    let clearance = |end: f64| {
+                        small_ends
+                            .iter()
+                            .map(|s| (end - s).abs())
+                            .fold(f64::INFINITY, f64::min)
+                    };
+                    clearance(*x).total_cmp(&clearance(*y))
+                })
+                .unwrap_or(large_ends[0]);
+            let annulus_area = fs
+                .iter()
+                .filter(|face| {
+                    dot(face.n, small.axis_direction).abs() > 0.99
+                        && (dot(face.center, small.axis_direction) - shoulder).abs() <= 0.05
+                        && {
+                            let q = sub(face.center, small.axis_point);
+                            let radial =
+                                sub(q, mul(small.axis_direction, dot(q, small.axis_direction)));
+                            let radius = dot(radial, radial).sqrt();
+                            radius >= small.diameter_mm * 0.5 && radius <= large.diameter_mm * 0.5
+                        }
+                })
+                .map(|face| triangle_area(face.vertices))
+                .sum::<f64>();
+            let expected_annulus = std::f64::consts::PI
+                * (large.diameter_mm.powi(2) - small.diameter_mm.powi(2))
+                / 4.0;
+            if annulus_area < expected_annulus * 0.5 {
+                continue;
+            }
             let mut candidate = large.clone();
             candidate.kind = if small.through
                 && (1.5..=2.2).contains(&(large.diameter_mm / small.diameter_mm))
@@ -429,14 +486,15 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
         if used[seed] {
             continue;
         }
-        let axis_index = (0..3).find(|&k| fs[seed].n[k].abs() > 0.999);
+        let axis_index = (0..3).find(|&k| fs[seed].n[k] > 0.999);
         let Some(axis_index) = axis_index else {
             continue;
         };
+        let seed_offset = dot(fs[seed].center, fs[seed].n);
         let mut group = Vec::new();
         for i in seed..fs.len() {
-            if (dot(fs[i].n, fs[seed].n) - 1.0).abs() < 1e-6
-                && (fs[i].center[axis_index] - fs[seed].center[axis_index]).abs() < 1e-5
+            if dot(fs[i].n, fs[seed].n) >= (1.0_f64.to_radians()).cos()
+                && (dot(fs[i].center, fs[seed].n) - seed_offset).abs() <= 0.01
             {
                 used[i] = true;
                 group.push(i);
@@ -472,6 +530,11 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
         if (floor[axis_index] - top).abs() < 1e-5 {
             continue;
         }
+        // The exterior bottom face can also have inward-facing side walls;
+        // it is not a pocket floor because it lies on the part's lower bound.
+        if (floor[axis_index] - bounds[axis_index].0).abs() <= 0.01 {
+            continue;
+        }
         let walls = fs
             .iter()
             .filter(|f| {
@@ -479,6 +542,16 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
                     && dot(f.n, sub(floor, f.center)) > 1e-5
                     && f.center[axis_index] > floor[axis_index].min(top) - 1e-5
                     && f.center[axis_index] < floor[axis_index].max(top) + 1e-5
+                    && f.vertices.iter().any(|p| {
+                        (p[axis_index] - floor[axis_index]).abs() <= 0.01
+                            && ((p[other[0]] - ext[0]).abs() <= 0.01
+                                || (p[other[0]] - ext[1]).abs() <= 0.01
+                                || (p[other[1]] - ext[2]).abs() <= 0.01
+                                || (p[other[1]] - ext[3]).abs() <= 0.01)
+                    })
+                    && f.vertices
+                        .iter()
+                        .any(|p| (p[axis_index] - top).abs() <= 0.01)
             })
             .count();
         if walls < 3 {
@@ -687,6 +760,220 @@ mod tests {
         mesh
     }
 
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn stepped_hole_mesh(small_d: f64, large_d: f64, large_depth: f64, height: f64) -> Mesh {
+        let n = 96usize;
+        let mut mesh = Mesh::default();
+        let ring = |radius: f64, z: f64| -> Vec<Point> {
+            (0..n)
+                .map(|i| {
+                    let a = std::f64::consts::TAU * i as f64 / n as f64;
+                    [radius * a.cos(), radius * a.sin(), z]
+                })
+                .collect()
+        };
+        let wall = |r: f64, z0: f64, z1: f64, inward: bool, mesh: &mut Mesh| {
+            let lo = ring(r, z0);
+            let hi = ring(r, z1);
+            for i in 0..n {
+                let j = (i + 1) % n;
+                let points = if inward {
+                    [[lo[i], hi[i], lo[j]], [lo[j], hi[i], hi[j]]]
+                } else {
+                    [[lo[i], lo[j], hi[i]], [lo[j], hi[j], hi[i]]]
+                };
+                for tri in points {
+                    triangle(mesh, tri);
+                }
+            }
+        };
+        wall(large_d / 2.0, 0.0, large_depth, true, &mut mesh);
+        wall(small_d / 2.0, 0.0, height, true, &mut mesh);
+        let outer = ring(large_d / 2.0, large_depth);
+        let inner = ring(small_d / 2.0, large_depth);
+        for i in 0..n {
+            let j = (i + 1) % n;
+            triangle(&mut mesh, [inner[i], outer[i], outer[j]]);
+            triangle(&mut mesh, [inner[i], outer[j], inner[j]]);
+        }
+        mesh
+    }
+
+    fn pocket_plate() -> Mesh {
+        let mut m = Mesh::default();
+        // A 40 x 30 x 8 plate, with a 20 x 10 pocket whose floor is 3 mm below the top.
+        let (x0, x1, y0, y1, zb, zt, zf) = (-20.0, 20.0, -15.0, 15.0, 0.0, 8.0, 5.0);
+        let (px0, px1, py0, py1) = (-10.0, 10.0, -5.0, 5.0);
+        let quad = |m: &mut Mesh, a, b, c, d| {
+            triangle(m, [a, b, c]);
+            triangle(m, [a, c, d]);
+        };
+        // Exterior walls and bottom.
+        quad(
+            &mut m,
+            [x0, y0, zb],
+            [x0, y1, zb],
+            [x1, y1, zb],
+            [x1, y0, zb],
+        );
+        quad(
+            &mut m,
+            [x0, y0, zb],
+            [x1, y0, zb],
+            [x1, y0, zt],
+            [x0, y0, zt],
+        );
+        quad(
+            &mut m,
+            [x1, y0, zb],
+            [x1, y1, zb],
+            [x1, y1, zt],
+            [x1, y0, zt],
+        );
+        quad(
+            &mut m,
+            [x1, y1, zb],
+            [x0, y1, zb],
+            [x0, y1, zt],
+            [x1, y1, zt],
+        );
+        quad(
+            &mut m,
+            [x0, y1, zb],
+            [x0, y0, zb],
+            [x0, y0, zt],
+            [x0, y1, zt],
+        );
+        // Top material ring, four strips around the pocket.
+        quad(
+            &mut m,
+            [x0, y0, zt],
+            [x1, y0, zt],
+            [x1, py0, zt],
+            [x0, py0, zt],
+        );
+        quad(
+            &mut m,
+            [x0, py1, zt],
+            [x1, py1, zt],
+            [x1, y1, zt],
+            [x0, y1, zt],
+        );
+        quad(
+            &mut m,
+            [x0, py0, zt],
+            [px0, py0, zt],
+            [px0, py1, zt],
+            [x0, py1, zt],
+        );
+        quad(
+            &mut m,
+            [px1, py0, zt],
+            [x1, py0, zt],
+            [x1, py1, zt],
+            [px1, py1, zt],
+        );
+        // Four inward-facing walls and the pocket floor.
+        quad(
+            &mut m,
+            [px0, py0, zf],
+            [px0, py0, zt],
+            [px1, py0, zt],
+            [px1, py0, zf],
+        );
+        quad(
+            &mut m,
+            [px1, py1, zf],
+            [px1, py1, zt],
+            [px0, py1, zt],
+            [px0, py1, zf],
+        );
+        quad(
+            &mut m,
+            [px0, py1, zf],
+            [px0, py1, zt],
+            [px0, py0, zt],
+            [px0, py0, zf],
+        );
+        quad(
+            &mut m,
+            [px1, py0, zf],
+            [px1, py0, zt],
+            [px1, py1, zt],
+            [px1, py1, zf],
+        );
+        quad(
+            &mut m,
+            [px0, py0, zf],
+            [px1, py0, zf],
+            [px1, py1, zf],
+            [px0, py1, zf],
+        );
+        m
+    }
+
+    fn pocket_plate_without_floor() -> Mesh {
+        let mut mesh = pocket_plate();
+        mesh.faces.truncate(mesh.faces.len() - 2);
+        mesh
+    }
+
+    #[test]
+    fn counterbore_is_reported_with_both_hole_candidates() {
+        let features = discover(&stepped_hole_mesh(3.4, 6.0, 2.0, 12.0));
+        assert_eq!(
+            features.iter().filter(|f| f.kind == "hole").count(),
+            2,
+            "{features:?}"
+        );
+        assert!(
+            features.iter().any(|f| f.kind == "counterbore"),
+            "{features:?}"
+        );
+    }
+
+    #[test]
+    fn blind_large_step_is_a_bearing_seat_candidate() {
+        let features = discover(&stepped_hole_mesh(8.0, 22.0, 7.0, 20.0));
+        assert!(
+            features.iter().any(|f| f.kind == "bearing_seat_candidate"),
+            "{features:?}"
+        );
+    }
+
+    #[test]
+    fn rectangular_pocket_reports_measured_floor_and_depth() {
+        let features = discover(&pocket_plate());
+        let pocket = features
+            .iter()
+            .find(|f| f.kind == "pocket")
+            .expect("pocket candidate");
+        assert!(
+            (pocket.size_x_mm.unwrap() - 20.0).abs() <= 0.05,
+            "{pocket:?}"
+        );
+        assert!(
+            (pocket.size_y_mm.unwrap() - 10.0).abs() <= 0.05,
+            "{pocket:?}"
+        );
+        assert!((pocket.depth_mm - 3.0).abs() <= 0.05, "{pocket:?}");
+        assert_eq!(pocket.open_sides, Some(0));
+    }
+
+    #[test]
+    fn cube_and_through_slot_do_not_report_pockets() {
+        assert!(
+            !discover(&pocket_plate_without_floor())
+                .iter()
+                .any(|f| f.kind == "pocket")
+        );
+        let cube = box_with_holes([20.0, 20.0, 10.0], &[], 32);
+        assert!(
+            !discover(&cube).iter().any(|f| f.kind == "pocket"),
+            "plain cube must not produce a pocket"
+        );
+    }
+
     #[test]
     fn mesh_only_discovery_measures_a_cylindrical_wall() {
         let mesh = tube(4.0, 12.0, false);
@@ -805,5 +1092,9 @@ mod tests {
             [3, 4, 7],
         ]);
         assert!(discover(&mesh).is_empty());
+        assert!(
+            !discover(&mesh).iter().any(|f| f.kind == "pocket"),
+            "plain cube must not produce a pocket"
+        );
     }
 }

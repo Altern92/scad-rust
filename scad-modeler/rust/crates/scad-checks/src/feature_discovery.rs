@@ -85,3 +85,35 @@ pub fn run(project: &Path) -> Outcome {
     outcome.json = Some(json!({"data":{"features":features}}));
     outcome
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gear_reduction_keeps_its_two_five_mm_through_holes() {
+        if std::env::var_os("OPENSCAD").is_none() {
+            eprintln!("skipping: OPENSCAD is not set");
+            return;
+        }
+        let project =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/gear_reduction");
+        let outcome = run(&project);
+        let features = outcome.json.expect("discover-features JSON")["data"]["features"]
+            .as_array()
+            .expect("feature list")
+            .clone();
+        eprintln!("gear_reduction discovered features: {features:#?}");
+        let five_mm_through_holes = features
+            .iter()
+            .filter(|feature| {
+                feature["kind"] == "hole"
+                    && feature["through"] == true
+                    && feature["diameter_mm"]
+                        .as_f64()
+                        .is_some_and(|diameter| (diameter - 5.0).abs() <= 0.05)
+            })
+            .count();
+        assert_eq!(five_mm_through_holes, 2, "{features:#?}");
+    }
+}
