@@ -619,6 +619,11 @@ no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, 
   measured `swept_deg`; requirement coverage passes only when that interval covers the declared range
   and the sweep record passes without collision. A short sweep or collision fails with the motion ID
   and reached versus required range. A missing motion, range, or measured interval stays UNVERIFIED.
+- A parameter-effect requirement selects `check: "sensitivity"`, the exact sensitivity record ID,
+  and `effect: {"quantity":"x","direction":"increase"}` (quantities: `x`, `y`, `z`, `volume`,
+  `area`, `diagonal`; direction: `increase` or `decrease`). It passes only with a MEASURED signed
+  change beyond that quantity's recorded uncertainty. Missing measurements stay UNVERIFIED; the
+  declared `check-fits` gain is not measurement evidence.
 - `scad-check coverage [file]` reads the records in the **signed** `--all` receipt (`records`). A receipt
   that is unsigned, edited, from a single-part run or another checker version, or older than any
   source, declaration or rendered STL is `COVERAGE_MATRIX: NOT CHECKED`, exit 2. Per requirement:

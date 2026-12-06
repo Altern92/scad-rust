@@ -108,6 +108,7 @@ pub struct Requirement {
     pub min_evidence: Option<String>,
     /// The protected range for a motion-sweep requirement, copied from joints.json.
     pub motion_range: Option<[f64; 2]>,
+    pub parameter_effect: Option<(String, bool)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -260,6 +261,12 @@ pub fn load(project: &Path, file: &Path) -> Result<Spec, String> {
             } else {
                 None
             },
+            parameter_effect: entry["select"]["effect"].as_object().and_then(|effect| {
+                Some((
+                    effect.get("quantity")?.as_str()?.to_owned(),
+                    effect.get("direction")?.as_str()? == "increase",
+                ))
+            }),
             id,
         });
     }
@@ -346,6 +353,28 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                 .iter()
                 .map(|r| r["verdict"].as_str().unwrap_or_default())
                 .collect();
+            let effect = req.parameter_effect.as_ref().map(|(quantity, increase)| {
+                let effect_records: Vec<_> = matched
+                    .iter()
+                    .filter(|r| r["check"] == "sensitivity" && r["evidence_class"] == "MEASURED")
+                    .collect();
+                let delta = effect_records
+                    .iter()
+                    .find_map(|r| r["measured"]["quantities"][quantity]["change"].as_f64());
+                let uncertainty = effect_records
+                    .iter()
+                    .find_map(|r| r["measured"]["quantities"][quantity]["uncertainty"].as_f64());
+                match (delta, uncertainty) {
+                    (Some(delta), Some(u)) if delta.abs() > u => {
+                        if (delta > 0.0) == *increase {
+                            Covered::Pass
+                        } else {
+                            Covered::Fail
+                        }
+                    }
+                    _ => Covered::Unverified,
+                }
+            });
             let range_short = req.check == "motion-sweep"
                 && req.motion_range.is_some_and(|required| {
                     matched.iter().any(|r| {
@@ -388,20 +417,23 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                     None
                 };
             // FAIL first: a missing protected range must never hide a failing sweep.
-            let verdict = if verdicts.contains(&"FAIL") || range_short {
-                Covered::Fail
-            } else if range_unverified {
-                Covered::Unverified
-            } else if verdicts
-                .iter()
-                .any(|v| !["PASS", "NOT_APPLICABLE", "ADVISORY"].contains(v))
-            {
-                Covered::Inconclusive
-            } else if !verdicts.contains(&"PASS") {
-                Covered::Unverified
-            } else {
-                Covered::Pass
-            };
+            let verdict =
+                if verdicts.contains(&"FAIL") || range_short || effect == Some(Covered::Fail) {
+                    Covered::Fail
+                } else if range_unverified || effect == Some(Covered::Unverified) {
+                    Covered::Unverified
+                } else if verdicts
+                    .iter()
+                    .any(|v| !["PASS", "NOT_APPLICABLE", "ADVISORY"].contains(v))
+                {
+                    Covered::Inconclusive
+                } else if effect == Some(Covered::Pass) {
+                    Covered::Pass
+                } else if !verdicts.contains(&"PASS") {
+                    Covered::Unverified
+                } else {
+                    Covered::Pass
+                };
             let evidence = (verdict == Covered::Pass)
                 .then(|| {
                     matched
@@ -855,6 +887,7 @@ pub(crate) mod tests {
             record_id: Some("motion sweep hinge".into()),
             min_evidence: None,
             motion_range: Some([0.0, 90.0]),
+            parameter_effect: None,
         };
         let record = |verdict: &str, range: Option<Value>| {
             let mut value = serde_json::json!({
@@ -887,6 +920,7 @@ pub(crate) mod tests {
         // Even a PASS record cannot cover a selected motion whose protected range is absent.
         let missing_range = Requirement {
             motion_range: None,
+            parameter_effect: None,
             ..requirement.clone()
         };
         let pass = record("PASS", Some(serde_json::json!([0.0, 90.0])));
@@ -1006,7 +1040,42 @@ pub(crate) mod tests {
             record_id: record.map(str::to_owned),
             min_evidence: None,
             motion_range: None,
+            parameter_effect: None,
         }
+    }
+
+    #[test]
+    fn parameter_effect_uses_measured_delta_and_uncertainty_and_fail_precedes_missing_data() {
+        let mut requirement = req("REQ-DIR", "sensitivity", Some("part SENSITIVE_TO[size]"));
+        requirement.parameter_effect = Some(("x".into(), true));
+        let measured = |verdict: &str, change: f64, uncertainty: f64| {
+            serde_json::json!({
+                "id":"part SENSITIVE_TO[size]", "check":"sensitivity", "verdict":verdict,
+                "evidence_class":"MEASURED", "measured":{"quantities":{"x":{"change":change,"uncertainty":uncertainty}}}
+            })
+        };
+        assert_eq!(
+            matrix(&[&requirement], &[measured("PASS", 2.0, 0.1)])[0].verdict,
+            Covered::Pass
+        );
+        assert_eq!(
+            matrix(&[&requirement], &[measured("PASS", -2.0, 0.1)])[0].verdict,
+            Covered::Fail
+        );
+        assert_eq!(
+            matrix(&[&requirement], &[measured("PASS", 0.05, 0.1)])[0].verdict,
+            Covered::Unverified
+        );
+        assert_eq!(matrix(&[&requirement], &[])[0].verdict, Covered::Unverified);
+        let fits_only = serde_json::json!({"id":"part SENSITIVE_TO[size]","check":"fits","verdict":"PASS","gain":2.0});
+        assert_eq!(
+            matrix(&[&requirement], &[fits_only])[0].verdict,
+            Covered::Unverified
+        );
+        assert_eq!(
+            matrix(&[&requirement], &[measured("FAIL", 0.0, 1.0)])[0].verdict,
+            Covered::Fail
+        );
     }
 
     // AC-1 / AC-6 and the PASS path, one blocking condition at a time.
