@@ -311,6 +311,25 @@ fn main() {
         }
         std::process::exit(0);
     }
+    #[cfg(feature = "occt")]
+    if args.get(1).and_then(|arg| arg.to_str()) == Some("__occt-write-step") {
+        let result = match (args.get(2), args.get(3)) {
+            (Some(input), Some(output)) => scad_checks::step::occt_write_step_child(
+                &PathBuf::from(input),
+                &PathBuf::from(output),
+            ),
+            _ => Err("internal OCCT STEP writer expects input and output paths".to_owned()),
+        };
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(if error.starts_with("INCONCLUSIVE:") {
+                5
+            } else {
+                4
+            });
+        }
+        std::process::exit(0);
+    }
     let exit_code = if args.get(1).and_then(|arg| arg.to_str()) == Some("check-plan") {
         let (result_json, command_args) = take_result_json(&args[2..]);
         emit_with_result(

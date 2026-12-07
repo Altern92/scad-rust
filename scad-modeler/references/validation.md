@@ -532,6 +532,10 @@ its legacy degraded result remains exit `2`.
 A missing solver follows the "not checked" rule: `check-fea` without Gmsh
 returns `2` if nothing was measured, `5` if an earlier refinement level was.
 
+## STEP export
+
+`scad-check export-step --step input.step --output output.step` round-trips an OCCT B-rep and records its computed volume and centroid; it requires the `occt` feature and emits no faceted-approximation or deviation property. Mesh input remains faceted and must use `--stl` with an explicit `--deviation-mm`.
+
 ### Collision Validation Records
 
 `check-collisions` and `validate` emit one Validation Record v2 entry for each
