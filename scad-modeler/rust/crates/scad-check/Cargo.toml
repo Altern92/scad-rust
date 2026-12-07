@@ -16,6 +16,7 @@ opencascade = { version = "=0.3.0", optional = true }
 
 [dev-dependencies]
 jsonschema.workspace = true
+scad-mesh.workspace = true
 
 [features]
 default = []
