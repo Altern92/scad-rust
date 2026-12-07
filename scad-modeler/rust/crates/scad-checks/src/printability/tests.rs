@@ -1,6 +1,6 @@
 use super::Face;
 use super::samples;
-use super::{PrintProcess, inplace_gaps, print_bodies, thickest_section};
+use super::{inplace_gaps, print_bodies, thickest_section};
 use scad_core::Verdict;
 use scad_mesh::Mesh;
 use std::path::Path;
@@ -12,6 +12,8 @@ fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
 
     let stl = std::env::temp_dir().join(format!("printability-record-{}.stl", std::process::id()));
     std::fs::write(&stl, b"fixture").unwrap();
+    let profiles = scad_core::manufacturing_profiles::builtin_manufacturing_profiles().unwrap();
+    let profile = profiles.iter().find(|p| p.id == "fdm_generic").unwrap();
     let pass = super::record(
         "printability wall thickness",
         Judged::Pass,
@@ -26,6 +28,7 @@ fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
             "2 face samples",
         )),
         vec!["2 face samples".into()],
+        Some(profile),
     );
     let fail = super::record(
         "printability overhang",
@@ -41,6 +44,7 @@ fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
             "4 face samples",
         )),
         vec!["4 face samples".into()],
+        None,
     );
     let mut records = Vec::<Value>::new();
     let mut untraceable = Vec::new();
@@ -48,6 +52,12 @@ fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
     super::append_record(&mut records, &mut untraceable, &fail);
     assert_eq!(records[0]["verdict"], "PASS");
     assert_eq!(records[0]["evidence_class"], "SAMPLED");
+    assert!(
+        records[0]["derived_from"]["requirement_source"]["name"]
+            .as_str()
+            .unwrap()
+            .contains("fdm_generic version 1.0.0")
+    );
     assert_eq!(records[0]["checker_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(
         records[0]["derived_from"]["geometry"][0]["sha256"]
@@ -204,10 +214,35 @@ fn bridges_fail_only_when_the_span_exceeds_the_limit() {
     };
     let mut lines = Vec::new();
     let mut failures = Vec::new();
-    super::report_overhang(&overhang, [0.0, 0.0, 1.0], 45.0, &mut lines, &mut failures);
+    super::report_overhang(
+        &overhang,
+        [0.0, 0.0, 1.0],
+        45.0,
+        1.0,
+        5.0,
+        &mut lines,
+        &mut failures,
+    );
     assert!(lines.iter().any(|line| line.ends_with("ok (<= 5 mm)")));
     assert_eq!(failures.len(), 1);
     assert!(failures[0].contains("spans 5.5 mm > 5 mm"));
+    let mut profile_lines = Vec::new();
+    let mut profile_failures = Vec::new();
+    super::report_overhang(
+        &overhang,
+        [0.0, 0.0, 1.0],
+        45.0,
+        1.0,
+        4.0,
+        &mut profile_lines,
+        &mut profile_failures,
+    );
+    assert_eq!(profile_failures.len(), 2);
+    assert!(
+        profile_failures
+            .iter()
+            .all(|message| message.contains("> 4 mm"))
+    );
 }
 
 #[test]
@@ -217,7 +252,8 @@ fn printability_degraded_and_usage_paths_are_covered() {
         normal: [0.0, 0.0, -1.0],
         area: 1.0,
     }];
-    let overhang = super::p38_overhang::analyze(&Mesh::default(), &fs, [0.0, 0.0, 1.0], 45.0, 0.05);
+    let overhang =
+        super::p38_overhang::analyze(&Mesh::default(), &fs, [0.0, 0.0, 1.0], 45.0, 0.05, 1.0);
     assert!(overhang.regions.is_empty());
     assert_eq!(overhang.total_down_area, 0.0);
     assert_eq!(overhang.worst_angle, None);
@@ -368,9 +404,17 @@ fn extruded_square_frame() -> Mesh {
 // Numeric values are bounded by the validated geometry and sampling limits in this routine.
 #[allow(clippy::cast_possible_truncation)]
 fn process_defaults_and_trapped_cavity_detection() {
-    assert_eq!(PrintProcess::Fdm.default_gap(), 0.5);
-    assert_eq!(PrintProcess::Sla.default_gap(), 0.5);
-    assert_eq!(PrintProcess::Sls.default_gap(), 0.6);
+    let profiles = scad_core::manufacturing_profiles::builtin_manufacturing_profiles().unwrap();
+    for (process, gap) in [("fdm", 0.5), ("sla", 0.5), ("sls", 0.6)] {
+        assert_eq!(
+            profiles
+                .iter()
+                .find(|profile| profile.process == process)
+                .unwrap()
+                .inplace_gap_mm,
+            gap
+        );
+    }
     let outer = cube([0.0; 3], [10.0; 3], false);
     let inner = cube([2.0; 3], [4.0; 3], true);
     let mut nested = outer.clone();

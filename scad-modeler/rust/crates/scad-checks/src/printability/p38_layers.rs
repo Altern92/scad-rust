@@ -1,4 +1,4 @@
-use super::{BRIDGE_MAX_MM, MIN_REGION_MM2, cross, dot, norm, scale, sub};
+use super::{cross, dot, norm, scale, sub};
 use geo::{
     Area, BooleanOps, BoundingRect, Buffer, Contains, Coord, InteriorPoint, Intersects, Line,
     LineString, MultiPolygon, Point as GeoPoint, Polygon, SimplifyVwPreserve,
@@ -73,14 +73,19 @@ fn section_polygons(
     MultiPolygon(polygons)
 }
 
-fn hit_distance(edges: &[Line<f64>], point: GeoPoint<f64>, direction: [f64; 2]) -> f64 {
+fn hit_distance(
+    edges: &[Line<f64>],
+    point: GeoPoint<f64>,
+    direction: [f64; 2],
+    bridge_max_mm: f64,
+) -> f64 {
     let [dx, dy] = direction;
     let [x, y] = [point.x(), point.y()];
     let ray = Line::new(
         point.0,
         Coord {
-            x: x + dx * BRIDGE_MAX_MM,
-            y: y + dy * BRIDGE_MAX_MM,
+            x: x + dx * bridge_max_mm,
+            y: y + dy * bridge_max_mm,
         },
     );
     let distance = |q: Coord<f64>| ((q.x - x) * dx + (q.y - y) * dy).max(0.0);
@@ -99,7 +104,12 @@ fn hit_distance(edges: &[Line<f64>], point: GeoPoint<f64>, direction: [f64; 2]) 
         .fold(f64::INFINITY, f64::min)
 }
 
-fn is_bridged(held: &MultiPolygon<f64>, edges: &[Line<f64>], point: GeoPoint<f64>) -> bool {
+fn is_bridged(
+    held: &MultiPolygon<f64>,
+    edges: &[Line<f64>],
+    point: GeoPoint<f64>,
+    bridge_max_mm: f64,
+) -> bool {
     if held.intersects(&point) {
         return true;
     }
@@ -108,17 +118,18 @@ fn is_bridged(held: &MultiPolygon<f64>, edges: &[Line<f64>], point: GeoPoint<f64
         .iter()
         .copied()
         .filter(|edge| {
-            edge.start.x.min(edge.end.x) <= x + BRIDGE_MAX_MM
-                && edge.start.x.max(edge.end.x) >= x - BRIDGE_MAX_MM
-                && edge.start.y.min(edge.end.y) <= y + BRIDGE_MAX_MM
-                && edge.start.y.max(edge.end.y) >= y - BRIDGE_MAX_MM
+            edge.start.x.min(edge.end.x) <= x + bridge_max_mm
+                && edge.start.x.max(edge.end.x) >= x - bridge_max_mm
+                && edge.start.y.min(edge.end.y) <= y + bridge_max_mm
+                && edge.start.y.max(edge.end.y) >= y - bridge_max_mm
         })
         .collect::<Vec<_>>();
     (0..8).any(|axis| {
         let angle = std::f64::consts::PI * f64::from(axis) / 8.0;
         let (dy, dx) = angle.sin_cos();
-        hit_distance(&nearby, point, [dx, dy]) + hit_distance(&nearby, point, [-dx, -dy])
-            <= BRIDGE_MAX_MM
+        hit_distance(&nearby, point, [dx, dy], bridge_max_mm)
+            + hit_distance(&nearby, point, [-dx, -dy], bridge_max_mm)
+            <= bridge_max_mm
     })
 }
 
@@ -127,13 +138,15 @@ fn unsupported_fraction(
     held: &MultiPolygon<f64>,
     edges: &[Line<f64>],
     area: f64,
+    bridge_max_mm: f64,
 ) -> Option<(f64, GeoPoint<f64>)> {
     let representative = component.interior_point()?;
     let Some(held_bounds) = held.bounding_rect() else {
         return Some((1.0, representative));
     };
     // Two hits on opposite sides bound a bridged point on every coordinate axis.
-    let can_bridge = |point| held_bounds.intersects(&point) && is_bridged(held, edges, point);
+    let can_bridge =
+        |point| held_bounds.intersects(&point) && is_bridged(held, edges, point, bridge_max_mm);
     let bounds = component.exterior().0.iter().fold(
         [
             f64::INFINITY,
@@ -181,6 +194,8 @@ pub(super) fn analyze(
     up: Point,
     overhang_deg: f64,
     layer: f64,
+    bridge_max_mm: f64,
+    min_region_mm2: f64,
 ) -> Result<Option<LayerFailure>, String> {
     let cross_axis = if up[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
@@ -247,9 +262,13 @@ pub(super) fn analyze(
             if area < 1e-6 {
                 continue;
             }
-            let Some((fraction, representative)) =
-                unsupported_fraction(&component, &bridge_support, &bridge_edges, area)
-            else {
+            let Some((fraction, representative)) = unsupported_fraction(
+                &component,
+                &bridge_support,
+                &bridge_edges,
+                area,
+                bridge_max_mm,
+            ) else {
                 continue;
             };
             if fraction == 0.0 {
@@ -259,7 +278,7 @@ pub(super) fn analyze(
                 center.get_or_insert([representative.x(), representative.y()]);
             }
         }
-        if free_area >= MIN_REGION_MM2
+        if free_area >= min_region_mm2
             && worst
                 .as_ref()
                 .is_none_or(|current| free_area > current.area)

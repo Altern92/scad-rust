@@ -636,6 +636,8 @@
         "wall-samples": true,
         "baseplate-eps": true,
         "process": true,
+        "profile": true,
+        "profile-file": true,
         "inplace-gap": true,
         "max-thick": true,
         "help": false

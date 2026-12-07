@@ -615,6 +615,8 @@ does not produce:
   with sub-micron edges (a real part reported a "0.014 mm wall" -- see
   `scad-check check-connectivity`'s DEGENERATE GEOMETRY note, which is where to look first).
   Run it by hand with `--stl` once the mesh is clean.
+  Rules come from versioned `scad-modeler/profiles/manufacturing.toml` profiles (`fdm_generic`, `sla_generic`, `sls_generic`); select one with `--profile`, or pass a same-schema file with `--profile-file`.
+  `--process` selects the matching generic profile, explicit thresholds such as `--layer`, `--min-wall`, and `--inplace-gap` override profile values, and output records the selected profile ID and version.
 - **Load / strength** — not checked at all; needs a datasheet and material properties
   this chain cannot derive from geometry.
 

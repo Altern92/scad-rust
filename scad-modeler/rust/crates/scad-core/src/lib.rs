@@ -2,6 +2,7 @@ pub mod components;
 pub mod convergence;
 pub mod formula;
 pub mod frame;
+pub mod manufacturing_profiles;
 pub mod markers;
 pub mod materials;
 pub mod model;
