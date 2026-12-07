@@ -70,6 +70,7 @@ impl ImportStep {
                     && (error
                         .to_string()
                         .starts_with("STEP uses an unsupported surface/entity")
+                        || error.to_string().starts_with("STEP importer could not ")
                         || error.to_string().starts_with("STEP failed proof:")) =>
             {
                 Outcome::new(
