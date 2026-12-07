@@ -439,6 +439,71 @@ fn cantilever_modal_analytic_benchmark_checks_three_modes_and_density_mutation()
 }
 
 #[test]
+fn cantilever_modal_scenario_excitations_and_coverage() {
+    let gmsh = std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
+    if !Command::new(&gmsh)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        assert!(
+            std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+            "gmsh is required"
+        );
+        eprintln!("SKIP cantilever modal scenario excitation: Gmsh is missing");
+        return;
+    }
+    let dir = scratch("cantilever-modal-scenario");
+    make_cantilever(&dir);
+    fs::write(
+        dir.join("scenarios.json"),
+        r#"{"required":[{"id":"motor","kind":"normal","reason":"motor operating speed"}]}"#,
+    )
+    .unwrap();
+    let write = |excitation: &str| {
+        fs::write(dir.join("dynamics.json"), format!(r#"{{"modal":[{{"name":"beam_modal","part":"cantilever.stl","E_mpa":210000,"nu":0.3,"density_kg_m3":7850,"min_freq_hz":1,"h_mm":[40,20,10],"max_dofs":500000,"fixed":[{{"plane":"x","at":0,"dof":"xyz"}}],"target_frequencies_hz":[41.78,261.80,733.06],"tolerance_rel":[0.01,0.03,0.03],"excitations":[{excitation}]}}]}}"#)).unwrap();
+    };
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args(["check-dynamics", "--project-dir"])
+            .arg(&dir)
+            .output()
+            .unwrap()
+    };
+    write(
+        r#"{"scenario":"motor","source":"test operating point","rpm":2500,"orders":[1],"separation":0.2,"reason":"avoid resonance near rated speed"}"#,
+    );
+    let output = run();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    eprintln!("AC-1 output:\n{stdout}");
+    assert_eq!(output.status.code(), Some(3), "{stdout}");
+    assert!(
+        stdout.contains("mode 1") && stdout.contains("order 1") && stdout.contains("motor"),
+        "{stdout}"
+    );
+
+    write(
+        r#"{"scenario":"motor","source":"test operating point","rpm":600,"orders":[1,2],"separation":0.2,"reason":"operating orders remain separated from beam modes"}"#,
+    );
+    let output = run();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    eprintln!("AC-2 output:\n{stdout}");
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+
+    write(
+        r#"{"scenario":"motor","source":"test overspeed","hz":100000,"orders":[1],"separation":0.2,"reason":"check unmodeled high frequency"}"#,
+    );
+    let output = run();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    eprintln!("AC-3 output:\n{stdout}");
+    assert!(
+        stdout.contains("UNVERIFIED") && stdout.contains("100000"),
+        "{stdout}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn thick_cylinder_pressure_benchmark_probes_inner_and_outer_surfaces() {
     let gmsh = std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
     if !Command::new(&gmsh)

@@ -253,6 +253,60 @@ fn modal_validate(c: &Value) -> Result<String, String> {
     number(c, "E_mpa", name, false, None)?;
     number(c, "density_kg_m3", name, false, None)?;
     number(c, "min_freq_hz", name, false, None)?;
+    if let Some(excitations) = c.get("excitations") {
+        let rows = excitations
+            .as_array()
+            .ok_or_else(|| format!("modal {name}: excitations must be an array"))?;
+        for (i, excitation) in rows.iter().enumerate() {
+            let label = format!("modal {name} excitations[{i}]");
+            if excitation
+                .get("scenario")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+            {
+                return Err(format!("{label}: scenario must be non-empty"));
+            }
+            if excitation
+                .get("source")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+            {
+                return Err(format!("{label}: source must be non-empty"));
+            }
+            if excitation
+                .get("reason")
+                .and_then(Value::as_str)
+                .is_none_or(|s| s.trim().is_empty())
+            {
+                return Err(format!("{label}: reason is required and must be non-empty"));
+            }
+            let rpm = excitation.get("rpm");
+            let hz = excitation.get("hz");
+            if rpm.is_some() == hz.is_some() {
+                return Err(format!("{label}: exactly one of rpm or hz is required"));
+            }
+            let speed_key = if rpm.is_some() { "rpm" } else { "hz" };
+            num::finite(&excitation[speed_key], speed_key)
+                .and_then(|v| num::positive(v, speed_key))
+                .map_err(|e| format!("{label}: {speed_key} must be positive and finite: {e}"))?;
+            let separation = num::finite(&excitation["separation"], "separation")
+                .map_err(|e| format!("{label}: separation is required: {e}"))?;
+            if !(0.0..1.0).contains(&separation) {
+                return Err(format!("{label}: separation must be in (0, 1)"));
+            }
+            if let Some(orders) = excitation.get("orders") {
+                let orders = orders.as_array().filter(|a| !a.is_empty()).ok_or_else(|| {
+                    format!("{label}: orders must be a non-empty array of positive integers")
+                })?;
+                if orders
+                    .iter()
+                    .any(|order| order.as_u64().is_none_or(|n| n == 0))
+                {
+                    return Err(format!("{label}: orders must be positive integers"));
+                }
+            }
+        }
+    }
     if let Some(targets) = c.get("target_frequencies_hz") {
         let targets = targets
             .as_array()
@@ -341,6 +395,46 @@ fn modal_validate(c: &Value) -> Result<String, String> {
         return Err(format!("modal {name}: max_dofs must be a positive integer"));
     }
     Ok(part.to_owned())
+}
+
+fn judge_excitations(
+    name: &str,
+    excitations: &[Value],
+    natural: &[f64],
+    lines: &mut Vec<String>,
+) -> (bool, bool) {
+    let mut failed = false;
+    let mut unverified = false;
+    for excitation in excitations {
+        let scenario = excitation["scenario"].as_str().unwrap_or("?");
+        let source = if let Some(rpm) = excitation["rpm"].as_f64() {
+            rpm / 60.0
+        } else {
+            excitation["hz"].as_f64().unwrap_or_default()
+        };
+        let orders: Vec<u64> = excitation
+            .get("orders")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_u64).collect::<Vec<u64>>())
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| vec![1]);
+        let separation = excitation["separation"].as_f64().unwrap_or_default();
+        for order in orders {
+            let fe = source * order as f64;
+            if natural.is_empty() || fe > natural.iter().copied().fold(0.0_f64, f64::max) {
+                lines.push(format!("UNVERIFIED modal {name}: excitation {fe:.6} Hz (order {order}, scenario {scenario}) is above highest computed mode"));
+                unverified = true;
+                continue;
+            }
+            for (index, fn_hz) in natural.iter().enumerate() {
+                if (fn_hz - fe).abs() < separation * fe {
+                    lines.push(format!("FAIL modal {name}: mode {} f_n {fn_hz:.6} Hz conflicts with f_e {fe:.6} Hz, order {order}, scenario {scenario}", index + 1));
+                    failed = true;
+                }
+            }
+        }
+    }
+    (failed, unverified)
 }
 
 fn judge_modal_benchmark(
@@ -789,9 +883,44 @@ pub(crate) fn run_with_artifacts(
         }
     }
     let mut modal_valid = Vec::new();
+    let scenario_ids = if modals.iter().any(|c| c.get("excitations").is_some()) {
+        let scenario_file = project.join("scenarios.json");
+        let parsed = fs::read_to_string(&scenario_file)
+            .map_err(|e| format!("{}: {e}", scenario_file.display()))
+            .and_then(|s| {
+                serde_json::from_str::<Value>(&s).map_err(|e| format!("scenarios.json: {e}"))
+            });
+        let parsed = match parsed {
+            Ok(v) => v,
+            Err(e) => return usage(e),
+        };
+        let Some(required) = parsed["required"].as_array() else {
+            return usage("scenarios.json must contain required array");
+        };
+        required
+            .iter()
+            .filter_map(|row| row["id"].as_str().map(str::to_owned))
+            .collect::<std::collections::BTreeSet<_>>()
+    } else {
+        std::collections::BTreeSet::new()
+    };
     for c in &modals {
         match modal_validate(c) {
             Ok(part) => {
+                for excitation in c
+                    .get("excitations")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let id = excitation["scenario"].as_str().unwrap_or("");
+                    if !scenario_ids.contains(id) {
+                        return usage(format!(
+                            "modal {}: excitation names unknown scenario id {id}",
+                            c["name"].as_str().unwrap_or("?")
+                        ));
+                    }
+                }
                 let part = match resolve_dynamic_part(model, &part) {
                     Ok(part) => part,
                     Err(error) => return usage(format!("{}: {error}", file.display())),
@@ -875,6 +1004,9 @@ pub(crate) fn run_with_artifacts(
                             fixed,
                             if case.get("target_frequencies_hz").is_some() {
                                 6
+                            } else if case.get("excitations").is_some() {
+                                // modal::solve_level computes at most 10 eigenpairs and asks for 2 spare.
+                                8
                             } else {
                                 1
                             },
@@ -938,7 +1070,7 @@ pub(crate) fn run_with_artifacts(
             records.push(r);
             continue;
         }
-        let (failed, warned) = if let (Some(targets), Some(tolerances)) = (
+        let (mut failed, mut warned) = if let (Some(targets), Some(tolerances)) = (
             case.get("target_frequencies_hz").and_then(Value::as_array),
             case.get("tolerance_rel").and_then(Value::as_array),
         ) {
@@ -946,6 +1078,13 @@ pub(crate) fn run_with_artifacts(
         } else {
             judge_modal(name, &hs, &dofs, &frequencies, min_freq, &mut lines)
         };
+        if let Some(excitations) = case.get("excitations").and_then(Value::as_array) {
+            let natural = frequency_sets.last().map(Vec::as_slice).unwrap_or(&[]);
+            let (excitation_failed, excitation_unverified) =
+                judge_excitations(name, excitations, natural, &mut lines);
+            failed |= excitation_failed;
+            warned |= excitation_unverified;
+        }
         r.verdict = if failed {
             Judged::Fail
         } else if warned {
@@ -1095,6 +1234,45 @@ mod tests {
         missing_location["fixed"][0] = serde_json::json!({"dof":"x"});
         assert!(modal_validate(&missing_location).is_err());
         assert!(modal_validate(&serde_json::json!({"name":"m","part":"x.stl","E_mpa":1,"nu":0.3,"density_kg_m3":1,"min_freq_hz":1,"h_mm":[2,1]})).is_err());
+    }
+
+    #[test]
+    fn modal_excitation_judge_fails_resonance_passes_safe_band_and_marks_uncovered() {
+        let close = serde_json::json!({"scenario":"run","rpm":2500.0,"orders":[1],"separation":0.2,"reason":"motor operating range","source":"motor datasheet"});
+        let safe = serde_json::json!({"scenario":"run","rpm":600.0,"orders":[1,2],"separation":0.2,"reason":"motor operating range","source":"motor datasheet"});
+        let mut lines = vec![];
+        let (failed, unverified) = judge_excitations("beam", &[close], &[41.8, 260.0], &mut lines);
+        assert!(failed && !unverified);
+        assert!(
+            lines.join("\n").contains("mode 1")
+                && lines.join("\n").contains("order 1")
+                && lines.join("\n").contains("scenario run")
+        );
+        lines.clear();
+        let (failed, unverified) = judge_excitations("beam", &[safe], &[41.8, 260.0], &mut lines);
+        assert!(!failed && !unverified, "{}", lines.join("\n"));
+        let high = serde_json::json!({"scenario":"run","hz":300.0,"separation":0.2,"reason":"range","source":"datasheet"});
+        let (failed, unverified) = judge_excitations("beam", &[high], &[41.8, 260.0], &mut lines);
+        assert!(!failed && unverified);
+        assert!(lines.last().unwrap().contains("UNVERIFIED"));
+    }
+
+    #[test]
+    fn modal_excitation_trust_boundary_rejects_bad_fields() {
+        let base = serde_json::json!({"name":"m","part":"x.stl","E_mpa":1,"nu":0.3,"density_kg_m3":1,"min_freq_hz":1,"h_mm":[3,2,1],"fixed":[{"plane":"x","at":0}],"excitations":[{"scenario":"run","source":"datasheet","rpm":600,"separation":0.2,"reason":"operating range"}]});
+        assert!(modal_validate(&base).is_ok());
+        for (field, value) in [
+            ("reason", serde_json::json!("")),
+            ("separation", serde_json::json!(1.0)),
+            ("rpm", serde_json::json!(-1.0)),
+        ] {
+            let mut bad = base.clone();
+            bad["excitations"][0][field] = value;
+            assert!(modal_validate(&bad).is_err(), "field {field}");
+        }
+        let mut bad_order = base.clone();
+        bad_order["excitations"][0]["orders"] = serde_json::json!([1.5]);
+        assert!(modal_validate(&bad_order).is_err());
     }
 
     #[test]
