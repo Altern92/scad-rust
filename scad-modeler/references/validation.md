@@ -15,8 +15,9 @@ The optional `budget.json` must be an object. Its recognized fields must be posi
 | `parts` | 10,000 |
 | `motion_samples` | 1,000,000 |
 | `json_nesting_depth` | 512 |
+| `assembly_sequence_seconds` | 60 |
 
-Example: `{ "boolean_operations": 2500, "csg_nesting_depth": 80 }`. A limit breach returns `INCONCLUSIVE` with validate exit 2 and stops further validation. These are workload caps, not geometry correctness limits. Raising a cap permits more input complexity; it does not establish that the model is correct.
+Example: `{ "boolean_operations": 2500, "csg_nesting_depth": 80 }`. A limit breach returns `INCONCLUSIVE` with validate exit 2 and stops further validation. `assembly_sequence_seconds` is a wall-clock limit for the assembly-order search: past it `assembly_sequence` is `INCONCLUSIVE` (the other checks still run), so a slow machine can change that verdict but never to PASS. These are workload caps, not geometry correctness limits. Raising a cap permits more input complexity; it does not establish that the model is correct.
 
 ## Result JSON and `joints.json` fit parameters
 

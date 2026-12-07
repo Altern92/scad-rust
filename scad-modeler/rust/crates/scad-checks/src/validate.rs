@@ -85,6 +85,7 @@ struct Validation<'a> {
     /// One entry per CHECK_RESULT line: the check, its status and the records it claimed.
     announced: Vec<(String, Status, Vec<Value>)>,
     openscad_version: Option<String>,
+    assembly_sequence_seconds: usize,
 }
 
 /// Positioned meshes this validate run rendered from assembly.scad (one file name per line).
@@ -863,7 +864,7 @@ impl Validation<'_> {
             Some(&directory),
             None,
             0.05,
-            60.0,
+            self.assembly_sequence_seconds as f64,
             Some(&mut self.meshes),
         );
         self.check("assembly_sequence", sequence_outcome, Status::Inconclusive);
@@ -3034,6 +3035,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         checker_total: 0,
         checker_reused: 0,
         pending_records: Vec::new(),
+        assembly_sequence_seconds: budget.assembly_sequence_seconds,
         // env_gate printed its own CHECK_RESULT env=PASS line before this run started.
         announced: vec![("env".into(), Status::Pass, Vec::new())],
         openscad_version,
