@@ -1,0 +1,1074 @@
+{
+  "fillets": [],
+  "chamfers": [],
+  "bosses": [
+    {
+      "axis": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "diameter": 63.0,
+      "height": 1.5,
+      "location": [
+        -4.944501676375643e-17,
+        -2.1733805122355254e-15,
+        -1.4999999999995675
+      ]
+    }
+  ],
+  "angled_steps": [],
+  "flats": [],
+  "paired_ramp_steps": [],
+  "circular_face_patterns": [],
+  "oblique_through_steps": [],
+  "circular_blind_steps": [],
+  "holes": [
+    {
+      "axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "bore_faces": [
+        0
+      ],
+      "bottom": "through",
+      "cbore": null,
+      "csink": null,
+      "depth": 1.5,
+      "diameter": 32.0,
+      "location": [
+        0.0,
+        0.0,
+        -1.5
+      ],
+      "spotface": null
+    }
+  ],
+  "countersinks": [],
+  "hole_patterns": [],
+  "gusset_ribs": [],
+  "gusset_rib_patterns": [],
+  "thin_wall_bodies": [],
+  "interior_voids": [],
+  "through_steps": [],
+  "turned_steps": [],
+  "grooves": [],
+  "plates": [],
+  "turned_bodies": [
+    {
+      "axis": "z",
+      "axis_point": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "body_key": [
+        -31.5,
+        -31.5,
+        -1.5,
+        31.5,
+        31.5,
+        1.5,
+        5129.38613642,
+        5474.47868298
+      ],
+      "bores": [
+        {
+          "diameter": 32.0,
+          "span": [
+            -1.4999999999999982,
+            5.551115123125783e-16
+          ]
+        }
+      ],
+      "length": 3.000000000000001,
+      "od": 63.0,
+      "profile": [
+        {
+          "arc_center": null,
+          "arc_radius": null,
+          "arc_sweep": null,
+          "end": [
+            -1.4999999999999996,
+            16.0
+          ],
+          "face": 1,
+          "kind": "plane_shoulder",
+          "side": "shoulder",
+          "start": [
+            -1.4999999999999996,
+            31.5
+          ]
+        },
+        {
+          "arc_center": null,
+          "arc_radius": null,
+          "arc_sweep": null,
+          "end": [
+            5.551115123125783e-16,
+            16.0
+          ],
+          "face": 0,
+          "kind": "cylinder",
+          "side": "internal",
+          "start": [
+            -1.4999999999999982,
+            16.0
+          ]
+        },
+        {
+          "arc_center": null,
+          "arc_radius": null,
+          "arc_sweep": null,
+          "end": [
+            5.551115123125783e-16,
+            31.5
+          ],
+          "face": 2,
+          "kind": "cylinder",
+          "side": "external",
+          "start": [
+            -1.5000000000000004,
+            31.5
+          ]
+        },
+        {
+          "arc_center": [
+            5.551115123125783e-16,
+            17.5
+          ],
+          "arc_radius": 1.5,
+          "arc_sweep": 1.5707963267948966,
+          "end": [
+            1.5000000000000004,
+            17.5
+          ],
+          "face": 5,
+          "kind": "torus",
+          "side": "internal",
+          "start": [
+            7.216449660063518e-16,
+            16.0
+          ]
+        },
+        {
+          "arc_center": [
+            5.551115123125783e-16,
+            30.0
+          ],
+          "arc_radius": 1.5,
+          "arc_sweep": -1.5707963267948966,
+          "end": [
+            1.5000000000000004,
+            30.0
+          ],
+          "face": 4,
+          "kind": "torus",
+          "side": "external",
+          "start": [
+            5.551115123125783e-16,
+            31.5
+          ]
+        },
+        {
+          "arc_center": null,
+          "arc_radius": null,
+          "arc_sweep": null,
+          "end": [
+            0.4250000000000005,
+            18.93853223808158
+          ],
+          "face": 3,
+          "kind": "plane_shoulder",
+          "side": "shoulder",
+          "start": [
+            0.4250000000000005,
+            28.56146776191842
+          ]
+        },
+        {
+          "arc_center": [
+            5.551115123125783e-16,
+            17.5
+          ],
+          "arc_radius": 1.5,
+          "arc_sweep": -1.2835282283741039,
+          "end": [
+            1.5000000000000004,
+            17.5
+          ],
+          "face": 5,
+          "kind": "torus",
+          "side": "external",
+          "start": [
+            0.42499999999999916,
+            18.93853223808158
+          ]
+        },
+        {
+          "arc_center": [
+            5.551115123125783e-16,
+            30.0
+          ],
+          "arc_radius": 1.5,
+          "arc_sweep": 1.283528228374104,
+          "end": [
+            1.5000000000000004,
+            30.0
+          ],
+          "face": 4,
+          "kind": "torus",
+          "side": "internal",
+          "start": [
+            0.42499999999999905,
+            28.56146776191842
+          ]
+        }
+      ],
+      "profile_key": {
+        "axis": "z",
+        "axis_origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "body_bounds": [
+          -31.5,
+          31.5,
+          -31.5,
+          31.5,
+          -1.5,
+          1.5
+        ],
+        "body_key": [
+          -31.5,
+          -31.5,
+          -1.5,
+          31.5,
+          31.5,
+          1.5,
+          5129.38613642,
+          5474.47868298
+        ]
+      }
+    }
+  ],
+  "round_bottom_blind_slots": [],
+  "rectangular_blind_slots": [],
+  "double_d_bores": [],
+  "edge_open_circular_pockets": [],
+  "edge_open_prismatic_recesses": [],
+  "blends": [],
+  "sheet_metal_bodies": [],
+  "slots": [],
+  "pockets": [],
+  "channels": [],
+  "slot_patterns": [],
+  "pocket_patterns": [],
+  "repeating_radial_profiles": [],
+  "freeform_surfaces": [],
+  "polygonal_bosses": [],
+  "polygonal_stock": [],
+  "section_passages": [],
+  "prismatic_pockets": [],
+  "pads": [],
+  "step_levels": [],
+  "risers": [],
+  "section_recesses": [],
+  "fingerprints": {
+    "fingerprint_version": "quiddity-rust/fingerprint/5",
+    "producer": "quiddity 0.7.1-rc.1",
+    "scale": 73.98972011689517,
+    "features": [
+      {
+        "id": "bosses/0",
+        "family": "bosses",
+        "traits": {},
+        "sizes": {
+          "diameter": 63.0,
+          "height": 1.5
+        },
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "position": [
+          -4.944501676375643e-17,
+          -2.1733805122355254e-15,
+          -0.7499999999995675
+        ],
+        "faces": [
+          2
+        ],
+        "neighbourhood": [
+          "cylinder>out:plane:convex",
+          "cylinder>out:torus:smooth"
+        ]
+      },
+      {
+        "id": "holes/0",
+        "family": "holes",
+        "traits": {
+          "bottom": "through",
+          "cbore": "none",
+          "csink": "none",
+          "spotface": "none"
+        },
+        "sizes": {
+          "depth": 1.5,
+          "diameter": 32.0
+        },
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "position": [
+          1.3679609444388774e-15,
+          -7.105427357601002e-15,
+          -0.7499999999999994
+        ],
+        "faces": [
+          0
+        ],
+        "neighbourhood": [
+          "cylinder>out:plane:convex",
+          "cylinder>out:torus:smooth"
+        ]
+      },
+      {
+        "id": "turned_bodies/0",
+        "family": "turned_bodies",
+        "traits": {
+          "profile.kind": "cylinder,cylinder,plane_shoulder,plane_shoulder,torus,torus,torus,torus",
+          "profile.side": "external,external,external,internal,internal,internal,shoulder,shoulder"
+        },
+        "sizes": {
+          "bores.diameter.0": 32.0,
+          "bores.length.0": 1.4999999999999987,
+          "length": 3.000000000000001,
+          "od": 63.0,
+          "profile.0.10": 0.0,
+          "profile.0.11": 0.0,
+          "profile.0.2": -1.5000000000000004,
+          "profile.0.3": 31.5,
+          "profile.0.4": 5.551115123125783e-16,
+          "profile.0.5": 31.5,
+          "profile.0.6": 0.0,
+          "profile.0.7": 0.0,
+          "profile.0.8": 0.0,
+          "profile.0.9": 0.0,
+          "profile.1.10": 0.0,
+          "profile.1.11": 0.0,
+          "profile.1.2": -1.4999999999999982,
+          "profile.1.3": 16.0,
+          "profile.1.4": 5.551115123125783e-16,
+          "profile.1.5": 16.0,
+          "profile.1.6": 0.0,
+          "profile.1.7": 0.0,
+          "profile.1.8": 0.0,
+          "profile.1.9": 0.0,
+          "profile.2.10": 1.0606601717798219,
+          "profile.2.11": 31.060660171779823,
+          "profile.2.2": 5.551115123125783e-16,
+          "profile.2.3": 31.5,
+          "profile.2.4": 1.5000000000000004,
+          "profile.2.5": 30.0,
+          "profile.2.6": 5.551115123125783e-16,
+          "profile.2.7": 30.0,
+          "profile.2.8": 1.5,
+          "profile.2.9": 1.5707963267948966,
+          "profile.3.10": 1.2015614840697917,
+          "profile.3.11": 18.3979142498034,
+          "profile.3.2": 0.42499999999999916,
+          "profile.3.3": 18.93853223808158,
+          "profile.3.4": 1.5000000000000004,
+          "profile.3.5": 17.5,
+          "profile.3.6": 5.551115123125783e-16,
+          "profile.3.7": 17.5,
+          "profile.3.8": 1.5,
+          "profile.3.9": 1.2835282283741039,
+          "profile.4.10": 1.0606601717798219,
+          "profile.4.11": 16.439339828220177,
+          "profile.4.2": 7.216449660063518e-16,
+          "profile.4.3": 16.0,
+          "profile.4.4": 1.5000000000000004,
+          "profile.4.5": 17.5,
+          "profile.4.6": 5.551115123125783e-16,
+          "profile.4.7": 17.5,
+          "profile.4.8": 1.5,
+          "profile.4.9": 1.5707963267948966,
+          "profile.5.10": 1.2015614840697912,
+          "profile.5.11": 29.1020857501966,
+          "profile.5.2": 0.42499999999999905,
+          "profile.5.3": 28.56146776191842,
+          "profile.5.4": 1.5000000000000004,
+          "profile.5.5": 30.0,
+          "profile.5.6": 5.551115123125783e-16,
+          "profile.5.7": 30.0,
+          "profile.5.8": 1.5,
+          "profile.5.9": 1.283528228374104,
+          "profile.6.10": 0.0,
+          "profile.6.11": 0.0,
+          "profile.6.2": -1.4999999999999996,
+          "profile.6.3": 16.0,
+          "profile.6.4": -1.4999999999999996,
+          "profile.6.5": 31.5,
+          "profile.6.6": 0.0,
+          "profile.6.7": 0.0,
+          "profile.6.8": 0.0,
+          "profile.6.9": 0.0,
+          "profile.7.10": 0.0,
+          "profile.7.11": 0.0,
+          "profile.7.2": 0.4250000000000005,
+          "profile.7.3": 18.93853223808158,
+          "profile.7.4": 0.4250000000000005,
+          "profile.7.5": 28.56146776191842,
+          "profile.7.6": 0.0,
+          "profile.7.7": 0.0,
+          "profile.7.8": 0.0,
+          "profile.7.9": 0.0,
+          "profile.arc_radius.0": 1.5,
+          "profile.arc_radius.1": 1.5,
+          "profile.arc_radius.2": 1.5,
+          "profile.arc_radius.3": 1.5
+        },
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "position": [
+          6.430174903260951e-15,
+          -1.9244273172193817e-15,
+          -0.3433104417044945
+        ],
+        "faces": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "neighbourhood": [
+          "cylinder>in:plane:convex",
+          "cylinder>in:plane:convex",
+          "cylinder>in:torus:smooth",
+          "cylinder>in:torus:smooth",
+          "plane>in:cylinder:convex",
+          "plane>in:cylinder:convex",
+          "plane>in:torus:concave",
+          "plane>in:torus:concave",
+          "torus>in:cylinder:smooth",
+          "torus>in:cylinder:smooth",
+          "torus>in:plane:concave",
+          "torus>in:plane:concave"
+        ]
+      }
+    ],
+    "faces": [
+      {
+        "index": 0,
+        "surface": "cylinder",
+        "parameters": {
+          "radius": 16.0
+        },
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "support": [
+          0.0,
+          0.0,
+          -0.75
+        ],
+        "area": 150.79644737230998,
+        "centroid": [
+          1.3679609444388774e-15,
+          -7.105427357601002e-15,
+          -0.7499999999999994
+        ],
+        "normal": null,
+        "neighbours": [
+          [
+            1,
+            "convex"
+          ],
+          [
+            5,
+            "smooth"
+          ]
+        ],
+        "adjacency": [
+          "plane:convex",
+          "torus:smooth"
+        ]
+      },
+      {
+        "index": 1,
+        "surface": "plane",
+        "parameters": {},
+        "axis": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "support": [
+          -9.661542336289514e-16,
+          0.0,
+          -1.5
+        ],
+        "area": 2312.997591205485,
+        "centroid": [
+          -9.661542336289514e-16,
+          0.0,
+          -1.5
+        ],
+        "normal": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "neighbours": [
+          [
+            2,
+            "convex"
+          ],
+          [
+            0,
+            "convex"
+          ]
+        ],
+        "adjacency": [
+          "cylinder:convex",
+          "cylinder:convex"
+        ]
+      },
+      {
+        "index": 2,
+        "surface": "cylinder",
+        "parameters": {
+          "radius": 31.5
+        },
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "support": [
+          0.0,
+          0.0,
+          -0.75
+        ],
+        "area": 296.88050576423575,
+        "centroid": [
+          3.2992877778523156e-15,
+          -1.0658141036401503e-14,
+          -0.7500000000000004
+        ],
+        "normal": null,
+        "neighbours": [
+          [
+            4,
+            "smooth"
+          ],
+          [
+            1,
+            "convex"
+          ]
+        ],
+        "adjacency": [
+          "plane:convex",
+          "torus:smooth"
+        ]
+      },
+      {
+        "index": 3,
+        "surface": "plane",
+        "parameters": {},
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "support": [
+          2.4868995751603507e-14,
+          -3.568489955250495e-15,
+          0.425
+        ],
+        "area": 1435.9888185135674,
+        "centroid": [
+          2.4868995751603507e-14,
+          -3.568489955250495e-15,
+          0.425
+        ],
+        "normal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "neighbours": [
+          [
+            4,
+            "concave"
+          ],
+          [
+            5,
+            "concave"
+          ]
+        ],
+        "adjacency": [
+          "torus:concave",
+          "torus:concave"
+        ]
+      },
+      {
+        "index": 4,
+        "surface": "torus",
+        "parameters": {
+          "major_radius": 30.0,
+          "minor_radius": 1.5
+        },
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "support": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "area": 811.0467854465167,
+        "centroid": [
+          -1.3798276855336303e-15,
+          0.0,
+          1.0254668490377432
+        ],
+        "normal": [
+          -2.5629723798545856e-17,
+          2.2826472758079903e-17,
+          1.0
+        ],
+        "neighbours": [
+          [
+            2,
+            "smooth"
+          ],
+          [
+            3,
+            "concave"
+          ]
+        ],
+        "adjacency": [
+          "cylinder:smooth",
+          "plane:concave"
+        ]
+      },
+      {
+        "index": 5,
+        "surface": "torus",
+        "parameters": {
+          "major_radius": 17.5,
+          "minor_radius": 1.5
+        },
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "support": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "area": 466.768534674367,
+        "centroid": [
+          3.552713678800501e-15,
+          -2.517858550974626e-15,
+          1.036512814389618
+        ],
+        "normal": [
+          1.0301272638704279e-17,
+          -9.494724076559299e-18,
+          1.0
+        ],
+        "neighbours": [
+          [
+            3,
+            "concave"
+          ],
+          [
+            0,
+            "smooth"
+          ]
+        ],
+        "adjacency": [
+          "cylinder:smooth",
+          "plane:concave"
+        ]
+      }
+    ]
+  },
+  "document": {
+    "schema_version": "quiddity-rust/recognition/6",
+    "package": {
+      "name": "quiddity-rust",
+      "version": "0.7.1-rc.1"
+    },
+    "coordinate_space": "file",
+    "frame": {
+      "status": "inferred",
+      "origin": [
+        -4.944501676375643e-17,
+        -2.1733805122355254e-15,
+        -0.35126099806956745
+      ],
+      "x": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "y": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "z": [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      "gauge": "axial"
+    },
+    "face_count": 6,
+    "records": [
+      {
+        "id": "bosses/0",
+        "family": "bosses",
+        "record_type": "BossRecord",
+        "faces": [
+          2
+        ],
+        "parameters": {
+          "axis": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "diameter": 63.0,
+          "height": 1.5,
+          "location": [
+            -4.944501676375643e-17,
+            -2.1733805122355254e-15,
+            -1.4999999999995675
+          ]
+        },
+        "evidence_status": "verified",
+        "constituent_faces": [
+          1,
+          2
+        ]
+      },
+      {
+        "id": "holes/0",
+        "family": "holes",
+        "record_type": "HoleRecord",
+        "faces": [
+          0
+        ],
+        "parameters": {
+          "axis": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "bore_faces": [
+            0
+          ],
+          "bottom": "through",
+          "cbore": null,
+          "csink": null,
+          "depth": 1.5,
+          "diameter": 32.0,
+          "location": [
+            0.0,
+            0.0,
+            -1.5
+          ],
+          "spotface": null
+        },
+        "evidence_status": "verified",
+        "constituent_faces": [
+          0
+        ]
+      },
+      {
+        "id": "turned_bodies/0",
+        "family": "turned_bodies",
+        "record_type": "TurnedBody",
+        "faces": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "parameters": {
+          "axis": "z",
+          "axis_point": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "body_key": [
+            -31.5,
+            -31.5,
+            -1.5,
+            31.5,
+            31.5,
+            1.5,
+            5129.38613642,
+            5474.47868298
+          ],
+          "bores": [
+            {
+              "diameter": 32.0,
+              "span": [
+                -1.4999999999999982,
+                5.551115123125783e-16
+              ]
+            }
+          ],
+          "length": 3.000000000000001,
+          "od": 63.0,
+          "profile": [
+            {
+              "arc_center": null,
+              "arc_radius": null,
+              "arc_sweep": null,
+              "end": [
+                -1.4999999999999996,
+                16.0
+              ],
+              "face": 1,
+              "kind": "plane_shoulder",
+              "side": "shoulder",
+              "start": [
+                -1.4999999999999996,
+                31.5
+              ]
+            },
+            {
+              "arc_center": null,
+              "arc_radius": null,
+              "arc_sweep": null,
+              "end": [
+                5.551115123125783e-16,
+                16.0
+              ],
+              "face": 0,
+              "kind": "cylinder",
+              "side": "internal",
+              "start": [
+                -1.4999999999999982,
+                16.0
+              ]
+            },
+            {
+              "arc_center": null,
+              "arc_radius": null,
+              "arc_sweep": null,
+              "end": [
+                5.551115123125783e-16,
+                31.5
+              ],
+              "face": 2,
+              "kind": "cylinder",
+              "side": "external",
+              "start": [
+                -1.5000000000000004,
+                31.5
+              ]
+            },
+            {
+              "arc_center": [
+                5.551115123125783e-16,
+                17.5
+              ],
+              "arc_radius": 1.5,
+              "arc_sweep": 1.5707963267948966,
+              "end": [
+                1.5000000000000004,
+                17.5
+              ],
+              "face": 5,
+              "kind": "torus",
+              "side": "internal",
+              "start": [
+                7.216449660063518e-16,
+                16.0
+              ]
+            },
+            {
+              "arc_center": [
+                5.551115123125783e-16,
+                30.0
+              ],
+              "arc_radius": 1.5,
+              "arc_sweep": -1.5707963267948966,
+              "end": [
+                1.5000000000000004,
+                30.0
+              ],
+              "face": 4,
+              "kind": "torus",
+              "side": "external",
+              "start": [
+                5.551115123125783e-16,
+                31.5
+              ]
+            },
+            {
+              "arc_center": null,
+              "arc_radius": null,
+              "arc_sweep": null,
+              "end": [
+                0.4250000000000005,
+                18.93853223808158
+              ],
+              "face": 3,
+              "kind": "plane_shoulder",
+              "side": "shoulder",
+              "start": [
+                0.4250000000000005,
+                28.56146776191842
+              ]
+            },
+            {
+              "arc_center": [
+                5.551115123125783e-16,
+                17.5
+              ],
+              "arc_radius": 1.5,
+              "arc_sweep": -1.2835282283741039,
+              "end": [
+                1.5000000000000004,
+                17.5
+              ],
+              "face": 5,
+              "kind": "torus",
+              "side": "external",
+              "start": [
+                0.42499999999999916,
+                18.93853223808158
+              ]
+            },
+            {
+              "arc_center": [
+                5.551115123125783e-16,
+                30.0
+              ],
+              "arc_radius": 1.5,
+              "arc_sweep": 1.283528228374104,
+              "end": [
+                1.5000000000000004,
+                30.0
+              ],
+              "face": 4,
+              "kind": "torus",
+              "side": "internal",
+              "start": [
+                0.42499999999999905,
+                28.56146776191842
+              ]
+            }
+          ],
+          "profile_key": {
+            "axis": "z",
+            "axis_origin": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "body_bounds": [
+              -31.5,
+              31.5,
+              -31.5,
+              31.5,
+              -1.5,
+              1.5
+            ],
+            "body_key": [
+              -31.5,
+              -31.5,
+              -1.5,
+              31.5,
+              31.5,
+              1.5,
+              5129.38613642,
+              5474.47868298
+            ]
+          }
+        },
+        "evidence_status": "verified",
+        "constituent_faces": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      }
+    ],
+    "face_accounting": [
+      {
+        "group": "feature",
+        "record_ids": [
+          "holes/0",
+          "turned_bodies/0"
+        ]
+      },
+      {
+        "group": "feature",
+        "record_ids": [
+          "turned_bodies/0"
+        ]
+      },
+      {
+        "group": "feature",
+        "record_ids": [
+          "bosses/0",
+          "turned_bodies/0"
+        ]
+      },
+      {
+        "group": "feature",
+        "record_ids": [
+          "turned_bodies/0"
+        ]
+      },
+      {
+        "group": "feature",
+        "record_ids": [
+          "turned_bodies/0"
+        ]
+      },
+      {
+        "group": "feature",
+        "record_ids": [
+          "turned_bodies/0"
+        ]
+      }
+    ],
+    "source_sha256": "a5abfea460499dc31bc812aca68917948a117565fea4f5a080e36eb32f39650d",
+    "run_mode": "strict"
+  }
+}
