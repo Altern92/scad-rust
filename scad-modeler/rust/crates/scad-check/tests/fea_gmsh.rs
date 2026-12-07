@@ -215,10 +215,21 @@ fn write_benchmark_case(dir: &std::path::Path, young: f64, levels: &[f64]) {
 }
 
 fn run_fea(dir: &std::path::Path, gmsh: Option<&std::ffi::OsStr>) -> std::process::Output {
+    run_fea_with_tools(dir, gmsh, None)
+}
+
+fn run_fea_with_tools(
+    dir: &std::path::Path,
+    gmsh: Option<&std::ffi::OsStr>,
+    ccx: Option<&std::ffi::OsStr>,
+) -> std::process::Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_scad-check"));
     command.args(["check-fea", "--project-dir"]).arg(dir);
     if let Some(gmsh) = gmsh {
         command.env("GMSH", gmsh);
+    }
+    if let Some(ccx) = ccx {
+        command.env("CCX", ccx);
     }
     command.output().expect("run scad-check check-fea")
 }
@@ -293,6 +304,7 @@ fn number_after(text: &str, key: &str) -> f64 {
     text[start..]
         .split_whitespace()
         .next()
+        .map(|value| value.trim_end_matches(','))
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| panic!("number after {key:?} in {text}"))
 }
@@ -487,6 +499,114 @@ fn cantilever_analytic_benchmark_gates_measured_mesh_series() {
     );
     eprintln!("{stdout}");
 
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cantilever_calculix_matches_toml_targets_and_internal_deflection() {
+    let gmsh = std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
+    let ccx = std::env::var_os("CCX").unwrap_or_else(|| "ccx".into());
+    for (name, exe) in [("gmsh", &gmsh), ("ccx", &ccx)] {
+        if !Command::new(exe)
+            .arg(if name == "gmsh" { "--version" } else { "-v" })
+            .output()
+            .is_ok_and(|o| {
+                o.status.success()
+                    || (name == "ccx" && String::from_utf8_lossy(&o.stdout).contains("Version"))
+            })
+        {
+            assert!(
+                std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+                "{name} is required"
+            );
+            eprintln!("SKIP CalculiX cantilever cross-check: {name} is missing");
+            return;
+        }
+    }
+    let dir = scratch("cantilever-calculix");
+    make_cantilever(&dir);
+    write_benchmark_case(&dir, 210_000.0, &[60.0, 25.0, 10.0]);
+    let case_path = dir.join("fea.json");
+    let input = fs::read_to_string(&case_path).unwrap();
+    // The TOML stress point is the outer bending fibre at x=L/2; probing that shared node
+    // avoids comparing maxima at slightly different nearest x-planes across unstructured meshes.
+    fs::write(
+        &case_path,
+        input.replace("\"stress_at_mm\":500", "\"stress_at_point_mm\":[500,0,0]"),
+    )
+    .unwrap();
+    let baseline = run_fea(&dir, Some(&gmsh));
+    let baseline_text = String::from_utf8_lossy(&baseline.stdout).into_owned();
+    assert_eq!(baseline.status.code(), Some(0), "{baseline_text}");
+    let baseline_deflection = number_after(
+        baseline_text
+            .lines()
+            .find(|line| line.contains("PASS FEA benchmark deflection:"))
+            .unwrap(),
+        "extrapolated ",
+    );
+    let content = fs::read_to_string(&case_path).unwrap();
+    fs::write(
+        &case_path,
+        content.replace(
+            "\"name\":\"cantilever_tip_load\"",
+            "\"name\":\"cantilever_tip_load\",\"solver\":\"calculix\"",
+        ),
+    )
+    .unwrap();
+    let output = run_fea_with_tools(&dir, Some(&gmsh), Some(&ccx));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    eprintln!("{stdout}");
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.contains("PASS FEA benchmark deflection:"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("PASS FEA benchmark stress near (500.000, 0.000, 0.000) mm:"),
+        "{stdout}"
+    );
+    let calculated = number_after(
+        stdout
+            .lines()
+            .find(|line| line.contains("PASS FEA benchmark deflection:"))
+            .unwrap(),
+        "extrapolated ",
+    );
+    assert!(
+        (calculated - baseline_deflection).abs() / baseline_deflection <= 0.01,
+        "internal {baseline_deflection}, CalculiX {calculated}\n{stdout}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn missing_ccx_is_exit_two_and_names_ccx() {
+    assert!(
+        std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+        "ccx is required"
+    );
+    let dir = scratch("cantilever-no-ccx");
+    make_cantilever(&dir);
+    write_benchmark_case(&dir, 210_000.0, &[40.0, 20.0, 10.0]);
+    let path = dir.join("fea.json");
+    let input = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        input.replace(
+            "\"name\":\"cantilever_tip_load\"",
+            "\"name\":\"cantilever_tip_load\",\"solver\":\"calculix\"",
+        ),
+    )
+    .unwrap();
+    let missing = dir.join("ccx-does-not-exist");
+    let output = run_fea_with_tools(&dir, None, Some(missing.as_os_str()));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    assert!(
+        stdout.contains("cannot start ccx") && stdout.contains("not checked"),
+        "{stdout}"
+    );
     let _ = fs::remove_dir_all(dir);
 }
 

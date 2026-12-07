@@ -1,3 +1,4 @@
+mod calculix;
 mod element;
 mod mesh;
 pub(crate) mod modal;
@@ -173,6 +174,13 @@ struct Case<'a> {
     cap: usize,
     singular: f64,
     benchmark: Option<BenchmarkTargets>,
+    solver: Solver,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Solver {
+    Internal,
+    Calculix,
 }
 
 #[derive(Clone, Copy)]
@@ -188,6 +196,19 @@ struct BenchmarkTargets {
 impl<'a> Case<'a> {
     fn parse(project: &Path, build: &Path, case: &'a Value) -> Result<Self, String> {
         let name = case["name"].as_str().unwrap_or("?");
+        let solver = match case
+            .get("solver")
+            .and_then(Value::as_str)
+            .unwrap_or("internal")
+        {
+            "internal" => Solver::Internal,
+            "calculix" => Solver::Calculix,
+            other => {
+                return Err(format!(
+                    "unsupported FEA solver '{other}' (expected internal or calculix)"
+                ));
+            }
+        };
         let part = case["part"]
             .as_str()
             .filter(|part| !part.is_empty())
@@ -342,6 +363,7 @@ impl<'a> Case<'a> {
             cap,
             singular,
             benchmark,
+            solver,
         })
     }
 }
@@ -656,7 +678,7 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
     let mut measurements = Vec::new();
     for (index, &step) in case.sizes.iter().enumerate() {
         let level = index + 1;
-        let linear = match mesh::generate(&case.stl, step, case.refinements.get(index)) {
+        let mut linear = match mesh::generate(&case.stl, step, case.refinements.get(index)) {
             Ok(linear) => linear,
             Err(error) => {
                 lines.push(format!(
@@ -669,30 +691,47 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
                 return Verdict::Degraded("mesh generation".into());
             }
         };
+        if case.solver == Solver::Calculix {
+            calculix::orient_positive(&mut linear);
+        }
         let model = match element::QuadraticMesh::from_linear(linear, case.cap) {
             Ok(model) => model,
             Err(count) => {
                 return judge_cap(case, level, step, count, lines);
             }
         };
-        match solve::level(
-            &model,
-            case.young,
-            case.poisson,
-            case.fixed,
-            case.loads,
-            case.singular,
-            case.benchmark.and_then(|target| {
-                target
-                    .stress_at_point_mm
-                    .map(|point| solve::StressProbe::Point(point, target.stress_component))
-                    .or_else(|| {
-                        target
-                            .stress_at_mm
-                            .map(|x| solve::StressProbe::XPlane(x, target.stress_component))
-                    })
-            }),
-        ) {
+        let probe = case.benchmark.and_then(|target| {
+            target
+                .stress_at_point_mm
+                .map(|point| solve::StressProbe::Point(point, target.stress_component))
+                .or_else(|| {
+                    target
+                        .stress_at_mm
+                        .map(|x| solve::StressProbe::XPlane(x, target.stress_component))
+                })
+        });
+        let result = if case.solver == Solver::Calculix {
+            calculix::level(
+                &model,
+                case.young,
+                case.poisson,
+                case.fixed,
+                case.loads,
+                case.singular,
+                probe,
+            )
+        } else {
+            solve::level(
+                &model,
+                case.young,
+                case.poisson,
+                case.fixed,
+                case.loads,
+                case.singular,
+                probe,
+            )
+        };
+        match result {
             Ok(measurement) => {
                 if case.benchmark.is_some_and(|targets| {
                     !matches!(targets.stress_component, element::StressComponent::VonMises)
@@ -711,6 +750,9 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
                     "WARN NOT CHECKED fea {}: level {level} (h {step}): {error}",
                     case.name
                 ));
+                if missing_solver(&error) && measurements.is_empty() {
+                    return Verdict::NotApplicable("solver-missing".into());
+                }
                 return Verdict::Degraded("solver".into());
             }
         }
@@ -719,7 +761,7 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
 }
 
 fn missing_solver(error: &str) -> bool {
-    error.starts_with("cannot start Gmsh")
+    error.starts_with("cannot start Gmsh") || error.starts_with("cannot start ccx")
 }
 
 fn file_hash(path: &Path) -> Option<String> {
@@ -747,17 +789,28 @@ fn record_for(case: &Case<'_>, verdict: &Verdict, project: &Path, declaration: &
         sha256: file_hash(&case.stl),
         repaired: false,
     }];
-    let solver = std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
-    let version = std::process::Command::new(solver)
-        .arg("--version")
+    let (label, exe, arg) = if case.solver == Solver::Calculix {
+        (
+            "CalculiX",
+            std::env::var_os("CCX").unwrap_or_else(|| "ccx".into()),
+            "-v",
+        )
+    } else {
+        (
+            "Gmsh",
+            std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into()),
+            "--version",
+        )
+    };
+    let version = std::process::Command::new(exe)
+        .arg(arg)
         .output()
         .ok()
-        .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .filter(|version| !version.is_empty())
         .unwrap_or_else(|| "unknown".into());
     record.derived_from.solver = Some(format!(
-        "Gmsh {version}; scad-checks fea quadratic tetrahedral solver"
+        "{label} {version}; scad-checks fea quadratic tetrahedral solver"
     ));
     record.derived_from.requirement_source = Some(record::Source {
         name: declaration
@@ -957,6 +1010,7 @@ mod verdict_tests {
             cap: 400_000,
             singular: 0.0,
             benchmark: None,
+            solver: Solver::Internal,
         }
     }
 
@@ -992,6 +1046,15 @@ mod verdict_tests {
                 .unwrap()
                 .len(),
             64
+        );
+        c.solver = Solver::Calculix;
+        let calculated = record_for(&c, &Verdict::Pass, &root, &declaration);
+        assert!(
+            calculated
+                .derived_from
+                .solver
+                .as_deref()
+                .is_some_and(|solver| solver.starts_with("CalculiX "))
         );
         let fail = record_for(&c, &Verdict::Fail, &root, &declaration);
         assert_eq!(fail.verdict, Judged::Fail);
