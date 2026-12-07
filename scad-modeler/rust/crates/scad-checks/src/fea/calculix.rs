@@ -1,0 +1,552 @@
+use super::{
+    Selector,
+    element::{self, QuadraticMesh},
+    mesh::Tetrahedra,
+    solve::{self, Level, StressProbe},
+};
+use scad_mesh::Point;
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn ccx_element_order(cell: &[usize; 10]) -> [usize; 10] {
+    // CalculiX User's Manual §6.2.7, Fig. 63: corners 1..4; midsides 1-2, 2-3, 3-1,
+    // 1-4, 2-4, 3-4 (https://www.dhondt.de/ccx_2.19.pdf, C3D10 numbering figure).
+    [
+        cell[0], cell[1], cell[2], cell[3], cell[4], cell[7], cell[5], cell[6], cell[8], cell[9],
+    ]
+}
+
+pub(super) fn orient_positive(linear: &mut Tetrahedra) {
+    for cell in &mut linear.cells {
+        let [a, b, c, d] = cell.map(|node| linear.points[node]);
+        let determinant = element::dot(
+            element::subtract(b, a),
+            element::cross(element::subtract(c, a), element::subtract(d, a)),
+        );
+        if determinant < 0.0 {
+            cell.swap(0, 1);
+        }
+    }
+}
+
+fn write_input(
+    mesh: &QuadraticMesh,
+    young: f64,
+    poisson: f64,
+    fixed: &[Value],
+    loads: &[Value],
+) -> Result<(String, Vec<Point>, Point), String> {
+    let mut out = String::from("*HEADING\nscad-check CalculiX adapter\n*NODE\n");
+    for (i, p) in mesh.points.iter().enumerate() {
+        use std::fmt::Write as _;
+        writeln!(
+            &mut out,
+            "{}, {:.12e}, {:.12e}, {:.12e}",
+            i + 1,
+            p[0],
+            p[1],
+            p[2]
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    out.push_str("*ELEMENT, TYPE=C3D10, ELSET=EALL\n");
+    for (i, cell) in mesh.cells.iter().enumerate() {
+        use std::fmt::Write as _;
+        let order = ccx_element_order(cell)
+            .map(|node| (node + 1).to_string())
+            .join(", ");
+        writeln!(&mut out, "{}, {order}", i + 1).map_err(|e| e.to_string())?;
+    }
+    out.push_str("*MATERIAL, NAME=MAT\n*ELASTIC\n");
+    use std::fmt::Write as _;
+    writeln!(
+        &mut out,
+        "{young:.12e}, {poisson:.12e}\n*SOLID SECTION, ELSET=EALL, MATERIAL=MAT\n,\n*BOUNDARY"
+    )
+    .map_err(|e| e.to_string())?;
+    let mut boundary = BTreeMap::<(usize, usize), ()>::new();
+    let mut near = Vec::new();
+    for selector in fixed {
+        let region = Selector::parse(selector)?;
+        let dofs = solve::selected_components(selector)?;
+        let mut count = 0;
+        for (node, &point) in mesh.points.iter().enumerate() {
+            if region.contains(point) {
+                near.push(point);
+                for (axis, selected) in dofs.iter().enumerate() {
+                    if *selected {
+                        boundary.insert((node, axis), ());
+                        count += 1;
+                    }
+                }
+            }
+        }
+        if count == 0 {
+            return Err("fixed selector selects no displacement DOF".into());
+        }
+    }
+    for ((node, axis), ()) in boundary {
+        writeln!(&mut out, "{}, {}, {}", node + 1, axis + 1, axis + 1)
+            .map_err(|e| e.to_string())?;
+    }
+
+    let mut nodal_loads = BTreeMap::<usize, Point>::new();
+    // Both point forces and pressure are written as equivalent CLOAD values on the selected
+    // quadratic face midside nodes; this matches the internal solver's face integration.
+    let pressure_normals = if loads.iter().any(|load| load.get("pressure_mpa").is_some()) {
+        Some(solve::boundary_outward_normals(mesh)?)
+    } else {
+        None
+    };
+    for load in loads {
+        let region = Selector::parse(load)?;
+        let force = load.get("force_N").and_then(super::point);
+        let pressure = load.get("pressure_mpa").and_then(Value::as_f64);
+        let selected = mesh
+            .boundary
+            .iter()
+            .enumerate()
+            .filter_map(|(i, face)| {
+                let corners = [
+                    mesh.points[face[0]],
+                    mesh.points[face[1]],
+                    mesh.points[face[2]],
+                ];
+                let center =
+                    std::array::from_fn(|a| corners.iter().map(|p| p[a]).sum::<f64>() / 3.0);
+                region
+                    .contains_boundary_face(center, corners)
+                    .then_some((i, face, corners))
+            })
+            .collect::<Vec<_>>();
+        if selected.is_empty() {
+            return Err("load selector selects no boundary face".into());
+        }
+        near.extend(
+            selected
+                .iter()
+                .flat_map(|(_, face, _)| face[..3].iter().map(|node| mesh.points[*node])),
+        );
+        let total_area: f64 = selected
+            .iter()
+            .map(|(_, _, c)| {
+                element::dot(
+                    element::cross(element::subtract(c[1], c[0]), element::subtract(c[2], c[0])),
+                    element::cross(element::subtract(c[1], c[0]), element::subtract(c[2], c[0])),
+                )
+                .sqrt()
+                    * 0.5
+            })
+            .sum();
+        if !total_area.is_finite() || total_area <= 0.0 {
+            return Err("load selector intersects a degenerate boundary face".into());
+        }
+        for (face_index, face, corners) in selected {
+            let area = element::dot(
+                element::cross(
+                    element::subtract(corners[1], corners[0]),
+                    element::subtract(corners[2], corners[0]),
+                ),
+                element::cross(
+                    element::subtract(corners[1], corners[0]),
+                    element::subtract(corners[2], corners[0]),
+                ),
+            )
+            .sqrt()
+                * 0.5;
+            let traction = if let Some(force) = force {
+                force.map(|v| v * area / (3.0 * total_area))
+            } else {
+                let normal = *pressure_normals
+                    .as_ref()
+                    .and_then(|n| n.get(face_index))
+                    .ok_or("pressure boundary normal is unavailable")?;
+                solve::pressure_traction(normal, pressure.ok_or("invalid pressure_mpa")?, area)
+            };
+            for node in &face[3..6] {
+                let entry = nodal_loads.entry(*node).or_insert([0.0; 3]);
+                for axis in 0..3 {
+                    entry[axis] += traction[axis];
+                }
+            }
+        }
+    }
+    out.push_str("*STEP\n*STATIC\n1., 1., 1e-8, 1.\n*CLOAD\n");
+    let applied_force =
+        std::array::from_fn(|axis| nodal_loads.values().map(|force| force[axis]).sum());
+    for (node, force) in nodal_loads {
+        for (axis, value) in force.iter().enumerate() {
+            if *value != 0.0 {
+                writeln!(&mut out, "{}, {}, {:.12e}", node + 1, axis + 1, value)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    out.push_str("*NODE FILE\nU\n*EL FILE\nS\n*END STEP\n");
+    Ok((out, near, applied_force))
+}
+
+fn number(text: &str) -> Option<f64> {
+    text.replace(['D', 'd'], "E")
+        .parse()
+        .ok()
+        .filter(|v: &f64| v.is_finite())
+}
+
+fn frd_record(line: &str) -> Option<(usize, Vec<f64>)> {
+    let fields = line.trim().strip_prefix("-1")?.as_bytes();
+    if fields.len() < 10 {
+        return None;
+    }
+    let id = std::str::from_utf8(&fields[..10])
+        .ok()?
+        .trim()
+        .parse::<usize>()
+        .ok()?
+        .checked_sub(1)?;
+    let values = fields[10..]
+        .chunks(12)
+        .filter_map(|chunk| {
+            std::str::from_utf8(chunk)
+                .ok()
+                .and_then(|value| number(value.trim()))
+        })
+        .collect();
+    Some((id, values))
+}
+
+fn parse_frd(
+    path: &Path,
+    mesh: &QuadraticMesh,
+    singular: f64,
+    near: &[Point],
+    applied_force: Point,
+    probe: Option<StressProbe>,
+) -> Result<Level, String> {
+    let text =
+        fs::read_to_string(path).map_err(|e| format!("CalculiX produced no FRD results: {e}"))?;
+    let mut mode = "";
+    let mut displacement = BTreeMap::<usize, Point>::new();
+    let mut stress = BTreeMap::<usize, [f64; 6]>::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("-4 ") {
+            mode = trimmed.split_whitespace().nth(1).unwrap_or("");
+            continue;
+        }
+        if !trimmed.starts_with("-1 ") {
+            continue;
+        }
+        let Some((id, vals)) = frd_record(trimmed) else {
+            continue;
+        };
+        if mode == "DISP" && vals.len() >= 3 {
+            displacement.insert(id, [vals[0], vals[1], vals[2]]);
+        }
+        if mode == "STRESS" && vals.len() >= 6 {
+            stress.insert(id, [vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]]);
+        }
+    }
+    if displacement.is_empty() || stress.is_empty() {
+        return Err("CalculiX FRD has no displacement or stress field".into());
+    }
+    let vm = |s: [f64; 6]| {
+        (((s[0] - s[1]).powi(2)
+            + (s[1] - s[2]).powi(2)
+            + (s[2] - s[0]).powi(2)
+            + 6.0 * (s[3].powi(2) + s[4].powi(2) + s[5].powi(2)))
+            * 0.5)
+            .sqrt()
+    };
+    let mut max_u = 0.0;
+    let mut u_at = [0.0; 3];
+    for (id, p) in mesh.points.iter().enumerate().take(mesh.corner_count) {
+        if let Some(u) = displacement.get(&id) {
+            let mag = element::dot(*u, *u).sqrt();
+            if mag > max_u {
+                max_u = mag;
+                u_at = *p;
+            }
+        }
+    }
+    let mut max_s = 0.0;
+    let mut s_at = [0.0; 3];
+    let mut eligible = 0;
+    for (id, s) in stress.iter().filter(|(id, _)| **id < mesh.corner_count) {
+        let p = *mesh
+            .points
+            .get(*id)
+            .ok_or("CalculiX FRD references an unknown node")?;
+        let distance = near
+            .iter()
+            .map(|q| element::dot(element::subtract(p, *q), element::subtract(p, *q)).sqrt())
+            .fold(f64::INFINITY, f64::min);
+        if distance < singular {
+            continue;
+        }
+        let value = vm(*s);
+        if value > max_s {
+            max_s = value;
+            s_at = p;
+        }
+        eligible += 1;
+    }
+    if eligible == 0 || !max_u.is_finite() || !max_s.is_finite() {
+        return Err("CalculiX returned no finite eligible result".into());
+    }
+    let stress_probe = probe.and_then(|query| {
+        let (point_target, plane_target, component) = match query {
+            StressProbe::Point(p, c) => (Some(p), None, c),
+            StressProbe::XPlane(x, c) => (None, Some(x), c),
+        };
+        let eligible_stress = stress
+            .iter()
+            .filter(|(id, _)| **id < mesh.corner_count)
+            .filter(|(id, _)| {
+                let p = mesh.points[**id];
+                near.iter()
+                    .map(|q| {
+                        element::dot(element::subtract(p, *q), element::subtract(p, *q)).sqrt()
+                    })
+                    .fold(f64::INFINITY, f64::min)
+                    >= singular
+            })
+            .collect::<Vec<_>>();
+        let closest = eligible_stress
+            .iter()
+            .filter_map(|(id, _)| {
+                mesh.points.get(**id).map(|p| {
+                    point_target.map_or_else(
+                        || (p[0] - plane_target.unwrap_or_default()).abs(),
+                        |target| {
+                            element::dot(
+                                element::subtract(*p, target),
+                                element::subtract(*p, target),
+                            )
+                            .sqrt()
+                        },
+                    )
+                })
+            })
+            .fold(f64::INFINITY, f64::min);
+        eligible_stress
+            .iter()
+            .filter_map(|(id, s)| {
+                let p = *mesh.points.get(**id)?;
+                let d = point_target.map_or_else(
+                    || (p[0] - plane_target.unwrap_or_default()).abs(),
+                    |target| {
+                        element::dot(element::subtract(p, target), element::subtract(p, target))
+                            .sqrt()
+                    },
+                );
+                (d <= closest + 1e-9).then_some(match component {
+                    element::StressComponent::VonMises => vm(**s),
+                    element::StressComponent::Xx => s[0],
+                    element::StressComponent::Yy => s[1],
+                    element::StressComponent::Zz => s[2],
+                    element::StressComponent::Xy => s[3],
+                    element::StressComponent::Yz => s[4],
+                    element::StressComponent::Zx => s[5],
+                })
+            })
+            .reduce(f64::max)
+    });
+    let mesh_volume = mesh
+        .cells
+        .iter()
+        .map(|cell| {
+            element::barycentric_gradients([
+                mesh.points[cell[0]],
+                mesh.points[cell[1]],
+                mesh.points[cell[2]],
+                mesh.points[cell[3]],
+            ])
+            .map(|(_, v)| v)
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .sum();
+    Ok(Level {
+        dofs: mesh.points.len() * 3,
+        element_count: mesh.cells.len(),
+        mesh_volume,
+        stress: max_s,
+        stress_at: s_at,
+        stress_probe,
+        displacement: max_u,
+        displacement_at: u_at,
+        applied_force_n: applied_force,
+    })
+}
+
+pub(super) fn level(
+    mesh: &QuadraticMesh,
+    young: f64,
+    poisson: f64,
+    fixed: &[Value],
+    loads: &[Value],
+    singular: f64,
+    probe: Option<StressProbe>,
+) -> Result<Level, String> {
+    let scratch = crate::scad_render::Scratch::new().map_err(|e| e.to_string())?;
+    let (input, near, applied_force) = write_input(mesh, young, poisson, fixed, loads)?;
+    fs::write(scratch.join("model.inp"), input).map_err(|e| e.to_string())?;
+    let exe = env::var_os("CCX").unwrap_or_else(|| "ccx".into());
+    let log_path = scratch.join("ccx.log");
+    let log = fs::File::create(&log_path).map_err(|e| e.to_string())?;
+    let error_log = log.try_clone().map_err(|e| e.to_string())?;
+    let mut child = Command::new(exe)
+        .current_dir(scratch.join("."))
+        .arg("model")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(error_log))
+        .spawn()
+        .map_err(|e| format!("cannot start ccx: {e}"))?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            if !status.success() {
+                let log = fs::read(&log_path).unwrap_or_default();
+                let dat = fs::read(scratch.join("model.dat")).unwrap_or_default();
+                return Err(format!(
+                    "CalculiX returned {status}; log tail: {}; .dat tail: {}",
+                    tail(&log),
+                    tail(&dat)
+                ));
+            }
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(300) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let log = fs::read(&log_path).unwrap_or_default();
+            return Err(format!(
+                "CalculiX timed out after 300 s; log tail: {}",
+                tail(&log)
+            ));
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    parse_frd(
+        &scratch.join("model.frd"),
+        mesh,
+        singular,
+        &near,
+        applied_force,
+        probe,
+    )
+    .map_err(|e| {
+        let log = fs::read(scratch.join("model.dat")).unwrap_or_default();
+        format!("{e}; ccx log tail: {}", tail(&log))
+    })
+}
+
+fn tail(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    text.lines()
+        .rev()
+        .take(12)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ccx_c3d10_input_uses_calculix_midside_node_order() {
+        let cell = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        assert_eq!(ccx_element_order(&cell), [0, 1, 2, 3, 4, 7, 5, 6, 8, 9]);
+        assert_eq!(
+            ccx_element_order(&cell).map(|n| n + 1),
+            [1, 2, 3, 4, 5, 8, 6, 7, 9, 10]
+        );
+    }
+
+    #[test]
+    fn ccx_elements_are_oriented_with_positive_jacobian() {
+        let mut mesh = Tetrahedra {
+            points: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            cells: vec![[0, 2, 1, 3]],
+        };
+        orient_positive(&mut mesh);
+        let [a, b, c, d] = mesh.cells[0].map(|node| mesh.points[node]);
+        let determinant = element::dot(
+            element::subtract(b, a),
+            element::cross(element::subtract(c, a), element::subtract(d, a)),
+        );
+        assert!(determinant > 0.0);
+    }
+
+    #[test]
+    fn frd_parser_reads_adjacent_fixed_width_values() {
+        let (_, displacement) =
+            frd_record(" -1         1 2.88601E-02 6.16111E-05-3.70625E-01").unwrap();
+        assert_eq!(displacement.len(), 3);
+        assert!((displacement[0] - 0.0288601).abs() < 1e-10);
+        assert!((displacement[2] + 0.370625).abs() < 1e-10);
+        let (_, stress) = frd_record(
+            " -1     21956-9.84798E+00-3.03948E-03-2.25686E-04 4.73315E-03-3.10131E-03-4.95211E-01",
+        )
+        .unwrap();
+        assert_eq!(stress.len(), 6);
+        assert!((stress[0] + 9.84798).abs() < 1e-8);
+        assert!((stress[5] + 0.495211).abs() < 1e-8);
+    }
+
+    #[test]
+    fn ccx_input_failure_returns_log_tail_for_inconclusive_adapter_result() {
+        let exe = env::var_os("CCX").unwrap_or_else(|| "ccx".into());
+        let available = Command::new(&exe).arg("-v").output().is_ok_and(|output| {
+            output.status.success() || String::from_utf8_lossy(&output.stdout).contains("Version")
+        });
+        if !available {
+            assert!(
+                env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+                "ccx is required"
+            );
+            eprintln!("SKIP CalculiX input-error path: ccx is missing");
+            return;
+        }
+        let mesh = QuadraticMesh::from_linear(
+            super::super::mesh::Tetrahedra {
+                points: vec![
+                    [0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                ],
+                cells: vec![[0, 1, 2, 3]],
+            },
+            100,
+        )
+        .unwrap();
+        let fixed = [serde_json::json!({"box":[[-1,-1,-1],[2,2,2]],"dof":"xyz"})];
+        let loads = [serde_json::json!({"box":[[-1,-1,-1],[2,2,2]],"force_N":[1,0,0]})];
+        let error = match level(&mesh, -210000.0, 0.3, &fixed, &loads, 0.0, None) {
+            Ok(_) => panic!("negative modulus unexpectedly produced a CalculiX result"),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("CalculiX returned") && error.contains("log tail"),
+            "{error}"
+        );
+    }
+}
