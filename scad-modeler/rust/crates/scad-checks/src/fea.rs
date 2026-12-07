@@ -46,6 +46,12 @@ fn point(value: &Value) -> Option<Point> {
     Some([finite(&rows[0])?, finite(&rows[1])?, finite(&rows[2])?])
 }
 
+fn thermal_temperature_guard(load: ThermalLoad) -> bool {
+    load.tg_c
+        .map(|tg| load.initial_c >= tg - 5.0 || load.final_c >= tg - 5.0)
+        .unwrap_or(load.final_c > 50.0)
+}
+
 impl Selector {
     fn parse(value: &Value) -> Result<Self, String> {
         let tolerance = match value.get("tol") {
@@ -175,6 +181,15 @@ struct Case<'a> {
     singular: f64,
     benchmark: Option<BenchmarkTargets>,
     solver: Solver,
+    thermal: Option<ThermalLoad>,
+}
+
+#[derive(Clone, Copy)]
+struct ThermalLoad {
+    initial_c: f64,
+    final_c: f64,
+    alpha: [f64; 3],
+    tg_c: Option<f64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -196,6 +211,34 @@ struct BenchmarkTargets {
 impl<'a> Case<'a> {
     fn parse(project: &Path, build: &Path, case: &'a Value) -> Result<Self, String> {
         let name = case["name"].as_str().unwrap_or("?");
+        let thermal = if case.get("type").and_then(Value::as_str) == Some("thermal") {
+            let initial_c =
+                finite(&case["t_initial_c"]).ok_or("thermal needs finite t_initial_c")?;
+            let final_c = finite(&case["t_final_c"]).ok_or("thermal needs finite t_final_c")?;
+            let alpha = if let Some(value) = case.get("alpha_per_k") {
+                let a = finite(value).ok_or("alpha_per_k must be finite")?;
+                [a; 3]
+            } else if case.get("alpha_1").is_some() {
+                ["alpha_1", "alpha_2", "alpha_3"].map(|key| finite(&case[key]).unwrap_or(f64::NAN))
+            } else {
+                return Err("thermal needs alpha_per_k or alpha_1, alpha_2, alpha_3".into());
+            };
+            if alpha.iter().any(|a| !a.is_finite() || *a < 0.0) {
+                return Err("thermal alpha values must be finite and nonnegative".into());
+            }
+            let tg_c = case
+                .get("tg_c")
+                .map(|v| finite(v).ok_or("tg_c must be finite"))
+                .transpose()?;
+            Some(ThermalLoad {
+                initial_c,
+                final_c,
+                alpha,
+                tg_c,
+            })
+        } else {
+            None
+        };
         let solver = match case
             .get("solver")
             .and_then(Value::as_str)
@@ -266,11 +309,11 @@ impl<'a> Case<'a> {
         };
         let fixed = case["fixed"]
             .as_array()
-            .filter(|entries| !entries.is_empty())
+            .filter(|entries| thermal.is_some() || !entries.is_empty())
             .ok_or("no fixed region")?;
         let loads = case["loads"]
             .as_array()
-            .filter(|entries| !entries.is_empty())
+            .filter(|entries| thermal.is_some() || !entries.is_empty())
             .ok_or("no load")?;
         for item in fixed {
             Selector::parse(item)?;
@@ -364,6 +407,7 @@ impl<'a> Case<'a> {
             singular,
             benchmark,
             solver,
+            thermal,
         })
     }
 }
@@ -696,6 +740,22 @@ fn judge_cap(
 }
 
 fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
+    if let Some(thermal) = case.thermal {
+        if thermal_temperature_guard(thermal) {
+            lines.push(format!("INCONCLUSIVE thermal {}: linear CTE invalid near/above Tg; printed PLA shrinks irreversibly above ~60 C", case.name));
+            return Verdict::Degraded("thermal temperature guard".into());
+        }
+        if case.solver != Solver::Calculix {
+            lines.push(format!(
+                "INCONCLUSIVE thermal {}: thermal needs CalculiX",
+                case.name
+            ));
+            return Verdict::Degraded("thermal needs CalculiX".into());
+        }
+        let _ = thermal.alpha;
+        lines.push(format!("INCONCLUSIVE thermal {}: CalculiX thermal displacement and stress evaluation is not yet available", case.name));
+        return Verdict::Degraded("thermal response unavailable".into());
+    }
     let mut measurements = Vec::new();
     for (index, &step) in case.sizes.iter().enumerate() {
         let level = index + 1;
@@ -981,6 +1041,21 @@ mod verdict_tests {
     use std::path::PathBuf;
 
     #[test]
+    fn thermal_guard_inconclusive_at_tg_minus_five_or_when_tg_is_missing_above_50c() {
+        let load = |initial_c, final_c, tg_c| ThermalLoad {
+            initial_c,
+            final_c,
+            alpha: [1e-6; 3],
+            tg_c,
+        };
+        assert!(thermal_temperature_guard(load(20.0, 55.0, Some(60.0))));
+        assert!(thermal_temperature_guard(load(55.0, 30.0, Some(60.0))));
+        assert!(thermal_temperature_guard(load(20.0, 70.0, None)));
+        assert!(!thermal_temperature_guard(load(20.0, 54.9, Some(60.0))));
+        assert!(!thermal_temperature_guard(load(20.0, 50.0, None)));
+    }
+
+    #[test]
     fn elliptic_boundary_selector_includes_facet_centroids_by_sagitta() {
         let selector = Selector::parse(&serde_json::json!({
             "ellipse": [100.0, 80.0], "z": [0.0, 100.0], "tol": 1e-8
@@ -1032,6 +1107,7 @@ mod verdict_tests {
             singular: 0.0,
             benchmark: None,
             solver: Solver::Internal,
+            thermal: None,
         }
     }
 
