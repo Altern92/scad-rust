@@ -39,10 +39,20 @@ impl ImportStep {
             json,
         } = self;
         let outcome = match step::import_step_stl(&input, &output) {
-            Ok(()) => Outcome::new(
-                scad_core::Verdict::Pass,
-                vec![format!("STL {}", output.display())],
-            ),
+            Ok(()) => match step::check_geometric_validation_properties(&input) {
+                Ok(mut lines) => {
+                    lines.insert(0, format!("STL {}", output.display()));
+                    Outcome::new(scad_core::Verdict::Pass, lines)
+                }
+                Err(error) if error.starts_with("FAIL gvp ") => {
+                    Outcome::new(scad_core::Verdict::Fail, vec![]).with_stderr(vec![error])
+                }
+                Err(error) => Outcome::new(
+                    scad_core::Verdict::Inconclusive("step-inconclusive".to_owned()),
+                    vec![],
+                )
+                .with_stderr(vec![format!("NOT CHECKED gvp: {error}")]),
+            },
             Err(error)
                 if error.kind() == std::io::ErrorKind::InvalidData
                     && error.to_string().starts_with("INCONCLUSIVE:") =>

@@ -67,6 +67,122 @@ pub struct StepPart {
     pub bbox: [[f64; 3]; 2],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GvpKind {
+    Volume,
+    Area,
+    Centroid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gvp {
+    pub kind: GvpKind,
+    pub value: [f64; 3],
+}
+
+/// Read declared geometric validation properties from a STEP exchange file.
+pub fn geometric_validation_properties(text: &str) -> Vec<Gvp> {
+    let Ok(exchange) = ruststep::parser::parse(text) else {
+        return Vec::new();
+    };
+    let Some(data) = exchange.data.first() else {
+        return Vec::new();
+    };
+    let mut properties = Vec::new();
+    for relation in &data.entities {
+        let Some(relation_record) = entity_records(relation)
+            .into_iter()
+            .find(|record| record.name == "PROPERTY_DEFINITION_REPRESENTATION")
+        else {
+            continue;
+        };
+        let refs = referenced_entities(&relation_record.parameter);
+        let (Some(property_id), Some(representation_id)) = (refs.first(), refs.get(1)) else {
+            continue;
+        };
+        let Some(property) = data
+            .entities
+            .iter()
+            .find(|entity| entity_id(entity) == *property_id)
+        else {
+            continue;
+        };
+        let valid_property = entity_records(property).into_iter().any(|record| {
+            record.name == "PROPERTY_DEFINITION"
+                && string_parameter(&record.parameter, 0)
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("geometric validation property"))
+        });
+        if !valid_property {
+            continue;
+        }
+        let Some(representation) = data
+            .entities
+            .iter()
+            .find(|entity| entity_id(entity) == *representation_id)
+        else {
+            continue;
+        };
+        let Some(representation_record) = entity_records(representation)
+            .into_iter()
+            .find(|record| record.name == "REPRESENTATION")
+        else {
+            continue;
+        };
+        let Some(label) = string_parameter(&representation_record.parameter, 0) else {
+            continue;
+        };
+        let kind = match label.to_ascii_lowercase().as_str() {
+            "volume" => GvpKind::Volume,
+            "surface area" => GvpKind::Area,
+            "centroid" => GvpKind::Centroid,
+            _ => continue,
+        };
+        let Some(item_id) = referenced_entities(&representation_record.parameter)
+            .first()
+            .copied()
+        else {
+            continue;
+        };
+        let Some(item) = data
+            .entities
+            .iter()
+            .find(|entity| entity_id(entity) == item_id)
+        else {
+            continue;
+        };
+        let records = entity_records(item);
+        let value = match kind {
+            GvpKind::Centroid => records
+                .iter()
+                .find(|record| record.name == "CARTESIAN_POINT")
+                .and_then(|record| xyz_parameter(parameter_list(&record.parameter)?.get(1)?)),
+            GvpKind::Volume | GvpKind::Area => records.iter().find_map(|record| {
+                let mut numbers = Vec::new();
+                collect_numbers(&record.parameter, &mut numbers);
+                numbers.first().copied().map(|number| [number, 0.0, 0.0])
+            }),
+        };
+        if let Some(value) = value.filter(|value| value.iter().all(|number| number.is_finite())) {
+            properties.push(Gvp { kind, value });
+        }
+    }
+    properties
+}
+
+fn collect_numbers(parameter: &ruststep::ast::Parameter, numbers: &mut Vec<f64>) {
+    match parameter {
+        ruststep::ast::Parameter::Real(value) => numbers.push(*value),
+        ruststep::ast::Parameter::Integer(value) => numbers.push(*value as f64),
+        ruststep::ast::Parameter::List(values) => {
+            for value in values {
+                collect_numbers(value, numbers);
+            }
+        }
+        ruststep::ast::Parameter::Typed { parameter, .. } => collect_numbers(parameter, numbers),
+        _ => {}
+    }
+}
+
 const IDENTITY_TRANSFORM: [[f64; 4]; 3] = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
@@ -1302,6 +1418,82 @@ pub fn import_mesh(input: &Path) -> Result<scad_mesh::Mesh, String> {
         return Err(format!("STEP failed proof: {details}"));
     }
     Ok(mesh)
+}
+
+/// Compare single-solid, millimetre GVP declarations with the imported mesh.
+pub fn check_geometric_validation_properties(input: &Path) -> Result<Vec<String>, String> {
+    let source = fs::read_to_string(input).map_err(|error| error.to_string())?;
+    let properties = geometric_validation_properties(&source);
+    if properties.is_empty() {
+        return Ok(vec!["NOT CHECKED gvp".to_owned()]);
+    }
+    let (units_are_mm, solids) = load_step_solids(&source)?;
+    if !units_are_mm {
+        return Ok(vec![
+            "NOT CHECKED gvp: length unit is not millimetres".to_owned(),
+        ]);
+    }
+    if solids.len() != 1 {
+        return Ok(vec!["NOT CHECKED gvp: multi-product file".to_owned()]);
+    }
+    let mesh = import_mesh(input)?;
+    let metrics = mesh.metrics();
+    let center = metrics
+        .center_mass
+        .ok_or_else(|| "GVP mesh centroid is unavailable".to_owned())?;
+    let mut lines = Vec::new();
+    for property in properties {
+        let label = match property.kind {
+            GvpKind::Volume => "volume",
+            GvpKind::Area => "area",
+            GvpKind::Centroid => "centroid",
+        };
+        let (declared, computed, within) = match property.kind {
+            GvpKind::Volume => {
+                let declared = property.value[0];
+                let bound = metrics.area * STL_TOLERANCE_MM + 1.0e-6 * metrics.volume.abs();
+                (
+                    format!("{declared:.6} mm^3"),
+                    format!("{:.6} mm^3", metrics.volume),
+                    (declared - metrics.volume).abs() <= bound,
+                )
+            }
+            GvpKind::Area => {
+                let declared = property.value[0];
+                // 0.1% is the existing refined-tessellation area convergence criterion.
+                (
+                    format!("{declared:.6} mm^2"),
+                    format!("{:.6} mm^2", metrics.area),
+                    (declared - metrics.area).abs()
+                        <= metrics.area.abs() * MAX_REFINED_AREA_RELATIVE_CHANGE,
+                )
+            }
+            GvpKind::Centroid => {
+                let declared = property.value;
+                let error = (0..3)
+                    .map(|axis| (declared[axis] - center[axis]).abs())
+                    .fold(0.0_f64, f64::max);
+                (
+                    format!(
+                        "[{:.6}, {:.6}, {:.6}] mm",
+                        declared[0], declared[1], declared[2]
+                    ),
+                    format!("[{:.6}, {:.6}, {:.6}] mm", center[0], center[1], center[2]),
+                    error <= STL_TOLERANCE_MM,
+                )
+            }
+        };
+        if within {
+            lines.push(format!(
+                "PASS gvp {label}: declared {declared}, computed {computed}"
+            ));
+        } else {
+            return Err(format!(
+                "FAIL gvp {label}: declared {declared}, computed {computed}"
+            ));
+        }
+    }
+    Ok(lines)
 }
 
 /// Return measured part occurrence metadata in assembly coordinates.
