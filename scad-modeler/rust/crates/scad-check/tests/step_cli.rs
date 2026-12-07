@@ -56,6 +56,8 @@ endsolid part
         .arg("export-step")
         .arg("--stl")
         .arg(&stl)
+        .arg("--deviation-mm")
+        .arg("0.01")
         .arg("--output")
         .arg(&step)
         .output()?;
@@ -91,6 +93,41 @@ endsolid part
         "{}",
         String::from_utf8_lossy(&import.stderr)
     );
+    let import_stdout = String::from_utf8_lossy(&import.stdout);
+    assert!(
+        import_stdout.contains("NOTE faceted export, declared deviation 0.01 mm"),
+        "{import_stdout}"
+    );
+    assert!(import_stdout.contains("PASS gvp volume"), "{import_stdout}");
+    assert!(import_stdout.contains("PASS gvp area"), "{import_stdout}");
+    assert!(
+        import_stdout.contains("PASS gvp centroid"),
+        "{import_stdout}"
+    );
+    let step_text = fs::read_to_string(&step)?;
+    let volume_start = step_text
+        .find("VOLUME_MEASURE(")
+        .expect("exported GVP volume");
+    let number_start = volume_start + "VOLUME_MEASURE(".len();
+    let number_end = step_text[number_start..].find(')').unwrap() + number_start;
+    let volume: f64 = step_text[number_start..number_end].parse()?;
+    let mut wrong_text = step_text.clone();
+    wrong_text.replace_range(number_start..number_end, &format!("{:.12}", volume * 1.5));
+    let wrong_step = scratch.0.join("wrong-volume.step");
+    fs::write(&wrong_step, wrong_text)?;
+    let wrong = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(&wrong_step)
+        .arg("--output")
+        .arg(scratch.0.join("wrong-volume.stl"))
+        .output()?;
+    assert_eq!(
+        wrong.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&wrong.stderr)
+    );
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("FAIL gvp volume"));
     let recheck = Command::new(binary)
         .arg("check-step")
         .arg("--step")
@@ -103,6 +140,190 @@ endsolid part
         "{}",
         String::from_utf8_lossy(&recheck.stdout)
     );
+    Ok(())
+}
+
+#[test]
+fn export_step_requires_deviation_only_for_stl() -> Result<(), Box<dyn std::error::Error>> {
+    let id = scad_core::unique_suffix();
+    let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-args-{id}")));
+    fs::create_dir(&scratch.0)?;
+    let binary = env!("CARGO_BIN_EXE_scad-check");
+    let stl = scratch.0.join("input.stl");
+    fs::write(&stl, "solid empty\nendsolid empty\n")?;
+    let missing = Command::new(binary)
+        .args(["export-step", "--stl"])
+        .arg(&stl)
+        .arg("--output")
+        .arg(scratch.0.join("missing.step"))
+        .output()?;
+    assert_eq!(missing.status.code(), Some(4));
+    let conflict = Command::new(binary)
+        .args([
+            "export-step",
+            "--box-mm",
+            "10",
+            "10",
+            "10",
+            "--deviation-mm",
+            "0.01",
+            "--output",
+        ])
+        .arg(scratch.0.join("conflict.step"))
+        .output()?;
+    assert_eq!(conflict.status.code(), Some(4));
+    Ok(())
+}
+
+#[test]
+fn ten_mm_cube_export_writes_checked_gvp_and_faceted_metadata()
+-> Result<(), Box<dyn std::error::Error>> {
+    let id = scad_core::unique_suffix();
+    let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-cube-{id}")));
+    fs::create_dir(&scratch.0)?;
+    let source = scratch.0.join("cube.scad");
+    let stl = scratch.0.join("cube.stl");
+    let step = scratch.0.join("cube.step");
+    fs::write(&source, "cube([10,10,10]);\n")?;
+    let openscad = std::env::var_os("OPENSCAD").expect("OPENSCAD broker is configured");
+    let rendered = Command::new(openscad)
+        .args(["-o"])
+        .arg(&stl)
+        .arg(&source)
+        .output()?;
+    assert!(
+        rendered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+    let binary = env!("CARGO_BIN_EXE_scad-check");
+    let exported = Command::new(binary)
+        .args(["export-step", "--stl"])
+        .arg(&stl)
+        .args(["--deviation-mm", "0.01", "--output"])
+        .arg(&step)
+        .output()?;
+    assert_eq!(
+        exported.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let imported = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(&step)
+        .arg("--output")
+        .arg(scratch.0.join("roundtrip.stl"))
+        .output()?;
+    assert_eq!(
+        imported.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&imported.stdout);
+    for expected in [
+        "PASS gvp volume",
+        "PASS gvp area",
+        "PASS gvp centroid",
+        "NOTE faceted export, declared deviation 0.01 mm",
+    ] {
+        assert!(stdout.contains(expected), "missing {expected}: {stdout}");
+    }
+    let original = fs::read_to_string(&step)?;
+    // CAx-IF chain: GVP attach to the PRODUCT_DEFINITION_SHAPE and volume carries an mm^3 unit.
+    let shape = original
+        .lines()
+        .find(|line| line.contains("PRODUCT_DEFINITION_SHAPE("))
+        .and_then(|line| line.split('=').next())
+        .map(str::trim)
+        .expect("product definition shape");
+    assert!(
+        original.contains(&format!(
+            "PROPERTY_DEFINITION('geometric validation property','volume',{shape});"
+        )),
+        "GVP must reference {shape}"
+    );
+    assert!(original.contains("DERIVED_UNIT_ELEMENT(") && original.contains(",3.);"));
+    let start = original.find("VOLUME_MEASURE(").expect("GVP volume") + "VOLUME_MEASURE(".len();
+    let end = original[start..].find(')').unwrap() + start;
+    let value: f64 = original[start..end].parse()?;
+    let mut changed = original;
+    changed.replace_range(start..end, &format!("{:.12}", value * 1.05));
+    let bad = scratch.0.join("bad.step");
+    fs::write(&bad, changed)?;
+    let rejected = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(bad)
+        .arg("--output")
+        .arg(scratch.0.join("bad.stl"))
+        .output()?;
+    assert_eq!(
+        rejected.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("FAIL gvp volume"));
+    Ok(())
+}
+
+#[test]
+fn sphere_export_keeps_faceted_label_and_mesh_area() -> Result<(), Box<dyn std::error::Error>> {
+    let id = scad_core::unique_suffix();
+    let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-sphere-export-{id}")));
+    fs::create_dir(&scratch.0)?;
+    let source = scratch.0.join("sphere.scad");
+    let stl = scratch.0.join("sphere.stl");
+    let step = scratch.0.join("sphere.step");
+    fs::write(&source, "$fn=24; sphere(r=5);\n")?;
+    let rendered =
+        Command::new(std::env::var_os("OPENSCAD").expect("OPENSCAD broker is configured"))
+            .args(["-o"])
+            .arg(&stl)
+            .arg(&source)
+            .output()?;
+    assert!(
+        rendered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+    let binary = env!("CARGO_BIN_EXE_scad-check");
+    let exported = Command::new(binary)
+        .args(["export-step", "--stl"])
+        .arg(&stl)
+        .args(["--deviation-mm", "0.01", "--output"])
+        .arg(&step)
+        .output()?;
+    assert_eq!(
+        exported.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let text = fs::read_to_string(&step)?;
+    let start = text.find("AREA_MEASURE(").expect("GVP surface area") + "AREA_MEASURE(".len();
+    let end = text[start..].find(')').unwrap() + start;
+    let declared_area: f64 = text[start..end].parse()?;
+    assert!(
+        declared_area < 4.0 * std::f64::consts::PI * 25.0,
+        "faceted mesh area {declared_area}"
+    );
+    let imported = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(&step)
+        .arg("--output")
+        .arg(scratch.0.join("roundtrip.stl"))
+        .output()?;
+    assert_eq!(
+        imported.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&imported.stdout);
+    assert!(stdout.contains("PASS gvp area"), "{stdout}");
+    assert!(stdout.contains("NOTE faceted export"), "{stdout}");
     Ok(())
 }
 
@@ -160,6 +381,8 @@ fn l1_l2_fixtures_have_explicit_truck_exit_codes() -> Result<(), Box<dyn std::er
     let export = Command::new(env!("CARGO_BIN_EXE_scad-check"))
         .args(["export-step", "--stl"])
         .arg(&box_stl)
+        .arg("--deviation-mm")
+        .arg("0.01")
         .arg("--output")
         .arg(&box_step)
         .output()?;

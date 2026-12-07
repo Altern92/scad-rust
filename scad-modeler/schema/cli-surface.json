@@ -612,6 +612,7 @@
       "flags": {
         "output": true,
         "stl": true,
+        "deviation-mm": true,
         "box-mm": true,
         "help": false
       },
