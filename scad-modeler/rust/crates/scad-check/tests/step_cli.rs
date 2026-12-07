@@ -142,6 +142,47 @@ fn valid_step_the_native_reader_cannot_prove_is_not_checked_not_fail()
 }
 
 #[test]
+fn valid_header_with_unreadable_ap242_triangulated_set_is_not_checked_but_garbage_fails()
+-> Result<(), Box<dyn std::error::Error>> {
+    let id = scad_core::unique_suffix();
+    let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-reader-limit-{id}")));
+    fs::create_dir(&scratch.0)?;
+    let ap242 = scratch.0.join("ap242-e1-prefix.step");
+    // This compact probe names the construct rejected at NIST AP242 entity
+    // #341: COMPLEX_TRIANGULATED_SURFACE_SET with its triangle-index aggregate.
+    fs::write(
+        &ap242,
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('NIST AP242 parser probe'),'2;1');\nFILE_NAME('probe.stp','2021-12-21T09:14:03',(''),(''),'','','');\nFILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }'));\nENDSEC;\nDATA;\n#341=COMPLEX_TRIANGULATED_SURFACE_SET('diameter dimension',#380,202,((0.,-1.,0.)),(),(),((1,2,3),(3,2,4),(3,4,5),(5,4,6)));\nENDSEC;\nEND-ISO-10303-21;\n",
+    )?;
+    let output = scratch.0.join("ap242.stl");
+    let imported = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["import-step", "--step"])
+        .arg(&ap242)
+        .arg("--output")
+        .arg(&output)
+        .output()?;
+    let stderr = String::from_utf8_lossy(&imported.stderr);
+    assert_eq!(imported.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("NOT CHECKED") && stderr.contains("COMPLEX_TRIANGULATED_SURFACE_SET"),
+        "{stderr}"
+    );
+    assert!(!output.exists());
+
+    let garbage = scratch.0.join("garbage.step");
+    fs::write(&garbage, "not a STEP document")?;
+    let rejected = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["import-step", "--step"])
+        .arg(&garbage)
+        .arg("--output")
+        .arg(scratch.0.join("garbage.stl"))
+        .output()?;
+    assert_eq!(rejected.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("FAIL STEP import"));
+    Ok(())
+}
+
+#[test]
 fn import_step_json_reports_parts_in_assembly_coordinates_and_rejects_missing_product()
 -> Result<(), Box<dyn std::error::Error>> {
     let id = scad_core::unique_suffix();

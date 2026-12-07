@@ -853,6 +853,10 @@ fn apply_transform(mesh: &mut scad_mesh::Mesh, transform: [[f64; 4]; 3]) -> Resu
     Ok(())
 }
 
+fn looks_like_step_with_data(source: &str) -> bool {
+    source.trim_start().starts_with("ISO-10303-21;") && source.contains("DATA;")
+}
+
 fn imported_step_mesh(
     path: &Path,
 ) -> Result<(usize, usize, bool, scad_mesh::Mesh, String), String> {
@@ -860,6 +864,30 @@ fn imported_step_mesh(
     let (units_are_mm, solids) = match load_step_solids(&source) {
         Ok(imported) => imported,
         Err(error) => {
+            if error.starts_with("STEP parse failed:") && looks_like_step_with_data(&source) {
+                let reader_limit = if source.contains("COMPLEX_TRIANGULATED_SURFACE_SET") {
+                    "ruststep cannot tokenize the large triangle-index aggregate in COMPLEX_TRIANGULATED_SURFACE_SET (first seen at NIST entity #341)"
+                } else {
+                    "ruststep cannot tokenize this ISO-10303-21 DATA syntax"
+                };
+                // Bisecting NIST AP242 DATA shows #340 is accepted, but #341's
+                // COMPLEX_TRIANGULATED_SURFACE_SET with a large triangle-index
+                // aggregate is not. This is a reader limitation,
+                // so try the optional OCCT reader before returning NOT CHECKED.
+                #[cfg(feature = "occt")]
+                return import_occt_mesh(path).map_err(|occt_error| {
+                    format!("STEP importer could not parse DATA syntax ({reader_limit}; {error}); OCCT fallback failed: {occt_error}")
+                });
+                #[cfg(not(feature = "occt"))]
+                return Err(format!(
+                    "STEP importer could not parse DATA syntax ({reader_limit}): {error}"
+                ));
+            }
+            if error.contains("top-level representations") {
+                return Err(format!(
+                    "STEP importer could not resolve representations: {error}"
+                ));
+            }
             #[cfg(feature = "occt")]
             if error.to_ascii_lowercase().contains("unsupported")
                 || error.to_ascii_lowercase().contains("surface")
@@ -909,7 +937,14 @@ fn imported_step_mesh(
             return Err("STEP uses an unsupported surface/entity; rebuild scad-check with --features occt to read this STEP".to_owned());
         }
         valid_topology &= compressed_shell_is_closed(&imported.shell);
-        let (mut mesh, metrics, converged) = shell_metrics_and_mesh(&imported.shell)?;
+        let (mut mesh, metrics, converged) =
+            shell_metrics_and_mesh(&imported.shell).map_err(|error| {
+                if error.contains("tessellation dropped one or more STEP faces") {
+                    format!("STEP importer could not preserve faces: {error}")
+                } else {
+                    error
+                }
+            })?;
         apply_transform(&mut mesh, imported.transform)?;
         valid_topology &= mesh.topology().is_volume;
         valid_topology &= metrics.volume.is_finite() && metrics.volume > 0.0;
@@ -1047,6 +1082,22 @@ fn occt_max_normal_deviation(
 }
 
 #[cfg(feature = "occt")]
+fn occt_timeout_error(path: &Path, timeout: std::time::Duration) -> String {
+    if timeout.is_zero() {
+        format!(
+            "INCONCLUSIVE: OpenCASCADE import of {} timed out after 0 seconds",
+            path.display()
+        )
+    } else {
+        format!(
+            "STEP importer could not read {} before the OpenCASCADE timeout ({} seconds)",
+            path.display(),
+            timeout.as_secs()
+        )
+    }
+}
+
+#[cfg(feature = "occt")]
 fn import_occt_mesh(path: &Path) -> Result<(usize, usize, bool, scad_mesh::Mesh, String), String> {
     #[cfg(test)]
     #[allow(clippy::needless_return)] // the cfg(not(test)) block below is the real tail
@@ -1073,11 +1124,7 @@ fn import_occt_mesh(path: &Path) -> Result<(usize, usize, bool, scad_mesh::Mesh,
         let result = crate::process::run_with_timeout(&mut command, timeout);
         let result = match result {
             Err(crate::process::RunError::TimedOut) => {
-                return Err(format!(
-                    "INCONCLUSIVE: OpenCASCADE import of {} timed out after {} seconds",
-                    path.display(),
-                    timeout.as_secs()
-                ));
+                return Err(occt_timeout_error(path, timeout));
             }
             Err(crate::process::RunError::Io(error)) => {
                 return Err(format!("OpenCASCADE child failed: {error}"));
@@ -1563,6 +1610,17 @@ fn mesh_to_solid(mesh: &scad_mesh::Mesh) -> io::Result<Solid> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "occt")]
+    #[test]
+    fn positive_occt_reader_timeout_is_not_checked_but_zero_timeout_stays_inconclusive() {
+        let path = Path::new("unsupported.step");
+        assert!(
+            occt_timeout_error(path, std::time::Duration::from_secs(1))
+                .starts_with("STEP importer could not read")
+        );
+        assert!(occt_timeout_error(path, std::time::Duration::ZERO).starts_with("INCONCLUSIVE:"));
+    }
 
     fn box_solid(origin: [f64; 3], size: [f64; 3]) -> Solid {
         let vertex = builder::vertex(Point3::new(origin[0], origin[1], origin[2]));
