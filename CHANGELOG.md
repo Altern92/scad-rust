@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.4.0 — 2026-12-07
+
+Physics with evidence: FEA verdicts come with mesh-convergence proof and pass published benchmarks before they count.
+
+- **Operating scenarios.** Declared scenarios; each one is covered by load cases or reported UNVERIFIED, with the worst
+  case per scenario (#132).
+- **Mesh convergence.** Richardson extrapolation and GCI over refined meshes; a result without convergence evidence is
+  INCONCLUSIVE (#134). An oscillatory sequence passes only when the finest value plus half the band stays inside the
+  tolerance (Stern et al. 2001) (#146).
+- **FEA benchmarks gate CI**: analytic cantilever, modal frequencies, thick cylinder, plate with a hole and NAFEMS LE1
+  (#135, #136, #137, #141); 3D stress-component probe (#136, #141).
+- **CalculiX adapter** behind `solver: "calculix"` with cross-checks against the built-in solver (#146).
+- **Modal check** couples to scenario excitation frequencies (#138).
+- **Materials database** with sources, evidence class and a positive-definite stiffness check (#140).
+- **Monte Carlo stack-up** with declared deviation distributions, scrap rate and sensitivity (#142).
+- **Early v1.5 parts:** STEP import levels L3/L4 (assemblies, part ids and transforms in `import-step --json`, #147);
+  AP242 semantic PMI reader with the CAx-IF Table 12 datum-count check (#148); uniform thermal expansion through
+  CalculiX with analytic free- and fixed-bar benchmarks (#156).
+- **Release and CI fixes:** install.sh expects 1.4.0, missing-tool FEA tests skip without OpenSCAD (#151), LE1 on
+  macOS accepts a closing-in INCONCLUSIVE inside tolerance (#153), MCP test tolerates a closed stdin (#154).
+
 ## 1.3.0 — 2026-12-06
 
 Mechanisms and undeclared defects: motion is checked between samples, and the validator finds what was not declared.
