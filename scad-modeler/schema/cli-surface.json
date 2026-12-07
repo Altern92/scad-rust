@@ -7,6 +7,19 @@
       },
       "exit_map": null
     },
+    "materials": {
+      "flags": {
+        "json": false,
+        "file": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
     "doctor": {
       "flags": {
         "json": false,

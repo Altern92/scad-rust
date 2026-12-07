@@ -1,0 +1,81 @@
+# scad-rust v1.4 materials database, first data set. Assembled 2026-12-07 by Claude from
+# codex-jobs/inputs/v14/materials_research.md. checked_by: "claude" = re-read in the primary source by Claude
+# (Europe PMC full text); "research-agent" = read in the primary source by the research agent only.
+# evidence: "measured" (test on printed material), "computed" (homogenization/RVE, not a test).
+# Units: MPa. Axis 1 = raster/extrusion direction, 2 = in-plane transverse, 3 = build (Z).
+# A missing value stays missing: never fill it from another profile.
+
+[[profile]]
+id = "pla_song2017_machined_ud"
+material = "PLA"
+evidence = "measured"
+symmetry = "transversely_isotropic"   # 2-3 plane isotropic; E3, nu13, G13 assumed equal to E2, nu12, G12 by the source
+process = "Flashforge Replicator, IMAKR PLA 1.75 mm, 0.4 mm nozzle, 220 C, 0.2 mm layers, 60 mm/s, all layers 0 deg, blocks machined to dogbones, porosity 1.46 %"
+E1 = 3980.0
+E2 = 4040.0
+nu12 = 0.34
+nu23 = 0.37
+G12 = 1500.0
+strength_tension = { dir1 = 54.89, dir2 = 46.24 }
+uncertainty = "no standard deviation reported; occasional repetitions only"
+note = "upper bound: machined, near fully dense; not a typical as-printed part; no Z strength tabulated"
+source = "Song, Li, Song, Yee, Lee, Tagarielli (2017) Materials & Design 123:154-164, Tables 4 and 6"
+doi = "10.1016/j.matdes.2017.03.051"
+url = "http://hdl.handle.net/10044/1/45685"
+checked_by = "research-agent"
+
+[[profile]]
+id = "pla_bartosiak2023_flat_asprinted"
+material = "PLA"
+evidence = "measured"
+symmetry = "in_plane_only"   # only E1, E2 and tensile strength in-plane were measured
+process = "Prusa MK3S+, Fiberlogy Easy PLA, flat, 100 % fill, ASTM D638"
+E1 = 3500.0
+E1_sd = 80.0
+E2 = 2700.0
+E2_sd = 130.0
+n = { dir1 = 20, dir2 = 14 }
+strength_tension = { dir1 = 50.0, dir2 = 36.0 }
+strength_tension_sd = { dir1 = 8.0, dir2 = 8.0 }
+source = "Bartosiak, Kazmierczyk, Czapski (2023) Materials 16(15):5391, Table 3"
+doi = "10.3390/ma16155391"
+url = "https://europepmc.org/article/PMC/PMC10419418"
+checked_by = "claude"
+
+[[profile]]
+id = "pla_bartosiak2023_rve"
+material = "PLA"
+evidence = "computed"
+symmetry = "orthotropic"
+process = "RVE model of the Prusa MK3S+ Fiberlogy Easy PLA flat print"
+E1 = 3500.0
+E2 = 2900.0
+E3 = 3100.0
+G23 = 456.0
+G13 = 516.0
+G12 = 460.0
+nu12 = 0.28
+nu23 = 0.35
+nu31 = 0.35
+note = "computed shear moduli are far below measured PLA G12 (1270-1500 MPa); do not use for shear-dominated checks"
+source = "Bartosiak, Kazmierczyk, Czapski (2023) Materials 16(15):5391, Table 4"
+doi = "10.3390/ma16155391"
+url = "https://europepmc.org/article/PMC/PMC10419418"
+checked_by = "claude"
+
+[[profile]]
+id = "petg_mercado2020_compression"
+material = "PETG"
+evidence = "measured"
+symmetry = "per_axis_compression"   # compression only, no nu or G measured
+process = "Ultimaker 2+, Smart Materials 3D PETG, 0.15 mm layers, 0.3 mm line width, 100 % contour infill, 30 % overlap, 48 mm/s, 0.4 mm nozzle, 235 C, bed 70 C, ISO 604 prisms 50 x 10 x 4 mm"
+Ec = { x = 1117.9, y = 1124.0, z = 1329.5 }
+Ec_sd = { x = 271.7, y = 204.0, z = 105.5 }
+yield_compression = { x = 19.6, y = 14.0, z = 22.5 }
+yield_compression_sd = { x = 4.6, y = 2.0, z = 0.4 }
+n = 6
+note = "compression values, not tensile; the paper's FE section swaps the axis labels, the tables are used here"
+source = "Mercado-Colmenero, La Rubia, Mata-Garcia, Rodriguez-Santiago, Martin-Donate (2020) Polymers 12(10):2202, Tables 3, 7-9"
+doi = "10.3390/polym12102202"
+url = "https://europepmc.org/article/PMC/PMC7600181"
+checked_by = "claude"

@@ -27,9 +27,20 @@ pub(crate) struct List {
 impl List {
     pub(crate) fn run(self) -> CliOutput {
         let Self { exit_map } = self;
-        let mut stdout = String::from("list\nversion\ndoctor\nselftest\nvalidate-schema\n");
+        let mut stdout =
+            String::from("list\nversion\ndoctor\nmaterials\nselftest\nvalidate-schema\n");
         let commands = [
             ("validate", validate::EXIT_MAP),
+            (
+                "materials",
+                scad_core::ExitMap {
+                    pass: 0,
+                    fail: 3,
+                    degraded: None,
+                    usage: 4,
+                    extra: &[],
+                },
+            ),
             (
                 "repair",
                 scad_core::ExitMap {

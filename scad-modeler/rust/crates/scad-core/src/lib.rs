@@ -3,6 +3,7 @@ pub mod convergence;
 pub mod formula;
 pub mod frame;
 pub mod markers;
+pub mod materials;
 pub mod model;
 pub mod num;
 pub mod record;
