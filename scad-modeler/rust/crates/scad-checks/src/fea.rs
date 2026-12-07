@@ -190,7 +190,7 @@ struct Case<'a> {
     gap: Option<ThermalGap>,
 }
 
-struct ThermalGap {
+pub(super) struct ThermalGap {
     a: Selector,
     b: Selector,
     axis: usize,
@@ -976,7 +976,7 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
     base
 }
 
-fn thermal_gap(
+pub(super) fn thermal_gap(
     points: &[Point],
     displacements: &std::collections::BTreeMap<usize, Point>,
     gap: &ThermalGap,
