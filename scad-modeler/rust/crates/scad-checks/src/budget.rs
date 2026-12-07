@@ -92,6 +92,8 @@ pub struct Budget {
     pub parts: usize,
     pub motion_samples: usize,
     pub json_nesting_depth: usize,
+    /// Wall-clock seconds for the assembly-sequence search; past it the check is INCONCLUSIVE.
+    pub assembly_sequence_seconds: usize,
 }
 
 impl Default for Budget {
@@ -103,6 +105,7 @@ impl Default for Budget {
             parts: 10_000,
             motion_samples: 1_000_000,
             json_nesting_depth: 512,
+            assembly_sequence_seconds: 60,
         }
     }
 }
@@ -119,6 +122,7 @@ impl Budget {
                 "parts" => &mut budget.parts,
                 "motion_samples" => &mut budget.motion_samples,
                 "json_nesting_depth" => &mut budget.json_nesting_depth,
+                "assembly_sequence_seconds" => &mut budget.assembly_sequence_seconds,
                 _ => return Err(format!("unknown key '{key}'")),
             };
             let number = value
@@ -213,6 +217,15 @@ mod tests {
             Budget::from_value(&serde_json::json!({"parts": 7})),
             Ok(Budget { parts: 7, .. })
         ));
+        assert_eq!(Budget::default().assembly_sequence_seconds, 60);
+        assert!(matches!(
+            Budget::from_value(&serde_json::json!({"assembly_sequence_seconds": 240})),
+            Ok(Budget {
+                assembly_sequence_seconds: 240,
+                ..
+            })
+        ));
+        assert!(Budget::from_value(&serde_json::json!({"assembly_sequence_seconds": 0})).is_err());
     }
 
     #[test]
