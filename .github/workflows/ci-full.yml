@@ -81,7 +81,7 @@ jobs:
             libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
             libxcb-xfixes0 libxcb-xinerama0 libopengl0 libglvnd0 \
-            libgl1-mesa-dri xvfb gmsh
+            libgl1-mesa-dri xvfb gmsh calculix-ccx
           ./openscad.AppImage --appimage-extract
           chmod +x scripts/openscad-ci.sh
           xvfb-run -a scripts/openscad-ci.sh --version
@@ -120,7 +120,7 @@ jobs:
         run: sh bench/external/fetch.sh && sh bench/external/run.sh
 
   macos:
-    # macOS clocks tick in microseconds; this job keeps parallel tests' scratch paths honest there.
+    # macOS clocks tick in microseconds; CalculiX is unavailable from Homebrew, so its tests skip without REQUIRE_TOOLS.
     runs-on: macos-latest
     env:
       OPENSCADPATH: ${{ github.workspace }}/.ci-openscad-libraries

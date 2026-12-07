@@ -624,7 +624,7 @@ fn distance(a: Point, b: Point) -> f64 {
     element::dot(element::subtract(a, b), element::subtract(a, b)).sqrt()
 }
 
-fn pressure_traction(normal: Point, pressure_mpa: f64, area: f64) -> Point {
+pub(super) fn pressure_traction(normal: Point, pressure_mpa: f64, area: f64) -> Point {
     normal.map(|component| -component * pressure_mpa * area / 3.0)
 }
 
@@ -919,7 +919,7 @@ fn boundary_outward_normal(
     Ok(normal)
 }
 
-fn boundary_outward_normals(mesh: &QuadraticMesh) -> Result<Vec<Point>, String> {
+pub(super) fn boundary_outward_normals(mesh: &QuadraticMesh) -> Result<Vec<Point>, String> {
     let mut boundary_indices = BTreeMap::new();
     for (index, face) in mesh.boundary.iter().enumerate() {
         let mut key = [face[0], face[1], face[2]];
