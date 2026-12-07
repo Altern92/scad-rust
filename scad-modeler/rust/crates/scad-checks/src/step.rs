@@ -82,17 +82,30 @@ impl StepMaterial {
     }
 }
 
-/// Read supported material attributes without parsing unrelated STEP geometry.
-pub fn material_properties(text: &str) -> StepMaterial {
-    // shortcut: splits entities on ';', so a ';' inside a STEP string breaks that entity; use a real parser if it bites.
-    let entities: BTreeMap<u64, String> = text
-        .split(';')
+/// `#id=BODY` per entity, whitespace removed outside quoted strings, no full STEP parse.
+// shortcut: splits entities on ';', so a ';' inside a STEP string breaks that entity; use a real parser if it bites.
+fn scan_entities(text: &str) -> BTreeMap<u64, String> {
+    text.split(';')
         .filter_map(|chunk| {
-            let flat = chunk.split_whitespace().collect::<String>();
+            let mut quoted = false;
+            let flat = chunk
+                .chars()
+                .filter(|c| {
+                    if *c == '\'' {
+                        quoted = !quoted;
+                    }
+                    quoted || !c.is_whitespace()
+                })
+                .collect::<String>();
             let (id, body) = flat.strip_prefix('#')?.split_once('=')?;
             Some((id.parse().ok()?, body.to_owned()))
         })
-        .collect();
+        .collect()
+}
+
+/// Read supported material attributes without parsing unrelated STEP geometry.
+pub fn material_properties(text: &str) -> StepMaterial {
+    let entities = scan_entities(text);
     let refs = |s: &str| -> Vec<u64> {
         s.split('#')
             .skip(1)
@@ -225,6 +238,9 @@ mod material_metadata_tests {
         assert_eq!(props.material_id, None);
         let two = "#1=MATERIAL_DESIGNATION('pla_song2017_machined_ud');\n#2=MATERIAL_DESIGNATION('unknown-polymer');";
         assert_eq!(material_properties(two).name, None);
+        // Spaces inside STEP strings survive the scanner; spaces between tokens do not matter.
+        let spaced = material_properties("#3 = MATERIAL_DESIGNATION ( 'PLA  Song\n2017' ) ;");
+        assert_eq!(spaced.name.as_deref(), Some("PLA  Song\n2017"));
     }
 
     #[test]
@@ -285,89 +301,92 @@ pub struct Gvp {
 /// Read declared geometric validation properties from a STEP exchange file.
 /// A file ruststep cannot parse is an error, not "no GVP": the caller must not report that as absent.
 pub fn geometric_validation_properties(text: &str) -> Result<Vec<Gvp>, String> {
-    let exchange = ruststep::parser::parse(text).map_err(|error| error.to_string())?;
-    let Some(data) = exchange.data.first() else {
-        return Ok(Vec::new());
+    // Like material_properties, scan entities independently so unsupported geometry syntax
+    // (notably AP242 complex triangulated sets) does not hide unrelated declarations.
+    let entities = scan_entities(text);
+    let refs = |s: &str| -> Vec<u64> {
+        s.split('#')
+            .skip(1)
+            .filter_map(|v| v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
+            .collect()
     };
     let mut properties = Vec::new();
-    for relation in &data.entities {
-        let Some(relation_record) = entity_records(relation)
-            .into_iter()
-            .find(|record| record.name == "PROPERTY_DEFINITION_REPRESENTATION")
+    for (relation_id, relation) in &entities {
+        if !relation.starts_with("PROPERTY_DEFINITION_REPRESENTATION(") {
+            continue;
+        }
+        let relation_refs = refs(relation);
+        let (Some(property_id), Some(representation_id)) =
+            (relation_refs.first(), relation_refs.get(1))
         else {
             continue;
         };
-        let refs = referenced_entities(&relation_record.parameter);
-        let (Some(property_id), Some(representation_id)) = (refs.first(), refs.get(1)) else {
+        let Some(property) = entities.get(property_id) else {
             continue;
         };
-        let Some(property) = data
-            .entities
-            .iter()
-            .find(|entity| entity_id(entity) == *property_id)
-        else {
-            continue;
-        };
-        let valid_property = entity_records(property).into_iter().any(|record| {
-            record.name == "PROPERTY_DEFINITION"
-                && string_parameter(&record.parameter, 0)
-                    .is_some_and(|kind| kind.eq_ignore_ascii_case("geometric validation property"))
-        });
+        let valid_property = property.starts_with("PROPERTY_DEFINITION(")
+            && quoted(property)
+                .first()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("geometric validation property"));
         if !valid_property {
             continue;
         }
-        let Some(representation) = data
-            .entities
-            .iter()
-            .find(|entity| entity_id(entity) == *representation_id)
-        else {
+        let Some(representation) = entities.get(representation_id) else {
             continue;
         };
-        let Some(representation_record) = entity_records(representation)
+        if !representation.starts_with("REPRESENTATION(") {
+            continue;
+        }
+        for item_id in refs(representation)
             .into_iter()
-            .find(|record| record.name == "REPRESENTATION")
-        else {
-            continue;
-        };
-        let Some(label) = string_parameter(&representation_record.parameter, 0) else {
-            continue;
-        };
-        let kind = match label.to_ascii_lowercase().as_str() {
-            "volume" => GvpKind::Volume,
-            "surface area" => GvpKind::Area,
-            "centroid" => GvpKind::Centroid,
-            _ => continue,
-        };
-        let Some(item_id) = referenced_entities(&representation_record.parameter)
-            .first()
-            .copied()
-        else {
-            continue;
-        };
-        let Some(item) = data
-            .entities
-            .iter()
-            .find(|entity| entity_id(entity) == item_id)
-        else {
-            continue;
-        };
-        let records = entity_records(item);
-        let value = match kind {
-            GvpKind::Centroid => records
-                .iter()
-                .find(|record| record.name == "CARTESIAN_POINT")
-                .and_then(|record| xyz_parameter(parameter_list(&record.parameter)?.get(1)?)),
-            GvpKind::Volume | GvpKind::Area => records.iter().find_map(|record| {
-                let mut numbers = Vec::new();
-                collect_numbers(&record.parameter, &mut numbers);
-                numbers.first().copied().map(|number| [number, 0.0, 0.0])
-            }),
-        };
-        if let Some(value) = value.filter(|value| value.iter().all(|number| number.is_finite())) {
-            properties.push(Gvp { kind, value });
+            .take_while(|id| id != relation_id)
+        {
+            let Some(item) = entities.get(&item_id) else {
+                continue;
+            };
+            let (kind, value) = if item.contains("VOLUME_MEASURE(") {
+                (
+                    GvpKind::Volume,
+                    scanner_measure(item, "VOLUME_MEASURE(").map(|v| [v, 0., 0.]),
+                )
+            } else if item.contains("AREA_MEASURE(") {
+                (
+                    GvpKind::Area,
+                    scanner_measure(item, "AREA_MEASURE(").map(|v| [v, 0., 0.]),
+                )
+            } else if item.contains("CARTESIAN_POINT(") {
+                let values = item
+                    .split_once("CARTESIAN_POINT(")
+                    .and_then(|(_, tail)| tail.split_once(",(").map(|(_, coords)| coords))
+                    .and_then(|coords| coords.split_once(')').map(|(values, _)| values))
+                    .map(|coords| {
+                        coords
+                            .split(',')
+                            .filter_map(|n| n.parse::<f64>().ok())
+                            .collect::<Vec<_>>()
+                    });
+                (
+                    GvpKind::Centroid,
+                    values.filter(|v| v.len() == 3).map(|v| [v[0], v[1], v[2]]),
+                )
+            } else {
+                continue;
+            };
+            if let Some(value) = value.filter(|value| value.iter().all(|n| n.is_finite())) {
+                properties.push(Gvp { kind, value });
+            }
         }
     }
     Ok(properties)
+}
+
+fn scanner_measure(item: &str, marker: &str) -> Option<f64> {
+    item.split_once(marker)?
+        .1
+        .split([',', ')'])
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// Return the declared chordal deviation for an exported faceted mesh, if present.
@@ -1820,38 +1839,54 @@ pub fn import_mesh(input: &Path) -> Result<scad_mesh::Mesh, String> {
 /// Compare single-solid, millimetre GVP declarations with the imported mesh.
 pub fn check_geometric_validation_properties(input: &Path) -> Result<Vec<String>, String> {
     let source = fs::read_to_string(input).map_err(|error| error.to_string())?;
-    // shortcut: GVP are read only through ruststep; files only OCCT can import (e.g. NIST AP242 with
-    // COMPLEX_TRIANGULATED_SURFACE_SET) stay NOT CHECKED until a GVP reader that needs no full parse exists.
-    let properties = match geometric_validation_properties(&source) {
-        Ok(properties) => properties,
-        Err(_) => {
-            return Ok(vec![
-                "NOT CHECKED gvp: ruststep cannot parse this file, declared GVP were not read"
-                    .to_owned(),
-            ]);
-        }
-    };
+    let properties = geometric_validation_properties(&source)?;
     if properties.is_empty() {
         return Ok(vec!["NOT CHECKED gvp".to_owned()]);
     }
-    let exchange = ruststep::parser::parse(&source).map_err(|error| error.to_string())?;
-    let data = exchange
-        .data
-        .first()
-        .ok_or_else(|| "STEP has no DATA section".to_owned())?;
-    let scale = match geometric_length_scale_mm(data) {
-        Ok(scale) => scale,
-        Err(reason) => return Ok(vec![format!("NOT CHECKED gvp: {reason}")]),
+    #[cfg(not(feature = "occt"))]
+    if ruststep::parser::parse(&source).is_err() {
+        return Ok(vec![
+            "NOT CHECKED gvp: ruststep cannot parse this file, declared GVP were not read"
+                .to_owned(),
+        ]);
+    }
+    let parsed = ruststep::parser::parse(&source).ok();
+    let scale = if let Some(data) = parsed.as_ref().and_then(|exchange| exchange.data.first()) {
+        match geometric_length_scale_mm(data) {
+            Ok(scale) => scale,
+            Err(reason) => return Ok(vec![format!("NOT CHECKED gvp: {reason}")]),
+        }
+    } else {
+        match scanner_gvp_length_scale_mm(&source) {
+            Some(scale) => scale,
+            None => {
+                return Ok(vec![
+                    "NOT CHECKED gvp: geometric length unit is unavailable".to_owned(),
+                ]);
+            }
+        }
     };
-    let product_shapes = data
-        .entities
-        .iter()
-        .filter(|entity| {
-            entity_records(entity)
+    let product_shapes =
+        if let Some(data) = parsed.as_ref().and_then(|exchange| exchange.data.first()) {
+            data.entities
                 .iter()
-                .any(|r| r.name == "PRODUCT_DEFINITION_SHAPE")
-        })
-        .count();
+                .filter(|entity| {
+                    entity_records(entity)
+                        .iter()
+                        .any(|r| r.name == "PRODUCT_DEFINITION_SHAPE")
+                })
+                .count()
+        } else {
+            source
+                .split(';')
+                .filter(|chunk| {
+                    chunk
+                        .split_whitespace()
+                        .collect::<String>()
+                        .contains("=PRODUCT_DEFINITION_SHAPE(")
+                })
+                .count()
+        };
     if product_shapes != 1 {
         return Ok(vec!["NOT CHECKED gvp: multi-product file".to_owned()]);
     }
@@ -1913,6 +1948,73 @@ pub fn check_geometric_validation_properties(input: &Path) -> Result<Vec<String>
         }
     }
     Ok(lines)
+}
+
+fn scanner_gvp_length_scale_mm(text: &str) -> Option<f64> {
+    let entities = scan_entities(text);
+    let refs = |s: &str| -> Vec<u64> {
+        s.split('#')
+            .skip(1)
+            .filter_map(|v| v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
+            .collect()
+    };
+    let context_id = entities.iter().find_map(|(_, relation)| {
+        if !relation.starts_with("PROPERTY_DEFINITION_REPRESENTATION(") {
+            return None;
+        }
+        let r = refs(relation);
+        let property = entities.get(r.first()?)?;
+        if !property.starts_with("PROPERTY_DEFINITION(")
+            || !quoted(property)
+                .first()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("geometric validation property"))
+        {
+            return None;
+        }
+        let rep = entities.get(r.get(1)?)?;
+        rep.starts_with("REPRESENTATION(")
+            .then(|| refs(rep).last().copied())
+            .flatten()
+    })?;
+    let context = entities.get(&context_id)?;
+    if !context.contains("GEOMETRIC_REPRESENTATION_CONTEXT") {
+        return None;
+    }
+    let units = refs(context);
+    let mut scales: Vec<f64> = Vec::new();
+    for id in units {
+        let unit = entities.get(&id)?;
+        if !unit.contains("LENGTH_UNIT") {
+            continue;
+        }
+        let scale = if unit.contains("CONVERSION_BASED_UNIT('MILLIMETRE'") {
+            1.0
+        } else if unit.contains("CONVERSION_BASED_UNIT('CENTIMETRE'") {
+            10.0
+        } else if unit.contains("CONVERSION_BASED_UNIT('DECIMETRE'") {
+            100.0
+        } else if unit.contains("CONVERSION_BASED_UNIT('METRE'") {
+            1000.0
+        } else if unit.contains("CONVERSION_BASED_UNIT('INCH'") {
+            25.4
+        } else if unit.contains(".MILLI.,.METRE.") {
+            1.0
+        } else if unit.contains(".CENTI.,.METRE.") {
+            10.0
+        } else if unit.contains(".DECI.,.METRE.") {
+            100.0
+        } else if unit.contains("SI_UNIT($,.METRE.)") {
+            1000.0
+        } else {
+            return None;
+        };
+        scales.push(scale);
+    }
+    let first = *scales.first()?;
+    scales
+        .iter()
+        .all(|s| s.to_bits() == first.to_bits())
+        .then_some(first)
 }
 
 /// Return measured part occurrence metadata in assembly coordinates.
@@ -2332,14 +2434,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unparsable_step_is_a_gvp_read_error_not_an_empty_list() {
+    fn scanner_reads_gvp_even_when_unrelated_step_syntax_is_unparsable() {
         let gvp = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('a','',(''),(''),'','','');\nFILE_SCHEMA(('AP214'));\nENDSEC;\nDATA;\n#1=PROPERTY_DEFINITION('geometric validation property','volume',$);\n#2=PROPERTY_DEFINITION_REPRESENTATION(#1,#3);\n#3=REPRESENTATION('volume',(#4),$);\n#4=MEASURE_REPRESENTATION_ITEM('volume',VOLUME_MEASURE(1000.),$);\nENDSEC;\nEND-ISO-10303-21;\n";
         let read = geometric_validation_properties(gvp).expect("parsable file");
         assert_eq!(read.len(), 1);
         assert_eq!(read[0].kind, GvpKind::Volume);
-        // The same declarations next to an entity ruststep cannot parse must not read as "no GVP".
-        let broken = gvp.replace("DATA;", "DATA;\n#9=(");
-        assert!(geometric_validation_properties(&broken).is_err());
+        // The same declarations next to an entity ruststep cannot parse remain readable.
+        let broken = gvp.replace(
+            "#4=MEASURE_REPRESENTATION_ITEM('volume',VOLUME_MEASURE(1000.),$);",
+            "#4=MEASURE_REPRESENTATION_ITEM('volume',VOLUME_MEASURE(1000.),$);\n#9=(;",
+        );
+        assert_eq!(geometric_validation_properties(&broken).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn scanner_reads_nist_ap242_gvp_by_measure_item_type() {
+        let text = "#4335=PROPERTY_DEFINITION('geometric validation property','volume of NIST Complex Test Case 1',#4269);#4305=PROPERTY_DEFINITION_REPRESENTATION(#4335,#4320);#4320=REPRESENTATION('',(#635,#636,#3942),#4351);#635=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(14644822.6361138),#639);#636=MEASURE_REPRESENTATION_ITEM('wetted area measure',AREA_MEASURE(807080.802199914),#640);#3942=CARTESIAN_POINT('centre point',(-2.29264395139875,-1.36345168588643,-32.2974419857648));";
+        let values = geometric_validation_properties(text).unwrap();
+        eprintln!(
+            "values {values:?} item {:?}",
+            text.split(';').find(|x| x.contains("#3942="))
+        );
+        assert_eq!(
+            values,
+            vec![
+                Gvp {
+                    kind: GvpKind::Volume,
+                    value: [14644822.6361138, 0., 0.]
+                },
+                Gvp {
+                    kind: GvpKind::Area,
+                    value: [807080.802199914, 0., 0.]
+                },
+                Gvp {
+                    kind: GvpKind::Centroid,
+                    value: [-2.29264395139875, -1.36345168588643, -32.2974419857648]
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn scanner_returns_empty_when_no_geometric_validation_property_exists() {
+        assert!(
+            geometric_validation_properties("#1=PROPERTY_DEFINITION('Volume','',#2);")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn scanner_reads_gvp_from_nist_fixture_and_finds_context_units() {
+        let text =
+            include_str!("../../scad-check/tests/fixtures/pmi/nist_ctc_01_asme1_ap242-e1.stp");
+        let values = geometric_validation_properties(text).unwrap();
+        assert_eq!(values.len(), 3);
+        assert_eq!(values[0].kind, GvpKind::Volume);
+        assert_eq!(values[0].value[0], 14644822.6361138);
+        assert_eq!(values[1].kind, GvpKind::Area);
+        assert_eq!(values[1].value[0], 807080.802199914);
+        assert_eq!(values[2].kind, GvpKind::Centroid);
+        assert_eq!(
+            values[2].value,
+            [-2.29264395139875, -1.36345168588643, -32.2974419857648]
+        );
+        assert_eq!(scanner_gvp_length_scale_mm(text), Some(1.0));
     }
 
     #[cfg(feature = "occt")]

@@ -12,6 +12,79 @@ fn cli() -> Command {
 }
 
 #[test]
+fn nist_ap242_gvp_are_checked_against_occt_mesh() -> Result<(), Box<dyn std::error::Error>> {
+    let _occt = OCCT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = std::env::temp_dir().join(format!("scad-step-nist-gvp-{}", std::process::id()));
+    fs::create_dir_all(&temp)?;
+    let source = include_str!("fixtures/pmi/nist_ctc_01_asme1_ap242-e1.stp");
+    let step = temp.join("nist.step");
+    fs::write(&step, source)?;
+    let output = cli()
+        .args(["import-step", "--step"])
+        .arg(&step)
+        .arg("--output")
+        .arg(temp.join("nist.stl"))
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stdout}\n{stderr}");
+    for metric in ["volume", "area", "centroid"] {
+        let line = stdout
+            .lines()
+            .find(|line| line.contains(&format!("gvp {metric}")))
+            .unwrap_or_else(|| panic!("missing gvp {metric} line:\n{stdout}"));
+        assert!(line.contains("PASS") || line.contains("FAIL"), "{line}");
+        assert!(
+            line.contains("declared") && line.contains("computed"),
+            "{line}"
+        );
+        eprintln!("NIST {line}");
+    }
+
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
+#[test]
+fn nist_ap242_gvp_volume_five_percent_high_fails() -> Result<(), Box<dyn std::error::Error>> {
+    let _occt = OCCT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp =
+        std::env::temp_dir().join(format!("scad-step-nist-gvp-wrong-{}", std::process::id()));
+    fs::create_dir_all(&temp)?;
+    let source = include_str!("fixtures/pmi/nist_ctc_01_asme1_ap242-e1.stp");
+    let wrong = temp.join("nist-wrong.step");
+    fs::write(
+        &wrong,
+        source.replace(
+            "VOLUME_MEASURE(14644822.6361138)",
+            "VOLUME_MEASURE(15377063.76791949)",
+        ),
+    )?;
+    let rejected = cli()
+        .args(["import-step", "--step"])
+        .arg(&wrong)
+        .arg("--output")
+        .arg(temp.join("nist-wrong.stl"))
+        .output()?;
+    let rejected_output = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&rejected.stdout),
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    assert_eq!(rejected.status.code(), Some(3), "{rejected_output}");
+    assert!(
+        rejected_output.contains("FAIL gvp volume"),
+        "{rejected_output}"
+    );
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
+#[test]
 fn hidden_occt_command_is_not_in_help() -> Result<(), Box<dyn std::error::Error>> {
     let output = cli().arg("--help").output()?;
     let help = String::from_utf8_lossy(&output.stdout);
