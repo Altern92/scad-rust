@@ -1178,6 +1178,7 @@ for declared inserts and `loads.json` cases (`strength`, P24): a beam check, not
 Thermal cases in `fea.json` use `"type": "thermal"`, `t_initial_c`, `t_final_c`, and either
 `alpha_per_k` or the three `alpha_1_per_k`, `alpha_2_per_k`, `alpha_3_per_k` values. They run through
 CalculiX; the internal solver returns INCONCLUSIVE. Only a uniform temperature field is supported.
+An optional `gap` object reports the initial and final mean separation between node selectors: `{ "a": {"box": [[...],[...]], "tol": 0.01 }, "b": {"box": [[...],[...]], "tol": 0.01 }, "axis": "x", "min_mm": 1.9, "max_mm": 2.1 }`. Selectors use the support `box`/`tol` form; the gap is mean selected `b` coordinate minus mean selected `a` coordinate, including displacement at the final temperature. Either bound may be omitted. Empty selectors are usage errors; gap limits are judged only when the displacement mesh sequence converges.
 Steady radial gradients and multi-material thermal assemblies are not implemented. For printed PLA,
 provide `tg_c`; a requested initial or final temperature within 5 K of Tg is INCONCLUSIVE because
 linear CTE no longer represents the irreversible shrinkage near/above Tg.
