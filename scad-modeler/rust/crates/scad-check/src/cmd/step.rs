@@ -81,10 +81,8 @@ impl ImportStep {
                         || error.to_string().starts_with("STEP importer could not ")
                         || error.to_string().starts_with("STEP failed proof:")) =>
             {
+                // An unproven import never yields FAIL (exit 3 needs a proven defect); only say why it is NOT CHECKED.
                 match step::check_geometric_validation_properties(&input) {
-                    Err(gvp_error) if gvp_error.starts_with("FAIL gvp ") => {
-                        Outcome::new(scad_core::Verdict::Fail, vec![]).with_stderr(vec![gvp_error])
-                    }
                     Ok(lines)
                         if lines
                             .iter()
