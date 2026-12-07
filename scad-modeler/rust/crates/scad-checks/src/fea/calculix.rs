@@ -541,7 +541,11 @@ mod tests {
         };
         let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
         if !available(&gmsh, "--version")
-            || !available(&ccx, "-v")
+            // ccx -v exits nonzero on some builds; detect it by the banner like the other ccx tests.
+            || !Command::new(&ccx).arg("-v").output().is_ok_and(|output| {
+                String::from_utf8_lossy(&output.stdout).contains("Version")
+                    || String::from_utf8_lossy(&output.stderr).contains("Version")
+            })
             || !available(&openscad, "--version")
         {
             assert_ne!(env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(), Ok("1"));
