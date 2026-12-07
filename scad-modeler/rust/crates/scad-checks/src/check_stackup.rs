@@ -80,11 +80,316 @@ fn band(link: &Value) -> Result<(f64, f64), String> {
 /// One chain's verdict and its Validation Record (TOL-009 worst case is PROVEN in its model;
 /// TOL-010 RSS is a statistical estimate, so a PASS it gives where the worst case does not hold
 /// is INCONCLUSIVE, P64).
+#[derive(Clone)]
+enum Distribution {
+    Normal { mean: f64, sd: f64 },
+    Uniform { lo: f64, hi: f64 },
+    Empirical(Vec<f64>),
+}
+
+struct SplitMix64(u64);
+
+#[cfg(test)]
+fn normal_cdf(x: f64) -> f64 {
+    let a = x.abs() / 2.0_f64.sqrt();
+    let t = 1.0 / (1.0 + 0.3275911 * a);
+    let erf = 1.0
+        - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t
+            + 0.254829592)
+            * t
+            * (-a * a).exp();
+    0.5 * (1.0 + x.signum() * erf)
+}
+
+impl SplitMix64 {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    }
+    fn unit(&mut self) -> f64 {
+        ((self.next() >> 11) as f64 + 0.5) / ((1u64 << 53) as f64)
+    }
+    fn normal(&mut self) -> f64 {
+        let r = (-2.0 * self.unit().ln()).sqrt();
+        r * (std::f64::consts::TAU * self.unit()).cos()
+    }
+}
+
+#[allow(clippy::float_cmp, clippy::cast_possible_truncation)]
+fn evaluate_monte_carlo(
+    chain: &Value,
+    links: &[Value],
+    lines: &mut Vec<String>,
+    source: &Source,
+    records: &mut Vec<Value>,
+    project: &Path,
+) -> Result<Judged, String> {
+    let cn = name(chain);
+    let samples = chain
+        .get("samples")
+        .map_or(Some(100_000), Value::as_u64)
+        .ok_or_else(|| format!("chain {cn}: samples must be an integer"))?;
+    if !(1000..=10_000_000).contains(&samples) {
+        return Err(format!("chain {cn}: samples must be 1000..=10000000"));
+    }
+    let seed = chain.get("seed").and_then(Value::as_u64).ok_or_else(|| {
+        format!("chain {cn}: seed is required and must be a non-negative integer")
+    })?;
+    let max_scrap = number(&chain["max_scrap_rate"])
+        .filter(|v| *v > 0.0 && *v < 1.0)
+        .ok_or_else(|| format!("chain {cn}: max_scrap_rate is required and must be in (0, 1)"))?;
+    let min = chain
+        .get("min_gap_mm")
+        .map_or(Some(0.0), number)
+        .ok_or_else(|| format!("chain {cn}: bad min_gap_mm"))?;
+    let max = match chain.get("max_gap_mm").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(number(v).ok_or_else(|| format!("chain {cn}: bad max_gap_mm"))?),
+    };
+    let mut nominal = 0.;
+    let mut dist = Vec::new();
+    for l in links {
+        let sign = l["sign"]
+            .as_f64()
+            .filter(|v| *v == 1. || *v == -1.)
+            .ok_or_else(|| format!("chain {cn}: link {} sign must be 1 or -1", name(l)))?;
+        let (mid, span) = band(l).map_err(|e| format!("chain {cn}: link {}: {e}", name(l)))?;
+        nominal += sign * mid;
+        let d = l
+            .get("dist")
+            .ok_or_else(|| format!("chain {cn}: link {} missing dist", name(l)))?;
+        let kind = d["dist"]
+            .as_str()
+            .ok_or_else(|| format!("chain {cn}: link {} dist must name a distribution", name(l)))?;
+        dist.push(match kind {
+            "normal" => {
+                let src = d["source"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        format!("chain {cn}: link {} normal source is required", name(l))
+                    })?;
+                let _ = src;
+                let mean = number(&d["mean_offset_mm"])
+                    .ok_or_else(|| format!("chain {cn}: link {} bad mean_offset_mm", name(l)))?;
+                let sd = number(&d["sd_mm"]).filter(|x| *x > 0.).ok_or_else(|| {
+                    format!("chain {cn}: link {} sd_mm must be positive", name(l))
+                })?;
+                Distribution::Normal { mean, sd }
+            }
+            "uniform" => Distribution::Uniform {
+                lo: -span,
+                hi: span,
+            },
+            "empirical" => {
+                let _src = d["source"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        format!("chain {cn}: link {} empirical source is required", name(l))
+                    })?;
+                let p = d["samples_file"].as_str().ok_or_else(|| {
+                    format!("chain {cn}: link {} samples_file is required", name(l))
+                })?;
+                let vals = fs::read_to_string(project.join(p))
+                    .map_err(|e| format!("chain {cn}: link {} samples_file: {e}", name(l)))?
+                    .lines()
+                    .map(|x| {
+                        x.trim()
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|v| v.is_finite())
+                            .ok_or_else(|| {
+                                format!("chain {cn}: invalid empirical sample for {}", name(l))
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                if vals.len() < 30 {
+                    return Err(format!(
+                        "chain {cn}: link {} empirical distribution needs at least 30 values",
+                        name(l)
+                    ));
+                }
+                Distribution::Empirical(vals)
+            }
+            _ => return Err(format!("chain {cn}: link {} unknown dist {kind}", name(l))),
+        });
+    }
+    let mut pairs = Vec::new();
+    let mut paired = std::collections::HashSet::new();
+    if let Some(ps) = chain.get("correlated") {
+        for p in ps
+            .as_array()
+            .ok_or_else(|| format!("chain {cn}: correlated must be an array"))?
+        {
+            let a = p["links"]
+                .as_array()
+                .filter(|x| x.len() == 2)
+                .ok_or_else(|| format!("chain {cn}: correlated links must have two names"))?;
+            let an = a[0].as_str().ok_or("correlated link must be a name")?;
+            let bn = a[1].as_str().ok_or("correlated link must be a name")?;
+            let i = links
+                .iter()
+                .position(|l| name(l) == an)
+                .ok_or_else(|| format!("chain {cn}: unknown correlated link {an}"))?;
+            let j = links
+                .iter()
+                .position(|l| name(l) == bn)
+                .ok_or_else(|| format!("chain {cn}: unknown correlated link {bn}"))?;
+            let rho = number(&p["rho"])
+                .filter(|v| *v > -1. && *v < 1.)
+                .ok_or_else(|| format!("chain {cn}: rho must be in (-1, 1)"))?;
+            if i == j || !paired.insert(i) || !paired.insert(j) {
+                return Err(format!(
+                    "chain {cn}: a link may occur in only one correlated pair"
+                ));
+            }
+            if !matches!(dist[i], Distribution::Normal { .. })
+                || !matches!(dist[j], Distribution::Normal { .. })
+            {
+                return Err(format!("chain {cn}: correlated links must be normal"));
+            }
+            pairs.push((i, j, rho));
+        }
+    }
+    let mut rng = SplitMix64(seed);
+    let mut gaps = Vec::with_capacity(samples as usize);
+    let mut devs = vec![Vec::with_capacity(samples as usize); links.len()];
+    let mut scraps = 0u64;
+    for _ in 0..samples {
+        let mut vals = dist
+            .iter()
+            .map(|d| match d {
+                Distribution::Normal { mean, sd } => mean + sd * rng.normal(),
+                Distribution::Uniform { lo, hi } => lo + (hi - lo) * rng.unit(),
+                Distribution::Empirical(v) => v[(rng.unit() * v.len() as f64) as usize],
+            })
+            .collect::<Vec<_>>();
+        for &(i, j, rho) in &pairs {
+            let zi = vals[i];
+            let zj = vals[j];
+            if let (
+                Distribution::Normal { mean: mi, sd: si },
+                Distribution::Normal { mean: mj, sd: sj },
+            ) = (&dist[i], &dist[j])
+            {
+                let x = (zi - *mi) / si;
+                let y = (zj - *mj) / sj;
+                vals[j] = mj + sj * (rho * x + (1. - rho * rho).sqrt() * y);
+            }
+        }
+        let gap = nominal
+            + links
+                .iter()
+                .enumerate()
+                .map(|(i, l)| l["sign"].as_f64().unwrap_or(1.0) * vals[i])
+                .sum::<f64>();
+        if gap < min || max.is_some_and(|m| gap > m) {
+            scraps += 1;
+        }
+        for i in 0..links.len() {
+            devs[i].push(vals[i]);
+        }
+        gaps.push(gap);
+    }
+    let mut sorted_gaps = gaps.clone();
+    sorted_gaps.sort_by(f64::total_cmp);
+    let pct = |p: f64| {
+        sorted_gaps
+            [((p * (sorted_gaps.len() - 1) as f64).round() as usize).min(sorted_gaps.len() - 1)]
+    };
+    let k = scraps as f64;
+    let n = samples as f64;
+    let rate = k / n;
+    let z = 1.959963984540054;
+    let den = 1. + z * z / n;
+    let center = (rate + z * z / (2. * n)) / den;
+    let half = z * ((rate * (1. - rate) / n + z * z / (4. * n * n)).sqrt()) / den;
+    let lo = center - half;
+    let hi = center + half;
+    let judged = if hi > max_scrap {
+        Judged::Fail
+    } else if hi < max_scrap {
+        Judged::Pass
+    } else {
+        Judged::Inconclusive
+    };
+    let mut sens = devs
+        .iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let mx = x.iter().sum::<f64>() / n;
+            let my = gaps.iter().sum::<f64>() / n;
+            let cov = x
+                .iter()
+                .zip(&gaps)
+                .map(|(a, b)| (a - mx) * (b - my))
+                .sum::<f64>()
+                / n;
+            let vx = x.iter().map(|a| (a - mx).powi(2)).sum::<f64>() / n;
+            let vy = gaps.iter().map(|a| (a - my).powi(2)).sum::<f64>() / n;
+            (
+                name(&links[i]).to_owned(),
+                if vx * vy > 0. {
+                    cov * cov / (vx * vy)
+                } else {
+                    0.
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    let sensitivity_sum = sens.iter().map(|(_, value)| *value).sum::<f64>();
+    if sensitivity_sum > 1.0 {
+        for (_, value) in &mut sens {
+            *value /= sensitivity_sum;
+        }
+    }
+    sens.sort_by(|a, b| b.1.total_cmp(&a.1));
+    lines.push(format!("{} chain {cn}: Monte Carlo scrap {rate:.6} (95% Wilson {lo:.6}..{hi:.6}); gap p0.135 {:.3}, p50 {:.3}, p99.865 {:.3}",if judged==Judged::Fail{"FAIL"}else if judged==Judged::Pass{"OK  "}else{"WARN"},pct(0.00135),pct(0.5),pct(0.99865)));
+    for (n, v) in sens.iter().take(3) {
+        lines.push(format!("       sensitivity {n}: {:.1}%", v * 100.));
+    }
+    let mut r = Record::new(
+        format!("stackup {cn}"),
+        "stackup",
+        env!("CARGO_PKG_VERSION"),
+        judged,
+        EvidenceClass::Estimated,
+    );
+    r.formulas = vec![formula::TOL_010, formula::TOL_009, formula::NUM_007];
+    r.assumptions = vec![
+        "Monte Carlo statistical estimate from declared distributions; reproducible seed".into(),
+        format!("{samples} samples; Wilson 95% interval"),
+    ];
+    r.derived_from.requirement_source = Some(source.clone());
+    r.derived_from.solver = Some("stackup Monte Carlo 1D".into());
+    r.measured = Some(Measured {
+        value: rate,
+        unit: "scraprate".into(),
+        uncertainty: Some(Interval {
+            lo,
+            hi,
+            bound: Bound::Empirical,
+            basis: "95% Wilson interval for sampled scrap fraction".into(),
+        }),
+        limit: max_scrap,
+        sense: Sense::AtMost,
+    });
+    scad_core::record::push(&r, records).inspect_err(|e| {
+        lines.push(e.clone());
+    })?;
+    Ok(judged)
+}
+
 fn evaluate(
     chain: &Value,
     lines: &mut Vec<String>,
     source: &Source,
     records: &mut Vec<Value>,
+    project: &Path,
 ) -> Result<Judged, String> {
     let chain_name = name(chain);
     let links = chain["links"]
@@ -92,6 +397,9 @@ fn evaluate(
         .filter(|links| !links.is_empty())
         .ok_or_else(|| format!("chain {chain_name}: no links"))?;
     let method = chain.get("method").map_or(Some("worst"), Value::as_str);
+    if method == Some("monte_carlo") {
+        return evaluate_monte_carlo(chain, links, lines, source, records, project);
+    }
     let judge_rss = match method {
         Some("rss") => true,
         Some("worst") => false,
@@ -325,13 +633,23 @@ pub fn run(project_dir: &Path, stackup: &Path) -> Outcome {
     let mut inconclusive = 0;
     let mut lines = Vec::new();
     let mut records = Vec::new();
+    let mut usage_error = None;
     for chain in chains {
-        match evaluate(chain, &mut lines, &source_ref, &mut records) {
+        match evaluate(chain, &mut lines, &source_ref, &mut records, project_dir) {
             Ok(Judged::Fail) => failures += 1,
             Ok(Judged::Inconclusive) => inconclusive += 1,
             Ok(_) => {}
-            Err(error) => return usage(error, lines),
+            Err(error) => {
+                if usage_error.is_none() {
+                    usage_error = Some(error);
+                }
+            }
         }
+    }
+    if failures == 0
+        && let Some(error) = usage_error
+    {
+        return usage(error, lines);
     }
     lines.push(format!(
         "STACKUP: {} chain(s), {failures} failure(s)",
@@ -376,6 +694,179 @@ mod tests {
 
     fn records(outcome: &Outcome) -> Vec<Value> {
         crate::schema_valid_records(outcome)
+    }
+
+    #[test]
+    fn splitmix_box_muller_has_expected_normal_moments() {
+        let mut rng = SplitMix64(17);
+        let values = (0..100_000).map(|_| rng.normal()).collect::<Vec<_>>();
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let sd =
+            (values.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / values.len() as f64).sqrt();
+        assert!(mean.abs() < 0.01, "mean={mean}");
+        assert!((sd - 1.0).abs() < 0.01, "sd={sd}");
+    }
+
+    #[test]
+    fn monte_carlo_normal_chain_is_seeded_and_reports_sensitivity() {
+        let link = |n: &str, nom: f64, sign: f64, sd: f64| json!({"name":n,"nominal_mm":nom,"sign":sign,"tol_mm":1.0,"dist":{"dist":"normal","mean_offset_mm":0,"sd_mm":sd,"source":"analytic test distribution"}});
+        let chain = json!({"name":"mc","method":"monte_carlo","seed":42,"samples":100000,"max_scrap_rate":0.01,"min_gap_mm":-1.0,"links":[link("small",1.,1.,0.1),link("large",1.,-1.,0.2)]});
+        let a = run_chains(std::slice::from_ref(&chain));
+        let b = run_chains(&[chain]);
+        assert_eq!(a.lines, b.lines);
+        assert_eq!(a.verdict, Verdict::Pass, "{:?}", a.lines);
+        assert!(
+            a.lines.iter().any(|x| x.contains("sensitivity large:")),
+            "{:?}",
+            a.lines
+        );
+        assert_eq!(records(&a)[0]["evidence_class"], "ESTIMATED");
+    }
+
+    #[test]
+    fn monte_carlo_ac1_three_sigma_scrap_rate_and_wilson_interval() {
+        // sd_total = sqrt(0.1^2 + 0.2^2); the two-sided requirement is +/-3*sd_total,
+        // so the analytic scrap rate is 2*(1-Phi(3)) = 0.0026998.
+        let link = |n: &str, sign: f64, sd: f64| json!({"name":n,"nominal_mm":20,"sign":sign,"tol_mm":1,"dist":{"dist":"normal","mean_offset_mm":0,"sd_mm":sd,"source":"analytic test distribution"}});
+        let sigma = (0.1f64.powi(2) + 0.2f64.powi(2)).sqrt();
+        let make_chain = |seed| json!({"name":"ac1","method":"monte_carlo","seed":seed,"samples":1000000,"max_scrap_rate":0.01,"min_gap_mm":-3.0*sigma,"max_gap_mm":3.0*sigma,"links":[link("small",1.,0.1),link("large",-1.,0.2)]});
+        let out = run_chains(&[make_chain(111)]);
+        assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.lines);
+        let text = out.lines.join(" ");
+        let rate = text
+            .split("scrap ")
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(1.);
+        assert!((rate - 0.0027).abs() <= 0.0003, "{text}");
+        let interval = text
+            .split("Wilson ")
+            .nth(1)
+            .and_then(|s| s.split(')').next())
+            .unwrap_or("");
+        let mut ends = interval.split("..").filter_map(|s| s.parse::<f64>().ok());
+        let lo = ends.next().unwrap_or(1.);
+        let hi = ends.next().unwrap_or(0.);
+        assert!(lo <= 0.0026998 && hi >= 0.0026998, "{text}");
+        assert!(text.contains("sensitivity large: 80."), "{text}");
+        let other = run_chains(&[make_chain(112)]);
+        let other_text = other.lines.join(" ");
+        let other_rate = other_text
+            .split("scrap ")
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(1.);
+        assert_ne!(
+            rate, other_rate,
+            "different seeds should change the Monte Carlo estimate"
+        );
+        assert!((other_rate - 0.0027).abs() <= 0.0003, "{other_text}");
+    }
+
+    #[test]
+    fn monte_carlo_correlated_pair_moves_scrap_in_both_analytic_directions() {
+        let sigma_ind = (0.1f64.powi(2) + 0.2f64.powi(2)).sqrt();
+        let run_rho = |rho: f64| {
+            let link = |n: &str, sign: f64, sd: f64| json!({"name":n,"nominal_mm":20,"sign":sign,"tol_mm":1,"dist":{"dist":"normal","mean_offset_mm":0,"sd_mm":sd,"source":"analytic test distribution"}});
+            let c = json!({"name":"corr","method":"monte_carlo","seed":987,"samples":1000000,"max_scrap_rate":0.5,"min_gap_mm":40.0-3.0*sigma_ind,"max_gap_mm":40.0+3.0*sigma_ind,"correlated":[{"links":["a","b"],"rho":rho}],"links":[link("a",1.,0.1),link("b",1.,0.2)]});
+            let o = run_chains(&[c]);
+            assert_eq!(o.verdict, Verdict::Pass, "{:?}", o.lines);
+            o.lines[0]
+                .split("scrap ")
+                .nth(1)
+                .and_then(|x| x.split_whitespace().next())
+                .and_then(|x| x.parse::<f64>().ok())
+                .unwrap_or(1.)
+        };
+        // Var(sum) = s1^2 + s2^2 + 2*rho*s1*s2; the fixed requirement is nominal +/-3*sd_ind.
+        let sd_pos = (0.1f64.powi(2) + 0.2f64.powi(2) + 2. * 0.99 * 0.1 * 0.2).sqrt();
+        let sd_neg = (0.1f64.powi(2) + 0.2f64.powi(2) - 2. * 0.99 * 0.1 * 0.2).sqrt();
+        let expected_pos = 2. * (1. - normal_cdf(3. * sigma_ind / sd_pos));
+        let expected_neg = 2. * (1. - normal_cdf(3. * sigma_ind / sd_neg));
+        let positive = run_rho(0.99);
+        let negative = run_rho(-0.99);
+        assert!(
+            (positive - expected_pos).abs() < 0.003,
+            "{positive} vs {expected_pos}"
+        );
+        assert!(
+            (negative - expected_neg).abs() < 0.0003,
+            "{negative} vs {expected_neg}"
+        );
+        assert!(positive > 0.0027 && negative < 0.0027);
+    }
+
+    #[test]
+    fn monte_carlo_requires_distribution_seed_and_valid_sample_count() {
+        let base = || json!({"name":"mc","method":"monte_carlo","seed":7,"samples":1000,"max_scrap_rate":0.1,"links":[{"name":"a","nominal_mm":1,"sign":1,"tol_mm":0.1,"dist":{"dist":"normal","mean_offset_mm":0,"sd_mm":0.01,"source":"datasheet"}}]});
+        let mut c = base();
+        c["links"][0].as_object_mut().unwrap().remove("dist");
+        assert!(matches!(run_chains(&[c]).verdict, Verdict::Usage(_)));
+        let mut c = base();
+        c.as_object_mut().unwrap().remove("seed");
+        assert!(matches!(run_chains(&[c]).verdict, Verdict::Usage(_)));
+        let mut c = base();
+        c["samples"] = json!(10);
+        assert!(matches!(run_chains(&[c]).verdict, Verdict::Usage(_)));
+        let mut c = base();
+        c["links"][0]["dist"]
+            .as_object_mut()
+            .unwrap()
+            .remove("source");
+        assert!(matches!(run_chains(&[c]).verdict, Verdict::Usage(_)));
+        let mut c = base();
+        c["links"].as_array_mut().unwrap().push(json!({"name":"b","nominal_mm":2,"sign":1,"tol_mm":0.1,"dist":{"dist":"normal","mean_offset_mm":0,"sd_mm":0.01,"source":"test"}}));
+        c["correlated"] = json!([{"links":["a","b"],"rho":1.0}]);
+        assert!(matches!(run_chains(&[c]).verdict, Verdict::Usage(_)));
+    }
+
+    #[test]
+    fn monte_carlo_fails_when_wilson_upper_bound_exceeds_scrap_limit() {
+        let c = json!({"name":"mc","method":"monte_carlo","seed":7,"samples":1000,"max_scrap_rate":0.01,"min_gap_mm":0,"links":[{"name":"a","nominal_mm":1,"sign":-1,"tol_mm":0.1,"dist":{"dist":"normal","mean_offset_mm":0,"sd_mm":0.01,"source":"test"}}]});
+        let out = run_chains(&[c]);
+        assert_eq!(out.verdict, Verdict::Fail, "{:?}", out.lines);
+        assert_eq!(records(&out)[0]["evidence_class"], "ESTIMATED");
+    }
+
+    #[test]
+    fn monte_carlo_rejects_empirical_samples_file_with_fewer_than_thirty_rows() {
+        let dir = std::env::temp_dir().join(format!(
+            "scad-stackup-empirical-{}",
+            scad_core::unique_suffix()
+        ));
+        assert!(fs::create_dir_all(&dir).is_ok());
+        assert!(
+            fs::write(
+                dir.join("samples.txt"),
+                (0..10).map(|_| "0.01\n").collect::<String>()
+            )
+            .is_ok()
+        );
+        let chain = json!({"name":"mc","method":"monte_carlo","seed":3,"samples":1000,"max_scrap_rate":0.1,"links":[{"name":"a","nominal_mm":1,"sign":1,"tol_mm":0.1,"dist":{"dist":"empirical","samples_file":"samples.txt","source":"measured coupons"}}]});
+        assert!(
+            fs::write(
+                dir.join("stackup.json"),
+                json!({"chains":[chain]}).to_string()
+            )
+            .is_ok()
+        );
+        let out = run(&dir, Path::new("stackup.json"));
+        assert!(
+            matches!(&out.verdict, Verdict::Usage(message) if message.contains("at least 30")),
+            "{:?}",
+            out.verdict
+        );
+        assert!(fs::remove_dir_all(dir).is_ok());
+    }
+
+    #[test]
+    fn existing_fail_is_not_hidden_by_later_missing_distribution() {
+        let failing = axial("worst", 0.15, Some(0.8));
+        let missing = json!({"name":"mc","method":"monte_carlo","seed":1,"max_scrap_rate":0.1,"links":[{"name":"x","nominal_mm":1,"sign":1,"tol_mm":0.1}]});
+        let out = run_chains(&[failing, missing]);
+        assert_eq!(out.verdict, Verdict::Fail, "{:?}", out.lines);
     }
 
     // Formula registry TOL-009 reference (tests/fixtures/stackup_chain): 4 links +-0.10, nominal gap
