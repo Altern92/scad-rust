@@ -113,10 +113,10 @@ fn write_plate_hole_case(dir: &std::path::Path, hole_diameter_mm: f64, target_kt
         format!(
             r#"{{"cases":[{{
       "name":"plate_hole_tension_d{hole_diameter_mm:.0}","part":"plate.stl","E_mpa":210000,"nu":0.3,
-      "yield_mpa":10000,"safety":0.01,"h_mm":[60,30,15],"max_dofs":150000,"singular_mm":0,
+      "yield_mpa":10000,"safety":0.01,"h_mm":[30,15,7.5],"max_dofs":400000,"singular_mm":0,
       "fixed":[{{"plane":"x","at":0,"dof":"xyz"}}],
       "loads":[{{"plane":"x","at":300,"pressure_mpa":{edge_pressure_mpa}}}],
-      "refine":{{"center":[150,0,2],"radius":35,"h_mm":[12,6,3]}},
+      "refine":{{"center":[150,0,2],"radius":35,"h_mm":[8,4,2]}},
       "benchmark":{{"target_stress_mpa":{target_stress_mpa},"stress_at_point_mm":[150,{probe_y},2],"tolerance_rel":{tolerance}}}
     }}]}}"#,
             probe_y = hole_diameter_mm / 2.0,
@@ -532,7 +532,7 @@ fn thick_cylinder_pressure_benchmark_probes_inner_and_outer_surfaces() {
 }
 
 #[test]
-fn plate_hole_tension_benchmark_passes_and_wrong_diameter_fails() {
+fn plate_hole_tension_benchmark_passes_and_wrong_reference_fails() {
     let gmsh = std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
     if !Command::new(&gmsh)
         .arg("--version")
@@ -569,9 +569,9 @@ fn plate_hole_tension_benchmark_passes_and_wrong_diameter_fails() {
     );
     eprintln!("{stdout}");
 
-    // Reuse the d/W=0.3 target unchanged: the d/W=0.1 reference must fail by over 3%.
-    make_plate_with_hole(&dir, 10.0);
-    write_plate_hole_case(&dir, 10.0, target_kt_net);
+    // Same converging d/W = 0.3 plate judged against the d/W = 0.1 reference (Kt_net 2.7319 in the toml,
+    // 16 % higher) must FAIL. A real d/W = 0.1 plate is not used: its small hole oscillates at these meshes.
+    write_plate_hole_case(&dir, 30.0, 2.7319);
     let output = run_fea(&dir, Some(&gmsh));
     let negative = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(3), "{negative}");
