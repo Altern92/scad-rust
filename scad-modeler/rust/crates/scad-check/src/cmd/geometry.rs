@@ -10,6 +10,14 @@ use scad_checks::{
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+fn printability_profile_error(message: String) -> CliOutput {
+    CliOutput {
+        stderr: format!("check-printability: error: {message}\n"),
+        exit_code: 4,
+        ..Default::default()
+    }
+}
+
 #[derive(Debug, clap::Args)]
 pub(crate) struct DiscoverFeatures {
     project: PathBuf,
@@ -321,18 +329,22 @@ pub(crate) struct CheckPrintability {
     bed: Vec<f64>,
     #[arg(long, value_parser = finite_arg)]
     layer: Option<f64>,
-    #[arg(long, default_value_t = 45.0, value_parser = finite_arg)]
-    overhang_deg: f64,
-    #[arg(long, default_value_t = 0.4, value_parser = finite_arg)]
-    nozzle_d: f64,
+    #[arg(long, value_parser = finite_arg)]
+    overhang_deg: Option<f64>,
+    #[arg(long, value_parser = finite_arg)]
+    nozzle_d: Option<f64>,
     #[arg(long, value_parser = finite_arg)]
     min_wall: Option<f64>,
     #[arg(long, default_value_t = 1500)]
     wall_samples: usize,
-    #[arg(long, default_value_t = 0.05, value_parser = finite_arg)]
-    baseplate_eps: f64,
+    #[arg(long, value_parser = finite_arg)]
+    baseplate_eps: Option<f64>,
     #[arg(long, default_value = "fdm", value_parser = ["fdm", "sla", "sls"])]
     process: String,
+    #[arg(long)]
+    profile: Option<String>,
+    #[arg(long, requires = "profile")]
+    profile_file: Option<PathBuf>,
     #[arg(long, value_parser = finite_arg)]
     inplace_gap: Option<f64>,
     #[arg(long, value_parser = finite_arg)]
@@ -352,30 +364,70 @@ impl CheckPrintability {
             wall_samples,
             baseplate_eps,
             process,
+            profile,
+            profile_file,
             inplace_gap,
             max_thick,
         } = self;
         let axis: Result<Vec<f64>, _> = build_axis.split(',').map(str::parse).collect();
         match axis {
-            Ok(v) if v.len() == 3 => CliOutput::from_outcome(
-                printability::run_with_options(
-                    &stl,
-                    [v[0], v[1], v[2]],
-                    overhang_deg,
-                    nozzle_d,
-                    min_wall,
-                    wall_samples,
-                    baseplate_eps,
-                    printability::PrintabilityOptions {
-                        process: printability::PrintProcess::parse(&process).unwrap_or_default(),
-                        bed: bed.last_chunk().copied(),
-                        layer,
-                        inplace_gap,
-                        max_thick,
-                    },
-                ),
-                printability::EXIT_MAP,
-            ),
+            Ok(v) if v.len() == 3 => {
+                let loaded = match profile_file {
+                    Some(path) => std::fs::read_to_string(&path)
+                        .map_err(|e| format!("{}: {e}", path.display()))
+                        .and_then(|text| {
+                            scad_core::manufacturing_profiles::load_manufacturing_profiles(&text)
+                        }),
+                    None => scad_core::manufacturing_profiles::builtin_manufacturing_profiles(),
+                };
+                let profiles = match loaded {
+                    Ok(profiles) => profiles,
+                    Err(error) => return printability_profile_error(error),
+                };
+                let profile_id = profile.unwrap_or_else(|| format!("{process}_generic"));
+                let ids = profiles
+                    .iter()
+                    .map(|p| p.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let Some(profile) = profiles.into_iter().find(|p| p.id == profile_id) else {
+                    return printability_profile_error(format!(
+                        "unknown profile {profile_id}; known profiles: {ids}"
+                    ));
+                };
+                let process =
+                    printability::PrintProcess::parse(&profile.process).unwrap_or_default();
+                let resolved_min_wall = min_wall.or_else(|| {
+                    nozzle_d
+                        .map(|nozzle| 2.0 * nozzle)
+                        .or(Some(profile.min_wall_mm))
+                });
+                let mut output = CliOutput::from_outcome(
+                    printability::run_with_options(
+                        &stl,
+                        [v[0], v[1], v[2]],
+                        overhang_deg.unwrap_or(profile.overhang_deg),
+                        nozzle_d.unwrap_or(profile.nozzle_d_mm),
+                        resolved_min_wall,
+                        wall_samples,
+                        baseplate_eps.unwrap_or(profile.baseplate_eps_mm),
+                        printability::PrintabilityOptions {
+                            process,
+                            bed: bed.last_chunk().copied(),
+                            layer: layer.or(Some(profile.layer_mm)),
+                            inplace_gap,
+                            max_thick,
+                            profile: Some(profile.clone()),
+                        },
+                    ),
+                    printability::EXIT_MAP,
+                );
+                output.stdout = format!(
+                    "PROFILE {} {}\n{}",
+                    profile.id, profile.version, output.stdout
+                );
+                output
+            }
             _ => CliOutput::usage_error(format!(
                 "error: --build-axis must be 3 comma-separated numbers, got {build_axis:?}"
             )),

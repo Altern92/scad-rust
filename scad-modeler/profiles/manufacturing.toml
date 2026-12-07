@@ -1,0 +1,42 @@
+# No CNC profile: check-printability does not currently use CNC rules.
+[fdm_generic]
+process = "fdm"
+version = "1.0.0"
+source = "scad-check built-in defaults, 1.5.0"
+bridge_max_mm = 5.0
+min_region_mm2 = 1.0
+drain_hole_mm = 3.5
+inplace_gap_mm = 0.5
+overhang_deg = 45.0
+min_wall_mm = 0.8
+layer_mm = 0.2
+nozzle_d_mm = 0.4
+baseplate_eps_mm = 0.05
+
+[sla_generic]
+process = "sla"
+version = "1.0.0"
+source = "scad-check built-in defaults, 1.5.0"
+bridge_max_mm = 5.0
+min_region_mm2 = 1.0
+drain_hole_mm = 3.5
+inplace_gap_mm = 0.5
+overhang_deg = 45.0
+min_wall_mm = 0.8
+layer_mm = 0.2
+nozzle_d_mm = 0.4
+baseplate_eps_mm = 0.05
+
+[sls_generic]
+process = "sls"
+version = "1.0.0"
+source = "scad-check built-in defaults, 1.5.0"
+bridge_max_mm = 5.0
+min_region_mm2 = 1.0
+drain_hole_mm = 3.5
+inplace_gap_mm = 0.6
+overhang_deg = 45.0
+min_wall_mm = 0.8
+layer_mm = 0.2
+nozzle_d_mm = 0.4
+baseplate_eps_mm = 0.05

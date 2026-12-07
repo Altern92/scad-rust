@@ -1,6 +1,6 @@
 use rayon::prelude::*;
 use scad_core::record::{
-    Bound, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense,
+    Bound, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense, Source,
 };
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
@@ -17,6 +17,7 @@ fn record(
     stl: &Path,
     measured: Option<Measured>,
     assumptions: Vec<String>,
+    profile: Option<&scad_core::manufacturing_profiles::ManufacturingProfile>,
 ) -> Record {
     let mut record = Record::new(
         id,
@@ -33,6 +34,19 @@ fn record(
     record.derived_from.solver = Some("scad-mesh printability sampling".into());
     record.measured = measured;
     record.assumptions = assumptions;
+    if let Some(profile) = profile {
+        record.derived_from.requirement_source = Some(Source {
+            name: format!(
+                "manufacturing profile {} version {} ({})",
+                profile.id, profile.version, profile.source
+            ),
+            sha256: None,
+        });
+        record.assumptions.push(format!(
+            "manufacturing profile {} version {}",
+            profile.id, profile.version
+        ));
+    }
     record
 }
 
@@ -67,9 +81,6 @@ fn append_record(records: &mut Vec<Value>, untraceable: &mut Vec<String>, record
 mod p38_advisories;
 mod p38_layers;
 mod p38_overhang;
-
-const BRIDGE_MAX_MM: f64 = 5.0;
-const MIN_REGION_MM2: f64 = 1.0;
 
 pub const EXIT_MAP: ExitMap = ExitMap {
     pass: 0,
@@ -173,9 +184,6 @@ fn thickness(
     (Some(min), idx.len(), below, misses)
 }
 
-const DRAIN_HOLE_MM: f64 = 3.5;
-const INPLACE_GAP_MM: f64 = 0.5;
-const SLS_GAP_MM: f64 = 0.6;
 const MAX_THICK_SAMPLES: usize = 2_000_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -203,22 +211,16 @@ impl PrintProcess {
             Self::Sls => "sls",
         }
     }
-
-    fn default_gap(self) -> f64 {
-        match self {
-            Self::Sls => SLS_GAP_MM,
-            Self::Fdm | Self::Sla => INPLACE_GAP_MM,
-        }
-    }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct PrintabilityOptions {
     pub process: PrintProcess,
     pub bed: Option<Point>,
     pub layer: Option<f64>,
     pub inplace_gap: Option<f64>,
     pub max_thick: Option<f64>,
+    pub profile: Option<scad_core::manufacturing_profiles::ManufacturingProfile>,
 }
 
 fn bounds(mesh: &Mesh) -> Option<[Point; 2]> {
@@ -306,6 +308,8 @@ fn report_overhang(
     overhang: &p38_overhang::Overhang,
     axis: Point,
     angle: f64,
+    min_region_mm2: f64,
+    bridge_max_mm: f64,
     lines: &mut Vec<String>,
     failures: &mut Vec<String>,
 ) {
@@ -328,16 +332,16 @@ fn report_overhang(
     }
     if overhang.small > 0 {
         lines.push(format!(
-            "  {} region(s) under {MIN_REGION_MM2} mm^2 ignored (floor unverified: text-to-cad's own value).",
+            "  {} region(s) under {min_region_mm2} mm^2 ignored (floor unverified: text-to-cad's own value).",
             overhang.small
         ));
     }
     for &(area, span, [x, y, z]) in &overhang.bridges {
-        let status = if span <= BRIDGE_MAX_MM {
-            format!("ok (<= {BRIDGE_MAX_MM} mm)")
+        let status = if span <= bridge_max_mm {
+            format!("ok (<= {bridge_max_mm} mm)")
         } else {
             failures.push(format!(
-                "BRIDGE SPAN: flat ceiling {area:.1} mm^2 at ({x:.1}, {y:.1}, {z:.1}) spans {span:.1} mm > {BRIDGE_MAX_MM} mm between its supports -- will sag. Hint: add a support under the span, split it, or change the print orientation."
+                "BRIDGE SPAN: flat ceiling {area:.1} mm^2 at ({x:.1}, {y:.1}, {z:.1}) spans {span:.1} mm > {bridge_max_mm} mm between its supports -- will sag. Hint: add a support under the span, split it, or change the print orientation."
             ));
             "TOO LONG".to_owned()
         };
@@ -1073,6 +1077,32 @@ pub(crate) fn run_with_assets(
     options: PrintabilityOptions,
     assets: Option<&crate::mesh_assets::MeshAssets>,
 ) -> Outcome {
+    let profile = match options.profile.clone() {
+        Some(profile) => profile,
+        None => match scad_core::manufacturing_profiles::builtin_manufacturing_profiles() {
+            Ok(profiles) => {
+                let expected_process = options.process.name();
+                let Some(profile) = profiles
+                    .into_iter()
+                    .find(|profile| profile.process == expected_process)
+                else {
+                    return usage(format!(
+                        "error: no built-in manufacturing profile for {expected_process}"
+                    ));
+                };
+                profile
+            }
+            Err(error) => {
+                return usage(format!(
+                    "error: invalid built-in manufacturing profiles: {error}"
+                ));
+            }
+        },
+    };
+    let options = PrintabilityOptions {
+        profile: Some(profile.clone()),
+        ..options
+    };
     if !stl.is_file() {
         return usage(format!("error: {} not found", stl.display()));
     }
@@ -1089,7 +1119,7 @@ pub(crate) fn run_with_assets(
     if !axis_length.is_finite() || axis_length == 0.0 {
         return usage("error: --build-axis must be a nonzero finite vector".into());
     }
-    let layer = options.layer.unwrap_or(0.2);
+    let layer = options.layer.unwrap_or(profile.layer_mm);
     if num::in_range(layer, "", 0.01, f64::MAX).is_err() {
         return usage("error: --layer must be finite and at least 0.01 mm".into());
     }
@@ -1128,7 +1158,11 @@ pub(crate) fn run_with_assets(
         return usage(format!("ERROR: {} contains no geometry.", stl.display()));
     }
     let fs = faces(mesh);
-    let min_wall = min_wall.unwrap_or(2.0 * nozzle);
+    let profile = &profile;
+    let bridge_max_mm = profile.bridge_max_mm;
+    let min_region_mm2 = profile.min_region_mm2;
+    let drain_hole_mm = profile.drain_hole_mm;
+    let min_wall = min_wall.unwrap_or(profile.min_wall_mm);
     let mut lines = Vec::new();
     let mut failures = Vec::new();
     let mut degraded = false;
@@ -1150,8 +1184,17 @@ pub(crate) fn run_with_assets(
         &mut failures,
     );
     let up = scale(axis, 1.0 / axis_length);
-    let overhang = p38_overhang::analyze(mesh, &fs, up, overhang_deg, baseplate_eps);
-    report_overhang(&overhang, axis, overhang_deg, &mut lines, &mut failures);
+    let overhang =
+        p38_overhang::analyze(mesh, &fs, up, overhang_deg, baseplate_eps, min_region_mm2);
+    report_overhang(
+        &overhang,
+        axis,
+        overhang_deg,
+        min_region_mm2,
+        bridge_max_mm,
+        &mut lines,
+        &mut failures,
+    );
     let overhang_verdict = if overhang.regions.is_empty() {
         Judged::Pass
     } else {
@@ -1178,14 +1221,15 @@ pub(crate) fn run_with_assets(
                 format!("overhang evaluated on {} mesh faces", fs.len()),
                 "build axis supplied by caller".into(),
             ],
+            Some(profile),
         ),
     );
     if overhang_deg < 90.0 && overhang.regions.is_empty() {
-        match p38_layers::analyze(mesh, up, overhang_deg, layer) {
+        match p38_layers::analyze(mesh, up, overhang_deg, layer, bridge_max_mm, min_region_mm2) {
             Ok(Some(failure)) => {
                 let [x, y] = failure.center;
                 failures.push(format!(
-                    "UNSUPPORTED LAYER: {:.1} mm^2 of the layer at height {:.2} (near {x:.1}, {y:.1} in build coordinates) is neither on the plate nor within {overhang_deg:.0} deg / a {BRIDGE_MAX_MM} mm bridge carried on two sides -- it starts printing in air (face normals missed it). Hint: add support, a 45 deg slope from the part below, or reorient.",
+                    "UNSUPPORTED LAYER: {:.1} mm^2 of the layer at height {:.2} (near {x:.1}, {y:.1} in build coordinates) is neither on the plate nor within {overhang_deg:.0} deg / a {bridge_max_mm} mm bridge carried on two sides -- it starts printing in air (face normals missed it). Hint: add support, a 45 deg slope from the part below, or reorient.",
                     failure.area, failure.height
                 ));
             }
@@ -1262,6 +1306,7 @@ pub(crate) fn run_with_assets(
                         &format!("minimum of {n} sampled face ray casts; {misses} misses"),
                     )),
                     vec![format!("{n} face samples requested, {misses} ray misses")],
+                    Some(profile),
                 ),
             );
         } else {
@@ -1275,13 +1320,14 @@ pub(crate) fn run_with_assets(
                     stl,
                     None,
                     vec![format!("{n} face samples requested; no valid ray hits")],
+                    Some(profile),
                 ),
             );
         }
         if let Some(t) = min_t {
             lines.push(format!("Wall thickness: min {t:.3} mm found across {n} sample(s) ({below} below {min_wall:.2} mm threshold, {misses} ray miss(es))."));
             if below > 0 {
-                failures.push(format!("THIN WALL: minimum measured thickness {t:.3} mm < required {min_wall:.2} mm ({below}/{n} sample(s) below threshold) -- likely to fail or warp during printing. Hint: thicken the wall in the part's .scad to at least {min_wall:.2} mm, or lower the wall limit only if the printer can hold it."));
+                failures.push(format!("THIN WALL: minimum measured thickness {t:.3} mm < required {min_wall:.2} mm ({below}/{n} sample(s) below threshold; profile {}) -- likely to fail or warp during printing. Hint: thicken the wall in the part's .scad to at least {min_wall:.2} mm, or lower the wall limit only if the printer can hold it.", profile.id));
             }
             if misses as f64 > n as f64 * 0.1 {
                 lines.push(format!("DEGRADED: {misses}/{n} wall-thickness rays missed entirely -- results may be incomplete."));
@@ -1324,7 +1370,7 @@ pub(crate) fn run_with_assets(
             if options.process == PrintProcess::Fdm {
                 lines.push(format!("WARN: {message} -- FDM prints it closed, but support inside it can never be removed."));
             } else {
-                failures.push(format!("{message} -- uncured resin/unsintered powder stays inside ({}). Hint: add at least one drain hole of >= {} mm per cavity (two help it vent and rinse), or make the part solid.", options.process.name(), DRAIN_HOLE_MM));
+                failures.push(format!("{message} -- uncured resin/unsintered powder stays inside ({}). Hint: add at least one drain hole of >= {} mm per cavity (two help it vent and rinse), or make the part solid.", options.process.name(), drain_hole_mm));
             }
         }
         if cavities.is_empty() {
@@ -1332,7 +1378,7 @@ pub(crate) fn run_with_assets(
                 let reusable = (solids.len() == 1)
                     .then_some(shared_query.as_deref())
                     .flatten();
-                let drain = restricted_drain(solid, DRAIN_HOLE_MM, reusable);
+                let drain = restricted_drain(solid, drain_hole_mm, reusable);
                 if let Some((_, _, _, pitch)) = drain.trapped {
                     let mut drain_record = record(
                         "printability drain path",
@@ -1340,14 +1386,15 @@ pub(crate) fn run_with_assets(
                         EvidenceClass::Bounded,
                         stl,
                         Some(measured(
-                            DRAIN_HOLE_MM,
+                            drain_hole_mm,
                             2.0 * 3.0_f64.sqrt() * pitch,
                             "mm",
-                            DRAIN_HOLE_MM,
+                            drain_hole_mm,
                             Sense::AtLeast,
                             &format!("proven voxel route bound; voxel pitch {pitch:.6} mm"),
                         )),
                         vec![format!("voxel pitch {pitch:.6} mm; proven trapped core")],
+                        Some(profile),
                     );
                     if let Some(interval) = drain_record
                         .measured
@@ -1367,16 +1414,17 @@ pub(crate) fn run_with_assets(
                             EvidenceClass::Sampled,
                             stl,
                             Some(measured(
-                                DRAIN_HOLE_MM,
+                                drain_hole_mm,
                                 2.0 * 3.0_f64.sqrt() * pitch,
                                 "mm",
-                                DRAIN_HOLE_MM,
+                                drain_hole_mm,
                                 Sense::AtLeast,
                                 &format!("voxel route sampling; voxel pitch {pitch:.6} mm"),
                             )),
                             vec![format!(
                                 "voxel pitch {pitch:.6} mm; route is within voxel resolution"
                             )],
+                            Some(profile),
                         ),
                     );
                 }
@@ -1384,11 +1432,11 @@ pub(crate) fn run_with_assets(
                     && drain.trapped.is_none()
                 {
                     let message = format!(
-                        "UNDECIDED DRAIN: a cavity core near ({:.1}, {:.1}, {:.1}) drains only through a path whose width is within voxel resolution of {DRAIN_HOLE_MM} mm (voxel pitch {pitch:.2} mm). Hint: widen the drain to at least {:.1} mm to decide it.",
+                        "UNDECIDED DRAIN: a cavity core near ({:.1}, {:.1}, {:.1}) drains only through a path whose width is within voxel resolution of {drain_hole_mm} mm (voxel pitch {pitch:.2} mm). Hint: widen the drain to at least {:.1} mm to decide it.",
                         point[0],
                         point[1],
                         point[2],
-                        DRAIN_HOLE_MM + 2.0 * 3.0_f64.sqrt() * pitch
+                        drain_hole_mm + 2.0 * 3.0_f64.sqrt() * pitch
                     );
                     if options.process == PrintProcess::Fdm {
                         lines.push(format!("WARN: {message}"));
@@ -1408,11 +1456,11 @@ pub(crate) fn run_with_assets(
                 }
                 if let Some((count, volume, point, pitch)) = drain.trapped {
                     let message = format!(
-                        "TRAPPED VOLUME: {count} cavity core(s), {volume:.1} mm^3 (one near ({:.1}, {:.1}, {:.1})), without a path for a {DRAIN_HOLE_MM} mm drain (voxel pitch {pitch:.2} mm)",
+                        "TRAPPED VOLUME: {count} cavity core(s), {volume:.1} mm^3 (one near ({:.1}, {:.1}, {:.1})), without a path for a {drain_hole_mm} mm drain (voxel pitch {pitch:.2} mm)",
                         point[0], point[1], point[2]
                     );
                     let hint = format!(
-                        "Hint: widen a drain path to at least {DRAIN_HOLE_MM} mm or remove the cavity."
+                        "Hint: widen a drain path to at least {drain_hole_mm} mm or remove the cavity."
                     );
                     if options.process == PrintProcess::Fdm {
                         lines.push(format!(
@@ -1427,9 +1475,7 @@ pub(crate) fn run_with_assets(
                 }
             }
         }
-        let gap = options
-            .inplace_gap
-            .unwrap_or_else(|| options.process.default_gap());
+        let gap = options.inplace_gap.unwrap_or(profile.inplace_gap_mm);
         if solids.len() > 1 {
             let gaps = inplace_gaps(&solids, gap + 1.0);
             lines.push(format!(

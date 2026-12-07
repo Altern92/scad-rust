@@ -1,4 +1,4 @@
-use super::{Face, MIN_REGION_MM2, cross, dot, norm, scale};
+use super::{Face, cross, dot, norm, scale};
 use scad_mesh::{Mesh, Point};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -262,6 +262,7 @@ pub(super) fn analyze(
     up: Point,
     angle: f64,
     baseplate_eps: f64,
+    min_region_mm2: f64,
 ) -> Overhang {
     let up = scale(up, 1.0 / norm(up));
     let min_h = faces
@@ -307,7 +308,7 @@ pub(super) fn analyze(
                 for &i in &c {
                     flagged[i] = false;
                 }
-                if area >= MIN_REGION_MM2 && span.is_finite() {
+                if area >= min_region_mm2 && span.is_finite() {
                     out.bridges.push((area, span, center));
                 }
             }
@@ -315,7 +316,7 @@ pub(super) fn analyze(
     }
     for c in regions(mesh, &flagged) {
         let (area, center) = region_area_center(faces, &c);
-        if area < MIN_REGION_MM2 {
+        if area < min_region_mm2 {
             out.small += 1;
         } else {
             out.regions.push((area, center));
