@@ -2151,6 +2151,7 @@ mod render_cache_tests {
             parts: vec![scad_core::model::Part {
                 id: part_id.clone(),
                 scad: PathBuf::from("parts/pinion.scad"),
+                material: None,
             }],
             instances: vec![scad_core::model::Instance {
                 id: scad_core::model::InstanceId("pinion".into()),

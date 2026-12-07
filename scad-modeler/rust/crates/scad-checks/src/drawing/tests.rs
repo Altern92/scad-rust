@@ -15,6 +15,7 @@ fn drawing_name_resolution_uses_exact_match_and_rejects_ambiguous_names() {
             .map(|name| scad_core::model::Part {
                 id: scad_core::model::PartId(name.into()),
                 scad: root.join(format!("{name}.scad")),
+                material: None,
             })
             .collect(),
         ..Default::default()

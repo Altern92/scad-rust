@@ -47,6 +47,7 @@ pub fn instances(project: &Path, positioned: Option<&[PathBuf]>) -> Model {
             .map(|scad| Part {
                 id: PartId(stem(&scad)),
                 scad,
+                material: None,
             })
             .collect(),
         ..Model::default()
