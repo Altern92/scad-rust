@@ -981,55 +981,25 @@ pub(super) fn thermal_gap(
     displacements: &std::collections::BTreeMap<usize, Point>,
     gap: &ThermalGap,
 ) -> Result<(f64, f64), &'static str> {
+    // Mean of the selected nodes along the axis, before and after the displacement.
     let mean = |selector: &Selector, label| {
-        let selected = points
-            .iter()
-            .enumerate()
-            .filter(|(_, point)| selector.contains(**point))
-            .collect::<Vec<_>>();
-        if selected.is_empty() {
+        let (mut count, mut initial, mut deformed) = (0usize, 0.0, 0.0);
+        for (index, point) in points.iter().enumerate() {
+            if selector.contains(*point) {
+                count += 1;
+                initial += point[gap.axis];
+                deformed +=
+                    point[gap.axis] + displacements.get(&index).map_or(0.0, |u| u[gap.axis]);
+            }
+        }
+        if count == 0 {
             return Err(label);
         }
-        let sum = selected
-            .iter()
-            .map(|(index, point)| {
-                point[gap.axis] + displacements.get(index).map_or(0.0, |u| u[gap.axis])
-            })
-            .sum::<f64>();
-        Ok((sum / selected.len() as f64, selected.len()))
+        Ok((initial / count as f64, deformed / count as f64))
     };
-    let (_, a_count) = mean(&gap.a, "a")?;
-    let (_, b_count) = mean(&gap.b, "b")?;
-    let a_final = points
-        .iter()
-        .enumerate()
-        .filter(|(_, point)| gap.a.contains(**point))
-        .map(|(index, point)| {
-            point[gap.axis] + displacements.get(&index).map_or(0.0, |u| u[gap.axis])
-        })
-        .sum::<f64>()
-        / a_count as f64;
-    let b_final = points
-        .iter()
-        .enumerate()
-        .filter(|(_, point)| gap.b.contains(**point))
-        .map(|(index, point)| {
-            point[gap.axis] + displacements.get(&index).map_or(0.0, |u| u[gap.axis])
-        })
-        .sum::<f64>()
-        / b_count as f64;
-    let initial_mean = |selector: &Selector, count: usize| {
-        points
-            .iter()
-            .filter(|point| selector.contains(**point))
-            .map(|point| point[gap.axis])
-            .sum::<f64>()
-            / count as f64
-    };
-    Ok((
-        initial_mean(&gap.b, b_count) - initial_mean(&gap.a, a_count),
-        b_final - a_final,
-    ))
+    let (a_initial, a_final) = mean(&gap.a, "a")?;
+    let (b_initial, b_final) = mean(&gap.b, "b")?;
+    Ok((b_initial - a_initial, b_final - a_final))
 }
 
 fn judge_thermal_gap(
