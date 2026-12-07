@@ -451,17 +451,37 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
                     benchmark_failed |= !passed;
                 }
                 Ok(result) => {
-                    benchmark_inconclusive = true;
-                    let samples = measurements
+                    let samples = measurements.iter().map(get).collect::<Vec<_>>();
+                    let all_above = samples
                         .iter()
-                        .map(get)
+                        .all(|value| *value > target * (1.0 + targets.tolerance_rel));
+                    let all_below = samples
+                        .iter()
+                        .all(|value| *value < target * (1.0 - targets.tolerance_rel));
+                    let verdict = if all_above || all_below {
+                        benchmark_failed = true;
+                        "FAIL"
+                    } else {
+                        benchmark_inconclusive = true;
+                        "INCONCLUSIVE"
+                    };
+                    let samples_text = samples
+                        .iter()
                         .map(|value| format!("{value:.6}"))
                         .collect::<Vec<_>>()
                         .join(" / ");
-                    lines.push(format!(
-                        "INCONCLUSIVE FEA benchmark {label}: convergence status {:?}; measured {samples}",
-                        result.status
-                    ));
+                    if verdict == "FAIL" {
+                        lines.push(format!(
+                            "FAIL FEA benchmark {label}: convergence status {:?}; measured {samples_text}, target {target:.6}, tolerance {:.3} %",
+                            result.status,
+                            targets.tolerance_rel * 100.0
+                        ));
+                    } else {
+                        lines.push(format!(
+                            "INCONCLUSIVE FEA benchmark {label}: convergence status {:?}; measured {samples_text}",
+                            result.status
+                        ));
+                    }
                 }
                 Err(error) => {
                     benchmark_inconclusive = true;
@@ -996,6 +1016,52 @@ mod verdict_tests {
         );
         assert_eq!(verdict, Verdict::Fail);
         assert!(!lines.join("\n").contains("INCONCLUSIVE FEA benchmark"));
+    }
+
+    #[test]
+    fn benchmark_miss_fails_even_when_mesh_convergence_is_unavailable() {
+        let mut c = case("benchmark_fail_and_missing", 10_000.0, None);
+        c.safety = 0.01;
+        c.benchmark = Some(BenchmarkTargets {
+            displacement_mm: None,
+            stress_mpa: Some(200.0),
+            stress_at_mm: None,
+            stress_at_point_mm: None,
+            tolerance_rel: 0.03,
+        });
+        let mut lines = Vec::new();
+        let verdict = judge(
+            &c,
+            &levels(
+                [250.0, 260.0, 280.0],
+                [0.19, 0.1905, 0.1906],
+                [4000, 20000, 110000],
+            ),
+            &mut lines,
+        );
+        assert_eq!(verdict, Verdict::Fail, "{}", lines.join("\n"));
+        assert!(lines.join("\n").contains("FAIL FEA benchmark stress"));
+        assert!(lines.join("\n").contains("convergence status Divergent"));
+        assert_eq!(EXIT_MAP.code_for(&verdict), 3);
+
+        let root = std::env::temp_dir().join(format!(
+            "fea-benchmark-fail-record-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let declaration = root.join("fea.json");
+        std::fs::write(&declaration, b"{}").unwrap();
+        c.stl = root.join("missing.stl");
+        let failed_record = record_for(&c, &verdict, &root, &declaration);
+        let mut records = Vec::new();
+        record::push(&failed_record, &mut records).unwrap();
+        assert_eq!(records[0]["verdict"], "FAIL");
+        assert!(records[0]["derived_from"]["geometry"][0]["sha256"].is_null());
+        let _ = std::fs::remove_dir_all(root);
     }
     #[test]
     fn frozen_fea_stub_series_verdicts() {

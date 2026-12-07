@@ -40,6 +40,92 @@ fn make_cantilever(dir: &std::path::Path) -> PathBuf {
     stl
 }
 
+fn make_plate_with_hole(dir: &std::path::Path, hole_diameter_mm: f64) {
+    let source = dir.join("plate.scad");
+    let stl = dir.join("plate.stl");
+    fs::write(
+        &source,
+        format!(
+            "difference() {{ translate([0,-50,0]) cube([300,100,4]); translate([150,0,-1]) cylinder(d={hole_diameter_mm},h=6,$fn=96); }}\n"
+        ),
+    )
+    .unwrap();
+    let openscad = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    let output = Command::new(openscad)
+        .args(["-o"])
+        .arg(&stl)
+        .arg(&source)
+        .output()
+        .expect("run brokered OpenSCAD");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stl.metadata().unwrap().len() > 84);
+}
+
+fn plate_hole_target_and_tolerance() -> (f64, f64) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../bench/fea/benchmarks.toml");
+    let text = fs::read_to_string(path).unwrap();
+    let block = text
+        .split("[[benchmark]]")
+        .find(|block| block.contains("id = \"plate_hole_tension\""))
+        .unwrap();
+    let line = block
+        .lines()
+        .find(|line| line.trim_start().starts_with("target_kt_net ="))
+        .unwrap();
+    let target = line
+        .split_once('=')
+        .unwrap()
+        .1
+        .split_once("\"0.3\"")
+        .unwrap()
+        .1
+        .trim_start()
+        .strip_prefix('=')
+        .unwrap()
+        .trim()
+        .split(',')
+        .next()
+        .unwrap()
+        .parse::<f64>()
+        .unwrap();
+    let tolerance = block
+        .lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == "tolerance_rel").then(|| value.trim().parse::<f64>().unwrap())
+        })
+        .unwrap();
+    assert!((target - 2.3576).abs() < 1e-12);
+    assert!((tolerance - 0.03).abs() < 1e-12);
+    (target, tolerance)
+}
+
+fn write_plate_hole_case(dir: &std::path::Path, hole_diameter_mm: f64, target_kt_net: f64) {
+    let nominal_net_stress_mpa = 100.0;
+    let edge_pressure_mpa = nominal_net_stress_mpa * (100.0 - hole_diameter_mm) / 100.0;
+    let target_stress_mpa = target_kt_net * 100.0;
+    fs::write(
+        dir.join("fea.json"),
+        format!(
+            r#"{{"cases":[{{
+      "name":"plate_hole_tension_d{hole_diameter_mm:.0}","part":"plate.stl","E_mpa":210000,"nu":0.3,
+      "yield_mpa":10000,"safety":0.01,"h_mm":[60,30,15],"max_dofs":150000,"singular_mm":0,
+      "fixed":[{{"plane":"x","at":0,"dof":"xyz"}}],
+      "loads":[{{"plane":"x","at":300,"pressure_mpa":{edge_pressure_mpa}}}],
+      "refine":{{"center":[150,0,2],"radius":35,"h_mm":[12,6,3]}},
+      "benchmark":{{"target_stress_mpa":{target_stress_mpa},"stress_at_point_mm":[150,{probe_y},2],"tolerance_rel":{tolerance}}}
+    }}]}}"#,
+            probe_y = hole_diameter_mm / 2.0,
+            tolerance = plate_hole_target_and_tolerance().1,
+        ),
+    )
+    .unwrap();
+}
+
 fn benchmark_targets() -> (f64, f64, f64) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../bench/fea/benchmarks.toml");
     let text = fs::read_to_string(path).unwrap();
@@ -442,5 +528,61 @@ fn thick_cylinder_pressure_benchmark_probes_inner_and_outer_surfaces() {
         "{stdout}"
     );
     eprintln!("{stdout}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn plate_hole_tension_benchmark_passes_and_wrong_diameter_fails() {
+    let gmsh = std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
+    if !Command::new(&gmsh)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        assert!(
+            std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+            "Gmsh is required"
+        );
+        eprintln!("SKIP plate-with-hole FEA benchmark: Gmsh is missing");
+        return;
+    }
+    let (target_kt_net, tolerance) = plate_hole_target_and_tolerance();
+    let dir = scratch("plate-hole-tension-benchmark");
+
+    // At this edge point the analytic stress is uniaxial hoop stress, so von Mises equals sigma_max.
+    make_plate_with_hole(&dir, 30.0);
+    write_plate_hole_case(&dir, 30.0, target_kt_net);
+    let output = run_fea(&dir, Some(&gmsh));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.contains("PASS FEA benchmark stress near (150.000, 15.000, 2.000) mm"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("measured ")
+            && stdout.contains("extrapolated ")
+            && stdout.contains("target ")
+            && stdout.contains("relative error ")
+            && stdout.contains("GCI "),
+        "{stdout}"
+    );
+    eprintln!("{stdout}");
+
+    // Reuse the d/W=0.3 target unchanged: the d/W=0.1 reference must fail by over 3%.
+    make_plate_with_hole(&dir, 10.0);
+    write_plate_hole_case(&dir, 10.0, target_kt_net);
+    let output = run_fea(&dir, Some(&gmsh));
+    let negative = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(3), "{negative}");
+    assert!(
+        negative.contains("FAIL FEA benchmark stress near"),
+        "{negative}"
+    );
+    assert!(
+        negative.contains(&format!("tolerance {:.3} %", tolerance * 100.0)),
+        "{negative}"
+    );
+    eprintln!("{negative}");
     let _ = fs::remove_dir_all(dir);
 }
