@@ -17,7 +17,13 @@ Physics with evidence: FEA verdicts come with mesh-convergence proof and pass pu
 - **Monte Carlo stack-up** with declared deviation distributions, scrap rate and sensitivity (#142).
 - **Early v1.5 parts:** STEP import levels L3/L4 (assemblies, part ids and transforms in `import-step --json`, #147);
   AP242 semantic PMI reader with the CAx-IF Table 12 datum-count check (#148); uniform thermal expansion through
-  CalculiX with analytic free- and fixed-bar benchmarks (#156).
+  CalculiX with analytic free- and fixed-bar benchmarks (#156); thermal CTE/Tg from the material profile and an
+  isotropic free-cube benchmark matching alpha*L*dT to 1e-13 (#164; orthotropic expansion stays INCONCLUSIVE);
+  STEP L1/L2 analytic-surface fixtures generated with Gmsh OCC (#161); geometric validation properties (volume,
+  area, centroid) compared with the imported solid (#163).
+- **Fixes:** the CalculiX deck wrote the first `*BOUNDARY` DOF on the keyword line, so one support was dropped since
+  #146 (#164); the assembly-sequence time limit comes from `budget.json` (`assembly_sequence_seconds`, default 60),
+  which removed an intermittent Full CI INCONCLUSIVE on slower runners (#165).
 - **Release and CI fixes:** install.sh expects 1.4.0, missing-tool FEA tests skip without OpenSCAD (#151), LE1 on
   macOS accepts a closing-in INCONCLUSIVE inside tolerance (#153), MCP test tolerates a closed stdin (#154).
 - **Security:** serde_json 1.0.154 → 1.0.157 for RUSTSEC-2026-0649 (scad-rust does not use `RawValue`).
