@@ -187,6 +187,15 @@ struct Case<'a> {
     benchmark: Option<BenchmarkTargets>,
     solver: Solver,
     thermal: Option<ThermalLoad>,
+    gap: Option<ThermalGap>,
+}
+
+pub(super) struct ThermalGap {
+    a: Selector,
+    b: Selector,
+    axis: usize,
+    min_mm: Option<f64>,
+    max_mm: Option<f64>,
 }
 
 #[derive(Clone)]
@@ -285,6 +294,44 @@ impl<'a> Case<'a> {
         } else {
             None
         };
+        let gap = case
+            .get("gap")
+            .filter(|_| thermal.is_some())
+            .map(|value| {
+                let a_value = value.get("a").ok_or("thermal gap needs selector a")?;
+                let b_value = value.get("b").ok_or("thermal gap needs selector b")?;
+                let a = Selector::parse(a_value)
+                    .map_err(|error| format!("thermal gap selector a: {error}"))?;
+                let b = Selector::parse(b_value)
+                    .map_err(|error| format!("thermal gap selector b: {error}"))?;
+                let axis = match value.get("axis").and_then(Value::as_str) {
+                    Some("x") => 0,
+                    Some("y") => 1,
+                    Some("z") => 2,
+                    _ => return Err("thermal gap axis must be x, y or z".into()),
+                };
+                let bound = |key| {
+                    value
+                        .get(key)
+                        .map(|v| {
+                            finite(v).ok_or_else(|| format!("thermal gap {key} must be finite"))
+                        })
+                        .transpose()
+                };
+                let min_mm = bound("min_mm")?;
+                let max_mm = bound("max_mm")?;
+                if min_mm.zip(max_mm).is_some_and(|(min, max)| min > max) {
+                    return Err("thermal gap min_mm exceeds max_mm".into());
+                }
+                Ok::<_, String>(ThermalGap {
+                    a,
+                    b,
+                    axis,
+                    min_mm,
+                    max_mm,
+                })
+            })
+            .transpose()?;
         let solver = match case
             .get("solver")
             .and_then(Value::as_str)
@@ -458,6 +505,7 @@ impl<'a> Case<'a> {
             benchmark,
             solver,
             thermal,
+            gap,
         })
     }
 }
@@ -804,6 +852,7 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
         }
     }
     let mut measurements = Vec::new();
+    let mut gap_measurements = Vec::new();
     for (index, &step) in case.sizes.iter().enumerate() {
         let level = index + 1;
         let mut linear = match mesh::generate(&case.stl, step, case.refinements.get(index)) {
@@ -869,6 +918,19 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
         };
         match result {
             Ok(measurement) => {
+                if let Some(gap) = &case.gap {
+                    match thermal_gap(&model.points, &measurement.displacements, gap) {
+                        Ok((initial, final_gap)) => gap_measurements.push((initial, final_gap)),
+                        Err(selector) => {
+                            lines.push(format!(
+                                "ERROR thermal gap selector {selector} matched no mesh nodes"
+                            ));
+                            return Verdict::Usage(format!(
+                                "thermal gap selector {selector} matched no mesh nodes"
+                            ));
+                        }
+                    }
+                }
                 if case.benchmark.is_some_and(|targets| {
                     !matches!(targets.stress_component, element::StressComponent::VonMises)
                 }) {
@@ -900,7 +962,94 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
             }
         }
     }
-    judge(case, &measurements, lines)
+    let base = judge(case, &measurements, lines);
+    if let Some(gap) = &case.gap {
+        return judge_thermal_gap(
+            gap,
+            &gap_measurements,
+            &measurements,
+            base,
+            case.name,
+            lines,
+        );
+    }
+    base
+}
+
+pub(super) fn thermal_gap(
+    points: &[Point],
+    displacements: &std::collections::BTreeMap<usize, Point>,
+    gap: &ThermalGap,
+) -> Result<(f64, f64), &'static str> {
+    // Mean of the selected nodes along the axis, before and after the displacement.
+    let mean = |selector: &Selector, label| {
+        let (mut count, mut initial, mut deformed) = (0usize, 0.0, 0.0);
+        for (index, point) in points.iter().enumerate() {
+            if selector.contains(*point) {
+                count += 1;
+                initial += point[gap.axis];
+                deformed +=
+                    point[gap.axis] + displacements.get(&index).map_or(0.0, |u| u[gap.axis]);
+            }
+        }
+        if count == 0 {
+            return Err(label);
+        }
+        Ok((initial / count as f64, deformed / count as f64))
+    };
+    let (a_initial, a_final) = mean(&gap.a, "a")?;
+    let (b_initial, b_final) = mean(&gap.b, "b")?;
+    Ok((b_initial - a_initial, b_final - a_final))
+}
+
+fn judge_thermal_gap(
+    gap: &ThermalGap,
+    values: &[(f64, f64)],
+    levels: &[solve::Level],
+    base: Verdict,
+    name: &str,
+    lines: &mut Vec<String>,
+) -> Verdict {
+    let Some((initial, final_gap)) = values.last().copied() else {
+        return Verdict::Degraded("thermal gap unavailable".into());
+    };
+    let displacement_changes = pair_changes(levels, level_displacement);
+    let convergence_pairs = levels
+        .iter()
+        .rev()
+        .take(3)
+        .map(|level| {
+            (
+                (level.mesh_volume / level.element_count as f64).cbrt(),
+                level.displacement,
+            )
+        })
+        .collect::<Vec<_>>();
+    let converged = displacement_changes
+        .into_iter()
+        .all(|change| change.is_finite() && change < 0.05)
+        && convergence::analyze(&convergence_pairs)
+            .is_ok_and(|result| result.status == convergence::Status::Monotone);
+    if !converged {
+        lines.push(format!("INCONCLUSIVE thermal gap {name}: initial {initial:.6} mm, final {final_gap:.6} mm; displacement mesh convergence unavailable"));
+        return if base == Verdict::Fail {
+            base
+        } else {
+            Verdict::Degraded("thermal gap convergence unavailable".into())
+        };
+    }
+    let outside = gap.min_mm.is_some_and(|min| final_gap < min)
+        || gap.max_mm.is_some_and(|max| final_gap > max);
+    lines.push(format!(
+        "{} thermal gap {name}: initial {initial:.6} mm, final {final_gap:.6} mm{}",
+        if outside { "FAIL" } else { "PASS" },
+        gap.min_mm
+            .zip(gap.max_mm)
+            .map_or(String::new(), |(min, max)| format!(
+                " (range {min}..{max} mm)"
+            ))
+    ));
+    if outside { Verdict::Fail } else { base }
 }
 
 fn missing_solver(error: &str) -> bool {
@@ -1067,6 +1216,9 @@ pub(crate) fn run_positioned(
             continue;
         }
         let case_verdict = evaluate(case, &mut lines);
+        if let Verdict::Usage(message) = case_verdict {
+            return usage(format!("case {}: {message}", case.name));
+        }
         let record = record_for(case, &case_verdict, project, declaration);
         if let Err(message) = record::push(&record, &mut records) {
             lines.push(message);
@@ -1111,6 +1263,90 @@ pub(crate) fn run_positioned(
 #[cfg(test)]
 mod verdict_tests {
     use super::*;
+
+    #[test]
+    fn thermal_gap_uses_mean_deformed_coordinates_and_rejects_empty_selectors() {
+        let selector =
+            |x| Selector::parse(&serde_json::json!({"box":[[x,0,0],[x,1,1]],"tol":0.0})).unwrap();
+        let gap = ThermalGap {
+            a: selector(9.0),
+            b: selector(11.0),
+            axis: 0,
+            min_mm: None,
+            max_mm: None,
+        };
+        let points = vec![
+            [9.0, 0.0, 0.0],
+            [9.0, 1.0, 0.0],
+            [11.0, 0.0, 0.0],
+            [11.0, 1.0, 0.0],
+        ];
+        let displacements = [
+            (0, [0.0, 0.0, 0.0]),
+            (1, [0.0, 0.0, 0.0]),
+            (2, [0.00192, 0.0, 0.0]),
+            (3, [0.00192, 0.0, 0.0]),
+        ]
+        .into_iter()
+        .collect();
+        let (initial, final_gap) = thermal_gap(&points, &displacements, &gap).unwrap();
+        assert_eq!(initial, 2.0);
+        assert!((final_gap - 2.00192).abs() < 1e-12);
+        let empty = ThermalGap {
+            a: selector(100.0),
+            ..gap
+        };
+        assert_eq!(
+            thermal_gap(&points, &displacements, &empty).unwrap_err(),
+            "a"
+        );
+    }
+
+    #[test]
+    fn thermal_gap_bounds_fail_only_with_displacement_convergence_evidence() {
+        let make_gap = |min_mm, max_mm| ThermalGap {
+            a: Selector::parse(&serde_json::json!({"plane":"x","at":9.0})).unwrap(),
+            b: Selector::parse(&serde_json::json!({"plane":"x","at":11.0})).unwrap(),
+            axis: 0,
+            min_mm,
+            max_mm,
+        };
+        let levels = levels([10.0, 9.0, 8.5], [1.01, 1.005, 1.002], [30, 90, 300]);
+        let mut lines = Vec::new();
+        assert!(matches!(
+            judge_thermal_gap(
+                &make_gap(None, Some(2.0015)),
+                &[(2.0, 2.00192); 3],
+                &levels,
+                Verdict::Pass,
+                "thermal",
+                &mut lines
+            ),
+            Verdict::Fail
+        ));
+        let mut lines = Vec::new();
+        assert!(matches!(
+            judge_thermal_gap(
+                &make_gap(Some(2.0025), None),
+                &[(2.0, 2.00192); 3],
+                &levels,
+                Verdict::Pass,
+                "thermal",
+                &mut lines
+            ),
+            Verdict::Fail
+        ));
+        let mut lines = Vec::new();
+        let no_evidence = judge_thermal_gap(
+            &make_gap(None, Some(2.0015)),
+            &[(2.0, 2.00192); 3],
+            &[],
+            Verdict::Pass,
+            "thermal",
+            &mut lines,
+        );
+        assert!(matches!(no_evidence, Verdict::Degraded(_)));
+    }
 
     #[test]
     fn thermal_load_is_orthotropic_only_when_axes_differ() {
@@ -1276,6 +1512,7 @@ mod verdict_tests {
             benchmark: None,
             solver: Solver::Internal,
             thermal: None,
+            gap: None,
         }
     }
 

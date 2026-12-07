@@ -624,6 +624,61 @@ fn cantilever_calculix_matches_toml_targets_and_internal_deflection() {
 }
 
 #[test]
+fn thermal_gap_empty_selector_is_cli_usage_error_naming_selector() {
+    let gmsh = std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
+    let ccx = std::env::var_os("CCX").unwrap_or_else(|| "ccx".into());
+    let tools_ready = Command::new(&gmsh)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+        && Command::new(&ccx).arg("-v").output().is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout).contains("Version")
+                || String::from_utf8_lossy(&o.stderr).contains("Version")
+        });
+    if !openscad_ready("thermal_gap_empty_selector_is_cli_usage_error_naming_selector")
+        || !tools_ready
+    {
+        assert_ne!(
+            std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(),
+            Ok("1"),
+            "Gmsh and CalculiX are required"
+        );
+        eprintln!("SKIP thermal gap empty selector: Gmsh or CalculiX is missing");
+        return;
+    }
+    let dir = scratch("thermal-gap-empty-selector");
+    let source = dir.join("c_shape.scad");
+    let stl = dir.join("c_shape.stl");
+    fs::write(
+        &source,
+        "difference(){ cube([20,10,10]); translate([9,2,-1]) cube([2,9,12]); }\n",
+    )
+    .unwrap();
+    let openscad = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    let rendered = Command::new(openscad)
+        .args(["-o"])
+        .arg(&stl)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        rendered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+    fs::write(dir.join("fea.json"), r#"{"cases":[{"name":"empty_gap_selector","part":"c_shape.stl","solver":"calculix","type":"thermal","t_initial_c":20,"t_final_c":30,"alpha_per_k":0.000096,"E_mpa":210000,"nu":0.3,"yield_mpa":50,"safety":1,"h_mm":[2.5,1.875,1.25],"singular_mm":0,"fixed":[{"box":[[0,0,0],[0,0,0]],"tol":1e-8,"dof":"xyz"},{"box":[[20,0,0],[20,0,0]],"tol":1e-8,"dof":"yz"},{"box":[[0,10,0],[0,10,0]],"tol":1e-8,"dof":"z"}],"loads":[],"gap":{"a":{"box":[[99,99,99],[100,100,100]],"tol":1e-6},"b":{"box":[[11,2,0],[11,10,10]],"tol":1e-6},"axis":"x"}}]}"#).unwrap();
+    let output = run_fea_with_tools(&dir, Some(&gmsh), Some(&ccx));
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(4), "{text}");
+    assert!(text.contains("selector a"), "{text}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn missing_ccx_is_exit_two_and_names_ccx() {
     // Points CCX at a path that does not exist, so it runs the same with or without ccx installed.
     if !openscad_ready("missing_ccx_is_exit_two_and_names_ccx") {

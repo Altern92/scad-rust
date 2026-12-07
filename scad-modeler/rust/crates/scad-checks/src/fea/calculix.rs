@@ -541,6 +541,106 @@ mod tests {
     }
 
     #[test]
+    fn gmsh_calculix_c_shape_slot_gap_grows_by_analytic_thermal_expansion() {
+        let gmsh = env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
+        let ccx = env::var_os("CCX").unwrap_or_else(|| "ccx".into());
+        let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+        let gmsh_ready = Command::new(&gmsh)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let ccx_ready = Command::new(&ccx).arg("-v").output().is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout).contains("Version")
+                || String::from_utf8_lossy(&o.stderr).contains("Version")
+        });
+        let openscad_ready = Command::new(&openscad)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !(gmsh_ready && ccx_ready && openscad_ready) {
+            assert_ne!(
+                env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(),
+                Ok("1"),
+                "OpenSCAD, Gmsh and CalculiX are required"
+            );
+            eprintln!("SKIP C-shape thermal gap: OpenSCAD, Gmsh or CalculiX is missing");
+            return;
+        }
+        let root = env::temp_dir().join(format!("ccx-thermal-gap-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let stl = root.join("c_shape.stl");
+        let source = root.join("c_shape.scad");
+        fs::write(
+            &source,
+            "difference(){ cube([20,10,10]); translate([9,2,-1]) cube([2,9,12]); }\n",
+        )
+        .unwrap();
+        let rendered = Command::new(openscad)
+            .args(["-o"])
+            .arg(&stl)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            rendered.status.success(),
+            "{}",
+            String::from_utf8_lossy(&rendered.stderr)
+        );
+
+        let gap = super::super::ThermalGap {
+            a: Selector::parse(&serde_json::json!({"box":[[9,2,0],[9,10,10]],"tol":1e-6})).unwrap(),
+            b: Selector::parse(&serde_json::json!({"box":[[11,2,0],[11,10,10]],"tol":1e-6}))
+                .unwrap(),
+            axis: 0,
+            min_mm: None,
+            max_mm: None,
+        };
+        for alpha in [[96e-6; 3], [96e-6, 99e-6, 74.36e-6]] {
+            let thermal = super::super::ThermalLoad {
+                initial_c: 20.0,
+                final_c: 30.0,
+                alpha,
+                tg_c: None,
+                profile: None,
+            };
+            let supports = [
+                serde_json::json!({"box":[[0,0,0],[0,0,0]],"tol":1e-8,"dof":"xyz"}),
+                serde_json::json!({"box":[[20,0,0],[20,0,0]],"tol":1e-8,"dof":"yz"}),
+                serde_json::json!({"box":[[0,10,0],[0,10,0]],"tol":1e-8,"dof":"z"}),
+            ];
+            for h in [2.5, 1.25] {
+                let mut linear = crate::fea::mesh::generate(&stl, h, None).unwrap();
+                orient_positive(&mut linear);
+                let model = QuadraticMesh::from_linear(linear, 200_000).unwrap();
+                let result = level(
+                    &model,
+                    210_000.0,
+                    0.3,
+                    &supports,
+                    &[],
+                    Some(thermal.clone()),
+                    0.0,
+                    None,
+                )
+                .unwrap();
+                let (initial, final_gap) =
+                    super::super::thermal_gap(&model.points, &result.displacements, &gap).unwrap();
+                let change = final_gap - initial;
+                let expected = 0.001920;
+                eprintln!(
+                    "alpha={alpha:?} h={h}: initial gap={initial:.9} final={final_gap:.9} change={change:.9} expected={expected:.9}"
+                );
+                assert!((initial - 2.0).abs() < 1e-6, "initial gap {initial}");
+                assert!(
+                    relative_error(change, expected) <= 1e-3,
+                    "alpha={alpha:?}, h={h}: gap change {change}, expected {expected}"
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn gmsh_free_cube_validates_isotropic_and_orthotropic_thermal_growth_on_all_axes() {
         let gmsh = env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
         let ccx = env::var_os("CCX").unwrap_or_else(|| "ccx".into());
