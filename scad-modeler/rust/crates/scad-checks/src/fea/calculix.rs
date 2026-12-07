@@ -65,7 +65,7 @@ fn write_input(
             .join(", ");
         writeln!(&mut out, "{}, {order}", i + 1).map_err(|e| e.to_string())?;
     }
-    if let Some(thermal) = thermal {
+    if let Some(thermal) = &thermal {
         use std::fmt::Write as _;
         out.push_str("*NSET, NSET=NALL, GENERATE\n1, ");
         writeln!(&mut out, "{}", mesh.points.len()).map_err(|e| e.to_string())?;
@@ -79,7 +79,7 @@ fn write_input(
     out.push_str("*MATERIAL, NAME=MAT\n*ELASTIC\n");
     use std::fmt::Write as _;
     writeln!(&mut out, "{young:.12e}, {poisson:.12e}").map_err(|e| e.to_string())?;
-    if let Some(thermal) = thermal {
+    if let Some(thermal) = &thermal {
         let zero = thermal.initial_c + 273.15;
         if thermal.alpha[0].to_bits() == thermal.alpha[1].to_bits()
             && thermal.alpha[1].to_bits() == thermal.alpha[2].to_bits()
@@ -91,6 +91,8 @@ fn write_input(
             )
             .map_err(|e| e.to_string())?;
         } else {
+            // CalculiX 2.23 manual §7.57 says: “Following line for TYPE=ORTHO: α11, α22,
+            // α33, Temperature.” This expansion card needs no *ORIENTATION entry.
             writeln!(
                 &mut out,
                 "*EXPANSION, TYPE=ORTHO, ZERO={zero:.12e}\n{:.12e}, {:.12e}, {:.12e}, {zero:.12e}",
@@ -208,7 +210,7 @@ fn write_input(
         }
     }
     out.push_str("*STEP\n*STATIC\n1., 1., 1e-8, 1.\n");
-    if let Some(thermal) = thermal {
+    if let Some(thermal) = &thermal {
         writeln!(
             &mut out,
             "*TEMPERATURE\nNALL, {:.12e}",
@@ -528,6 +530,103 @@ mod tests {
     }
 
     #[test]
+    fn gmsh_free_cube_validates_orthotropic_thermal_growth_and_axis_order() {
+        let gmsh = env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
+        let ccx = env::var_os("CCX").unwrap_or_else(|| "ccx".into());
+        let available = |exe: &std::ffi::OsStr, arg: &str| {
+            Command::new(exe)
+                .arg(arg)
+                .output()
+                .is_ok_and(|output| output.status.success())
+        };
+        if !available(&gmsh, "--version") || !available(&ccx, "-v") {
+            assert_ne!(env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(), Ok("1"));
+            eprintln!("SKIP orthotropic thermal cube: Gmsh or CalculiX is missing");
+            return;
+        }
+        let root = env::temp_dir().join(format!("ccx-ortho-cube-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let stl = root.join("cube.stl");
+        let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+        let source = root.join("cube.scad");
+        fs::write(&source, "cube([10,10,10]);\n").unwrap();
+        let rendered = Command::new(openscad)
+            .args(["-o"])
+            .arg(&stl)
+            .arg(&source)
+            .output()
+            .expect("render cube STL");
+        assert!(
+            rendered.status.success(),
+            "{}",
+            String::from_utf8_lossy(&rendered.stderr)
+        );
+
+        let alpha = [96e-6, 99e-6, 74.36e-6];
+        let thermal = super::super::ThermalLoad {
+            initial_c: 20.0,
+            final_c: 30.0,
+            alpha,
+            tg_c: None,
+            profile: None,
+        };
+        let supports = [
+            serde_json::json!({"box":[[0,0,0],[0,0,0]],"tol":1e-8,"dof":"xyz"}),
+            serde_json::json!({"box":[[10,0,0],[10,0,0]],"tol":1e-8,"dof":"yz"}),
+            serde_json::json!({"box":[[0,10,0],[0,10,0]],"tol":1e-8,"dof":"z"}),
+        ];
+        for h in [5.0, 2.5] {
+            let mut linear = crate::fea::mesh::generate(&stl, h, None).unwrap();
+            orient_positive(&mut linear);
+            let model = QuadraticMesh::from_linear(linear, 200_000).unwrap();
+            let result = level(
+                &model,
+                210_000.0,
+                0.3,
+                &supports,
+                &[],
+                Some(thermal.clone()),
+                0.0,
+                None,
+            )
+            .unwrap();
+            for axis in 0..3 {
+                let mean_displacement = |at_high: bool| {
+                    let mut sum = 0.0;
+                    let mut count = 0usize;
+                    for (node, point) in model.points.iter().enumerate() {
+                        if (point[axis] - if at_high { 10.0 } else { 0.0 }).abs() < 1e-7 {
+                            sum += result.displacements[&node][axis];
+                            count += 1;
+                        }
+                    }
+                    assert!(count > 0, "no nodes on axis {axis} face at h={h}");
+                    sum / count as f64
+                };
+                let growth = mean_displacement(true) - mean_displacement(false);
+                let expected = alpha[axis] * 10.0 * 10.0;
+                assert!(
+                    relative_error(growth, expected) <= 1e-3,
+                    "h={h}: axis {axis} growth {growth}, expected {expected}"
+                );
+                let swapped_target = alpha[2 - axis] * 100.0;
+                if alpha[axis].to_bits() != alpha[2 - axis].to_bits() {
+                    assert!(
+                        relative_error(growth, swapped_target) > 1e-3,
+                        "h={h}: swapped alpha benchmark unexpectedly accepted axis {axis}"
+                    );
+                }
+            }
+            assert!(
+                result.stress < 0.01,
+                "h={h}: free cube stress {} MPa",
+                result.stress
+            );
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn calculix_thermal_free_and_axially_fixed_bars_match_analytic_references() {
         let ccx = env::var_os("CCX").unwrap_or_else(|| "ccx".into());
         if !Command::new(&ccx).arg("-v").output().is_ok_and(|output| {
@@ -547,6 +646,7 @@ mod tests {
             final_c: 226.85,
             alpha: [1e-6; 3],
             tg_c: None,
+            profile: None,
         };
         let free_fixed = [
             serde_json::json!({"plane":"z","at":0,"tol":1e-9,"dof":"z"}),
@@ -558,7 +658,7 @@ mod tests {
             0.3,
             &free_fixed,
             &[],
-            Some(thermal),
+            Some(thermal.clone()),
             0.0,
             Some(StressProbe::Point(
                 [0.0, 0.0, 8.0],
@@ -642,6 +742,7 @@ mod tests {
             final_c: 30.0,
             alpha: [96e-6, 99e-6, 74.36e-6],
             tg_c: None,
+            profile: None,
         };
         let (deck, _, _) = write_input(&mesh, 210_000.0, 0.3, &[], &[], Some(thermal)).unwrap();
         assert!(deck.contains("*EXPANSION, TYPE=ORTHO, ZERO=2.931500000000e2\n9.600000000000e-5, 9.900000000000e-5, 7.436000000000e-5, 2.931500000000e2"));
