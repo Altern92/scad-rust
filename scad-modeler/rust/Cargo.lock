@@ -2307,6 +2307,7 @@ version = "1.4.0"
 dependencies = [
  "caseless",
  "clap",
+ "glam 0.24.2",
  "jsonschema",
  "opencascade",
  "scad-checks",

@@ -13,6 +13,7 @@ serde_json.workspace = true
 sha2.workspace = true
 caseless = "=0.2.2"
 opencascade = { version = "=0.3.0", optional = true }
+glam = { version = "0.24", optional = true }
 
 [dev-dependencies]
 jsonschema.workspace = true
@@ -20,7 +21,11 @@ scad-mesh.workspace = true
 
 [features]
 default = []
-occt = ["scad-checks/occt", "dep:opencascade"]
+occt = ["scad-checks/occt", "dep:opencascade", "dep:glam"]
+
+[[example]]
+name = "quiddity_truth"
+required-features = ["occt"]
 
 [lints]
 workspace = true
