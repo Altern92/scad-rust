@@ -301,7 +301,7 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   uncacheable. Do it together with a render-cache policy for pinned libraries (hash the resolved library files; decide
   whether calls inside library code that the model never reaches may stay cacheable). Branch
   `agent/38-incremental-skip` has a reuse-decision function and tests.
-- [ ] `[D]` **P65 Feature and Material model types** (moved from v1.1 to v1.2, then to v1.3, then to v1.4 with the materials database, then to v1.5, 2026-12-07) — add them when the first checker
+- [ ] `[D]` **P65 Feature model type** (Material part done: `MaterialId` and `Part.material`, #172) (moved from v1.1 to v1.2, then to v1.3, then to v1.4 with the materials database, then to v1.5, 2026-12-07) — add them when the first checker
   needs a feature or material ID (e.g. material-aware strength); not before. The trigger is now close: thermal cases
   look up a material profile by its string id (#164), and STEP material/density (task 82b) will need the same id.
 - [x] `[E]` **Joint contact records** (from v1.1 task 18; done in v1.3, #108) — validate's joints check is a declaration graph;
