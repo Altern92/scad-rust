@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (1.5.0)
+## 1.5.0 — 2026-12-07
 
 - **STEP export from meshes is faceted and says so:** `export-step --stl` requires `--deviation-mm`, writes the
   declared chordal deviation and CAx-IF geometric validation properties (volume, area, centroid) attached to the

@@ -291,9 +291,9 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   10 Bash, 166 s; the earlier "37 commands / 17 min" had no source), then a short
   `SKILL.md` router with a reading budget and a CI test that every command it names exists in `scad-check --help`.
 
-## 6. Carried over (v1.4.0 released 2026-12-07; open items below belong to v1.5, scope in `VISION.md`)
+## 6. Carried over (v1.5.0 released 2026-12-07; open items below belong to v1.6, scope in `VISION.md`)
 
-- [ ] `[I]` **Incremental validation step 2: skip unchanged checks** (moved from v1.2, then to v1.4, then to v1.5, 2026-12-07; the render cache part landed in v1.3, #110) — validate computes
+- [ ] `[I]` **Incremental validation step 2: skip unchanged checks** (moved from v1.2, then to v1.4, then to v1.5, then to v1.6, 2026-12-07; the render cache part landed in v1.3, #110) — validate computes
   every check eagerly with shared mutable state (21 call sites), so skipping needs a runner refactor. Measured value today
   is low: `examples/gear_reduction` full validate takes 4.6–4.9 s on the Mac mini, dominated by renders, and the render
   cache is off for every BOSL2 project: cache keys resolve `include <...>` only next to the including file, and even
@@ -301,7 +301,7 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   uncacheable. Do it together with a render-cache policy for pinned libraries (hash the resolved library files; decide
   whether calls inside library code that the model never reaches may stay cacheable). Branch
   `agent/38-incremental-skip` has a reuse-decision function and tests.
-- [ ] `[D]` **P65 Feature model type** (Material part done: `MaterialId` and `Part.material`, #172) (moved from v1.1 to v1.2, then to v1.3, then to v1.4 with the materials database, then to v1.5, 2026-12-07) — add them when the first checker
+- [ ] `[D]` **P65 Feature model type** (Material part done: `MaterialId` and `Part.material`, #172) (moved from v1.1 to v1.2, then to v1.3, then to v1.4 with the materials database, then to v1.5, then to v1.6, 2026-12-07) — add them when the first checker
   needs a feature or material ID (e.g. material-aware strength); not before. The trigger is now close: thermal cases
   look up a material profile by its string id (#164), and STEP material/density (task 82b) will need the same id.
 - [x] `[E]` **Joint contact records** (from v1.1 task 18; done in v1.3, #108) — validate's joints check is a declaration graph;
