@@ -245,6 +245,26 @@ fn load_step_solids(source: &str) -> Result<(bool, Vec<ImportedSolid>), String> 
         .ok_or_else(|| "STEP has no DATA section".to_owned())?;
     let units_are_mm = length_units_are_millimetres(data);
     let table = Table::from_data_section(data);
+    // AP214 assembly instances name both the relating and related product
+    // definitions. Do not silently drop an occurrence whose product is absent.
+    let entity_ids = data
+        .entities
+        .iter()
+        .map(entity_id)
+        .collect::<std::collections::HashSet<_>>();
+    for entity in &data.entities {
+        for record in entity_records(entity) {
+            if record.name == "NEXT_ASSEMBLY_USAGE_OCCURRENCE" {
+                let refs = referenced_entities(&record.parameter);
+                if refs.len() < 2 || refs.iter().any(|id| !entity_ids.contains(id)) {
+                    return Err(format!(
+                        "STEP assembly occurrence #{} references a missing product definition",
+                        entity_id(entity)
+                    ));
+                }
+            }
+        }
+    }
 
     // A STEP file may contain unused shell/solid entities. Follow only the
     // solid roots listed by the authoritative B-rep shape representation.
@@ -1641,6 +1661,21 @@ mod tests {
         let _ = fs::remove_file(translated);
         let _ = fs::remove_file(rotated);
         Ok(())
+    }
+
+    #[test]
+    fn assembly_occurrence_with_missing_product_definition_is_rejected() {
+        let fixture = include_str!("../tests/fixtures/step/analytic-compound.step");
+        let broken = fixture.replace(
+            "#493 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#5,#380,$);",
+            "#493 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#5,#999999,$);",
+        );
+        assert_ne!(broken, fixture, "fixture occurrence anchor must exist");
+        let error = match load_step_solids(&broken) {
+            Err(error) => error,
+            Ok(_) => panic!("missing product must not disappear"),
+        };
+        assert!(error.contains("missing product definition"), "{error}");
     }
 
     #[test]
