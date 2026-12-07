@@ -232,7 +232,7 @@ pub fn check(path: &Path) -> Result<(Report, Outcome), String> {
     let mut messages = r.findings.clone();
     messages.extend(r.warnings.clone());
     if !r.findings.is_empty() {
-        return Ok((r.clone(), Outcome::new(Verdict::Fail, r.findings.clone())));
+        return Ok((r.clone(), Outcome::new(Verdict::Fail, messages)));
     }
     if r.semantic_entities == 0 {
         return Ok((
@@ -268,6 +268,9 @@ fn entity_kinds(body: &str) -> Vec<String> {
         "DATUM_REFERENCE_ELEMENT",
         "DATUM_TARGET",
         "DATUM_TARGET_FEATURE",
+        "PLACED_DATUM_TARGET_FEATURE",
+        "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
+        "DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE",
         "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION",
     ]);
     let up = body.to_ascii_uppercase();
@@ -483,7 +486,13 @@ fn semantic_rules(p: &Part21, out: &mut Report) {
                             e.kinds.iter().any(|k| {
                                 matches!(
                                     k.as_str(),
-                                    "DATUM_FEATURE" | "DATUM_TARGET" | "DATUM_TARGET_FEATURE"
+                                    // AP242 subtypes count too (NIST ctc_02/05, ftc_06, stc_07 use them).
+                                    "DATUM_FEATURE"
+                                        | "DATUM_TARGET"
+                                        | "DATUM_TARGET_FEATURE"
+                                        | "PLACED_DATUM_TARGET_FEATURE"
+                                        | "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE"
+                                        | "DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE"
                                 )
                             })
                         })
@@ -853,5 +862,63 @@ mod tests {
         let bad = "#1=DIMENSIONAL_SIZE(#9,'diameter');#2=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#1,#3);#3=SHAPE_DIMENSION_REPRESENTATION('',(#4,#5,#6),#9);#4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(5.),#9,'nominal value');#5=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(4.),#9,'upper limit');#6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(3.),#9,'lower limit');";
         let fixed = "#1=DIMENSIONAL_SIZE(#9,'diameter');#2=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#1,#3);#3=SHAPE_DIMENSION_REPRESENTATION('',(#4,#5,#6),#9);#4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(5.),#9,'nominal value');#5=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(6.),#9,'upper limit');#6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(4.),#9,'lower limit');";
         assert_rule_pair(bad, fixed, "R14");
+    }
+    #[test]
+    fn nist_oracle_counts_when_directory_is_configured() {
+        let Ok(dir) = std::env::var("SCAD_NIST_PMI_DIR") else {
+            println!("SKIP: SCAD_NIST_PMI_DIR is not set");
+            return;
+        };
+        let root = std::path::Path::new(&dir);
+        let oracle = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../scad-check/tests/fixtures/pmi/nist_grep_oracle_counts.csv");
+        let csv = std::fs::read_to_string(oracle).unwrap();
+        let mut rows = csv.lines();
+        let headers: Vec<_> = rows.next().unwrap().split(',').collect();
+        let mut differences = Vec::new();
+        for row in rows {
+            let fields: Vec<_> = row.split(',').collect();
+            let name = fields[0];
+            let parsed = read(&root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let report = parsed.report();
+            // NIST models are published as conforming: no semantic rule may fire on them.
+            differences.extend(
+                report
+                    .findings
+                    .iter()
+                    .filter(|f| f.starts_with('R'))
+                    .map(|f| format!("{name}: {f}")),
+            );
+            for (index, (col, expected)) in headers
+                .iter()
+                .skip(1)
+                .zip(fields.iter().skip(1))
+                .enumerate()
+            {
+                let want = expected.parse::<usize>().unwrap();
+                let got = if index < 15 {
+                    report
+                        .tolerances
+                        .iter()
+                        .filter(|t| format!("{}_TOLERANCE", t.kind) == format!("{col}_TOLERANCE"))
+                        .count()
+                } else {
+                    let kind = if *col == "DATUM" { "DATUM" } else { col };
+                    parsed
+                        .entities
+                        .values()
+                        .filter(|e| e.kinds.iter().any(|k| k == kind))
+                        .count()
+                };
+                if got != want {
+                    differences.push(format!("{name} {col}: parser {got}, oracle {want}"));
+                }
+            }
+        }
+        assert!(
+            differences.is_empty(),
+            "checked NIST oracle differences:\n{}",
+            differences.join("\n")
+        );
     }
 }
