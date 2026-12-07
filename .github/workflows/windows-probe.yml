@@ -1,12 +1,12 @@
 # v1.6 Windows support, step 1: build and run the test suite on Windows and count failures.
-# Runs only on agent/windows-probe* branches; not a release gate.
+# Runs only on PRs from agent/windows-probe* branches (draft, never merged); not a release gate.
 name: windows-probe
 on:
-  push:
-    branches: ["agent/windows-probe*"]
+  pull_request:
   workflow_dispatch:
 jobs:
   windows:
+    if: startsWith(github.head_ref, 'agent/windows-probe')
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
