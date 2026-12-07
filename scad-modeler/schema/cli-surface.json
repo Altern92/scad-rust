@@ -582,6 +582,18 @@
         "usage": 4
       }
     },
+    "pmi": {
+      "flags": {
+        "json": false,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
     "import-step": {
       "flags": {
         "step": true,
