@@ -168,6 +168,67 @@ pub fn geometric_validation_properties(text: &str) -> Result<Vec<Gvp>, String> {
     Ok(properties)
 }
 
+/// Return the declared chordal deviation for an exported faceted mesh, if present.
+pub fn faceted_deviation_mm(text: &str) -> Option<f64> {
+    let exchange = ruststep::parser::parse(text).ok()?;
+    let entities = &exchange.data.first()?.entities;
+    for relation in entities {
+        let Some(record) = entity_records(relation)
+            .into_iter()
+            .find(|r| r.name == "PROPERTY_DEFINITION_REPRESENTATION")
+        else {
+            continue;
+        };
+        let refs = referenced_entities(&record.parameter);
+        let Some(property_id) = refs.first() else {
+            continue;
+        };
+        let Some(property) = entities
+            .iter()
+            .find(|entity| entity_id(entity) == *property_id)
+        else {
+            continue;
+        };
+        if !entity_records(property).iter().any(|r| {
+            r.name == "PROPERTY_DEFINITION"
+                && string_parameter(&r.parameter, 0).as_deref() == Some("faceted approximation")
+        }) {
+            continue;
+        }
+        let Some(representation_id) = refs.get(1) else {
+            continue;
+        };
+        let Some(rep) = entities
+            .iter()
+            .find(|entity| entity_id(entity) == *representation_id)
+        else {
+            continue;
+        };
+        let Some(repr) = entity_records(rep)
+            .into_iter()
+            .find(|r| r.name == "REPRESENTATION")
+        else {
+            continue;
+        };
+        let Some(item_id) = referenced_entities(&repr.parameter).first().copied() else {
+            continue;
+        };
+        let Some(item) = entities.iter().find(|entity| entity_id(entity) == item_id) else {
+            continue;
+        };
+        let Some(item_record) = entity_records(item).into_iter().next() else {
+            continue;
+        };
+        let mut numbers = Vec::new();
+        collect_numbers(&item_record.parameter, &mut numbers);
+        return numbers
+            .first()
+            .copied()
+            .filter(|v| v.is_finite() && *v > 0.0);
+    }
+    None
+}
+
 fn collect_numbers(parameter: &ruststep::ast::Parameter, numbers: &mut Vec<f64>) {
     match parameter {
         ruststep::ast::Parameter::Real(value) => numbers.push(*value),
@@ -1671,6 +1732,14 @@ fn write_solid_step(path: &Path, solid: &Solid) -> io::Result<()> {
 }
 
 fn write_solids_step(path: &Path, solids: &[Solid]) -> io::Result<()> {
+    write_solids_step_with_mesh_properties(path, solids, None)
+}
+
+fn write_solids_step_with_mesh_properties(
+    path: &Path,
+    solids: &[Solid],
+    mesh_properties: Option<(Metrics, f64)>,
+) -> io::Result<()> {
     if solids.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1688,7 +1757,7 @@ fn write_solids_step(path: &Path, solids: &[Solid]) -> io::Result<()> {
     for solid in &compressed {
         models.push_solid(solid);
     }
-    let step = CompleteStepDisplay::new(
+    let mut step = CompleteStepDisplay::new(
         models,
         StepHeaderDescriptor {
             file_name: path
@@ -1701,6 +1770,9 @@ fn write_solids_step(path: &Path, solids: &[Solid]) -> io::Result<()> {
         },
     )
     .to_string();
+    if let Some((metrics, deviation)) = mesh_properties {
+        append_mesh_properties(&mut step, metrics, deviation)?;
+    }
     ruststep::parser::parse(&step).map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1730,7 +1802,13 @@ pub fn export_box_step(path: &Path, size_mm: [f64; 3]) -> io::Result<()> {
 
 /// Convert each closed, consistently oriented planar-faceted STL component
 /// into a Truck solid and export all disjoint components as a STEP compound.
-pub fn export_stl_step(input: &Path, output: &Path) -> io::Result<()> {
+pub fn export_stl_step(input: &Path, output: &Path, deviation_mm: f64) -> io::Result<()> {
+    if !deviation_mm.is_finite() || deviation_mm <= 0.0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "deviation must be finite and greater than zero",
+        ));
+    }
     let mesh = scad_mesh::load(input)?;
     let topology = mesh.topology();
     let components = mesh.split();
@@ -1754,7 +1832,56 @@ pub fn export_stl_step(input: &Path, output: &Path) -> io::Result<()> {
         .iter()
         .map(mesh_to_solid)
         .collect::<io::Result<Vec<_>>>()?;
-    write_solids_step(output, &solids)
+    write_solids_step_with_mesh_properties(output, &solids, Some((mesh.metrics(), deviation_mm)))
+}
+
+fn append_mesh_properties(step: &mut String, metrics: Metrics, deviation: f64) -> io::Result<()> {
+    let center = metrics.center_mass.ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "mesh centroid is unavailable")
+    })?;
+    let end = step.rfind("ENDSEC;").ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Truck STEP DATA section is missing",
+        )
+    })?;
+    let max_id = step
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix('#'))
+        .filter_map(|line| line.split('=').next())
+        .map(str::trim)
+        .filter_map(|id| id.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    let n = max_id + 1;
+    let defs = format!(
+        "#{0}=PROPERTY_DEFINITION('geometric validation property','volume',#1);\n#{1}=PROPERTY_DEFINITION_REPRESENTATION(#{0},#{2});\n#{2}=REPRESENTATION('volume',(#{3}),#1);\n#{3}=MEASURE_REPRESENTATION_ITEM('volume',VOLUME_MEASURE({4:.12}));\n#{5}=PROPERTY_DEFINITION('geometric validation property','surface area',#1);\n#{6}=PROPERTY_DEFINITION_REPRESENTATION(#{5},#{7});\n#{7}=REPRESENTATION('surface area',(#{8}),#1);\n#{8}=MEASURE_REPRESENTATION_ITEM('area',AREA_MEASURE({9:.12}));\n#{10}=PROPERTY_DEFINITION('geometric validation property','centroid',#1);\n#{11}=PROPERTY_DEFINITION_REPRESENTATION(#{10},#{12});\n#{12}=REPRESENTATION('centroid',(#{13}),#1);\n#{13}=CARTESIAN_POINT('',({14:.12},{15:.12},{16:.12}));\n#{17}=PROPERTY_DEFINITION('faceted approximation','declared chordal deviation of the source mesh',#1);\n#{18}=PROPERTY_DEFINITION_REPRESENTATION(#{17},#{19});\n#{19}=REPRESENTATION('declared chordal deviation', (#{20}),#1);\n#{20}=MEASURE_REPRESENTATION_ITEM('deviation',LENGTH_MEASURE({22:.12}));\n#{21}=DESCRIPTIVE_REPRESENTATION_ITEM('faceted label','faceted from mesh; not exact');\n",
+        n,
+        n + 1,
+        n + 2,
+        n + 3,
+        metrics.volume,
+        n + 4,
+        n + 5,
+        n + 6,
+        n + 7,
+        metrics.area,
+        n + 8,
+        n + 9,
+        n + 10,
+        n + 11,
+        center[0],
+        center[1],
+        center[2],
+        n + 12,
+        n + 13,
+        n + 14,
+        n + 15,
+        n + 16,
+        deviation
+    );
+    step.insert_str(end, &defs);
+    Ok(())
 }
 
 fn mesh_to_solid(mesh: &scad_mesh::Mesh) -> io::Result<Solid> {
@@ -1986,7 +2113,7 @@ mod tests {
         import_step_stl(&source, &stl)?;
         let stl_mesh = scad_mesh::load(&stl)?;
         assert_eq!(stl_mesh.topology().body_count, 2);
-        export_stl_step(&stl, &roundtrip)?;
+        export_stl_step(&stl, &roundtrip, 0.01)?;
         let (roundtrip_solids, _, roundtrip_proven, _, _proof_details) =
             inspect_step(&roundtrip).map_err(|error| io::Error::other(error.to_string()))?;
         assert_eq!(roundtrip_solids, 2);
@@ -2057,7 +2184,7 @@ mod tests {
         let rotated_bounds = rotated_metrics.bounds.expect("rotated fixture has bounds");
         assert!((rotated_bounds[0][0] + 8.0).abs() < 1.0e-6);
         assert_eq!(run(&rotated, &stl).verdict, Verdict::Fail);
-        export_stl_step(&stl, &roundtrip)?;
+        export_stl_step(&stl, &roundtrip, 0.01)?;
         let (roundtrip_solids, _, roundtrip_proven, _, roundtrip_details) =
             inspect_step(&roundtrip).map_err(|error| io::Error::other(error.to_string()))?;
         assert_eq!(roundtrip_solids, 2);
@@ -2111,7 +2238,7 @@ mod tests {
         // STL stores coordinates as float32, so round-tripping an analytic
         // cylinder incurs a small, expected quantization error.
         assert!((imported_mesh.metrics().volume - metrics.volume).abs() < 1.0e-3);
-        export_stl_step(&stl, &roundtrip)?;
+        export_stl_step(&stl, &roundtrip, 0.01)?;
         let (_, _, roundtrip_proven, roundtrip_metrics, _) =
             inspect_step(&roundtrip).map_err(|error| io::Error::other(error.to_string()))?;
         assert!(roundtrip_proven);

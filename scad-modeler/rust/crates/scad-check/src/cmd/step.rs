@@ -42,6 +42,14 @@ impl ImportStep {
             Ok(()) => match step::check_geometric_validation_properties(&input) {
                 Ok(mut lines) => {
                     lines.insert(0, format!("STL {}", output.display()));
+                    if let Ok(source) = std::fs::read_to_string(&input)
+                        && let Some(deviation) = step::faceted_deviation_mm(&source)
+                    {
+                        lines.insert(
+                            1,
+                            format!("NOTE faceted export, declared deviation {} mm", deviation),
+                        );
+                    }
                     Outcome::new(scad_core::Verdict::Pass, lines)
                 }
                 Err(error) if error.starts_with("FAIL gvp ") => {
@@ -127,8 +135,15 @@ impl ImportStep {
 pub(crate) struct ExportStep {
     #[arg(long)]
     output: PathBuf,
-    #[arg(long, conflicts_with = "box_mm", required_unless_present = "box_mm")]
+    #[arg(
+        long,
+        conflicts_with = "box_mm",
+        required_unless_present = "box_mm",
+        requires = "deviation_mm"
+    )]
     stl: Option<PathBuf>,
+    #[arg(long, requires = "stl", conflicts_with = "box_mm", value_parser = positive_arg)]
+    deviation_mm: Option<f64>,
     #[arg(
         long,
         value_delimiter = ',',
@@ -144,10 +159,18 @@ impl ExportStep {
         let Self {
             output,
             stl,
+            deviation_mm,
             box_mm,
         } = self;
         let result = match stl {
-            Some(input) => step::export_stl_step(&input, &output),
+            Some(input) => deviation_mm.map_or_else(
+                || {
+                    Err(std::io::Error::other(
+                        "--deviation-mm is required with --stl",
+                    ))
+                },
+                |deviation| step::export_stl_step(&input, &output, deviation),
+            ),
             None => <[f64; 3]>::try_from(box_mm)
                 .map_err(|_| std::io::Error::other("--box-mm needs x,y,z dimensions"))
                 .and_then(|size| step::export_box_step(&output, size)),
