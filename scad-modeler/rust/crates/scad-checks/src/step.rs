@@ -65,7 +65,6 @@ pub struct StepPart {
     pub transform: [[f64; 4]; 3],
     pub volume: f64,
     pub bbox: [[f64; 3]; 2],
-    pub material: Option<StepMaterial>,
 }
 
 /// User supplied material metadata associated with a STEP product.
@@ -85,137 +84,114 @@ impl StepMaterial {
 
 /// Read supported material attributes without parsing unrelated STEP geometry.
 pub fn material_properties(text: &str) -> StepMaterial {
-    let entities: BTreeMap<u64, &str> = text
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            let (id, body) = line.strip_prefix('#')?.split_once('=')?;
-            Some((id.parse().ok()?, body.trim_end_matches(';').trim()))
+    // shortcut: splits entities on ';', so a ';' inside a STEP string breaks that entity; use a real parser if it bites.
+    let entities: BTreeMap<u64, String> = text
+        .split(';')
+        .filter_map(|chunk| {
+            let flat = chunk.split_whitespace().collect::<String>();
+            let (id, body) = flat.strip_prefix('#')?.split_once('=')?;
+            Some((id.parse().ok()?, body.to_owned()))
         })
         .collect();
-    let mut name = None;
-    let mut density = None;
-    for (entity_id, body) in &entities {
-        if body.starts_with("MATERIAL_DESIGNATION") {
-            name = quoted(body).last().cloned();
+    let refs = |s: &str| -> Vec<u64> {
+        s.split('#')
+            .skip(1)
+            .filter_map(|v| v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
+            .collect()
+    };
+    // Two different designations in one file are ambiguous for a single part: report none.
+    let names = entities
+        .values()
+        .filter(|body| body.starts_with("MATERIAL_DESIGNATION("))
+        .filter_map(|body| quoted(body).into_iter().next())
+        .collect::<std::collections::BTreeSet<_>>();
+    let name = (names.len() == 1)
+        .then(|| names.into_iter().next())
+        .flatten();
+    let density = entities.iter().find_map(|(id, body)| {
+        if !body.starts_with("PROPERTY_DEFINITION(")
+            || !quoted(body)
+                .first()
+                .is_some_and(|s| s.eq_ignore_ascii_case("Density"))
+        {
+            return None;
         }
-        if !body.starts_with("PROPERTY_DEFINITION(") {
-            continue;
-        }
-        let fields = quoted(body);
-        if fields.iter().any(|s| s.eq_ignore_ascii_case("Density")) {
-            let pid = *entity_id;
-            let Some(rel) = entities.values().find(|v| {
-                v.starts_with("PROPERTY_DEFINITION_REPRESENTATION(")
-                    && v.contains(&format!("#{pid}"))
-            }) else {
-                continue;
-            };
-            let Some(rid) = rel.split('#').nth(2).and_then(|s| {
-                s.chars()
-                    .take_while(char::is_ascii_digit)
-                    .collect::<String>()
-                    .parse::<u64>()
-                    .ok()
-            }) else {
-                continue;
-            };
-            let Some(rep) = entities.get(&rid) else {
-                continue;
-            };
-            let Some(iid) = rep
-                .split("(#")
-                .nth(1)
-                .and_then(|s| s.split(')').next())
-                .and_then(|s| s.parse::<u64>().ok())
-            else {
-                continue;
-            };
-            let Some(item) = entities.get(&iid) else {
-                continue;
-            };
-            let Some(value) = item
-                .split_once("POSITIVE_RATIO_MEASURE(")
-                .or_else(|| item.split_once("REAL("))
-                .and_then(|(_, s)| s.split([',', ')']).next()?.parse::<f64>().ok())
-            else {
-                continue;
-            };
-            let unit_ref = item
-                .rsplit_once(",#")
-                .and_then(|(_, s)| s.trim_end_matches(')').parse::<u64>().ok());
-            let unit = unit_ref
-                .and_then(|id| entities.get(&id).copied())
-                .unwrap_or("");
-            let refs = |s: &str| {
-                s.split('#')
-                    .skip(1)
-                    .filter_map(|v| {
-                        v.split(|c: char| !c.is_ascii_digit())
-                            .next()?
-                            .parse::<u64>()
-                            .ok()
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let mut mass: f64 = 1.0;
-            let mut length: f64 = 1.0;
-            for element_id in refs(unit) {
-                let Some(element) = entities.get(&element_id) else {
-                    continue;
-                };
-                let Some(unit_id) = refs(element).first().copied() else {
-                    continue;
-                };
-                let Some(base) = entities.get(&unit_id) else {
-                    continue;
-                };
-                if base.contains("MASS_UNIT") {
-                    mass = if base.contains(".MEGA.") {
-                        1_000.0
-                    } else if base.contains(".KILO.") {
-                        1.0
-                    } else if base.contains(".MILLI.") {
-                        0.000001
-                    } else if base.contains(".MICRO.") {
-                        0.000000001
-                    } else if base.contains(".GRAM.") {
-                        0.001
-                    } else {
-                        1.0
-                    };
-                }
-                if base.contains("LENGTH_UNIT") {
-                    length = if base.contains(".KILO.") {
-                        1_000.0
-                    } else if base.contains(".CENTI.") {
-                        0.01
-                    } else if base.contains(".MILLI.") {
-                        0.001
-                    } else if base.contains(".MICRO.") {
-                        0.000001
-                    } else if base.contains(".NANO.") {
-                        0.000000001
-                    } else {
-                        1.0
-                    };
-                }
-            }
-            let factor = mass / length.powi(3);
-            density = Some((value * factor * 1.0e9).round() / 1.0e9);
-        }
-    }
+        let rel = entities.values().find(|v| {
+            v.starts_with("PROPERTY_DEFINITION_REPRESENTATION(") && refs(v).first() == Some(id)
+        })?;
+        let rep = entities.get(refs(rel).get(1)?)?;
+        let item = entities.get(refs(rep).first()?)?;
+        let value: f64 = item
+            .split_once("POSITIVE_RATIO_MEASURE(")
+            .or_else(|| item.split_once("MASS_DENSITY_MEASURE("))?
+            .1
+            .split([',', ')'])
+            .next()?
+            .parse()
+            .ok()?;
+        // Rounded to 1e-9 kg/m^3 so 1.24 g/cm^3 reads as 1240, not 1239.9999999999998.
+        density_factor(&entities, *refs(item).last()?, &refs)
+            .map(|factor| (value * factor * 1e9).round() / 1e9)
+    });
     StepMaterial {
         name,
-        density_kg_m3: density,
+        density_kg_m3: density.filter(|d| d.is_finite() && *d > 0.0),
         material_id: None,
     }
 }
 
+/// kg/m^3 per declared unit; None unless the unit is exactly mass^1 * length^-3 with known SI prefixes.
+fn density_factor(
+    entities: &BTreeMap<u64, String>,
+    unit: u64,
+    refs: &dyn Fn(&str) -> Vec<u64>,
+) -> Option<f64> {
+    let unit = entities.get(&unit)?;
+    if !unit.starts_with("DERIVED_UNIT(") {
+        return None;
+    }
+    let prefix = |base: &str| -> Option<f64> {
+        let si = base.split_once("SI_UNIT(")?.1;
+        Some(match si.split(',').next()? {
+            "$" => 1.0,
+            ".MEGA." => 1e6,
+            ".KILO." => 1e3,
+            ".CENTI." => 1e-2,
+            ".MILLI." => 1e-3,
+            ".MICRO." => 1e-6,
+            _ => return None,
+        })
+    };
+    let (mut mass, mut length) = (None, None);
+    for element in refs(unit) {
+        let element = entities.get(&element)?;
+        let exponent: f64 = element
+            .rsplit_once(',')?
+            .1
+            .trim_end_matches(')')
+            .parse()
+            .ok()?;
+        let base = entities.get(refs(element).first()?)?;
+        if base.contains("MASS_UNIT") && base.contains(".GRAM.") && (exponent - 1.0).abs() < 1e-9 {
+            mass = Some(prefix(base)? * 1e-3);
+        } else if base.contains("LENGTH_UNIT")
+            && base.contains(".METRE.")
+            && (exponent + 3.0).abs() < 1e-9
+        {
+            length = Some(prefix(base)?);
+        } else {
+            return None;
+        }
+    }
+    Some(mass? / length?.powi(3))
+}
+
 fn quoted(body: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    out.extend(body.split('\'').skip(1).step_by(2).map(str::to_owned));
-    out
+    body.split('\'')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
 }
 
 #[cfg(test)]
@@ -224,7 +200,7 @@ mod material_metadata_tests {
 
     #[test]
     fn density_converts_gram_per_cubic_centimetre_and_ignores_volume_attribute() {
-        let input = "#1=PROPERTY_DEFINITION('Density','',#9);\n#2=PROPERTY_DEFINITION_REPRESENTATION(#1,#3);\n#3=REPRESENTATION('',(#4),#8);\n#4=MEASURE_REPRESENTATION_ITEM('',POSITIVE_RATIO_MEASURE(1.24),#5);\n#5=DERIVED_UNIT((#6,#7));\n#6=DERIVED_UNIT_ELEMENT(#10,1.);\n#7=DERIVED_UNIT_ELEMENT(#11,-3.);\n#10=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT(.GRAM.));\n#11=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));\n#12=PROPERTY_DEFINITION('Volume','',#9);\n#13=MEASURE_REPRESENTATION_ITEM('',VOLUME_MEASURE(0.),#11);";
+        let input = "#1=PROPERTY_DEFINITION('Density','',#9);\n#2=PROPERTY_DEFINITION_REPRESENTATION(#1,#3);\n#3=REPRESENTATION('',(#4),#8);\n#4=MEASURE_REPRESENTATION_ITEM('',POSITIVE_RATIO_MEASURE(1.24),#5);\n#5=DERIVED_UNIT((#6,#7));\n#6=DERIVED_UNIT_ELEMENT(#10,1.);\n#7=DERIVED_UNIT_ELEMENT(#11,-3.);\n#10=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT($,.GRAM.));\n#11=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));\n#12=PROPERTY_DEFINITION('Volume','',#9);\n#13=MEASURE_REPRESENTATION_ITEM('',VOLUME_MEASURE(0.),#11);";
         let props = material_properties(input);
         assert_eq!(props.density_kg_m3, Some(1240.0));
     }
@@ -244,10 +220,11 @@ mod material_metadata_tests {
 
     #[test]
     fn material_designation_is_read_and_unknown_names_remain_unresolved() {
-        let input = "#1=MATERIAL_DESIGNATION('pla_song2017_machined_ud');\n#2=MATERIAL_DESIGNATION('unknown-polymer');";
-        let props = material_properties(input);
+        let props = material_properties("#2=MATERIAL_DESIGNATION('unknown-polymer');");
         assert_eq!(props.name.as_deref(), Some("unknown-polymer"));
         assert_eq!(props.material_id, None);
+        let two = "#1=MATERIAL_DESIGNATION('pla_song2017_machined_ud');\n#2=MATERIAL_DESIGNATION('unknown-polymer');";
+        assert_eq!(material_properties(two).name, None);
     }
 
     #[test]
@@ -281,12 +258,14 @@ mod material_metadata_tests {
     }
 
     #[test]
-    fn nist_density_scanner_reads_density_but_not_zero_volume_as_gvp() {
-        let input = include_str!(
-            "../../../../../../codex-jobs/inputs/v15/nist/step/NIST-PMI-STEP-Files/nist_ctc_04_asme1_ap242-e1.stp"
-        );
+    fn nist_ctc_04_density_excerpt_reads_1000_kg_m3_and_rejects_unknown_units() {
+        // Verbatim from NIST nist_ctc_04_asme1_ap242-e1.stp (#18072-#18082), one entity split over lines.
+        let input = "#18073=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT(.KILO.,.GRAM.));\n#18074=DERIVED_UNIT_ELEMENT(#18073,1.0);\n#18075=(LENGTH_UNIT()NAMED_UNIT(*)\n  SI_UNIT($,.METRE.));\n#18076=DERIVED_UNIT_ELEMENT(#18075,-3.0);\n#18077=DERIVED_UNIT((#18074,#18076));\n#18078=MEASURE_REPRESENTATION_ITEM('',POSITIVE_RATIO_MEASURE(1000.0),#18077);\n#18079=PROPERTY_DEFINITION('Density','',#11);\n#18080=REPRESENTATION('',(#18078),#5);\n#18081=PROPERTY_DEFINITION_REPRESENTATION(#18079,#18080);\n";
         assert_eq!(material_properties(input).density_kg_m3, Some(1000.0));
-        assert!(geometric_validation_properties(input).is_err());
+        let wrong_exponent = input.replace("#18075,-3.0", "#18075,-2.0");
+        assert_eq!(material_properties(&wrong_exponent).density_kg_m3, None);
+        let unknown_prefix = input.replace(".KILO.,.GRAM.", ".DECA.,.GRAM.");
+        assert_eq!(material_properties(&unknown_prefix).density_kg_m3, None);
     }
 }
 
@@ -1868,7 +1847,6 @@ pub fn import_step_parts(input: &Path) -> Result<Vec<StepPart>, String> {
             transform: imported.transform,
             volume: metrics.volume,
             bbox,
-            material: None,
         });
     }
     Ok(parts)

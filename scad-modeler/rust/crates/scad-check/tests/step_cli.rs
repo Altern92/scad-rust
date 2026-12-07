@@ -747,16 +747,16 @@ fn import_step_json_includes_density_and_resolves_only_known_material_ids()
     for (name, density, expected_id) in [
         (
             "pla_song2017_machined_ud",
-            "1240.0",
+            "0.00124",
             Some("pla_song2017_machined_ud"),
         ),
-        ("unknown-polymer", "1240.0", None),
+        ("unknown-polymer", "0.00124", None),
     ] {
         let input = scratch.0.join(format!("{name}.step"));
         let output = scratch.0.join(format!("{name}.stl"));
         let decorated = fixture.replace(
             "ENDSEC;\nEND-ISO-10303-21;",
-            &format!("#990001=PROPERTY_DEFINITION('Density','',#1);\n#990002=PROPERTY_DEFINITION_REPRESENTATION(#990001,#990003);\n#990003=REPRESENTATION('',(#990004),#1);\n#990004=MEASURE_REPRESENTATION_ITEM('',POSITIVE_RATIO_MEASURE({density}));\n#990012=MATERIAL_DESIGNATION('{name}');\nENDSEC;\nEND-ISO-10303-21;"),
+            &format!("#990001=PROPERTY_DEFINITION('Density','',#1);\n#990002=PROPERTY_DEFINITION_REPRESENTATION(#990001,#990003);\n#990003=REPRESENTATION('',(#990004),#1);\n#990004=MEASURE_REPRESENTATION_ITEM('',POSITIVE_RATIO_MEASURE({density}),#990005);\n#990005=DERIVED_UNIT((#990006,#990007));\n#990006=DERIVED_UNIT_ELEMENT(#990008,1.0);\n#990007=DERIVED_UNIT_ELEMENT(#990009,-3.0);\n#990008=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT($,.GRAM.));\n#990009=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n#990012=MATERIAL_DESIGNATION('{name}');\nENDSEC;\nEND-ISO-10303-21;"),
         );
         fs::write(&input, decorated)?;
         let imported = Command::new(env!("CARGO_BIN_EXE_scad-check"))
