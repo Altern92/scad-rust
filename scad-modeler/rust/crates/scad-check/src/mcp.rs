@@ -6,6 +6,7 @@
 use serde_json::{Map, Value, json};
 use std::ffi::OsString;
 use std::io::{BufRead, Read, Write};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -421,6 +422,7 @@ fn captured(path: &Path) -> Vec<Value> {
 }
 
 /// SIGKILL the whole process group (scad-check and every OpenSCAD it started), without unsafe.
+#[cfg(unix)]
 fn kill_group(pgid: u32) {
     let kill = ["/bin/kill", "/usr/bin/kill"]
         .into_iter()
@@ -458,7 +460,8 @@ fn spawn(subcommand: &'static str, argv: Vec<OsString>, root: &Path, tmp: &Path)
         let stdout = std::fs::File::create(tmp.join("stdout"))?;
         let stderr = std::fs::File::create(tmp.join("stderr"))?;
         eprintln!("scad-check mcp: spawn {subcommand}");
-        Command::new(std::env::current_exe()?)
+        let mut command = Command::new(std::env::current_exe()?);
+        command
             .arg(subcommand)
             .args(&argv)
             .arg("--result-json")
@@ -469,9 +472,10 @@ fn spawn(subcommand: &'static str, argv: Vec<OsString>, root: &Path, tmp: &Path)
             .env("SCAD_RECEIPT_KEY", tmp.join("receipt.key"))
             .stdin(Stdio::null())
             .stdout(stdout)
-            .stderr(stderr)
-            .process_group(0)
-            .spawn()
+            .stderr(stderr);
+        #[cfg(unix)]
+        command.process_group(0);
+        command.spawn()
     })();
     let mut child = match started {
         Ok(child) => child,
@@ -485,7 +489,11 @@ fn spawn(subcommand: &'static str, argv: Vec<OsString>, root: &Path, tmp: &Path)
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if clock.elapsed() >= limit => {
+                #[cfg(unix)]
                 kill_group(child.id());
+                // shortcut: off Unix only the direct child is killed, not its OpenSCAD grandchild; use a Job Object when Windows MCP matters.
+                #[cfg(not(unix))]
+                let _ = child.kill();
                 let _ = child.wait();
                 break None;
             }

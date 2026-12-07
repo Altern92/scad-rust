@@ -1,6 +1,8 @@
 //! `scad-check mcp` over stdio (NEXT.md [G] MCP interface): handshake, tool list and the
 //! JSON-RPC error paths. stdout must carry only JSON-RPC lines.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+// Stubs are shell scripts and the timeout test kills a Unix process group (NEXT.md Windows step 2).
+#![cfg(unix)]
 
 use serde_json::{Value, json};
 use std::io::Write;
