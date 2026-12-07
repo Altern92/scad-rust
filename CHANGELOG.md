@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased (1.5.0)
+
+- **STEP export from meshes is faceted and says so:** `export-step --stl` requires `--deviation-mm`, writes the
+  declared chordal deviation and CAx-IF geometric validation properties (volume, area, centroid) attached to the
+  product shape with mm-based units; `import-step` re-checks them (#169).
+- **STEP material and density:** `import-step --json` reports the MATERIAL_DESIGNATION name, density in kg/m^3 (only
+  for a mass^1·length^-3 unit with known SI prefixes) and the `materials.toml` id when the name matches; `MaterialId`
+  and `Part.material` in `scad_core::model` (#172).
+- **STEP units and GVP:** the length unit comes from the geometric contexts, so a metre unit used only in a property
+  no longer marks a mm file as non-mm; inch/metre GVP are scaled to mm; one product with several solids is checked as
+  a whole (#173). GVP are read with an entity scanner, so NIST AP242 files that ruststep cannot parse are checked
+  through OCCT; NIST ctc_01 volume, area and centroid PASS (#175).
+- **Orthotropic thermal expansion** works: CalculiX needs an orthotropic `*ELASTIC` card next to
+  `*EXPANSION,TYPE=ORTHO`; the free cube now matches alpha_i·L·dT on every axis to 1e-13 and the INCONCLUSIVE gate is
+  gone (#170).
+- **Fixes:** an unproven STEP import never turns a GVP mismatch into FAIL (#174).
+
 ## 1.4.0 — 2026-12-07
 
 Physics with evidence: FEA verdicts come with mesh-convergence proof and pass published benchmarks before they count.
