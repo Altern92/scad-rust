@@ -51,7 +51,12 @@ fn session(root: &Path, requests: &[String], env: &[(&str, &Path)]) -> Session {
     {
         let mut stdin = child.stdin.take().unwrap();
         for request in requests {
-            writeln!(stdin, "{request}").unwrap();
+            // A server that refuses its arguments may exit before reading stdin; the exit code and
+            // stdout below are what the tests judge, so a closed pipe here is not a failure.
+            if let Err(error) = writeln!(stdin, "{request}") {
+                assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+                break;
+            }
         }
     }
     let output = child.wait_with_output().unwrap();
