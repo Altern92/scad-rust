@@ -1,0 +1,4 @@
+# Checkout with LF everywhere: tests and include_str! data compare exact bytes (Windows step 2).
+* text=auto eol=lf
+# Verbatim third-party NIST files: keep their bytes.
+scad-modeler/rust/crates/scad-check/tests/fixtures/pmi/nist_* -text
