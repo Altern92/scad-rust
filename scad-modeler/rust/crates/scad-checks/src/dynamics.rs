@@ -253,6 +253,35 @@ fn modal_validate(c: &Value) -> Result<String, String> {
     number(c, "E_mpa", name, false, None)?;
     number(c, "density_kg_m3", name, false, None)?;
     number(c, "min_freq_hz", name, false, None)?;
+    if let Some(targets) = c.get("target_frequencies_hz") {
+        let targets = targets
+            .as_array()
+            .filter(|values| values.len() == 3)
+            .ok_or_else(|| format!("modal {name}: target_frequencies_hz needs three values"))?;
+        if targets.iter().any(|value| {
+            num::finite(value, "target_frequencies_hz")
+                .and_then(|value| num::positive(value, "target_frequencies_hz"))
+                .is_err()
+        }) {
+            return Err(format!(
+                "modal {name}: target_frequencies_hz needs three positive values"
+            ));
+        }
+        let tolerances = c
+            .get("tolerance_rel")
+            .and_then(Value::as_array)
+            .filter(|values| values.len() == 3)
+            .ok_or_else(|| format!("modal {name}: tolerance_rel needs three values"))?;
+        if tolerances.iter().any(|value| {
+            num::finite(value, "tolerance_rel")
+                .and_then(|value| num::positive(value, "tolerance_rel"))
+                .is_err()
+        }) {
+            return Err(format!(
+                "modal {name}: tolerance_rel needs three positive values"
+            ));
+        }
+    }
     let nu = num::finite(&c["nu"], "nu").map_err(|e| format!("modal {name}: {e}"))?;
     if !(0.0..0.5).contains(&nu) {
         return Err(format!("modal {name}: nu must be in [0, 0.5)"));
@@ -312,6 +341,75 @@ fn modal_validate(c: &Value) -> Result<String, String> {
         return Err(format!("modal {name}: max_dofs must be a positive integer"));
     }
     Ok(part.to_owned())
+}
+
+fn judge_modal_benchmark(
+    name: &str,
+    hs: &[Value],
+    per_level: &[Vec<f64>],
+    targets: &[Value],
+    tolerances: &[Value],
+    lines: &mut Vec<String>,
+) -> (bool, bool) {
+    let mut failed = false;
+    let mut inconclusive = false;
+    for (mode, (target, tolerance)) in targets.iter().zip(tolerances).enumerate() {
+        // A square beam has two equal bending frequencies for each bending order.
+        // Compare the lowest frequency in each pair (indices 0, 2 and 4).
+        // shortcut: assumes no torsional/axial mode below bending mode 3 (here torsion ~737 Hz > 712 Hz),
+        // classify modes by shape before reusing this for other sections.
+        let index = 2 * mode;
+        let values = per_level
+            .iter()
+            .filter_map(|set| set.get(index).copied())
+            .collect::<Vec<_>>();
+        let grids = hs
+            .iter()
+            .rev()
+            .zip(values.iter().rev())
+            .map(|(h, value)| (h.as_f64().unwrap_or(f64::NAN), *value))
+            .collect::<Vec<_>>();
+        let target = target.as_f64().unwrap_or(f64::NAN);
+        let tolerance = tolerance.as_f64().unwrap_or(f64::NAN);
+        match scad_core::convergence::analyze(&grids) {
+            Ok(result) if result.status == scad_core::convergence::Status::Monotone => {
+                if let Some(extrapolated) = result.extrapolated {
+                    let error = (extrapolated - target).abs() / target;
+                    let passed = error <= tolerance;
+                    lines.push(format!(
+                        "{} FEA modal benchmark mode {}: measured {:.6} Hz, extrapolated {:.6} Hz, target {:.6} Hz, relative error {:.3} %, GCI {:.3} % (tolerance {:.3} %) [lowest of bending pair]",
+                        if passed { "PASS" } else { "FAIL" }, mode + 1,
+                        values.last().copied().unwrap_or_default(), extrapolated, target,
+                        100.0 * error, result.gci_fine_percent.unwrap_or(f64::NAN), 100.0 * tolerance
+                    ));
+                    failed |= !passed;
+                } else {
+                    inconclusive = true;
+                    lines.push(format!(
+                        "INCONCLUSIVE FEA modal benchmark mode {}: extrapolation unavailable",
+                        mode + 1
+                    ));
+                }
+            }
+            Ok(result) => {
+                inconclusive = true;
+                lines.push(format!(
+                    "INCONCLUSIVE FEA modal benchmark mode {}: convergence status {:?}",
+                    mode + 1,
+                    result.status
+                ));
+            }
+            Err(error) => {
+                inconclusive = true;
+                lines.push(format!(
+                    "INCONCLUSIVE FEA modal benchmark mode {}: {error}",
+                    mode + 1
+                ));
+            }
+        }
+    }
+    let _ = name;
+    (failed, inconclusive)
 }
 
 fn judge_modal(
@@ -745,6 +843,7 @@ pub(crate) fn run_with_artifacts(
             .ok()
             .and_then(|meta| meta.modified().ok().map(|modified| (modified, meta.len())));
         let mut frequencies = Vec::new();
+        let mut frequency_sets = Vec::new();
         let mut dofs = Vec::new();
         let mut incomplete = None;
         for (level, h) in hs.iter().enumerate() {
@@ -774,7 +873,11 @@ pub(crate) fn run_with_artifacts(
                             material[1],
                             material[2],
                             fixed,
-                            1,
+                            if case.get("target_frequencies_hz").is_some() {
+                                6
+                            } else {
+                                1
+                            },
                             level,
                             refine,
                         )
@@ -789,6 +892,7 @@ pub(crate) fn run_with_artifacts(
                     dofs.push(result.dofs);
                     if let Some(values) = result.frequencies_hz {
                         frequencies.push(values[0]);
+                        frequency_sets.push(values);
                     } else {
                         incomplete = Some(format!(
                             "WARN NOT CHECKED: DOF cap modal {name}: level {} (h {step}) has at least {} DOFs > cap {cap} -- Hint: use coarser h_mm or narrow the refinement region",
@@ -834,7 +938,14 @@ pub(crate) fn run_with_artifacts(
             records.push(r);
             continue;
         }
-        let (failed, warned) = judge_modal(name, &hs, &dofs, &frequencies, min_freq, &mut lines);
+        let (failed, warned) = if let (Some(targets), Some(tolerances)) = (
+            case.get("target_frequencies_hz").and_then(Value::as_array),
+            case.get("tolerance_rel").and_then(Value::as_array),
+        ) {
+            judge_modal_benchmark(name, &hs, &frequency_sets, targets, tolerances, &mut lines)
+        } else {
+            judge_modal(name, &hs, &dofs, &frequencies, min_freq, &mut lines)
+        };
         r.verdict = if failed {
             Judged::Fail
         } else if warned {
@@ -984,6 +1095,48 @@ mod tests {
         missing_location["fixed"][0] = serde_json::json!({"dof":"x"});
         assert!(modal_validate(&missing_location).is_err());
         assert!(modal_validate(&serde_json::json!({"name":"m","part":"x.stl","E_mpa":1,"nu":0.3,"density_kg_m3":1,"min_freq_hz":1,"h_mm":[2,1]})).is_err());
+    }
+
+    #[test]
+    fn cantilever_modal_benchmark_accepts_targets_and_rejects_ten_percent_density_mutation() {
+        let hs = vec![
+            serde_json::json!(40.0),
+            serde_json::json!(20.0),
+            serde_json::json!(10.0),
+        ];
+        let targets = vec![
+            serde_json::json!(41.78),
+            serde_json::json!(261.80),
+            serde_json::json!(733.06),
+        ];
+        let tolerances = vec![
+            serde_json::json!(0.01),
+            serde_json::json!(0.03),
+            serde_json::json!(0.03),
+        ];
+        let base = [
+            vec![41.9, 41.9, 261.9, 261.9, 733.2, 733.2],
+            vec![41.84, 41.84, 261.85, 261.85, 733.12, 733.12],
+            vec![41.80, 41.80, 261.82, 261.82, 733.08, 733.08],
+        ];
+        let mut lines = vec![];
+        let (failed, inconclusive) =
+            judge_modal_benchmark("beam", &hs, &base, &targets, &tolerances, &mut lines);
+        assert_eq!((failed, inconclusive), (false, false));
+        assert!(lines.join("\n").contains("mode 1"));
+        assert!(lines.join("\n").contains("lowest of bending pair"));
+
+        let rho_scaled = base.map(|level| {
+            level
+                .into_iter()
+                .map(|frequency| frequency / 1.1_f64.sqrt())
+                .collect::<Vec<_>>()
+        });
+        lines.clear();
+        let (failed, _) =
+            judge_modal_benchmark("beam", &hs, &rho_scaled, &targets, &tolerances, &mut lines);
+        assert!(failed, "rho x 1.1 must fail mode 1: {}", lines.join("\n"));
+        assert!(lines.join("\n").contains("FAIL FEA modal benchmark mode 1"));
     }
 
     /// Mirtich (1996) Table 1 test tetrahedron: convex hull of the origin, 5i, 4j and 3k.

@@ -34,6 +34,11 @@ pub(super) struct Level {
     pub displacement_at: Point,
 }
 
+pub(super) enum StressProbe {
+    XPlane(f64),
+    Point(Point),
+}
+
 pub(super) struct SparseBlock {
     pub(super) rows: Vec<Vec<(usize, Block)>>,
 }
@@ -618,6 +623,22 @@ fn distance(a: Point, b: Point) -> f64 {
     element::dot(element::subtract(a, b), element::subtract(a, b)).sqrt()
 }
 
+fn stress_at_probe(nodes: &[(Point, f64)], probe: Point) -> Option<f64> {
+    let nearest = nodes
+        .iter()
+        .map(|(point, _)| distance(*point, probe))
+        .fold(f64::INFINITY, f64::min);
+    // Each node appears once per cell sharing it; averaging those copies (nodal averaging) removes the
+    // per-element jump that made a max-over-cells probe oscillate between mesh levels.
+    let (sum, count) = nodes
+        .iter()
+        .filter(|(point, _)| (distance(*point, probe) - nearest).abs() <= 1e-9)
+        .fold((0.0, 0usize), |(sum, count), (_, stress)| {
+            (sum + stress, count + 1)
+        });
+    (count > 0).then(|| sum / count as f64)
+}
+
 /// Solve one static, linear-elastic P2 tetrahedral level (units mm, N, MPa).
 pub(super) fn level(
     mesh: &QuadraticMesh,
@@ -626,7 +647,7 @@ pub(super) fn level(
     fixed: &[Value],
     loads: &[Value],
     singular_mm: f64,
-    stress_probe_mm: Option<f64>,
+    probe_selector: Option<StressProbe>,
 ) -> Result<Level, String> {
     if !young.is_finite() || young <= 0.0 || !poisson.is_finite() || !(0.0..0.5).contains(&poisson)
     {
@@ -679,10 +700,18 @@ pub(super) fn level(
         }
     }
     let mut rhs = vec![[0.0; 3]; n];
+    let pressure_normals = if loads.iter().any(|load| load.get("pressure_mpa").is_some()) {
+        Some(boundary_outward_normals(mesh)?)
+    } else {
+        None
+    };
     for selector in loads {
         let region = Selector::parse(selector)?;
-        let force_n =
-            point(&selector["force_N"]).ok_or("load selector needs finite force_N [Fx, Fy, Fz]")?;
+        let force_n = selector.get("force_N").and_then(point);
+        let pressure_mpa = selector.get("pressure_mpa").and_then(Value::as_f64);
+        if force_n.is_none() && !pressure_mpa.is_some_and(|p| p.is_finite() && p > 0.0) {
+            return Err("load needs finite force_N [Fx, Fy, Fz] or positive pressure_mpa".into());
+        }
         let mut selected = 0usize;
         let mut area = 0.0;
         for face in &mesh.boundary {
@@ -712,7 +741,7 @@ pub(super) fn level(
         }
         // For constant traction on a straight-sided P2 triangle, each midside
         // shape function integrates to A/3 and each corner shape to zero.
-        for face in &mesh.boundary {
+        for (face_index, face) in mesh.boundary.iter().enumerate() {
             let corners = [
                 mesh.points[face[0]],
                 mesh.points[face[1]],
@@ -726,9 +755,20 @@ pub(super) fn level(
                     element::subtract(corners[2], corners[0]),
                 );
                 let face_area = element::dot(cross, cross).sqrt() * 0.5;
+                let traction = if let Some(force) = force_n {
+                    force.map(|component| component * face_area / (3.0 * area))
+                } else {
+                    let pressure = pressure_mpa.unwrap_or_default();
+                    let normal = pressure_normals
+                        .as_ref()
+                        .and_then(|normals| normals.get(face_index))
+                        .copied()
+                        .ok_or("pressure boundary normal is unavailable")?;
+                    normal.map(|component| -component * pressure * face_area / 3.0)
+                };
                 for node in &face[3..6] {
                     for i in 0..3 {
-                        rhs[*node][i] += force_n[i] * face_area / (3.0 * area);
+                        rhs[*node][i] += traction[i];
                     }
                 }
             }
@@ -755,8 +795,9 @@ pub(super) fn level(
     }
     let mut peak = 0.0;
     let mut stress_at = [0.0; 3];
-    let mut stress_probe = None;
+    let mut stress_probe_value = None;
     let mut stress_probe_distance = f64::INFINITY;
+    let mut stress_probe_nodes = Vec::new();
     let mut eligible = 0usize;
     for cell in &mesh.cells {
         let corners = [
@@ -778,17 +819,17 @@ pub(super) fn level(
                 .map(|p| distance(point, *p))
                 .fold(f64::INFINITY, f64::min);
             if distance_to_singularity >= singular_mm {
-                // shortcut: max over nodes at the x level nearest the probe; needs nodes on that plane
-                // (true for the box benchmarks), interpolate before probing arbitrary meshes.
-                if let Some(probe_mm) = stress_probe_mm {
+                if matches!(probe_selector, Some(StressProbe::Point(_))) {
+                    stress_probe_nodes.push((point, stress));
+                } else if let Some(StressProbe::XPlane(probe_mm)) = probe_selector {
                     let probe_distance = (point[0] - probe_mm).abs();
                     if probe_distance < stress_probe_distance {
                         stress_probe_distance = probe_distance;
-                        stress_probe = Some(stress);
+                        stress_probe_value = Some(stress);
                     } else if probe_distance <= stress_probe_distance + 1e-9
-                        && stress > stress_probe.unwrap_or(0.0)
+                        && stress > stress_probe_value.unwrap_or(0.0)
                     {
-                        stress_probe = Some(stress);
+                        stress_probe_value = Some(stress);
                     }
                 }
                 eligible += 1;
@@ -804,6 +845,9 @@ pub(super) fn level(
             "singular_mm {singular_mm} excludes the whole part: lower it"
         ));
     }
+    if let Some(StressProbe::Point(probe)) = probe_selector {
+        stress_probe_value = stress_at_probe(&stress_probe_nodes, probe);
+    }
     if !peak.is_finite() || !displacement_max.is_finite() {
         return Err("FEA solution contains non-finite stress or displacement".into());
     }
@@ -813,16 +857,108 @@ pub(super) fn level(
         mesh_volume,
         stress: peak,
         stress_at,
-        stress_probe,
+        stress_probe: stress_probe_value,
         displacement: displacement_max,
         displacement_at,
     })
+}
+
+fn boundary_outward_normal(
+    mesh: &QuadraticMesh,
+    corners: [usize; 3],
+    cell: &[usize; 10],
+) -> Result<Point, String> {
+    let opposite = cell[..4]
+        .iter()
+        .copied()
+        .find(|node| !corners.contains(node))
+        .ok_or("pressure boundary face has no opposite tetrahedron node")?;
+    let a = mesh.points[corners[0]];
+    let b = mesh.points[corners[1]];
+    let c = mesh.points[corners[2]];
+    let center = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0);
+    let mut normal = element::cross(element::subtract(b, a), element::subtract(c, a));
+    let norm = element::dot(normal, normal).sqrt();
+    if norm <= 0.0 || !norm.is_finite() {
+        return Err("pressure boundary face is degenerate".into());
+    }
+    normal = normal.map(|component| component / norm);
+    if element::dot(normal, element::subtract(mesh.points[opposite], center)) > 0.0 {
+        normal = normal.map(|component| -component);
+    }
+    Ok(normal)
+}
+
+fn boundary_outward_normals(mesh: &QuadraticMesh) -> Result<Vec<Point>, String> {
+    let mut boundary_indices = BTreeMap::new();
+    for (index, face) in mesh.boundary.iter().enumerate() {
+        let mut key = [face[0], face[1], face[2]];
+        key.sort_unstable();
+        boundary_indices.insert(key, index);
+    }
+    let mut normals = vec![[0.0; 3]; mesh.boundary.len()];
+    let mut found = vec![false; mesh.boundary.len()];
+    for cell in &mesh.cells {
+        for local_face in element::FACES {
+            let corners = local_face.map(|i| cell[i]);
+            let mut key = corners;
+            key.sort_unstable();
+            if let Some(&index) = boundary_indices.get(&key) {
+                normals[index] = boundary_outward_normal(mesh, corners, cell)?;
+                found[index] = true;
+            }
+        }
+    }
+    if found.iter().any(|seen| !seen) {
+        return Err("pressure boundary face has no adjacent tetrahedron".into());
+    }
+    Ok(normals)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fea::{element::QuadraticMesh, mesh::Tetrahedra};
+
+    #[test]
+    fn point_probe_averages_the_nearest_node_over_the_cells_sharing_it() {
+        let nodes = [
+            ([0.0, 0.0, 0.0], 10.0),
+            ([2.0, 0.0, 0.0], 30.0),
+            ([0.0, 2.0, 0.0], 20.0),
+        ];
+        let probe = [1.0, 0.0, 0.0];
+        assert_eq!(stress_at_probe(&nodes, probe), Some(20.0));
+        assert_eq!(stress_at_probe(&nodes, [20.0, 0.0, 0.0]), Some(30.0));
+        let shared = [
+            ([2.0, 0.0, 0.0], 30.0),
+            ([2.0, 0.0, 0.0], 50.0),
+            ([9.0, 0.0, 0.0], 99.0),
+        ];
+        assert_eq!(stress_at_probe(&shared, [2.1, 0.0, 0.0]), Some(40.0));
+        assert_eq!(stress_at_probe(&[], probe), None);
+    }
+
+    #[test]
+    fn pressure_load_normal_points_into_the_solid_domain() -> Result<(), String> {
+        let points = vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let cells = vec![[0, 1, 2, 3]];
+        let quadratic = QuadraticMesh::from_linear(Tetrahedra { points, cells }, 1000)
+            .map_err(|dofs| format!("unexpected dof count {dofs}"))?;
+        let face_index = quadratic
+            .boundary
+            .iter()
+            .position(|face| {
+                face[..3].contains(&0) && face[..3].contains(&1) && face[..3].contains(&2)
+            })
+            .ok_or("expected z=0 boundary")?;
+        let outward = boundary_outward_normals(&quadratic)?[face_index];
+        assert!(
+            outward[2] < -0.999,
+            "pressure inward traction should point +z on bottom, outward={outward:?}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn cube_tension_patch_matches_uniform_bar_solution() -> Result<(), String> {
