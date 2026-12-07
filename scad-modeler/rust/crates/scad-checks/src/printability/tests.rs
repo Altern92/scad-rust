@@ -80,6 +80,8 @@ fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
     let _ = std::fs::remove_file(stl);
 }
 
+// Unreadable-file setup needs Unix permissions.
+#[cfg(unix)]
 fn run_with_unreadable_stl(mesh: &Mesh, bed: Option<[f64; 3]>) -> scad_core::Outcome {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -121,6 +123,7 @@ fn run_with_unreadable_stl(mesh: &Mesh, bed: Option<[f64; 3]>) -> scad_core::Out
     result
 }
 
+#[cfg(unix)]
 #[test]
 fn printability_traceability_controls_pass_verdict_and_records() {
     let result = run_with_unreadable_stl(&cube([0.0; 3], [10.0; 3], false), None);
@@ -163,6 +166,7 @@ fn printability_traceability_controls_pass_verdict_and_records() {
     assert!(std::fs::remove_file(path).is_ok());
 }
 
+#[cfg(unix)]
 #[test]
 fn untraceable_data_does_not_hide_a_printability_failure() {
     let result = run_with_unreadable_stl(&cube([0.0; 3], [10.0, 10.0, 0.5], false), None);
