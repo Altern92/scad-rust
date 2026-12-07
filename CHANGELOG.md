@@ -15,7 +15,17 @@
 - **Orthotropic thermal expansion** works: CalculiX needs an orthotropic `*ELASTIC` card next to
   `*EXPANSION,TYPE=ORTHO`; the free cube now matches alpha_i·L·dT on every axis to 1e-13 and the INCONCLUSIVE gate is
   gone (#170).
-- **Fixes:** an unproven STEP import never turns a GVP mismatch into FAIL (#174).
+- **Exact B-rep STEP export:** `export-step --step` (occt build) rewrites a B-rep source through OCCT with its
+  analytic surfaces and appends volume and centroid GVP, with no faceted label; `check-step` now also re-checks
+  declared GVP. Without OCCT the mode is NOT CHECKED, exit 2 (#182).
+- **Semantic GD&T rules** on the PMI read (R4, R6, R7, R8, R13, R14); all 18 NIST AP242 files pass (#178).
+- **Thermal gap change:** a thermal case may declare a `gap` between two selectors; FAIL only with convergence
+  evidence (#177).
+- **quiddity spike** (`bench/quiddity-spike/`): 60/60 generated through holes found, no false positives; NIST could
+  not be scored (no per-callout hole truth). Kept as a narrow candidate oracle for through holes only; no dependency
+  added (#183).
+- **Fixes:** an unproven STEP import never turns a GVP mismatch into FAIL (#174); the external benchmark passes
+  `--deviation-mm` to `export-step --stl` (#181).
 
 ## 1.4.0 — 2026-12-07
 
