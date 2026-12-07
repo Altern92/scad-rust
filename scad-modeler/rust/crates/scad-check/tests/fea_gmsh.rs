@@ -20,6 +20,20 @@ fn scratch(label: &str) -> PathBuf {
     path
 }
 
+/// The missing-tool tests still render the cantilever with OpenSCAD; jobs without it (the occt job) skip them.
+fn openscad_ready(test: &str) -> bool {
+    let openscad = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    if Command::new(openscad).arg("--version").output().is_ok() {
+        return true;
+    }
+    assert!(
+        std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+        "OpenSCAD is required"
+    );
+    eprintln!("SKIP {test}: OpenSCAD is missing");
+    false
+}
+
 fn make_cantilever(dir: &std::path::Path) -> PathBuf {
     let source = dir.join("cantilever.scad");
     let stl = dir.join("cantilever.stl");
@@ -588,6 +602,9 @@ fn cantilever_calculix_matches_toml_targets_and_internal_deflection() {
 #[test]
 fn missing_ccx_is_exit_two_and_names_ccx() {
     // Points CCX at a path that does not exist, so it runs the same with or without ccx installed.
+    if !openscad_ready("missing_ccx_is_exit_two_and_names_ccx") {
+        return;
+    }
     let dir = scratch("cantilever-no-ccx");
     make_cantilever(&dir);
     write_benchmark_case(&dir, 210_000.0, &[40.0, 20.0, 10.0]);
@@ -614,6 +631,9 @@ fn missing_ccx_is_exit_two_and_names_ccx() {
 
 #[test]
 fn cantilever_benchmark_reports_missing_gmsh_as_not_checked() {
+    if !openscad_ready("cantilever_benchmark_reports_missing_gmsh_as_not_checked") {
+        return;
+    }
     let dir = scratch("cantilever-no-gmsh");
     make_cantilever(&dir);
     write_benchmark_case(&dir, 210_000.0, &[20.0, 10.0, 5.0]);
