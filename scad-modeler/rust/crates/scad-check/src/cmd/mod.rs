@@ -9,6 +9,7 @@ pub(crate) mod audit;
 pub(crate) mod diff;
 pub(crate) mod geometry;
 pub(crate) mod list;
+pub(crate) mod materials;
 pub(crate) mod meta;
 pub(crate) mod plan;
 pub(crate) mod project;

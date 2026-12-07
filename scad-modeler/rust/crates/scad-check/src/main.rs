@@ -20,8 +20,8 @@ mod mcp;
 mod output;
 mod stop_gate;
 use cmd::{
-    analysis, approvals, assembly, audit, diff, geometry, list, meta, plan, project, repair,
-    requirements, step, validate, validation_log,
+    analysis, approvals, assembly, audit, diff, geometry, list, materials, meta, plan, project,
+    repair, requirements, step, validate, validation_log,
 };
 use output::{CliOutput, emit_with_result};
 use std::ffi::OsString;
@@ -42,6 +42,8 @@ struct Cli {
 enum Command {
     /// Print the CLI version.
     Version,
+    /// List sourced material profiles and their stiffness validation status.
+    Materials(materials::Materials),
     /// Report validation tools, libraries, and printer calibration status.
     Doctor(meta::Doctor),
     /// Run a small end-to-end validation acceptance check.
@@ -177,6 +179,7 @@ enum Command {
 fn run(cli: Cli) -> CliOutput {
     match cli.command {
         Command::Version => meta::version(),
+        Command::Materials(args) => args.run(),
         Command::Doctor(args) => args.run(),
         Command::Selftest => meta::selftest(),
         Command::ValidateSchema(args) => args.run(),
