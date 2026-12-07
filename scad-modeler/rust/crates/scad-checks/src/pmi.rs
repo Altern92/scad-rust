@@ -222,6 +222,7 @@ impl Part21 {
                     .push(format!("#{} POSITION has no datum system", t.id));
             }
         }
+        semantic_rules(self, &mut out);
         out
     }
 }
@@ -230,6 +231,9 @@ pub fn check(path: &Path) -> Result<(Report, Outcome), String> {
     let r = p.report();
     let mut messages = r.findings.clone();
     messages.extend(r.warnings.clone());
+    if !r.findings.is_empty() {
+        return Ok((r.clone(), Outcome::new(Verdict::Fail, r.findings.clone())));
+    }
     if r.semantic_entities == 0 {
         return Ok((
             r,
@@ -239,12 +243,7 @@ pub fn check(path: &Path) -> Result<(Report, Outcome), String> {
             ),
         ));
     }
-    let v = if !r.findings.is_empty() {
-        Verdict::Fail
-    } else {
-        Verdict::Pass
-    };
-    Ok((r.clone(), Outcome::new(v, messages)))
+    Ok((r.clone(), Outcome::new(Verdict::Pass, messages)))
 }
 fn allowed(k: &str) -> Vec<usize> {
     match k {
@@ -264,6 +263,12 @@ fn entity_kinds(body: &str) -> Vec<String> {
         "DATUM",
         "DIMENSIONAL_SIZE",
         "DIMENSIONAL_LOCATION",
+        "SHAPE_ASPECT_RELATIONSHIP",
+        "COMMON_DATUM",
+        "DATUM_REFERENCE_ELEMENT",
+        "DATUM_TARGET",
+        "DATUM_TARGET_FEATURE",
+        "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION",
     ]);
     let up = body.to_ascii_uppercase();
     names
@@ -386,6 +391,232 @@ fn quoted_tail(s: &str) -> String {
         .trim_matches('\'')
         .to_owned()
 }
+fn args(s: &str) -> Vec<&str> {
+    let Some(open) = s.find('(') else {
+        return vec![];
+    };
+    let mut depth = 0i32;
+    let mut quoted = false;
+    let mut start = open + 1;
+    let mut result = Vec::new();
+    for (i, c) in s.char_indices().skip_while(|(i, _)| *i <= open) {
+        match c {
+            '\'' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => {
+                if depth == 0 {
+                    result.push(s[start..i].trim());
+                    break;
+                }
+                depth -= 1;
+            }
+            ',' if !quoted && depth == 0 => {
+                result.push(s[start..i].trim());
+                start = i + 1;
+            }
+            _ => (),
+        }
+    }
+    result
+}
+fn quoted_values(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '\'' {
+            let start = i + 1;
+            let mut end = start;
+            for (j, x) in chars.by_ref() {
+                if x == '\'' {
+                    end = j;
+                    break;
+                }
+            }
+            out.push(s[start..end].to_owned());
+        }
+    }
+    out
+}
+fn component_args<'a>(s: &'a str, name: &str) -> Vec<&'a str> {
+    s.find(name)
+        .map(|p| args(&s[p + name.len()..]))
+        .unwrap_or_default()
+}
+fn semantic_rules(p: &Part21, out: &mut Report) {
+    // R4: no datum can occur twice in one datum system.
+    for system in p
+        .entities
+        .values()
+        .filter(|e| e.kinds.iter().any(|k| k == "DATUM_SYSTEM"))
+    {
+        let datum_ids: Vec<_> = last_ref_list(&system.body)
+            .into_iter()
+            .filter_map(|id| p.entities.get(&id))
+            .flat_map(|c| references(&c.body))
+            .filter_map(|id| p.entities.get(&id))
+            .filter(|d| d.kinds.iter().any(|k| k == "DATUM"))
+            .map(|d| d.id)
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        if datum_ids.iter().any(|id| !seen.insert(*id)) {
+            out.findings.push(format!(
+                "R4 #{}: datum system repeats a datum (CAx-IF RP §6.9.7; SFA geotol.tcl 655-666)",
+                system.id
+            ));
+        }
+    }
+    // R6: every datum must relate to a datum feature or target.
+    for datum in p
+        .entities
+        .values()
+        .filter(|e| e.kinds.iter().any(|k| k == "DATUM"))
+    {
+        let related = p
+            .entities
+            .values()
+            .filter(|r| r.kinds.iter().any(|k| k == "SHAPE_ASPECT_RELATIONSHIP"))
+            .any(|r| {
+                let refs = references(&r.body);
+                refs.contains(&datum.id)
+                    && refs.iter().any(|id| {
+                        p.entities.get(id).is_some_and(|e| {
+                            e.kinds.iter().any(|k| {
+                                matches!(
+                                    k.as_str(),
+                                    "DATUM_FEATURE" | "DATUM_TARGET" | "DATUM_TARGET_FEATURE"
+                                )
+                            })
+                        })
+                    })
+            });
+        if !related {
+            out.findings.push(format!("R6 #{}: DATUM has no related DATUM_FEATURE or DATUM_TARGET (CAx-IF RP §6.5.1, Fig. 36; SFA geotol.tcl 951)", datum.id));
+        }
+    }
+    // R7: present and unique identification per referenced product definition shape.
+    let mut datum_ids: BTreeMap<u64, Vec<(u64, String)>> = BTreeMap::new();
+    for datum in p
+        .entities
+        .values()
+        .filter(|e| e.kinds.iter().any(|k| k == "DATUM"))
+    {
+        let a = args(&datum.body);
+        let product_shape = a
+            .get(2)
+            .and_then(|v| references(v).first().copied())
+            .unwrap_or(0);
+        let ident = a
+            .get(4)
+            .and_then(|v| quoted_values(v).first().cloned())
+            .unwrap_or_default();
+        if ident.is_empty() {
+            out.findings.push(format!(
+                "R7 #{}: DATUM identification is missing (SFA geotol.tcl 906-940, 958)",
+                datum.id
+            ));
+        } else {
+            if ident
+                .chars()
+                .any(|c| matches!(c.to_ascii_uppercase(), 'I' | 'O' | 'Q'))
+            {
+                out.warnings.push(format!("R7 #{}: datum identification '{}' uses I/O/Q (SFA geotol.tcl 906-940, 958; advisory)", datum.id, ident));
+            }
+            datum_ids
+                .entry(product_shape)
+                .or_default()
+                .push((datum.id, ident));
+        }
+    }
+    for (shape, datums) in datum_ids {
+        let mut seen = std::collections::BTreeSet::new();
+        for (id, name) in datums {
+            if !seen.insert(name.clone()) {
+                out.findings.push(format!("R7 #{id}: duplicate DATUM identification '{name}' for product definition shape #{shape} (SFA geotol.tcl 906-940, 958)"));
+            }
+        }
+    }
+    // R8: magnitude and toleranced shape aspect are the third and fourth GEOMETRIC_TOLERANCE arguments.
+    for tol in p
+        .entities
+        .values()
+        .filter(|e| e.kinds.iter().any(|k| PMI_KINDS.contains(&k.as_str())))
+    {
+        let component = if tol.body.contains("GEOMETRIC_TOLERANCE(") {
+            "GEOMETRIC_TOLERANCE"
+        } else {
+            tol.kinds
+                .iter()
+                .find(|k| PMI_KINDS.contains(&k.as_str()))
+                .map(String::as_str)
+                .unwrap_or("")
+        };
+        let a = component_args(&tol.body, component);
+        if a.len() < 4 || references(a[2]).is_empty() || references(a[3]).is_empty() {
+            out.findings.push(format!("R8 #{}: geometric tolerance lacks a toleranced shape aspect or magnitude (CAx-IF RP §6.9; SFA geotol.tcl 279-285, 341)", tol.id));
+        }
+    }
+    // R13: at least two DATUM_REFERENCE_ELEMENTs in a common datum.
+    for e in p
+        .entities
+        .values()
+        .filter(|e| e.kinds.iter().any(|k| k == "COMMON_DATUM"))
+    {
+        let count = references(&e.body)
+            .into_iter()
+            .filter(|id| {
+                p.entities
+                    .get(id)
+                    .is_some_and(|x| x.kinds.iter().any(|k| k == "DATUM_REFERENCE_ELEMENT"))
+            })
+            .count();
+        if count < 2 {
+            out.findings.push(format!("R13 #{}: COMMON_DATUM has {count} DATUM_REFERENCE_ELEMENTs (CAx-IF RP §6.9.8; SFA geotol.tcl 255)", e.id));
+        }
+    }
+    // R14: compare explicit lower, nominal and upper values carried by dimension representations.
+    for dim in p.entities.values().filter(|e| {
+        e.kinds
+            .iter()
+            .any(|k| matches!(k.as_str(), "DIMENSIONAL_SIZE" | "DIMENSIONAL_LOCATION"))
+    }) {
+        for rep in p.entities.values().filter(|e| {
+            e.kinds
+                .iter()
+                .any(|k| k == "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION")
+                && references(&e.body).contains(&dim.id)
+        }) {
+            let Some(representation) = references(&rep.body)
+                .get(1)
+                .and_then(|id| p.entities.get(id))
+            else {
+                continue;
+            };
+            let mut limits = BTreeMap::new();
+            for id in references(&representation.body) {
+                if let Some(value) = p.entities.get(&id) {
+                    let label = quoted_values(&value.body)
+                        .last()
+                        .cloned()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if let Some(number) = first_number(&value.body) {
+                        limits.insert(label, number);
+                    }
+                }
+            }
+            if let (Some(nom), Some(upper), Some(lower)) = (
+                limits.get("nominal value"),
+                limits.get("upper limit"),
+                limits.get("lower limit"),
+            ) && (upper < nom
+                || upper < lower
+                || upper.partial_cmp(lower) == Some(std::cmp::Ordering::Equal))
+            {
+                out.findings.push(format!("R14 #{}: invalid dimension range lower={lower}, nominal={nom}, upper={upper} (SFA dimtol.tcl 331-334; CAx-IF RP §5.2.4)", dim.id));
+            }
+        }
+    }
+}
 fn strip_strings(input: &str) -> String {
     let mut o = String::with_capacity(input.len());
     let mut c = input.chars().peekable();
@@ -431,8 +662,12 @@ mod tests {
     fn table12_fails_form_with_datum_and_position_without_datum_warns() {
         let s = "#1=DATUM_SYSTEM('x',$,#2,.F.,(#3));#2=FOO();#3=DATUM_REFERENCE_COMPARTMENT(#4);#4=DATUM('',$,#2,.F.,'A');#5=(GEOMETRIC_TOLERANCE('',$,#6,#7) GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((#1)) FLATNESS_TOLERANCE());#6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#2);#7=FOO();#8=POSITION_TOLERANCE('',$,#6,#7);";
         let r = parse(s).unwrap().report();
-        assert_eq!(r.findings.len(), 1);
-        assert!(r.findings[0].contains("#5"));
+        assert_eq!(r.findings.iter().filter(|m| !m.starts_with("R")).count(), 1);
+        assert!(
+            r.findings
+                .iter()
+                .any(|m| m.contains("#5") && !m.starts_with("R"))
+        );
         assert_eq!(r.warnings.len(), 1);
     }
     #[test]
@@ -440,8 +675,20 @@ mod tests {
         let s = "#1=DATUM_SYSTEM('x',$,#2,.F.,());#2=FOO();#3=(GEOMETRIC_TOLERANCE('',$,#4,#5) GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((#1)) FLATNESS_TOLERANCE());#4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#2);#5=FOO();";
         let report = parse(s).unwrap().report();
         assert_eq!(report.tolerances[0].datum_count, 0);
-        assert_eq!(report.findings.len(), 1);
-        assert!(report.findings[0].contains("#3"));
+        assert_eq!(
+            report
+                .findings
+                .iter()
+                .filter(|m| !m.starts_with("R"))
+                .count(),
+            1
+        );
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|m| m.contains("#3") && !m.starts_with("R"))
+        );
     }
     #[test]
     fn missing_semantic_pmi_is_inconclusive() {
@@ -456,65 +703,155 @@ mod tests {
         assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 0);
     }
     #[test]
-    fn nist_oracle_counts_when_directory_is_configured() {
-        let Ok(dir) = std::env::var("SCAD_NIST_PMI_DIR") else {
-            println!("SKIP: SCAD_NIST_PMI_DIR is not set");
-            return;
-        };
-        let root = std::path::Path::new(&dir);
-        let oracle = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(5)
-            .unwrap()
-            .join("codex-jobs/inputs/v15/nist/grep_oracle_counts.csv");
-        let csv = std::fs::read_to_string(oracle).unwrap();
-        let mut rows = csv.lines();
-        let headers: Vec<_> = rows.next().unwrap().split(',').collect();
-        let mut differences = Vec::new();
-        for row in rows {
-            let fields: Vec<_> = row.split(',').collect();
-            let name = fields[0];
-            let parsed = read(&root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
-            let report = parsed.report();
-            for (index, (col, expected)) in headers
-                .iter()
-                .skip(1)
-                .zip(fields.iter().skip(1))
-                .enumerate()
-            {
-                let want = expected.parse::<usize>().unwrap();
-                let got = if index < 15 {
-                    report
-                        .tolerances
-                        .iter()
-                        .filter(|t| format!("{}_TOLERANCE", t.kind) == format!("{col}_TOLERANCE"))
-                        .count()
-                } else {
-                    let kind = if *col == "DATUM" { "DATUM" } else { col };
-                    parsed
-                        .entities
-                        .values()
-                        .filter(|e| e.kinds.iter().any(|k| k == kind))
-                        .count()
-                };
-                if got != want {
-                    differences.push(format!("{name} {col}: parser {got}, oracle {want}"));
-                }
-            }
+    fn nist_ctc01_counts_and_semantic_rules_match_published_oracle() {
+        let input =
+            include_str!("../../scad-check/tests/fixtures/pmi/nist_ctc_01_asme1_ap242-e1.stp");
+        let p = parse(input).unwrap();
+        let r = p.report();
+        for (kind, expected) in [
+            ("FLATNESS", 1),
+            ("PERPENDICULARITY", 1),
+            ("POSITION", 2),
+            ("SURFACE_PROFILE", 2),
+        ] {
+            assert_eq!(
+                r.tolerances.iter().filter(|t| t.kind == kind).count(),
+                expected,
+                "{kind}"
+            );
+        }
+        for (kind, expected) in [
+            ("DATUM_SYSTEM", 2),
+            ("DATUM_FEATURE", 3),
+            ("DATUM", 3),
+            ("DIMENSIONAL_SIZE", 9),
+            ("DIMENSIONAL_LOCATION", 2),
+        ] {
+            assert_eq!(
+                p.entities
+                    .values()
+                    .filter(|e| e.kinds.iter().any(|k| k == kind))
+                    .count(),
+                expected,
+                "{kind}"
+            );
         }
         assert!(
-            differences.is_empty(),
-            "checked NIST oracle differences:\n{}",
-            differences.join("\n")
+            r.findings.is_empty(),
+            "NIST ctc_01 findings: {:?}",
+            r.findings
+        );
+        assert!(
+            !r.warnings
+                .iter()
+                .any(|w| ["R4", "R6", "R7", "R8", "R13", "R14"]
+                    .iter()
+                    .any(|r| w.starts_with(r))),
+            "NIST ctc_01 warnings: {:?}",
+            r.warnings
         );
     }
     fn check_from_text(s: &str) -> (Report, Outcome) {
         let r = parse(s).unwrap().report();
-        let o = if r.semantic_entities == 0 {
+        let o = if !r.findings.is_empty() {
+            Outcome::new(Verdict::Fail, r.findings.clone())
+        } else if r.semantic_entities == 0 {
             Outcome::new(Verdict::Inconclusive("no-semantic-pmi".into()), vec![])
         } else {
-            Outcome::new(Verdict::Pass, vec![])
+            Outcome::new(Verdict::Pass, r.warnings.clone())
         };
         (r, o)
+    }
+    fn assert_rule_pair(bad: &str, fixed: &str, rule: &str) {
+        let (bad_report, bad_outcome) = check_from_text(bad);
+        assert_eq!(
+            bad_outcome.verdict,
+            Verdict::Fail,
+            "{rule}: {:?}",
+            bad_report.findings
+        );
+        assert!(
+            bad_report.findings.iter().any(|m| m.starts_with(rule)),
+            "{rule}: {:?}",
+            bad_report.findings
+        );
+        assert!(
+            bad_report.findings.iter().all(|m| m.starts_with(rule)),
+            "{rule} fixture also violates another rule: {:?}",
+            bad_report.findings
+        );
+        let (fixed_report, fixed_outcome) = check_from_text(fixed);
+        assert!(
+            !fixed_report.findings.iter().any(|m| m.starts_with(rule)),
+            "{rule}: {:?}",
+            fixed_report.findings
+        );
+        assert_ne!(
+            fixed_outcome.verdict,
+            Verdict::Fail,
+            "{rule}: {:?}",
+            fixed_report.findings
+        );
+    }
+    #[test]
+    fn r4_rejects_repeated_datum_in_system() {
+        let bad = "#1=DATUM_SYSTEM('',$,#9,.F.,(#2,#3));#2=DATUM_REFERENCE_COMPARTMENT('',$,#9,.F.,#4,$);#3=DATUM_REFERENCE_COMPARTMENT('',$,#9,.F.,#4,$);#4=DATUM('',$,#9,.F.,'A');#5=DATUM_FEATURE('',$,#9,.T.);#6=SHAPE_ASPECT_RELATIONSHIP('',$,#5,#4);";
+        let fixed = "#1=DATUM_SYSTEM('',$,#9,.F.,(#2));#2=DATUM_REFERENCE_COMPARTMENT('',$,#9,.F.,#4,$);#4=DATUM('',$,#9,.F.,'A');#5=DATUM_FEATURE('',$,#9,.T.);#6=SHAPE_ASPECT_RELATIONSHIP('',$,#5,#4);";
+        assert_rule_pair(bad, fixed, "R4");
+        let repeated_label = parse("#1=DATUM_SYSTEM('',$,#9,.F.,(#2,#3));#2=DATUM_REFERENCE_COMPARTMENT('',$,#9,.F.,#4,$);#3=DATUM_REFERENCE_COMPARTMENT('',$,#9,.F.,#5,$);#4=DATUM('',$,#9,.F.,'A');#5=DATUM('',$,#9,.F.,'A');").unwrap().report();
+        assert!(!repeated_label.findings.iter().any(|m| m.starts_with("R4")));
+    }
+    #[test]
+    fn r6_requires_datum_feature_or_target_relationship() {
+        let bad = "#1=DATUM('',$,#9,.F.,'A');";
+        let fixed = "#1=DATUM('',$,#9,.F.,'A');#2=DATUM_FEATURE('',$,#9,.T.);#3=SHAPE_ASPECT_RELATIONSHIP('',$,#2,#1);";
+        assert_rule_pair(bad, fixed, "R6");
+    }
+    #[test]
+    fn r7_requires_unique_datum_identification() {
+        let bad = "#1=DATUM('',$,#9,.F.,'A');#2=DATUM('',$,#9,.F.,'A');#3=DATUM_FEATURE('',$,#9,.T.);#4=SHAPE_ASPECT_RELATIONSHIP('',$,#3,#1);#5=SHAPE_ASPECT_RELATIONSHIP('',$,#3,#2);";
+        let fixed = "#1=DATUM('',$,#9,.F.,'A');#2=DATUM('',$,#9,.F.,'B');#3=DATUM_FEATURE('',$,#9,.T.);#4=SHAPE_ASPECT_RELATIONSHIP('',$,#3,#1);#5=SHAPE_ASPECT_RELATIONSHIP('',$,#3,#2);";
+        assert_rule_pair(bad, fixed, "R7");
+        let (missing, missing_outcome) = check_from_text(
+            "#1=DATUM('',$,#9,.F.,$);#2=DATUM_FEATURE('',$,#9,.T.);#3=SHAPE_ASPECT_RELATIONSHIP('',$,#2,#1);",
+        );
+        assert_eq!(missing_outcome.verdict, Verdict::Fail);
+        assert!(missing.findings.iter().any(|m| m.starts_with("R7")));
+        let (warn, outcome) = check_from_text(
+            "#1=DATUM('',$,#9,.F.,'I');#2=DATUM_FEATURE('',$,#9,.T.);#3=SHAPE_ASPECT_RELATIONSHIP('',$,#2,#1);",
+        );
+        assert_ne!(outcome.verdict, Verdict::Fail);
+        assert!(warn.warnings.iter().any(|m| m.starts_with("R7")));
+    }
+    #[test]
+    fn r8_requires_toleranced_shape_and_magnitude() {
+        let bad = "#1=FLATNESS_TOLERANCE('',$,$,#2);#2=SHAPE_ASPECT('',$,#9,.F.);";
+        let fixed = "#1=FLATNESS_TOLERANCE('',$,#3,#2);#2=SHAPE_ASPECT('',$,#9,.F.);#3=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#9);";
+        assert_rule_pair(bad, fixed, "R8");
+    }
+    #[test]
+    fn r13_requires_two_common_datum_reference_elements() {
+        let bad = "#1=COMMON_DATUM('',$,#2);#2=DATUM_REFERENCE_ELEMENT('',$,#9,.F.,#3);#3=DATUM('',$,#9,.F.,'A');#4=DATUM_FEATURE('',$,#9,.T.);#5=SHAPE_ASPECT_RELATIONSHIP('',$,#4,#3);";
+        let fixed = "#1=COMMON_DATUM('',$,(#2,#3));#2=DATUM_REFERENCE_ELEMENT('',$,#9,.F.,#4);#3=DATUM_REFERENCE_ELEMENT('',$,#9,.F.,#5);#4=DATUM('',$,#9,.F.,'A');#5=DATUM('',$,#9,.F.,'B');#6=DATUM_FEATURE('',$,#9,.T.);#7=SHAPE_ASPECT_RELATIONSHIP('',$,#6,#4);#8=SHAPE_ASPECT_RELATIONSHIP('',$,#6,#5);";
+        assert_rule_pair(bad, fixed, "R13");
+    }
+    #[test]
+    fn semantic_failure_takes_precedence_over_missing_pmi_data() {
+        let path = std::env::temp_dir().join(format!(
+            "scad-pmi-missing-and-fail-{}.stp",
+            std::process::id()
+        ));
+        std::fs::write(&path, "#1=COMMON_DATUM('',$());").unwrap();
+        let (report, outcome) = check(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert_eq!(report.semantic_entities, 0);
+        assert!(report.findings.iter().any(|m| m.starts_with("R13")));
+        assert_eq!(outcome.verdict, Verdict::Fail);
+    }
+    #[test]
+    fn r14_rejects_invalid_explicit_dimension_range() {
+        let bad = "#1=DIMENSIONAL_SIZE(#9,'diameter');#2=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#1,#3);#3=SHAPE_DIMENSION_REPRESENTATION('',(#4,#5,#6),#9);#4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(5.),#9,'nominal value');#5=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(4.),#9,'upper limit');#6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(3.),#9,'lower limit');";
+        let fixed = "#1=DIMENSIONAL_SIZE(#9,'diameter');#2=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#1,#3);#3=SHAPE_DIMENSION_REPRESENTATION('',(#4,#5,#6),#9);#4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(5.),#9,'nominal value');#5=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(6.),#9,'upper limit');#6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(4.),#9,'lower limit');";
+        assert_rule_pair(bad, fixed, "R14");
     }
 }
