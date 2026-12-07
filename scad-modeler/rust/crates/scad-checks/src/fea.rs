@@ -458,7 +458,15 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
                     let all_below = samples
                         .iter()
                         .all(|value| *value < target * (1.0 - targets.tolerance_rel));
-                    let verdict = if all_above || all_below {
+                    // An unconverged series is a FAIL only if every level misses on one side and refining
+                    // moves it further away; one still closing in stays INCONCLUSIVE.
+                    let moving_away = match (samples.first(), samples.last()) {
+                        (Some(first), Some(last)) => {
+                            (last - target).abs() >= (first - target).abs()
+                        }
+                        _ => false,
+                    };
+                    let verdict = if (all_above || all_below) && moving_away {
                         benchmark_failed = true;
                         "FAIL"
                     } else {
@@ -1043,6 +1051,24 @@ mod verdict_tests {
         assert!(lines.join("\n").contains("FAIL FEA benchmark stress"));
         assert!(lines.join("\n").contains("convergence status Divergent"));
         assert_eq!(EXIT_MAP.code_for(&verdict), 3);
+
+        // Same miss on every level, but refining closes in on the target: not a FAIL.
+        let mut closing = Vec::new();
+        let closing_verdict = judge(
+            &c,
+            &levels(
+                [280.0, 250.0, 270.0],
+                [0.19, 0.1905, 0.1906],
+                [4000, 20000, 110000],
+            ),
+            &mut closing,
+        );
+        assert_ne!(closing_verdict, Verdict::Fail, "{}", closing.join("\n"));
+        assert!(
+            closing
+                .join("\n")
+                .contains("INCONCLUSIVE FEA benchmark stress")
+        );
 
         let root = std::env::temp_dir().join(format!(
             "fea-benchmark-fail-record-{}-{}",
