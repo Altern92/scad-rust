@@ -1845,6 +1845,29 @@ fn append_mesh_properties(step: &mut String, metrics: Metrics, deviation: f64) -
             "Truck STEP DATA section is missing",
         )
     })?;
+    // Id of the one entity whose text contains `marker` (the last `#N` before it).
+    let only_id = |marker: &str| -> io::Result<u64> {
+        let mut hits = step.match_indices(marker);
+        match (hits.next(), hits.next()) {
+            (Some((at, _)), None) => step[..at]
+                .rfind('#')
+                .and_then(|hash| {
+                    step[hash + 1..]
+                        .split(|c: char| !c.is_ascii_digit())
+                        .next()?
+                        .parse()
+                        .ok()
+                })
+                .ok_or_else(|| io::Error::other(format!("no entity id before {marker}"))),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Truck STEP must contain exactly one {marker}"),
+            )),
+        }
+    };
+    let shape = only_id("PRODUCT_DEFINITION_SHAPE(")?;
+    let context = only_id("GEOMETRIC_REPRESENTATION_CONTEXT")?;
+    let mm = only_id("LENGTH_UNIT()")?;
     let max_id = step
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix('#'))
@@ -1854,33 +1877,100 @@ fn append_mesh_properties(step: &mut String, metrics: Metrics, deviation: f64) -
         .max()
         .unwrap_or(0);
     let n = max_id + 1;
-    let defs = format!(
-        "#{0}=PROPERTY_DEFINITION('geometric validation property','volume',#1);\n#{1}=PROPERTY_DEFINITION_REPRESENTATION(#{0},#{2});\n#{2}=REPRESENTATION('volume',(#{3}),#1);\n#{3}=MEASURE_REPRESENTATION_ITEM('volume',VOLUME_MEASURE({4:.12}));\n#{5}=PROPERTY_DEFINITION('geometric validation property','surface area',#1);\n#{6}=PROPERTY_DEFINITION_REPRESENTATION(#{5},#{7});\n#{7}=REPRESENTATION('surface area',(#{8}),#1);\n#{8}=MEASURE_REPRESENTATION_ITEM('area',AREA_MEASURE({9:.12}));\n#{10}=PROPERTY_DEFINITION('geometric validation property','centroid',#1);\n#{11}=PROPERTY_DEFINITION_REPRESENTATION(#{10},#{12});\n#{12}=REPRESENTATION('centroid',(#{13}),#1);\n#{13}=CARTESIAN_POINT('',({14:.12},{15:.12},{16:.12}));\n#{17}=PROPERTY_DEFINITION('faceted approximation','declared chordal deviation of the source mesh',#1);\n#{18}=PROPERTY_DEFINITION_REPRESENTATION(#{17},#{19});\n#{19}=REPRESENTATION('declared chordal deviation', (#{20}),#1);\n#{20}=MEASURE_REPRESENTATION_ITEM('deviation',LENGTH_MEASURE({22:.12}));\n#{21}=DESCRIPTIVE_REPRESENTATION_ITEM('faceted label','faceted from mesh; not exact');\n",
-        n,
-        n + 1,
-        n + 2,
-        n + 3,
-        metrics.volume,
-        n + 4,
-        n + 5,
-        n + 6,
-        n + 7,
-        metrics.area,
-        n + 8,
-        n + 9,
-        n + 10,
-        n + 11,
-        center[0],
-        center[1],
-        center[2],
-        n + 12,
-        n + 13,
-        n + 14,
-        n + 15,
-        n + 16,
-        deviation
-    );
-    step.insert_str(end, &defs);
+    // Same chain as CAx-IF GVP files (NIST CTC): PROPERTY_DEFINITION -> PRODUCT_DEFINITION_SHAPE,
+    // REPRESENTATION in the shape's geometric context, measures with mm-based DERIVED_UNITs.
+    let [x, y, z] = center;
+    let (volume, area) = (metrics.volume, metrics.area);
+    let defs = [
+        format!("#{}=DERIVED_UNIT_ELEMENT(#{mm},3.);", n),
+        format!("#{}=DERIVED_UNIT((#{}));", n + 1, n),
+        format!("#{}=DERIVED_UNIT_ELEMENT(#{mm},2.);", n + 2),
+        format!("#{}=DERIVED_UNIT((#{}));", n + 3, n + 2),
+        format!(
+            "#{}=PROPERTY_DEFINITION('geometric validation property','volume',#{shape});",
+            n + 4
+        ),
+        format!(
+            "#{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#{});",
+            n + 5,
+            n + 4,
+            n + 6
+        ),
+        format!(
+            "#{}=REPRESENTATION('volume',(#{}),#{context});",
+            n + 6,
+            n + 7
+        ),
+        format!(
+            "#{}=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE({volume:.12}),#{});",
+            n + 7,
+            n + 1
+        ),
+        format!(
+            "#{}=PROPERTY_DEFINITION('geometric validation property','surface area',#{shape});",
+            n + 8
+        ),
+        format!(
+            "#{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#{});",
+            n + 9,
+            n + 8,
+            n + 10
+        ),
+        format!(
+            "#{}=REPRESENTATION('surface area',(#{}),#{context});",
+            n + 10,
+            n + 11
+        ),
+        format!(
+            "#{}=MEASURE_REPRESENTATION_ITEM('surface area measure',AREA_MEASURE({area:.12}),#{});",
+            n + 11,
+            n + 3
+        ),
+        format!(
+            "#{}=PROPERTY_DEFINITION('geometric validation property','centroid',#{shape});",
+            n + 12
+        ),
+        format!(
+            "#{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#{});",
+            n + 13,
+            n + 12,
+            n + 14
+        ),
+        format!(
+            "#{}=REPRESENTATION('centroid',(#{}),#{context});",
+            n + 14,
+            n + 15
+        ),
+        format!(
+            "#{}=CARTESIAN_POINT('centre point',({x:.12},{y:.12},{z:.12}));",
+            n + 15
+        ),
+        format!(
+            "#{}=PROPERTY_DEFINITION('faceted approximation','declared chordal deviation of the source mesh',#{shape});",
+            n + 16
+        ),
+        format!(
+            "#{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#{});",
+            n + 17,
+            n + 16,
+            n + 18
+        ),
+        format!(
+            "#{}=REPRESENTATION('declared chordal deviation',(#{},#{}),#{context});",
+            n + 18,
+            n + 19,
+            n + 20
+        ),
+        format!(
+            "#{}=MEASURE_REPRESENTATION_ITEM('deviation',LENGTH_MEASURE({deviation:.12}),#{mm});",
+            n + 19
+        ),
+        format!(
+            "#{}=DESCRIPTIVE_REPRESENTATION_ITEM('faceted label','faceted from mesh; not exact');",
+            n + 20
+        ),
+    ];
+    step.insert_str(end, &(defs.join("\n") + "\n"));
     Ok(())
 }
 

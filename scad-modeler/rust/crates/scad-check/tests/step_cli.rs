@@ -231,6 +231,20 @@ fn ten_mm_cube_export_writes_checked_gvp_and_faceted_metadata()
         assert!(stdout.contains(expected), "missing {expected}: {stdout}");
     }
     let original = fs::read_to_string(&step)?;
+    // CAx-IF chain: GVP attach to the PRODUCT_DEFINITION_SHAPE and volume carries an mm^3 unit.
+    let shape = original
+        .lines()
+        .find(|line| line.contains("PRODUCT_DEFINITION_SHAPE("))
+        .and_then(|line| line.split('=').next())
+        .map(str::trim)
+        .expect("product definition shape");
+    assert!(
+        original.contains(&format!(
+            "PROPERTY_DEFINITION('geometric validation property','volume',{shape});"
+        )),
+        "GVP must reference {shape}"
+    );
+    assert!(original.contains("DERIVED_UNIT_ELEMENT(") && original.contains(",3.);"));
     let start = original.find("VOLUME_MEASURE(").expect("GVP volume") + "VOLUME_MEASURE(".len();
     let end = original[start..].find(')').unwrap() + start;
     let value: f64 = original[start..end].parse()?;
