@@ -639,9 +639,15 @@ turns exit 2 into FAIL when a part mentions inserts and `fasteners.json` declare
 
 `stackup.json` declares one-dimensional chains. Each link has `nominal_mm`, `sign` (`1` or `-1`), and exactly one of
 `tol_mm` (symmetric half-band), `dev_mm` (lower and upper deviations), or `iso` (verified ISO 286 class). A chain may
-set `min_gap_mm` (default 0), `max_gap_mm`, and `method` (`worst`, the default, or `rss`). The nominal gap sums
+set `min_gap_mm` (default 0), `max_gap_mm`, and `method` (`worst`, the default, `rss`, or `monte_carlo`). The nominal gap sums
 signed link midpoints. Worst-case bands sum; RSS combines their squares. `worst` fails if any possible gap leaves the
 allowed interval. `rss` fails when the statistical interval leaves it and warns when only the worst-case interval does.
+Monte Carlo requires a reproducible integer `seed`, optional `samples` (100000 by default; 1000..10000000), and
+`max_scrap_rate` in (0,1). Each link must declare `dist`: normal with `mean_offset_mm`, positive `sd_mm`, and
+`source`; uniform over its own tolerance band; or empirical with a project-relative `samples_file`, at least 30
+deviations in mm, and `source`. An optional chain `correlated` list pairs two normal link names and a `rho` in (-1,1).
+The checker reports the scrap fraction with a 95% Wilson interval, gap percentiles, and three largest squared
+link-gap correlations. An upper Wilson bound above `max_scrap_rate` fails; Monte Carlo records are estimates, not proofs.
 
 ISO classes use the verified `scad-check check-fits` table; for example H7/g6 at 20 mm yields a 0.007–0.041 mm clearance band.
 The tool reads declared link dimensions. Use tolerances measured from printer coupons for printed parts. No `stackup.json` (or no chains) is SKIP. The `stackup_chain` fixture covers pass, fail,

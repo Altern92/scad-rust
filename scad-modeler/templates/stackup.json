@@ -1,0 +1,35 @@
+{
+  "chains": [
+    {
+      "name": "axial_clearance",
+      "method": "monte_carlo",
+      "seed": 20261207,
+      "samples": 100000,
+      "min_gap_mm": 0.0,
+      "max_scrap_rate": 0.01,
+      "links": [
+        {
+          "name": "housing_length",
+          "nominal_mm": 40.3,
+          "sign": 1,
+          "tol_mm": 0.1,
+          "dist": {
+            "dist": "normal",
+            "mean_offset_mm": 0.0,
+            "sd_mm": 0.0333333333,
+            "source": "REPLACE with a cited process capability source"
+          }
+        },
+        {
+          "name": "spacer_length",
+          "nominal_mm": 40.0,
+          "sign": -1,
+          "tol_mm": 0.1,
+          "dist": {
+            "dist": "uniform"
+          }
+        }
+      ]
+    }
+  ]
+}
