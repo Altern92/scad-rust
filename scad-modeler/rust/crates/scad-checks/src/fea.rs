@@ -555,6 +555,27 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
                 }
                 Ok(result) => {
                     let samples = measurements.iter().map(get).collect::<Vec<_>>();
+                    // Oscillatory convergence: uncertainty is half the oscillation band (Stern, Wilson,
+                    // Coleman & Paterson 2001, J. Fluids Eng. 123:793). A PASS needs the finest level
+                    // plus that band inside the tolerance; anything else falls through unchanged.
+                    if result.status == convergence::Status::Oscillatory {
+                        let (lo, hi) = samples
+                            .iter()
+                            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                                (lo.min(*v), hi.max(*v))
+                            });
+                        let band = (hi - lo) / 2.0;
+                        let measured = get(fin);
+                        let bound = ((measured - target).abs() + band) / target.abs();
+                        if bound.is_finite() && bound <= targets.tolerance_rel {
+                            lines.push(format!(
+                                "PASS FEA benchmark {label}: measured {measured:.6}, target {target:.6}, oscillatory band +/-{band:.6}, error bound {:.3} % (tolerance {:.3} %) ",
+                                bound * 100.0,
+                                targets.tolerance_rel * 100.0
+                            ));
+                            continue;
+                        }
+                    }
                     let all_above = samples
                         .iter()
                         .all(|value| *value > target * (1.0 + targets.tolerance_rel));
@@ -1288,6 +1309,48 @@ mod verdict_tests {
         assert_eq!(records[0]["verdict"], "FAIL");
         assert!(records[0]["derived_from"]["geometry"][0]["sha256"].is_null());
         let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn small_oscillation_inside_tolerance_passes_and_wide_one_stays_inconclusive() {
+        let mut c = case("oscillating_probe", 10_000.0, None);
+        c.safety = 0.01;
+        c.benchmark = Some(BenchmarkTargets {
+            displacement_mm: None,
+            stress_mpa: Some(24.0),
+            stress_at_mm: None,
+            stress_at_point_mm: None,
+            stress_component: element::StressComponent::VonMises,
+            tolerance_rel: 0.01,
+        });
+        // Linux CI cantilever point probe: 23.9954 / 23.9936 / 24.0039 MPa, target 24.
+        let mut lines = Vec::new();
+        let verdict = judge(
+            &c,
+            &levels(
+                [23.9954, 23.9936, 24.0039],
+                [0.19, 0.1905, 0.1906],
+                [4000, 20000, 110000],
+            ),
+            &mut lines,
+        );
+        assert_eq!(verdict, Verdict::Pass, "{}", lines.join("\n"));
+        assert!(lines.join("\n").contains("oscillatory band"));
+        // Same target, band +/-0.2 MPa (0.8 %) plus a 0.1 MPa miss exceeds 1 %: not a PASS.
+        let mut wide = Vec::new();
+        let wide_verdict = judge(
+            &c,
+            &levels(
+                [24.1, 23.7, 24.1],
+                [0.19, 0.1905, 0.1906],
+                [4000, 20000, 110000],
+            ),
+            &mut wide,
+        );
+        assert_ne!(wide_verdict, Verdict::Pass, "{}", wide.join("\n"));
+        assert!(
+            wide.join("\n")
+                .contains("INCONCLUSIVE FEA benchmark stress")
+        );
     }
     #[test]
     fn frozen_fea_stub_series_verdicts() {
