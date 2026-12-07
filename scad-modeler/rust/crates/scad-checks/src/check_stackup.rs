@@ -77,9 +77,6 @@ fn band(link: &Value) -> Result<(f64, f64), String> {
     Ok((nominal + (lower + upper) / 2.0, (upper - lower) / 2.0))
 }
 
-/// One chain's verdict and its Validation Record (TOL-009 worst case is PROVEN in its model;
-/// TOL-010 RSS is a statistical estimate, so a PASS it gives where the worst case does not hold
-/// is INCONCLUSIVE, P64).
 #[derive(Clone)]
 enum Distribution {
     Normal { mean: f64, sd: f64 },
@@ -384,6 +381,9 @@ fn evaluate_monte_carlo(
     Ok(judged)
 }
 
+/// One chain's verdict and its Validation Record (TOL-009 worst case is PROVEN in its model;
+/// TOL-010 RSS is a statistical estimate, so a PASS it gives where the worst case does not hold
+/// is INCONCLUSIVE, P64).
 fn evaluate(
     chain: &Value,
     lines: &mut Vec<String>,
@@ -640,9 +640,9 @@ pub fn run(project_dir: &Path, stackup: &Path) -> Outcome {
             Ok(Judged::Inconclusive) => inconclusive += 1,
             Ok(_) => {}
             Err(error) => {
-                if usage_error.is_none() {
-                    usage_error = Some(error);
-                }
+                // A proven FAIL elsewhere stays the verdict; the broken declaration is still printed.
+                lines.push(format!("ERROR {error}"));
+                usage_error.get_or_insert(error);
             }
         }
     }
@@ -867,6 +867,11 @@ mod tests {
         let missing = json!({"name":"mc","method":"monte_carlo","seed":1,"max_scrap_rate":0.1,"links":[{"name":"x","nominal_mm":1,"sign":1,"tol_mm":0.1}]});
         let out = run_chains(&[failing, missing]);
         assert_eq!(out.verdict, Verdict::Fail, "{:?}", out.lines);
+        assert!(
+            out.lines.iter().any(|l| l.contains("ERROR chain mc")),
+            "{:?}",
+            out.lines
+        );
     }
 
     // Formula registry TOL-009 reference (tests/fixtures/stackup_chain): 4 links +-0.10, nominal gap
