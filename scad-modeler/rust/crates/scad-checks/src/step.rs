@@ -82,17 +82,30 @@ impl StepMaterial {
     }
 }
 
-/// Read supported material attributes without parsing unrelated STEP geometry.
-pub fn material_properties(text: &str) -> StepMaterial {
-    // shortcut: splits entities on ';', so a ';' inside a STEP string breaks that entity; use a real parser if it bites.
-    let entities: BTreeMap<u64, String> = text
-        .split(';')
+/// `#id=BODY` per entity, whitespace removed outside quoted strings, no full STEP parse.
+// shortcut: splits entities on ';', so a ';' inside a STEP string breaks that entity; use a real parser if it bites.
+fn scan_entities(text: &str) -> BTreeMap<u64, String> {
+    text.split(';')
         .filter_map(|chunk| {
-            let flat = chunk.split_whitespace().collect::<String>();
+            let mut quoted = false;
+            let flat = chunk
+                .chars()
+                .filter(|c| {
+                    if *c == '\'' {
+                        quoted = !quoted;
+                    }
+                    quoted || !c.is_whitespace()
+                })
+                .collect::<String>();
             let (id, body) = flat.strip_prefix('#')?.split_once('=')?;
             Some((id.parse().ok()?, body.to_owned()))
         })
-        .collect();
+        .collect()
+}
+
+/// Read supported material attributes without parsing unrelated STEP geometry.
+pub fn material_properties(text: &str) -> StepMaterial {
+    let entities = scan_entities(text);
     let refs = |s: &str| -> Vec<u64> {
         s.split('#')
             .skip(1)
@@ -225,6 +238,9 @@ mod material_metadata_tests {
         assert_eq!(props.material_id, None);
         let two = "#1=MATERIAL_DESIGNATION('pla_song2017_machined_ud');\n#2=MATERIAL_DESIGNATION('unknown-polymer');";
         assert_eq!(material_properties(two).name, None);
+        // Spaces inside STEP strings survive the scanner; spaces between tokens do not matter.
+        let spaced = material_properties("#3 = MATERIAL_DESIGNATION ( 'PLA  Song\n2017' ) ;");
+        assert_eq!(spaced.name.as_deref(), Some("PLA  Song\n2017"));
     }
 
     #[test]
@@ -287,14 +303,7 @@ pub struct Gvp {
 pub fn geometric_validation_properties(text: &str) -> Result<Vec<Gvp>, String> {
     // Like material_properties, scan entities independently so unsupported geometry syntax
     // (notably AP242 complex triangulated sets) does not hide unrelated declarations.
-    let entities: BTreeMap<u64, String> = text
-        .split(';')
-        .filter_map(|chunk| {
-            let flat = chunk.split_whitespace().collect::<String>();
-            let (id, body) = flat.strip_prefix('#')?.split_once('=')?;
-            Some((id.parse().ok()?, body.to_owned()))
-        })
-        .collect();
+    let entities = scan_entities(text);
     let refs = |s: &str| -> Vec<u64> {
         s.split('#')
             .skip(1)
@@ -316,10 +325,9 @@ pub fn geometric_validation_properties(text: &str) -> Result<Vec<Gvp>, String> {
             continue;
         };
         let valid_property = property.starts_with("PROPERTY_DEFINITION(")
-            && quoted(property).first().is_some_and(|kind| {
-                kind.eq_ignore_ascii_case("geometric validation property")
-                    || kind.eq_ignore_ascii_case("geometricvalidationproperty")
-            });
+            && quoted(property)
+                .first()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("geometric validation property"));
         if !valid_property {
             continue;
         }
@@ -1943,14 +1951,7 @@ pub fn check_geometric_validation_properties(input: &Path) -> Result<Vec<String>
 }
 
 fn scanner_gvp_length_scale_mm(text: &str) -> Option<f64> {
-    let entities: BTreeMap<u64, String> = text
-        .split(';')
-        .filter_map(|chunk| {
-            let flat = chunk.split_whitespace().collect::<String>();
-            let (id, body) = flat.strip_prefix('#')?.split_once('=')?;
-            Some((id.parse().ok()?, body.to_owned()))
-        })
-        .collect();
+    let entities = scan_entities(text);
     let refs = |s: &str| -> Vec<u64> {
         s.split('#')
             .skip(1)
@@ -1964,10 +1965,9 @@ fn scanner_gvp_length_scale_mm(text: &str) -> Option<f64> {
         let r = refs(relation);
         let property = entities.get(r.first()?)?;
         if !property.starts_with("PROPERTY_DEFINITION(")
-            || !quoted(property).first().is_some_and(|kind| {
-                kind.eq_ignore_ascii_case("geometric validation property")
-                    || kind.eq_ignore_ascii_case("geometricvalidationproperty")
-            })
+            || !quoted(property)
+                .first()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("geometric validation property"))
         {
             return None;
         }
