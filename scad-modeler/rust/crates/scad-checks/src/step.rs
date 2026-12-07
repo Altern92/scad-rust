@@ -8,7 +8,7 @@
 //! INCONCLUSIVE.
 
 use scad_core::{ExitMap, Outcome, Verdict};
-#[cfg(all(feature = "occt", not(test)))]
+#[cfg(feature = "occt")]
 use std::process::Command;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -1705,6 +1705,168 @@ pub fn occt_tessellate_child(input: &Path, output: &Path) -> Result<(), String> 
     Ok(())
 }
 
+/// Import a STEP B-rep with OpenCASCADE and write the same analytic shape back out.
+/// Prints the solid count, exact volume, and exact volume centroid for the parent.
+#[cfg(feature = "occt")]
+pub fn occt_write_step_child(input: &Path, output: &Path) -> Result<(), String> {
+    use opencascade_sys::{
+        b_rep_g_prop::BRepGProp,
+        g_prop::{GProp_GProps_CentreOfMass, GProps_new},
+        if_select::IFSelect_ReturnStatus,
+        message::Message_ProgressRange_new,
+        step_control::{STEPControl_Reader_new, read_step},
+        top_abs::TopAbs_ShapeEnum,
+        top_exp::TopExp_Explorer_new,
+    };
+
+    let mut reader = STEPControl_Reader_new();
+    let status = read_step(reader.pin_mut(), input.to_string_lossy().into_owned());
+    if status != IFSelect_ReturnStatus::IFSelect_RetDone {
+        return Err("OpenCASCADE STEP reader rejected the input".to_owned());
+    }
+    reader.pin_mut().TransferRoots(&Message_ProgressRange_new());
+    let shape = opencascade_sys::step_control::one_shape_step(&reader);
+    if shape.IsNull() {
+        return Err("OpenCASCADE STEP input contains no shape".to_owned());
+    }
+    let mut solids = TopExp_Explorer_new(&shape, TopAbs_ShapeEnum::TopAbs_SOLID);
+    let mut solid_count = 0usize;
+    while solids.More() {
+        solid_count += 1;
+        solids.pin_mut().Next();
+    }
+    if solid_count == 0 {
+        return Err("OpenCASCADE STEP input contains no solid B-rep".to_owned());
+    }
+    let mut properties = GProps_new();
+    BRepGProp::VolumeProperties(&shape, properties.pin_mut(), true, false, false);
+    let volume = properties.Mass().abs();
+    if !volume.is_finite() || volume <= 0.0 {
+        return Err("OpenCASCADE STEP input contains no closed solid volume".to_owned());
+    }
+    let center = GProp_GProps_CentreOfMass(&properties);
+    let centroid = [center.X(), center.Y(), center.Z()];
+    if !centroid.iter().all(|coordinate| coordinate.is_finite()) {
+        return Err("OpenCASCADE STEP input has no finite volume centroid".to_owned());
+    }
+
+    let imported = opencascade::primitives::Shape::read_step(input)
+        .map_err(|error| format!("OpenCASCADE STEP import failed: {error}"))?;
+    if imported.faces().count() == 0 {
+        return Err("OpenCASCADE STEP input contains no B-rep faces".to_owned());
+    }
+    imported
+        .write_step(output)
+        .map_err(|error| format!("OpenCASCADE STEP export failed: {error}"))?;
+    println!(
+        "{solid_count} {volume:.17} {:.17} {:.17} {:.17}",
+        centroid[0], centroid[1], centroid[2]
+    );
+    Ok(())
+}
+
+/// Round-trip a native B-rep through the OCCT child process, then atomically publish it.
+#[cfg(feature = "occt")]
+pub fn export_brep_step(input: &Path, output: &Path) -> io::Result<()> {
+    if !input.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no STEP file {}", input.display()),
+        ));
+    }
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let staged = parent.join(format!(
+        ".scad-step-{}-{}.tmp",
+        std::process::id(),
+        STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| {
+        let timeout = crate::process::occt_timeout();
+        let mut command = Command::new(std::env::current_exe()?);
+        command.arg("__occt-write-step").arg(input).arg(&staged);
+        let result =
+            crate::process::run_with_timeout(&mut command, timeout).map_err(
+                |error| match error {
+                    crate::process::RunError::TimedOut => io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "INCONCLUSIVE: OpenCASCADE STEP export timed out after {} seconds",
+                            timeout.as_secs()
+                        ),
+                    ),
+                    crate::process::RunError::Io(error) => error,
+                },
+            )?;
+        if !result.status.success() {
+            let message = String::from_utf8_lossy(&result.stderr).trim().to_owned();
+            return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+        }
+        let metadata = String::from_utf8_lossy(&result.stdout);
+        let mut fields = metadata
+            .lines()
+            .rev()
+            .map(str::split_whitespace)
+            .find(|fields| {
+                let values = fields.clone().collect::<Vec<_>>();
+                values.len() == 5
+                    && values[0].parse::<usize>().is_ok()
+                    && values[1..].iter().all(|value| value.parse::<f64>().is_ok())
+            })
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "OpenCASCADE STEP writer returned invalid metadata",
+                )
+            })?
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let solid_count = fields
+            .remove(0)
+            .parse::<usize>()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid OCCT solid count"))?;
+        if solid_count == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "OpenCASCADE STEP writer reported no solids",
+            ));
+        }
+        let volume = fields[0]
+            .parse::<f64>()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid OCCT volume"))?;
+        let centroid = [
+            fields[1].parse::<f64>(),
+            fields[2].parse::<f64>(),
+            fields[3].parse::<f64>(),
+        ]
+        .map(|value| {
+            value.map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid OCCT centroid"))
+        })
+        .into_iter()
+        .collect::<io::Result<Vec<_>>>()?;
+        let source = fs::read_to_string(&staged)?;
+        let mut step = source;
+        append_brep_properties(&mut step, volume, [centroid[0], centroid[1], centroid[2]])?;
+        fs::write(&staged, step)?;
+        fs::rename(&staged, output)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    result
+}
+
+/// Builds provide no OCCT proof or B-rep writer, so this mode is explicitly not checked.
+#[cfg(not(feature = "occt"))]
+pub fn export_brep_step(_input: &Path, _output: &Path) -> io::Result<()> {
+    Err(io::Error::other(
+        "NOT CHECKED: B-rep STEP export requires a build with the occt feature",
+    ))
+}
+
 fn inspect_step(path: &Path) -> Result<(usize, usize, bool, Metrics, String), String> {
     let (solids, faces, proven, mesh, details) = imported_step_mesh(path)?;
     let metrics = mesh.metrics();
@@ -1818,6 +1980,19 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
                 "INCONCLUSIVE {head} -- STEP proof: {proof_details}; the STL must also be a closed oriented volume"
             )],
         );
+    }
+    match check_geometric_validation_properties(step) {
+        Ok(lines) if lines.iter().any(|line| line.starts_with("FAIL gvp ")) => {
+            return fail(lines.join("\n"));
+        }
+        Ok(_) => {}
+        Err(error) if error.starts_with("FAIL gvp ") => return fail(error),
+        Err(error) => {
+            return Outcome::new(
+                Verdict::Inconclusive("step-inconclusive".to_owned()),
+                vec![format!("NOT CHECKED gvp: {error}")],
+            );
+        }
     }
     Outcome::new(Verdict::Pass, vec![format!("OK   {head}")])
 }
@@ -2372,6 +2547,102 @@ fn append_mesh_properties(step: &mut String, metrics: Metrics, deviation: f64) -
         format!(
             "#{}=DESCRIPTIVE_REPRESENTATION_ITEM('faceted label','faceted from mesh; not exact');",
             n + 20
+        ),
+    ];
+    step.insert_str(end, &(defs.join("\n") + "\n"));
+    Ok(())
+}
+
+#[cfg(feature = "occt")]
+fn append_brep_properties(step: &mut String, volume: f64, center: [f64; 3]) -> io::Result<()> {
+    let end = step.rfind("ENDSEC;").ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "OCCT STEP DATA section is missing",
+        )
+    })?;
+    let first_id = |marker: &str| -> io::Result<u64> {
+        step.match_indices(marker)
+            .next()
+            .and_then(|(at, _)| {
+                step[..at].rfind('#').and_then(|hash| {
+                    step[hash + 1..]
+                        .split(|c: char| !c.is_ascii_digit())
+                        .next()?
+                        .parse()
+                        .ok()
+                })
+            })
+            .ok_or_else(|| io::Error::other(format!("no entity id before {marker}")))
+    };
+    let only_id = |marker: &str| -> io::Result<u64> {
+        step.match_indices(marker)
+            .next()
+            .and_then(|(at, _)| {
+                step[..at].rfind('#').and_then(|hash| {
+                    step[hash + 1..]
+                        .split(|c: char| !c.is_ascii_digit())
+                        .next()?
+                        .parse()
+                        .ok()
+                })
+            })
+            .ok_or_else(|| io::Error::other(format!("no entity id before {marker}")))
+    };
+    let shape = first_id("PRODUCT_DEFINITION_SHAPE(")?;
+    let context = only_id("GEOMETRIC_REPRESENTATION_CONTEXT")?;
+    let mm = only_id("LENGTH_UNIT()")?;
+    let max_id = step
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix('#'))
+        .filter_map(|line| line.split('=').next())
+        .map(str::trim)
+        .filter_map(|id| id.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    let n = max_id + 1;
+    let [x, y, z] = center;
+    let defs = [
+        format!("#{}=DERIVED_UNIT_ELEMENT(#{mm},3.);", n),
+        format!("#{}=DERIVED_UNIT((#{}));", n + 1, n),
+        format!(
+            "#{}=PROPERTY_DEFINITION('geometric validation property','volume',#{shape});",
+            n + 2
+        ),
+        format!(
+            "#{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#{});",
+            n + 3,
+            n + 2,
+            n + 4
+        ),
+        format!(
+            "#{}=REPRESENTATION('volume',(#{}),#{context});",
+            n + 4,
+            n + 5
+        ),
+        format!(
+            "#{}=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE({volume:.12}),#{});",
+            n + 5,
+            n + 1
+        ),
+        format!(
+            "#{}=PROPERTY_DEFINITION('geometric validation property','centroid',#{shape});",
+            n + 6
+        ),
+        format!(
+            "#{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#{});",
+            n + 7,
+            n + 6,
+            n + 8
+        ),
+        format!(
+            "#{}=REPRESENTATION('centroid',(#{}),#{context});",
+            n + 8,
+            n + 9
+        ),
+        format!(
+            "#{}=CARTESIAN_POINT('centre point',({x:.12},{y:.12},{z:.12}));",
+            n + 9
         ),
     ];
     step.insert_str(end, &(defs.join("\n") + "\n"));

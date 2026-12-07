@@ -252,3 +252,201 @@ fn occt_check_step_rejects_a_sphere_with_wrong_analytic_volume()
     let _ = fs::remove_dir_all(temp);
     Ok(())
 }
+
+#[test]
+fn export_step_round_trips_an_exact_sphere_and_checks_its_gvp()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _occt = OCCT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = std::env::temp_dir().join(format!("scad-step-brep-sphere-{}", std::process::id()));
+    fs::create_dir_all(&temp)?;
+    let source = temp.join("sphere.step");
+    let output = temp.join("sphere-exported.step");
+    let stl = temp.join("sphere.stl");
+    Shape::sphere(10.0).build().write_step(&source)?;
+    let exported = cli()
+        .args(["export-step", "--step"])
+        .arg(&source)
+        .arg("--output")
+        .arg(&output)
+        .output()?;
+    assert_eq!(
+        exported.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let text = fs::read_to_string(&output)?;
+    assert!(text.contains("SPHERICAL_SURFACE"), "analytic B-rep lost");
+    assert!(
+        !text.contains("TRIANGULATED_FACE") && !text.contains("FACETED_BREP"),
+        "faceted export emitted"
+    );
+    assert!(
+        !text.to_ascii_lowercase().contains("faceted approximation"),
+        "faceted GVP emitted"
+    );
+    let volume_text = text
+        .split("VOLUME_MEASURE(")
+        .nth(1)
+        .and_then(|value| value.split(')').next())
+        .expect("volume GVP");
+    let volume: f64 = volume_text.parse()?;
+    let exact = 4.0 / 3.0 * std::f64::consts::PI * 1000.0;
+    assert!(
+        (volume - exact).abs() / exact <= 1.0e-6,
+        "volume {volume} != {exact}"
+    );
+
+    let imported = cli()
+        .args(["import-step", "--step"])
+        .arg(&output)
+        .arg("--output")
+        .arg(&stl)
+        .output()?;
+    assert_eq!(
+        imported.status.code(),
+        Some(0),
+        "{}\n{}",
+        String::from_utf8_lossy(&imported.stdout),
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let checked = cli()
+        .args(["check-step", "--step"])
+        .arg(&output)
+        .arg("--stl")
+        .arg(&stl)
+        .output()?;
+    assert_eq!(
+        checked.status.code(),
+        Some(0),
+        "{}\n{}",
+        String::from_utf8_lossy(&checked.stdout),
+        String::from_utf8_lossy(&checked.stderr)
+    );
+
+    let wrong = temp.join("sphere-wrong-gvp.step");
+    fs::write(
+        &wrong,
+        text.replace(
+            &format!("VOLUME_MEASURE({volume_text})"),
+            &format!("VOLUME_MEASURE({:.12})", volume * 1.05),
+        ),
+    )?;
+    let rejected = cli()
+        .args(["check-step", "--step"])
+        .arg(&wrong)
+        .arg("--stl")
+        .arg(&stl)
+        .output()?;
+    assert_eq!(
+        rejected.status.code(),
+        Some(3),
+        "{}\n{}",
+        String::from_utf8_lossy(&rejected.stdout),
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
+#[test]
+fn export_step_preserves_nist_solid_count_and_rejects_garbage()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _occt = OCCT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = std::env::temp_dir().join(format!("scad-step-brep-nist-{}", std::process::id()));
+    fs::create_dir_all(&temp)?;
+    let source = temp.join("nist.step");
+    let output = temp.join("nist-exported.step");
+    fs::write(
+        &source,
+        include_str!("fixtures/pmi/nist_ctc_01_asme1_ap242-e1.stp"),
+    )?;
+    let source_stl = temp.join("source.stl");
+    let source_parts = cli()
+        .args(["import-step", "--step"])
+        .arg(&source)
+        .arg("--output")
+        .arg(&source_stl)
+        .output()?;
+    assert_eq!(
+        source_parts.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&source_parts.stderr)
+    );
+    let exported = cli()
+        .args(["export-step", "--step"])
+        .arg(&source)
+        .arg("--output")
+        .arg(&output)
+        .output()?;
+    assert_eq!(
+        exported.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let output_stl = temp.join("output.stl");
+    let output_parts = cli()
+        .args(["import-step", "--step"])
+        .arg(&output)
+        .arg("--output")
+        .arg(&output_stl)
+        .output()?;
+    assert_eq!(
+        output_parts.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output_parts.stderr)
+    );
+    let solid_count = |step: &std::path::Path,
+                       stl: &std::path::Path|
+     -> Result<usize, Box<dyn std::error::Error>> {
+        let checked = cli()
+            .args(["check-step", "--step"])
+            .arg(step)
+            .arg("--stl")
+            .arg(stl)
+            .output()?;
+        assert_eq!(
+            checked.status.code(),
+            Some(0),
+            "{}\n{}",
+            String::from_utf8_lossy(&checked.stdout),
+            String::from_utf8_lossy(&checked.stderr)
+        );
+        let line = String::from_utf8_lossy(&checked.stdout);
+        let value = line
+            .split(" solid(s)")
+            .next()
+            .and_then(|prefix| prefix.rsplit_once(' ').map(|(_, count)| count))
+            .ok_or("solid count missing")?;
+        Ok(value.parse()?)
+    };
+    assert_eq!(
+        solid_count(&output, &output_stl)?,
+        solid_count(&source, &source_stl)?
+    );
+
+    let garbage = temp.join("garbage.step");
+    let absent = temp.join("must-not-exist.step");
+    fs::write(&garbage, "not a STEP document")?;
+    let rejected = cli()
+        .args(["export-step", "--step"])
+        .arg(&garbage)
+        .arg("--output")
+        .arg(&absent)
+        .output()?;
+    assert!(
+        matches!(rejected.status.code(), Some(4 | 5)),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    assert!(!absent.exists());
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}

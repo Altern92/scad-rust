@@ -154,7 +154,7 @@ pub(crate) fn render_timeout() -> Duration {
         .map_or(Duration::from_secs(600), Duration::from_secs)
 }
 
-#[cfg(all(feature = "occt", not(test)))]
+#[cfg(feature = "occt")]
 pub(crate) fn occt_timeout() -> Duration {
     env::var("SCAD_OCCT_TIMEOUT_S")
         .ok()

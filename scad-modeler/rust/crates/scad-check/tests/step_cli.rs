@@ -205,6 +205,35 @@ endsolid part
     Ok(())
 }
 
+#[cfg(not(feature = "occt"))]
+#[test]
+fn brep_step_export_without_occt_is_not_checked_and_writes_no_file()
+-> Result<(), Box<dyn std::error::Error>> {
+    let id = scad_core::unique_suffix();
+    let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-no-occt-{id}")));
+    fs::create_dir(&scratch.0)?;
+    let source = scratch.0.join("source.step");
+    let output_path = scratch.0.join("output.step");
+    fs::write(&source, "ISO-10303-21;\n")?;
+    let result = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["export-step", "--step"])
+        .arg(&source)
+        .arg("--output")
+        .arg(&output_path)
+        .output()?;
+    assert_eq!(
+        result.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("requires a build with the occt feature")
+    );
+    assert!(!output_path.exists());
+    Ok(())
+}
+
 #[test]
 fn export_step_requires_deviation_only_for_stl() -> Result<(), Box<dyn std::error::Error>> {
     let id = scad_core::unique_suffix();
@@ -234,6 +263,34 @@ fn export_step_requires_deviation_only_for_stl() -> Result<(), Box<dyn std::erro
         .arg(scratch.0.join("conflict.step"))
         .output()?;
     assert_eq!(conflict.status.code(), Some(4));
+
+    let source = scratch.0.join("source.step");
+    fs::write(&source, "ISO-10303-21;\n")?;
+    for args in [
+        vec![
+            "--step",
+            "source.step",
+            "--stl",
+            "input.stl",
+            "--deviation-mm",
+            "0.01",
+        ],
+        vec!["--step", "source.step", "--box-mm", "10", "10", "10"],
+        vec!["--step", "source.step", "--deviation-mm", "0.01"],
+    ] {
+        let output = Command::new(binary)
+            .arg("export-step")
+            .args(args)
+            .args(["--output", "conflict-step.step"])
+            .current_dir(&scratch.0)
+            .output()?;
+        assert_eq!(
+            output.status.code(),
+            Some(4),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
     Ok(())
 }
 
