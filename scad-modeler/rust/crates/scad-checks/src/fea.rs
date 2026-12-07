@@ -115,6 +115,26 @@ impl Selector {
             }
         }
     }
+
+    fn contains_boundary_face(&self, center: Point, corners: [Point; 3]) -> bool {
+        match self.shape {
+            Region::EllipticSide { a, b, z } => {
+                let longest_edge_sq = (0..3)
+                    .map(|i| {
+                        let delta = element::subtract(corners[i], corners[(i + 1) % 3]);
+                        element::dot(delta, delta)
+                    })
+                    .fold(0.0, f64::max);
+                // A chord can sit inside the analytic ellipse by its facet sagitta. Bound
+                // the normalized implicit-equation error using the smallest ellipse radius.
+                let sagitta = longest_edge_sq / (2.0 * a.min(b).powi(2));
+                ((center[0] / a).powi(2) + (center[1] / b).powi(2) - 1.0).abs()
+                    <= self.tolerance + sagitta
+                    && (z[0] - self.tolerance..=z[1] + self.tolerance).contains(&center[2])
+            }
+            _ => self.contains(center),
+        }
+    }
 }
 
 fn yield_strength(value: &Value) -> Result<(f64, String), String> {
@@ -673,7 +693,19 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
                     })
             }),
         ) {
-            Ok(measurement) => measurements.push(measurement),
+            Ok(measurement) => {
+                if case.benchmark.is_some_and(|targets| {
+                    !matches!(targets.stress_component, element::StressComponent::VonMises)
+                }) {
+                    lines.push(format!(
+                        "FEA applied force level {level}: Fx {:.3} N, Fy {:.3} N, Fz {:.3} N",
+                        measurement.applied_force_n[0],
+                        measurement.applied_force_n[1],
+                        measurement.applied_force_n[2]
+                    ));
+                }
+                measurements.push(measurement);
+            }
             Err(error) => {
                 lines.push(format!(
                     "WARN NOT CHECKED fea {}: level {level} (h {step}): {error}",
@@ -875,6 +907,22 @@ mod verdict_tests {
     use std::path::PathBuf;
 
     #[test]
+    fn elliptic_boundary_selector_includes_facet_centroids_by_sagitta() {
+        let selector = Selector::parse(&serde_json::json!({
+            "ellipse": [100.0, 80.0], "z": [0.0, 100.0], "tol": 1e-8
+        }))
+        .unwrap();
+        let point = |angle: f64, z: f64| [100.0 * angle.cos(), 80.0 * angle.sin(), z];
+        let corners = [point(0.0, 0.0), point(0.0, 100.0), point(0.1, 100.0)];
+        let center = std::array::from_fn(|axis| {
+            corners.iter().map(|corner| corner[axis]).sum::<f64>() / 3.0
+        });
+        let residual = ((center[0] / 100.0).powi(2) + (center[1] / 80.0).powi(2) - 1.0).abs();
+        assert!(residual > selector.tolerance);
+        assert!(selector.contains_boundary_face(center, corners));
+    }
+
+    #[test]
     fn elliptic_side_selector_selects_the_curved_wall_and_excludes_end_faces() {
         let selector = Selector::parse(&serde_json::json!({
             "ellipse": [3250.0, 2750.0],
@@ -968,6 +1016,7 @@ mod verdict_tests {
                 stress_probe: None,
                 displacement: u[i],
                 displacement_at: [100.0, 5.0, 0.0],
+                applied_force_n: [0.0; 3],
             })
             .collect()
     }
