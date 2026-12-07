@@ -5,6 +5,50 @@ use std::collections::{BTreeMap, HashMap};
 pub(super) const EDGES: [[usize; 2]; 6] = [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]];
 pub(super) const FACES: [[usize; 3]; 4] = [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]];
 
+#[derive(Clone, Copy)]
+pub(super) enum StressComponent {
+    VonMises,
+    Xx,
+    Yy,
+    Zz,
+    Xy,
+    Yz,
+    Zx,
+}
+
+impl StressComponent {
+    pub fn from_name(name: &str) -> Result<Self, String> {
+        match name {
+            "von_mises" => Ok(Self::VonMises),
+            "xx" => Ok(Self::Xx),
+            "yy" => Ok(Self::Yy),
+            "zz" => Ok(Self::Zz),
+            "xy" => Ok(Self::Xy),
+            "yz" => Ok(Self::Yz),
+            "zx" => Ok(Self::Zx),
+            _ => Err(format!("unsupported stress_component '{name}'")),
+        }
+    }
+
+    pub fn value(self, tensor: [[f64; 3]; 3]) -> f64 {
+        match self {
+            Self::VonMises => {
+                let diagonal = [tensor[0][0], tensor[1][1], tensor[2][2]];
+                let shear = [tensor[0][1], tensor[1][2], tensor[2][0]];
+                let normal =
+                    [[0, 1], [1, 2], [2, 0]].map(|[a, b]| (diagonal[a] - diagonal[b]).powi(2));
+                (0.5 * normal.iter().sum::<f64>() + 3.0 * dot(shear, shear)).sqrt()
+            }
+            Self::Xx => tensor[0][0],
+            Self::Yy => tensor[1][1],
+            Self::Zz => tensor[2][2],
+            Self::Xy => tensor[0][1],
+            Self::Yz => tensor[1][2],
+            Self::Zx => tensor[2][0],
+        }
+    }
+}
+
 pub(super) struct QuadraticMesh {
     pub points: Vec<Point>,
     pub corner_count: usize,
@@ -142,6 +186,24 @@ pub(super) fn stiffness(
     result
 }
 
+pub(super) fn stress_tensor(
+    gradients: [Point; 10],
+    displacement: [Point; 10],
+    lambda: f64,
+    mu: f64,
+) -> [[f64; 3]; 3] {
+    let derivative: [[f64; 3]; 3] = std::array::from_fn(|a| {
+        std::array::from_fn(|b| (0..10).map(|i| displacement[i][a] * gradients[i][b]).sum())
+    });
+    let trace = (0..3).map(|a| derivative[a][a]).sum::<f64>();
+    std::array::from_fn(|a| {
+        std::array::from_fn(|b| {
+            lambda * trace * if a == b { 1.0 } else { 0.0 }
+                + mu * (derivative[a][b] + derivative[b][a])
+        })
+    })
+}
+
 pub(super) fn von_mises(
     gradients: [Point; 10],
     displacement: [Point; 10],
@@ -186,6 +248,34 @@ mod tests {
         let matrix = stiffness(gradients, volume, 600.0, 400.0);
         let value: f64 = matrix[0].iter().map(|block| block[0][0]).sum();
         assert!(value.abs() < 1e-10);
+        Ok(())
+    }
+
+    #[test]
+    fn quadratic_element_reports_analytic_sigma_yy_for_uniform_strain() -> Result<(), String> {
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let (barycentric, _) = barycentric_gradients(corners)?;
+        let gradients = shape_gradients(barycentric, [0.25; 4]);
+        let epsilon_yy = 0.01;
+        let displacement = std::array::from_fn(|i| {
+            let point = if i < 4 {
+                corners[i]
+            } else {
+                let [a, b] = EDGES[i - 4];
+                std::array::from_fn(|axis| corners[a][axis].midpoint(corners[b][axis]))
+            };
+            [0.0, epsilon_yy * point[1], 0.0]
+        });
+        let lambda = 600.0;
+        let mu = 400.0;
+        let sigma_yy = stress_tensor(gradients, displacement, lambda, mu)[1][1];
+        let analytic = (lambda + 2.0 * mu) * epsilon_yy;
+        assert!((sigma_yy - analytic).abs() < 1e-11);
         Ok(())
     }
 }
