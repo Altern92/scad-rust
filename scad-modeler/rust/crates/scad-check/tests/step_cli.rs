@@ -10,6 +10,9 @@ impl Drop for Scratch {
 
 #[test]
 fn mm_step_ignores_metre_used_only_by_density_unit() -> Result<(), Box<dyn std::error::Error>> {
+    let Some(openscad) = openscad_or_skip("mm_step_ignores_metre_used_only_by_density_unit") else {
+        return Ok(());
+    };
     let id = scad_core::unique_suffix();
     let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-density-{id}")));
     fs::create_dir(&scratch.0)?;
@@ -17,12 +20,11 @@ fn mm_step_ignores_metre_used_only_by_density_unit() -> Result<(), Box<dyn std::
     let stl = scratch.0.join("cube.stl");
     let step = scratch.0.join("cube.step");
     fs::write(&source, "cube([10,10,10]);\n")?;
-    let openscad =
-        Command::new(std::env::var_os("OPENSCAD").expect("OPENSCAD broker is configured"))
-            .args(["-o"])
-            .arg(&stl)
-            .arg(&source)
-            .output()?;
+    let openscad = Command::new(openscad)
+        .args(["-o"])
+        .arg(&stl)
+        .arg(&source)
+        .output()?;
     assert!(
         openscad.status.success(),
         "{}",
@@ -238,6 +240,11 @@ fn export_step_requires_deviation_only_for_stl() -> Result<(), Box<dyn std::erro
 #[test]
 fn ten_mm_cube_export_writes_checked_gvp_and_faceted_metadata()
 -> Result<(), Box<dyn std::error::Error>> {
+    let Some(openscad) =
+        openscad_or_skip("ten_mm_cube_export_writes_checked_gvp_and_faceted_metadata")
+    else {
+        return Ok(());
+    };
     let id = scad_core::unique_suffix();
     let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-cube-{id}")));
     fs::create_dir(&scratch.0)?;
@@ -245,7 +252,6 @@ fn ten_mm_cube_export_writes_checked_gvp_and_faceted_metadata()
     let stl = scratch.0.join("cube.stl");
     let step = scratch.0.join("cube.step");
     fs::write(&source, "cube([10,10,10]);\n")?;
-    let openscad = std::env::var_os("OPENSCAD").expect("OPENSCAD broker is configured");
     let rendered = Command::new(openscad)
         .args(["-o"])
         .arg(&stl)
@@ -330,6 +336,9 @@ fn ten_mm_cube_export_writes_checked_gvp_and_faceted_metadata()
 
 #[test]
 fn inch_gvp_and_unknown_context_unit_are_reported() -> Result<(), Box<dyn std::error::Error>> {
+    let Some(openscad) = openscad_or_skip("inch_gvp_and_unknown_context_unit_are_reported") else {
+        return Ok(());
+    };
     let id = scad_core::unique_suffix();
     let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-inch-{id}")));
     fs::create_dir(&scratch.0)?;
@@ -337,12 +346,11 @@ fn inch_gvp_and_unknown_context_unit_are_reported() -> Result<(), Box<dyn std::e
     let stl = scratch.0.join("cube.stl");
     let step = scratch.0.join("cube.step");
     fs::write(&source, "cube([10,10,10]);\n")?;
-    let rendered =
-        Command::new(std::env::var_os("OPENSCAD").expect("OPENSCAD broker is configured"))
-            .args(["-o"])
-            .arg(&stl)
-            .arg(&source)
-            .output()?;
+    let rendered = Command::new(openscad)
+        .args(["-o"])
+        .arg(&stl)
+        .arg(&source)
+        .output()?;
     assert!(
         rendered.status.success(),
         "{}",
@@ -439,6 +447,9 @@ fn inch_gvp_and_unknown_context_unit_are_reported() -> Result<(), Box<dyn std::e
 
 #[test]
 fn inch_gvp_volume_five_percent_high_fails() -> Result<(), Box<dyn std::error::Error>> {
+    let Some(openscad) = openscad_or_skip("inch_gvp_volume_five_percent_high_fails") else {
+        return Ok(());
+    };
     let id = scad_core::unique_suffix();
     let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-inch-fail-{id}")));
     fs::create_dir(&scratch.0)?;
@@ -446,12 +457,11 @@ fn inch_gvp_volume_five_percent_high_fails() -> Result<(), Box<dyn std::error::E
     let stl = scratch.0.join("cube.stl");
     let step = scratch.0.join("cube.step");
     fs::write(&source, "cube([10,10,10]);\n")?;
-    let openscad =
-        Command::new(std::env::var_os("OPENSCAD").expect("OPENSCAD broker is configured"))
-            .args(["-o"])
-            .arg(&stl)
-            .arg(&source)
-            .output()?;
+    let openscad = Command::new(openscad)
+        .args(["-o"])
+        .arg(&stl)
+        .arg(&source)
+        .output()?;
     assert!(
         openscad.status.success(),
         "{}",
@@ -516,6 +526,10 @@ fn inch_gvp_volume_five_percent_high_fails() -> Result<(), Box<dyn std::error::E
 #[test]
 fn one_product_shape_with_two_solids_checks_combined_gvp() -> Result<(), Box<dyn std::error::Error>>
 {
+    let Some(openscad) = openscad_or_skip("one_product_shape_with_two_solids_checks_combined_gvp")
+    else {
+        return Ok(());
+    };
     let id = scad_core::unique_suffix();
     let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-multisolid-{id}")));
     fs::create_dir(&scratch.0)?;
@@ -523,12 +537,11 @@ fn one_product_shape_with_two_solids_checks_combined_gvp() -> Result<(), Box<dyn
     let stl = scratch.0.join("two.stl");
     let step = scratch.0.join("two.step");
     fs::write(&source, "cube(10); translate([20,0,0]) cube(5);\n")?;
-    let openscad =
-        Command::new(std::env::var_os("OPENSCAD").expect("OPENSCAD broker is configured"))
-            .args(["-o"])
-            .arg(&stl)
-            .arg(&source)
-            .output()?;
+    let openscad = Command::new(openscad)
+        .args(["-o"])
+        .arg(&stl)
+        .arg(&source)
+        .output()?;
     assert!(
         openscad.status.success(),
         "{}",
@@ -569,6 +582,9 @@ fn one_product_shape_with_two_solids_checks_combined_gvp() -> Result<(), Box<dyn
 
 #[test]
 fn sphere_export_keeps_faceted_label_and_mesh_area() -> Result<(), Box<dyn std::error::Error>> {
+    let Some(openscad) = openscad_or_skip("sphere_export_keeps_faceted_label_and_mesh_area") else {
+        return Ok(());
+    };
     let id = scad_core::unique_suffix();
     let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-sphere-export-{id}")));
     fs::create_dir(&scratch.0)?;
@@ -576,12 +592,11 @@ fn sphere_export_keeps_faceted_label_and_mesh_area() -> Result<(), Box<dyn std::
     let stl = scratch.0.join("sphere.stl");
     let step = scratch.0.join("sphere.step");
     fs::write(&source, "$fn=24; sphere(r=5);\n")?;
-    let rendered =
-        Command::new(std::env::var_os("OPENSCAD").expect("OPENSCAD broker is configured"))
-            .args(["-o"])
-            .arg(&stl)
-            .arg(&source)
-            .output()?;
+    let rendered = Command::new(openscad)
+        .args(["-o"])
+        .arg(&stl)
+        .arg(&source)
+        .output()?;
     assert!(
         rendered.status.success(),
         "{}",
@@ -1226,4 +1241,19 @@ fn import_step_checks_geometric_validation_properties() -> Result<(), Box<dyn st
     );
     assert!(String::from_utf8_lossy(&no_gvp.stdout).contains("NOT CHECKED gvp"));
     Ok(())
+}
+
+/// OpenSCAD for tests that render; None (the test skips) unless SCAD_TEST_REQUIRE_TOOLS=1 demands it.
+/// The occt CI job has no OpenSCAD; the rust job sets OPENSCAD and runs these tests.
+fn openscad_or_skip(test: &str) -> Option<std::ffi::OsString> {
+    let openscad = std::env::var_os("OPENSCAD");
+    if openscad.is_none() {
+        assert_ne!(
+            std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(),
+            Ok("1"),
+            "{test}: OPENSCAD is required"
+        );
+        eprintln!("SKIP {test}: OPENSCAD is not set");
+    }
+    openscad
 }
