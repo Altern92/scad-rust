@@ -35,8 +35,8 @@ pub(super) struct Level {
 }
 
 pub(super) enum StressProbe {
-    XPlane(f64),
-    Point(Point),
+    XPlane(f64, element::StressComponent),
+    Point(Point, element::StressComponent),
 }
 
 pub(super) struct SparseBlock {
@@ -623,6 +623,10 @@ fn distance(a: Point, b: Point) -> f64 {
     element::dot(element::subtract(a, b), element::subtract(a, b)).sqrt()
 }
 
+fn pressure_traction(normal: Point, pressure_mpa: f64, area: f64) -> Point {
+    normal.map(|component| -component * pressure_mpa * area / 3.0)
+}
+
 fn stress_at_probe(nodes: &[(Point, f64)], probe: Point) -> Option<f64> {
     let nearest = nodes
         .iter()
@@ -709,8 +713,8 @@ pub(super) fn level(
         let region = Selector::parse(selector)?;
         let force_n = selector.get("force_N").and_then(point);
         let pressure_mpa = selector.get("pressure_mpa").and_then(Value::as_f64);
-        if force_n.is_none() && !pressure_mpa.is_some_and(|p| p.is_finite() && p > 0.0) {
-            return Err("load needs finite force_N [Fx, Fy, Fz] or positive pressure_mpa".into());
+        if force_n.is_none() && !pressure_mpa.is_some_and(|p| p.is_finite() && p != 0.0) {
+            return Err("load needs finite force_N [Fx, Fy, Fz] or nonzero pressure_mpa".into());
         }
         let mut selected = 0usize;
         let mut area = 0.0;
@@ -764,7 +768,7 @@ pub(super) fn level(
                         .and_then(|normals| normals.get(face_index))
                         .copied()
                         .ok_or("pressure boundary normal is unavailable")?;
-                    normal.map(|component| -component * pressure * face_area / 3.0)
+                    pressure_traction(normal, pressure, face_area)
                 };
                 for node in &face[3..6] {
                     for i in 0..3 {
@@ -819,17 +823,37 @@ pub(super) fn level(
                 .map(|p| distance(point, *p))
                 .fold(f64::INFINITY, f64::min);
             if distance_to_singularity >= singular_mm {
-                if matches!(probe_selector, Some(StressProbe::Point(_))) {
-                    stress_probe_nodes.push((point, stress));
-                } else if let Some(StressProbe::XPlane(probe_mm)) = probe_selector {
+                if let Some(StressProbe::Point(_, component)) = probe_selector {
+                    let sampled = if matches!(component, element::StressComponent::VonMises) {
+                        stress
+                    } else {
+                        component.value(element::stress_tensor(
+                            gradients,
+                            local_displacement,
+                            lambda,
+                            mu,
+                        ))
+                    };
+                    stress_probe_nodes.push((point, sampled));
+                } else if let Some(StressProbe::XPlane(probe_mm, component)) = probe_selector {
                     let probe_distance = (point[0] - probe_mm).abs();
+                    let sampled = if matches!(component, element::StressComponent::VonMises) {
+                        stress
+                    } else {
+                        component.value(element::stress_tensor(
+                            gradients,
+                            local_displacement,
+                            lambda,
+                            mu,
+                        ))
+                    };
                     if probe_distance < stress_probe_distance {
                         stress_probe_distance = probe_distance;
-                        stress_probe_value = Some(stress);
+                        stress_probe_value = Some(sampled);
                     } else if probe_distance <= stress_probe_distance + 1e-9
-                        && stress > stress_probe_value.unwrap_or(0.0)
+                        && sampled > stress_probe_value.unwrap_or(f64::NEG_INFINITY)
                     {
-                        stress_probe_value = Some(stress);
+                        stress_probe_value = Some(sampled);
                     }
                 }
                 eligible += 1;
@@ -845,7 +869,7 @@ pub(super) fn level(
             "singular_mm {singular_mm} excludes the whole part: lower it"
         ));
     }
-    if let Some(StressProbe::Point(probe)) = probe_selector {
+    if let Some(StressProbe::Point(probe, _component)) = probe_selector {
         stress_probe_value = stress_at_probe(&stress_probe_nodes, probe);
     }
     if !peak.is_finite() || !displacement_max.is_finite() {
@@ -958,6 +982,13 @@ mod tests {
             "pressure inward traction should point +z on bottom, outward={outward:?}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn signed_pressure_selects_inward_compression_or_outward_tension() {
+        let outward = [0.0, 1.0, 0.0];
+        assert_eq!(pressure_traction(outward, 10.0, 3.0), [0.0, -10.0, 0.0]);
+        assert_eq!(pressure_traction(outward, -10.0, 3.0), [0.0, 10.0, 0.0]);
     }
 
     #[test]

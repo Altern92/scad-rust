@@ -318,6 +318,26 @@ fn check_fea_load_scaling_and_reversal_on_the_real_cantilever() {
 }
 
 #[test]
+fn invalid_stress_component_is_a_usage_error() {
+    let dir = scratch("bad-stress-component");
+    fs::write(
+        dir.join("fea.json"),
+        r#"{"cases":[{"name":"bad-component","part":"missing.stl","E_mpa":210000,"nu":0.3,
+          "yield_mpa":1000,"safety":1,"h_mm":[3,2,1],"fixed":[{"plane":"x","at":0}],
+          "loads":[{"plane":"x","at":1,"force_N":[1,0,0]}],
+          "benchmark":{"target_stress_mpa":1,"stress_at_point_mm":[0,0,0],
+            "stress_component":"yy_wrong","tolerance_rel":0.02}}]}"#,
+    )
+    .unwrap();
+    let output = run_fea(&dir, None);
+    assert_eq!(output.status.code(), Some(4));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("unsupported stress_component 'yy_wrong'")
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn cantilever_analytic_benchmark_gates_measured_mesh_series() {
     let gmsh = std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
     if !Command::new(&gmsh)
