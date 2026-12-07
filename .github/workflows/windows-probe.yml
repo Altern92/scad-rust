@@ -18,8 +18,13 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - name: Build
-        run: cargo build --release --locked --workspace --all-targets --manifest-path scad-modeler/rust/Cargo.toml
+      - name: Build (keep going; list every compile error)
+        shell: bash
+        run: |
+          cargo build --release --locked --workspace --all-targets --keep-going --manifest-path scad-modeler/rust/Cargo.toml 2>&1 | tee build.log; rc=${PIPESTATUS[0]}
+          grep -E -A3 "^error" build.log | grep -E "^error|-->" > build-errors.txt || true
+          echo "build rc=$rc, error lines: $(grep -c '^error' build-errors.txt)"
+          exit $rc
       - name: Test (no OpenSCAD; count failures)
         shell: bash
         run: |
@@ -32,5 +37,7 @@ jobs:
         with:
           name: windows-probe
           path: |
+            build.log
+            build-errors.txt
             nextest.log
             failures.txt
