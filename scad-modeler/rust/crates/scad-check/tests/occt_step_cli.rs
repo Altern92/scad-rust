@@ -148,3 +148,34 @@ fn occt_step_commands_handle_foreign_shapes_and_failures() -> Result<(), Box<dyn
     let _ = fs::remove_dir_all(temp);
     Ok(())
 }
+
+#[test]
+fn occt_check_step_rejects_a_sphere_with_wrong_analytic_volume()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _occt = OCCT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = std::env::temp_dir().join(format!(
+        "scad-check-occt-sphere-volume-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&temp)?;
+    let sphere_step = temp.join("sphere.step");
+    let wrong_sphere_stl = temp.join("wrong-sphere.stl");
+    Shape::sphere(10.0).build().write_step(&sphere_step)?;
+    Shape::sphere(2.0).build().write_stl(&wrong_sphere_stl)?;
+    let checked = cli()
+        .args(["check-step", "--step"])
+        .arg(&sphere_step)
+        .arg("--stl")
+        .arg(&wrong_sphere_stl)
+        .output()?;
+    assert_eq!(
+        checked.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}

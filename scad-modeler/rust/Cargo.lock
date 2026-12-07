@@ -2311,6 +2311,7 @@ dependencies = [
  "opencascade",
  "scad-checks",
  "scad-core",
+ "scad-mesh",
  "serde_json",
  "sha2",
 ]
