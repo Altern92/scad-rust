@@ -141,6 +141,8 @@ fn valid_step_the_native_reader_cannot_prove_is_not_checked_not_fail()
     Ok(())
 }
 
+// Truck-path exit codes; with --features occt import-step uses OCCT (covered by occt_step_cli.rs).
+#[cfg(not(feature = "occt"))]
 #[test]
 fn l1_l2_fixtures_have_explicit_truck_exit_codes() -> Result<(), Box<dyn std::error::Error>> {
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -279,6 +281,8 @@ fn truck_imports_analytic_cylinder_with_analytic_volume_and_area()
     Ok(())
 }
 
+// Truck-path exit codes; with --features occt import-step uses OCCT (covered by occt_step_cli.rs).
+#[cfg(not(feature = "occt"))]
 #[test]
 fn truck_does_not_claim_a_spherical_surface_fixture() -> Result<(), Box<dyn std::error::Error>> {
     let temp =
@@ -296,6 +300,8 @@ fn truck_does_not_claim_a_spherical_surface_fixture() -> Result<(), Box<dyn std:
     Ok(())
 }
 
+// Truck-path exit codes; with --features occt import-step uses OCCT (covered by occt_step_cli.rs).
+#[cfg(not(feature = "occt"))]
 #[test]
 fn truck_does_not_claim_a_conical_surface_fixture() -> Result<(), Box<dyn std::error::Error>> {
     let temp = std::env::temp_dir().join(format!("scad-step-cone-{}", scad_core::unique_suffix()));
@@ -312,6 +318,8 @@ fn truck_does_not_claim_a_conical_surface_fixture() -> Result<(), Box<dyn std::e
     Ok(())
 }
 
+// Truck-path exit codes; with --features occt import-step uses OCCT (covered by occt_step_cli.rs).
+#[cfg(not(feature = "occt"))]
 #[test]
 fn truck_does_not_claim_a_toroidal_surface_fixture() -> Result<(), Box<dyn std::error::Error>> {
     let temp = std::env::temp_dir().join(format!("scad-step-torus-{}", scad_core::unique_suffix()));
@@ -328,6 +336,8 @@ fn truck_does_not_claim_a_toroidal_surface_fixture() -> Result<(), Box<dyn std::
     Ok(())
 }
 
+// Truck-path exit codes; with --features occt import-step uses OCCT (covered by occt_step_cli.rs).
+#[cfg(not(feature = "occt"))]
 #[test]
 fn truck_does_not_claim_a_bspline_surface_fixture() -> Result<(), Box<dyn std::error::Error>> {
     let temp =
