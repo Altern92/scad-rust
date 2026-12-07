@@ -356,6 +356,8 @@ fn judge_modal_benchmark(
     for (mode, (target, tolerance)) in targets.iter().zip(tolerances).enumerate() {
         // A square beam has two equal bending frequencies for each bending order.
         // Compare the lowest frequency in each pair (indices 0, 2 and 4).
+        // shortcut: assumes no torsional/axial mode below bending mode 3 (here torsion ~737 Hz > 712 Hz),
+        // classify modes by shape before reusing this for other sections.
         let index = 2 * mode;
         let values = per_level
             .iter()
