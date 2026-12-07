@@ -650,6 +650,18 @@ fn missing_ccx_is_exit_two_and_names_ccx() {
         stdout.contains("cannot start ccx") && stdout.contains("not checked"),
         "{stdout}"
     );
+    fs::write(
+        &path,
+        r#"{"cases":[{"name":"thermal_no_ccx","part":"cantilever.stl","solver":"calculix","type":"thermal","t_initial_c":20,"t_final_c":30,"alpha_per_k":0.000096,"E_mpa":210000,"nu":0.3,"yield_mpa":50,"safety":1,"h_mm":[40,20,10],"singular_mm":0,"fixed":[{"plane":"x","at":0,"dof":"xyz"}],"loads":[] }]}"#,
+    )
+    .unwrap();
+    let output = run_fea_with_tools(&dir, None, Some(missing.as_os_str()));
+    let thermal = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(5), "{thermal}");
+    assert!(
+        thermal.contains("INCONCLUSIVE thermal thermal_no_ccx: CalculiX is required"),
+        "{thermal}"
+    );
     let _ = fs::remove_dir_all(dir);
 }
 

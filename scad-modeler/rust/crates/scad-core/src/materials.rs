@@ -21,6 +21,9 @@ pub struct MaterialProfile {
     pub g12: Option<f64>,
     pub g13: Option<f64>,
     pub g23: Option<f64>,
+    pub alpha_1_per_k: Option<f64>,
+    pub alpha_2_per_k: Option<f64>,
+    pub alpha_3_per_k: Option<f64>,
     pub values: toml::Table,
 }
 
@@ -196,6 +199,9 @@ pub fn load_materials(text: &str) -> Result<Vec<MaterialProfile>, String> {
             g12: None,
             g13: None,
             g23: None,
+            alpha_1_per_k: None,
+            alpha_2_per_k: None,
+            alpha_3_per_k: None,
             values: t.clone(),
         };
         validate_numeric_values(&id, row, "")?;
@@ -218,6 +224,16 @@ pub fn load_materials(text: &str) -> Result<Vec<MaterialProfile>, String> {
         profile.g12 = num("G12");
         profile.g13 = num("G13");
         profile.g23 = num("G23");
+        for key in ["alpha_1_per_k", "alpha_2_per_k", "alpha_3_per_k"] {
+            if let Some(value) = num(key)
+                && (!value.is_finite() || value < 0.0)
+            {
+                return Err(format!("{id}: {key} must be finite and nonnegative"));
+            }
+        }
+        profile.alpha_1_per_k = num("alpha_1_per_k");
+        profile.alpha_2_per_k = num("alpha_2_per_k");
+        profile.alpha_3_per_k = num("alpha_3_per_k");
         profile.positive_definite_status()?;
         out.push(profile);
     }
@@ -231,15 +247,29 @@ mod tests {
     #[test]
     fn shipped_profiles_and_rve_minor_are_valid() {
         let p = load_materials(DATA).unwrap();
-        assert_eq!(p.len(), 4);
+        assert_eq!(p.len(), 6);
+        let matsika = p
+            .iter()
+            .find(|profile| profile.id == "pla_matsika_klossa_2024_cte")
+            .unwrap();
+        assert_eq!(matsika.alpha_1_per_k, Some(96e-6));
+        assert_eq!(matsika.alpha_2_per_k, Some(99e-6));
+        let issabayeva = p
+            .iter()
+            .find(|profile| profile.id == "pla_issabayeva_2023_cte")
+            .unwrap();
+        assert_eq!(issabayeva.alpha_1_per_k, Some(69.9e-6));
+        assert_eq!(issabayeva.alpha_2_per_k, Some(69.9e-6));
+        assert_eq!(issabayeva.alpha_3_per_k, Some(74.36e-6));
         assert_eq!(
             p[0].positive_definite_status().unwrap(),
             "positive definite"
         );
-        assert_eq!(
-            p[2].positive_definite_status().unwrap(),
-            "positive definite"
-        );
+        let rve = p
+            .iter()
+            .find(|profile| profile.id == "pla_bartosiak2023_rve")
+            .unwrap();
+        assert_eq!(rve.positive_definite_status().unwrap(), "positive definite");
         let n12 = 0.28_f64;
         let n21 = n12 * 2900.0 / 3500.0;
         let n23 = 0.35_f64;
@@ -278,6 +308,12 @@ mod tests {
     fn negative_modulus_is_rejected_at_load_boundary() {
         let src = DATA.replace("E1 = 3500.0", "E1 = -1.0");
         assert!(load_materials(&src).unwrap_err().contains("E1"));
+    }
+
+    #[test]
+    fn negative_thermal_expansion_is_rejected_at_load_boundary() {
+        let bad = DATA.replace("alpha_1_per_k = 0.000096", "alpha_1_per_k = -0.000096");
+        assert!(load_materials(&bad).unwrap_err().contains("alpha_1_per_k"));
     }
     #[test]
     fn non_pd_rve_is_rejected_by_loader() {

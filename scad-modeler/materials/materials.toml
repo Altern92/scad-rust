@@ -42,6 +42,34 @@ doi = "10.3390/ma16155391"
 url = "https://europepmc.org/article/PMC/PMC10419418"
 checked_by = "claude"
 
+# Printed-part CTE measurements; directional values are explicit profile inputs.
+[[profile]]
+id = "pla_matsika_klossa_2024_cte"
+material = "PLA"
+evidence = "measured"
+symmetry = "in_plane_only"
+process = "Printed PM White PLA; FBG, second heating"
+alpha_1_per_k = 0.000096
+alpha_2_per_k = 0.000099
+source = "Matsika-Klossa et al. (2024), Materials 17:4668, Table 2; n=2; 25-50 C along raster, 25-30 C across"
+doi = "10.3390/ma17184668"
+url = "https://europepmc.org/articles/PMC11433601"
+checked_by = "claude"
+
+[[profile]]
+id = "pla_issabayeva_2023_cte"
+material = "PLA"
+evidence = "measured"
+symmetry = "in_plane_only"
+process = "Printed Createbo shape-memory PLA; TMA second heating run"
+alpha_1_per_k = 0.0000699
+alpha_2_per_k = 0.0000699
+alpha_3_per_k = 0.00007436
+source = "Issabayeva & Shishkovsky (2023), Polymers 15:1162, Table 1"
+doi = "10.3390/polym15051162"
+url = "https://europepmc.org/articles/PMC10006872"
+checked_by = "claude"
+
 [[profile]]
 id = "pla_bartosiak2023_rve"
 material = "PLA"
