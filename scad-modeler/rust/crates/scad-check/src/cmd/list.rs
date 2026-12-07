@@ -117,6 +117,7 @@ impl List {
             ("check-dynamics", dynamics::EXIT_MAP),
             ("check-fea", fea::EXIT_MAP),
             ("check-step", step::EXIT_MAP),
+            ("pmi", scad_checks::pmi::EXIT_MAP),
             ("import-step", step::EXIT_MAP),
             ("export-step", step::EXIT_MAP),
             ("check-printability", printability::EXIT_MAP),
