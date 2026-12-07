@@ -2028,7 +2028,7 @@ mod tests {
         assert!(proven, "{proof_details}");
         assert!((metrics.volume - std::f64::consts::PI * 9.0 * 8.0).abs() < 0.1);
         import_step_stl(&path, &stl)?;
-        let imported_mesh = scad_mesh::load(&stl)?;
+        let mut imported_mesh = scad_mesh::load(&stl)?;
         assert!(imported_mesh.topology().is_volume);
         // STL stores coordinates as float32, so round-tripping an analytic
         // cylinder incurs a small, expected quantization error.
@@ -2038,9 +2038,23 @@ mod tests {
             inspect_step(&roundtrip).map_err(|error| io::Error::other(error.to_string()))?;
         assert!(roundtrip_proven);
         assert!((roundtrip_metrics.volume - metrics.volume).abs() < 0.1);
+        // A wrong analytic radius must fail against the STEP cylinder. Scaling
+        // the measured mesh creates a concrete negative volume case (~0.729x).
+        for vertex in &mut imported_mesh.vertices {
+            for coordinate in vertex {
+                *coordinate *= 0.9;
+            }
+        }
+        let wrong_volume_stl = std::env::temp_dir().join(format!(
+            "scad-step-cylinder-{}-wrong-volume.stl",
+            std::process::id()
+        ));
+        scad_mesh::write_stl(&mut fs::File::create(&wrong_volume_stl)?, &imported_mesh)?;
+        assert_eq!(run(&path, &wrong_volume_stl).verdict, Verdict::Fail);
         let _ = fs::remove_file(path);
         let _ = fs::remove_file(stl);
         let _ = fs::remove_file(roundtrip);
+        let _ = fs::remove_file(wrong_volume_stl);
         Ok(())
     }
 
@@ -2050,6 +2064,17 @@ mod tests {
         use opencascade::primitives::Shape as OcctShape;
 
         let suffix = format!("{}-occt", std::process::id());
+        let box_step = std::env::temp_dir().join(format!("scad-step-{suffix}-box.step"));
+        let box_stl = std::env::temp_dir().join(format!("scad-step-{suffix}-box.stl"));
+        OcctShape::box_with_dimensions(10.0, 8.0, 6.0)
+            .write_step(&box_step)
+            .map_err(io::Error::other)?;
+        import_step_stl(&box_step, &box_stl)?;
+        let box_mesh = scad_mesh::load(&box_stl)?;
+        assert!((box_mesh.metrics().volume - 480.0).abs() < 1e-8);
+        assert!((box_mesh.metrics().area - 376.0).abs() < 1e-8);
+        assert_eq!(run(&box_step, &box_stl).verdict, Verdict::Pass);
+
         let sphere_step = std::env::temp_dir().join(format!("scad-step-{suffix}-sphere.step"));
         let sphere_stl = std::env::temp_dir().join(format!("scad-step-{suffix}-sphere.stl"));
         let sphere = OcctShape::sphere(10.0).build();
@@ -2069,6 +2094,13 @@ mod tests {
             sphere_mesh.metrics().volume
         );
         assert_eq!(run(&sphere_step, &sphere_stl).verdict, Verdict::Pass);
+        let analytic_sphere_area = 4.0 * std::f64::consts::PI * 10.0_f64.powi(2);
+        assert!(
+            (sphere_mesh.metrics().area - analytic_sphere_area).abs() / analytic_sphere_area
+                < 0.005,
+            "sphere mesh area {} differs from analytic area {analytic_sphere_area}",
+            sphere_mesh.metrics().area
+        );
 
         let different_shape_stl = std::env::temp_dir().join(format!("scad-step-{suffix}-box.stl"));
         let box_mesh = scad_mesh::Mesh {
@@ -2121,7 +2153,42 @@ mod tests {
             "cone mesh volume {} differs from analytic volume {analytic_cone_volume}",
             cone_mesh.metrics().volume
         );
+        let analytic_cone_area = std::f64::consts::PI * 10.0 * (10.0 + 500.0_f64.sqrt());
+        assert!(
+            (cone_mesh.metrics().area - analytic_cone_area).abs() / analytic_cone_area < 0.005,
+            "cone mesh area {} differs from analytic area {analytic_cone_area}",
+            cone_mesh.metrics().area
+        );
         assert_eq!(run(&cone_step, &cone_stl).verdict, Verdict::Pass);
+
+        // OCCT refines against its 0.001 mm deflection target and requires
+        // volume error <= 0.5% plus a 0.1 rad surface-normal bound.
+        let torus_step = std::env::temp_dir().join(format!("scad-step-{suffix}-torus.step"));
+        let torus_stl = std::env::temp_dir().join(format!("scad-step-{suffix}-torus.stl"));
+        let torus_major_radius = 20.0;
+        let torus_minor_radius = 10.0;
+        OcctShape::torus()
+            .radius_1(torus_major_radius)
+            .radius_2(torus_minor_radius)
+            .build()
+            .write_step(&torus_step)
+            .map_err(io::Error::other)?;
+        let analytic_torus_volume =
+            2.0 * std::f64::consts::PI.powi(2) * torus_major_radius * torus_minor_radius.powi(2);
+        let analytic_torus_area =
+            4.0 * std::f64::consts::PI.powi(2) * torus_major_radius * torus_minor_radius;
+        let torus_brep_volume = occt_brep_volume(&torus_step).map_err(io::Error::other)?;
+        assert!((torus_brep_volume - analytic_torus_volume).abs() / analytic_torus_volume < 1e-8);
+        import_step_stl(&torus_step, &torus_stl)?;
+        let torus_mesh = scad_mesh::load(&torus_stl)?;
+        assert!(
+            (torus_mesh.metrics().volume - analytic_torus_volume).abs() / analytic_torus_volume
+                < 0.005
+        );
+        assert!(
+            (torus_mesh.metrics().area - analytic_torus_area).abs() / analytic_torus_area < 0.005
+        );
+        assert_eq!(run(&torus_step, &torus_stl).verdict, Verdict::Pass);
 
         let garbage = std::env::temp_dir().join(format!("scad-step-{suffix}-garbage.step"));
         fs::write(&garbage, "not a STEP document")?;
@@ -2129,11 +2196,15 @@ mod tests {
         assert_eq!(run(&garbage, &sphere_stl).verdict, Verdict::Fail);
 
         for path in [
+            box_step,
+            box_stl,
             sphere_step,
             sphere_stl,
             different_shape_stl,
             cone_step,
             cone_stl,
+            torus_step,
+            torus_stl,
             garbage,
         ] {
             let _ = fs::remove_file(path);

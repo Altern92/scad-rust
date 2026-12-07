@@ -141,6 +141,220 @@ fn valid_step_the_native_reader_cannot_prove_is_not_checked_not_fail()
     Ok(())
 }
 
+// Truck-path exit codes; with --features occt import-step uses OCCT (covered by occt_step_cli.rs).
+#[cfg(not(feature = "occt"))]
+#[test]
+fn l1_l2_fixtures_have_explicit_truck_exit_codes() -> Result<(), Box<dyn std::error::Error>> {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let temp =
+        std::env::temp_dir().join(format!("scad-step-levels-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&temp)?;
+
+    // L1: the native exporter writes a planar box and Truck proves its solid shell.
+    let box_stl = temp.join("box.stl");
+    let box_step = temp.join("box.step");
+    fs::write(
+        &box_stl,
+        "solid box\nfacet normal 0 0 -1\nouter loop\nvertex 0 0 0\nvertex 0 1 0\nvertex 1 0 0\nendloop\nendfacet\nfacet normal 0 -1 0\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 0 1\nendloop\nendfacet\nfacet normal -1 0 0\nouter loop\nvertex 0 0 0\nvertex 0 0 1\nvertex 0 1 0\nendloop\nendfacet\nfacet normal 1 1 1\nouter loop\nvertex 1 0 0\nvertex 0 1 0\nvertex 0 0 1\nendloop\nendfacet\nendsolid box\n",
+    )?;
+    let export = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["export-step", "--stl"])
+        .arg(&box_stl)
+        .arg("--output")
+        .arg(&box_step)
+        .output()?;
+    assert_eq!(
+        export.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&export.stderr)
+    );
+    let imported_box = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["import-step", "--step"])
+        .arg(&box_step)
+        .arg("--output")
+        .arg(temp.join("box-roundtrip.stl"))
+        .output()?;
+    assert_eq!(
+        imported_box.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&imported_box.stderr)
+    );
+
+    // L2: this minimal analytic cylinder remains provable by Truck.
+    let cylinder = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["import-step", "--step"])
+        .arg(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../scad-checks/tests/fixtures/step/analytic-cylinder.step"),
+        )
+        .arg("--output")
+        .arg(temp.join("cylinder.stl"))
+        .output()?;
+    assert_eq!(
+        cylinder.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&cylinder.stderr)
+    );
+
+    // A B-spline face is not a bounded Truck approximation and must stay unproven.
+    let spline = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["import-step", "--step"])
+        .arg(fixtures.join("cadengbench_000333_unsupported.step"))
+        .arg("--output")
+        .arg(temp.join("spline.stl"))
+        .output()?;
+    assert_eq!(
+        spline.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&spline.stderr)
+    );
+    assert!(String::from_utf8_lossy(&spline.stderr).contains("NOT CHECKED"));
+
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
+fn import_fixture(
+    name: &str,
+    output: &std::path::Path,
+) -> Result<std::process::Output, std::io::Error> {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../scad-checks/tests/fixtures/step")
+        .join(name);
+    Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["import-step", "--step"])
+        .arg(fixture)
+        .arg("--output")
+        .arg(output)
+        .output()
+}
+
+#[test]
+fn truck_imports_analytic_cylinder_with_analytic_volume_and_area()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp =
+        std::env::temp_dir().join(format!("scad-step-cylinder-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&temp)?;
+    let output = temp.join("cylinder.stl");
+    let imported = import_fixture("analytic-cylinder.step", &output)?;
+    assert_eq!(
+        imported.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let mesh = scad_mesh::load(&output)?;
+    let expected_volume = std::f64::consts::PI * 3.0_f64.powi(2) * 8.0;
+    let expected_area = 2.0 * std::f64::consts::PI * 3.0 * (3.0 + 8.0);
+    assert!((mesh.metrics().volume - expected_volume).abs() < 0.1);
+    assert!((mesh.metrics().area - expected_area).abs() / expected_area < 0.005);
+
+    // A scaled mesh has a concrete wrong volume; the proof must report FAIL.
+    let mut wrong = mesh;
+    for vertex in &mut wrong.vertices {
+        for coordinate in vertex {
+            *coordinate *= 0.9;
+        }
+    }
+    let wrong_stl = temp.join("wrong-volume.stl");
+    scad_mesh::write_stl(&mut fs::File::create(&wrong_stl)?, &wrong)?;
+    let checked = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["check-step", "--step"])
+        .arg(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../scad-checks/tests/fixtures/step/analytic-cylinder.step"),
+        )
+        .arg("--stl")
+        .arg(wrong_stl)
+        .output()?;
+    assert_eq!(
+        checked.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
+// Truck-path exit codes; with --features occt import-step uses OCCT (covered by occt_step_cli.rs).
+#[cfg(not(feature = "occt"))]
+#[test]
+fn truck_does_not_claim_a_spherical_surface_fixture() -> Result<(), Box<dyn std::error::Error>> {
+    let temp =
+        std::env::temp_dir().join(format!("scad-step-sphere-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&temp)?;
+    let imported = import_fixture("analytic-sphere.step", &temp.join("sphere.stl"))?;
+    assert_eq!(
+        imported.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert!(String::from_utf8_lossy(&imported.stderr).contains("NOT CHECKED"));
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
+// Truck-path exit codes; with --features occt import-step uses OCCT (covered by occt_step_cli.rs).
+#[cfg(not(feature = "occt"))]
+#[test]
+fn truck_does_not_claim_a_conical_surface_fixture() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = std::env::temp_dir().join(format!("scad-step-cone-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&temp)?;
+    let imported = import_fixture("analytic-cone.step", &temp.join("cone.stl"))?;
+    assert_eq!(
+        imported.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert!(String::from_utf8_lossy(&imported.stderr).contains("NOT CHECKED"));
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
+// Truck-path exit codes; with --features occt import-step uses OCCT (covered by occt_step_cli.rs).
+#[cfg(not(feature = "occt"))]
+#[test]
+fn truck_does_not_claim_a_toroidal_surface_fixture() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = std::env::temp_dir().join(format!("scad-step-torus-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&temp)?;
+    let imported = import_fixture("analytic-torus.step", &temp.join("torus.stl"))?;
+    assert_eq!(
+        imported.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert!(String::from_utf8_lossy(&imported.stderr).contains("NOT CHECKED"));
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
+// Truck-path exit codes; with --features occt import-step uses OCCT (covered by occt_step_cli.rs).
+#[cfg(not(feature = "occt"))]
+#[test]
+fn truck_does_not_claim_a_bspline_surface_fixture() -> Result<(), Box<dyn std::error::Error>> {
+    let temp =
+        std::env::temp_dir().join(format!("scad-step-bspline-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&temp)?;
+    let imported = import_fixture("analytic-bspline.step", &temp.join("bspline.stl"))?;
+    assert_eq!(
+        imported.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert!(String::from_utf8_lossy(&imported.stderr).contains("NOT CHECKED"));
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
 #[test]
 fn import_step_json_reports_parts_in_assembly_coordinates_and_rejects_missing_product()
 -> Result<(), Box<dyn std::error::Error>> {
