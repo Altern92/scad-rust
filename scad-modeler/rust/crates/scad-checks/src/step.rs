@@ -48,9 +48,23 @@ type Metrics = scad_mesh::Metrics;
 
 struct ImportedSolid {
     root_id: u64,
+    product_name: String,
+    product_id: u64,
+    instance_id: String,
     shell: CompressedShell<Point3, Curve3D, StepSurface>,
     declared_faces: usize,
     transform: [[f64; 4]; 3],
+}
+
+/// Metadata and assembly-space measurements for one STEP solid occurrence.
+#[derive(Clone, Debug)]
+pub struct StepPart {
+    pub product_name: String,
+    pub product_id: u64,
+    pub instance_id: String,
+    pub transform: [[f64; 4]; 3],
+    pub volume: f64,
+    pub bbox: [[f64; 3]; 2],
 }
 
 const IDENTITY_TRANSFORM: [[f64; 4]; 3] = [
@@ -86,6 +100,80 @@ fn referenced_parameter(parameter: &ruststep::ast::Parameter) -> Option<u64> {
         ruststep::ast::Parameter::Ref(ruststep::ast::Name::Entity(id)) => Some(*id),
         _ => None,
     }
+}
+
+fn string_parameter(parameter: &ruststep::ast::Parameter, index: usize) -> Option<String> {
+    parameter_list(parameter)?
+        .get(index)
+        .and_then(|value| match value {
+            ruststep::ast::Parameter::String(value) => Some(value.clone()),
+            _ => None,
+        })
+}
+
+fn product_for_representation(
+    data: &ruststep::ast::DataSection,
+    representation_id: u64,
+) -> Option<(u64, String, String)> {
+    let definition = data.entities.iter().find(|entity| {
+        entity_records(entity).iter().any(|record| {
+            record.name == "SHAPE_DEFINITION_REPRESENTATION"
+                && referenced_entities(&record.parameter).contains(&representation_id)
+        })
+    })?;
+    let definition_record = entity_records(definition)
+        .into_iter()
+        .find(|record| record.name == "SHAPE_DEFINITION_REPRESENTATION")?;
+    let refs = referenced_entities(&definition_record.parameter);
+    let shape_definition = *refs.first()?;
+    let pds = data
+        .entities
+        .iter()
+        .find(|entity| entity_id(entity) == shape_definition)?;
+    let pd_id = referenced_entities(
+        &entity_records(pds)
+            .into_iter()
+            .find(|record| record.name == "PRODUCT_DEFINITION_SHAPE")?
+            .parameter,
+    )
+    .first()
+    .copied()?;
+    let pd = data
+        .entities
+        .iter()
+        .find(|entity| entity_id(entity) == pd_id)?;
+    let formation_id = entity_records(pd)
+        .into_iter()
+        .find(|record| record.name == "PRODUCT_DEFINITION")
+        .and_then(|record| referenced_entities(&record.parameter).first().copied())?;
+    let formation = data
+        .entities
+        .iter()
+        .find(|entity| entity_id(entity) == formation_id)?;
+    let product_id = entity_records(formation)
+        .into_iter()
+        .find(|record| record.name == "PRODUCT_DEFINITION_FORMATION")
+        .and_then(|record| referenced_entities(&record.parameter).first().copied())?;
+    let product = data
+        .entities
+        .iter()
+        .find(|entity| entity_id(entity) == product_id)?;
+    let name = entity_records(product)
+        .into_iter()
+        .find(|record| record.name == "PRODUCT")
+        .and_then(|record| string_parameter(&record.parameter, 0))?;
+    let instance_id = data
+        .entities
+        .iter()
+        .find_map(|entity| {
+            entity_records(entity)
+                .into_iter()
+                .find(|record| record.name == "NEXT_ASSEMBLY_USAGE_OCCURRENCE")
+                .filter(|record| referenced_entities(&record.parameter).contains(&pd_id))
+                .and_then(|record| string_parameter(&record.parameter, 0))
+        })
+        .unwrap_or_else(|| format!("#{pd_id}"));
+    Some((product_id, name, instance_id))
 }
 
 fn xyz_parameter(parameter: &ruststep::ast::Parameter) -> Option<[f64; 3]> {
@@ -245,6 +333,26 @@ fn load_step_solids(source: &str) -> Result<(bool, Vec<ImportedSolid>), String> 
         .ok_or_else(|| "STEP has no DATA section".to_owned())?;
     let units_are_mm = length_units_are_millimetres(data);
     let table = Table::from_data_section(data);
+    // AP214 assembly instances name both the relating and related product
+    // definitions. Do not silently drop an occurrence whose product is absent.
+    let entity_ids = data
+        .entities
+        .iter()
+        .map(entity_id)
+        .collect::<std::collections::HashSet<_>>();
+    for entity in &data.entities {
+        for record in entity_records(entity) {
+            if record.name == "NEXT_ASSEMBLY_USAGE_OCCURRENCE" {
+                let refs = referenced_entities(&record.parameter);
+                if refs.len() < 2 || refs.iter().any(|id| !entity_ids.contains(id)) {
+                    return Err(format!(
+                        "STEP assembly occurrence #{} references a missing product definition",
+                        entity_id(entity)
+                    ));
+                }
+            }
+        }
+    }
 
     // A STEP file may contain unused shell/solid entities. Follow only the
     // solid roots listed by the authoritative B-rep shape representation.
@@ -407,7 +515,6 @@ fn load_step_solids(source: &str) -> Result<(bool, Vec<ImportedSolid>), String> 
     }
 
     let mut unique_roots = std::collections::HashSet::new();
-    let mut unique_shells = std::collections::HashSet::new();
     let mut solids = Vec::with_capacity(roots_with_transform.len());
     for (root_id, transform) in roots_with_transform {
         // STEP shape representations may also list the coordinate frame used
@@ -428,9 +535,6 @@ fn load_step_solids(source: &str) -> Result<(bool, Vec<ImportedSolid>), String> 
         let shell_id = *root_shells.get(&root_id).ok_or_else(|| {
             format!("STEP representation item #{root_id} is not a supported manifold solid")
         })?;
-        if !unique_shells.insert(shell_id) {
-            return Err(format!("multiple STEP solid roots share shell #{shell_id}"));
-        }
         let shell_entity = data
             .entities
             .iter()
@@ -458,8 +562,24 @@ fn load_step_solids(source: &str) -> Result<(bool, Vec<ImportedSolid>), String> 
         let shell = table
             .to_compressed_shell(step_shell)
             .map_err(|error| format!("STEP shell conversion failed: {error}"))?;
+        // shortcut: one NAUO per product; a product placed twice is already rejected above
+        // ("duplicate root relationships"), upgrade both together when multi-instance lands.
+        let (product_id, product_name, instance_id) = data
+            .entities
+            .iter()
+            .find_map(|entity| {
+                entity_records(entity)
+                    .into_iter()
+                    .find(|record| record.name == "ADVANCED_BREP_SHAPE_REPRESENTATION")
+                    .filter(|record| referenced_entities(&record.parameter).contains(&root_id))
+                    .and_then(|_| product_for_representation(data, entity_id(entity)))
+            })
+            .unwrap_or_else(|| (root_id, format!("Solid {root_id}"), format!("#{root_id}")));
         solids.push(ImportedSolid {
             root_id,
+            product_name,
+            product_id,
+            instance_id,
             shell,
             declared_faces,
             transform,
@@ -1184,6 +1304,43 @@ pub fn import_mesh(input: &Path) -> Result<scad_mesh::Mesh, String> {
     Ok(mesh)
 }
 
+/// Return measured part occurrence metadata in assembly coordinates.
+pub fn import_step_parts(input: &Path) -> Result<Vec<StepPart>, String> {
+    let source = fs::read_to_string(input).map_err(|error| error.to_string())?;
+    let (units_are_mm, solids) = load_step_solids(&source)?;
+    if !units_are_mm || solids.is_empty() {
+        return Err("STEP part metadata requires millimetre solids".to_owned());
+    }
+    let mut parts = Vec::with_capacity(solids.len());
+    for imported in solids {
+        if !compressed_shell_is_closed(&imported.shell) || !metrics_supported_shell(&imported.shell)
+        {
+            return Err("STEP part metadata is not proven for this shell".to_owned());
+        }
+        let (mut mesh, _, converged) = shell_metrics_and_mesh(&imported.shell)?;
+        if !converged {
+            return Err("STEP part metrics did not converge".to_owned());
+        }
+        apply_transform(&mut mesh, imported.transform)?;
+        let metrics = mesh.metrics();
+        let bbox = metrics
+            .bounds
+            .ok_or_else(|| "STEP part has no measured bounds".to_owned())?;
+        if !metrics.volume.is_finite() || metrics.volume <= 0.0 {
+            return Err("STEP part has no measured positive volume".to_owned());
+        }
+        parts.push(StepPart {
+            product_name: imported.product_name,
+            product_id: imported.product_id,
+            instance_id: imported.instance_id,
+            transform: imported.transform,
+            volume: metrics.volume,
+            bbox,
+        });
+    }
+    Ok(parts)
+}
+
 /// Import a STEP solid and atomically write its triangle mesh as STL.
 /// The destination is only replaced after full validation and serialization.
 pub fn import_step_stl(input: &Path, output: &Path) -> io::Result<()> {
@@ -1641,6 +1798,21 @@ mod tests {
         let _ = fs::remove_file(translated);
         let _ = fs::remove_file(rotated);
         Ok(())
+    }
+
+    #[test]
+    fn assembly_occurrence_with_missing_product_definition_is_rejected() {
+        let fixture = include_str!("../tests/fixtures/step/analytic-compound.step");
+        let broken = fixture.replace(
+            "#493 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#5,#380,$);",
+            "#493 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#5,#999999,$);",
+        );
+        assert_ne!(broken, fixture, "fixture occurrence anchor must exist");
+        let error = match load_step_solids(&broken) {
+            Err(error) => error,
+            Ok(_) => panic!("missing product must not disappear"),
+        };
+        assert!(error.contains("missing product definition"), "{error}");
     }
 
     #[test]

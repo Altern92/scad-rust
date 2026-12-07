@@ -27,6 +27,8 @@ pub(crate) struct ImportStep {
     step: PathBuf,
     #[arg(long)]
     output: PathBuf,
+    #[arg(long)]
+    json: bool,
 }
 
 impl ImportStep {
@@ -34,6 +36,7 @@ impl ImportStep {
         let Self {
             step: input,
             output,
+            json,
         } = self;
         let outcome = match step::import_step_stl(&input, &output) {
             Ok(()) => Outcome::new(
@@ -65,6 +68,13 @@ impl ImportStep {
                 )
                 .with_stderr(vec![format!("NOT CHECKED STEP import: {error}")])
             }
+            Err(error)
+                if error.to_string().contains("assembly occurrence")
+                    && error.to_string().contains("missing product definition") =>
+            {
+                Outcome::new(scad_core::Verdict::Usage(error.to_string()), vec![])
+                    .with_stderr(vec![format!("ERROR: {error}")])
+            }
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                 Outcome::new(scad_core::Verdict::Fail, vec![])
                     .with_stderr(vec![format!("FAIL STEP import: {error}")])
@@ -72,7 +82,33 @@ impl ImportStep {
             Err(error) => Outcome::new(scad_core::Verdict::Usage(error.to_string()), vec![])
                 .with_stderr(vec![format!("ERROR: {error}")]),
         };
-        CliOutput::from_outcome(outcome, step::EXIT_MAP)
+        let mut output = CliOutput::from_outcome(outcome, step::EXIT_MAP);
+        if json && output.exit_code == 0 {
+            match step::import_step_parts(&input) {
+                Ok(parts) => {
+                    let parts = parts
+                        .into_iter()
+                        .map(|part| {
+                            serde_json::json!({
+                                "product_name": part.product_name,
+                                "product_id": part.product_id,
+                                "instance_id": part.instance_id,
+                                "transform": part.transform,
+                                "volume": part.volume,
+                                "bbox": part.bbox,
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    output.stdout = format!("{}\n", serde_json::json!({"parts": parts}));
+                }
+                Err(error) => {
+                    output.stdout.clear();
+                    output.stderr = format!("ERROR: {error}\n");
+                    output.exit_code = 4;
+                }
+            }
+        }
+        output
     }
 }
 
