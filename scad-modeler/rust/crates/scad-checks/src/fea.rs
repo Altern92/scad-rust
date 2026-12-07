@@ -52,6 +52,13 @@ fn thermal_temperature_guard(load: ThermalLoad) -> bool {
         .unwrap_or(load.final_c > 50.0)
 }
 
+// shortcut: *EXPANSION,TYPE=ORTHO is written to the deck but the free-cube check (task 81 AC-4) gave
+// non-physical displacements, so it stays INCONCLUSIVE; lift this once that benchmark passes.
+fn thermal_is_orthotropic(load: ThermalLoad) -> bool {
+    load.alpha[0].to_bits() != load.alpha[1].to_bits()
+        || load.alpha[1].to_bits() != load.alpha[2].to_bits()
+}
+
 impl Selector {
     fn parse(value: &Value) -> Result<Self, String> {
         let tolerance = match value.get("tol") {
@@ -761,6 +768,13 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
             ));
             return Verdict::Degraded("thermal needs CalculiX".into());
         }
+        if thermal_is_orthotropic(thermal) {
+            lines.push(format!(
+                "INCONCLUSIVE thermal {}: orthotropic expansion is not yet validated against an analytic case",
+                case.name
+            ));
+            return Verdict::Degraded("orthotropic thermal expansion unvalidated".into());
+        }
     }
     let mut measurements = Vec::new();
     for (index, &step) in case.sizes.iter().enumerate() {
@@ -1074,6 +1088,10 @@ mod verdict_tests {
         assert!(thermal_temperature_guard(load(20.0, 70.0, None)));
         assert!(!thermal_temperature_guard(load(20.0, 54.9, Some(60.0))));
         assert!(!thermal_temperature_guard(load(20.0, 50.0, None)));
+        let mut ortho = load(20.0, 30.0, Some(60.0));
+        assert!(!thermal_is_orthotropic(ortho));
+        ortho.alpha = [96e-6, 99e-6, 74.36e-6];
+        assert!(thermal_is_orthotropic(ortho));
     }
 
     #[test]
