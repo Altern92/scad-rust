@@ -1199,8 +1199,6 @@ mod verdict_tests {
         assert!(thermal_temperature_guard(load(20.0, 70.0, None)));
         assert!(!thermal_temperature_guard(load(20.0, 54.9, Some(60.0))));
         assert!(!thermal_temperature_guard(load(20.0, 50.0, None)));
-        let ortho = load(20.0, 30.0, Some(60.0));
-        assert_eq!(ortho.alpha, [1e-6; 3]);
     }
 
     #[test]

@@ -539,15 +539,18 @@ mod tests {
                 .output()
                 .is_ok_and(|output| output.status.success())
         };
-        if !available(&gmsh, "--version") || !available(&ccx, "-v") {
+        let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+        if !available(&gmsh, "--version")
+            || !available(&ccx, "-v")
+            || !available(&openscad, "--version")
+        {
             assert_ne!(env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(), Ok("1"));
-            eprintln!("SKIP orthotropic thermal cube: Gmsh or CalculiX is missing");
+            eprintln!("SKIP orthotropic thermal cube: OpenSCAD, Gmsh or CalculiX is missing");
             return;
         }
         let root = env::temp_dir().join(format!("ccx-ortho-cube-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let stl = root.join("cube.stl");
-        let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
         let source = root.join("cube.scad");
         fs::write(&source, "cube([10,10,10]);\n").unwrap();
         let rendered = Command::new(openscad)
