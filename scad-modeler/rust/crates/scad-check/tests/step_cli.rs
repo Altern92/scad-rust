@@ -305,3 +305,101 @@ fn assert_transform(
     }
     Ok(())
 }
+
+#[test]
+fn import_step_checks_geometric_validation_properties() -> Result<(), Box<dyn std::error::Error>> {
+    let id = scad_core::unique_suffix();
+    let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-gvp-{id}")));
+    fs::create_dir(&scratch.0)?;
+    let binary = env!("CARGO_BIN_EXE_scad-check");
+    let base = scratch.0.join("base.step");
+    let export = Command::new(binary)
+        .args(["export-step", "--output"])
+        .arg(&base)
+        .args(["--box-mm", "10", "10", "10"])
+        .output()?;
+    assert!(
+        export.status.success(),
+        "{}",
+        String::from_utf8_lossy(&export.stderr)
+    );
+    let base_text = fs::read_to_string(&base)?;
+    let end = base_text.rfind("ENDSEC;").expect("DATA ENDSEC");
+    let properties = "#900001=PROPERTY_DEFINITION('geometric validation property','volume',#1);\n#900002=PROPERTY_DEFINITION_REPRESENTATION(#900001,#900003);\n#900003=REPRESENTATION('volume',(#900004),#1);\n#900004=MEASURE_REPRESENTATION_ITEM('volume',VOLUME_MEASURE(1000.));\n#900005=PROPERTY_DEFINITION('geometric validation property','surface area',#1);\n#900006=PROPERTY_DEFINITION_REPRESENTATION(#900005,#900007);\n#900007=REPRESENTATION('surface area',(#900008),#1);\n#900008=MEASURE_REPRESENTATION_ITEM('area',AREA_MEASURE(600.));\n#900009=PROPERTY_DEFINITION('geometric validation property','centroid',#1);\n#900010=PROPERTY_DEFINITION_REPRESENTATION(#900009,#900011);\n#900011=REPRESENTATION('centroid',(#900012),#1);\n#900012=CARTESIAN_POINT('',(5.,5.,5.));\n";
+    let correct = scratch.0.join("correct.step");
+    let mut correct_text = base_text.clone();
+    correct_text.insert_str(end, properties);
+    fs::write(&correct, correct_text)?;
+    let result = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(&correct)
+        .args(["--output"])
+        .arg(scratch.0.join("correct.stl"))
+        .output()?;
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(stdout.contains("PASS gvp volume"), "{stdout}");
+    assert!(stdout.contains("PASS gvp area"), "{stdout}");
+    assert!(stdout.contains("PASS gvp centroid"), "{stdout}");
+
+    let wrong = scratch.0.join("wrong.step");
+    let mut wrong_text = base_text.clone();
+    // Missing area/centroid declarations must not hide a volume FAIL.
+    let volume_only = properties
+        .split("#900005=")
+        .next()
+        .expect("volume declaration");
+    wrong_text.insert_str(end, &volume_only.replace("1000.", "1050."));
+    fs::write(&wrong, wrong_text)?;
+    let result = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(&wrong)
+        .args(["--output"])
+        .arg(scratch.0.join("wrong.stl"))
+        .output()?;
+    assert_eq!(
+        result.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stderr).contains("FAIL gvp volume"));
+
+    let shifted = scratch.0.join("shifted.step");
+    let mut shifted_text = base_text.clone();
+    shifted_text.insert_str(end, &properties.replace("(5.,5.,5.)", "(6.,5.,5.)"));
+    fs::write(&shifted, shifted_text)?;
+    let result = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(&shifted)
+        .args(["--output"])
+        .arg(scratch.0.join("shifted.stl"))
+        .output()?;
+    assert_eq!(
+        result.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stderr).contains("FAIL gvp centroid"));
+
+    let no_gvp = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(&base)
+        .args(["--output"])
+        .arg(scratch.0.join("no-gvp.stl"))
+        .output()?;
+    assert_eq!(
+        no_gvp.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&no_gvp.stderr)
+    );
+    assert!(String::from_utf8_lossy(&no_gvp.stdout).contains("NOT CHECKED gvp"));
+    Ok(())
+}
