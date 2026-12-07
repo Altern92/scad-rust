@@ -20,6 +20,7 @@ Physics with evidence: FEA verdicts come with mesh-convergence proof and pass pu
   CalculiX with analytic free- and fixed-bar benchmarks (#156).
 - **Release and CI fixes:** install.sh expects 1.4.0, missing-tool FEA tests skip without OpenSCAD (#151), LE1 on
   macOS accepts a closing-in INCONCLUSIVE inside tolerance (#153), MCP test tolerates a closed stdin (#154).
+- **Security:** serde_json 1.0.154 → 1.0.157 for RUSTSEC-2026-0649 (scad-rust does not use `RawValue`).
 
 ## 1.3.0 — 2026-12-06
 
