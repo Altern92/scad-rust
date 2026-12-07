@@ -582,10 +582,7 @@ fn cantilever_calculix_matches_toml_targets_and_internal_deflection() {
 
 #[test]
 fn missing_ccx_is_exit_two_and_names_ccx() {
-    assert!(
-        std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
-        "ccx is required"
-    );
+    // Points CCX at a path that does not exist, so it runs the same with or without ccx installed.
     let dir = scratch("cantilever-no-ccx");
     make_cantilever(&dir);
     write_benchmark_case(&dir, 210_000.0, &[40.0, 20.0, 10.0]);
