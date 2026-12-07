@@ -216,6 +216,135 @@ fn l1_l2_fixtures_have_explicit_truck_exit_codes() -> Result<(), Box<dyn std::er
     Ok(())
 }
 
+fn import_fixture(
+    name: &str,
+    output: &std::path::Path,
+) -> Result<std::process::Output, std::io::Error> {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../scad-checks/tests/fixtures/step")
+        .join(name);
+    Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["import-step", "--step"])
+        .arg(fixture)
+        .arg("--output")
+        .arg(output)
+        .output()
+}
+
+#[test]
+fn truck_imports_analytic_cylinder_with_analytic_volume_and_area()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp =
+        std::env::temp_dir().join(format!("scad-step-cylinder-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&temp)?;
+    let output = temp.join("cylinder.stl");
+    let imported = import_fixture("analytic-cylinder.step", &output)?;
+    assert_eq!(
+        imported.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let mesh = scad_mesh::load(&output)?;
+    let expected_volume = std::f64::consts::PI * 3.0_f64.powi(2) * 8.0;
+    let expected_area = 2.0 * std::f64::consts::PI * 3.0 * (3.0 + 8.0);
+    assert!((mesh.metrics().volume - expected_volume).abs() < 0.1);
+    assert!((mesh.metrics().area - expected_area).abs() / expected_area < 0.005);
+
+    // A scaled mesh has a concrete wrong volume; the proof must report FAIL.
+    let mut wrong = mesh;
+    for vertex in &mut wrong.vertices {
+        for coordinate in vertex {
+            *coordinate *= 0.9;
+        }
+    }
+    let wrong_stl = temp.join("wrong-volume.stl");
+    scad_mesh::write_stl(&mut fs::File::create(&wrong_stl)?, &wrong)?;
+    let checked = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["check-step", "--step"])
+        .arg(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../scad-checks/tests/fixtures/step/analytic-cylinder.step"),
+        )
+        .arg("--stl")
+        .arg(wrong_stl)
+        .output()?;
+    assert_eq!(
+        checked.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
+#[test]
+fn truck_does_not_claim_a_spherical_surface_fixture() -> Result<(), Box<dyn std::error::Error>> {
+    let temp =
+        std::env::temp_dir().join(format!("scad-step-sphere-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&temp)?;
+    let imported = import_fixture("analytic-sphere.step", &temp.join("sphere.stl"))?;
+    assert_eq!(
+        imported.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert!(String::from_utf8_lossy(&imported.stderr).contains("NOT CHECKED"));
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
+#[test]
+fn truck_does_not_claim_a_conical_surface_fixture() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = std::env::temp_dir().join(format!("scad-step-cone-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&temp)?;
+    let imported = import_fixture("analytic-cone.step", &temp.join("cone.stl"))?;
+    assert_eq!(
+        imported.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert!(String::from_utf8_lossy(&imported.stderr).contains("NOT CHECKED"));
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
+#[test]
+fn truck_does_not_claim_a_toroidal_surface_fixture() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = std::env::temp_dir().join(format!("scad-step-torus-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&temp)?;
+    let imported = import_fixture("analytic-torus.step", &temp.join("torus.stl"))?;
+    assert_eq!(
+        imported.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert!(String::from_utf8_lossy(&imported.stderr).contains("NOT CHECKED"));
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
+#[test]
+fn truck_does_not_claim_a_bspline_surface_fixture() -> Result<(), Box<dyn std::error::Error>> {
+    let temp =
+        std::env::temp_dir().join(format!("scad-step-bspline-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&temp)?;
+    let imported = import_fixture("analytic-bspline.step", &temp.join("bspline.stl"))?;
+    assert_eq!(
+        imported.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert!(String::from_utf8_lossy(&imported.stderr).contains("NOT CHECKED"));
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
 #[test]
 fn import_step_json_reports_parts_in_assembly_coordinates_and_rejects_missing_product()
 -> Result<(), Box<dyn std::error::Error>> {
