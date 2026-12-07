@@ -13,6 +13,7 @@ scad-geom2d = { path = "../scad-geom2d" }
 scad-mesh.workspace = true
 regex.workspace = true
 sha2.workspace = true
+toml.workspace = true
 hmac = "=0.12.1"
 getrandom = "=0.4.3"
 serde_norway.workspace = true

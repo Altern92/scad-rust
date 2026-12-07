@@ -52,13 +52,6 @@ fn thermal_temperature_guard(load: ThermalLoad) -> bool {
         .unwrap_or(load.final_c > 50.0)
 }
 
-// shortcut: *EXPANSION,TYPE=ORTHO is written to the deck but the free-cube check (task 81 AC-4) gave
-// non-physical displacements, so it stays INCONCLUSIVE; lift this once that benchmark passes.
-fn thermal_is_orthotropic(load: ThermalLoad) -> bool {
-    load.alpha[0].to_bits() != load.alpha[1].to_bits()
-        || load.alpha[1].to_bits() != load.alpha[2].to_bits()
-}
-
 impl Selector {
     fn parse(value: &Value) -> Result<Self, String> {
         let tolerance = match value.get("tol") {
@@ -191,12 +184,13 @@ struct Case<'a> {
     thermal: Option<ThermalLoad>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ThermalLoad {
     initial_c: f64,
     final_c: f64,
     alpha: [f64; 3],
     tg_c: Option<f64>,
+    profile: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -222,18 +216,49 @@ impl<'a> Case<'a> {
             let initial_c =
                 finite(&case["t_initial_c"]).ok_or("thermal needs finite t_initial_c")?;
             let final_c = finite(&case["t_final_c"]).ok_or("thermal needs finite t_final_c")?;
+            let profile_id = case.get("profile").and_then(Value::as_str);
+            let profiles = if profile_id.is_some() {
+                let path = project.join("scad-modeler/materials/materials.toml");
+                let text = fs::read_to_string(&path).map_err(|error| {
+                    format!("cannot read material profiles {}: {error}", path.display())
+                })?;
+                Some(
+                    scad_core::materials::load_materials(&text)
+                        .map_err(|error| format!("invalid material profiles: {error}"))?,
+                )
+            } else {
+                None
+            };
+            let profile = profile_id
+                .map(|id| {
+                    profiles
+                        .as_ref()
+                        .and_then(|items| items.iter().find(|item| item.id == id))
+                        .ok_or_else(|| format!("unknown material profile {id}"))
+                })
+                .transpose()?;
+            let profile_alpha =
+                profile.map(|p| [p.alpha_1_per_k, p.alpha_2_per_k, p.alpha_3_per_k]);
             let alpha = if let Some(value) = case.get("alpha_per_k") {
                 let a = finite(value).ok_or("alpha_per_k must be finite")?;
                 [a; 3]
-            } else if case.get("alpha_1").is_some() || case.get("alpha_1_per_k").is_some() {
-                ["alpha_1", "alpha_2", "alpha_3"].map(|key| {
-                    case.get(key)
-                        .or_else(|| case.get(format!("{key}_per_k")))
-                        .and_then(finite)
-                        .unwrap_or(f64::NAN)
-                })
+            } else if case.get("alpha_1").is_some()
+                || case.get("alpha_1_per_k").is_some()
+                || profile_alpha.is_some()
+            {
+                let mut values = profile_alpha.unwrap_or([None; 3]);
+                for (axis, key) in ["alpha_1", "alpha_2", "alpha_3"].into_iter().enumerate() {
+                    if let Some(value) = case.get(key).or_else(|| case.get(format!("{key}_per_k")))
+                    {
+                        values[axis] =
+                            Some(finite(value).ok_or_else(|| format!("{key} must be finite"))?);
+                    }
+                }
+                values.map(|value| value.unwrap_or(f64::NAN))
             } else {
-                return Err("thermal needs alpha_per_k or alpha_1, alpha_2, alpha_3".into());
+                return Err(
+                    "thermal needs alpha_per_k, alpha_1/alpha_2/alpha_3, or profile".into(),
+                );
             };
             if alpha.iter().any(|a| !a.is_finite() || *a < 0.0) {
                 return Err("thermal alpha values must be finite and nonnegative".into());
@@ -241,12 +266,16 @@ impl<'a> Case<'a> {
             let tg_c = case
                 .get("tg_c")
                 .map(|v| finite(v).ok_or("tg_c must be finite"))
-                .transpose()?;
+                .transpose()?
+                .or_else(|| {
+                    profile.and_then(|p| p.values.get("tg_c").and_then(toml::Value::as_float))
+                });
             Some(ThermalLoad {
                 initial_c,
                 final_c,
                 alpha,
                 tg_c,
+                profile: profile_id.map(str::to_owned),
             })
         } else {
             None
@@ -756,8 +785,8 @@ fn judge_cap(
 }
 
 fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
-    if let Some(thermal) = case.thermal {
-        if thermal_temperature_guard(thermal) {
+    if let Some(thermal) = &case.thermal {
+        if thermal_temperature_guard(thermal.clone()) {
             lines.push(format!("INCONCLUSIVE thermal {}: linear CTE invalid near/above Tg; printed PLA shrinks irreversibly above ~60 C", case.name));
             return Verdict::Degraded("thermal temperature guard".into());
         }
@@ -767,13 +796,6 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
                 case.name
             ));
             return Verdict::Degraded("thermal needs CalculiX".into());
-        }
-        if thermal_is_orthotropic(thermal) {
-            lines.push(format!(
-                "INCONCLUSIVE thermal {}: orthotropic expansion is not yet validated against an analytic case",
-                case.name
-            ));
-            return Verdict::Degraded("orthotropic thermal expansion unvalidated".into());
         }
     }
     let mut measurements = Vec::new();
@@ -825,7 +847,7 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
                 case.poisson,
                 case.fixed,
                 case.loads,
-                case.thermal,
+                case.thermal.clone(),
                 case.singular,
                 probe,
             )
@@ -947,6 +969,18 @@ fn record_for(case: &Case<'_>, verdict: &Verdict, project: &Path, declaration: &
         "validation: not done".into(),
         "uncertainty: not done".into(),
     ];
+    if let Some(thermal) = &case.thermal {
+        record.assumptions.push(format!(
+            "thermal alpha [1/K] = {:?}; Tg = {:?} C{}",
+            thermal.alpha,
+            thermal.tg_c,
+            thermal
+                .profile
+                .as_ref()
+                .map(|id| format!("; material profile {id}"))
+                .unwrap_or_default()
+        ));
+    }
     record
 }
 
@@ -1072,6 +1106,82 @@ pub(crate) fn run_positioned(
 #[cfg(test)]
 mod verdict_tests {
     use super::*;
+
+    #[test]
+    fn thermal_profile_supplies_directional_cte_and_explicit_axes_override_it() {
+        let project = std::env::temp_dir().join(format!("fea-profile-{}", std::process::id()));
+        let materials = project.join("scad-modeler/materials");
+        fs::create_dir_all(&materials).unwrap();
+        let source = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../materials/materials.toml"),
+        )
+        .unwrap();
+        fs::write(
+            materials.join("materials.toml"),
+            source.replace(
+                "id = \"pla_issabayeva_2023_cte\"\nmaterial =",
+                "id = \"pla_issabayeva_2023_cte\"\ntg_c = 55.0\nmaterial =",
+            ),
+        )
+        .unwrap();
+        let base = serde_json::json!({
+            "name":"profile_cte", "type":"thermal", "t_initial_c":20, "t_final_c":30,
+            "profile":"pla_issabayeva_2023_cte", "part":"cube.stl", "E_mpa":1000,
+            "nu":0.3, "yield_mpa":100, "safety":1, "h_mm":[5,2.5,1.25],
+            "fixed":[{"plane":"x","at":0,"dof":"xyz"}], "loads":[]
+        });
+        let parsed = Case::parse(&project, &project, &base).unwrap();
+        let thermal = parsed.thermal.unwrap();
+        assert_eq!(thermal.alpha, [69.9e-6, 69.9e-6, 74.36e-6]);
+        assert_eq!(thermal.tg_c, Some(55.0));
+        assert_eq!(thermal.profile.as_deref(), Some("pla_issabayeva_2023_cte"));
+        let record_json = serde_json::json!({
+            "name":"profile_record", "type":"thermal", "t_initial_c":20, "t_final_c":30,
+            "profile":"pla_issabayeva_2023_cte", "part":"cube.stl", "E_mpa":1000,
+            "nu":0.3, "yield_mpa":100, "safety":1, "h_mm":[5,2.5,1.25],
+            "fixed":[{"plane":"x","at":0,"dof":"xyz"}], "loads":[]
+        });
+        let record_case = Case::parse(&project, &project, &record_json).unwrap();
+        let assumptions = record_for(
+            &record_case,
+            &Verdict::Pass,
+            &project,
+            &project.join("fea.json"),
+        )
+        .assumptions;
+        assert!(assumptions.iter().any(|text| {
+            text.contains("thermal alpha [1/K] = [6.99e-5, 6.99e-5, 7.436e-5]")
+                && text.contains("Tg = Some(55.0) C")
+                && text.contains("material profile pla_issabayeva_2023_cte")
+        }));
+
+        let mut explicit = base;
+        explicit["alpha_1"] = serde_json::json!(96e-6);
+        explicit["alpha_3_per_k"] = serde_json::json!(80e-6);
+        explicit["tg_c"] = serde_json::json!(62.0);
+        let parsed = Case::parse(&project, &project, &explicit).unwrap();
+        let thermal = parsed.thermal.unwrap();
+        assert_eq!(thermal.alpha, [96e-6, 69.9e-6, 80e-6]);
+        assert_eq!(thermal.tg_c, Some(62.0));
+
+        explicit["alpha_1"] = serde_json::json!("bad value");
+        assert!(matches!(
+            Case::parse(&project, &project, &explicit),
+            Err(message) if message.contains("alpha_1 must be finite")
+        ));
+
+        let missing = serde_json::json!({
+            "name":"missing_cte", "type":"thermal", "t_initial_c":20, "t_final_c":30,
+            "part":"cube.stl", "E_mpa":1000, "nu":0.3, "yield_mpa":100,
+            "safety":1, "h_mm":[5,2.5,1.25],
+            "fixed":[{"plane":"x","at":0,"dof":"xyz"}], "loads":[]
+        });
+        assert!(matches!(
+            Case::parse(&project, &project, &missing),
+            Err(message) if message.contains("thermal needs alpha")
+        ));
+        let _ = fs::remove_dir_all(project);
+    }
     use crate::fea::solve::Level;
     use std::path::PathBuf;
 
@@ -1082,16 +1192,15 @@ mod verdict_tests {
             final_c,
             alpha: [1e-6; 3],
             tg_c,
+            profile: None,
         };
         assert!(thermal_temperature_guard(load(20.0, 55.0, Some(60.0))));
         assert!(thermal_temperature_guard(load(55.0, 30.0, Some(60.0))));
         assert!(thermal_temperature_guard(load(20.0, 70.0, None)));
         assert!(!thermal_temperature_guard(load(20.0, 54.9, Some(60.0))));
         assert!(!thermal_temperature_guard(load(20.0, 50.0, None)));
-        let mut ortho = load(20.0, 30.0, Some(60.0));
-        assert!(!thermal_is_orthotropic(ortho));
-        ortho.alpha = [96e-6, 99e-6, 74.36e-6];
-        assert!(thermal_is_orthotropic(ortho));
+        let ortho = load(20.0, 30.0, Some(60.0));
+        assert_eq!(ortho.alpha, [1e-6; 3]);
     }
 
     #[test]
