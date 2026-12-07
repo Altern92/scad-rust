@@ -52,6 +52,11 @@ fn thermal_temperature_guard(load: ThermalLoad) -> bool {
         .unwrap_or(load.final_c > 50.0)
 }
 
+fn thermal_is_orthotropic(load: &ThermalLoad) -> bool {
+    load.alpha[0].to_bits() != load.alpha[1].to_bits()
+        || load.alpha[1].to_bits() != load.alpha[2].to_bits()
+}
+
 impl Selector {
     fn parse(value: &Value) -> Result<Self, String> {
         let tolerance = match value.get("tol") {
@@ -790,6 +795,13 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
             lines.push(format!("INCONCLUSIVE thermal {}: linear CTE invalid near/above Tg; printed PLA shrinks irreversibly above ~60 C", case.name));
             return Verdict::Degraded("thermal temperature guard".into());
         }
+        if thermal_is_orthotropic(thermal) {
+            lines.push(format!(
+                "INCONCLUSIVE thermal {}: orthotropic expansion is not yet validated",
+                case.name
+            ));
+            return Verdict::Degraded("orthotropic thermal expansion not validated".into());
+        }
         if case.solver != Solver::Calculix {
             lines.push(format!(
                 "INCONCLUSIVE thermal {}: thermal needs CalculiX",
@@ -1106,6 +1118,23 @@ pub(crate) fn run_positioned(
 #[cfg(test)]
 mod verdict_tests {
     use super::*;
+
+    #[test]
+    fn orthotropic_thermal_expansion_is_gated_until_calculix_validation_passes() {
+        let isotropic = ThermalLoad {
+            initial_c: 20.0,
+            final_c: 30.0,
+            alpha: [96e-6; 3],
+            tg_c: None,
+            profile: None,
+        };
+        let orthotropic = ThermalLoad {
+            alpha: [96e-6, 99e-6, 74.36e-6],
+            ..isotropic.clone()
+        };
+        assert!(!thermal_is_orthotropic(&isotropic));
+        assert!(thermal_is_orthotropic(&orthotropic));
+    }
 
     #[test]
     fn thermal_profile_supplies_directional_cte_and_explicit_axes_override_it() {
