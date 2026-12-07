@@ -32,6 +32,7 @@ pub(super) struct Level {
     pub stress_probe: Option<f64>,
     pub displacement: f64,
     pub displacement_at: Point,
+    pub applied_force_n: Point,
 }
 
 pub(super) enum StressProbe {
@@ -704,6 +705,7 @@ pub(super) fn level(
         }
     }
     let mut rhs = vec![[0.0; 3]; n];
+    let mut applied_force_n = [0.0; 3];
     let pressure_normals = if loads.iter().any(|load| load.get("pressure_mpa").is_some()) {
         Some(boundary_outward_normals(mesh)?)
     } else {
@@ -726,7 +728,7 @@ pub(super) fn level(
             ];
             let center =
                 std::array::from_fn(|i| (corners[0][i] + corners[1][i] + corners[2][i]) / 3.0);
-            if region.contains(center) {
+            if region.contains_boundary_face(center, corners) {
                 let cross = element::cross(
                     element::subtract(corners[1], corners[0]),
                     element::subtract(corners[2], corners[0]),
@@ -753,7 +755,7 @@ pub(super) fn level(
             ];
             let center =
                 std::array::from_fn(|i| (corners[0][i] + corners[1][i] + corners[2][i]) / 3.0);
-            if region.contains(center) {
+            if region.contains_boundary_face(center, corners) {
                 let cross = element::cross(
                     element::subtract(corners[1], corners[0]),
                     element::subtract(corners[2], corners[0]),
@@ -770,6 +772,9 @@ pub(super) fn level(
                         .ok_or("pressure boundary normal is unavailable")?;
                     pressure_traction(normal, pressure, face_area)
                 };
+                for axis in 0..3 {
+                    applied_force_n[axis] += traction[axis] * 3.0;
+                }
                 for node in &face[3..6] {
                     for i in 0..3 {
                         rhs[*node][i] += traction[i];
@@ -884,6 +889,7 @@ pub(super) fn level(
         stress_probe: stress_probe_value,
         displacement: displacement_max,
         displacement_at,
+        applied_force_n,
     })
 }
 
