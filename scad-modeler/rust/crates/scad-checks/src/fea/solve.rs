@@ -33,6 +33,8 @@ pub(super) struct Level {
     pub displacement: f64,
     pub displacement_at: Point,
     pub applied_force_n: Point,
+    #[allow(dead_code)]
+    pub displacements: std::collections::BTreeMap<usize, Point>,
 }
 
 pub(super) enum StressProbe {
@@ -890,6 +892,7 @@ pub(super) fn level(
         displacement: displacement_max,
         displacement_at,
         applied_force_n,
+        displacements: displacement.into_iter().enumerate().collect(),
     })
 }
 

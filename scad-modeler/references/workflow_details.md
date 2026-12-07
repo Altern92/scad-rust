@@ -1175,6 +1175,13 @@ comment. You cannot approve your own numbers.
 Not gated: `scad-check check-printability` (advisory, run by hand with `--stl`). Strength is gated only
 for declared inserts and `loads.json` cases (`strength`, P24): a beam check, not FEA.
 
+Thermal cases in `fea.json` use `"type": "thermal"`, `t_initial_c`, `t_final_c`, and either
+`alpha_per_k` or the three `alpha_1_per_k`, `alpha_2_per_k`, `alpha_3_per_k` values. They run through
+CalculiX; the internal solver returns INCONCLUSIVE. Only a uniform temperature field is supported.
+Steady radial gradients and multi-material thermal assemblies are not implemented. For printed PLA,
+provide `tg_c`; a requested initial or final temperature within 5 K of Tg is INCONCLUSIVE because
+linear CTE no longer represents the irreversible shrinkage near/above Tg.
+
 ## 8. Final report
 
 Run `scad-check check-rules` (the second command above) and cite its **full** output,
