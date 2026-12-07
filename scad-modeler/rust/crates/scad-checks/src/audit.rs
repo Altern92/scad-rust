@@ -1287,6 +1287,57 @@ mod tests {
         );
     }
     #[test]
+    fn scenario_covered_by_a_modal_excitation_follows_the_signed_dynamics_record() {
+        let gmsh_ok =
+            std::process::Command::new(std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into()))
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success());
+        if std::env::var_os("OPENSCAD").is_none() || !gmsh_ok {
+            assert!(
+                std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+                "OpenSCAD and Gmsh are required"
+            );
+            eprintln!("skipping: OPENSCAD or Gmsh missing");
+            return;
+        }
+        // Steel cantilever 1000 x 50 x 50 mm: mode 1 ~41.8 Hz (fea_gmsh modal benchmark).
+        let dir = project();
+        std::fs::create_dir_all(dir.join("parts")).unwrap();
+        std::fs::write(
+            dir.join("parts/beam.scad"),
+            "// NO_BBOX: test beam\n// NO_THROUGH_HOLES_CHECK: solid beam\n// NO_RETENTION: clamped by the test\nmodule beam() { cube([1000, 50, 50]); }\nbeam();\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("assembly.scad"),
+            "use <parts/beam.scad>\nbeam();\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("scenarios.json"),
+            r#"{"required":[{"id":"motor","kind":"normal","reason":"motor running"}]}"#,
+        )
+        .unwrap();
+        let dynamics = |rpm: f64| {
+            format!(
+                r#"{{"modal":[{{"name":"beam_modal","part":"beam","E_mpa":210000,"nu":0.3,"density_kg_m3":7850,"min_freq_hz":1,"h_mm":[40,20,10],"max_dofs":500000,"fixed":[{{"plane":"x","at":0,"dof":"xyz"}}],"excitations":[{{"scenario":"motor","source":"test motor","rpm":{rpm},"orders":[1,2],"separation":0.2,"reason":"test margin"}}]}}]}}"#
+            )
+        };
+        // 600 rpm (10 and 20 Hz) is clear of 41.8 Hz -> the scenario passes
+        std::fs::write(dir.join("dynamics.json"), dynamics(600.0)).unwrap();
+        crate::validate::run(&dir, None);
+        let (rows, lines, _) = scenarios(&dir).unwrap();
+        assert_eq!(rows[0]["verdict"], "PASS", "{rows:?} {lines:?}");
+        assert_eq!(rows[0]["covered_by"][0], "dynamics.json modal[beam_modal]");
+        // 2500 rpm (41.7 Hz) sits on mode 1 -> the scenario fails
+        std::fs::write(dir.join("dynamics.json"), dynamics(2500.0)).unwrap();
+        crate::validate::run(&dir, None);
+        let (rows, lines, _) = scenarios(&dir).unwrap();
+        assert_eq!(rows[0]["verdict"], "FAIL", "{rows:?} {lines:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
     fn scenario_worst_case_and_verdict_come_from_a_fresh_signed_receipt() {
         if std::env::var_os("OPENSCAD").is_none() {
             eprintln!("skipping: OPENSCAD is not set");

@@ -1005,7 +1005,8 @@ pub(crate) fn run_with_artifacts(
                             if case.get("target_frequencies_hz").is_some() {
                                 6
                             } else if case.get("excitations").is_some() {
-                                12
+                                // modal::solve_level computes at most 10 eigenpairs and asks for 2 spare.
+                                8
                             } else {
                                 1
                             },
