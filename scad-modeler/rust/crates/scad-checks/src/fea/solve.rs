@@ -628,11 +628,15 @@ fn stress_at_probe(nodes: &[(Point, f64)], probe: Point) -> Option<f64> {
         .iter()
         .map(|(point, _)| distance(*point, probe))
         .fold(f64::INFINITY, f64::min);
-    nodes
+    // Each node appears once per cell sharing it; averaging those copies (nodal averaging) removes the
+    // per-element jump that made a max-over-cells probe oscillate between mesh levels.
+    let (sum, count) = nodes
         .iter()
         .filter(|(point, _)| (distance(*point, probe) - nearest).abs() <= 1e-9)
-        .map(|(_, stress)| *stress)
-        .reduce(f64::max)
+        .fold((0.0, 0usize), |(sum, count), (_, stress)| {
+            (sum + stress, count + 1)
+        });
+    (count > 0).then(|| sum / count as f64)
 }
 
 /// Solve one static, linear-elastic P2 tetrahedral level (units mm, N, MPa).
@@ -917,15 +921,22 @@ mod tests {
     use crate::fea::{element::QuadraticMesh, mesh::Tetrahedra};
 
     #[test]
-    fn point_probe_selects_nearest_node_and_maximum_stress_on_distance_ties() {
+    fn point_probe_averages_the_nearest_node_over_the_cells_sharing_it() {
         let nodes = [
             ([0.0, 0.0, 0.0], 10.0),
             ([2.0, 0.0, 0.0], 30.0),
             ([0.0, 2.0, 0.0], 20.0),
         ];
         let probe = [1.0, 0.0, 0.0];
-        assert_eq!(stress_at_probe(&nodes, probe), Some(30.0));
+        assert_eq!(stress_at_probe(&nodes, probe), Some(20.0));
         assert_eq!(stress_at_probe(&nodes, [20.0, 0.0, 0.0]), Some(30.0));
+        let shared = [
+            ([2.0, 0.0, 0.0], 30.0),
+            ([2.0, 0.0, 0.0], 50.0),
+            ([9.0, 0.0, 0.0], 99.0),
+        ];
+        assert_eq!(stress_at_probe(&shared, [2.1, 0.0, 0.0]), Some(40.0));
+        assert_eq!(stress_at_probe(&[], probe), None);
     }
 
     #[test]
