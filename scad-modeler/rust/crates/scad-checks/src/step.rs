@@ -671,35 +671,112 @@ fn referenced_entities(parameter: &ruststep::ast::Parameter) -> Vec<u64> {
     }
 }
 
-fn length_units_are_millimetres(data: &ruststep::ast::DataSection) -> bool {
-    let mut length_unit_entities = 0usize;
-    let mut all_length_units_are_millimetres = true;
-    for entity in &data.entities {
-        let records = match entity {
-            ruststep::ast::EntityInstance::Simple { record, .. } => vec![record],
-            ruststep::ast::EntityInstance::Complex { subsuper, .. } => subsuper.0.iter().collect(),
-        };
-        if !records.iter().any(|record| record.name == "LENGTH_UNIT") {
+fn geometric_length_units(data: &ruststep::ast::DataSection) -> Vec<(String, f64)> {
+    let contexts = data
+        .entities
+        .iter()
+        .filter_map(|entity| {
+            let records = entity_records(entity);
+            records
+                .iter()
+                .any(|record| record.name == "GEOMETRIC_REPRESENTATION_CONTEXT")
+                .then_some((entity_id(entity), records))
+        })
+        .collect::<Vec<_>>();
+    let used_contexts = data
+        .entities
+        .iter()
+        .flat_map(|entity| entity_records(entity))
+        .filter(|record| record.name.ends_with("REPRESENTATION"))
+        .filter_map(|record| referenced_entities(&record.parameter).last().copied())
+        .collect::<std::collections::HashSet<_>>();
+    let mut units = Vec::new();
+    for (context_id, records) in contexts {
+        if !used_contexts.contains(&context_id) {
             continue;
         }
-        length_unit_entities += 1;
-        let is_millimetres = records.iter().any(|record| {
-            record.name == "SI_UNIT"
-                && matches!(
-                    &record.parameter,
-                    ruststep::ast::Parameter::List(parameters)
-                        if matches!(parameters.as_slice(), [
-                            ruststep::ast::Parameter::Enumeration(prefix),
-                            ruststep::ast::Parameter::Enumeration(unit)
-                        ] if prefix == "MILLI" && unit == "METRE")
-                )
+        let Some(unit_id) = records
+            .iter()
+            .find(|r| r.name == "GLOBAL_UNIT_ASSIGNED_CONTEXT")
+            .and_then(|r| {
+                referenced_entities(&r.parameter).into_iter().find(|id| {
+                    data.entities
+                        .iter()
+                        .find(|e| entity_id(e) == *id)
+                        .is_some_and(|e| entity_records(e).iter().any(|r| r.name == "LENGTH_UNIT"))
+                })
+            })
+        else {
+            continue;
+        };
+        let Some(unit) = data.entities.iter().find(|e| entity_id(e) == unit_id) else {
+            continue;
+        };
+        let unit_records = entity_records(unit);
+        let si = unit_records.iter().find(|record| record.name == "SI_UNIT");
+        let unit_info = si.and_then(|record| {
+            let ruststep::ast::Parameter::List(parameters) = &record.parameter else {
+                return None;
+            };
+            let [
+                ruststep::ast::Parameter::Enumeration(prefix),
+                ruststep::ast::Parameter::Enumeration(name),
+            ] = parameters.as_slice()
+            else {
+                return None;
+            };
+            let factor = match (prefix.as_str(), name.as_str()) {
+                ("$", "METRE") => 1000.0,
+                ("CENTI", "METRE") => 10.0,
+                ("MILLI", "METRE") => 1.0,
+                ("MICRO", "METRE") => 0.001,
+                _ => return None,
+            };
+            Some((format!("{prefix}.{name}"), factor))
         });
-        all_length_units_are_millimetres &= is_millimetres;
+        if let Some(info) = unit_info {
+            units.push(info);
+        } else {
+            let name = unit_records
+                .iter()
+                .find(|r| r.name == "CONVERSION_BASED_UNIT")
+                .and_then(|r| string_parameter(&r.parameter, 0))
+                .unwrap_or_else(|| "unknown".to_owned());
+            let factor = if name.eq_ignore_ascii_case("INCH") {
+                25.4
+            } else {
+                f64::NAN
+            };
+            units.push((name, factor));
+        }
     }
-    // Assemblies can carry a separate geometric context (and LENGTH_UNIT
-    // declaration) per child representation. Accept repeated declarations
-    // only when every declared length unit is millimetres.
-    length_unit_entities > 0 && all_length_units_are_millimetres
+    units
+}
+
+fn length_units_are_millimetres(data: &ruststep::ast::DataSection) -> bool {
+    let units = geometric_length_units(data);
+    !units.is_empty()
+        && units
+            .iter()
+            .all(|(_, scale)| scale.to_bits() == 1.0_f64.to_bits())
+}
+
+fn geometric_length_scale_mm(data: &ruststep::ast::DataSection) -> Result<f64, String> {
+    let units = geometric_length_units(data);
+    if units.is_empty() {
+        return Err("geometric length unit is unavailable".to_owned());
+    }
+    let scale = units[0].1;
+    if !scale.is_finite() {
+        return Err(format!("unknown geometric length unit {}", units[0].0));
+    }
+    if units
+        .iter()
+        .any(|(_, candidate)| candidate.to_bits() != scale.to_bits())
+    {
+        return Err("geometric contexts use mixed length units".to_owned());
+    }
+    Ok(scale)
 }
 
 fn load_step_solids(source: &str) -> Result<(bool, Vec<ImportedSolid>), String> {
@@ -1297,7 +1374,11 @@ fn imported_step_mesh(
 
     let solid_count = solids.len();
     let mut declared_faces_match = true;
-    let mut supported_analytic_geometry = units_are_mm;
+    let length_scale_mm = ruststep::parser::parse(&source)
+        .ok()
+        .and_then(|exchange| exchange.data.first().cloned())
+        .and_then(|data| geometric_length_scale_mm(&data).ok());
+    let mut supported_analytic_geometry = length_scale_mm.is_some();
     let mut valid_topology = true;
     let mut refined_metrics_converged = true;
     let mut meshes = Vec::with_capacity(solid_count);
@@ -1324,6 +1405,13 @@ fn imported_step_mesh(
                 }
             })?;
         apply_transform(&mut mesh, imported.transform)?;
+        if let Some(scale) = length_scale_mm {
+            for point in &mut mesh.vertices {
+                for coordinate in point {
+                    *coordinate *= scale;
+                }
+            }
+        }
         valid_topology &= mesh.topology().is_volume;
         valid_topology &= metrics.volume.is_finite() && metrics.volume > 0.0;
         refined_metrics_converged &= converged;
@@ -1746,16 +1834,28 @@ pub fn check_geometric_validation_properties(input: &Path) -> Result<Vec<String>
     if properties.is_empty() {
         return Ok(vec!["NOT CHECKED gvp".to_owned()]);
     }
-    let (units_are_mm, solids) = load_step_solids(&source)?;
-    if !units_are_mm {
-        return Ok(vec![
-            "NOT CHECKED gvp: length unit is not millimetres".to_owned(),
-        ]);
-    }
-    if solids.len() != 1 {
+    let exchange = ruststep::parser::parse(&source).map_err(|error| error.to_string())?;
+    let data = exchange
+        .data
+        .first()
+        .ok_or_else(|| "STEP has no DATA section".to_owned())?;
+    let scale = match geometric_length_scale_mm(data) {
+        Ok(scale) => scale,
+        Err(reason) => return Ok(vec![format!("NOT CHECKED gvp: {reason}")]),
+    };
+    let product_shapes = data
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity_records(entity)
+                .iter()
+                .any(|r| r.name == "PRODUCT_DEFINITION_SHAPE")
+        })
+        .count();
+    if product_shapes != 1 {
         return Ok(vec!["NOT CHECKED gvp: multi-product file".to_owned()]);
     }
-    let mesh = import_mesh(input)?;
+    let (_, _, _, mesh, _) = imported_step_mesh(input)?;
     let metrics = mesh.metrics();
     let center = metrics
         .center_mass
@@ -1769,7 +1869,7 @@ pub fn check_geometric_validation_properties(input: &Path) -> Result<Vec<String>
         };
         let (declared, computed, within) = match property.kind {
             GvpKind::Volume => {
-                let declared = property.value[0];
+                let declared = property.value[0] * scale.powi(3);
                 let bound = metrics.area * STL_TOLERANCE_MM + 1.0e-6 * metrics.volume.abs();
                 (
                     format!("{declared:.6} mm^3"),
@@ -1778,7 +1878,7 @@ pub fn check_geometric_validation_properties(input: &Path) -> Result<Vec<String>
                 )
             }
             GvpKind::Area => {
-                let declared = property.value[0];
+                let declared = property.value[0] * scale.powi(2);
                 // 0.1% is the existing refined-tessellation area convergence criterion.
                 (
                     format!("{declared:.6} mm^2"),
@@ -1788,7 +1888,7 @@ pub fn check_geometric_validation_properties(input: &Path) -> Result<Vec<String>
                 )
             }
             GvpKind::Centroid => {
-                let declared = property.value;
+                let declared = property.value.map(|value| value * scale);
                 let error = (0..3)
                     .map(|axis| (declared[axis] - center[axis]).abs())
                     .fold(0.0_f64, f64::max);
@@ -2296,6 +2396,34 @@ mod tests {
     }
 
     #[test]
+    fn geometric_units_ignore_a_metre_used_only_by_density() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "scad-step-density-unit-{}.step",
+            std::process::id()
+        ));
+        export_box_step(&path, [1.0, 1.0, 1.0])?;
+        let source = fs::read_to_string(&path)?;
+        let end = source
+            .rfind("ENDSEC;")
+            .ok_or_else(|| io::Error::other("missing DATA end"))?;
+        let source = format!(
+            "{}\n#900001=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n#900002=DERIVED_UNIT_ELEMENT(#900001,-3.);\n{}",
+            &source[..end],
+            &source[end..]
+        );
+        let exchange = ruststep::parser::parse(&source)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let data = exchange
+            .data
+            .first()
+            .ok_or_else(|| io::Error::other("missing DATA"))?;
+        assert!(length_units_are_millimetres(data));
+        assert_eq!(geometric_length_scale_mm(data).unwrap(), 1.0);
+        let _ = fs::remove_file(path);
+        Ok(())
+    }
+
+    #[test]
     fn assembly_unit_contexts_must_all_declare_millimetres() -> io::Result<()> {
         let path =
             std::env::temp_dir().join(format!("scad-step-units-{}.step", std::process::id()));
@@ -2334,13 +2462,7 @@ mod tests {
             })?
         ));
 
-        let mixed_unit = duplicate_mm.replace(".MILLI.", "$");
-        let mixed = format!(
-            "{}\n{}\n{}",
-            &source[..data_end],
-            mixed_unit,
-            &source[data_end..]
-        );
+        let mixed = source.replacen(unit_entity, &unit_entity.replace(".MILLI.", "$"), 1);
         let exchange =
             ruststep::parser::parse(&mixed).map_err(|error| io::Error::other(error.to_string()))?;
         assert!(!length_units_are_millimetres(

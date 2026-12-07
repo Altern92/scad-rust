@@ -9,6 +9,66 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn mm_step_ignores_metre_used_only_by_density_unit() -> Result<(), Box<dyn std::error::Error>> {
+    let id = scad_core::unique_suffix();
+    let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-density-{id}")));
+    fs::create_dir(&scratch.0)?;
+    let source = scratch.0.join("cube.scad");
+    let stl = scratch.0.join("cube.stl");
+    let step = scratch.0.join("cube.step");
+    fs::write(&source, "cube([10,10,10]);\n")?;
+    let openscad =
+        Command::new(std::env::var_os("OPENSCAD").expect("OPENSCAD broker is configured"))
+            .args(["-o"])
+            .arg(&stl)
+            .arg(&source)
+            .output()?;
+    assert!(
+        openscad.status.success(),
+        "{}",
+        String::from_utf8_lossy(&openscad.stderr)
+    );
+    let binary = env!("CARGO_BIN_EXE_scad-check");
+    let exported = Command::new(binary)
+        .args(["export-step", "--stl"])
+        .arg(&stl)
+        .args(["--deviation-mm", "0.01", "--output"])
+        .arg(&step)
+        .output()?;
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let mut text = fs::read_to_string(&step)?;
+    let data_end = text.rfind("ENDSEC;").expect("DATA end");
+    text.insert_str(data_end,
+        "#999991=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n#999992=DERIVED_UNIT_ELEMENT(#999991,-3.);\n#999993=DERIVED_UNIT((#999992));\n");
+    let with_density_unit = scratch.0.join("density.step");
+    fs::write(&with_density_unit, text)?;
+    let imported = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(&with_density_unit)
+        .arg("--output")
+        .arg(scratch.0.join("imported.stl"))
+        .output()?;
+    let stdout = String::from_utf8_lossy(&imported.stdout);
+    assert_eq!(
+        imported.status.code(),
+        Some(0),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert!(
+        stdout.contains("PASS gvp volume")
+            && stdout.contains("PASS gvp area")
+            && stdout.contains("PASS gvp centroid"),
+        "{stdout}"
+    );
+    Ok(())
+}
+
+#[test]
 fn closed_stl_can_be_exported_as_step_and_checked_against_the_original()
 -> Result<(), Box<dyn std::error::Error>> {
     let id = scad_core::unique_suffix();
@@ -265,6 +325,245 @@ fn ten_mm_cube_export_writes_checked_gvp_and_faceted_metadata()
         String::from_utf8_lossy(&rejected.stderr)
     );
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("FAIL gvp volume"));
+    Ok(())
+}
+
+#[test]
+fn inch_gvp_and_unknown_context_unit_are_reported() -> Result<(), Box<dyn std::error::Error>> {
+    let id = scad_core::unique_suffix();
+    let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-inch-{id}")));
+    fs::create_dir(&scratch.0)?;
+    let source = scratch.0.join("cube.scad");
+    let stl = scratch.0.join("cube.stl");
+    let step = scratch.0.join("cube.step");
+    fs::write(&source, "cube([10,10,10]);\n")?;
+    let rendered =
+        Command::new(std::env::var_os("OPENSCAD").expect("OPENSCAD broker is configured"))
+            .args(["-o"])
+            .arg(&stl)
+            .arg(&source)
+            .output()?;
+    assert!(
+        rendered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+    let binary = env!("CARGO_BIN_EXE_scad-check");
+    let exported = Command::new(binary)
+        .args(["export-step", "--stl"])
+        .arg(&stl)
+        .args(["--deviation-mm", "0.01", "--output"])
+        .arg(&step)
+        .output()?;
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let mut inch = fs::read_to_string(&step)?;
+    // Scale geometry and declared GVP independently; replace numeric fields
+    // only in their STEP entities so identifiers and topology stay intact.
+    inch = inch
+        .lines()
+        .map(|line| {
+            if line.contains("= CARTESIAN_POINT(") {
+                line.replace("10.0", "0.3937007874")
+            } else if line.contains("VOLUME_MEASURE(") {
+                line.replace("1000.000000000000", "0.0610237441")
+            } else if line.contains("AREA_MEASURE(") {
+                line.replace("600.000000000000", "0.9300018600")
+            } else if line.contains("CARTESIAN_POINT('centre point'") {
+                line.replace("5.000000000000", "0.19685039370")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let unit_line = inch
+        .lines()
+        .find(|line| line.contains("SI_UNIT(.MILLI.,.METRE.)") && line.contains("LENGTH_UNIT"))
+        .map(str::to_owned)
+        .expect("exported geometric length unit");
+    let unit_id = unit_line.split('=').next().expect("unit id").trim();
+    inch = inch.replace(
+        &unit_line,
+        &format!("{unit_id}=(LENGTH_UNIT()NAMED_UNIT(*)CONVERSION_BASED_UNIT('INCH',#999999));"),
+    );
+    // A real conversion factor is represented as a length measure.
+    let data_end = inch.rfind("ENDSEC;").expect("DATA end");
+    inch.insert_str(data_end, "#999999=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#999998);\n#999998=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n");
+    let inch_path = scratch.0.join("inch.step");
+    fs::write(&inch_path, &inch)?;
+    let run = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(&inch_path)
+        .arg("--output")
+        .arg(scratch.0.join("inch.stl"))
+        .output()?;
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        stdout.contains("PASS gvp volume")
+            && stdout.contains("PASS gvp area")
+            && stdout.contains("PASS gvp centroid"),
+        "{stdout}"
+    );
+
+    let unknown = inch.replace("'INCH'", "'FURLONG'");
+    let unknown_path = scratch.0.join("unknown.step");
+    fs::write(&unknown_path, unknown)?;
+    let run = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(&unknown_path)
+        .arg("--output")
+        .arg(scratch.0.join("unknown.stl"))
+        .output()?;
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(matches!(run.status.code(), Some(0 | 2)), "{output}");
+    assert!(
+        output.contains("NOT CHECKED gvp") && output.contains("FURLONG"),
+        "{output}"
+    );
+    Ok(())
+}
+
+#[test]
+fn inch_gvp_volume_five_percent_high_fails() -> Result<(), Box<dyn std::error::Error>> {
+    let id = scad_core::unique_suffix();
+    let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-inch-fail-{id}")));
+    fs::create_dir(&scratch.0)?;
+    let source = scratch.0.join("cube.scad");
+    let stl = scratch.0.join("cube.stl");
+    let step = scratch.0.join("cube.step");
+    fs::write(&source, "cube([10,10,10]);\n")?;
+    let openscad =
+        Command::new(std::env::var_os("OPENSCAD").expect("OPENSCAD broker is configured"))
+            .args(["-o"])
+            .arg(&stl)
+            .arg(&source)
+            .output()?;
+    assert!(
+        openscad.status.success(),
+        "{}",
+        String::from_utf8_lossy(&openscad.stderr)
+    );
+    let binary = env!("CARGO_BIN_EXE_scad-check");
+    let exported = Command::new(binary)
+        .args(["export-step", "--stl"])
+        .arg(&stl)
+        .args(["--deviation-mm", "0.01", "--output"])
+        .arg(&step)
+        .output()?;
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let mut text = fs::read_to_string(&step)?;
+    text = text
+        .lines()
+        .map(|line| {
+            if line.contains("= CARTESIAN_POINT(") {
+                line.replace("10.0", "0.3937007874")
+            } else if line.contains("VOLUME_MEASURE(") {
+                line.replace("1000.000000000000", "0.064074931305")
+            } else if line.contains("AREA_MEASURE(") {
+                line.replace("600.000000000000", "0.9300018600")
+            } else if line.contains("CARTESIAN_POINT('centre point'") {
+                line.replace("5.000000000000", "0.19685039370")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let unit_line = text
+        .lines()
+        .find(|line| line.contains("SI_UNIT(.MILLI.,.METRE.)") && line.contains("LENGTH_UNIT"))
+        .map(str::to_owned)
+        .expect("exported geometric length unit");
+    let unit_id = unit_line.split('=').next().expect("unit id").trim();
+    text = text.replace(
+        &unit_line,
+        &format!("{unit_id}=(LENGTH_UNIT()NAMED_UNIT(*)CONVERSION_BASED_UNIT('INCH',#999999));"),
+    );
+    let data_end = text.rfind("ENDSEC;").expect("DATA end");
+    text.insert_str(data_end, "#999999=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#999998);\n#999998=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n");
+    let inch = scratch.0.join("bad-inch.step");
+    fs::write(&inch, text)?;
+    let rejected = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(inch)
+        .arg("--output")
+        .arg(scratch.0.join("bad.stl"))
+        .output()?;
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert_eq!(rejected.status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("FAIL gvp volume"), "{stderr}");
+    Ok(())
+}
+
+#[test]
+fn one_product_shape_with_two_solids_checks_combined_gvp() -> Result<(), Box<dyn std::error::Error>>
+{
+    let id = scad_core::unique_suffix();
+    let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-multisolid-{id}")));
+    fs::create_dir(&scratch.0)?;
+    let source = scratch.0.join("two.scad");
+    let stl = scratch.0.join("two.stl");
+    let step = scratch.0.join("two.step");
+    fs::write(&source, "cube(10); translate([20,0,0]) cube(5);\n")?;
+    let openscad =
+        Command::new(std::env::var_os("OPENSCAD").expect("OPENSCAD broker is configured"))
+            .args(["-o"])
+            .arg(&stl)
+            .arg(&source)
+            .output()?;
+    assert!(
+        openscad.status.success(),
+        "{}",
+        String::from_utf8_lossy(&openscad.stderr)
+    );
+    let binary = env!("CARGO_BIN_EXE_scad-check");
+    let exported = Command::new(binary)
+        .args(["export-step", "--stl"])
+        .arg(&stl)
+        .args(["--deviation-mm", "0.01", "--output"])
+        .arg(&step)
+        .output()?;
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let imported = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(&step)
+        .arg("--output")
+        .arg(scratch.0.join("imported.stl"))
+        .output()?;
+    let stdout = String::from_utf8_lossy(&imported.stdout);
+    assert_eq!(
+        imported.status.code(),
+        Some(0),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert!(
+        stdout.contains("PASS gvp volume") && stdout.contains("1125.000000 mm^3"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("multi-product"), "{stdout}");
     Ok(())
 }
 
