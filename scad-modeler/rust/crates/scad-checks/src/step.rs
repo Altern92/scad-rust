@@ -562,44 +562,24 @@ fn load_step_solids(source: &str) -> Result<(bool, Vec<ImportedSolid>), String> 
         let shell = table
             .to_compressed_shell(step_shell)
             .map_err(|error| format!("STEP shell conversion failed: {error}"))?;
+        // shortcut: one NAUO per product; a product placed twice is already rejected above
+        // ("duplicate root relationships"), upgrade both together when multi-instance lands.
+        let (product_id, product_name, instance_id) = data
+            .entities
+            .iter()
+            .find_map(|entity| {
+                entity_records(entity)
+                    .into_iter()
+                    .find(|record| record.name == "ADVANCED_BREP_SHAPE_REPRESENTATION")
+                    .filter(|record| referenced_entities(&record.parameter).contains(&root_id))
+                    .and_then(|_| product_for_representation(data, entity_id(entity)))
+            })
+            .unwrap_or_else(|| (root_id, format!("Solid {root_id}"), format!("#{root_id}")));
         solids.push(ImportedSolid {
             root_id,
-            product_name: data
-                .entities
-                .iter()
-                .find_map(|entity| {
-                    entity_records(entity)
-                        .into_iter()
-                        .find(|record| record.name == "ADVANCED_BREP_SHAPE_REPRESENTATION")
-                        .filter(|record| referenced_entities(&record.parameter).contains(&root_id))
-                        .and_then(|_| product_for_representation(data, entity_id(entity)))
-                        .map(|(_, name, _)| name)
-                })
-                .unwrap_or_else(|| format!("Solid {root_id}")),
-            product_id: data
-                .entities
-                .iter()
-                .find_map(|entity| {
-                    entity_records(entity)
-                        .into_iter()
-                        .find(|record| record.name == "ADVANCED_BREP_SHAPE_REPRESENTATION")
-                        .filter(|record| referenced_entities(&record.parameter).contains(&root_id))
-                        .and_then(|_| product_for_representation(data, entity_id(entity)))
-                        .map(|(product_id, _, _)| product_id)
-                })
-                .unwrap_or(root_id),
-            instance_id: data
-                .entities
-                .iter()
-                .find_map(|entity| {
-                    entity_records(entity)
-                        .into_iter()
-                        .find(|record| record.name == "ADVANCED_BREP_SHAPE_REPRESENTATION")
-                        .filter(|record| referenced_entities(&record.parameter).contains(&root_id))
-                        .and_then(|_| product_for_representation(data, entity_id(entity)))
-                        .map(|(_, _, instance_id)| instance_id)
-                })
-                .unwrap_or_else(|| format!("#{root_id}")),
+            product_name,
+            product_id,
+            instance_id,
             shell,
             declared_faces,
             transform,
