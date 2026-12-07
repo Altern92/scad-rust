@@ -1374,7 +1374,11 @@ fn imported_step_mesh(
 
     let solid_count = solids.len();
     let mut declared_faces_match = true;
-    let mut supported_analytic_geometry = units_are_mm;
+    let length_scale_mm = ruststep::parser::parse(&source)
+        .ok()
+        .and_then(|exchange| exchange.data.first().cloned())
+        .and_then(|data| geometric_length_scale_mm(&data).ok());
+    let mut supported_analytic_geometry = length_scale_mm.is_some();
     let mut valid_topology = true;
     let mut refined_metrics_converged = true;
     let mut meshes = Vec::with_capacity(solid_count);
@@ -1401,6 +1405,13 @@ fn imported_step_mesh(
                 }
             })?;
         apply_transform(&mut mesh, imported.transform)?;
+        if let Some(scale) = length_scale_mm {
+            for point in &mut mesh.vertices {
+                for coordinate in point {
+                    *coordinate *= scale;
+                }
+            }
+        }
         valid_topology &= mesh.topology().is_volume;
         valid_topology &= metrics.volume.is_finite() && metrics.volume > 0.0;
         refined_metrics_converged &= converged;
@@ -1844,14 +1855,7 @@ pub fn check_geometric_validation_properties(input: &Path) -> Result<Vec<String>
     if product_shapes != 1 {
         return Ok(vec!["NOT CHECKED gvp: multi-product file".to_owned()]);
     }
-    let (_, _, _, mut mesh, _) = imported_step_mesh(input)?;
-    // STEP coordinates use the geometric context's length unit. Keep the
-    // importer behavior intact; normalize this comparison mesh to millimetres.
-    for point in &mut mesh.vertices {
-        for coordinate in point {
-            *coordinate *= scale;
-        }
-    }
+    let (_, _, _, mesh, _) = imported_step_mesh(input)?;
     let metrics = mesh.metrics();
     let center = metrics
         .center_mass

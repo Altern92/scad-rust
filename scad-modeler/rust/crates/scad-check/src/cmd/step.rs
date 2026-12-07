@@ -81,11 +81,26 @@ impl ImportStep {
                         || error.to_string().starts_with("STEP importer could not ")
                         || error.to_string().starts_with("STEP failed proof:")) =>
             {
-                Outcome::new(
-                    scad_core::Verdict::Inconclusive("step-inconclusive".to_owned()),
-                    vec![],
-                )
-                .with_stderr(vec![format!("NOT CHECKED STEP import: {error}")])
+                match step::check_geometric_validation_properties(&input) {
+                    Err(gvp_error) if gvp_error.starts_with("FAIL gvp ") => {
+                        Outcome::new(scad_core::Verdict::Fail, vec![]).with_stderr(vec![gvp_error])
+                    }
+                    Ok(lines)
+                        if lines
+                            .iter()
+                            .any(|line| line.contains("unknown geometric length unit")) =>
+                    {
+                        Outcome::new(
+                            scad_core::Verdict::Inconclusive("step-inconclusive".to_owned()),
+                            lines,
+                        )
+                    }
+                    _ => Outcome::new(
+                        scad_core::Verdict::Inconclusive("step-inconclusive".to_owned()),
+                        vec![],
+                    )
+                    .with_stderr(vec![format!("NOT CHECKED STEP import: {error}")]),
+                }
             }
             Err(error)
                 if error.to_string().contains("assembly occurrence")
