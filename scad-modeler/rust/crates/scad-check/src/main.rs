@@ -20,8 +20,8 @@ mod mcp;
 mod output;
 mod stop_gate;
 use cmd::{
-    analysis, approvals, assembly, audit, diff, geometry, list, materials, meta, plan, project,
-    repair, requirements, step, validate, validation_log,
+    analysis, approvals, assembly, audit, diff, geometry, list, materials, meta, plan, pmi,
+    project, repair, requirements, step, validate, validation_log,
 };
 use output::{CliOutput, emit_with_result};
 use std::ffi::OsString;
@@ -132,6 +132,8 @@ enum Command {
     CheckFea(analysis::CheckFea),
     /// Validate imported STEP solids against a companion STL.
     CheckStep(step::CheckStep),
+    /// Read semantic PMI and check CAx-IF datum reference counts.
+    Pmi(pmi::Pmi),
     /// Convert a supported STEP solid to a binary STL for mesh-based validation.
     ImportStep(step::ImportStep),
     /// Export a closed STL or a dimensioned solid box as STEP.
@@ -223,6 +225,7 @@ fn run(cli: Cli) -> CliOutput {
         Command::CheckDynamics(args) => args.run(),
         Command::CheckFea(args) => args.run(),
         Command::CheckStep(args) => args.run(),
+        Command::Pmi(args) => args.run(),
         Command::ImportStep(args) => args.run(),
         Command::ExportStep(args) => args.run(),
         Command::CheckPrintability(args) => args.run(),
