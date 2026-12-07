@@ -61,7 +61,7 @@ while IFS=$tab read -r id set file url hash licence command exits dims why; do
     [ -z "$ONLY" ] || case $id in *"$ONLY"*) ;; *) continue ;; esac
     f=$DATA/$file; log=$root/$id.log; out=$root/$id.out
     case $command in
-        export-step) set -- export-step --stl "$f" --output "$out.step" ;;
+        export-step) set -- export-step --stl "$f" --deviation-mm 0.01 --output "$out.step" ;;
         printability) set -- check-printability --stl "$f" ;;
         stl-extent) set -- stl-extent "$f" ;;
         import-step) set -- import-step --step "$f" --output "$out.stl" ;;
