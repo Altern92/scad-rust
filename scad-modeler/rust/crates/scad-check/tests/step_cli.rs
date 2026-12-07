@@ -140,3 +140,168 @@ fn valid_step_the_native_reader_cannot_prove_is_not_checked_not_fail()
     }
     Ok(())
 }
+
+#[test]
+fn import_step_json_reports_parts_in_assembly_coordinates_and_rejects_missing_product()
+-> Result<(), Box<dyn std::error::Error>> {
+    let id = scad_core::unique_suffix();
+    let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-json-{id}")));
+    fs::create_dir(&scratch.0)?;
+    let fixture = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/step/ap214-two-part-assembly.step"),
+    )?;
+    let input = scratch.0.join("assembly.step");
+    let output = scratch.0.join("assembly.stl");
+    fs::write(&input, &fixture)?;
+    let imported = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .arg("import-step")
+        .arg("--step")
+        .arg(&input)
+        .arg("--output")
+        .arg(&output)
+        .arg("--json")
+        .output()?;
+    assert_eq!(
+        imported.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&imported.stdout)?;
+    let parts = json["parts"].as_array().expect("parts array");
+    assert_eq!(parts.len(), 2);
+    let names = parts
+        .iter()
+        .filter_map(|part| part["product_name"].as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(names, ["Assembly Part A", "Assembly Part B"].into());
+    let measured_volume = parts
+        .iter()
+        .map(|part| part["volume"].as_f64().expect("measured volume"))
+        .sum::<f64>();
+    assert!(
+        (measured_volume - 960.0).abs() < 1.0e-9,
+        "volume={measured_volume}"
+    );
+    let part_a = parts
+        .iter()
+        .find(|part| part["product_name"] == "Assembly Part A")
+        .ok_or_else(|| std::io::Error::other("part A is absent"))?;
+    let part_b = parts
+        .iter()
+        .find(|part| part["product_name"] == "Assembly Part B")
+        .ok_or_else(|| std::io::Error::other("part B is absent"))?;
+    assert!((json_number(&part_a["volume"])? - 480.0).abs() < 1.0e-9);
+    assert!((json_number(&part_b["volume"])? - 480.0).abs() < 1.0e-9);
+    assert_bbox_close(&part_a["bbox"], [[0.0, 0.0, 0.0], [10.0, 8.0, 6.0]])?;
+    assert_eq!(part_a["instance_id"], "1");
+    assert_eq!(part_b["instance_id"], "2");
+    assert_transform(
+        &part_a["transform"],
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
+    )?;
+    // Rz(90°) maps the 10 x 8 x 6 mm box to an 8 x 10 x 6 mm box,
+    // anchored at the occurrence translation (20, 10, 0) mm.
+    assert_bbox_close(&part_b["bbox"], [[12.0, 10.0, 0.0], [20.0, 20.0, 6.0]])?;
+    assert_transform(
+        &part_b["transform"],
+        [
+            [0.0, -1.0, 0.0, 20.0],
+            [1.0, 0.0, 0.0, 10.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
+    )?;
+    for part in parts {
+        assert!(
+            part["product_name"]
+                .as_str()
+                .is_some_and(|name| !name.is_empty())
+        );
+        assert!(part["product_id"].as_u64().is_some());
+        assert!(
+            part["instance_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+        );
+        assert_eq!(part["transform"].as_array().map(Vec::len), Some(3));
+        assert!(part["volume"].as_f64().is_some_and(|volume| volume > 0.0));
+        assert_eq!(part["bbox"].as_array().map(Vec::len), Some(2));
+    }
+
+    let broken = fixture.replace(
+        "#493 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#5,#380,$);",
+        "#493 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#5,#999999,$);",
+    );
+    assert_ne!(broken, fixture, "fixture occurrence anchor must exist");
+    fs::write(&input, broken)?;
+    let rejected = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .arg("import-step")
+        .arg("--step")
+        .arg(&input)
+        .arg("--output")
+        .arg(scratch.0.join("broken.stl"))
+        .output()?;
+    assert_eq!(
+        rejected.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("missing product definition"));
+    Ok(())
+}
+
+fn assert_bbox_close(
+    actual: &serde_json::Value,
+    expected: [[f64; 3]; 2],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let bounds = actual
+        .as_array()
+        .ok_or_else(|| std::io::Error::other("bbox bounds are absent"))?;
+    assert_eq!(bounds.len(), 2);
+    for (actual_row, expected_row) in bounds.iter().zip(expected) {
+        let actual_row = actual_row
+            .as_array()
+            .ok_or_else(|| std::io::Error::other("bbox row is absent"))?;
+        for (actual_value, expected_value) in actual_row.iter().zip(expected_row) {
+            let actual_value = json_number(actual_value)?;
+            assert!(
+                (actual_value - expected_value).abs() < 1.0e-9,
+                "bbox value {} differs from {expected_value}",
+                actual_value
+            );
+        }
+    }
+    Ok(())
+}
+
+fn json_number(value: &serde_json::Value) -> Result<f64, Box<dyn std::error::Error>> {
+    value
+        .as_f64()
+        .ok_or_else(|| std::io::Error::other("expected a JSON number").into())
+}
+
+fn assert_transform(
+    actual: &serde_json::Value,
+    expected: [[f64; 4]; 3],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rows = actual
+        .as_array()
+        .ok_or_else(|| std::io::Error::other("4x3 transform is absent"))?;
+    assert_eq!(rows.len(), 3);
+    for (row, expected_row) in rows.iter().zip(expected) {
+        let row = row
+            .as_array()
+            .ok_or_else(|| std::io::Error::other("transform row is absent"))?;
+        assert_eq!(row.len(), 4);
+        for (value, expected_value) in row.iter().zip(expected_row) {
+            assert!((json_number(value)? - expected_value).abs() < 1.0e-9);
+        }
+    }
+    Ok(())
+}

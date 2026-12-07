@@ -586,6 +586,7 @@
       "flags": {
         "step": true,
         "output": true,
+        "json": false,
         "help": false
       },
       "exit_map": {
