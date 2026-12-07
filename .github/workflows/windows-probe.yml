@@ -1,0 +1,36 @@
+# v1.6 Windows support, step 1: build and run the test suite on Windows and count failures.
+# Runs only on agent/windows-probe* branches; not a release gate.
+name: windows-probe
+on:
+  push:
+    branches: ["agent/windows-probe*"]
+  workflow_dispatch:
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Build
+        run: cargo build --release --locked --workspace --all-targets --manifest-path scad-modeler/rust/Cargo.toml
+      - name: Test (no OpenSCAD; count failures)
+        shell: bash
+        run: |
+          cd scad-modeler/rust
+          cargo nextest run --workspace --release --locked --no-fail-fast 2>&1 | tee ../../nextest.log || true
+          grep -E "^\s+(FAIL|TIMEOUT|SIGSEGV|ABORT)" ../../nextest.log | sort -u > ../../failures.txt || true
+          echo "failures: $(wc -l < ../../failures.txt)"; tail -5 ../../nextest.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-probe
+          path: |
+            nextest.log
+            failures.txt
