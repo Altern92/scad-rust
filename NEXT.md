@@ -308,6 +308,13 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   mesh contact distances exist only in `check-joints --geometry` (`contact_geometry`). If validate starts running
   it, emit MEASURED records with intervals there.
 
+- [ ] **Windows support (after the v1.5.0 release, decided 2026-12-07)** — the Windows CI job was dropped on
+  2026-12-03 (`aca99de`); earlier native Windows builds passed gear, STEP and drawing checks
+  (`.planning/upstream-parity/progress.md`), but nothing tests Windows today. Steps: (1) bring back a `windows-latest`
+  CI job and count failures; (2) replace Unix-only code (`cfg(unix)`/`std::os::unix`, mainly process groups and
+  timeouts in `scad-checks/src/process.rs`); (3) a Windows install path (release `.zip` with `scad-check.exe` plus a
+  PowerShell installer instead of `install.sh`); (4) Windows in Full CI before any tag. OCCT on Windows may stay out
+  at first. Estimate only after step 1.
 
 ## Done
 
