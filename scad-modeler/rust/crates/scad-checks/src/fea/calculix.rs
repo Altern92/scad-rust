@@ -76,9 +76,20 @@ fn write_input(
         )
         .map_err(|e| e.to_string())?;
     }
-    out.push_str("*MATERIAL, NAME=MAT\n*ELASTIC\n");
     use std::fmt::Write as _;
-    writeln!(&mut out, "{young:.12e}, {poisson:.12e}").map_err(|e| e.to_string())?;
+    if thermal.as_ref().is_some_and(super::thermal_is_orthotropic) {
+        // ccx returns garbage displacements (~1e3 mm) for *EXPANSION,TYPE=ORTHO with an isotropic
+        // *ELASTIC card; the same material as orthotropic engineering constants is exact.
+        let shear = young / (2.0 * (1.0 + poisson));
+        writeln!(
+            &mut out,
+            "*MATERIAL, NAME=MAT\n*ELASTIC, TYPE=ENGINEERING CONSTANTS\n{young:.12e}, {young:.12e}, {young:.12e}, {poisson:.12e}, {poisson:.12e}, {poisson:.12e}, {shear:.12e}, {shear:.12e}\n{shear:.12e}"
+        )
+        .map_err(|e| e.to_string())?;
+    } else {
+        out.push_str("*MATERIAL, NAME=MAT\n*ELASTIC\n");
+        writeln!(&mut out, "{young:.12e}, {poisson:.12e}").map_err(|e| e.to_string())?;
+    }
     if let Some(thermal) = &thermal {
         let zero = thermal.initial_c + 273.15;
         if thermal.alpha[0].to_bits() == thermal.alpha[1].to_bits()
@@ -530,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn gmsh_free_cube_validates_isotropic_thermal_growth_on_all_axes() {
+    fn gmsh_free_cube_validates_isotropic_and_orthotropic_thermal_growth_on_all_axes() {
         let gmsh = env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
         let ccx = env::var_os("CCX").unwrap_or_else(|| "ccx".into());
         let available = |exe: &std::ffi::OsStr, arg: &str| {
@@ -569,64 +580,65 @@ mod tests {
             String::from_utf8_lossy(&rendered.stderr)
         );
 
-        let alpha = [96e-6; 3];
-        let thermal = super::super::ThermalLoad {
-            initial_c: 20.0,
-            final_c: 30.0,
-            alpha,
-            tg_c: None,
-            profile: None,
-        };
-        let supports = [
-            serde_json::json!({"box":[[0,0,0],[0,0,0]],"tol":1e-8,"dof":"xyz"}),
-            serde_json::json!({"box":[[10,0,0],[10,0,0]],"tol":1e-8,"dof":"yz"}),
-            serde_json::json!({"box":[[0,10,0],[0,10,0]],"tol":1e-8,"dof":"z"}),
-        ];
-        for h in [5.0, 2.5] {
-            let mut linear = crate::fea::mesh::generate(&stl, h, None).unwrap();
-            orient_positive(&mut linear);
-            let model = QuadraticMesh::from_linear(linear, 200_000).unwrap();
-            let result = level(
-                &model,
-                210_000.0,
-                0.3,
-                &supports,
-                &[],
-                Some(thermal.clone()),
-                0.0,
-                None,
-            )
-            .unwrap();
-            for axis in 0..3 {
-                let mean_displacement = |at_high: bool| {
-                    let mut sum = 0.0;
-                    let mut count = 0usize;
-                    for (node, point) in model.points.iter().enumerate() {
-                        if (point[axis] - if at_high { 10.0 } else { 0.0 }).abs() < 1e-7 {
-                            sum += result.displacements[&node][axis];
-                            count += 1;
+        for alpha in [[96e-6; 3], [96e-6, 99e-6, 74.36e-6]] {
+            let thermal = super::super::ThermalLoad {
+                initial_c: 20.0,
+                final_c: 30.0,
+                alpha,
+                tg_c: None,
+                profile: None,
+            };
+            let supports = [
+                serde_json::json!({"box":[[0,0,0],[0,0,0]],"tol":1e-8,"dof":"xyz"}),
+                serde_json::json!({"box":[[10,0,0],[10,0,0]],"tol":1e-8,"dof":"yz"}),
+                serde_json::json!({"box":[[0,10,0],[0,10,0]],"tol":1e-8,"dof":"z"}),
+            ];
+            for h in [5.0, 2.5] {
+                let mut linear = crate::fea::mesh::generate(&stl, h, None).unwrap();
+                orient_positive(&mut linear);
+                let model = QuadraticMesh::from_linear(linear, 200_000).unwrap();
+                let result = level(
+                    &model,
+                    210_000.0,
+                    0.3,
+                    &supports,
+                    &[],
+                    Some(thermal.clone()),
+                    0.0,
+                    None,
+                )
+                .unwrap();
+                for axis in 0..3 {
+                    let mean_displacement = |at_high: bool| {
+                        let mut sum = 0.0;
+                        let mut count = 0usize;
+                        for (node, point) in model.points.iter().enumerate() {
+                            if (point[axis] - if at_high { 10.0 } else { 0.0 }).abs() < 1e-7 {
+                                sum += result.displacements[&node][axis];
+                                count += 1;
+                            }
                         }
-                    }
-                    assert!(count > 0, "no nodes on axis {axis} face at h={h}");
-                    sum / count as f64
-                };
-                let growth = mean_displacement(true) - mean_displacement(false);
-                let expected = alpha[axis] * 10.0 * 10.0;
-                eprintln!(
-                    "h={h}: axis {axis} growth={growth:.9} mm expected={expected:.9} mm relative_error={:.3e}",
-                    relative_error(growth, expected)
-                );
+                        assert!(count > 0, "no nodes on axis {axis} face at h={h}");
+                        sum / count as f64
+                    };
+                    let growth = mean_displacement(true) - mean_displacement(false);
+                    let expected = alpha[axis] * 10.0 * 10.0;
+                    eprintln!(
+                        "alpha={alpha:?} h={h}: axis {axis} growth={growth:.9} mm expected={expected:.9} mm relative_error={:.3e}",
+                        relative_error(growth, expected)
+                    );
+                    assert!(
+                        relative_error(growth, expected) <= 1e-3,
+                        "h={h}: axis {axis} growth {growth}, expected {expected}"
+                    );
+                }
+                eprintln!("h={h}: max von Mises stress={:.6} MPa", result.stress);
                 assert!(
-                    relative_error(growth, expected) <= 1e-3,
-                    "h={h}: axis {axis} growth {growth}, expected {expected}"
+                    result.stress < 0.01,
+                    "h={h}: free cube stress {} MPa",
+                    result.stress
                 );
             }
-            eprintln!("h={h}: max von Mises stress={:.6} MPa", result.stress);
-            assert!(
-                result.stress < 0.01,
-                "h={h}: free cube stress {} MPa",
-                result.stress
-            );
         }
         let _ = fs::remove_dir_all(root);
     }
@@ -756,6 +768,8 @@ mod tests {
         assert!(deck.contains("*TEMPERATURE\nNALL, 3.031500000000e2"));
         assert!(deck.contains("*NSET, NSET=NALL, GENERATE\n1, 10"));
         assert!(!deck.contains("*EXPANSION, ZERO="));
+        assert!(deck.contains("*ELASTIC, TYPE=ENGINEERING CONSTANTS\n2.100000000000e5, 2.100000000000e5, 2.100000000000e5, 3.000000000000e-1, 3.000000000000e-1, 3.000000000000e-1, 8.076923076923e4, 8.076923076923e4\n8.076923076923e4\n"));
+        assert!(!deck.contains("*ELASTIC\n"));
     }
 
     #[test]
