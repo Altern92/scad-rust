@@ -29,6 +29,7 @@ struct Selector {
 enum Region {
     Plane(usize, f64),
     Box(Point, Point),
+    EllipticSide { a: f64, b: f64, z: [f64; 2] },
 }
 
 fn finite(value: &Value) -> Option<f64> {
@@ -63,6 +64,30 @@ impl Selector {
                 axis,
                 finite(&value["at"]).ok_or("plane selector needs a finite at value")?,
             )
+        } else if let Some(ellipse) = value.get("ellipse") {
+            let [a, b] = ellipse
+                .as_array()
+                .filter(|axes| axes.len() == 2)
+                .and_then(|axes| Some([finite(&axes[0])?, finite(&axes[1])?]))
+                .ok_or("ellipse selector needs two positive axes")?;
+            if a <= 0.0 || b <= 0.0 {
+                return Err("ellipse selector needs two positive axes".into());
+            }
+            let z = match value.get("z") {
+                Some(range) => {
+                    let [low, high] = range
+                        .as_array()
+                        .filter(|range| range.len() == 2)
+                        .and_then(|range| Some([finite(&range[0])?, finite(&range[1])?]))
+                        .ok_or("ellipse selector z needs [min, max]")?;
+                    if low > high {
+                        return Err("ellipse selector z has reversed bounds".into());
+                    }
+                    [low, high]
+                }
+                None => [f64::NEG_INFINITY, f64::INFINITY],
+            };
+            Region::EllipticSide { a, b, z }
         } else {
             let region = value["box"]
                 .as_array()
@@ -84,6 +109,30 @@ impl Selector {
             Region::Box(min, max) => (0..3).all(|axis| {
                 (min[axis] - self.tolerance..=max[axis] + self.tolerance).contains(&point[axis])
             }),
+            Region::EllipticSide { a, b, z } => {
+                ((point[0] / a).powi(2) + (point[1] / b).powi(2) - 1.0).abs() <= self.tolerance
+                    && (z[0]..=z[1]).contains(&point[2])
+            }
+        }
+    }
+
+    fn contains_boundary_face(&self, center: Point, corners: [Point; 3]) -> bool {
+        match self.shape {
+            Region::EllipticSide { a, b, z } => {
+                let longest_edge_sq = (0..3)
+                    .map(|i| {
+                        let delta = element::subtract(corners[i], corners[(i + 1) % 3]);
+                        element::dot(delta, delta)
+                    })
+                    .fold(0.0, f64::max);
+                // A chord can sit inside the analytic ellipse by its facet sagitta. Bound
+                // the normalized implicit-equation error using the smallest ellipse radius.
+                let sagitta = longest_edge_sq / (2.0 * a.min(b).powi(2));
+                ((center[0] / a).powi(2) + (center[1] / b).powi(2) - 1.0).abs()
+                    <= self.tolerance + sagitta
+                    && (z[0] - self.tolerance..=z[1] + self.tolerance).contains(&center[2])
+            }
+            _ => self.contains(center),
         }
     }
 }
@@ -132,6 +181,7 @@ struct BenchmarkTargets {
     stress_mpa: Option<f64>,
     stress_at_mm: Option<f64>,
     stress_at_point_mm: Option<Point>,
+    stress_component: element::StressComponent,
     tolerance_rel: f64,
 }
 
@@ -216,7 +266,9 @@ impl<'a> Case<'a> {
             if load.get("force_N").is_some() {
                 point(&load["force_N"]).ok_or("load needs finite force_N [fx, fy, fz]")?;
             } else {
-                positive(load, "pressure_mpa")?;
+                finite(&load["pressure_mpa"])
+                    .filter(|pressure| *pressure != 0.0)
+                    .ok_or("pressure_mpa must be finite and nonzero (positive inward, negative outward)")?;
             }
         }
         let cap = match case.get("max_dofs") {
@@ -253,6 +305,14 @@ impl<'a> Case<'a> {
                     .get("stress_at_point_mm")
                     .map(|value| point(value).ok_or("benchmark stress_at_point_mm must be [x,y,z]"))
                     .transpose()?;
+                let stress_component = match target.get("stress_component") {
+                    None => element::StressComponent::VonMises,
+                    Some(value) => element::StressComponent::from_name(
+                        value
+                            .as_str()
+                            .ok_or("benchmark stress_component must be a string")?,
+                    )?,
+                };
                 if displacement_mm.is_none() && stress_mpa.is_none() {
                     return Err("benchmark needs a displacement or stress target".into());
                 }
@@ -261,6 +321,7 @@ impl<'a> Case<'a> {
                     stress_mpa,
                     stress_at_mm,
                     stress_at_point_mm,
+                    stress_component,
                     tolerance_rel,
                 })
             })
@@ -417,13 +478,33 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
         ] {
             let Some(target) = target else { continue };
             let label = if label == "stress" {
+                let component = match targets.stress_component {
+                    element::StressComponent::VonMises => None,
+                    element::StressComponent::Xx => Some("sigma_xx"),
+                    element::StressComponent::Yy => Some("sigma_yy"),
+                    element::StressComponent::Zz => Some("sigma_zz"),
+                    element::StressComponent::Xy => Some("sigma_xy"),
+                    element::StressComponent::Yz => Some("sigma_yz"),
+                    element::StressComponent::Zx => Some("sigma_zx"),
+                };
                 targets.stress_at_point_mm.map_or_else(
                     || {
-                        targets
-                            .stress_at_mm
-                            .map_or_else(|| label.to_owned(), |x| format!("stress at x={x:.3} mm"))
+                        targets.stress_at_mm.map_or_else(
+                            || label.to_owned(),
+                            |x| {
+                                component.map_or_else(
+                                    || format!("stress at x={x:.3} mm"),
+                                    |component| format!("{component} at x={x:.3} mm"),
+                                )
+                            },
+                        )
                     },
-                    |[x, y, z]| format!("stress near ({x:.3}, {y:.3}, {z:.3}) mm"),
+                    |[x, y, z]| {
+                        component.map_or_else(
+                            || format!("stress near ({x:.3}, {y:.3}, {z:.3}) mm"),
+                            |component| format!("{component} near ({x:.3}, {y:.3}, {z:.3}) mm"),
+                        )
+                    },
                 )
             } else {
                 label.to_owned()
@@ -604,11 +685,27 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
             case.benchmark.and_then(|target| {
                 target
                     .stress_at_point_mm
-                    .map(solve::StressProbe::Point)
-                    .or_else(|| target.stress_at_mm.map(solve::StressProbe::XPlane))
+                    .map(|point| solve::StressProbe::Point(point, target.stress_component))
+                    .or_else(|| {
+                        target
+                            .stress_at_mm
+                            .map(|x| solve::StressProbe::XPlane(x, target.stress_component))
+                    })
             }),
         ) {
-            Ok(measurement) => measurements.push(measurement),
+            Ok(measurement) => {
+                if case.benchmark.is_some_and(|targets| {
+                    !matches!(targets.stress_component, element::StressComponent::VonMises)
+                }) {
+                    lines.push(format!(
+                        "FEA applied force level {level}: Fx {:.3} N, Fy {:.3} N, Fz {:.3} N",
+                        measurement.applied_force_n[0],
+                        measurement.applied_force_n[1],
+                        measurement.applied_force_n[2]
+                    ));
+                }
+                measurements.push(measurement);
+            }
             Err(error) => {
                 lines.push(format!(
                     "WARN NOT CHECKED fea {}: level {level} (h {step}): {error}",
@@ -809,6 +906,40 @@ mod verdict_tests {
     use crate::fea::solve::Level;
     use std::path::PathBuf;
 
+    #[test]
+    fn elliptic_boundary_selector_includes_facet_centroids_by_sagitta() {
+        let selector = Selector::parse(&serde_json::json!({
+            "ellipse": [100.0, 80.0], "z": [0.0, 100.0], "tol": 1e-8
+        }))
+        .unwrap();
+        let point = |angle: f64, z: f64| [100.0 * angle.cos(), 80.0 * angle.sin(), z];
+        let corners = [point(0.0, 0.0), point(0.0, 100.0), point(0.1, 100.0)];
+        let center = std::array::from_fn(|axis| {
+            corners.iter().map(|corner| corner[axis]).sum::<f64>() / 3.0
+        });
+        let residual = ((center[0] / 100.0).powi(2) + (center[1] / 80.0).powi(2) - 1.0).abs();
+        assert!(residual > selector.tolerance);
+        assert!(selector.contains_boundary_face(center, corners));
+    }
+
+    #[test]
+    fn elliptic_side_selector_selects_the_curved_wall_and_excludes_end_faces() {
+        let selector = Selector::parse(&serde_json::json!({
+            "ellipse": [3250.0, 2750.0],
+            "z": [1.0, 99.0],
+            "tol": 0.001
+        }))
+        .unwrap();
+        assert!(selector.contains([3250.0, 0.0, 50.0]));
+        assert!(!selector.contains([3250.0, 0.0, 0.0]));
+        assert!(!selector.contains([2000.0, 0.0, 50.0]));
+    }
+
+    #[test]
+    fn invalid_stress_component_is_rejected_as_configuration_error() {
+        assert!(element::StressComponent::from_name("yy_wrong").is_err());
+    }
+
     fn case(name: &'static str, yield_mpa: f64, max_disp: Option<f64>) -> Case<'static> {
         Case {
             name,
@@ -885,6 +1016,7 @@ mod verdict_tests {
                 stress_probe: None,
                 displacement: u[i],
                 displacement_at: [100.0, 5.0, 0.0],
+                applied_force_n: [0.0; 3],
             })
             .collect()
     }
@@ -928,6 +1060,7 @@ mod verdict_tests {
             stress_mpa: None,
             stress_at_mm: None,
             stress_at_point_mm: None,
+            stress_component: element::StressComponent::VonMises,
             tolerance_rel: 0.01,
         });
         let mut lines = Vec::new();
@@ -953,6 +1086,7 @@ mod verdict_tests {
             stress_mpa: None,
             stress_at_mm: None,
             stress_at_point_mm: None,
+            stress_component: element::StressComponent::VonMises,
             tolerance_rel: 0.01,
         });
         let mut measured = levels(
@@ -981,6 +1115,7 @@ mod verdict_tests {
             stress_mpa: None,
             stress_at_mm: None,
             stress_at_point_mm: None,
+            stress_component: element::StressComponent::VonMises,
             tolerance_rel: 0.01,
         });
         let one = levels(
@@ -1010,6 +1145,7 @@ mod verdict_tests {
             stress_mpa: None,
             stress_at_mm: None,
             stress_at_point_mm: None,
+            stress_component: element::StressComponent::VonMises,
             tolerance_rel: 0.01,
         });
         let mut lines = Vec::new();
@@ -1035,6 +1171,7 @@ mod verdict_tests {
             stress_mpa: Some(200.0),
             stress_at_mm: None,
             stress_at_point_mm: None,
+            stress_component: element::StressComponent::VonMises,
             tolerance_rel: 0.03,
         });
         let mut lines = Vec::new();

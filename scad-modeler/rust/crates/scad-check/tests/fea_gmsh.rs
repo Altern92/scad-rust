@@ -65,6 +65,46 @@ fn make_plate_with_hole(dir: &std::path::Path, hole_diameter_mm: f64) {
     assert!(stl.metadata().unwrap().len() > 84);
 }
 
+fn make_le1_membrane(dir: &std::path::Path) {
+    let source = dir.join("le1.scad");
+    let stl = dir.join("le1.stl");
+    fs::write(
+        &source,
+        "difference() { intersection() { linear_extrude(height=100) scale([3250,2750]) circle(r=1,$fn=512); cube([3250,2750,100]); } translate([0,0,-1]) linear_extrude(height=102) scale([2000,1000]) circle(r=1,$fn=512); }\n",
+    )
+    .unwrap();
+    let openscad = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    let output = Command::new(openscad)
+        .args(["-o"])
+        .arg(&stl)
+        .arg(&source)
+        .output()
+        .expect("run brokered OpenSCAD");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stl.metadata().unwrap().len() > 84);
+}
+
+fn write_le1_case(dir: &std::path::Path, target_mpa: f64) {
+    fs::write(
+        dir.join("fea.json"),
+        format!(
+            r#"{{"cases":[{{
+      "name":"nafems_le1_elliptic_membrane","part":"le1.stl","E_mpa":210000,"nu":0.3,
+      "yield_mpa":10000,"safety":0.01,"h_mm":[800,400,200],"max_dofs":700000,"singular_mm":0,
+      "fixed":[{{"plane":"x","at":0,"dof":"x"}},{{"plane":"y","at":0,"dof":"y"}},{{"box":[[3250,0,0],[3250,0,0]],"dof":"z"}}],
+      "loads":[{{"ellipse":[3250,2750],"z":[0,100],"tol":0.00001,"pressure_mpa":-10}}],
+      "refine":{{"center":[2000,0,50],"radius":400,"h_mm":[80,40,20]}},
+      "benchmark":{{"target_stress_mpa":{target_mpa},"stress_at_point_mm":[2000,0,50],"stress_component":"yy","tolerance_rel":0.02}}
+    }}]}}"#
+        ),
+    )
+    .unwrap();
+}
+
 fn plate_hole_target_and_tolerance() -> (f64, f64) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../bench/fea/benchmarks.toml");
     let text = fs::read_to_string(path).unwrap();
@@ -315,6 +355,97 @@ fn check_fea_load_scaling_and_reversal_on_the_real_cantilever() {
     let (ub, _) = run(&[-1000.0, 1000.0]);
     assert!(ub < 1e-3 * u, "F and -F: u {ub}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn invalid_stress_component_is_a_usage_error() {
+    let dir = scratch("bad-stress-component");
+    fs::write(
+        dir.join("fea.json"),
+        r#"{"cases":[{"name":"bad-component","part":"missing.stl","E_mpa":210000,"nu":0.3,
+          "yield_mpa":1000,"safety":1,"h_mm":[3,2,1],"fixed":[{"plane":"x","at":0}],
+          "loads":[{"plane":"x","at":1,"force_N":[1,0,0]}],
+          "benchmark":{"target_stress_mpa":1,"stress_at_point_mm":[0,0,0],
+            "stress_component":"yy_wrong","tolerance_rel":0.02}}]}"#,
+    )
+    .unwrap();
+    let output = run_fea(&dir, None);
+    assert_eq!(output.status.code(), Some(4));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("unsupported stress_component 'yy_wrong'")
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn nafems_le1_load_resultant_and_stress_benchmark() {
+    let gmsh = std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
+    if !Command::new(&gmsh)
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+    {
+        assert!(
+            std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+            "Gmsh is required"
+        );
+        eprintln!("SKIP NAFEMS LE1 benchmark: Gmsh is missing");
+        return;
+    }
+    let dir = scratch("nafems-le1");
+    make_le1_membrane(&dir);
+    write_le1_case(&dir, 92.7);
+    let output = run_fea(&dir, Some(&gmsh));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    eprintln!("{stdout}");
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    let force_component = |level: usize, component: &str| {
+        let level_label = format!("level {level}:");
+        let line = stdout
+            .lines()
+            .find(|line| line.contains("FEA applied force") && line.contains(&level_label))
+            .unwrap();
+        number_after(line, &format!("{component} "))
+    };
+    let fx: [f64; 3] = std::array::from_fn(|i| force_component(i + 1, "Fx"));
+    let fy: [f64; 3] = std::array::from_fn(|i| force_component(i + 1, "Fy"));
+    for level in 0..3 {
+        assert!(
+            (fx[level] - 2_750_000.0).abs() / 2_750_000.0 <= 0.01,
+            "Fx level {} = {}",
+            level + 1,
+            fx[level]
+        );
+        assert!(
+            (fy[level] - 3_250_000.0).abs() / 3_250_000.0 <= 0.01,
+            "Fy level {} = {}",
+            level + 1,
+            fy[level]
+        );
+    }
+    assert!(
+        stdout.contains("PASS FEA benchmark sigma_yy near (2000.000, 0.000, 50.000) mm"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("measured ")
+            && stdout.contains("extrapolated ")
+            && stdout.contains("relative error ")
+            && stdout.contains("GCI "),
+        "{stdout}"
+    );
+
+    // Same converged solution judged against a target 5% above the NAFEMS reference must fail.
+    write_le1_case(&dir, 92.7 * 1.05);
+    let negative = run_fea(&dir, Some(&gmsh));
+    let negative_text = String::from_utf8_lossy(&negative.stdout);
+    eprintln!("{negative_text}");
+    assert_eq!(negative.status.code(), Some(3), "{negative_text}");
+    assert!(
+        negative_text.contains("FAIL FEA benchmark sigma_yy"),
+        "{negative_text}"
+    );
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
