@@ -11,7 +11,7 @@ use scad_core::{ExitMap, Outcome, Verdict};
 #[cfg(all(feature = "occt", not(test)))]
 use std::process::Command;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::{self, Write},
     path::Path,
@@ -65,6 +65,208 @@ pub struct StepPart {
     pub transform: [[f64; 4]; 3],
     pub volume: f64,
     pub bbox: [[f64; 3]; 2],
+}
+
+/// User supplied material metadata associated with a STEP product.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StepMaterial {
+    pub name: Option<String>,
+    pub density_kg_m3: Option<f64>,
+    pub material_id: Option<scad_core::model::MaterialId>,
+}
+
+impl StepMaterial {
+    /// Transfer a resolved STEP profile identifier into the shared engineering model.
+    pub fn apply_to_part(&self, part: &mut scad_core::model::Part) {
+        part.material = self.material_id.clone();
+    }
+}
+
+/// Read supported material attributes without parsing unrelated STEP geometry.
+pub fn material_properties(text: &str) -> StepMaterial {
+    // shortcut: splits entities on ';', so a ';' inside a STEP string breaks that entity; use a real parser if it bites.
+    let entities: BTreeMap<u64, String> = text
+        .split(';')
+        .filter_map(|chunk| {
+            let flat = chunk.split_whitespace().collect::<String>();
+            let (id, body) = flat.strip_prefix('#')?.split_once('=')?;
+            Some((id.parse().ok()?, body.to_owned()))
+        })
+        .collect();
+    let refs = |s: &str| -> Vec<u64> {
+        s.split('#')
+            .skip(1)
+            .filter_map(|v| v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
+            .collect()
+    };
+    // Two different designations in one file are ambiguous for a single part: report none.
+    let names = entities
+        .values()
+        .filter(|body| body.starts_with("MATERIAL_DESIGNATION("))
+        .filter_map(|body| quoted(body).into_iter().next())
+        .collect::<std::collections::BTreeSet<_>>();
+    let name = (names.len() == 1)
+        .then(|| names.into_iter().next())
+        .flatten();
+    let density = entities.iter().find_map(|(id, body)| {
+        if !body.starts_with("PROPERTY_DEFINITION(")
+            || !quoted(body)
+                .first()
+                .is_some_and(|s| s.eq_ignore_ascii_case("Density"))
+        {
+            return None;
+        }
+        let rel = entities.values().find(|v| {
+            v.starts_with("PROPERTY_DEFINITION_REPRESENTATION(") && refs(v).first() == Some(id)
+        })?;
+        let rep = entities.get(refs(rel).get(1)?)?;
+        let item = entities.get(refs(rep).first()?)?;
+        let value: f64 = item
+            .split_once("POSITIVE_RATIO_MEASURE(")
+            .or_else(|| item.split_once("MASS_DENSITY_MEASURE("))?
+            .1
+            .split([',', ')'])
+            .next()?
+            .parse()
+            .ok()?;
+        // Rounded to 1e-9 kg/m^3 so 1.24 g/cm^3 reads as 1240, not 1239.9999999999998.
+        density_factor(&entities, *refs(item).last()?, &refs)
+            .map(|factor| (value * factor * 1e9).round() / 1e9)
+    });
+    StepMaterial {
+        name,
+        density_kg_m3: density.filter(|d| d.is_finite() && *d > 0.0),
+        material_id: None,
+    }
+}
+
+/// kg/m^3 per declared unit; None unless the unit is exactly mass^1 * length^-3 with known SI prefixes.
+fn density_factor(
+    entities: &BTreeMap<u64, String>,
+    unit: u64,
+    refs: &dyn Fn(&str) -> Vec<u64>,
+) -> Option<f64> {
+    let unit = entities.get(&unit)?;
+    if !unit.starts_with("DERIVED_UNIT(") {
+        return None;
+    }
+    let prefix = |base: &str| -> Option<f64> {
+        let si = base.split_once("SI_UNIT(")?.1;
+        Some(match si.split(',').next()? {
+            "$" => 1.0,
+            ".MEGA." => 1e6,
+            ".KILO." => 1e3,
+            ".CENTI." => 1e-2,
+            ".MILLI." => 1e-3,
+            ".MICRO." => 1e-6,
+            _ => return None,
+        })
+    };
+    let (mut mass, mut length) = (None, None);
+    for element in refs(unit) {
+        let element = entities.get(&element)?;
+        let exponent: f64 = element
+            .rsplit_once(',')?
+            .1
+            .trim_end_matches(')')
+            .parse()
+            .ok()?;
+        let base = entities.get(refs(element).first()?)?;
+        if base.contains("MASS_UNIT") && base.contains(".GRAM.") && (exponent - 1.0).abs() < 1e-9 {
+            mass = Some(prefix(base)? * 1e-3);
+        } else if base.contains("LENGTH_UNIT")
+            && base.contains(".METRE.")
+            && (exponent + 3.0).abs() < 1e-9
+        {
+            length = Some(prefix(base)?);
+        } else {
+            return None;
+        }
+    }
+    Some(mass? / length?.powi(3))
+}
+
+fn quoted(body: &str) -> Vec<String> {
+    body.split('\'')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(test)]
+mod material_metadata_tests {
+    use super::{geometric_validation_properties, material_properties};
+
+    #[test]
+    fn density_converts_gram_per_cubic_centimetre_and_ignores_volume_attribute() {
+        let input = "#1=PROPERTY_DEFINITION('Density','',#9);\n#2=PROPERTY_DEFINITION_REPRESENTATION(#1,#3);\n#3=REPRESENTATION('',(#4),#8);\n#4=MEASURE_REPRESENTATION_ITEM('',POSITIVE_RATIO_MEASURE(1.24),#5);\n#5=DERIVED_UNIT((#6,#7));\n#6=DERIVED_UNIT_ELEMENT(#10,1.);\n#7=DERIVED_UNIT_ELEMENT(#11,-3.);\n#10=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT($,.GRAM.));\n#11=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));\n#12=PROPERTY_DEFINITION('Volume','',#9);\n#13=MEASURE_REPRESENTATION_ITEM('',VOLUME_MEASURE(0.),#11);";
+        let props = material_properties(input);
+        assert_eq!(props.density_kg_m3, Some(1240.0));
+    }
+
+    #[test]
+    fn missing_density_stays_absent() {
+        let props = material_properties("#1=GENERAL_PROPERTY('','Volume',$);");
+        assert_eq!(props.density_kg_m3, None);
+    }
+
+    #[test]
+    fn user_volume_attribute_is_not_a_geometric_validation_property() {
+        let input = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('a','',(''),(''),'','','');\nFILE_SCHEMA(('AP214'));\nENDSEC;\nDATA;\n#1=GENERAL_PROPERTY('','Volume',$);\n#2=PROPERTY_DEFINITION('Volume','',#9);\n#3=PROPERTY_DEFINITION_REPRESENTATION(#2,#4);\n#4=REPRESENTATION('',(#5),$);\n#5=MEASURE_REPRESENTATION_ITEM('',VOLUME_MEASURE(0.),$);\nENDSEC;\nEND-ISO-10303-21;";
+        assert!(geometric_validation_properties(input).unwrap().is_empty());
+        assert_eq!(material_properties(input).density_kg_m3, None);
+    }
+
+    #[test]
+    fn material_designation_is_read_and_unknown_names_remain_unresolved() {
+        let props = material_properties("#2=MATERIAL_DESIGNATION('unknown-polymer');");
+        assert_eq!(props.name.as_deref(), Some("unknown-polymer"));
+        assert_eq!(props.material_id, None);
+        let two = "#1=MATERIAL_DESIGNATION('pla_song2017_machined_ud');\n#2=MATERIAL_DESIGNATION('unknown-polymer');";
+        assert_eq!(material_properties(two).name, None);
+    }
+
+    #[test]
+    fn resolved_step_material_populates_model_part_id() {
+        let mut part = scad_core::model::Part {
+            id: scad_core::model::PartId("part".to_owned()),
+            scad: std::path::PathBuf::from("parts/part.scad"),
+            material: None,
+        };
+        let props = super::StepMaterial {
+            name: Some("pla_song2017_machined_ud".to_owned()),
+            density_kg_m3: Some(1240.0),
+            material_id: Some(scad_core::model::MaterialId(
+                "pla_song2017_machined_ud".to_owned(),
+            )),
+        };
+        props.apply_to_part(&mut part);
+        assert_eq!(
+            part.material,
+            Some(scad_core::model::MaterialId(
+                "pla_song2017_machined_ud".to_owned()
+            ))
+        );
+        let unknown = super::StepMaterial {
+            name: Some("unknown-polymer".to_owned()),
+            density_kg_m3: None,
+            material_id: None,
+        };
+        unknown.apply_to_part(&mut part);
+        assert_eq!(part.material, None);
+    }
+
+    #[test]
+    fn nist_ctc_04_density_excerpt_reads_1000_kg_m3_and_rejects_unknown_units() {
+        // Verbatim from NIST nist_ctc_04_asme1_ap242-e1.stp (#18072-#18082), one entity split over lines.
+        let input = "#18073=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT(.KILO.,.GRAM.));\n#18074=DERIVED_UNIT_ELEMENT(#18073,1.0);\n#18075=(LENGTH_UNIT()NAMED_UNIT(*)\n  SI_UNIT($,.METRE.));\n#18076=DERIVED_UNIT_ELEMENT(#18075,-3.0);\n#18077=DERIVED_UNIT((#18074,#18076));\n#18078=MEASURE_REPRESENTATION_ITEM('',POSITIVE_RATIO_MEASURE(1000.0),#18077);\n#18079=PROPERTY_DEFINITION('Density','',#11);\n#18080=REPRESENTATION('',(#18078),#5);\n#18081=PROPERTY_DEFINITION_REPRESENTATION(#18079,#18080);\n";
+        assert_eq!(material_properties(input).density_kg_m3, Some(1000.0));
+        let wrong_exponent = input.replace("#18075,-3.0", "#18075,-2.0");
+        assert_eq!(material_properties(&wrong_exponent).density_kg_m3, None);
+        let unknown_prefix = input.replace(".KILO.,.GRAM.", ".DECA.,.GRAM.");
+        assert_eq!(material_properties(&unknown_prefix).density_kg_m3, None);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

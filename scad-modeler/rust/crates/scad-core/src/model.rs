@@ -20,11 +20,15 @@ pub struct JointId(pub String);
 /// check_limits key, e.g. `loads.json cases[name]`.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ScenarioId(pub String);
+/// Stable material profile identifier from `materials.toml`.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct MaterialId(pub String);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     pub id: PartId,
     pub scad: PathBuf,
+    pub material: Option<MaterialId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
