@@ -81,12 +81,11 @@ pub struct Gvp {
 }
 
 /// Read declared geometric validation properties from a STEP exchange file.
-pub fn geometric_validation_properties(text: &str) -> Vec<Gvp> {
-    let Ok(exchange) = ruststep::parser::parse(text) else {
-        return Vec::new();
-    };
+/// A file ruststep cannot parse is an error, not "no GVP": the caller must not report that as absent.
+pub fn geometric_validation_properties(text: &str) -> Result<Vec<Gvp>, String> {
+    let exchange = ruststep::parser::parse(text).map_err(|error| error.to_string())?;
     let Some(data) = exchange.data.first() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut properties = Vec::new();
     for relation in &data.entities {
@@ -166,7 +165,7 @@ pub fn geometric_validation_properties(text: &str) -> Vec<Gvp> {
             properties.push(Gvp { kind, value });
         }
     }
-    properties
+    Ok(properties)
 }
 
 fn collect_numbers(parameter: &ruststep::ast::Parameter, numbers: &mut Vec<f64>) {
@@ -1470,7 +1469,17 @@ pub fn import_mesh(input: &Path) -> Result<scad_mesh::Mesh, String> {
 /// Compare single-solid, millimetre GVP declarations with the imported mesh.
 pub fn check_geometric_validation_properties(input: &Path) -> Result<Vec<String>, String> {
     let source = fs::read_to_string(input).map_err(|error| error.to_string())?;
-    let properties = geometric_validation_properties(&source);
+    // shortcut: GVP are read only through ruststep; files only OCCT can import (e.g. NIST AP242 with
+    // COMPLEX_TRIANGULATED_SURFACE_SET) stay NOT CHECKED until a GVP reader that needs no full parse exists.
+    let properties = match geometric_validation_properties(&source) {
+        Ok(properties) => properties,
+        Err(_) => {
+            return Ok(vec![
+                "NOT CHECKED gvp: ruststep cannot parse this file, declared GVP were not read"
+                    .to_owned(),
+            ]);
+        }
+    };
     if properties.is_empty() {
         return Ok(vec!["NOT CHECKED gvp".to_owned()]);
     }
@@ -1802,6 +1811,17 @@ fn mesh_to_solid(mesh: &scad_mesh::Mesh) -> io::Result<Solid> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unparsable_step_is_a_gvp_read_error_not_an_empty_list() {
+        let gvp = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('a','',(''),(''),'','','');\nFILE_SCHEMA(('AP214'));\nENDSEC;\nDATA;\n#1=PROPERTY_DEFINITION('geometric validation property','volume',$);\n#2=PROPERTY_DEFINITION_REPRESENTATION(#1,#3);\n#3=REPRESENTATION('volume',(#4),$);\n#4=MEASURE_REPRESENTATION_ITEM('volume',VOLUME_MEASURE(1000.),$);\nENDSEC;\nEND-ISO-10303-21;\n";
+        let read = geometric_validation_properties(gvp).expect("parsable file");
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].kind, GvpKind::Volume);
+        // The same declarations next to an entity ruststep cannot parse must not read as "no GVP".
+        let broken = gvp.replace("DATA;", "DATA;\n#9=(");
+        assert!(geometric_validation_properties(&broken).is_err());
+    }
 
     #[cfg(feature = "occt")]
     #[test]
