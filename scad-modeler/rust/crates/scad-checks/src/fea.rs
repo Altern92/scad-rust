@@ -213,7 +213,11 @@ impl<'a> Case<'a> {
         }
         for load in loads {
             Selector::parse(load)?;
-            point(&load["force_N"]).ok_or("load needs finite force_N [fx, fy, fz]")?;
+            if load.get("force_N").is_some() {
+                point(&load["force_N"]).ok_or("load needs finite force_N [fx, fy, fz]")?;
+            } else {
+                positive(load, "pressure_mpa")?;
+            }
         }
         let cap = match case.get("max_dofs") {
             Some(number) => number
@@ -448,8 +452,14 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
                 }
                 Ok(result) => {
                     benchmark_inconclusive = true;
+                    let samples = measurements
+                        .iter()
+                        .map(get)
+                        .map(|value| format!("{value:.6}"))
+                        .collect::<Vec<_>>()
+                        .join(" / ");
                     lines.push(format!(
-                        "INCONCLUSIVE FEA benchmark {label}: convergence status {:?}",
+                        "INCONCLUSIVE FEA benchmark {label}: convergence status {:?}; measured {samples}",
                         result.status
                     ));
                 }

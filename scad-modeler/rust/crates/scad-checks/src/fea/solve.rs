@@ -696,10 +696,18 @@ pub(super) fn level(
         }
     }
     let mut rhs = vec![[0.0; 3]; n];
+    let pressure_normals = if loads.iter().any(|load| load.get("pressure_mpa").is_some()) {
+        Some(boundary_outward_normals(mesh)?)
+    } else {
+        None
+    };
     for selector in loads {
         let region = Selector::parse(selector)?;
-        let force_n =
-            point(&selector["force_N"]).ok_or("load selector needs finite force_N [Fx, Fy, Fz]")?;
+        let force_n = selector.get("force_N").and_then(point);
+        let pressure_mpa = selector.get("pressure_mpa").and_then(Value::as_f64);
+        if force_n.is_none() && !pressure_mpa.is_some_and(|p| p.is_finite() && p > 0.0) {
+            return Err("load needs finite force_N [Fx, Fy, Fz] or positive pressure_mpa".into());
+        }
         let mut selected = 0usize;
         let mut area = 0.0;
         for face in &mesh.boundary {
@@ -729,7 +737,7 @@ pub(super) fn level(
         }
         // For constant traction on a straight-sided P2 triangle, each midside
         // shape function integrates to A/3 and each corner shape to zero.
-        for face in &mesh.boundary {
+        for (face_index, face) in mesh.boundary.iter().enumerate() {
             let corners = [
                 mesh.points[face[0]],
                 mesh.points[face[1]],
@@ -743,9 +751,20 @@ pub(super) fn level(
                     element::subtract(corners[2], corners[0]),
                 );
                 let face_area = element::dot(cross, cross).sqrt() * 0.5;
+                let traction = if let Some(force) = force_n {
+                    force.map(|component| component * face_area / (3.0 * area))
+                } else {
+                    let pressure = pressure_mpa.unwrap_or_default();
+                    let normal = pressure_normals
+                        .as_ref()
+                        .and_then(|normals| normals.get(face_index))
+                        .copied()
+                        .ok_or("pressure boundary normal is unavailable")?;
+                    normal.map(|component| -component * pressure * face_area / 3.0)
+                };
                 for node in &face[3..6] {
                     for i in 0..3 {
-                        rhs[*node][i] += force_n[i] * face_area / (3.0 * area);
+                        rhs[*node][i] += traction[i];
                     }
                 }
             }
@@ -840,6 +859,58 @@ pub(super) fn level(
     })
 }
 
+fn boundary_outward_normal(
+    mesh: &QuadraticMesh,
+    corners: [usize; 3],
+    cell: &[usize; 10],
+) -> Result<Point, String> {
+    let opposite = cell[..4]
+        .iter()
+        .copied()
+        .find(|node| !corners.contains(node))
+        .ok_or("pressure boundary face has no opposite tetrahedron node")?;
+    let a = mesh.points[corners[0]];
+    let b = mesh.points[corners[1]];
+    let c = mesh.points[corners[2]];
+    let center = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0);
+    let mut normal = element::cross(element::subtract(b, a), element::subtract(c, a));
+    let norm = element::dot(normal, normal).sqrt();
+    if norm <= 0.0 || !norm.is_finite() {
+        return Err("pressure boundary face is degenerate".into());
+    }
+    normal = normal.map(|component| component / norm);
+    if element::dot(normal, element::subtract(mesh.points[opposite], center)) > 0.0 {
+        normal = normal.map(|component| -component);
+    }
+    Ok(normal)
+}
+
+fn boundary_outward_normals(mesh: &QuadraticMesh) -> Result<Vec<Point>, String> {
+    let mut boundary_indices = BTreeMap::new();
+    for (index, face) in mesh.boundary.iter().enumerate() {
+        let mut key = [face[0], face[1], face[2]];
+        key.sort_unstable();
+        boundary_indices.insert(key, index);
+    }
+    let mut normals = vec![[0.0; 3]; mesh.boundary.len()];
+    let mut found = vec![false; mesh.boundary.len()];
+    for cell in &mesh.cells {
+        for local_face in element::FACES {
+            let corners = local_face.map(|i| cell[i]);
+            let mut key = corners;
+            key.sort_unstable();
+            if let Some(&index) = boundary_indices.get(&key) {
+                normals[index] = boundary_outward_normal(mesh, corners, cell)?;
+                found[index] = true;
+            }
+        }
+    }
+    if found.iter().any(|seen| !seen) {
+        return Err("pressure boundary face has no adjacent tetrahedron".into());
+    }
+    Ok(normals)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -855,6 +926,27 @@ mod tests {
         let probe = [1.0, 0.0, 0.0];
         assert_eq!(stress_at_probe(&nodes, probe), Some(30.0));
         assert_eq!(stress_at_probe(&nodes, [20.0, 0.0, 0.0]), Some(30.0));
+    }
+
+    #[test]
+    fn pressure_load_normal_points_into_the_solid_domain() -> Result<(), String> {
+        let points = vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let cells = vec![[0, 1, 2, 3]];
+        let quadratic = QuadraticMesh::from_linear(Tetrahedra { points, cells }, 1000)
+            .map_err(|dofs| format!("unexpected dof count {dofs}"))?;
+        let face_index = quadratic
+            .boundary
+            .iter()
+            .position(|face| {
+                face[..3].contains(&0) && face[..3].contains(&1) && face[..3].contains(&2)
+            })
+            .ok_or("expected z=0 boundary")?;
+        let outward = boundary_outward_normals(&quadratic)?[face_index];
+        assert!(
+            outward[2] < -0.999,
+            "pressure inward traction should point +z on bottom, outward={outward:?}"
+        );
+        Ok(())
     }
 
     #[test]

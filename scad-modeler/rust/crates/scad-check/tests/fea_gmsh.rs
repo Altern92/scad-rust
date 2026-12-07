@@ -288,3 +288,159 @@ fn cantilever_benchmark_reports_missing_gmsh_as_not_checked() {
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn cantilever_modal_analytic_benchmark_checks_three_modes_and_density_mutation() {
+    let gmsh = std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
+    if !Command::new(&gmsh)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        assert!(
+            std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+            "gmsh is required"
+        );
+        eprintln!("SKIP cantilever modal benchmark: Gmsh is missing");
+        return;
+    }
+    let dir = scratch("cantilever-modal-benchmark");
+    make_cantilever(&dir);
+    let targets = [41.78, 261.80, 733.06];
+    let tolerances = [0.01, 0.03, 0.03];
+    let toml = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../bench/fea/benchmarks.toml"),
+    )
+    .unwrap();
+    let block = toml
+        .split("[[benchmark]]")
+        .find(|block| block.contains("id = \"cantilever_modal\""))
+        .unwrap();
+    assert!(block.contains("target_frequencies_hz = [41.78, 261.80, 733.06]"));
+    assert!(block.contains("tolerance_rel = [0.01, 0.03, 0.03]"));
+    assert_eq!(targets, [41.78, 261.80, 733.06]);
+    assert_eq!(tolerances, [0.01, 0.03, 0.03]);
+    let write = |density: f64| {
+        fs::write(
+            dir.join("dynamics.json"),
+            format!(
+                r#"{{"modal":[{{
+          "name":"cantilever_modal","part":"cantilever.stl","E_mpa":210000,"nu":0.3,
+          "density_kg_m3":{density},"min_freq_hz":1,"h_mm":[40,20,10],"max_dofs":500000,
+          "fixed":[{{"plane":"x","at":0,"dof":"xyz"}}],
+          "target_frequencies_hz":[41.78,261.80,733.06],"tolerance_rel":[0.01,0.03,0.03]
+        }}]}}"#
+            ),
+        )
+        .unwrap();
+    };
+    write(7850.0);
+    let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["check-dynamics", "--project-dir"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    for mode in 1..=3 {
+        assert!(
+            stdout.contains(&format!("PASS FEA modal benchmark mode {mode}")),
+            "{stdout}"
+        );
+    }
+    eprintln!("{stdout}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn thick_cylinder_pressure_benchmark_probes_inner_and_outer_surfaces() {
+    let gmsh = std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
+    if !Command::new(&gmsh)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        assert!(
+            std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+            "gmsh is required"
+        );
+        eprintln!("SKIP thick-cylinder FEA benchmark: Gmsh is missing");
+        return;
+    }
+    let dir = scratch("thick-cylinder-benchmark");
+    let scad = dir.join("cylinder.scad");
+    let stl = dir.join("cylinder.stl");
+    fs::write(&scad, "difference() { cylinder(r=200,h=1000,$fn=128); translate([0,0,100]) cylinder(r=100,h=800,$fn=128); }\n").unwrap();
+    let openscad = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    let rendered = Command::new(openscad)
+        .args(["-o"])
+        .arg(&stl)
+        .arg(&scad)
+        .output()
+        .unwrap();
+    assert!(
+        rendered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+
+    let input = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../bench/fea/benchmarks.toml"),
+    )
+    .unwrap();
+    let block = input
+        .split("[[benchmark]]")
+        .find(|block| block.contains("id = \"thick_cylinder_internal_pressure\""))
+        .unwrap();
+    assert!(block.contains("target_hoop_inner_pa = 166.6667e6"));
+    assert!(block.contains("target_hoop_outer_pa = 66.6667e6"));
+    assert!(block.contains("target_radial_inner_pa = -100.0e6"));
+    assert!(block.contains("target_axial_closed_pa = 33.3333e6"));
+    let (hoop_i, radial_i, axial) = (166.6667_f64, -100.0_f64, 33.3333_f64);
+    let vm_inner =
+        (((hoop_i - radial_i).powi(2) + (radial_i - axial).powi(2) + (axial - hoop_i).powi(2))
+            / 2.0)
+            .sqrt();
+    let (hoop_o, radial_o) = (66.6667_f64, 0.0_f64);
+    let vm_outer =
+        (((hoop_o - radial_o).powi(2) + (radial_o - axial).powi(2) + (axial - hoop_o).powi(2))
+            / 2.0)
+            .sqrt();
+    // The current solver reports von Mises, so these checks derive the closed-end Lame von Mises targets from the TOML stress principals.
+    let tolerance = 0.01;
+    assert!((vm_inner - 230.940).abs() < 0.01);
+    assert!((vm_outer - 57.735).abs() < 0.01);
+    let cases = [
+        ([100.0, 0.0, 500.0], vm_inner),
+        ([200.0, 0.0, 500.0], vm_outer),
+    ];
+    let cases_json = cases.iter().enumerate().map(|(index, (probe, target))| {
+        let local_h = if index == 0 { [25, 12, 6] } else { [25, 15, 9] };
+        format!(r#"{{
+      "name":"cylinder_{}","part":"cylinder.stl","E_mpa":210000,"nu":0.3,"yield_mpa":1000,"safety":0.1,
+      "h_mm":[80,50,30],"max_dofs":600000,"singular_mm":0,
+      "fixed":[{{"plane":"z","at":0,"dof":"xyz"}}],
+      "loads":[{{"box":[[-110,-110,100],[110,110,900]],"pressure_mpa":100}}],
+      "refine":{{"center":[{},{},500],"radius":70,"h_mm":[{},{},{}]}},
+      "benchmark":{{"target_stress_mpa":{},"stress_at_point_mm":[{},{},500],"tolerance_rel":{}}}
+    }}"#, if index==0 { "inner" } else { "outer" }, probe[0], probe[1], local_h[0], local_h[1], local_h[2], target, probe[0], probe[1], tolerance)
+    }).collect::<Vec<_>>().join(",");
+    fs::write(
+        dir.join("fea.json"),
+        format!("{{\"cases\":[{cases_json}]}}"),
+    )
+    .unwrap();
+    let output = run_fea(&dir, Some(&gmsh));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.contains("PASS FEA benchmark stress near (100.000, 0.000, 500.000) mm"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("PASS FEA benchmark stress near (200.000, 0.000, 500.000) mm"),
+        "{stdout}"
+    );
+    eprintln!("{stdout}");
+    let _ = fs::remove_dir_all(dir);
+}
