@@ -44,6 +44,7 @@ pub mod metal_dfm;
 pub mod metal_strength;
 pub mod model;
 pub mod motion_sweep;
+pub mod pmi;
 pub mod printability;
 mod process;
 pub mod receipt_sign;
