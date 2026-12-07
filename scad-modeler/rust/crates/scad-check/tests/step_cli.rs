@@ -142,6 +142,81 @@ fn valid_step_the_native_reader_cannot_prove_is_not_checked_not_fail()
 }
 
 #[test]
+fn l1_l2_fixtures_have_explicit_truck_exit_codes() -> Result<(), Box<dyn std::error::Error>> {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let temp =
+        std::env::temp_dir().join(format!("scad-step-levels-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&temp)?;
+
+    // L1: the native exporter writes a planar box and Truck proves its solid shell.
+    let box_stl = temp.join("box.stl");
+    let box_step = temp.join("box.step");
+    fs::write(
+        &box_stl,
+        "solid box\nfacet normal 0 0 -1\nouter loop\nvertex 0 0 0\nvertex 0 1 0\nvertex 1 0 0\nendloop\nendfacet\nfacet normal 0 -1 0\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 0 1\nendloop\nendfacet\nfacet normal -1 0 0\nouter loop\nvertex 0 0 0\nvertex 0 0 1\nvertex 0 1 0\nendloop\nendfacet\nfacet normal 1 1 1\nouter loop\nvertex 1 0 0\nvertex 0 1 0\nvertex 0 0 1\nendloop\nendfacet\nendsolid box\n",
+    )?;
+    let export = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["export-step", "--stl"])
+        .arg(&box_stl)
+        .arg("--output")
+        .arg(&box_step)
+        .output()?;
+    assert_eq!(
+        export.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&export.stderr)
+    );
+    let imported_box = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["import-step", "--step"])
+        .arg(&box_step)
+        .arg("--output")
+        .arg(temp.join("box-roundtrip.stl"))
+        .output()?;
+    assert_eq!(
+        imported_box.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&imported_box.stderr)
+    );
+
+    // L2: this minimal analytic cylinder remains provable by Truck.
+    let cylinder = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["import-step", "--step"])
+        .arg(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../scad-checks/tests/fixtures/step/analytic-cylinder.step"),
+        )
+        .arg("--output")
+        .arg(temp.join("cylinder.stl"))
+        .output()?;
+    assert_eq!(
+        cylinder.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&cylinder.stderr)
+    );
+
+    // A B-spline face is not a bounded Truck approximation and must stay unproven.
+    let spline = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["import-step", "--step"])
+        .arg(fixtures.join("cadengbench_000333_unsupported.step"))
+        .arg("--output")
+        .arg(temp.join("spline.stl"))
+        .output()?;
+    assert_eq!(
+        spline.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&spline.stderr)
+    );
+    assert!(String::from_utf8_lossy(&spline.stderr).contains("NOT CHECKED"));
+
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
+#[test]
 fn import_step_json_reports_parts_in_assembly_coordinates_and_rejects_missing_product()
 -> Result<(), Box<dyn std::error::Error>> {
     let id = scad_core::unique_suffix();
