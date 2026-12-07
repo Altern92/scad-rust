@@ -78,11 +78,21 @@ mod tests {
         .run();
         assert_eq!(output.exit_code, 0, "{}", output.stderr);
         let rows: Vec<_> = output.stdout.lines().collect();
-        assert_eq!(rows.len(), 4);
-        assert!(rows[0].contains("positive definite"));
-        assert!(rows[1].contains("partial: not a full stiffness matrix"));
-        assert!(rows[2].contains("positive definite"));
-        assert!(rows[3].contains("partial: not a full stiffness matrix"));
+        assert_eq!(rows.len(), 6);
+        let row = |id: &str| rows.iter().find(|line| line.starts_with(id)).unwrap();
+        assert!(row("pla_song2017_machined_ud").contains("positive definite"));
+        assert!(
+            row("pla_bartosiak2023_flat_asprinted")
+                .contains("partial: not a full stiffness matrix")
+        );
+        assert!(row("pla_bartosiak2023_rve").contains("positive definite"));
+        assert!(
+            row("petg_mercado2020_compression").contains("partial: not a full stiffness matrix")
+        );
+        assert!(
+            row("pla_matsika_klossa_2024_cte").contains("partial: not a full stiffness matrix")
+        );
+        assert!(row("pla_issabayeva_2023_cte").contains("partial: not a full stiffness matrix"));
     }
 
     #[test]

@@ -218,8 +218,13 @@ impl<'a> Case<'a> {
             let alpha = if let Some(value) = case.get("alpha_per_k") {
                 let a = finite(value).ok_or("alpha_per_k must be finite")?;
                 [a; 3]
-            } else if case.get("alpha_1").is_some() {
-                ["alpha_1", "alpha_2", "alpha_3"].map(|key| finite(&case[key]).unwrap_or(f64::NAN))
+            } else if case.get("alpha_1").is_some() || case.get("alpha_1_per_k").is_some() {
+                ["alpha_1", "alpha_2", "alpha_3"].map(|key| {
+                    case.get(key)
+                        .or_else(|| case.get(format!("{key}_per_k")))
+                        .and_then(finite)
+                        .unwrap_or(f64::NAN)
+                })
             } else {
                 return Err("thermal needs alpha_per_k or alpha_1, alpha_2, alpha_3".into());
             };
@@ -359,7 +364,11 @@ impl<'a> Case<'a> {
                     .transpose()?;
                 let stress_mpa = target
                     .get("target_stress_mpa")
-                    .map(|_| positive(target, "target_stress_mpa"))
+                    .map(|value| {
+                        finite(value)
+                            .filter(|number| *number != 0.0)
+                            .ok_or("benchmark target_stress_mpa must be finite and nonzero")
+                    })
                     .transpose()?;
                 let stress_at_mm = target
                     .get("stress_at_mm")
@@ -752,9 +761,6 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
             ));
             return Verdict::Degraded("thermal needs CalculiX".into());
         }
-        let _ = thermal.alpha;
-        lines.push(format!("INCONCLUSIVE thermal {}: CalculiX thermal displacement and stress evaluation is not yet available", case.name));
-        return Verdict::Degraded("thermal response unavailable".into());
     }
     let mut measurements = Vec::new();
     for (index, &step) in case.sizes.iter().enumerate() {
@@ -767,6 +773,13 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
                     case.name
                 ));
                 if missing_solver(&error) && measurements.is_empty() {
+                    if case.thermal.is_some() {
+                        lines.push(format!(
+                            "INCONCLUSIVE thermal {}: CalculiX is required",
+                            case.name
+                        ));
+                        return Verdict::Degraded("thermal needs CalculiX".into());
+                    }
                     return Verdict::NotApplicable("solver-missing".into());
                 }
                 return Verdict::Degraded("mesh generation".into());
@@ -798,6 +811,7 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
                 case.poisson,
                 case.fixed,
                 case.loads,
+                case.thermal,
                 case.singular,
                 probe,
             )
@@ -832,6 +846,13 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
                     case.name
                 ));
                 if missing_solver(&error) && measurements.is_empty() {
+                    if case.thermal.is_some() {
+                        lines.push(format!(
+                            "INCONCLUSIVE thermal {}: CalculiX is required",
+                            case.name
+                        ));
+                        return Verdict::Degraded("thermal needs CalculiX".into());
+                    }
                     return Verdict::NotApplicable("solver-missing".into());
                 }
                 return Verdict::Degraded("solver".into());
@@ -1177,6 +1198,7 @@ mod verdict_tests {
                 displacement: u[i],
                 displacement_at: [100.0, 5.0, 0.0],
                 applied_force_n: [0.0; 3],
+                displacements: Default::default(),
             })
             .collect()
     }
