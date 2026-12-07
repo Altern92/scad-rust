@@ -308,6 +308,11 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   mesh contact distances exist only in `check-joints --geometry` (`contact_geometry`). If validate starts running
   it, emit MEASURED records with intervals there.
 
+- [ ] `[D]` **quiddity as hole oracle: next measurements** (spike done, #183, `bench/quiddity-spike/REPORT.md`) —
+  60/60 generated through holes, 0 FP. Not measured: blind holes, fillets, chamfers, patterns; NIST is unscored
+  because `import-step --json` gives PMI counts, not per-callout hole size and position. Wire it into a check only
+  after per-callout truth exists and blind holes are measured; until then it stays a bench script.
+
 - [ ] **Windows support (after the v1.5.0 release, decided 2026-12-07)** — the Windows CI job was dropped on
   2026-12-03 (`aca99de`); earlier native Windows builds passed gear, STEP and drawing checks
   (`.planning/upstream-parity/progress.md`), but nothing tests Windows today. Steps: (1) bring back a `windows-latest`
