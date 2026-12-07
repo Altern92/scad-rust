@@ -546,6 +546,22 @@ fn scenarios(project: &Path) -> Result<(Vec<Value>, Vec<String>, usize), String>
             ));
         }
     }
+    let dynamics = read_json(&project.join("dynamics.json"));
+    for case in dynamics["modal"].as_array().into_iter().flatten() {
+        let name = case["name"].as_str().unwrap_or("None");
+        for id in case["excitations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|exc| exc["scenario"].as_str())
+        {
+            cover.push((
+                id.into(),
+                format!("dynamics.json modal[{name}]"),
+                "dynamics".into(),
+            ));
+        }
+    }
     for (id, _, _) in &cover {
         if !declared.iter().any(|(required, _)| required == id) {
             return Err(format!("scenario reference names unknown id {id}"));
@@ -605,6 +621,8 @@ fn scenarios(project: &Path) -> Result<(Vec<Value>, Vec<String>, usize), String>
                 }
                 let check = if source == "loads.json" {
                     "strength"
+                } else if source == "dynamics" {
+                    "dynamics"
                 } else {
                     "metal"
                 };

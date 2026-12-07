@@ -1,0 +1,24 @@
+{
+  "modal": [
+    {
+      "name": "beam",
+      "part": "beam",
+      "E_mpa": null,
+      "nu": null,
+      "density_kg_m3": null,
+      "min_freq_hz": null,
+      "h_mm": [],
+      "fixed": [{"plane": "x", "at": 0, "dof": "all"}],
+      "excitations": [
+        {
+          "scenario": "<scenario-id>",
+          "source": "<independent source>",
+          "rpm": null,
+          "orders": [1, 2],
+          "separation": null,
+          "reason": "<required project-specific justification>"
+        }
+      ]
+    }
+  ]
+}
