@@ -511,6 +511,53 @@ fn import_step_json_reports_parts_in_assembly_coordinates_and_rejects_missing_pr
     Ok(())
 }
 
+#[test]
+fn import_step_json_includes_density_and_resolves_only_known_material_ids()
+-> Result<(), Box<dyn std::error::Error>> {
+    let id = scad_core::unique_suffix();
+    let scratch = Scratch(std::env::temp_dir().join(format!("scad-step-material-{id}")));
+    fs::create_dir(&scratch.0)?;
+    let fixture = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/step/ap214-two-part-assembly.step"),
+    )?;
+    for (name, density, expected_id) in [
+        (
+            "pla_song2017_machined_ud",
+            "1240.0",
+            Some("pla_song2017_machined_ud"),
+        ),
+        ("unknown-polymer", "1240.0", None),
+    ] {
+        let input = scratch.0.join(format!("{name}.step"));
+        let output = scratch.0.join(format!("{name}.stl"));
+        let decorated = fixture.replace(
+            "ENDSEC;\nEND-ISO-10303-21;",
+            &format!("#990001=PROPERTY_DEFINITION('Density','',#1);\n#990002=PROPERTY_DEFINITION_REPRESENTATION(#990001,#990003);\n#990003=REPRESENTATION('',(#990004),#1);\n#990004=MEASURE_REPRESENTATION_ITEM('',POSITIVE_RATIO_MEASURE({density}));\n#990012=MATERIAL_DESIGNATION('{name}');\nENDSEC;\nEND-ISO-10303-21;"),
+        );
+        fs::write(&input, decorated)?;
+        let imported = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args(["import-step", "--step"])
+            .arg(&input)
+            .arg("--output")
+            .arg(&output)
+            .arg("--json")
+            .output()?;
+        assert_eq!(
+            imported.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&imported.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&imported.stdout)?;
+        let material = &json["parts"][0]["properties"]["material"];
+        assert_eq!(material["name"], name);
+        assert_eq!(material["density_kg_m3"].as_f64(), Some(1240.0));
+        assert_eq!(material["material_id"].as_str(), expected_id);
+    }
+    Ok(())
+}
+
 fn assert_bbox_close(
     actual: &serde_json::Value,
     expected: [[f64; 3]; 2],

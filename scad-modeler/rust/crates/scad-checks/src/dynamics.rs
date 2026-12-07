@@ -1453,6 +1453,7 @@ mod tests {
                 .map(|name| scad_core::model::Part {
                     id: scad_core::model::PartId(name.into()),
                     scad: root.join(format!("parts/{name}.scad")),
+                    material: None,
                 })
                 .collect(),
             ..Default::default()

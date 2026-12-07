@@ -97,6 +97,24 @@ impl ImportStep {
         if json && output.exit_code == 0 {
             match step::import_step_parts(&input) {
                 Ok(parts) => {
+                    let mut metadata = std::fs::read_to_string(&input)
+                        .map(|source| step::material_properties(&source))
+                        .unwrap_or_else(|_| step::StepMaterial {
+                            name: None,
+                            density_kg_m3: None,
+                            material_id: None,
+                        });
+                    if let Some(name) = metadata.name.as_deref() {
+                        let profiles = scad_core::materials::load_materials(include_str!(
+                            "../../../../../materials/materials.toml"
+                        ));
+                        metadata.material_id = profiles.ok().and_then(|profiles| {
+                            profiles
+                                .into_iter()
+                                .find(|profile| profile.id == name)
+                                .map(|p| scad_core::model::MaterialId(p.id))
+                        });
+                    }
                     let parts = parts
                         .into_iter()
                         .map(|part| {
@@ -107,6 +125,7 @@ impl ImportStep {
                                 "transform": part.transform,
                                 "volume": part.volume,
                                 "bbox": part.bbox,
+                                "properties": { "material": { "name": metadata.name, "density_kg_m3": metadata.density_kg_m3, "material_id": metadata.material_id.as_ref().map(|id| id.0.as_str()) } },
                             })
                         })
                         .collect::<Vec<_>>();
