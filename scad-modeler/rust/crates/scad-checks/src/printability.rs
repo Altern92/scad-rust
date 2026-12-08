@@ -1,6 +1,6 @@
 use rayon::prelude::*;
 use scad_core::record::{
-    Bound, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense, Source,
+    Bound, EvidenceClass, Geometry, Interval, Judged, Location, Measured, Record, Sense, Source,
 };
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
@@ -1257,29 +1257,52 @@ pub(crate) fn run_measured(
         Judged::Fail
     };
     let overhang_value = overhang.worst_angle.unwrap_or(90.0);
-    append_record(
-        &mut records,
-        &mut untraceable,
-        &record(
-            "printability overhang",
-            overhang_verdict,
-            EvidenceClass::Sampled,
-            stl,
-            Some(measured(
-                overhang_value,
-                0.0,
-                "deg",
-                overhang_deg,
-                Sense::AtLeast,
-                &format!("face-normal evaluation over {} mesh faces", fs.len()),
-            )),
-            vec![
-                format!("overhang evaluated on {} mesh faces", fs.len()),
-                "build axis supplied by caller".into(),
-            ],
-            Some(profile),
-        ),
+    let mut overhang_record = record(
+        "printability overhang",
+        overhang_verdict,
+        EvidenceClass::Sampled,
+        stl,
+        Some(measured(
+            overhang_value,
+            0.0,
+            "deg",
+            overhang_deg,
+            Sense::AtLeast,
+            &format!("face-normal evaluation over {} mesh faces", fs.len()),
+        )),
+        vec![
+            format!("overhang evaluated on {} mesh faces", fs.len()),
+            "build axis supplied by caller".into(),
+        ],
+        Some(profile),
     );
+    if overhang_verdict == Judged::Fail {
+        let points = overhang.kept_faces.iter().flat_map(|&face_index| {
+            mesh.faces
+                .get(face_index)
+                .into_iter()
+                .flatten()
+                .filter_map(|&vertex| mesh.vertices.get(vertex as usize).copied())
+        });
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        let mut any = false;
+        for point in points {
+            any = true;
+            for axis in 0..3 {
+                lo[axis] = lo[axis].min(point[axis]);
+                hi[axis] = hi[axis].max(point[axis]);
+            }
+        }
+        if any {
+            overhang_record.location = Some(Location {
+                part: None,
+                geometry: stl.display().to_string(),
+                bbox_mm: [lo, hi],
+            });
+        }
+    }
+    append_record(&mut records, &mut untraceable, &overhang_record);
     let mut unsupported_layer_mm2 = 0.0;
     if overhang_deg < 90.0 && overhang.regions.is_empty() {
         match p38_layers::analyze(mesh, up, overhang_deg, layer, bridge_max_mm, min_region_mm2) {

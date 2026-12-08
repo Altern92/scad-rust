@@ -134,6 +134,16 @@ impl List {
             ("release-gate", requirements::EXIT_MAP),
             ("validation-log", VALIDATION_LOG_EXIT),
             (
+                "view",
+                scad_core::ExitMap {
+                    pass: 0,
+                    fail: 3,
+                    degraded: Some(2),
+                    usage: 4,
+                    extra: &[],
+                },
+            ),
+            (
                 "mcp",
                 scad_core::ExitMap {
                     pass: 0,

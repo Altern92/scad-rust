@@ -171,6 +171,18 @@
           }
         },
         "resolve": {"type": ["object", "null"]},
+        "location": {
+          "type": "object",
+          "required": ["geometry", "bbox_mm"],
+          "properties": {
+            "part": {"type": "string", "x-untrusted": true},
+            "geometry": {"type": "string", "x-untrusted": true},
+            "bbox_mm": {"type": "array", "prefixItems": [
+              {"type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}, {"type": "number"}], "minItems": 3, "maxItems": 3},
+              {"type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}, {"type": "number"}], "minItems": 3, "maxItems": 3}
+            ], "minItems": 2, "maxItems": 2}
+          }
+        },
         "derived_from": {
           "type": "object",
           "required": ["geometry"],
