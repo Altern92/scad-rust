@@ -483,6 +483,34 @@ wall thickness) is deliberately NOT checked — the same research found no
 real precedent for a pre-slicing algorithm for that specific case; most
 real tools defer it to the slicer itself.
 
+**Print orientation search.** `check-printability` judges one `--build-axis`; `orient-print`
+tries many and ranks them with the same analysis:
+
+```bash
+scad-check orient-print --stl build/part.stl [--profile fdm_generic | --profile-file f.toml] \
+  [--candidates 26] [--top 5] [--bed 220,220,250]
+```
+
+Candidates are the six axis directions, then the normals of the largest flat areas of the mesh
+(faces grouped by normal), each more than 1 degree from the earlier ones, up to `--candidates`;
+the order is deterministic and candidates run in parallel. Each candidate is a full
+`check-printability` run on that axis with the profile's limits, and reports: overhang area
+needing support (mm^2), the longest bridge span over the profile limit, the unsupported-layer
+area, the plate contact area (downward faces within `baseplate_eps` of the lowest point), the
+build height and, with `--bed`, whether it fits. Ranking: candidates that fit the bed and PASS
+first, then fitting candidates without a FAIL that are not a verified pass, then the rest; within
+a group by support area, longest bridge over the limit, unsupported-layer area, build height
+(shorter first) and plate contact (larger first); exact ties keep the candidate order. The first
+line is `BEST --build-axis=X,Y,Z (...)`, ready to pass to `check-printability`, which gives the
+same verdict for it; a table of the top `--top` rows follows, then the full printability report
+for the best axis. Exit 0 only when the best candidate is a PASS; 3 when every candidate FAILs
+or does not fit the bed (the least bad one is shown with its reasons); 2 when the mesh could not
+be read or the best candidate is degraded, inconclusive or not checked; 4 on usage errors.
+`--result-json` carries the best axis's printability records, one ADVISORY
+`orient-print candidate X,Y,Z` record per candidate with its measured values, and
+`data.orient_print` with every candidate's measures. Measured on the 40 x 40 x 12 mm
+`bearing_seat_housing.stl` fixture: about 7 s for 26 candidates on 12 cores (release build).
+
 The native Rust CLI includes the mesh and boolean operations needed by this
 check; no separate package installation or runtime environment is required.
 Both STL inputs must be watertight
