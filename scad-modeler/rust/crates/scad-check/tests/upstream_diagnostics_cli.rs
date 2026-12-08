@@ -451,13 +451,24 @@ fn fasteners_load_the_catalog_next_to_the_installed_binary() {
         r#"[{"name":"bolt","start":[0,0,0],"axis":[0,0,1],"d":3,"length":10,"insert":"M3"}]"#,
     )
     .unwrap();
-    let output = Command::new(binary)
-        .env_remove("SCAD_MODELER_SKILL_ROOT")
-        .current_dir(&scratch.0)
-        .args(["check-fasteners", "--fasteners"])
-        .arg(declarations)
-        .output()
-        .unwrap();
+    // Linux ETXTBSY: a parallel test's fork can still hold the fresh copy open for writing.
+    let output = (0..50)
+        .find_map(|_| {
+            match Command::new(&binary)
+                .env_remove("SCAD_MODELER_SKILL_ROOT")
+                .current_dir(&scratch.0)
+                .args(["check-fasteners", "--fasteners"])
+                .arg(&declarations)
+                .output()
+            {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    None
+                }
+                other => Some(other.unwrap()),
+            }
+        })
+        .expect("copied binary stayed busy for 1 s");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(4), "{stderr}");
     assert!(stderr.contains("test-insert"), "{stderr}");
