@@ -18,6 +18,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      - name: Clippy (keep going)
+        shell: bash
+        run: cargo clippy --workspace --all-targets --release --locked --keep-going --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings 2>&1 | tee clippy.log
       - name: Build (keep going; list every compile error)
         shell: bash
         run: |
@@ -37,6 +40,7 @@ jobs:
         with:
           name: windows-probe
           path: |
+            clippy.log
             build.log
             build-errors.txt
             nextest.log
