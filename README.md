@@ -127,6 +127,17 @@ cd scad-check-<version>-<platform>
 bash install.sh --bin scad-modeler/bin/scad-check --target "$HOME/.claude/skills"
 ```
 
+### Windows
+
+Download the `windows-x64` ZIP, unpack it, then run PowerShell from the extracted directory:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Bin scad-modeler\bin\scad-check.exe
+```
+
+Windows support is limited: the bash helper scripts (including `validate_scad.sh`) need Git Bash
+or WSL, and MCP timeouts kill only the direct child process.
+
 Log incidents with `scad-check incidents add` (also `list`, `search`, `show`, `check`).
 
 If you use OpenSCAD libraries (BOSL2, NopSCADlib), pin them per project with
