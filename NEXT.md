@@ -329,6 +329,10 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   `build/behavior/evidence/...` on Windows, likely `\` separators in records: a real bug); `check_rules` custom-gate
   tests (bash gates); `scad-mesh` `golden_section` needs an OpenSCAD skip; MCP stdio tests use shell stubs. Estimate:
   step 2 is small (about one Codex task), steps 3-4 one more.
+  **Step 2 done (2026-12-08, #189):** record geometry paths are `/`-separated on every OS (`scad_core::record::geometry_path`;
+  absolute Unix paths unchanged); bash-gate tests `cfg(unix)`; `golden_section` skips without OpenSCAD (fails with
+  `SCAD_TEST_REQUIRE_TOOLS=1`). Probe run 47956814764: 827/827 pass on windows-latest (no OpenSCAD; MCP stdio and
+  Unix-permission tests excluded). Next: step 3 (Windows release zip + PowerShell installer), step 4 (Windows job in Full CI).
 
 ## Done
 
