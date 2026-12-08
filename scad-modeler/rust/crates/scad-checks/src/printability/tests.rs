@@ -90,6 +90,42 @@ fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
     let _ = std::fs::remove_file(stl);
 }
 
+#[test]
+fn overhang_fail_record_locates_the_flagged_facets() {
+    let path = std::env::temp_dir().join(format!(
+        "printability-overhang-location-{}.stl",
+        std::process::id()
+    ));
+    let mesh = Mesh {
+        vertices: vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [2.0, 0.0, 1.0],
+            [0.0, 2.0, 1.0],
+        ],
+        faces: vec![[0, 1, 2], [3, 5, 4]],
+    };
+    let mut file = std::fs::File::create(&path).unwrap();
+    scad_mesh::write_stl(&mut file, &mesh).unwrap();
+    let outcome = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05);
+    let record = outcome.json.unwrap()["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "printability overhang")
+        .unwrap()
+        .clone();
+    assert_eq!(record["verdict"], "FAIL", "{record}");
+    assert_eq!(record["location"]["geometry"], path.display().to_string());
+    assert_eq!(
+        record["location"]["bbox_mm"],
+        serde_json::json!([[0.0, 0.0, 1.0], [2.0, 2.0, 1.0]])
+    );
+    let _ = std::fs::remove_file(path);
+}
+
 // Unreadable-file setup needs Unix permissions.
 #[cfg(unix)]
 fn run_with_unreadable_stl(mesh: &Mesh, bed: Option<[f64; 3]>) -> scad_core::Outcome {

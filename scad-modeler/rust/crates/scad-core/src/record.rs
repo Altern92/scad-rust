@@ -186,6 +186,36 @@ pub struct Environment {
     pub libs_lock_sha256: Option<String>,
 }
 
+/// A measured region of an input mesh, in millimetres.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Location {
+    pub part: Option<String>,
+    pub geometry: String,
+    pub bbox_mm: [[f64; 3]; 2],
+}
+
+impl Location {
+    fn validate(&self) -> Result<(), RecordError> {
+        if self
+            .bbox_mm
+            .iter()
+            .flatten()
+            .any(|value| !value.is_finite())
+            || (0..3).any(|axis| self.bbox_mm[0][axis] > self.bbox_mm[1][axis])
+        {
+            return Err(RecordError::InvalidLocation);
+        }
+        Ok(())
+    }
+    fn to_value(&self) -> Value {
+        let mut value = json!({"geometry": self.geometry, "bbox_mm": self.bbox_mm});
+        if let Some(part) = &self.part {
+            value["part"] = json!(part);
+        }
+        value
+    }
+}
+
 /// The basis every gain-derived allowed range carries (schema `const`).
 pub const DECLARED_GAIN_BASIS: &str = "declared gain: an AI declaration, not evidence";
 
@@ -255,6 +285,7 @@ pub struct Record {
     pub derived_from: DerivedFrom,
     pub environment: Environment,
     pub parametric: Option<Parametric>,
+    pub location: Option<Location>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -263,6 +294,8 @@ pub enum RecordError {
     MissingHash(String),
     /// An empirical interval was given a proven-bound class (BOUNDED or PROVEN).
     EmpiricalClaimedBounded,
+    /// A location contains a non-finite value or inverted bounds.
+    InvalidLocation,
 }
 
 impl Record {
@@ -289,6 +322,7 @@ impl Record {
             derived_from: DerivedFrom::default(),
             environment: Environment::default(),
             parametric: None,
+            location: None,
         }
     }
 
@@ -360,6 +394,12 @@ impl Record {
         if let (Some(p), Some(object)) = (&self.parametric, value.as_object_mut()) {
             object.insert("parametric".into(), p.to_value());
         }
+        // An invalid location is dropped, never written; it must not cost the record (a FAIL would vanish).
+        if let (Some(location), Some(object)) = (&self.location, value.as_object_mut())
+            && location.validate().is_ok()
+        {
+            object.insert("location".into(), location.to_value());
+        }
         Ok(value)
     }
 }
@@ -393,6 +433,25 @@ pub fn independent(a: &Record, b: &Record) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn location_serializes_and_rejects_invalid_bounds() {
+        let mut r = Record::new("x", "check", "1.0.0", Judged::Fail, EvidenceClass::Measured);
+        r.location = Some(Location {
+            part: Some("gear".into()),
+            geometry: "gear.stl".into(),
+            bbox_mm: [[0., 1., 2.], [3., 4., 5.]],
+        });
+        let value = r.to_value().unwrap();
+        assert_eq!(value["location"]["part"], "gear");
+        assert_eq!(value["location"]["geometry"], "gear.stl");
+        assert_eq!(value["location"]["bbox_mm"][1][2], 5.0);
+        r.location.as_mut().unwrap().bbox_mm[0][0] = 4.0;
+        let value = r.to_value().unwrap();
+        assert!(value.get("location").is_none() && value["verdict"] == "FAIL");
+        r.location.as_mut().unwrap().bbox_mm = [[0., 0., f64::INFINITY], [1., 1., 1.]];
+        assert!(r.to_value().unwrap().get("location").is_none());
+    }
 
     #[test]
     fn geometry_paths_use_forward_slashes_and_project_relative_components() {

@@ -21,7 +21,7 @@ mod output;
 mod stop_gate;
 use cmd::{
     analysis, approvals, assembly, audit, diff, geometry, list, materials, meta, orient, plan, pmi,
-    project, repair, requirements, step, validate, validation_log,
+    project, repair, requirements, step, validate, validation_log, view,
 };
 use output::{CliOutput, emit_with_result};
 use std::ffi::OsString;
@@ -178,6 +178,8 @@ enum Command {
     CheckStackup(assembly::CheckStackup),
     /// Append a validation event to the shared JSONL history.
     ValidationLog(validation_log::ValidationLog),
+    /// Write a self-contained offline 3D diagnostic viewer from Validation Records.
+    View(view::View),
     /// Execute installed Claude Code hooks.
     Hook(meta::Hook),
 }
@@ -252,6 +254,7 @@ fn run(cli: Cli) -> CliOutput {
         Command::CheckPlan(args) => args.run(),
         Command::CheckStackup(args) => args.run(),
         Command::ValidationLog(args) => args.run(),
+        Command::View(args) => args.run(),
         Command::Hook(args) => args.run(),
     }
 }

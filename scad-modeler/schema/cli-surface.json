@@ -882,6 +882,10 @@
         "usage": 2
       }
     },
+    "view": {
+      "flags": {"result": true, "out": true, "root": true, "help": false},
+      "exit_map": {"pass": 0, "fail": 3, "degraded": 2, "usage": 4}
+    },
     "hook": {
       "flags": {
         "help": false

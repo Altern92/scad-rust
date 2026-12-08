@@ -1,6 +1,7 @@
 use scad_core::model::{ResolveError, resolve_name};
 use scad_core::record::{
-    Bound, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense, Source, judge,
+    Bound, EvidenceClass, Geometry, Interval, Judged, Location, Measured, Record, Sense, Source,
+    judge,
 };
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
@@ -398,6 +399,17 @@ fn collision_records(
                 }
                 uncertain |= limit_uncertain;
                 r.verdict = verdict;
+                if verdict == Judged::Fail
+                    && let Some(bounds) = exact_intersection
+                        .as_ref()
+                        .and_then(|mesh| mesh.metrics().bounds)
+                {
+                    r.location = Some(Location {
+                        part: Some(stem(&a.path)),
+                        geometry: a.path.display().to_string(),
+                        bbox_mm: bounds,
+                    });
+                }
                 r.measured = Some(Measured {
                     value,
                     unit: unit.into(),
@@ -428,9 +440,7 @@ fn collision_records(
             {
                 r.verdict = Judged::Inconclusive;
             }
-            if let Ok(value) = r.to_value() {
-                records.push(value);
-            }
+            let _ = scad_core::record::push(&r, &mut records);
         }
     }
     (records, uncertain)
@@ -1242,6 +1252,13 @@ mod containment_tests {
         let (records, uncertain) = collision_records(&parts, &[], &[], 3., 0.05, 10., None);
         assert_eq!(records[0]["verdict"], "FAIL", "{records:?}");
         assert_eq!(records[0]["evidence_class"], "BOUNDED");
+        assert!(records[0]["location"].is_object(), "{records:?}");
+        let overlap = &records[0]["location"]["bbox_mm"];
+        for axis in 0..3 {
+            let lo = overlap[0][axis].as_f64().unwrap();
+            let hi = overlap[1][axis].as_f64().unwrap();
+            assert!((0.0..=3.0).contains(&lo) && (0.0..=3.0).contains(&hi));
+        }
         assert!(
             !uncertain,
             "a missing hash must not hide an established FAIL"
@@ -1271,6 +1288,7 @@ mod containment_tests {
         let (records, uncertain) = collision_records(&parts, &[], &[], 0.0, 0.05, 1.0, None);
         assert_eq!(records.len(), 1, "{records:?}");
         assert_eq!(records[0]["verdict"], "PASS", "{records:?}");
+        assert!(records[0].get("location").is_none(), "{records:?}");
         assert_eq!(records[0]["evidence_class"], "BOUNDED");
         assert_eq!(records[0]["measured"]["value"], 0.0);
         assert_eq!(records[0]["measured"]["uncertainty"]["lo"], 0.0);

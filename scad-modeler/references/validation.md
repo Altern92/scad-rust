@@ -1,4 +1,18 @@
 <!-- RAG-passport: file=references/validation.md | skill=scad-modeler | applies_to=[validation, gates, connectivity, bbox, holes, collisions, motion, bores, subfeature-overlap, printability, stackup] | version=2026-09-11 | source=split from SKILL.md section 7 (progressive disclosure, RAG T3) -->
+
+## 3D diagnostic viewer
+
+`scad-check view --result result.json [--result other.json ...] --out viewer.html [--root DIR]`
+creates a self-contained offline HTML viewer from existing Validation Records. It displays each record's
+verdict and measured value, colours loaded parts from those records, and draws a location bbox when a record
+provides one. The viewer does not recompute verdicts. Geometry is resolved beneath `--root` (by default,
+the result file's directory), checked against its recorded SHA-256, and omitted when it is stale, outside
+the root, unreadable, invalid, or larger than 64 MB. Such cases are reported and make the command exit 2;
+the HTML is still written. Malformed results or usage errors exit 4.
+
+Records may include `location` with an optional `part`, a `geometry` path from `derived_from.geometry`,
+and `bbox_mm` as two XYZ corners in millimetres. Locations are generated only where the checker already
+has the relevant mesh region (currently collision overlap and overhang facets).
 # Validation cycle — full reference
 
 ## Pre-render complexity budget
