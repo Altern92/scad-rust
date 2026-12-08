@@ -64,8 +64,10 @@ git fetch --tags && git checkout last-verified
 ## 5. Release
 
 A tag `v*` runs `release.yml`: `ci-full.yml` and `ci-deps.yml` on the tagged commit, then a draft pre-release from
-`CHANGELOG.md` and archives for `linux-x64` and `macos-arm64` (binary version must match the tag; `check-links.sh`;
-SHA-256 file). A human publishes the draft. A stale or cancelled run of another commit does not count.
+`CHANGELOG.md` and platform archives (binary version must match the tag; `check-links.sh`; SHA-256 file). When
+bumping the checker version, update both `EXPECTED` in `install.sh` and `$Expected` in `install.ps1`; the
+`scripts/test_install_expected_sync.sh` test checks that they match. A human publishes the draft. A stale or cancelled
+run of another commit does not count.
 
 ## 6. Warm start (cache policy)
 
