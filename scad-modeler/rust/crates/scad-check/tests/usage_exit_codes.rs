@@ -113,3 +113,51 @@ fn stl_extent_result_json_has_extents_and_same_stdout() {
     assert!(doc.get("data").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn orient_print_bed_and_best_axis_round_trip_through_check_printability() {
+    let stl = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../scad-mesh/tests/fixtures/rounded_pocket_plate.stl"
+    );
+    // The 40 x 30 x 8 mm plate fits no orientation on a 10 mm bed: every candidate FAILs.
+    assert_eq!(
+        run(&["orient-print", "--stl", stl, "--bed", "10,10,10"])
+            .status
+            .code(),
+        Some(3)
+    );
+    assert_eq!(
+        run(&["orient-print", "--stl", stl, "--bed", "10,10"])
+            .status
+            .code(),
+        Some(4)
+    );
+    assert_eq!(
+        run(&["orient-print", "--stl", stl, "--profile", "nope"])
+            .status
+            .code(),
+        Some(4)
+    );
+    let found = run(&["orient-print", "--stl", stl, "--bed", "100,100,100"]);
+    assert_eq!(found.status.code(), Some(0));
+    let stdout = String::from_utf8(found.stdout).unwrap();
+    let axis = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("BEST "))
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap();
+    let again = run(&[
+        "check-printability",
+        "--stl",
+        stl,
+        axis,
+        "--profile",
+        "fdm_generic",
+        "--bed",
+        "100",
+        "100",
+        "100",
+    ]);
+    assert_eq!(again.status.code(), Some(0), "{axis}");
+}

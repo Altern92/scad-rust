@@ -1,8 +1,11 @@
-//! Deterministic build orientation candidate generation and ranking.
-use super::{PrintabilityOptions, run_with_options};
+//! orient-print: score deterministic build-axis candidates with the regular printability check.
+use super::{Measures, PrintabilityOptions, cross, dot, norm, scale, sub};
 use rayon::prelude::*;
+use scad_core::record::{EvidenceClass, Judged, Sense};
 use scad_core::{Outcome, Verdict};
 use scad_mesh::{Mesh, Point};
+use serde_json::json;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
@@ -17,29 +20,12 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
 pub struct Candidate {
     pub axis: Point,
     pub outcome: Outcome,
-    pub height: f64,
-    pub support_area: f64,
-    pub bed_fit: bool,
+    /// None when the run stopped before measuring (usage error or unreadable mesh).
+    pub measures: Option<Measures>,
 }
 
-fn dot(a: Point, b: Point) -> f64 {
-    (0..3).map(|i| a[i] * b[i]).sum()
-}
-fn cross(a: Point, b: Point) -> Point {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-fn norm(a: Point) -> f64 {
-    dot(a, a).sqrt()
-}
-fn normalized(a: Point) -> Point {
-    let n = norm(a);
-    if n == 0.0 { [0.0; 3] } else { a.map(|x| x / n) }
-}
-
+/// The six axis directions, then the normals of the largest flat areas (mesh faces grouped by
+/// normal), each more than 1 degree from every earlier candidate, up to `limit`.
 pub fn candidates(mesh: &Mesh, limit: usize) -> Vec<Point> {
     let mut result = vec![
         [1., 0., 0.],
@@ -49,50 +35,108 @@ pub fn candidates(mesh: &Mesh, limit: usize) -> Vec<Point> {
         [0., 0., 1.],
         [0., 0., -1.],
     ];
-    let mut normals = Vec::new();
+    // shortcut: normals are bucketed on a 0.01 grid (~0.6 deg), so a flat face split into
+    // triangles sums into one group; a face straddling a bucket edge may split in two.
+    let mut groups = BTreeMap::<[i64; 3], (f64, Point)>::new();
     for face in &mesh.faces {
         let [a, b, c] = face.map(|i| mesh.vertices[i as usize]);
-        let n = normalized(cross(
-            [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
-            [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
-        ));
-        let area = norm(cross(
-            [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
-            [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
-        )) / 2.;
-        if area > 0.0 {
-            normals.push((area, n));
+        let n = cross(sub(b, a), sub(c, a));
+        let twice = norm(n);
+        if !twice.is_finite() || twice == 0.0 {
+            continue;
         }
+        #[allow(clippy::cast_possible_truncation, reason = "unit vector components")]
+        let key = scale(n, 1.0 / twice).map(|v| (v * 100.0).round() as i64);
+        let group = groups.entry(key).or_insert((0.0, [0.0; 3]));
+        group.0 += twice / 2.0;
+        group.1 = std::array::from_fn(|i| group.1[i] + n[i] / 2.0);
     }
-    normals.sort_by(|a, b| {
-        b.0.total_cmp(&a.0)
-            .then_with(|| a.1[0].total_cmp(&b.1[0]))
-            .then_with(|| a.1[1].total_cmp(&b.1[1]))
-            .then_with(|| a.1[2].total_cmp(&b.1[2]))
-    });
-    for (_, n) in normals {
+    let mut groups = groups.into_values().collect::<Vec<_>>();
+    groups.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, n) in groups {
+        if result.len() >= limit {
+            break;
+        }
+        let length = norm(n);
+        if length == 0.0 {
+            continue;
+        }
+        let n = scale(n, 1.0 / length);
         if result
             .iter()
             .all(|v| dot(*v, n).clamp(-1., 1.).acos().to_degrees() > 1.)
         {
             result.push(n);
         }
-        if result.len() >= limit {
-            break;
-        }
     }
     result.truncate(limit.max(1));
     result
 }
-pub fn candidates_from_stl(stl: &Path, limit: usize) -> Result<Vec<Point>, String> {
-    let mesh = scad_mesh::load(stl).map_err(|e| e.to_string())?;
-    Ok(candidates(&mesh, limit))
+
+/// 0: fits the bed and PASS; 1: fits, no FAIL, not a verified pass; 2: FAIL or off the bed;
+/// 3: not measured.
+fn group(c: &Candidate) -> u8 {
+    let Some(m) = c.measures else { return 3 };
+    match c.outcome.verdict {
+        Verdict::Fail => 2,
+        _ if !m.bed_fit => 2,
+        Verdict::Pass => 0,
+        _ => 1,
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Measures rounded to 1e-6 so symmetric orientations tie exactly and keep candidate order.
+fn rank_key(c: &Candidate) -> (u8, [i64; 5]) {
+    #[allow(clippy::cast_possible_truncation, reason = "mm and mm^2 of real parts")]
+    let r = |v: f64| (v * 1e6).round() as i64;
+    let m = c.measures.unwrap_or_default();
+    (
+        group(c),
+        [
+            r(m.support_area_mm2),
+            r(m.bridge_over_limit_mm),
+            r(m.unsupported_layer_mm2),
+            r(m.height_mm),
+            -r(m.plate_contact_mm2),
+        ],
+    )
+}
+
+/// Overall verdict from the best-ranked candidate: PASS only when it is itself a PASS that fits.
+fn verdict(best: &Candidate) -> Verdict {
+    match (group(best), &best.outcome.verdict) {
+        (0, _) => Verdict::Pass,
+        (2, _) => Verdict::Fail,
+        (_, Verdict::Usage(message)) => Verdict::Usage(message.clone()),
+        (1, v) => Verdict::Degraded(format!("best orientation is not a verified pass ({v:?})")),
+        _ => Verdict::Degraded("no orientation could be analysed".into()),
+    }
+}
+
+/// `--build-axis` text that check-printability parses back to exactly the same vector.
+pub fn axis_arg(axis: Point) -> String {
+    // Display is the shortest round-trip form; + 0.0 turns -0 into 0.
+    axis.map(|v| (v + 0.0).to_string()).join(",")
+}
+
+fn verdict_word(v: &Verdict) -> &'static str {
+    match v {
+        Verdict::Pass => "PASS",
+        Verdict::Fail => "FAIL",
+        Verdict::Degraded(_) => "DEGRADED",
+        Verdict::Inconclusive(_) => "INCONCLUSIVE",
+        Verdict::NotApplicable(_) => "NOT_APPLICABLE",
+        Verdict::Usage(_) => "USAGE",
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Same contract inputs as check-printability plus the search limits."
+)]
 pub fn run(
     stl: &Path,
-    axes: &[Point],
+    limit: usize,
     top: usize,
     overhang_deg: f64,
     nozzle: f64,
@@ -116,11 +160,11 @@ pub fn run(
             );
         }
     };
-    let mut scored = axes
-        .to_vec()
+    let scored = candidates(&mesh, limit)
         .into_par_iter()
         .map(|axis| {
-            let outcome = run_with_options(
+            let mut measures = None;
+            let outcome = super::run_measured(
                 stl,
                 axis,
                 overhang_deg,
@@ -129,115 +173,145 @@ pub fn run(
                 wall_samples,
                 baseplate_eps,
                 options.clone(),
+                None,
+                &mut measures,
             );
-            let support_area = outcome
-                .lines
-                .iter()
-                .find(|l| l.starts_with("Overhang:"))
-                .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
-                .unwrap_or(0.);
-            let height = mesh
-                .vertices
-                .iter()
-                .map(|v| dot(*v, normalized(axis)))
-                .fold(f64::NEG_INFINITY, f64::max)
-                - mesh
-                    .vertices
-                    .iter()
-                    .map(|v| dot(*v, normalized(axis)))
-                    .fold(f64::INFINITY, f64::min);
-            let bed_fit = options
-                .bed
-                .map(|bed| {
-                    let b = super::build_extents(&mesh, normalized(axis));
-                    (0..3).all(|i| b[i] <= bed[i] + 1e-6)
-                })
-                .unwrap_or(true);
             Candidate {
                 axis,
                 outcome,
-                height,
-                support_area,
-                bed_fit,
+                measures,
             }
         })
         .collect::<Vec<_>>();
-    // Rayon preserves indexed iterator order; explicit tie breakers keep ranking stable.
-    scored.sort_by(|a, b| {
-        (b.bed_fit && !matches!(b.outcome.verdict, Verdict::Fail))
-            .cmp(&(a.bed_fit && !matches!(a.outcome.verdict, Verdict::Fail)))
-            .then_with(|| a.support_area.total_cmp(&b.support_area))
-            .then_with(|| a.height.total_cmp(&b.height))
-            .then_with(|| a.axis[0].total_cmp(&b.axis[0]))
-            .then_with(|| a.axis[1].total_cmp(&b.axis[1]))
-            .then_with(|| a.axis[2].total_cmp(&b.axis[2]))
-    });
-    let best = &scored[0];
+    rank(stl, scored, top, options.profile.as_ref())
+}
+
+/// Rank scored candidates (in generation order) into the orient-print outcome.
+fn rank(
+    stl: &Path,
+    scored: Vec<Candidate>,
+    top: usize,
+    profile: Option<&scad_core::manufacturing_profiles::ManufacturingProfile>,
+) -> Outcome {
+    // Stable sort over the generation order keeps exact ties deterministic.
+    let mut ranked = scored.iter().collect::<Vec<_>>();
+    ranked.sort_by_key(|c| rank_key(c));
+    let Some(best) = ranked.first().copied() else {
+        return Outcome::new(
+            Verdict::Degraded("no candidates".into()),
+            vec!["DEGRADED: no orientation candidates".into()],
+        );
+    };
+    let overall = verdict(best);
     let mut lines = vec![
         format!(
-            "BEST --build-axis {:.6},{:.6},{:.6}",
-            best.axis[0], best.axis[1], best.axis[2]
+            "BEST --build-axis={} ({}; {} candidate(s) scored)",
+            axis_arg(best.axis),
+            verdict_word(&best.outcome.verdict),
+            scored.len()
         ),
-        "axis | support area mm^2 | height mm | bed | verdict".into(),
+        "rank | axis | support mm^2 | longest bridge over limit mm | unsupported layer mm^2 | plate contact mm^2 | height mm | bed | verdict".into(),
     ];
-    for c in scored.iter().take(top) {
+    for (rank, c) in ranked.iter().take(top).enumerate() {
+        let row = c.measures.map_or_else(
+            || "- | - | - | - | - | -".to_owned(),
+            |m| {
+                format!(
+                    "{:.1} | {:.1} | {:.1} | {:.1} | {:.2} | {}",
+                    m.support_area_mm2,
+                    m.bridge_over_limit_mm,
+                    m.unsupported_layer_mm2,
+                    m.plate_contact_mm2,
+                    m.height_mm,
+                    if m.bed_fit { "fits" } else { "DOES NOT FIT" }
+                )
+            },
+        );
         lines.push(format!(
-            "{:.6},{:.6},{:.6} | {:.1} | {:.2} | {} | {:?}",
-            c.axis[0],
-            c.axis[1],
-            c.axis[2],
-            c.support_area,
-            c.height,
-            if c.bed_fit { "fit" } else { "FAIL" },
-            c.outcome.verdict
+            "{} | {} | {row} | {}",
+            rank + 1,
+            axis_arg(c.axis),
+            verdict_word(&c.outcome.verdict)
         ));
     }
-    let records = best
+    match overall {
+        Verdict::Pass => {}
+        Verdict::Fail => lines.push(
+            "FAIL: every orientation fails or does not fit the bed; the least bad one is first, its reasons below.".into(),
+        ),
+        _ => lines.push(
+            "DEGRADED: the best orientation is not a verified pass -- treat as not checked; details below.".into(),
+        ),
+    }
+    lines.push(format!(
+        "check-printability --build-axis={}:",
+        axis_arg(best.axis)
+    ));
+    lines.extend(best.outcome.lines.iter().map(|l| format!("  {l}")));
+
+    let mut records = best
         .outcome
         .json
         .as_ref()
         .and_then(|j| j.get("records").and_then(|v| v.as_array()))
-        .into_iter()
-        .flatten()
         .cloned()
+        .unwrap_or_default();
+    // Advisory records never turn untraceable into a verdict; record::push only guards PASS.
+    let mut untraceable = Vec::new();
+    for c in &scored {
+        let Some(m) = c.measures else { continue };
+        super::append_record(
+            &mut records,
+            &mut untraceable,
+            &super::record(
+                &format!("orient-print candidate {}", axis_arg(c.axis)),
+                Judged::Advisory,
+                EvidenceClass::Sampled,
+                stl,
+                Some(super::measured(
+                    m.support_area_mm2,
+                    0.0,
+                    "mm^2",
+                    0.0,
+                    Sense::AtMost,
+                    "overhang face area above the plate steeper than the profile limit",
+                )),
+                vec![
+                    format!("build axis {}", axis_arg(c.axis)),
+                    format!("bridge over limit {:.3} mm", m.bridge_over_limit_mm),
+                    format!("unsupported layer {:.3} mm^2", m.unsupported_layer_mm2),
+                    format!("plate contact {:.3} mm^2", m.plate_contact_mm2),
+                    format!("build height {:.3} mm", m.height_mm),
+                    format!("bed fit {}", m.bed_fit),
+                ],
+                profile,
+            ),
+        );
+    }
+    let data = scored
+        .iter()
+        .map(|c| {
+            let m = c.measures;
+            json!({
+                "axis": c.axis,
+                "verdict": verdict_word(&c.outcome.verdict),
+                "support_area_mm2": m.map(|m| m.support_area_mm2),
+                "bridge_over_limit_mm": m.map(|m| m.bridge_over_limit_mm),
+                "unsupported_layer_mm2": m.map(|m| m.unsupported_layer_mm2),
+                "plate_contact_mm2": m.map(|m| m.plate_contact_mm2),
+                "height_mm": m.map(|m| m.height_mm),
+                "bed_fit": m.map(|m| m.bed_fit),
+            })
+        })
         .collect::<Vec<_>>();
     Outcome {
-        json: Some(serde_json::json!({"records":records})),
-        ..Outcome::new(
-            if matches!(best.outcome.verdict, Verdict::Pass) && best.bed_fit {
-                Verdict::Pass
-            } else if scored
-                .iter()
-                .all(|c| matches!(c.outcome.verdict, Verdict::Fail))
-            {
-                Verdict::Fail
-            } else {
-                Verdict::Degraded("best orientation is not a verified pass".into())
-            },
-            lines,
-        )
+        json: Some(json!({
+            "records": records,
+            "data": {"orient_print": {"best_axis": best.axis, "candidates": data}},
+        })),
+        ..Outcome::new(overall, lines)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn cube_axes_are_stable() {
-        let m = Mesh {
-            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
-            faces: vec![[0, 1, 2]],
-        };
-        assert_eq!(
-            &candidates(&m, 6)[..6],
-            &[
-                [1., 0., 0.],
-                [-1., 0., 0.],
-                [0., 1., 0.],
-                [0., -1., 0.],
-                [0., 0., 1.],
-                [0., 0., -1.]
-            ]
-        );
-    }
-}
+mod tests;

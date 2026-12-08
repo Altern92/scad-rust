@@ -1078,6 +1078,65 @@ pub(crate) fn run_with_assets(
     options: PrintabilityOptions,
     assets: Option<&crate::mesh_assets::MeshAssets>,
 ) -> Outcome {
+    run_measured(
+        stl,
+        axis,
+        overhang_deg,
+        nozzle,
+        min_wall,
+        wall_samples,
+        baseplate_eps,
+        options,
+        assets,
+        &mut None,
+    )
+}
+
+/// The numbers one printability run measured for its build axis (orient-print ranks on them).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Measures {
+    /// Overhang area steeper than the limit, in regions above the plate (needs support).
+    pub support_area_mm2: f64,
+    /// Longest bridge span over the profile's bridge limit; 0 when every bridge is within it.
+    pub bridge_over_limit_mm: f64,
+    /// Area of the first layer that starts in air (only measured when no overhang region is found).
+    pub unsupported_layer_mm2: f64,
+    /// Area of the downward faces within baseplate_eps of the lowest point.
+    pub plate_contact_mm2: f64,
+    pub height_mm: f64,
+    /// False only when --bed is given and the part does not fit it on this axis.
+    pub bed_fit: bool,
+}
+
+fn plate_contact_area(faces: &[Face], up: Point, eps: f64) -> f64 {
+    let min_height = faces
+        .iter()
+        .map(|face| dot(face.center, up))
+        .fold(f64::INFINITY, f64::min);
+    faces
+        .iter()
+        .filter(|face| dot(face.center, up) <= min_height + eps && dot(face.normal, up) < -0.99)
+        .map(|face| face.area)
+        .sum()
+}
+
+/// `run_with_assets` that also fills `measures` once the mesh was loaded and analysed.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "These independent contract and solver inputs mirror the call-site data model."
+)]
+pub(crate) fn run_measured(
+    stl: &Path,
+    axis: Point,
+    overhang_deg: f64,
+    nozzle: f64,
+    min_wall: Option<f64>,
+    wall_samples: usize,
+    baseplate_eps: f64,
+    options: PrintabilityOptions,
+    assets: Option<&crate::mesh_assets::MeshAssets>,
+    measures: &mut Option<Measures>,
+) -> Outcome {
     let profile = match options.profile.clone() {
         Some(profile) => profile,
         None => match scad_core::manufacturing_profiles::builtin_manufacturing_profiles() {
@@ -1178,12 +1237,8 @@ pub(crate) fn run_with_assets(
         lines.push(format!("DEGRADED: {} has inconsistent face winding -- flipped face normals make the overhang and wall-thickness results unreliable.",stl.display()));
         degraded = true;
     }
-    report_build_volume(
-        build_extents(mesh, axis),
-        options.bed,
-        &mut lines,
-        &mut failures,
-    );
+    let extents = build_extents(mesh, axis);
+    report_build_volume(extents, options.bed, &mut lines, &mut failures);
     let up = scale(axis, 1.0 / axis_length);
     let overhang =
         p38_overhang::analyze(mesh, &fs, up, overhang_deg, baseplate_eps, min_region_mm2);
@@ -1225,9 +1280,11 @@ pub(crate) fn run_with_assets(
             Some(profile),
         ),
     );
+    let mut unsupported_layer_mm2 = 0.0;
     if overhang_deg < 90.0 && overhang.regions.is_empty() {
         match p38_layers::analyze(mesh, up, overhang_deg, layer, bridge_max_mm, min_region_mm2) {
             Ok(Some(failure)) => {
+                unsupported_layer_mm2 = failure.area;
                 let [x, y] = failure.center;
                 failures.push(format!(
                     "UNSUPPORTED LAYER: {:.1} mm^2 of the layer at height {:.2} (near {x:.1}, {y:.1} in build coordinates) is neither on the plate nor within {overhang_deg:.0} deg / a {bridge_max_mm} mm bridge carried on two sides -- it starts printing in air (face normals missed it). Hint: add support, a 45 deg slope from the part below, or reorient.",
@@ -1243,6 +1300,22 @@ pub(crate) fn run_with_assets(
             }
         }
     }
+    *measures = Some(Measures {
+        // + 0.0: an empty f64 sum is -0.0.
+        support_area_mm2: overhang.regions.iter().map(|(area, _)| area).sum::<f64>() + 0.0,
+        bridge_over_limit_mm: overhang
+            .bridges
+            .iter()
+            .map(|&(_, span, _)| span)
+            .filter(|&span| span > bridge_max_mm)
+            .fold(0.0, f64::max),
+        unsupported_layer_mm2,
+        plate_contact_mm2: plate_contact_area(&fs, up, baseplate_eps),
+        height_mm: extents[2],
+        bed_fit: options
+            .bed
+            .is_none_or(|bed| extents.into_iter().zip(bed).all(|(e, b)| e <= b + 1e-6)),
+    });
     let shared_query = if watertight || !overhang.kept_faces.is_empty() {
         assets
             .map_or_else(
