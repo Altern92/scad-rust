@@ -17,6 +17,11 @@
   support extrusion, the longest single bridge move and the first layer against the manufacturing profile (optional
   `support_allowed` key); `--stl` also checks the first-layer footprint. No type comments is exit 2, never PASS.
   Tested on hand-written fixtures only, not yet on real slicer output (#199).
+- **3D diagnostic viewer:** `view --result <result.json> --out viewer.html` writes one self-contained offline HTML
+  page (inline WebGL, no external scripts) with the meshes and records embedded; parts with a FAIL record are red,
+  NOT CHECKED/stale amber; records gain an optional `location` bbox (collision overlap, printability overhang faces)
+  drawn as a box. Geometry with a changed sha256 is STALE, paths outside `--root` are not read; exit 2 when any
+  geometry was not loaded. The viewer computes no verdicts (#201).
 
 ## 1.5.0 — 2026-12-07
 
