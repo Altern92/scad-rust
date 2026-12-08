@@ -171,6 +171,7 @@ pub(crate) fn timeout_message() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
     #[cfg(unix)]
