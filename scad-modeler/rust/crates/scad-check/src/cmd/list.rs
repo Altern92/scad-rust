@@ -122,6 +122,7 @@ impl List {
             ("export-step", step::EXIT_MAP),
             ("check-printability", printability::EXIT_MAP),
             ("orient-print", printability::orient::EXIT_MAP),
+            ("check-gcode", scad_checks::gcode::EXIT_MAP),
             ("receipt-sign", receipt_sign::EXIT_MAP),
             ("env-gate", env_gate::EXIT_MAP),
             ("incidents", incidents::EXIT_MAP),

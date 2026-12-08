@@ -35,6 +35,7 @@ pub mod fasteners;
 pub mod fea;
 pub mod feature_discovery;
 mod fit_limits;
+pub mod gcode;
 pub mod genkit;
 pub mod incidents;
 pub mod intake;
