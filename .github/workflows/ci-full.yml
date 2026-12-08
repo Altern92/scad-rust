@@ -198,7 +198,7 @@ jobs:
           version=$("$bin" --version | tr -d '\r' | cut -d' ' -f2)
           archive=$(bash scripts/package-release.sh "$bin" "$version" windows-x64 dist)
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+          echo "ARCHIVE=$(cygpath -w "$archive")" >> "$GITHUB_ENV"  # PowerShell needs D:\..., not /d/...
       - name: Install the zip with install.ps1
         shell: pwsh
         run: |
