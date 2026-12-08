@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (1.6)
+## 1.6.0 — 2026-12-08
 
 - **Manufacturing profiles as versioned data:** `scad-modeler/profiles/manufacturing.toml` holds `fdm_generic`,
   `sla_generic` and `sls_generic` (values equal the 1.5 constants); `check-printability --profile <id>` and

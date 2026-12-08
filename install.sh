@@ -29,7 +29,7 @@ done
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 [ -x "$BIN" ] || { echo "ERROR: binary is not executable: $BIN" >&2; exit 1; }
 VERSION="$("$BIN" --version 2>/dev/null)" || { echo "ERROR: binary failed --version" >&2; exit 1; }
-EXPECTED="scad-check 1.5.0"
+EXPECTED="scad-check 1.6.0"
 [[ "$VERSION" == "$EXPECTED" ]] || { echo "ERROR: expected $EXPECTED, got: $VERSION" >&2; exit 1; }
 
 SKILLS=(openscad-cad scad-modeler openscad-organic)
