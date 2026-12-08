@@ -8,6 +8,8 @@
   starts with `PROFILE <id> <version>` and records name the profile. A bad profile file is exit 4. (#187)
 - **Windows groundwork:** `.gitattributes` checks text out with LF; the MCP server uses a process group only on Unix
   (#188). Record geometry paths are `/`-separated on every OS; the test suite passes on windows-latest (827/827) (#189).
+- **Windows install and CI:** `install.ps1` (Windows PowerShell 5.1) and a `windows-x64` release zip; Full CI runs
+  a Windows job (Clippy, tests, zip install smoke test) and tags need it green (#192, #193, #195).
 
 ## 1.5.0 — 2026-12-07
 

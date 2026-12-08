@@ -313,7 +313,7 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   because `import-step --json` gives PMI counts, not per-callout hole size and position. Wire it into a check only
   after per-callout truth exists and blind holes are measured; until then it stays a bench script.
 
-- [ ] **Windows support (after the v1.5.0 release, decided 2026-12-07)** — the Windows CI job was dropped on
+- [x] **Windows support (after the v1.5.0 release, decided 2026-12-07; steps 1-4 done 2026-12-08)** — the Windows CI job was dropped on
   2026-12-03 (`aca99de`); earlier native Windows builds passed gear, STEP and drawing checks
   (`.planning/upstream-parity/progress.md`), but nothing tests Windows today. Steps: (1) bring back a `windows-latest`
   CI job and count failures; (2) replace Unix-only code (`cfg(unix)`/`std::os::unix`, mainly process groups and
@@ -333,6 +333,12 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   absolute Unix paths unchanged); bash-gate tests `cfg(unix)`; `golden_section` skips without OpenSCAD (fails with
   `SCAD_TEST_REQUIRE_TOOLS=1`). Probe run 47956814764: 827/827 pass on windows-latest (no OpenSCAD; MCP stdio and
   Unix-permission tests excluded). Next: step 3 (Windows release zip + PowerShell installer), step 4 (Windows job in Full CI).
+  **Steps 3-4 done (2026-12-08):** Full CI has a `windows` job (Clippy, workspace tests, installer version sync, zip
+  packaged and installed with Windows PowerShell 5.1, second install without -Replace refused) and `mark-verified`
+  needs it (#193, #195; first green Full CI with Windows: run 47965602775). `install.ps1` + `windows-x64` zip in
+  release.yml (#195). Still open: no OpenSCAD on the Windows runner (tools tests skip); bash helper scripts need Git
+  Bash/WSL; MCP timeout kills the direct child only (Job Object later); the release workflow's Windows build is
+  exercised first at the v1.6 tag.
 
 ## Done
 
