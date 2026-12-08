@@ -1,5 +1,6 @@
 //! Deterministic build orientation candidate generation and ranking.
 use super::{PrintabilityOptions, run_with_options};
+use rayon::prelude::*;
 use scad_core::{Outcome, Verdict};
 use scad_mesh::{Mesh, Point};
 use std::path::Path;
@@ -116,8 +117,8 @@ pub fn run(
         }
     };
     let mut scored = axes
-        .iter()
-        .copied()
+        .to_vec()
+        .into_par_iter()
         .map(|axis| {
             let outcome = run_with_options(
                 stl,
@@ -161,6 +162,7 @@ pub fn run(
             }
         })
         .collect::<Vec<_>>();
+    // Rayon preserves indexed iterator order; explicit tie breakers keep ranking stable.
     scored.sort_by(|a, b| {
         (b.bed_fit && !matches!(b.outcome.verdict, Verdict::Fail))
             .cmp(&(a.bed_fit && !matches!(a.outcome.verdict, Verdict::Fail)))
@@ -190,23 +192,27 @@ pub fn run(
             c.outcome.verdict
         ));
     }
-    let records = scored
-        .iter()
-        .filter_map(|c| c.outcome.json.as_ref())
-        .filter_map(|j| j.get("records").and_then(|v| v.as_array()))
+    let records = best
+        .outcome
+        .json
+        .as_ref()
+        .and_then(|j| j.get("records").and_then(|v| v.as_array()))
+        .into_iter()
         .flatten()
         .cloned()
         .collect::<Vec<_>>();
     Outcome {
         json: Some(serde_json::json!({"records":records})),
         ..Outcome::new(
-            if scored
-                .iter()
-                .any(|c| !matches!(c.outcome.verdict, Verdict::Fail) && c.bed_fit)
-            {
+            if matches!(best.outcome.verdict, Verdict::Pass) && best.bed_fit {
                 Verdict::Pass
-            } else {
+            } else if scored
+                .iter()
+                .all(|c| matches!(c.outcome.verdict, Verdict::Fail))
+            {
                 Verdict::Fail
+            } else {
+                Verdict::Degraded("best orientation is not a verified pass".into())
             },
             lines,
         )
