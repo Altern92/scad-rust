@@ -170,9 +170,26 @@ jobs:
           SCAD_TEST_REQUIRE_TOOLS: "1"
         run: bash scad-modeler/tests/run_all.sh
 
+  windows:
+    # NEXT.md Windows step 4: build, Clippy and the test suite on Windows. No OpenSCAD yet, so tools-dependent
+    # tests skip; MCP stdio and Unix-permission tests are cfg(unix).
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run Clippy gates
+        run: cargo clippy --workspace --all-targets --release --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
+      - name: Run locked workspace tests
+        run: cargo test --workspace --release --locked --no-fail-fast --manifest-path scad-modeler/rust/Cargo.toml
+
   mark-verified:
     # Moves the `last-verified` tag to the commit that just passed the full matrix on main.
-    needs: [lint, occt, rust, macos]
+    needs: [lint, occt, rust, macos, windows]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
