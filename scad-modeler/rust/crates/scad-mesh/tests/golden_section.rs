@@ -20,13 +20,62 @@ fn area(points: &[Point]) -> f64 {
     sum.abs() / 2.0
 }
 
+fn openscad_or_skip(
+    test: &str,
+    openscad: Option<std::ffi::OsString>,
+    require_tools: bool,
+) -> Option<std::ffi::OsString> {
+    let Some(openscad) = openscad else {
+        assert!(!require_tools, "{test}: OPENSCAD is required");
+        eprintln!("SKIP {test}: OPENSCAD is not set");
+        return None;
+    };
+    let version = Command::new(&openscad).arg("--version").output();
+    let has_banner = version.is_ok_and(|output| {
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        text.contains("OpenSCAD")
+    });
+    if has_banner {
+        return Some(openscad);
+    }
+    assert!(
+        !require_tools,
+        "{test}: OPENSCAD is missing or has no version banner"
+    );
+    eprintln!("SKIP {test}: OPENSCAD is missing");
+    None
+}
+
+#[test]
+fn missing_openscad_is_a_failure_when_tools_are_required() {
+    let result = std::panic::catch_unwind(|| {
+        openscad_or_skip(
+            "golden_section_matches_bore_fixture_loops",
+            Some("scad-openSCAD-deliberately-missing".into()),
+            true,
+        )
+    });
+    assert!(result.is_err(), "required missing OpenSCAD must fail");
+}
+
 #[test]
 fn golden_section_matches_bore_fixture_loops() -> io::Result<()> {
+    let openscad = openscad_or_skip(
+        "golden_section_matches_bore_fixture_loops",
+        env::var_os("OPENSCAD"),
+        env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() == Ok("1"),
+    );
+    let Some(openscad) = openscad else {
+        return Ok(());
+    };
     let scratch =
         Scratch(std::env::temp_dir().join(format!("scad-section-{}", std::process::id())));
     fs::create_dir(&scratch.0)?;
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../");
-    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
     for line in include_str!("data/mesh_sections.tsv").lines().skip(1) {
         let fields: Vec<_> = line.split('\t').collect();
         assert_eq!(fields.len(), 3, "invalid golden row: {line}");

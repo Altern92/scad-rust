@@ -236,6 +236,161 @@ fn printability_narrow_drain_process_controls_match_upstream_p80() {
 }
 
 #[test]
+fn printability_manufacturing_profile_matches_process_and_custom_wall_limit_fails() {
+    let Some(openscad) = env::var_os("OPENSCAD") else {
+        return;
+    };
+    let scratch = Scratch::new("manufacturing-profile");
+    let stl = scratch.0.join("part.stl");
+    render(
+        &openscad,
+        &scratch.0.join("part.scad"),
+        &stl,
+        "cube([10,10,1]);\n",
+    );
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args(["check-printability", "--stl"])
+            .arg(&stl)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let process = run(&["--process", "fdm"]);
+    let profile = run(&["--profile", "fdm_generic"]);
+    let process_text = String::from_utf8_lossy(&process.stdout)
+        .lines()
+        .filter(|line| !line.starts_with("PROFILE "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let profile_text = String::from_utf8_lossy(&profile.stdout)
+        .lines()
+        .filter(|line| !line.starts_with("PROFILE "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(process.status.code(), Some(0), "{process_text}");
+    assert_eq!(profile.status.code(), Some(0), "{profile_text}");
+    assert_eq!(process_text, profile_text);
+    let result_json = scratch.0.join("result.json");
+    let recorded = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["check-printability", "--stl"])
+        .arg(&stl)
+        .args(["--profile", "fdm_generic", "--result-json"])
+        .arg(&result_json)
+        .output()
+        .unwrap();
+    assert_eq!(
+        recorded.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&recorded.stdout)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(result_json).unwrap()).unwrap();
+    let records = json["records"].as_array().unwrap();
+    assert!(!records.is_empty());
+    assert!(records.iter().all(|record| {
+        record["derived_from"]["requirement_source"]["name"]
+            .as_str()
+            .unwrap()
+            .contains("fdm_generic version 1.0.0")
+    }));
+    let custom = scratch.0.join("custom.toml");
+    let data = include_str!("../../../../profiles/manufacturing.toml")
+        .replace("min_wall_mm = 0.8", "min_wall_mm = 1.5");
+    fs::write(&custom, data).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["check-printability", "--stl"])
+        .arg(&stl)
+        .args(["--profile", "fdm_generic", "--profile-file"])
+        .arg(&custom)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(3), "{stdout}");
+    assert!(
+        stdout.contains("THIN WALL") && stdout.contains("profile fdm_generic"),
+        "{stdout}"
+    );
+    let overridden = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["check-printability", "--stl"])
+        .arg(&stl)
+        .args(["--profile", "fdm_generic", "--profile-file"])
+        .arg(&custom)
+        .args(["--min-wall", "0.5"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        overridden.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&overridden.stdout)
+    );
+}
+
+#[test]
+fn printability_manufacturing_profile_cli_rejects_bad_files_and_unknown_ids() {
+    let scratch = Scratch::new("manufacturing-profile-invalid");
+    let builtin = include_str!("../../../../profiles/manufacturing.toml");
+    let cases = [
+        (builtin.replace("min_wall_mm = 0.8\n", ""), "min_wall_mm"),
+        (
+            builtin.replace("min_wall_mm = 0.8", "extra = 1\nmin_wall_mm = 0.8"),
+            "extra",
+        ),
+        (
+            builtin.replace("min_wall_mm = 0.8", "min_wall_mm = -1"),
+            "min_wall_mm",
+        ),
+        (
+            builtin.replace("process = \"fdm\"", "process = \"cnc\""),
+            "process",
+        ),
+    ];
+    for (index, (data, key)) in cases.iter().enumerate() {
+        let file = scratch.0.join(format!("bad-{index}.toml"));
+        fs::write(&file, data).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args([
+                "check-printability",
+                "--stl",
+                "missing.stl",
+                "--profile",
+                "fdm_generic",
+                "--profile-file",
+            ])
+            .arg(file)
+            .output()
+            .unwrap();
+        let output_text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.code(), Some(4), "{output_text}");
+        assert!(output_text.contains(key), "{key}: {output_text}");
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args([
+            "check-printability",
+            "--stl",
+            "missing.stl",
+            "--profile",
+            "unknown",
+        ])
+        .output()
+        .unwrap();
+    let output_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(4), "{output_text}");
+    for id in ["fdm_generic", "sla_generic", "sls_generic"] {
+        assert!(output_text.contains(id), "{output_text}");
+    }
+}
+
+#[test]
 fn relations_coplanar_failure_names_the_part_to_move_and_measured_offset() {
     let Some(openscad) = env::var_os("OPENSCAD") else {
         return;

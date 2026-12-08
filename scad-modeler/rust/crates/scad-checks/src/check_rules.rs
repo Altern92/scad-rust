@@ -599,6 +599,7 @@ mod tests {
         assert!(err.contains("duplicate rule id(s)"));
     }
     #[test]
+    #[cfg(unix)] // These custom gates intentionally invoke Bash scripts.
     fn custom_gate_fails_when_the_script_is_missing() {
         let p = Temp::new();
         let rules = vec![super::Rule {
@@ -624,6 +625,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // The test gates are generated as Bash scripts and run through bash.
     fn check_result_statuses_are_parsed_only_from_real_verdict_lines() {
         let p = Temp::new();
         let cases = [
