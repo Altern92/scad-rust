@@ -553,7 +553,9 @@ pub fn run(project_dir: &Path, manifest_arg: Option<&Path>) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{evaluate_applies, read_manifest, run_rules};
+    #[cfg(unix)]
+    use super::run_rules;
+    use super::{evaluate_applies, read_manifest};
     use regex::Regex;
     use std::fs;
     use std::path::{Path, PathBuf};
