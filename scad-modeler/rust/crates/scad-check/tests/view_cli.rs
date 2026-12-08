@@ -40,6 +40,19 @@ fn view_cli_exit_codes_cover_written_stale_traversal_and_usage() {
         String::from_utf8_lossy(&success.stderr)
     );
     assert!(fs::read_to_string(&html).unwrap().contains("fixture-fail"));
+    // Default root from a bare relative result path (empty parent) must still load the mesh.
+    let relative = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .current_dir(&root)
+        .args(["view", "--result", "result.json", "--out", "viewer.html"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        relative.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&relative.stderr)
+    );
+    assert!(fs::read_to_string(&html).unwrap().contains("\"triangles\""));
 
     fs::write(&stl, b"changed").unwrap();
     let stale = run(&[

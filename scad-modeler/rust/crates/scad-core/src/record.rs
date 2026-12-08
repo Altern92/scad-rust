@@ -329,9 +329,6 @@ impl Record {
     /// The JSON record. Missing hashes reject PASS records; an already inconclusive or failing
     /// record remains serializable so its missing traceability stays visible.
     pub fn to_value(&self) -> Result<Value, RecordError> {
-        if let Some(location) = &self.location {
-            location.validate()?;
-        }
         if self.verdict == Judged::Pass
             && let Some(g) = self
                 .derived_from
@@ -397,7 +394,10 @@ impl Record {
         if let (Some(p), Some(object)) = (&self.parametric, value.as_object_mut()) {
             object.insert("parametric".into(), p.to_value());
         }
-        if let (Some(location), Some(object)) = (&self.location, value.as_object_mut()) {
+        // An invalid location is dropped, never written; it must not cost the record (a FAIL would vanish).
+        if let (Some(location), Some(object)) = (&self.location, value.as_object_mut())
+            && location.validate().is_ok()
+        {
             object.insert("location".into(), location.to_value());
         }
         Ok(value)
@@ -447,9 +447,10 @@ mod tests {
         assert_eq!(value["location"]["geometry"], "gear.stl");
         assert_eq!(value["location"]["bbox_mm"][1][2], 5.0);
         r.location.as_mut().unwrap().bbox_mm[0][0] = 4.0;
-        assert_eq!(r.to_value(), Err(RecordError::InvalidLocation));
+        let value = r.to_value().unwrap();
+        assert!(value.get("location").is_none() && value["verdict"] == "FAIL");
         r.location.as_mut().unwrap().bbox_mm = [[0., 0., f64::INFINITY], [1., 1., 1.]];
-        assert_eq!(r.to_value(), Err(RecordError::InvalidLocation));
+        assert!(r.to_value().unwrap().get("location").is_none());
     }
 
     #[test]
