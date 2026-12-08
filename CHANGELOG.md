@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased (1.6)
+
+- **Manufacturing profiles as versioned data:** `scad-modeler/profiles/manufacturing.toml` holds `fdm_generic`,
+  `sla_generic` and `sls_generic` (values equal the 1.5 constants); `check-printability --profile <id>` and
+  `--profile-file` select one, `--process` maps to `<process>_generic`, explicit flags override profile values, output
+  starts with `PROFILE <id> <version>` and records name the profile. A bad profile file is exit 4. (#187)
+- **Windows groundwork:** `.gitattributes` checks text out with LF; the MCP server uses a process group only on Unix.
+
 ## 1.5.0 — 2026-12-07
 
 - **STEP export from meshes is faceted and says so:** `export-step --stl` requires `--deviation-mm`, writes the

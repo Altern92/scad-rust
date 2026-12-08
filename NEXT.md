@@ -320,6 +320,15 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   timeouts in `scad-checks/src/process.rs`); (3) a Windows install path (release `.zip` with `scad-check.exe` plus a
   PowerShell installer instead of `install.sh`); (4) Windows in Full CI before any tag. OCCT on Windows may stay out
   at first. Estimate only after step 1.
+  **Step 1 result (2026-12-08, draft PR probe `agent/windows-probe`, run 47948141416):** without the fixes below the
+  workspace did not build on Windows (`mcp.rs` used `process_group`/`CommandExt` ungated). After them: 827 tests run,
+  823 pass, 4 fail (no OpenSCAD on the runner; MCP stdio tests and 3 unreadable-file tests are `cfg(unix)`).
+  Fixed on main (`agent/windows-step2a`): `.gitattributes` checks text out with LF (5 failures were CRLF: `include_str!`
+  data and `replace("...\n")` in tests); MCP spawns a process group only on Unix (off Unix a timeout kills the direct
+  child only; OpenSCAD grandchild may survive). Left for step 2: `behavior_records_cli` (evidence `path` is not
+  `build/behavior/evidence/...` on Windows, likely `\` separators in records: a real bug); `check_rules` custom-gate
+  tests (bash gates); `scad-mesh` `golden_section` needs an OpenSCAD skip; MCP stdio tests use shell stubs. Estimate:
+  step 2 is small (about one Codex task), steps 3-4 one more.
 
 ## Done
 
