@@ -29,44 +29,21 @@ enum Feature {
 }
 
 pub fn parse(text: &str) -> Metrics {
+    // Layers are the distinct Z heights that carry extrusion: layer-change comments differ per slicer and
+    // travel Z-hops move Z without printing, so neither is counted.
+    // Z in mm at 0.1 um resolution: far inside i64 for any printer.
+    #[allow(clippy::cast_possible_truncation)]
+    let key = |z: f64| (z * 1e4).round() as i64;
     let mut m = Metrics::default();
-    let mut z = 0.0;
-    let mut layer = 0usize;
+    let (mut z, mut e, mut absolute) = (0.0, 0.0, true);
     let mut feature = Feature::Other;
-    let mut absolute = true;
-    let mut e = 0.0;
-    let mut first_z = None;
-    let mut bbox: Option<[f64; 4]> = None;
-    let (mut run, mut run_layer, mut run_z) = (0.0, None, 0.0);
     let (mut last_x, mut last_y) = (0.0, 0.0);
-    let mut first_layer = false;
-    let mut support_seen = std::collections::BTreeMap::new();
+    let mut support_z = std::collections::BTreeSet::new();
+    let mut bboxes: std::collections::BTreeMap<i64, (f64, Option<[f64; 4]>)> = Default::default();
+    let mut bridge: Option<(f64, f64)> = None;
     for line in text.lines() {
         let l = line.trim();
         let lower = l.to_ascii_lowercase();
-        if lower.contains("layer_change") || lower.contains("change_layer") {
-            layer += 1;
-            run = 0.0;
-            if layer > 1 {
-                first_layer = false;
-            }
-        }
-        if lower.starts_with(";z:")
-            && let Ok(v) = l[3..].trim().parse::<f64>()
-        {
-            z = v;
-        }
-        if (l.starts_with("G0") || l.starts_with("G1"))
-            && let Some(next_z) = word(l, 'Z')
-            && (next_z - z).abs() > 1e-9
-        {
-            if z > 0.0 {
-                layer += 1;
-            }
-            z = next_z;
-            run = 0.0;
-            run_layer = None;
-        }
         if lower.starts_with(";type:") || lower.starts_with("; feature:") {
             m.has_types = true;
             let name = l
@@ -80,8 +57,14 @@ pub fn parse(text: &str) -> Metrics {
             } else {
                 Feature::Other
             };
-            first_layer = name.contains("first layer");
-            run = 0.0;
+        }
+        // Prusa/Orca ";Z:0.2" and Bambu "; Z_HEIGHT: 0.2" announce the layer height before its Z move.
+        if let Some(v) = ["z:", " z_height:"]
+            .iter()
+            .find_map(|p| lower.strip_prefix(';')?.strip_prefix(p))
+            .and_then(|v| v.trim().parse::<f64>().ok())
+        {
+            z = v;
         }
         if l.eq_ignore_ascii_case("M82") {
             absolute = true;
@@ -94,66 +77,65 @@ pub fn parse(text: &str) -> Metrics {
             }
             continue;
         }
-        if !(l.starts_with("G1 ") || l.starts_with("G1\t")) {
+        let code = l.split(';').next().unwrap_or("");
+        if !(code.starts_with("G0") || code.starts_with("G1")) {
             continue;
         }
-        let (x, y, new_e) = (word(l, 'X'), word(l, 'Y'), word(l, 'E'));
-        let Some(ne) = new_e else {
-            run = 0.0;
-            continue;
-        };
-        let delta = if absolute {
-            (ne - e).max(0.0)
-        } else {
-            ne.max(0.0)
-        };
-        e = if absolute { ne } else { e + delta };
-        if delta <= 0.0 {
-            run = 0.0;
-            continue;
+        if let Some(next_z) = word(code, 'Z') {
+            z = next_z;
         }
-        m.total_mm += delta;
-        if feature == Feature::Support {
-            m.support_mm += delta;
-            support_seen.insert(layer, z);
-        }
-        if feature == Feature::Bridge {
-            let nx = x.unwrap_or(last_x);
-            let ny = y.unwrap_or(last_y);
-            // Contiguous extrusion displacement is the bridge span; omitted axes keep zero here.
-            let len = (nx - last_x).hypot(ny - last_y);
-            run += len;
-            if run_layer.is_none() {
-                run_layer = Some(layer);
-                run_z = z;
+        let (x, y) = (word(code, 'X'), word(code, 'Y'));
+        let (nx, ny) = (x.unwrap_or(last_x), y.unwrap_or(last_y));
+        let delta = match (code.starts_with("G1"), word(code, 'E')) {
+            (true, Some(ne)) if absolute => {
+                let d = ne - e;
+                e = ne;
+                d
             }
-            if m.longest_bridge.is_none_or(|v| run > v.0) {
-                m.longest_bridge = Some((run, run_layer.unwrap_or(layer), run_z));
+            (true, Some(ne)) => ne,
+            _ => 0.0,
+        };
+        // E without X/Y is a retract/unretract, not printed material.
+        if delta > 0.0 && (x.is_some() || y.is_some()) {
+            m.total_mm += delta;
+            if feature == Feature::Support {
+                m.support_mm += delta;
+                support_z.insert(key(z));
             }
-        } else {
-            run = 0.0;
-            run_layer = None;
-        }
-        if first_layer || layer <= 1 {
-            first_z.get_or_insert(z);
-            if let (Some(x), Some(y)) = (x, y) {
-                bbox = Some(match bbox {
-                    Some(b) => [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)],
-                    None => [x, y, x, y],
+            if feature == Feature::Bridge {
+                // A bridge line spans the gap in one straight move; zigzag connectors are separate moves.
+                let len = (nx - last_x).hypot(ny - last_y);
+                if bridge.is_none_or(|(best, _)| len > best) {
+                    bridge = Some((len, z));
+                }
+            }
+            let slot = bboxes.entry(key(z)).or_insert((z, None));
+            for (px, py) in [(last_x, last_y), (nx, ny)] {
+                slot.1 = Some(match slot.1 {
+                    Some(b) => [b[0].min(px), b[1].min(py), b[2].max(px), b[3].max(py)],
+                    None => [px, py, px, py],
                 });
             }
         }
-        if let Some(v) = x {
-            last_x = v;
-        }
-        if let Some(v) = y {
-            last_y = v;
-        }
+        (last_x, last_y) = (nx, ny);
     }
-    m.support_layers = support_seen.len();
-    m.support_sources = support_seen.into_iter().collect();
-    m.first_height = first_z;
-    m.first_bbox = bbox;
+    let layers: Vec<i64> = bboxes.keys().copied().collect();
+    let layer_of = |z: f64| layers.binary_search(&key(z)).map_or(0, |i| i + 1);
+    m.support_layers = support_z.len();
+    m.support_sources = support_z
+        .into_iter()
+        .map(|k| {
+            (
+                layers.binary_search(&k).map_or(0, |i| i + 1),
+                k as f64 / 1e4,
+            )
+        })
+        .collect();
+    m.longest_bridge = bridge.map(|(len, z)| (len, layer_of(z), z));
+    if let Some((_, (z, b))) = bboxes.into_iter().next() {
+        m.first_height = Some(z);
+        m.first_bbox = b;
+    }
     m
 }
 fn word(line: &str, key: char) -> Option<f64> {
@@ -273,17 +255,15 @@ pub fn run(
     if !fail.is_empty() {
         lines.extend(fail);
     }
-    let rec = record(
-        &metrics,
-        file,
-        if verdict == Verdict::Pass {
-            scad_core::record::Judged::Pass
-        } else {
-            scad_core::record::Judged::Fail
-        },
-    );
     let mut records = Vec::new();
-    let _ = scad_core::record::push(&rec, &mut records);
+    if let Some((len, _, _)) = metrics.longest_bridge {
+        let judged = if len > p.bridge_max_mm {
+            scad_core::record::Judged::Fail
+        } else {
+            scad_core::record::Judged::Pass
+        };
+        let _ = scad_core::record::push(&record(len, p.bridge_max_mm, file, judged), &mut records);
+    }
     Outcome {
         json: Some(serde_json::json!({"records":records})),
         ..Outcome::new(verdict, lines)
@@ -321,24 +301,25 @@ fn bottom_footprint(path: &Path) -> Result<(f64, f64), String> {
     Ok((b[2] - b[0], b[3] - b[1]))
 }
 fn record(
-    m: &Metrics,
+    bridge_mm: f64,
+    limit_mm: f64,
     path: &Path,
     verdict: scad_core::record::Judged,
 ) -> scad_core::record::Record {
     use scad_core::record::{EvidenceClass, Record};
     let mut r = Record::new(
-        "check-gcode extrusion",
+        "check-gcode longest bridge",
         "check-gcode",
         env!("CARGO_PKG_VERSION"),
         verdict,
         EvidenceClass::Estimated,
     );
     r.measured = Some(scad_core::record::Measured {
-        value: m.support_mm,
-        unit: "mm filament".into(),
+        value: bridge_mm,
+        unit: "mm".into(),
         uncertainty: None,
-        limit: 0.0,
-        sense: scad_core::record::Sense::AtLeast,
+        limit: limit_mm,
+        sense: scad_core::record::Sense::AtMost,
     });
     r.derived_from.solver = Some(format!("G-code parser; {}", path.display()));
     r
@@ -362,12 +343,25 @@ mod tests {
         assert!(!m.has_types);
     }
     #[test]
-    fn bridge_runs_measure_xy_and_split_resets() {
-        let a = parse(";TYPE:Bridge\nM83\nG1 X6 Y0 E1\n;TYPE:Wall\nG1 X6 Y1 E1");
-        let b = parse(
-            ";TYPE:Bridge\nM83\nG1 X3 Y0 E1\n;TYPE:Wall\nG1 X3 Y1 E1\n;TYPE:Bridge\nG1 X6 Y1 E1",
+    fn bridge_span_is_the_longest_single_move_not_the_zigzag_sum() {
+        // Three 4 mm bridge lines joined by 0.4 mm connectors: span 4 mm, not 12.8 mm.
+        let zigzag = parse(
+            ";TYPE:Bridge\nM83\nG1 X4 Y0 E1\nG1 X4 Y0.4 E0.1\nG1 X0 Y0.4 E1\nG1 X0 Y0.8 E0.1\nG1 X4 Y0.8 E1",
         );
-        assert!(a.longest_bridge.unwrap().0 > b.longest_bridge.unwrap().0);
+        assert!((zigzag.longest_bridge.unwrap().0 - 4.0).abs() < 1e-9);
+        let long = parse(";TYPE:Bridge\nM83\nG1 X6 Y0 E1");
+        assert!((long.longest_bridge.unwrap().0 - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn layers_follow_extrusion_z_not_comments_or_z_hops() {
+        // Bambu-style: a layer comment plus a Z move, and a travel Z-hop on the first layer.
+        let m = parse(
+            "; CHANGE_LAYER\n;LAYER_CHANGE\n;TYPE:Outer wall\nM83\nG1 Z0.2\nG1 X0 Y0 E0.1\nG1 X10 Y0 E1\nG1 Z0.6\nG0 X10 Y10\nG1 Z0.2\nG1 X0 Y10 E1\n; CHANGE_LAYER\nG1 Z0.4\n;TYPE:Bridge\nG1 X5 Y10 E1",
+        );
+        assert_eq!(m.first_height, Some(0.2));
+        assert_eq!(m.first_bbox, Some([0.0, 0.0, 10.0, 10.0]));
+        assert_eq!(m.longest_bridge.map(|b| b.1), Some(2));
     }
 
     #[test]
