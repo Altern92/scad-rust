@@ -1,7 +1,19 @@
 //! Validation Record v2 (NEXT.md P66) and the interval verdict rule NUM-007 (P64).
 //! Pure builders: no I/O, no hashing. Callers pass sha256 digests they computed.
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
+
+/// Format a geometry path for portable record JSON. Paths under `project_root` are made
+/// project-relative; components are joined with `/` without treating Unix `\\` filenames
+/// as separators.
+#[must_use]
+pub fn geometry_path(project_root: &Path, path: &Path) -> String {
+    let path = path.strip_prefix(project_root).unwrap_or(path);
+    path.components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EvidenceClass {
@@ -330,7 +342,7 @@ impl Record {
             "measured": measured,
             "resolve": self.resolve,
             "derived_from": {
-                "geometry": d.geometry.iter().map(|g| json!({"path": g.path, "sha256": g.sha256, "repaired": g.repaired})).collect::<Vec<_>>(),
+                "geometry": d.geometry.iter().map(|g| json!({"path": geometry_path(Path::new(""), Path::new(&g.path)), "sha256": g.sha256, "repaired": g.repaired})).collect::<Vec<_>>(),
                 "solver": d.solver,
                 "material_source": d.material_source.as_ref().map(Source::to_value),
                 "requirement_source": d.requirement_source.as_ref().map(Source::to_value),
@@ -378,6 +390,22 @@ pub fn independent(a: &Record, b: &Record) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_paths_use_forward_slashes_and_project_relative_components() {
+        let root = Path::new("project");
+        let path = root.join("build").join("behavior").join("x.stl");
+        assert_eq!(geometry_path(root, &path), "build/behavior/x.stl");
+        assert_eq!(
+            geometry_path(Path::new("other-project"), &path),
+            "project/build/behavior/x.stl"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            geometry_path(Path::new(""), Path::new(r"part\name.stl")),
+            r"part\name.stl"
+        );
+    }
 
     fn interval(lo: f64, hi: f64, bound: Bound) -> Interval {
         Interval {
