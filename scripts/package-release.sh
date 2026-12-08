@@ -23,13 +23,16 @@ fi
 cp "$root"/{INCIDENTS.json,install.sh,LICENSE,README.md,CHANGELOG.md} "$dest/"
 [ -d "$root/references" ] && cp -R "$root/references" "$dest/"
 mkdir -p "$out"
+out=$(cd "$out" && pwd -P)
 if [[ "$platform" == windows-* ]]; then
     archive="$out/$name.zip"
     if command -v zip >/dev/null 2>&1; then
         (cd "$stage" && zip -qr "$archive" "$name")
     else
         py=$(command -v python3 || command -v python)  # Windows runners name it python
-        (cd "$stage" && "$py" -m zipfile -c "$archive" "$name")
+        # Native Windows Python cannot open Git Bash paths (/tmp/...): hand it a Windows path; members keep "$name/".
+        src=$dest; command -v cygpath >/dev/null 2>&1 && src=$(cygpath -w "$dest")
+        (cd "$out" && "$py" -m zipfile -c "$name.zip" "$src")
     fi
 else
     archive="$out/$name.tar.gz"
