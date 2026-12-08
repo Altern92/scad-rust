@@ -78,6 +78,7 @@ fn append_record(records: &mut Vec<Value>, untraceable: &mut Vec<String>, record
     }
 }
 
+pub mod orient;
 mod p38_advisories;
 mod p38_layers;
 mod p38_overhang;

@@ -11,6 +11,7 @@ pub(crate) mod geometry;
 pub(crate) mod list;
 pub(crate) mod materials;
 pub(crate) mod meta;
+pub(crate) mod orient;
 pub(crate) mod plan;
 pub(crate) mod pmi;
 pub(crate) mod project;

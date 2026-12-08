@@ -472,6 +472,14 @@ ray-cast local thickness for walls):
 scad-check check-printability --stl build/part.stl
 ```
 
+`scad-check orient-print --stl build/part.stl` evaluates deterministic build axes from the six
+axis directions and large mesh-face normals, then ranks them using the regular printability
+check. Pass `--profile` or `--profile-file` to select manufacturing limits, `--candidates N`
+to cap the orientation list, `--top K` to choose the displayed rows, and `--bed X,Y,Z` to
+rank orientations that fit the specified build volume first. The first output line is a
+ready-to-copy `--build-axis` value for `check-printability`. Exit 3 means every evaluated
+orientation failed; exit 2 means the mesh could not be analysed.
+
 Not wired into `validate_scad.sh --all` — new and not yet battle-tested
 at scale, and its wall-thickness measurement has a confirmed, documented
 edge case (a thin-wall reading near a sharp edge on a solid, tapered
