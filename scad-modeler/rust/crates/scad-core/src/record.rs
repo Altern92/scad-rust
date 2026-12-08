@@ -1,7 +1,22 @@
 //! Validation Record v2 (NEXT.md P66) and the interval verdict rule NUM-007 (P64).
 //! Pure builders: no I/O, no hashing. Callers pass sha256 digests they computed.
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
+
+/// Format a geometry path for portable record JSON: project-relative when under `project_root`,
+/// `/`-separated on every OS. Only Windows separators are rewritten; a Unix file name may contain `\\`.
+#[must_use]
+pub fn geometry_path(project_root: &Path, path: &Path) -> String {
+    let text = path
+        .strip_prefix(project_root)
+        .unwrap_or(path)
+        .to_string_lossy();
+    if std::path::MAIN_SEPARATOR == '\\' {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EvidenceClass {
@@ -330,7 +345,7 @@ impl Record {
             "measured": measured,
             "resolve": self.resolve,
             "derived_from": {
-                "geometry": d.geometry.iter().map(|g| json!({"path": g.path, "sha256": g.sha256, "repaired": g.repaired})).collect::<Vec<_>>(),
+                "geometry": d.geometry.iter().map(|g| json!({"path": geometry_path(Path::new(""), Path::new(&g.path)), "sha256": g.sha256, "repaired": g.repaired})).collect::<Vec<_>>(),
                 "solver": d.solver,
                 "material_source": d.material_source.as_ref().map(Source::to_value),
                 "requirement_source": d.requirement_source.as_ref().map(Source::to_value),
@@ -378,6 +393,33 @@ pub fn independent(a: &Record, b: &Record) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_paths_use_forward_slashes_and_project_relative_components() {
+        let root = Path::new("project");
+        let path = root.join("build").join("behavior").join("x.stl");
+        assert_eq!(geometry_path(root, &path), "build/behavior/x.stl");
+        assert_eq!(
+            geometry_path(Path::new("other-project"), &path),
+            "project/build/behavior/x.stl"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            geometry_path(Path::new(""), Path::new(r"part\name.stl")),
+            r"part\name.stl"
+        );
+        // Absolute paths keep a single leading separator (a components() join gave "//tmp/x.stl").
+        #[cfg(unix)]
+        assert_eq!(
+            geometry_path(Path::new(""), Path::new("/tmp/x.stl")),
+            "/tmp/x.stl"
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            geometry_path(Path::new(""), Path::new(r"C:\tmp\x.stl")),
+            "C:/tmp/x.stl"
+        );
+    }
 
     fn interval(lo: f64, hi: f64, bound: Bound) -> Interval {
         Interval {
