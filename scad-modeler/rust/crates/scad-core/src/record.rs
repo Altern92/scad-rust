@@ -3,16 +3,19 @@
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path};
 
-/// Format a geometry path for portable record JSON. Paths under `project_root` are made
-/// project-relative; components are joined with `/` without treating Unix `\\` filenames
-/// as separators.
+/// Format a geometry path for portable record JSON: project-relative when under `project_root`,
+/// `/`-separated on every OS. Only Windows separators are rewritten; a Unix file name may contain `\\`.
 #[must_use]
 pub fn geometry_path(project_root: &Path, path: &Path) -> String {
-    let path = path.strip_prefix(project_root).unwrap_or(path);
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
+    let text = path
+        .strip_prefix(project_root)
+        .unwrap_or(path)
+        .to_string_lossy();
+    if std::path::MAIN_SEPARATOR == '\\' {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -404,6 +407,17 @@ mod tests {
         assert_eq!(
             geometry_path(Path::new(""), Path::new(r"part\name.stl")),
             r"part\name.stl"
+        );
+        // Absolute paths keep a single leading separator (a components() join gave "//tmp/x.stl").
+        #[cfg(unix)]
+        assert_eq!(
+            geometry_path(Path::new(""), Path::new("/tmp/x.stl")),
+            "/tmp/x.stl"
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            geometry_path(Path::new(""), Path::new(r"C:\tmp\x.stl")),
+            "C:/tmp/x.stl"
         );
     }
 
