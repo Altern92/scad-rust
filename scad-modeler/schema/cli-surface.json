@@ -658,6 +658,10 @@
       },
       "exit_map": null
     },
+    "check-gcode": {
+      "flags": {"gcode": true, "profile": true, "profile-file": true, "stl": true, "help": false},
+      "exit_map": {"pass": 0, "fail": 3, "degraded": 2, "usage": 4}
+    },
     "receipt-sign": {
       "flags": {
         "help": false

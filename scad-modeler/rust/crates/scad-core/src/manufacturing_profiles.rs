@@ -16,6 +16,7 @@ pub struct ManufacturingProfile {
     pub layer_mm: f64,
     pub nozzle_d_mm: f64,
     pub baseplate_eps_mm: f64,
+    pub support_allowed: bool,
 }
 
 const KEYS: &[&str] = &[
@@ -31,6 +32,7 @@ const KEYS: &[&str] = &[
     "layer_mm",
     "nozzle_d_mm",
     "baseplate_eps_mm",
+    "support_allowed",
 ];
 
 pub fn load_manufacturing_profiles(text: &str) -> Result<Vec<ManufacturingProfile>, String> {
@@ -79,6 +81,15 @@ pub fn load_manufacturing_profiles(text: &str) -> Result<Vec<ManufacturingProfil
         {
             return Err(format!("{id}: invalid semver key version"));
         }
+        let support_allowed = match fields.get("support_allowed") {
+            None => true,
+            Some(toml::Value::Boolean(value)) => *value,
+            Some(_) => {
+                return Err(format!(
+                    "{id}: invalid key support_allowed (expected boolean)"
+                ));
+            }
+        };
         profiles.push(ManufacturingProfile {
             id: id.clone(),
             process,
@@ -93,6 +104,7 @@ pub fn load_manufacturing_profiles(text: &str) -> Result<Vec<ManufacturingProfil
             layer_mm: number("layer_mm")?,
             nozzle_d_mm: number("nozzle_d_mm")?,
             baseplate_eps_mm: number("baseplate_eps_mm")?,
+            support_allowed,
         });
     }
     if profiles.is_empty() {
@@ -114,6 +126,7 @@ mod tests {
         let profiles = load_manufacturing_profiles(DATA).unwrap();
         assert_eq!(profiles.len(), 3);
         for profile in &profiles {
+            assert!(profile.support_allowed);
             assert_eq!(profile.bridge_max_mm, 5.0);
             assert_eq!(profile.min_region_mm2, 1.0);
             assert_eq!(profile.drain_hole_mm, 3.5);
@@ -158,6 +171,14 @@ mod tests {
                     .contains(key)
             );
         }
+        assert!(
+            load_manufacturing_profiles(&DATA.replace(
+                "bridge_max_mm = 5.0",
+                "bridge_max_mm = 5.0\nsupport_allowed = \"yes\""
+            ))
+            .unwrap_err()
+            .contains("support_allowed")
+        );
     }
 
     #[test]

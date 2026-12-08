@@ -891,3 +891,10 @@ inside the part's own mesh: a shelf 110 mm above its base passed every gate (rc 
 - `limits.lock` also pins `EXPECTED_BODIES`, `LIBRARY_FILE`, bare `PREVIEW_FILE`, loads `reach` and
   (any change) `material`, `print_up`, `support`, `at`, `part`, and `motion[].min_clearance_mm`;
   deleting the lock after it existed FAILs. The marker regexes live in `native Rust marker handling`.
+
+## `check-gcode`
+
+`scad-check check-gcode --gcode <file.gcode> [--profile <id> | --profile-file <path>] [--stl <part.stl>]`
+reads slicer feature comments and extrusion moves without requiring a slicer installation. It reports support
+filament, support layers, bridge runs and first-layer information against the selected manufacturing profile.
+Exit 2 means feature comments are absent and the file could not be checked; exit 3 means a checked limit failed.

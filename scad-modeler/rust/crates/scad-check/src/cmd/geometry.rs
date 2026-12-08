@@ -447,6 +447,31 @@ pub(crate) struct SlicerOracle {
     filament: String,
 }
 
+#[derive(Debug, clap::Args)]
+pub(crate) struct CheckGcode {
+    #[arg(long)]
+    gcode: PathBuf,
+    #[arg(long)]
+    profile: Option<String>,
+    #[arg(long)]
+    profile_file: Option<PathBuf>,
+    #[arg(long)]
+    stl: Option<PathBuf>,
+}
+impl CheckGcode {
+    pub(crate) fn run(self) -> CliOutput {
+        CliOutput::from_outcome(
+            scad_checks::gcode::run(
+                &self.gcode,
+                self.profile.as_deref(),
+                self.profile_file.as_deref(),
+                self.stl.as_deref(),
+            ),
+            scad_checks::gcode::EXIT_MAP,
+        )
+    }
+}
+
 impl SlicerOracle {
     pub(crate) fn run(self) -> CliOutput {
         let Self {

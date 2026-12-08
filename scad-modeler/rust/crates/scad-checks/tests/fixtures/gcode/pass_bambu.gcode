@@ -1,0 +1,10 @@
+;LAYER_CHANGE
+;Z:0.2
+;TYPE:First layer
+M82
+G1 X0 Y0 E0.2
+G1 X10 Y0 E0.4
+;TYPE:Bridge
+G1 X12 Y0 E0.5
+;TYPE:Support
+G1 X12 Y2 E0.6
