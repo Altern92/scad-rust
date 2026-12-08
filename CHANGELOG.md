@@ -10,6 +10,13 @@
   (#188). Record geometry paths are `/`-separated on every OS; the test suite passes on windows-latest (827/827) (#189).
 - **Windows install and CI:** `install.ps1` (Windows PowerShell 5.1) and a `windows-x64` release zip; Full CI runs
   a Windows job (Clippy, tests, zip install smoke test) and tags need it green (#192, #193, #195).
+- **Print orientation search:** `orient-print` renders the part in candidate build orientations, measures overhang
+  area, bridges and bed footprint with the same code as `check-printability`, and ranks them; one ADVISORY record per
+  candidate; exit 0 only when the best candidate PASSes, 2 when it is unverified (#197).
+- **G-code gate:** `check-gcode` reads sliced G-code (Bambu/Orca/Prusa comments, absolute and relative E) and checks
+  support extrusion, the longest single bridge move and the first layer against the manufacturing profile (optional
+  `support_allowed` key); `--stl` also checks the first-layer footprint. No type comments is exit 2, never PASS.
+  Tested on hand-written fixtures only, not yet on real slicer output (#199).
 
 ## 1.5.0 — 2026-12-07
 
