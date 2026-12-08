@@ -28,7 +28,8 @@ if [[ "$platform" == windows-* ]]; then
     if command -v zip >/dev/null 2>&1; then
         (cd "$stage" && zip -qr "$archive" "$name")
     else
-        (cd "$stage" && python3 -m zipfile -c "$archive" "$name")
+        py=$(command -v python3 || command -v python)  # Windows runners name it python
+        (cd "$stage" && "$py" -m zipfile -c "$archive" "$name")
     fi
 else
     archive="$out/$name.tar.gz"

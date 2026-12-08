@@ -27,10 +27,11 @@ $Installed = New-Object System.Collections.ArrayList
 $BackedUp = New-Object System.Collections.ArrayList
 $AddedShared = New-Object System.Collections.ArrayList
 
-function Copy-SkillTree([string]$Source, [string]$Destination) {
+function Copy-SkillTree([string]$Source, [string]$Destination, [bool]$Top = $false) {
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
     foreach ($entry in Get-ChildItem -LiteralPath $Source -Force) {
-        if ($entry.PSIsContainer -and $entry.Name -in @("rust", "target", "bin")) {
+        # Like install.sh: only the skill's own top-level rust/, target/ and bin/ are left out.
+        if ($Top -and $entry.PSIsContainer -and $entry.Name -in @("rust", "target", "bin", ".git")) {
             continue
         }
         $to = Join-Path $Destination $entry.Name
@@ -93,7 +94,7 @@ try {
     $Stage = Join-Path $Target (".scad-rust-install." + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $Stage | Out-Null
     foreach ($name in $Skills) {
-        Copy-SkillTree (Join-Path $Root $name) (Join-Path $Stage $name)
+        Copy-SkillTree (Join-Path $Root $name) (Join-Path $Stage $name) $true
     }
     $binaryDir = Join-Path $Stage "scad-modeler\bin"
     New-Item -ItemType Directory -Path $binaryDir -Force | Out-Null

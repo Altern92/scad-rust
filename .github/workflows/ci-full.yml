@@ -186,6 +186,41 @@ jobs:
         run: cargo clippy --workspace --all-targets --release --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
       - name: Run locked workspace tests
         run: cargo test --workspace --release --locked --no-fail-fast --manifest-path scad-modeler/rust/Cargo.toml
+      - name: Installer versions match
+        shell: bash
+        run: bash scripts/test_install_expected_sync.sh
+      - name: Package the Windows zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p scad-check --manifest-path scad-modeler/rust/Cargo.toml
+          bin=scad-modeler/rust/target/release/scad-check.exe
+          version=$("$bin" --version | tr -d '\r' | cut -d' ' -f2)
+          archive=$(bash scripts/package-release.sh "$bin" "$version" windows-x64 dist)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+      - name: Install the zip with install.ps1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:VERSION
+          $archive = $env:ARCHIVE
+          Expand-Archive -LiteralPath $archive -DestinationPath "$env:RUNNER_TEMP\pkg"
+          $pkg = Join-Path "$env:RUNNER_TEMP\pkg" "scad-check-$version-windows-x64"
+          $target = Join-Path $env:RUNNER_TEMP "skills"
+          Push-Location $pkg
+          # Windows PowerShell 5.1 is what users have by default; test with it, not pwsh.
+          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Bin scad-modeler\bin\scad-check.exe -Target $target
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed: $LASTEXITCODE" }
+          $installed = (& (Join-Path $target "scad-modeler\bin\scad-check.exe") --version)
+          if ($installed -ne "scad-check $version") { throw "installed binary reports $installed" }
+          if (-not (Test-Path (Join-Path $target "openscad-cad\SKILL.md"))) { throw "openscad-cad not installed" }
+          # Negative case: a second install without -Replace must refuse (exit 1) and leave the install intact.
+          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Bin scad-modeler\bin\scad-check.exe -Target $target
+          if ($LASTEXITCODE -ne 1) { throw "second install without -Replace returned $LASTEXITCODE, expected 1" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Bin scad-modeler\bin\scad-check.exe -Target $target -Replace
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Replace failed: $LASTEXITCODE" }
+          Pop-Location
 
   mark-verified:
     # Moves the `last-verified` tag to the commit that just passed the full matrix on main.
