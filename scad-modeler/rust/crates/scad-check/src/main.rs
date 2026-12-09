@@ -83,6 +83,8 @@ enum Command {
     /// Verify that every declared service-envelope field is populated.
     CheckJointGraph(assembly::CheckJointGraph),
     CheckServiceEnvelope(project::CheckServiceEnvelope),
+    /// Sweep declared tool and hand meshes through maintenance access paths.
+    CheckServiceAccess(assembly::CheckServiceAccess),
     /// Measure the XYZ bounding-box extents of STL files.
     StlExtent(geometry::StlExtent),
     /// Sample enclosed cavities and narrow gaps across STL parts.
@@ -212,6 +214,7 @@ fn run(cli: Cli) -> CliOutput {
         Command::CheckScadLint(args) => args.run(),
         Command::CheckJointGraph(args) => args.run(),
         Command::CheckServiceEnvelope(args) => args.run(),
+        Command::CheckServiceAccess(args) => args.run(),
         Command::StlExtent(args) => args.run(),
         Command::VoxelAudit(args) => args.run(),
         Command::Diff(args) => args.run(),

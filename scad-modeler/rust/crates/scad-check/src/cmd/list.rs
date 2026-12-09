@@ -107,6 +107,10 @@ impl List {
             ("check-scad-lint", CHECK_SCAD_LINT_EXIT),
             ("check-stackup", check_stackup::EXIT_MAP),
             ("check-service-envelope", CHECK_SERVICE_ENVELOPE_EXIT),
+            (
+                "check-service-access",
+                scad_checks::service_access::EXIT_MAP,
+            ),
             ("check-topology", check_topology::EXIT_MAP),
             ("check-connectivity", check_connectivity::EXIT_MAP),
             ("check-proportions", check_proportions::EXIT_MAP),

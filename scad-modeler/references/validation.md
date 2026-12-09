@@ -970,3 +970,32 @@ Missing records or reference keys are INCONCLUSIVE (exit 2); any FAIL takes prec
 usage errors exit 4, and other inconclusive comparisons exit 5. Comparisons append `compare:<id>`
 records and preserve source records. A missing geometry hash can prevent a PASS record from being
 traceable; such a result is emitted as INCONCLUSIVE.
+
+# Service access (declared tool paths)
+
+`scad-check check-service-access --project-dir PROJECT` reads `maintenance.json` beside the plan
+and positioned part meshes from `build/positioned`. A tool mesh is in its engagement pose in the
+assembly world frame; `approach.direction` translates it along a straight path for
+`approach.length_mm`. Optional hand meshes are checked as additional moving bodies, and an
+optional `actuation.mesh` is checked at the target pose. Mark
+`actuation.over_approximation: true` when that envelope is conservative; a collision then remains
+INCONCLUSIVE. `withdrawal.reverse_approach: true` checks the reverse translation. Use
+`--positioned` or `--maintenance` to select other inputs.
+
+`allowed_contact.mesh` is a closed tool-tip region mesh in the same engagement pose as `tool.mesh`;
+the checker subtracts that region from the tool before checking target overlap, so a handle overlap
+cannot be hidden by the tip exception. A failed solid difference leaves the path inconclusive.
+
+The minimum clearance declaration is in mm. `--step-mm` sets the smallest unresolved subdivision
+interval (default 0.4 mm); `--eps-mm` is a geometric uncertainty allowance (default 0.1 mm).
+Each accepted interval uses the translation bound `min(d_i, d_i+1) - step/2 - eps`. An item
+passes when at least one path is certified clear. Definite mesh intersections fail a path; paths
+that exhaust the time budget or retain an unresolved clearance interval are inconclusive.
+Declare tool tip contact separately in the maintenance plan; it is only permitted with the target
+during engagement. No automatic path planning or ergonomic/regulatory compliance is implied.
+
+MIL-STD-1472F Figure 39 and DOD-HDBK-791 Figure 4-14 contain historical access-opening references
+that may inform project-specific requirements. Treat their dimensions as optional references and
+enter a project-specific `min_clearance_mm`; this checker has no standards-based default. The
+research notes identify those figures but do not include their numeric dimensions, so values are
+not reproduced here.

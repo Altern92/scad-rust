@@ -53,6 +53,7 @@ pub mod receipt_sign;
 pub mod requirements;
 pub mod scad_lint;
 mod scad_render;
+pub mod service_access;
 pub mod slicer_oracle;
 pub mod step;
 pub mod stl_extent;
