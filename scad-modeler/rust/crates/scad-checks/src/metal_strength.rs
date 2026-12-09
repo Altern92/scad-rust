@@ -402,11 +402,12 @@ fn fatigue_life(c: &Value) -> Result<Checked, String> {
         };
         d_rep += damage;
         let ratio = damage;
+        // `i` is already the 1-based block number pushed above.
         if ratio > worst.0 {
-            worst = (ratio, i + 1);
+            worst = (ratio, i);
         }
         if life < 1000. {
-            failures.push(format!("block {} N {} < 1000 (outside the high-cycle S-N range; use a strain-life method) -- Hint: use a strain-life method or lower the stress", i + 1, g(life)));
+            failures.push(format!("block {i} N {} < 1000 (outside the high-cycle S-N range; use a strain-life method) -- Hint: use a strain-life method or lower the stress", g(life)));
         }
     }
     let damage = d_rep * repetitions;
@@ -713,6 +714,12 @@ fn case_record(typ: &str, case: &Value, checked: &Checked, loads: &Source) -> Re
     if typ == "fatigue" || typ == "fatigue_life" {
         record.assumptions.push("Kf is applied to mean stress only when the first-cycle yield check passes, so local notch yielding is absent (Dowling, Shigley 10th ed. §6-11, Eq. 6-39)".into());
     }
+    if typ == "fatigue_life" && checked.rule.is_none() {
+        // No Haibach rule means the explicit sn_a/sn_b curve was used.
+        record
+            .assumptions
+            .push("explicit S-N curve continues below Se (elementary Miner, no knee)".into());
+    }
     if checked.rule.as_deref() == Some("Miner-Haibach (k2 = 2k-1) below Se") {
         record
             .assumptions
@@ -946,10 +953,30 @@ mod tests {
             "{}",
             r.head
         );
+        // Book value 77 500 uses rounded a and b; unrounded gives 77 614 (0.15 %).
         assert!(
-            (r.measured.value - 1. / expected_n).abs() < 0.00001,
+            (1. / r.measured.value / expected_n - 1.).abs() < 0.005,
             "{}",
             r.head
+        );
+    }
+
+    #[test]
+    fn fatigue_life_names_the_right_block() {
+        let mut c = life_case(1., 1.);
+        c["Sy_mpa"] = json!(590);
+        c["blocks"] = json!([{"sigma_a_mpa":260,"sigma_m_mpa":0,"cycles":10},{"sigma_a_mpa":545,"sigma_m_mpa":0,"cycles":10}]);
+        let r = fatigue_life(&c).unwrap();
+        assert!(r.head.contains("worst block 2 "), "{}", r.head);
+        assert!(
+            r.out.iter().any(|x| x.starts_with("block 2 N ")),
+            "{:?}",
+            r.out
+        );
+        assert!(
+            !r.out.iter().any(|x| x.starts_with("block 3")),
+            "{:?}",
+            r.out
         );
     }
 
