@@ -23,22 +23,21 @@ fn openscad_available() -> bool {
     banner
 }
 
-fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
-    fs::create_dir_all(to).unwrap_or_else(|error| panic!("create {}: {error}", to.display()));
-    for entry in
-        fs::read_dir(from).unwrap_or_else(|error| panic!("read {}: {error}", from.display()))
-    {
-        let entry = entry.unwrap_or_else(|error| panic!("entry: {error}"));
-        let target = to.join(entry.file_name());
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
         if entry.file_name() == "build" {
             continue;
         }
+        let target = to.join(entry.file_name());
         if entry.path().is_dir() {
-            copy_dir(&entry.path(), &target);
+            copy_dir(&entry.path(), &target)?;
         } else {
-            fs::copy(entry.path(), &target).unwrap_or_else(|error| panic!("copy: {error}"));
+            fs::copy(entry.path(), &target)?;
         }
     }
+    Ok(())
 }
 
 fn normalized_receipt_digest(path: &std::path::Path) -> String {
@@ -67,7 +66,7 @@ fn gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts() {
     let _ = fs::remove_dir_all(&scratch);
     // Validate a copy: behavior evidence is written under the project even with a build override.
     let project = scratch.join("project");
-    copy_dir(&example, &project);
+    copy_dir(&example, &project).unwrap_or_else(|error| panic!("copy example: {error}"));
     let build = scratch.join("build");
     let run = || {
         validate::run_with_options(&project, None, &[], Some(&build))

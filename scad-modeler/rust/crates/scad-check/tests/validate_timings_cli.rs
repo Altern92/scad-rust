@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! `timings.render_total_s` must account for every OpenSCAD process, including parallel pre-renders,
 //! the CSG budget export and behavior renders. An independent wrapper logs each call's duration.
 use serde_json::Value;
