@@ -128,6 +128,7 @@ impl List {
             ("incidents", incidents::EXIT_MAP),
             ("stl-extent", stl_extent::EXIT_MAP),
             ("diff", scad_checks::diff::EXIT_MAP),
+            ("compare", scad_checks::compare::EXIT_MAP),
             ("coverage", requirements::EXIT_MAP),
             ("test", requirements::EXIT_MAP),
             ("approval", requirements::EXIT_MAP),

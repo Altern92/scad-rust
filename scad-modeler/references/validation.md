@@ -940,3 +940,30 @@ inside the part's own mesh: a shelf 110 mm above its base passed every gate (rc 
 reads slicer feature comments and extrusion moves without requiring a slicer installation. It reports support
 filament, support layers, bridge runs and first-layer information against the selected manufacturing profile.
 Exit 2 means feature comments are absent and the file could not be checked; exit 3 means a checked limit failed.
+# Independent comparisons (`scad-check compare`)
+
+`scad-check compare --result result.json --reference reference.csv --spec compare.json [--result-json out.json]`
+compares each named `MEASURED` Validation Record with one reference row. A spec is a JSON array with
+`record_id`, `reference_key`, `unit`, `tol_abs`, `tol_rel`, and `mode` (`code_to_code` or `measured`),
+plus optional `u_num`, `u_input`, `u_ref`, `k` (default 2), and `reduction`. CSV columns are
+`key,value,unit[,u]`. Only mm/m, MPa/Pa, and K/degC are converted. A record/spec unit mismatch is a usage error; an incompatible reference unit makes that comparison INCONCLUSIVE.
+
+The signed error is `E = S - D`; the comparison band is `tau = tol_abs + tol_rel * |D|`. With all
+three uncertainty inputs known, `U = k * sqrt(u_num^2 + u_input^2 + u_ref^2)`: PASS requires
+`|E| + U <= tau`, FAIL requires `|E| - U > tau`, and the overlap is INCONCLUSIVE. If any
+uncertainty is absent, the check compares `|E|` with `tau`, labels the evidence ESTIMATED, and names
+the missing uncertainties. `mode=code_to_code` is verification, not validation; `mode=measured`
+compares against a measured reference.
+
+CalculiX `.dat` references support the writer-layout subset described in
+`docs/research/2026-12-v17-research.md` §4.2. Keys identify a single quantity, set, time block,
+entity, and component, for example `S:EALL:1.0:7:2:xz` (the `.dat` stress order is xx, yy, zz, xy,
+xz, yz). Modal keys are `FREQ:MODE:<mode>`. Multiple blocks are never merged; select the exact key.
+Overflow, malformed/truncated rows, duplicate keys, and negative eigenvalues are rejected. The
+parser does not infer a comparison reduction from the solver output: specify a compatible reduction
+for the measured record.
+
+Missing records or reference keys are INCONCLUSIVE (exit 2); any FAIL takes precedence (exit 3),
+usage errors exit 4, and other inconclusive comparisons exit 5. Comparisons append `compare:<id>`
+records and preserve source records. A missing geometry hash can prevent a PASS record from being
+traceable; such a result is emitted as INCONCLUSIVE.

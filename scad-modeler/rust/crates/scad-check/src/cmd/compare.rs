@@ -1,0 +1,78 @@
+use crate::output::CliOutput;
+use clap::Args;
+use sha2::{Digest, Sha256};
+use std::{fs, path::PathBuf};
+
+#[derive(Debug, Args)]
+#[command(
+    after_help = "Also accepts --result-json <PATH> to write the comparison result envelope."
+)]
+pub(crate) struct Compare {
+    #[arg(long)]
+    result: PathBuf,
+    #[arg(long)]
+    reference: PathBuf,
+    #[arg(long)]
+    spec: PathBuf,
+}
+
+impl Compare {
+    pub(crate) fn run(self) -> CliOutput {
+        let run = || -> Result<CliOutput, String> {
+            let result_text = fs::read_to_string(&self.result)
+                .map_err(|e| format!("{}: {e}", self.result.display()))?;
+            let result: serde_json::Value = serde_json::from_str(&result_text)
+                .map_err(|e| format!("invalid result JSON: {e}"))?;
+            let spec_text = fs::read_to_string(&self.spec)
+                .map_err(|e| format!("{}: {e}", self.spec.display()))?;
+            let entries = scad_checks::compare::parse_spec(&spec_text)?;
+            let ref_bytes = fs::read(&self.reference)
+                .map_err(|e| format!("{}: {e}", self.reference.display()))?;
+            let hash = format!("{:x}", Sha256::digest(&ref_bytes));
+            let ref_text =
+                String::from_utf8(ref_bytes).map_err(|e| format!("reference is not UTF-8: {e}"))?;
+            let refs = if self
+                .reference
+                .extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| x.eq_ignore_ascii_case("dat"))
+            {
+                scad_checks::compare::parse_calculix_dat(&ref_text)?
+            } else {
+                scad_checks::compare::parse_csv(&ref_text)?
+            };
+            let out = scad_checks::compare::compare(
+                &result,
+                &entries,
+                &refs,
+                &self.reference.display().to_string(),
+                Some(hash),
+            )?;
+            let text = out
+                .records
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{} {}",
+                        r["id"].as_str().unwrap_or("compare"),
+                        r["verdict"].as_str().unwrap_or("INCONCLUSIVE")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(CliOutput {
+                stdout: text,
+                exit_code: out.exit_code,
+                verdict: Some(out.verdict),
+                records: out.records,
+                ..Default::default()
+            })
+        };
+        run().unwrap_or_else(|e| CliOutput {
+            stderr: format!("ERROR: {e}\n"),
+            exit_code: 4,
+            verdict: Some("USAGE"),
+            ..Default::default()
+        })
+    }
+}
