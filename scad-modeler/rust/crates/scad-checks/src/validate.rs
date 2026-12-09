@@ -102,10 +102,15 @@ struct Validation<'a> {
     assembly_sequence_seconds: usize,
     run_started: Instant,
     gate_started: Instant,
-    pending_render_s: f64,
-    render_total_s: f64,
+    /// `process::openscad_process_nanos()` at run start and at the current gate's start.
+    render_nanos_at_run_start: u64,
+    render_nanos_at_gate_start: u64,
     gate_timings: BTreeMap<String, GateTiming>,
     reused_at_gate_start: usize,
+}
+
+fn nanos_to_s(nanos: u64) -> f64 {
+    std::time::Duration::from_nanos(nanos).as_secs_f64()
 }
 
 #[derive(Clone, Copy, Default)]
@@ -166,11 +171,12 @@ impl Validation<'_> {
     fn announce(&mut self, check: &str, status: Status, detail: &str) {
         let wall_s = self.gate_started.elapsed().as_secs_f64();
         let reused = self.render_reused + self.checker_reused > self.reused_at_gate_start;
+        let render_nanos = crate::process::openscad_process_nanos();
         let timing = self.gate_timings.entry(check.to_owned()).or_default();
         timing.wall_s += wall_s;
-        timing.render_s += self.pending_render_s;
+        timing.render_s += nanos_to_s(render_nanos - self.render_nanos_at_gate_start);
         timing.reused |= reused;
-        self.pending_render_s = 0.0;
+        self.render_nanos_at_gate_start = render_nanos;
         self.reused_at_gate_start = self.render_reused + self.checker_reused;
         self.gate_started = Instant::now();
         let (claimed, rest) = std::mem::take(&mut self.pending_records)
@@ -282,7 +288,6 @@ impl Validation<'_> {
         } else {
             defines
         };
-        let render_started = Instant::now();
         let result = self.pre_rendered.remove(source).unwrap_or_else(|| {
             render(
                 &self.backend,
@@ -294,9 +299,6 @@ impl Validation<'_> {
             )
             .map_err(|error| error.to_string())
         });
-        let render_s = render_started.elapsed().as_secs_f64();
-        self.pending_render_s += render_s;
-        self.render_total_s += render_s;
         match result {
             Ok((rendered, log)) => {
                 let cached = log.starts_with("\u{0}CACHE_HIT\n");
@@ -1273,6 +1275,8 @@ impl Validation<'_> {
         }
         self.attach_records(rendered_artifacts.as_ref());
         let total_s = self.run_started.elapsed().as_secs_f64();
+        let render_total_s =
+            nanos_to_s(crate::process::openscad_process_nanos() - self.render_nanos_at_run_start);
         let gates = self.gate_timings.iter().map(|(name, timing)| {
             (name.clone(), json!({"wall_s": timing.wall_s, "render_s": timing.render_s, "reused": timing.reused}))
         }).collect::<Map<String, Value>>();
@@ -1282,7 +1286,7 @@ impl Validation<'_> {
             .max_by(|a, b| a.1.wall_s.total_cmp(&b.1.wall_s));
         if let Some(json) = self.output.json.as_mut() {
             json["timings"] =
-                json!({"total_s": total_s, "render_total_s": self.render_total_s, "gates": gates});
+                json!({"total_s": total_s, "render_total_s": render_total_s, "gates": gates});
         }
         // A conservative per-check dependency set: every announced check is tied to all
         // project sources/declarations and rendered meshes observed by this validate run.
@@ -1374,8 +1378,7 @@ impl Validation<'_> {
             (name.as_str(), timing.wall_s)
         });
         self.output.lines.push(format!(
-            "TIMINGS: total {total_s:.3} s, renders {:.3} s, slowest {slow_name} {slow_s:.3} s",
-            self.render_total_s
+            "TIMINGS: total {total_s:.3} s, OpenSCAD processes {render_total_s:.3} s, slowest {slow_name} {slow_s:.3} s"
         ));
         self.output
             .lines
@@ -3063,6 +3066,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         return outcome;
     }
     let validation_started = Instant::now();
+    let render_nanos_at_run_start = crate::process::openscad_process_nanos();
     let openscad = crate::process::openscad().into_os_string();
     let mut gate = env_gate::run(&project, Some(openscad.clone()), env_gate::Mode::Check);
     if gate.verdict != Verdict::Pass {
@@ -3149,8 +3153,8 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         assembly_sequence_seconds: budget.assembly_sequence_seconds,
         run_started: validation_started,
         gate_started: Instant::now(),
-        pending_render_s: 0.0,
-        render_total_s: 0.0,
+        render_nanos_at_run_start,
+        render_nanos_at_gate_start: crate::process::openscad_process_nanos(),
         gate_timings: BTreeMap::from([(
             "env".into(),
             GateTiming {

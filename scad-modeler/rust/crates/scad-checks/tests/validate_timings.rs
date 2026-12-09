@@ -23,6 +23,24 @@ fn openscad_available() -> bool {
     banner
 }
 
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    fs::create_dir_all(to).unwrap_or_else(|error| panic!("create {}: {error}", to.display()));
+    for entry in
+        fs::read_dir(from).unwrap_or_else(|error| panic!("read {}: {error}", from.display()))
+    {
+        let entry = entry.unwrap_or_else(|error| panic!("entry: {error}"));
+        let target = to.join(entry.file_name());
+        if entry.file_name() == "build" {
+            continue;
+        }
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap_or_else(|error| panic!("copy: {error}"));
+        }
+    }
+}
+
 fn normalized_receipt_digest(path: &std::path::Path) -> String {
     let bytes = fs::read(path).unwrap_or_default();
     let mut receipt: Value = serde_json::from_slice(&bytes).unwrap_or_default();
@@ -42,12 +60,14 @@ fn gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts() {
         eprintln!("SKIP validate timing integration: OpenSCAD version banner unavailable");
         return;
     }
-    let project =
+    let example =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../examples/gear_reduction");
     let scratch =
         std::env::temp_dir().join(format!("scad-validate-timings-{}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);
-    fs::create_dir_all(&scratch).unwrap_or_else(|error| panic!("create scratch: {error}"));
+    // Validate a copy: behavior evidence is written under the project even with a build override.
+    let project = scratch.join("project");
+    copy_dir(&example, &project);
     let build = scratch.join("build");
     let run = || {
         validate::run_with_options(&project, None, &[], Some(&build))

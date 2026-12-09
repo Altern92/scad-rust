@@ -50,10 +50,28 @@ pub(crate) fn openscad() -> PathBuf {
 /// sandbox-check thread) before printing anything; such a silent crash is retried.
 const STARTUP_CRASH_ATTEMPTS: usize = 3;
 
+static OPENSCAD_PROCESS_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Summed wall time of every OpenSCAD process run through `run_with_timeout` in this process
+/// (validate timings); parallel runs add up, so it can exceed elapsed wall time.
+pub(crate) fn openscad_process_nanos() -> u64 {
+    OPENSCAD_PROCESS_NANOS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) fn run_with_timeout(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<RunOutput, RunError> {
+    let started = std::time::Instant::now();
+    let result = run_with_retries(command, timeout);
+    if command.get_program() == openscad().as_os_str() {
+        let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        OPENSCAD_PROCESS_NANOS.fetch_add(nanos, std::sync::atomic::Ordering::Relaxed);
+    }
+    result
+}
+
+fn run_with_retries(command: &mut Command, timeout: Duration) -> Result<RunOutput, RunError> {
     let mut attempt = 1;
     loop {
         let output = run_once(command, timeout)?;
