@@ -2,7 +2,7 @@ id = "FAT-011"
 equation = "D = required_repetitions * sum_i(n_i/N_i); life_repetitions = 1/sum_i(n_i/N_i)"
 source = "Palmgren (1924), Miner (1945); as used with Shigley's Mechanical Engineering Design, 10th ed., ch. 6."
 source_status = "secondary"
-assumptions = ["Palmgren-Miner linear damage rule", "load sequence and material-history effects are ignored", "infinite-life blocks below Se contribute zero damage for steel"]
+assumptions = ["Palmgren-Miner linear damage rule", "load sequence and material-history effects are ignored", "steel blocks at or below Se contribute zero damage if every block is at or below Se; when any block is above Se, lower blocks use the Miner-Haibach extension k2 = 2k-1"]
 validity = "high-cycle duty cycle; nominal failure at D > 1/life_factor"
 units = "n_i and N_i in cycles; D dimensionless"
 code = "scad-checks metal_strength::fatigue_life"

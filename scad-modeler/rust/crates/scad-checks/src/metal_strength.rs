@@ -104,6 +104,66 @@ fn ratio(value: f64, limit: f64) -> Measured {
     }
 }
 
+/// Marin endurance limit shared by the single-case and variable-amplitude checks.
+#[allow(clippy::float_cmp)]
+fn marin_endurance(
+    c: &Value,
+    sut: f64,
+    loading: &str,
+    se0: f64,
+) -> Result<(f64, f64, f64, f64, f64, f64), String> {
+    let n = nm(c);
+    let surface = sv(c, "surface", "None");
+    let (a, b) = SURFACE
+        .iter()
+        .find(|(s, _, _)| *s == surface)
+        .map(|(_, a, b)| (*a, *b))
+        .ok_or_else(|| format!("case {n}: surface '{surface}' (one of ground, machined, cold-drawn, hot-rolled, as-forged)"))?;
+    let kc = match loading {
+        "bending" | "torsion" => 1.,
+        "axial" => 0.85,
+        _ => {
+            return Err(format!(
+                "case {n}: loading '{loading}' (one of bending, axial, torsion)"
+            ));
+        }
+    };
+    let ka = a * sut.powf(b);
+    let kb = if loading == "axial" {
+        1.
+    } else {
+        let d = num(c, "d_mm", true)?;
+        if !(2.79..=254.).contains(&d) {
+            return Err(format!(
+                "case {n}: d_mm {} outside the size-factor range 2.79..254 mm",
+                g(d)
+            ));
+        }
+        if d <= 51. {
+            1.24 * d.powf(-0.107)
+        } else {
+            1.51 * d.powf(-0.157)
+        }
+    };
+    let kd = positive(opt(c, "kd", 1.)?, "kd").map_err(|e| format!("case {n}: {e}"))?;
+    let rel = optional(c.get("reliability"), "reliability")
+        .map_err(|e| format!("case {n}: {e}"))?
+        .ok_or_else(|| {
+            format!("case {n}: reliability missing (one of 50, 90, 95, 99, 99.9, 99.99)")
+        })?;
+    let ke = KE
+        .iter()
+        .find(|(r, _)| *r == rel)
+        .map(|(_, v)| *v)
+        .ok_or_else(|| {
+            format!(
+                "case {n}: reliability {} (one of 50, 90, 95, 99, 99.9, 99.99)",
+                g(rel)
+            )
+        })?;
+    Ok((ka * kb * kc * kd * ke * se0, ka, kb, kc, kd, ke))
+}
+
 #[allow(clippy::float_cmp)]
 fn kf(c: &Value, tk: &str, qk: &str) -> Result<f64, String> {
     let kt = num(c, tk, true)?;
@@ -132,53 +192,8 @@ fn fatigue(c: &Value) -> Result<Checked, String> {
         let x = if sut <= 1400. { sut * 0.5 } else { 700. };
         (x, format!("Se' {x:.1}"))
     };
-    let surface = sv(c, "surface", "None");
-    let(a,b)=SURFACE.iter().find(|(s,_,_)|*s==surface).map(|(_,a,b)|(*a,*b)).ok_or_else(||format!("case {n}: surface '{surface}' (one of ground, machined, cold-drawn, hot-rolled, as-forged)"))?;
     let load = sv(c, "loading", "None");
-    let kc = match load {
-        "bending" => 1.,
-        "axial" => 0.85,
-        "torsion" => 0.59,
-        _ => {
-            return Err(format!(
-                "case {n}: loading '{load}' (one of bending, axial, torsion)"
-            ));
-        }
-    };
-    let ka = a * sut.powf(b);
-    let kb = if load == "axial" {
-        1.
-    } else {
-        let d = num(c, "d_mm", true)?;
-        if !(2.79..=254.).contains(&d) {
-            return Err(format!(
-                "case {n}: d_mm {} outside the size-factor range 2.79..254 mm",
-                g(d)
-            ));
-        }
-        if d <= 51. {
-            1.24 * d.powf(-0.107)
-        } else {
-            1.51 * d.powf(-0.157)
-        }
-    };
-    let kd = positive(opt(c, "kd", 1.)?, "kd").map_err(|e| format!("case {n}: {e}"))?;
-    let rel = optional(c.get("reliability"), "reliability")
-        .map_err(|e| format!("case {n}: {e}"))?
-        .ok_or_else(|| {
-            format!("case {n}: reliability None (one of 50, 90, 95, 99, 99.9, 99.99)")
-        })?;
-    let ke = KE
-        .iter()
-        .find(|(r, _)| *r == rel)
-        .map(|(_, v)| *v)
-        .ok_or_else(|| {
-            format!(
-                "case {n}: reliability {} (one of 50, 90, 95, 99, 99.9, 99.99)",
-                g(rel)
-            )
-        })?;
-    let se = ka * kb * kc * kd * ke * se0;
+    let (se, ka, kb, kc, kd, ke) = marin_endurance(c, sut, load, se0)?;
     let k = kf(c, "kt", "q")?;
     let ta = nonneg(opt(c, "tau_a_mpa", 0.)?, "tau_a_mpa").map_err(|e| format!("case {n}: {e}"))?;
     let tm = opt(c, "tau_m_mpa", 0.)?;
@@ -253,6 +268,12 @@ fn fatigue_life(c: &Value) -> Result<Checked, String> {
     }
     let sut = num(c, "Sut_mpa", true)?;
     let sy = num(c, "Sy_mpa", true)?;
+    let loading = sv(c, "loading", "bending");
+    if loading == "torsion" {
+        return Err(format!(
+            "case {n}: torsion fatigue_life is unsupported; supply von Mises equivalent stresses with loading bending (Goodman on shear requires Ssu, which is not modelled)"
+        ));
+    }
     let se = if c.get("Se_mpa").is_some() {
         num(c, "Se_mpa", true)?
     } else {
@@ -260,54 +281,7 @@ fn fatigue_life(c: &Value) -> Result<Checked, String> {
             // Aluminium has no endurance limit: only the explicit S-N curve is used, Se is never read.
             f64::NAN
         } else {
-            let surface = sv(c, "surface", "None");
-            let (a, b) = SURFACE.iter().find(|(s, _, _)| *s == surface).map(|(_, a, b)| (*a, *b))
-            .ok_or_else(|| format!("case {n}: surface '{surface}' (one of ground, machined, cold-drawn, hot-rolled, as-forged)"))?;
-            let loading = sv(c, "loading", "None");
-            let kc = match loading {
-                "bending" => 1.,
-                "axial" => 0.85,
-                "torsion" => 0.59,
-                _ => {
-                    return Err(format!(
-                        "case {n}: loading '{loading}' (one of bending, axial, torsion)"
-                    ));
-                }
-            };
-            let ka = a * sut.powf(b);
-            let kb = if loading == "axial" {
-                1.
-            } else {
-                let d = num(c, "d_mm", true)?;
-                if !(2.79..=254.).contains(&d) {
-                    return Err(format!(
-                        "case {n}: d_mm {} outside the size-factor range 2.79..254 mm",
-                        g(d)
-                    ));
-                }
-                if d <= 51. {
-                    1.24 * d.powf(-0.107)
-                } else {
-                    1.51 * d.powf(-0.157)
-                }
-            };
-            let kd = positive(opt(c, "kd", 1.)?, "kd").map_err(|e| format!("case {n}: {e}"))?;
-            let rel = optional(c.get("reliability"), "reliability")
-                .map_err(|e| format!("case {n}: {e}"))?
-                .ok_or_else(|| {
-                    format!("case {n}: reliability missing (one of 50, 90, 95, 99, 99.9, 99.99)")
-                })?;
-            let ke = KE
-                .iter()
-                .find(|(r, _)| *r == rel)
-                .map(|(_, v)| *v)
-                .ok_or_else(|| {
-                    format!(
-                        "case {n}: reliability {} (one of 50, 90, 95, 99, 99.9, 99.99)",
-                        g(rel)
-                    )
-                })?;
-            ka * kb * kc * kd * ke * (if sut <= 1400. { sut * 0.5 } else { 700. })
+            marin_endurance(c, sut, loading, if sut <= 1400. { sut * 0.5 } else { 700. })?.0
         }
     };
     let curve_a = c.get("sn_a_mpa").is_some();
@@ -335,10 +309,10 @@ fn fatigue_life(c: &Value) -> Result<Checked, String> {
     } else {
         let f = match optional(c.get("f"), "f").map_err(|e| format!("case {n}: {e}"))? {
             Some(f) => positive(f, "f").map_err(|e| format!("case {n}: {e}"))?,
-            None if sut <= 490. => 0.9,
+            None if loading == "bending" && sut <= 482. => 0.9,
             None => {
                 return Err(format!(
-                    "case {n}: missing f (required when Sut_mpa > 490 MPa)"
+                    "case {n}: missing f (required when Sut_mpa > 482 MPa, and explicitly for axial loading)"
                 ));
             }
         };
@@ -350,6 +324,7 @@ fn fatigue_life(c: &Value) -> Result<Checked, String> {
         }
         (fs.powi(2) / se, -(1. / 3.) * (fs / se).log10())
     };
+    let haibach = mat == "steel" && se.is_finite() && !curve_a;
     let k = kf(c, "kt", "q")?;
     let repetitions = num(c, "required_repetitions", true)?;
     let life_factor = num(c, "life_factor", true)?;
@@ -364,6 +339,7 @@ fn fatigue_life(c: &Value) -> Result<Checked, String> {
     let mut d_rep = 0.;
     let mut worst = (0., 0usize);
     let mut failures = Vec::new();
+    let mut evaluated = Vec::new();
     for (i, block) in blocks.iter().enumerate() {
         let ba = positive(
             finite(
@@ -408,8 +384,14 @@ fn fatigue_life(c: &Value) -> Result<Checked, String> {
         } else {
             k * ba
         };
-        let life = if mat == "steel" && sa <= se {
+        evaluated.push((sa, cycles, i + 1));
+    }
+    let has_above_se = haibach && evaluated.iter().any(|(sa, _, _)| *sa > se);
+    for (sa, cycles, i) in evaluated {
+        let life = if haibach && sa <= se && !has_above_se {
             f64::INFINITY
+        } else if haibach && sa <= se {
+            1.0e6 * (se / sa).powf(2. * (-1. / b) - 1.)
         } else {
             (sa / a).powf(1. / b)
         };
@@ -464,7 +446,7 @@ fn fatigue_life(c: &Value) -> Result<Checked, String> {
             limit: 1. / life_factor,
             sense: Sense::AtMost,
         },
-        rule: None,
+        rule: haibach.then(|| "Miner-Haibach (k2 = 2k-1) below Se".to_owned()),
     })
 }
 fn bolted(c: &Value) -> Result<Checked, String> {
@@ -728,6 +710,14 @@ fn case_record(typ: &str, case: &Value, checked: &Checked, loads: &Source) -> Re
         }
     };
     record.assumptions = vec![model.into(), "nominal temperature".into()];
+    if typ == "fatigue" || typ == "fatigue_life" {
+        record.assumptions.push("Kf is applied to mean stress only when the first-cycle yield check passes, so local notch yielding is absent (Dowling, Shigley 10th ed. §6-11, Eq. 6-39)".into());
+    }
+    if checked.rule.as_deref() == Some("Miner-Haibach (k2 = 2k-1) below Se") {
+        record
+            .assumptions
+            .push("Miner-Haibach (k2 = 2k-1) below Se when any block exceeds Se".into());
+    }
     record.formulas = match typ {
         "fatigue_life" => vec![
             formula::FAT_004,
@@ -906,6 +896,11 @@ mod tests {
         assert!(outcome.lines[0].contains("D 0.703"));
         let record = &outcome.json.unwrap()["records"][0];
         assert_eq!(record["evidence_class"], "ESTIMATED");
+        assert!(record["assumptions"].as_array().unwrap().iter().any(|a| {
+            a.as_str()
+                .unwrap()
+                .contains("Miner-Haibach (k2 = 2k-1) below Se")
+        }));
         assert!((record["measured"]["value"].as_f64().unwrap() - 0.7026).abs() < 0.001);
         assert_eq!(
             record["formulas"],
@@ -920,6 +915,85 @@ mod tests {
         assert!(r.out.iter().any(|x| x.contains("Miner damage D")));
         let r = fatigue_life(&life_case(50., 1.5)).unwrap();
         assert!(r.out.iter().any(|x| x.contains("allowable 0.666667")));
+    }
+
+    #[test]
+    fn shigley_example_6_2_is_a_basquin_oracle() {
+        let c = json!({"name":"shigley_6_2","material":"steel","Sut_mpa":90,"Sy_mpa":1000,"Se_mpa":45,"f":0.86,"kt":1,"blocks":[{"sigma_a_mpa":55,"sigma_m_mpa":0,"cycles":1}],"required_repetitions":1,"life_factor":1});
+        let r = fatigue_life(&c).unwrap();
+        let expected_a = 133.1;
+        let expected_b = -0.0785;
+        let expected_n = 77_500.;
+        assert!(
+            (r.head
+                .split("a ")
+                .nth(1)
+                .unwrap()
+                .split(',')
+                .next()
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+                - expected_a)
+                .abs()
+                < 0.1,
+            "{}",
+            r.head
+        );
+        assert!(
+            (r.head.split("b ").last().unwrap().parse::<f64>().unwrap() - expected_b).abs()
+                < 0.0001,
+            "{}",
+            r.head
+        );
+        assert!(
+            (r.measured.value - 1. / expected_n).abs() < 0.00001,
+            "{}",
+            r.head
+        );
+    }
+
+    #[test]
+    fn fatigue_life_uses_haibach_below_se_only_with_an_over_se_block() {
+        let mut c = life_case(1., 1.);
+        c["blocks"] = json!([{"sigma_a_mpa":300,"sigma_m_mpa":0,"cycles":1000},{"sigma_a_mpa":200,"sigma_m_mpa":0,"cycles":1000000}]);
+        let full = fatigue_life(&c).unwrap();
+        c["blocks"] = json!([{"sigma_a_mpa":300,"sigma_m_mpa":0,"cycles":1000}]);
+        let without_below_se = fatigue_life(&c).unwrap();
+        let b = -(1. / 3.) * (0.9_f64 * 600. / 250.).log10();
+        let k = -1. / b;
+        let n_below_se = 43_815_377.6;
+        let expected_block_2_damage = 1_000_000. / n_below_se;
+        assert!(
+            (full.measured.value - without_below_se.measured.value - expected_block_2_damage).abs()
+                < 1e-7
+        );
+        assert!(full.measured.value > without_below_se.measured.value);
+        assert!((n_below_se - 1.0e6 * (250.0_f64 / 200.0).powf(2. * k - 1.)).abs() < 1.0);
+        assert!(
+            full.rule
+                .as_deref()
+                .unwrap()
+                .contains("Miner-Haibach (k2 = 2k-1) below Se")
+        );
+
+        c["blocks"] = json!([{"sigma_a_mpa":200,"sigma_m_mpa":0,"cycles":1000000}]);
+        let only_below = fatigue_life(&c).unwrap();
+        assert_eq!(only_below.measured.value, 0.);
+        assert!(only_below.head.contains("life_repetitions inf"));
+    }
+
+    #[test]
+    fn fatigue_torsion_uses_bending_endurance_with_von_mises_stress() {
+        let c = json!({"name":"torsion","material":"steel","Sut_mpa":690,"Sy_mpa":580,"surface":"machined","loading":"torsion","d_mm":32,"reliability":50,"kt":1,"kts":1,"safety":1,"sigma_a_mpa":0,"sigma_m_mpa":0,"tau_a_mpa":100,"criterion":"goodman"});
+        let r = fatigue(&c).unwrap();
+        assert!(r.head.contains("kc 1"), "{}", r.head);
+        assert!(r.head.contains("sigma_a 173.2"), "{}", r.head);
+        assert!(
+            (r.measured.value - 235.5 / (3.0_f64.sqrt() * 100.)).abs() < 0.01,
+            "{}",
+            r.head
+        );
     }
 
     #[test]

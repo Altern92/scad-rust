@@ -38,5 +38,24 @@ fn fatigue_life_cli_pass_fail_and_usage_exit_codes() {
     let usage = run(dir.to_str().unwrap());
     assert_eq!(usage.status.code(), Some(4));
     assert!(String::from_utf8_lossy(&usage.stderr).contains("f"));
+    let axial_without_f = pass.replace("\"f\":0.9,", "").replace(
+        "\"material\":\"steel\",",
+        "\"material\":\"steel\",\"loading\":\"axial\",",
+    );
+    write_case(&dir, &axial_without_f);
+    let axial_usage = run(dir.to_str().unwrap());
+    assert_eq!(axial_usage.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&axial_usage.stderr).contains("explicitly for axial"));
+    let torsion = pass.replace(
+        "\"material\":\"steel\",",
+        "\"material\":\"steel\",\"loading\":\"torsion\",",
+    );
+    write_case(&dir, &torsion);
+    let torsion_usage = run(dir.to_str().unwrap());
+    assert_eq!(torsion_usage.status.code(), Some(4));
+    assert!(
+        String::from_utf8_lossy(&torsion_usage.stderr)
+            .contains("von Mises equivalent stresses with loading bending")
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
