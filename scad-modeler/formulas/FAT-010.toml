@@ -1,0 +1,10 @@
+id = "FAT-010"
+equation = "S_f = a N^b; a = (f S_ut)^2/S_e; b = -(1/3) log10(f S_ut/S_e)"
+source = "Shigley's Mechanical Engineering Design, 10th ed., Eqs. 6-13, 6-14 and 6-16 (as specified for the fatigue_life model)."
+source_status = "secondary"
+assumptions = ["high-cycle S-N region, N >= 1000 cycles", "for steel, S_f = a N^b is equivalent to docs' sigma'_f (2N)^b with a = sigma'_f 2^b", "Goodman-corrected alternating stress is used for mean stress"]
+validity = "steel Basquin curve above endurance limit; aluminium requires an explicit S-N curve"
+units = "S_f, a, S_ut, S_e in MPa; N cycles; b dimensionless"
+code = "scad-checks metal_strength::fatigue_life"
+reference_test = "formula_fat_010_reference"
+negative_test = "formula_fat_010_negative"

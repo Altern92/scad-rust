@@ -2,7 +2,7 @@
 
 Scope: calculation-bearing checker functions in `scad-modeler/rust/crates/scad-checks/src/`; parser, file I/O and presentation-only arithmetic are omitted. Function line numbers refer to the current source snapshot. Formula IDs below are only assigned where the catalog names the same calculation; `none` means no clear catalog match. Registry reference is `yes` only when the checker attaches an ID with `scad_core::formula`.
 
-Existing machine-readable entries (23): BEAM-012, BEAM-015, BOLT-010, MASS-002, MASS-004, MASS-005, MASS-007, MASS-011, MASS-012, MASS-013, MASS-014, NUM-001, NUM-003, NUM-007, SNAP-001, SNAP-002, SPR-003, SPR-004, TOL-001, TOL-002, TOL-004, TOL-009, TOL-010.
+Existing machine-readable entries (25): BEAM-012, BEAM-015, BOLT-010, FAT-010, FAT-011, MASS-002, MASS-004, MASS-005, MASS-007, MASS-011, MASS-012, MASS-013, MASS-014, NUM-001, NUM-003, NUM-007, SNAP-001, SNAP-002, SPR-003, SPR-004, TOL-001, TOL-002, TOL-004, TOL-009, TOL-010.
 
 ## Geometry, mesh, dimensions and fit checkers
 
@@ -74,6 +74,7 @@ Sorted by the number of inventoried verdict dependencies (descending; ties alpha
 | GEO-012 | 1 |
 | GEAR-013 | 1 (motion_sweep.rs bevel undercut, comment reference) |
 | FAT-004, FAT-006..009 | 1 (metal_strength.rs fatigue, comment reference) |
+| FAT-004, FAT-008..011 | 1 (`metal_strength.rs fatigue_life`, Validation Record formulas) |
 | BOLT-001..009, BOLT-011..012 | 1 (metal_strength.rs bolted joint, comment reference; exact set to read from the code) |
 | NUM-004 | 2 |
 | TOP-003 | 1 |
