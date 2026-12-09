@@ -40,14 +40,22 @@ envelope to the given path. It is intentionally omitted from individual command 
 the MCP server uses it to capture child results without parsing human-readable output.
 
 The result envelope follows the frozen `scad-modeler/schema/result.schema.json` contract.
-`schema_version` is `1.0`; the defined fields and their meanings are stable. Its required
+`schema_version` is `1.3`; the defined fields and their meanings are stable. Its required
 top-level fields are `schema_version`, `command`, `exit_code`, `verdict` and `records`.
-Command-specific fields such as `data` and `requirements` are optional. A minor schema
+Command-specific fields such as `data`, `requirements` and `timings` are optional. A minor schema
 version may add optional fields only. Removing or renaming a field, changing its meaning
 or type, making an optional field required, or tightening what existing valid files accept
 requires a major version. Readers accept unknown optional fields and retain a compatibility
-path for `0.1` receipts. `--result-json` does not change stdout: human-readable output,
-including `CHECK_RESULT` lines, stays unchanged.
+path for `0.1` receipts. Validate results include optional `timings`: `total_s`,
+`render_total_s`, and a `gates` object keyed by each announced gate. Each gate reports `wall_s`
+and whether cached work was reused. `wall_s` is the time since the previous gate was announced, so
+work done ahead of a gate (parallel pre-renders) is counted at the first gate announced after it.
+`render_total_s` and each gate's `render_s` are summed OpenSCAD process seconds (every call through
+the process runner, including the CSG budget export and behavior renders); parallel renders add up,
+so they can exceed wall time.
+These are elapsed wall-clock measurements and never affect a verdict or cache key. Timing data is
+added to the `--result-json` output after the signed receipt is written, so receipts and their
+signatures do not include it. Validate's text output adds one `TIMINGS:` summary line.
 
 ## CLI semver policy
 

@@ -23,6 +23,7 @@ use std::{
         Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
+    time::Instant,
 };
 
 static USER_VALIDATE_DEFINES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
@@ -99,6 +100,24 @@ struct Validation<'a> {
     announced: Vec<(String, Status, Vec<Value>)>,
     openscad_version: Option<String>,
     assembly_sequence_seconds: usize,
+    run_started: Instant,
+    gate_started: Instant,
+    /// `process::openscad_process_nanos()` at run start and at the current gate's start.
+    render_nanos_at_run_start: u64,
+    render_nanos_at_gate_start: u64,
+    gate_timings: BTreeMap<String, GateTiming>,
+    reused_at_gate_start: usize,
+}
+
+fn nanos_to_s(nanos: u64) -> f64 {
+    std::time::Duration::from_nanos(nanos).as_secs_f64()
+}
+
+#[derive(Clone, Copy, Default)]
+struct GateTiming {
+    wall_s: f64,
+    render_s: f64,
+    reused: bool,
 }
 
 /// Positioned meshes this validate run rendered from assembly.scad (one file name per line).
@@ -150,6 +169,16 @@ impl Validation<'_> {
     }
 
     fn announce(&mut self, check: &str, status: Status, detail: &str) {
+        let wall_s = self.gate_started.elapsed().as_secs_f64();
+        let reused = self.render_reused + self.checker_reused > self.reused_at_gate_start;
+        let render_nanos = crate::process::openscad_process_nanos();
+        let timing = self.gate_timings.entry(check.to_owned()).or_default();
+        timing.wall_s += wall_s;
+        timing.render_s += nanos_to_s(render_nanos - self.render_nanos_at_gate_start);
+        timing.reused |= reused;
+        self.render_nanos_at_gate_start = render_nanos;
+        self.reused_at_gate_start = self.render_reused + self.checker_reused;
+        self.gate_started = Instant::now();
         let (claimed, rest) = std::mem::take(&mut self.pending_records)
             .into_iter()
             .partition(|record| record["check"] == check);
@@ -1245,6 +1274,20 @@ impl Validation<'_> {
             }
         }
         self.attach_records(rendered_artifacts.as_ref());
+        let total_s = self.run_started.elapsed().as_secs_f64();
+        let render_total_s =
+            nanos_to_s(crate::process::openscad_process_nanos() - self.render_nanos_at_run_start);
+        let gates = self.gate_timings.iter().map(|(name, timing)| {
+            (name.clone(), json!({"wall_s": timing.wall_s, "render_s": timing.render_s, "reused": timing.reused}))
+        }).collect::<Map<String, Value>>();
+        let slowest = self
+            .gate_timings
+            .iter()
+            .max_by(|a, b| a.1.wall_s.total_cmp(&b.1.wall_s));
+        if let Some(json) = self.output.json.as_mut() {
+            json["timings"] =
+                json!({"total_s": total_s, "render_total_s": render_total_s, "gates": gates});
+        }
         // A conservative per-check dependency set: every announced check is tied to all
         // project sources/declarations and rendered meshes observed by this validate run.
         // This intentionally over-approximates dependencies so the plan cannot miss changes.
@@ -1330,6 +1373,12 @@ impl Validation<'_> {
         self.output.lines.push(format!(
             "checks: {} of {} per-part verdicts reused from cache (SCAD_NO_CACHE=1 reruns all)",
             self.checker_reused, self.checker_total
+        ));
+        let (slow_name, slow_s) = slowest.map_or(("none", 0.0), |(name, timing)| {
+            (name.as_str(), timing.wall_s)
+        });
+        self.output.lines.push(format!(
+            "TIMINGS: total {total_s:.3} s, OpenSCAD processes {render_total_s:.3} s, slowest {slow_name} {slow_s:.3} s"
         ));
         self.output
             .lines
@@ -3016,6 +3065,8 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         outcome.json = Some(json!({"records": records}));
         return outcome;
     }
+    let validation_started = Instant::now();
+    let render_nanos_at_run_start = crate::process::openscad_process_nanos();
     let openscad = crate::process::openscad().into_os_string();
     let mut gate = env_gate::run(&project, Some(openscad.clone()), env_gate::Mode::Check);
     if gate.verdict != Verdict::Pass {
@@ -3049,6 +3100,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
             )]);
         }
     };
+    let environment_wall_s = validation_started.elapsed().as_secs_f64();
     let build = build_directory(&project);
     let _lock = match lock_build(&build) {
         Ok(lock) => lock,
@@ -3099,6 +3151,18 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         checker_reused: 0,
         pending_records: Vec::new(),
         assembly_sequence_seconds: budget.assembly_sequence_seconds,
+        run_started: validation_started,
+        gate_started: Instant::now(),
+        render_nanos_at_run_start,
+        render_nanos_at_gate_start: crate::process::openscad_process_nanos(),
+        gate_timings: BTreeMap::from([(
+            "env".into(),
+            GateTiming {
+                wall_s: environment_wall_s,
+                ..GateTiming::default()
+            },
+        )]),
+        reused_at_gate_start: 0,
         // env_gate printed its own CHECK_RESULT env=PASS line before this run started.
         announced: vec![("env".into(), Status::Pass, Vec::new())],
         openscad_version,
