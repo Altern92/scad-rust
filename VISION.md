@@ -124,17 +124,25 @@ INCONCLUSIVE, never as PASS.
 - **Service access** — maintenance items declared in the plan (filter, battery, fastener) must have a tool path
   that the assembly-insertion check can sweep; extends `check-service-envelope`.
 
-## v1.8 – v1.9 — directions
+## v1.8 – v2.0 — planned (scope set 2026-12-09)
 
-- Wear over life (sliding contact, PV limits for plastic bearings) once a cited data source exists.
-- Comparison against measured parts beyond single values (point clouds) — joins v2.0 metrology import.
+The release-by-release plan with acceptance criteria and the v2.0 release criteria is `docs/roadmap-v2.md`
+(evidence: `docs/research/2026-12-v18-v20-research.md`). In short:
 
-## v2.0 and later
+- **v1.8 — speed, trust, wear, scan groundwork:** per-check timings; verdict cache for the expensive mesh checks
+  (warm validate is as slow as cold today, 12.5 s on `gear_reduction`); H4 false-PASS mutants finished; a narrow wear
+  check (PV against a cited limit, Archard depth only inside the tested PV window; FDM materials INCONCLUSIVE);
+  point-cloud ingest; least-squares fits checked against the NIST reference sets.
+- **v1.9 — registration, deviation, requirements:** point-to-plane ICP with degeneracy diagnostics; signed deviation
+  maps; an ISO 14253-1 style decision rule (frozen only after reading the standard); a requirements file with
+  coverage; a seeded sampler for `variants`; the P65 Feature type.
+- **v2.0 — the loop closes:** cheap-before-expensive cascade, `approve` with an auditable `approved.json` and
+  `--verify`, a loop benchmark in CI, minimum-zone flatness, the NIST AMMT X4 scan end to end.
 
-- Integrated design-and-verify loop: requirements → generated variants → full verification → approved design.
+## Later, under conditions
+
 - GPU compute backend (`scad-compute` with `-cpu` reference, `-wgpu`, `-cuda`), distributed validation — only by the
   GPU rule above and after measuring that a single machine is the bottleneck.
-- Metrology import (measured part vs model).
 - Published crates (`scad-decl`, `mesh-invariants`, `scad-gates`; contribute to `mesh-repair` upstream) once the API is
   stable and a registry check shows the niche is still empty.
 - Viewer as a product (licence, platforms, price) once it has real users and code ownership is clear.
