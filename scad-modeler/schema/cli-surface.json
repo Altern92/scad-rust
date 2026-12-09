@@ -463,6 +463,19 @@
         "usage": 4
       }
     },
+    "check-wear": {
+      "flags": {
+        "project-dir": true,
+        "wear": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 5,
+        "usage": 4
+      }
+    },
     "check-collisions": {
       "flags": {
         "min-clearance": true,

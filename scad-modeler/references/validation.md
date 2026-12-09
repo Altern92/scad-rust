@@ -1003,3 +1003,14 @@ that may inform project-specific requirements. Treat their dimensions as optiona
 enter a project-specific `min_clearance_mm`; this checker has no standards-based default. The
 research notes identify those figures but do not include their numeric dimensions, so values are
 not reproduced here.
+
+# Wear (PV and Archard)
+
+`scad-check check-wear` evaluates only the cited conditions in `materials/wear.toml` against a project's
+`wear.json`. A PV limit is a thermal operating limit; it does not predict wear life. The current model does not
+include run-in, transient temperature, changing contact geometry, debris, misalignment, or changing lubrication.
+For RTP wear-factor rows, K is valid only inside that material and counterface's tested PV window; the checker
+never extrapolates beyond it. RTP's stored convention is `per_force` (K in mm³/(N·m)); suppliers may instead report
+K per unit pressure, which is not interchangeable. The result is an ESTIMATED Archard depth based on the declared
+load, projected area, speed, and life, not a measured part-life guarantee. FDM/printed materials without a matching
+cited row, unknown counterfaces, unsupported lubrication, and unsupported temperatures remain INCONCLUSIVE.

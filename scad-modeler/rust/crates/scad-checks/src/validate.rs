@@ -980,6 +980,7 @@ impl Validation<'_> {
             check_stackup::run(project, &project.join("stackup.json")),
             Status::Inconclusive,
         );
+        self.declared("wear", "wear.json", |file| crate::wear::run(project, file));
         self.check(
             "metal",
             metal_strength::run(project, &project.join("metal_loads.json")),
