@@ -243,6 +243,226 @@ fn fatigue(c: &Value) -> Result<Checked, String> {
         rule: (!given).then(|| "Se' = 0.5 Sut (Sut <= 1400 MPa), else 700 MPa".to_owned()),
     })
 }
+
+#[allow(clippy::float_cmp)]
+fn fatigue_life(c: &Value) -> Result<Checked, String> {
+    let n = nm(c);
+    let mat = sv(c, "material", "None");
+    if mat != "steel" && mat != "aluminium" {
+        return Err(format!("case {n}: material '{mat}' (steel or aluminium)"));
+    }
+    let sut = num(c, "Sut_mpa", true)?;
+    let sy = num(c, "Sy_mpa", true)?;
+    let se = if c.get("Se_mpa").is_some() {
+        num(c, "Se_mpa", true)?
+    } else {
+        if mat == "aluminium" {
+            return Err(format!(
+                "case {n}: aluminium requires Se_mpa and an explicit S-N curve"
+            ));
+        }
+        let surface = sv(c, "surface", "None");
+        let (a, b) = SURFACE.iter().find(|(s, _, _)| *s == surface).map(|(_, a, b)| (*a, *b))
+            .ok_or_else(|| format!("case {n}: surface '{surface}' (one of ground, machined, cold-drawn, hot-rolled, as-forged)"))?;
+        let loading = sv(c, "loading", "None");
+        let kc = match loading {
+            "bending" => 1.,
+            "axial" => 0.85,
+            "torsion" => 0.59,
+            _ => {
+                return Err(format!(
+                    "case {n}: loading '{loading}' (one of bending, axial, torsion)"
+                ));
+            }
+        };
+        let ka = a * sut.powf(b);
+        let kb = if loading == "axial" {
+            1.
+        } else {
+            let d = num(c, "d_mm", true)?;
+            if !(2.79..=254.).contains(&d) {
+                return Err(format!(
+                    "case {n}: d_mm {} outside the size-factor range 2.79..254 mm",
+                    g(d)
+                ));
+            }
+            if d <= 51. {
+                1.24 * d.powf(-0.107)
+            } else {
+                1.51 * d.powf(-0.157)
+            }
+        };
+        let kd = positive(opt(c, "kd", 1.)?, "kd").map_err(|e| format!("case {n}: {e}"))?;
+        let rel = optional(c.get("reliability"), "reliability")
+            .map_err(|e| format!("case {n}: {e}"))?
+            .ok_or_else(|| {
+                format!("case {n}: reliability missing (one of 50, 90, 95, 99, 99.9, 99.99)")
+            })?;
+        let ke = KE
+            .iter()
+            .find(|(r, _)| *r == rel)
+            .map(|(_, v)| *v)
+            .ok_or_else(|| {
+                format!(
+                    "case {n}: reliability {} (one of 50, 90, 95, 99, 99.9, 99.99)",
+                    g(rel)
+                )
+            })?;
+        ka * kb * kc * kd * ke * (if sut <= 1400. { sut * 0.5 } else { 700. })
+    };
+    let curve_a = c.get("sn_a_mpa").is_some();
+    let curve_b = c.get("sn_b").is_some();
+    if curve_a != curve_b {
+        return Err(format!(
+            "case {n}: sn_a_mpa and sn_b must be supplied together"
+        ));
+    }
+    if mat == "aluminium" && !curve_a {
+        return Err(format!("case {n}: aluminium requires sn_a_mpa and sn_b"));
+    }
+    let (a, b) = if curve_a {
+        let a = num(c, "sn_a_mpa", true)?;
+        let b = finite(
+            c.get("sn_b")
+                .ok_or_else(|| format!("case {n}: missing sn_b"))?,
+            "sn_b",
+        )
+        .map_err(|e| format!("case {n}: {e}"))?;
+        if b >= 0. {
+            return Err(format!("case {n}: sn_b must be negative"));
+        }
+        (a, b)
+    } else {
+        let f = match optional(c.get("f"), "f").map_err(|e| format!("case {n}: {e}"))? {
+            Some(f) => positive(f, "f").map_err(|e| format!("case {n}: {e}"))?,
+            None if sut <= 490. => 0.9,
+            None => {
+                return Err(format!(
+                    "case {n}: missing f (required when Sut_mpa > 490 MPa)"
+                ));
+            }
+        };
+        let fs = f * sut;
+        if fs <= se {
+            return Err(format!(
+                "case {n}: f*Sut_mpa must exceed Se_mpa to derive the S-N curve"
+            ));
+        }
+        (fs.powi(2) / se, -(1. / 3.) * (fs / se).log10())
+    };
+    let k = kf(c, "kt", "q")?;
+    let repetitions = num(c, "required_repetitions", true)?;
+    let life_factor = num(c, "life_factor", true)?;
+    if life_factor < 1. {
+        return Err(format!("case {n}: life_factor must be >= 1"));
+    }
+    let blocks = c
+        .get("blocks")
+        .and_then(Value::as_array)
+        .filter(|x| !x.is_empty())
+        .ok_or_else(|| format!("case {n}: blocks must be a non-empty array"))?;
+    let mut d_rep = 0.;
+    let mut worst = (0., 0usize);
+    let mut failures = Vec::new();
+    for (i, block) in blocks.iter().enumerate() {
+        let ba = positive(
+            finite(
+                block
+                    .get("sigma_a_mpa")
+                    .ok_or_else(|| format!("case {n}: block {} missing sigma_a_mpa", i + 1))?,
+                "sigma_a_mpa",
+            )
+            .map_err(|e| format!("case {n}: {e}"))?,
+            "sigma_a_mpa",
+        )
+        .map_err(|e| format!("case {n}: {e}"))?;
+        let bm = finite(
+            block
+                .get("sigma_m_mpa")
+                .ok_or_else(|| format!("case {n}: block {} missing sigma_m_mpa", i + 1))?,
+            "sigma_m_mpa",
+        )
+        .map_err(|e| format!("case {n}: {e}"))?;
+        let cycles = positive(
+            finite(
+                block
+                    .get("cycles")
+                    .ok_or_else(|| format!("case {n}: block {} missing cycles", i + 1))?,
+                "cycles",
+            )
+            .map_err(|e| format!("case {n}: {e}"))?,
+            "cycles",
+        )
+        .map_err(|e| format!("case {n}: {e}"))?;
+        if k * bm >= sut {
+            failures.push(format!(
+                "block {} Kf*sigma_m >= Sut -- Hint: reduce mean stress or use a stronger material",
+                i + 1
+            ));
+        }
+        if k * ba + k * bm >= sy {
+            failures.push(format!("block {} first-cycle yield (Kf*sigma_a + Kf*sigma_m >= Sy) -- Hint: reduce stress or use a stronger material", i + 1));
+        }
+        let sa = if bm > 0. {
+            k * ba / (1. - k * bm / sut)
+        } else {
+            k * ba
+        };
+        let life = if mat == "steel" && sa <= se {
+            f64::INFINITY
+        } else {
+            (sa / a).powf(1. / b)
+        };
+        let damage = if life.is_infinite() {
+            0.
+        } else {
+            cycles / life
+        };
+        d_rep += damage;
+        let ratio = damage;
+        if ratio > worst.0 {
+            worst = (ratio, i + 1);
+        }
+        if life < 1000. {
+            failures.push(format!("block {} N {} < 1000 (outside the high-cycle S-N range; use a strain-life method) -- Hint: use a strain-life method or lower the stress", i + 1, g(life)));
+        }
+    }
+    let damage = d_rep * repetitions;
+    if damage > 1. / life_factor {
+        failures.push(format!("Miner damage D {} > allowable {} -- Hint: reduce stresses/cycles or increase fatigue strength", g(damage), g(1. / life_factor)));
+    }
+    let life_reps = if d_rep == 0. {
+        f64::INFINITY
+    } else {
+        1. / d_rep
+    };
+    let worst_text = if worst.1 == 0 {
+        "none".to_owned()
+    } else {
+        format!("block {} (n/N {})", worst.1, g(worst.0))
+    };
+    let head = format!(
+        "fatigue_life {n}: D {}, life_repetitions {}, worst {worst_text}; Se {} MPa, Kf {}, a {}, b {}",
+        precision_g(damage, 3),
+        precision_g(life_reps, 3),
+        g(se),
+        g(k),
+        g(a),
+        g(b)
+    );
+    Ok(Checked {
+        head,
+        out: failures,
+        measured: Measured {
+            value: damage,
+            unit: "1".into(),
+            uncertainty: None,
+            limit: 1. / life_factor,
+            sense: Sense::AtMost,
+        },
+        rule: None,
+    })
+}
 fn bolted(c: &Value) -> Result<Checked, String> {
     let n = nm(c);
     let d = num(c, "d_mm", true)?;
@@ -490,6 +710,9 @@ fn case_record(typ: &str, case: &Value, checked: &Checked, loads: &Source) -> Re
         EvidenceClass::Estimated,
     );
     let model = match typ {
+        "fatigue_life" => {
+            "Shigley 10th ed. fatigue life: Marin endurance limit, Goodman mean-stress correction, Basquin S-N curve (Eqs. 6-13, 6-14, 6-16) and Palmgren-Miner duty-cycle damage (Eq. 6-59; docs/formulas.md FAT-004, FAT-008..011)"
+        }
         "fatigue" => {
             "Shigley fatigue model: Marin factors, Kf, Goodman / Gerber / ASME-elliptic and first-cycle yield (docs/formulas.md FAT-004, FAT-006..009)"
         }
@@ -502,6 +725,13 @@ fn case_record(typ: &str, case: &Value, checked: &Checked, loads: &Source) -> Re
     };
     record.assumptions = vec![model.into(), "nominal temperature".into()];
     record.formulas = match typ {
+        "fatigue_life" => vec![
+            formula::FAT_004,
+            formula::FAT_008,
+            formula::FAT_009,
+            formula::FAT_010,
+            formula::FAT_011,
+        ],
         "fatigue" => vec![
             formula::FAT_004,
             formula::FAT_006,
@@ -523,10 +753,15 @@ fn case_record(typ: &str, case: &Value, checked: &Checked, loads: &Source) -> Re
             formula::WELD_004,
         ],
     };
-    if typ == "fatigue" {
+    if typ == "fatigue" || (typ == "fatigue_life" && case.get("Se_mpa").is_none()) {
         record
             .assumptions
             .push("Marin factors ka, kb, kc, ke from built-in tables, not datasheet values".into());
+    }
+    if typ == "fatigue_life" && case.get("Se_mpa").is_some() {
+        record
+            .assumptions
+            .push("Se given; Marin corrections skipped".into());
     }
     record.measured = Some(checked.measured.clone());
     record.derived_from.solver = Some("analytic".into());
@@ -580,15 +815,17 @@ pub fn run(project: &Path, loads: &Path) -> Outcome {
     let mut lines = vec![];
     let mut records = vec![];
     let mut fails = 0;
+    let mut inconclusive = false;
     for c in &cases {
         let typ = sv(c, "type", "None");
         let r = match typ {
             "fatigue" => fatigue(c),
+            "fatigue_life" => fatigue_life(c),
             "bolted_joint" => bolted(c),
             "weld" => weld(c),
             _ => {
                 return usage(format!(
-                    "case {}: type '{typ}' (fatigue, bolted_joint or weld)",
+                    "case {}: type '{typ}' (fatigue, fatigue_life, bolted_joint or weld)",
                     c.get("name").and_then(Value::as_str).unwrap_or("?")
                 ));
             }
@@ -598,7 +835,15 @@ pub fn run(project: &Path, loads: &Path) -> Outcome {
             Err(e) => return usage(e),
         };
         // Analytic records carry no geometry, so to_value cannot fail on a missing hash.
-        records.extend(case_record(typ, c, &checked, &loads_source).to_value().ok());
+        let mut record_values = Vec::new();
+        if let Err(message) = scad_core::record::push(
+            &case_record(typ, c, &checked, &loads_source),
+            &mut record_values,
+        ) {
+            inconclusive = true;
+            lines.push(message);
+        }
+        records.extend(record_values);
         let Checked { head, out, .. } = checked;
         let fail = !out.is_empty();
         if fail {
@@ -617,6 +862,8 @@ pub fn run(project: &Path, loads: &Path) -> Outcome {
         ..Outcome::new(
             if fails > 0 {
                 Verdict::Fail
+            } else if inconclusive {
+                Verdict::Inconclusive("missing-validation-record".into())
             } else {
                 Verdict::Pass
             },
@@ -629,6 +876,98 @@ pub fn run(project: &Path, loads: &Path) -> Outcome {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn life_case(repetitions: f64, factor: f64) -> Value {
+        json!({"name":"duty","type":"fatigue_life","material":"steel","Se_mpa":250,"Sut_mpa":600,"Sy_mpa":500,"f":0.9,"kt":1,"blocks":[{"sigma_a_mpa":300,"sigma_m_mpa":0,"cycles":1000},{"sigma_a_mpa":200,"sigma_m_mpa":150,"cycles":5000}],"required_repetitions":repetitions,"life_factor":factor})
+    }
+
+    #[test]
+    fn formula_fat_010_reference() {
+        let c = life_case(50., 1.);
+        let r = fatigue_life(&c).unwrap();
+        assert!(r.out.is_empty());
+        assert!((r.measured.value - 0.7026).abs() < 0.002);
+        assert!(r.head.contains("life_repetitions 71.2"));
+        assert!(r.head.contains("a 1166.4"));
+    }
+
+    #[test]
+    fn formula_fat_011_reference() {
+        let r = fatigue_life(&life_case(50., 1.)).unwrap();
+        assert_eq!(r.measured.unit, "1");
+        assert_eq!(r.measured.sense, Sense::AtMost);
+        assert!((r.measured.limit - 1.).abs() < f64::EPSILON);
+        let outcome = run_cases(&json!([life_case(50., 1.)]));
+        assert_eq!(outcome.verdict, Verdict::Pass);
+        assert!(outcome.lines[0].contains("D 0.703"));
+        let record = &outcome.json.unwrap()["records"][0];
+        assert_eq!(record["evidence_class"], "ESTIMATED");
+        assert!((record["measured"]["value"].as_f64().unwrap() - 0.7026).abs() < 0.001);
+        assert_eq!(
+            record["formulas"],
+            json!(["FAT-004", "FAT-008", "FAT-009", "FAT-010", "FAT-011"])
+        );
+    }
+
+    #[test]
+    fn formula_fat_010_negative() {
+        let r = fatigue_life(&life_case(80., 1.)).unwrap();
+        assert!(!r.out.is_empty());
+        assert!(r.out.iter().any(|x| x.contains("Miner damage D")));
+        let r = fatigue_life(&life_case(50., 1.5)).unwrap();
+        assert!(r.out.iter().any(|x| x.contains("allowable 0.666667")));
+    }
+
+    #[test]
+    fn formula_fat_011_negative() {
+        let mut pass = life_case(50., 1.);
+        let mut fail = pass.clone();
+        fail["blocks"][0]["cycles"] = json!(3000);
+        assert!(fatigue_life(&pass).unwrap().out.is_empty());
+        let failed = fatigue_life(&fail).unwrap();
+        assert!(failed.measured.value > 1.0);
+        assert!(!failed.out.is_empty());
+        pass["blocks"][0]["cycles"] = json!(1000);
+    }
+
+    #[test]
+    fn fatigue_life_rejects_missing_curve_inputs_and_invalid_material_rules() {
+        let mut c = life_case(50., 1.);
+        c["Sut_mpa"] = json!(900);
+        if let Some(fields) = c.as_object_mut() {
+            fields.remove("f");
+        }
+        assert!(matches!(fatigue_life(&c), Err(e) if e.contains("f")));
+        c["material"] = json!("aluminium");
+        assert!(matches!(fatigue_life(&c), Err(e) if e.contains("sn_a_mpa and sn_b")));
+        c["sn_a_mpa"] = json!(1200);
+        assert!(matches!(fatigue_life(&c), Err(e) if e.contains("sn_a_mpa and sn_b")));
+    }
+
+    #[test]
+    fn fatigue_life_infinite_life_and_failures_are_reported() {
+        let mut c = life_case(50., 1.);
+        c["blocks"] = json!([{"sigma_a_mpa":200,"sigma_m_mpa":0,"cycles":1000}]);
+        let r = fatigue_life(&c).unwrap();
+        assert!(r.out.is_empty());
+        assert!(r.head.contains("life_repetitions inf"));
+        c["blocks"] = json!([{"sigma_a_mpa":550,"sigma_m_mpa":0,"cycles":1000}]);
+        assert!(
+            fatigue_life(&c)
+                .unwrap()
+                .out
+                .iter()
+                .any(|x| x.contains("strain-life method"))
+        );
+        c["blocks"] = json!([{"sigma_a_mpa":100,"sigma_m_mpa":600,"cycles":1000}]);
+        assert!(
+            fatigue_life(&c)
+                .unwrap()
+                .out
+                .iter()
+                .any(|x| x.contains("Kf*sigma_m >= Sut"))
+        );
+    }
 
     #[test]
     fn fatigue_report_uses_oracle_precision_and_formulas() {
@@ -732,6 +1071,23 @@ mod tests {
             "metal_loads.json (case values)"
         );
         assert_eq!(records[2]["verdict"], "PASS");
+    }
+
+    #[test]
+    fn failed_record_survives_missing_source_hash() {
+        let case = serde_json::from_str::<Value>(WELD_FAIL).unwrap_or_default();
+        let loads = Source {
+            name: "metal_loads.json".into(),
+            sha256: None,
+        };
+        let checked = weld_case(&case);
+        let record = case_record("weld", &case, &checked, &loads);
+        assert_eq!(record.verdict, Judged::Fail);
+        let mut values = Vec::new();
+        assert_eq!(scad_core::record::push(&record, &mut values), Ok(()));
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0]["verdict"], "FAIL");
+        assert_eq!(record.verdict, Judged::Fail);
     }
 
     #[test]

@@ -1,0 +1,10 @@
+id = "FAT-011"
+equation = "D = required_repetitions * sum_i(n_i/N_i); life_repetitions = 1/sum_i(n_i/N_i)"
+source = "Shigley's Mechanical Engineering Design, 10th ed., Eq. 6-59 (as specified for the fatigue_life model)."
+source_status = "secondary"
+assumptions = ["Palmgren-Miner linear damage rule", "load sequence and material-history effects are ignored", "infinite-life blocks below Se contribute zero damage for steel"]
+validity = "high-cycle duty cycle; nominal failure at D > 1/life_factor"
+units = "n_i and N_i in cycles; D dimensionless"
+code = "scad-checks metal_strength::fatigue_life"
+reference_test = "formula_fat_011_reference"
+negative_test = "formula_fat_011_negative"
