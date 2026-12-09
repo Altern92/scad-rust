@@ -105,15 +105,11 @@ fn validate_define_is_forwarded_to_every_render_and_bad_values_are_usage_errors(
         .output()
         .unwrap();
     let args = fs::read_to_string(&log).unwrap();
+    let renders: Vec<&str> = args.lines().filter(|line| line.contains("-o ")).collect();
+    assert!(!renders.is_empty(), "{args}");
+    // Every render, not just one, must carry the define.
     assert!(
-        args.lines().filter(|line| line.contains("-o ")).count() >= 1,
-        "{args}"
-    );
-    assert!(
-        args.lines()
-            .filter(|line| line.contains("-D wall=1.2"))
-            .count()
-            >= 1,
+        renders.iter().all(|line| line.contains("-D wall=1.2")),
         "{args}"
     );
     let invalid = project

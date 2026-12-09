@@ -11,12 +11,8 @@ pub(crate) struct Variants {
     project: PathBuf,
     #[arg(long)]
     grid: PathBuf,
-    #[arg(long, default_value_t = 1)]
-    jobs: usize,
     #[arg(long)]
     out: Option<PathBuf>,
-    #[arg(long)]
-    no_short_circuit: bool,
 }
 
 fn grid_values(value: &Value) -> Result<Vec<BTreeMap<String, Value>>, String> {
@@ -65,9 +61,10 @@ fn grid_values(value: &Value) -> Result<Vec<BTreeMap<String, Value>>, String> {
 
 fn bucket(verdict: &scad_core::Verdict) -> &'static str {
     match verdict {
+        scad_core::Verdict::Pass => "PASS",
         scad_core::Verdict::Fail => "REJECTED",
-        scad_core::Verdict::Inconclusive(_) | scad_core::Verdict::Degraded(_) => "PROVISIONAL",
-        _ => "PASS",
+        // Not applicable, degraded, inconclusive: nothing proved the gate passes.
+        _ => "PROVISIONAL",
     }
 }
 
@@ -90,9 +87,6 @@ fn first_blocking(lines: &[String]) -> Option<String> {
 
 impl Variants {
     pub(crate) fn run(self) -> CliOutput {
-        if self.jobs == 0 {
-            return usage("--jobs must be at least 1");
-        }
         let grid: Value = match fs::read(&self.grid)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -189,7 +183,6 @@ impl Variants {
         for (check, count) in &rejection_counts {
             stdout.push_str(&format!("REJECTIONS {check}={count}\n"));
         }
-        let _ = self.no_short_circuit;
         CliOutput {
             stdout,
             exit_code: if pass > 0 { 0 } else { 3 },
@@ -228,6 +221,11 @@ mod tests {
     #[test]
     fn fail_takes_precedence_over_missing_or_inconclusive_data() {
         assert_eq!(bucket(&scad_core::Verdict::Fail), "REJECTED");
+        assert_eq!(bucket(&scad_core::Verdict::Pass), "PASS");
+        assert_eq!(
+            bucket(&scad_core::Verdict::NotApplicable("no parts".into())),
+            "PROVISIONAL"
+        );
         assert_eq!(
             bucket(&scad_core::Verdict::Inconclusive(
                 "required record absent".into()
