@@ -1424,7 +1424,7 @@ K_f=1+q(K_t-1)
 \sigma_a=\sigma'_f(2N_f)^b
 ```
 
-For `fatigue_life`, Shigley's S-N form is `S_f = a N^b`, with `a = (f S_ut)^2/S_e` and `b = -(1/3) log10(f S_ut/S_e)` (10th ed. Eqs. 6-13, 6-14, 6-16). This is the docs' `sigma'_f (2N)^b` form with `a = sigma'_f 2^b`.
+For `fatigue_life`, Shigley's S-N form is `S_f = a N^b`, with `a = (f S_ut)^2/S_e` and `b = -(1/3) log10(f S_ut/S_e)` (10th ed. Eqs. 6-13 to 6-16). This is the docs' `sigma'_f (2N)^b` form with `a = sigma'_f 2^b`.
 
 ### FAT-011. Palmgren–Miner cumulative damage
 
@@ -1432,7 +1432,7 @@ For `fatigue_life`, Shigley's S-N form is `S_f = a N^b`, with `a = (f S_ut)^2/S_
 D=\sum_i\frac{n_i}{N_i}
 ```
 
-For repeated duty cycles, `D = required_repetitions * sum_i(n_i/N_i)` and `life_repetitions = 1/sum_i(n_i/N_i)` (Shigley's 10th ed. Eq. 6-59).
+For repeated duty cycles, `D = required_repetitions * sum_i(n_i/N_i)` and `life_repetitions = 1/sum_i(n_i/N_i)`.
 
 Nominal failure criterion:
 

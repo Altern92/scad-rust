@@ -25,4 +25,4 @@ Use a `fatigue_life` case to calculate Basquin S-N life for each stress block an
 
 `Se_mpa` may be supplied directly, or derived from the same material, Sut, surface, loading, diameter, reliability and Marin-factor inputs as a `fatigue` case. A derived steel S-N curve uses `f`, defaulting to 0.9 only when `Sut_mpa <= 490`; otherwise supply `f`. An explicit `sn_a_mpa` and `sn_b` pair overrides the derived curve. Aluminium requires that explicit pair and has no endurance limit in this model.
 
-The model uses Shigley's 10th edition Eqs. 6-13, 6-14 and 6-16 for the Basquin curve and Eq. 6-59 for cumulative damage. The Miner rule ignores load-sequence effects. This is a high-cycle S-N model; any block with predicted life below 1000 cycles fails with a strain-life recommendation.
+The model uses Shigley's 10th edition Eqs. 6-13 to 6-16 for the Basquin curve and the Palmgren-Miner rule for cumulative damage. The Miner rule ignores load-sequence effects. This is a high-cycle S-N model; any block with predicted life below 1000 cycles fails with a strain-life recommendation.

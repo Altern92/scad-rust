@@ -257,58 +257,58 @@ fn fatigue_life(c: &Value) -> Result<Checked, String> {
         num(c, "Se_mpa", true)?
     } else {
         if mat == "aluminium" {
-            return Err(format!(
-                "case {n}: aluminium requires Se_mpa and an explicit S-N curve"
-            ));
-        }
-        let surface = sv(c, "surface", "None");
-        let (a, b) = SURFACE.iter().find(|(s, _, _)| *s == surface).map(|(_, a, b)| (*a, *b))
-            .ok_or_else(|| format!("case {n}: surface '{surface}' (one of ground, machined, cold-drawn, hot-rolled, as-forged)"))?;
-        let loading = sv(c, "loading", "None");
-        let kc = match loading {
-            "bending" => 1.,
-            "axial" => 0.85,
-            "torsion" => 0.59,
-            _ => {
-                return Err(format!(
-                    "case {n}: loading '{loading}' (one of bending, axial, torsion)"
-                ));
-            }
-        };
-        let ka = a * sut.powf(b);
-        let kb = if loading == "axial" {
-            1.
+            // Aluminium has no endurance limit: only the explicit S-N curve is used, Se is never read.
+            f64::NAN
         } else {
-            let d = num(c, "d_mm", true)?;
-            if !(2.79..=254.).contains(&d) {
-                return Err(format!(
-                    "case {n}: d_mm {} outside the size-factor range 2.79..254 mm",
-                    g(d)
-                ));
-            }
-            if d <= 51. {
-                1.24 * d.powf(-0.107)
+            let surface = sv(c, "surface", "None");
+            let (a, b) = SURFACE.iter().find(|(s, _, _)| *s == surface).map(|(_, a, b)| (*a, *b))
+            .ok_or_else(|| format!("case {n}: surface '{surface}' (one of ground, machined, cold-drawn, hot-rolled, as-forged)"))?;
+            let loading = sv(c, "loading", "None");
+            let kc = match loading {
+                "bending" => 1.,
+                "axial" => 0.85,
+                "torsion" => 0.59,
+                _ => {
+                    return Err(format!(
+                        "case {n}: loading '{loading}' (one of bending, axial, torsion)"
+                    ));
+                }
+            };
+            let ka = a * sut.powf(b);
+            let kb = if loading == "axial" {
+                1.
             } else {
-                1.51 * d.powf(-0.157)
-            }
-        };
-        let kd = positive(opt(c, "kd", 1.)?, "kd").map_err(|e| format!("case {n}: {e}"))?;
-        let rel = optional(c.get("reliability"), "reliability")
-            .map_err(|e| format!("case {n}: {e}"))?
-            .ok_or_else(|| {
-                format!("case {n}: reliability missing (one of 50, 90, 95, 99, 99.9, 99.99)")
-            })?;
-        let ke = KE
-            .iter()
-            .find(|(r, _)| *r == rel)
-            .map(|(_, v)| *v)
-            .ok_or_else(|| {
-                format!(
-                    "case {n}: reliability {} (one of 50, 90, 95, 99, 99.9, 99.99)",
-                    g(rel)
-                )
-            })?;
-        ka * kb * kc * kd * ke * (if sut <= 1400. { sut * 0.5 } else { 700. })
+                let d = num(c, "d_mm", true)?;
+                if !(2.79..=254.).contains(&d) {
+                    return Err(format!(
+                        "case {n}: d_mm {} outside the size-factor range 2.79..254 mm",
+                        g(d)
+                    ));
+                }
+                if d <= 51. {
+                    1.24 * d.powf(-0.107)
+                } else {
+                    1.51 * d.powf(-0.157)
+                }
+            };
+            let kd = positive(opt(c, "kd", 1.)?, "kd").map_err(|e| format!("case {n}: {e}"))?;
+            let rel = optional(c.get("reliability"), "reliability")
+                .map_err(|e| format!("case {n}: {e}"))?
+                .ok_or_else(|| {
+                    format!("case {n}: reliability missing (one of 50, 90, 95, 99, 99.9, 99.99)")
+                })?;
+            let ke = KE
+                .iter()
+                .find(|(r, _)| *r == rel)
+                .map(|(_, v)| *v)
+                .ok_or_else(|| {
+                    format!(
+                        "case {n}: reliability {} (one of 50, 90, 95, 99, 99.9, 99.99)",
+                        g(rel)
+                    )
+                })?;
+            ka * kb * kc * kd * ke * (if sut <= 1400. { sut * 0.5 } else { 700. })
+        }
     };
     let curve_a = c.get("sn_a_mpa").is_some();
     let curve_b = c.get("sn_b").is_some();
@@ -445,7 +445,11 @@ fn fatigue_life(c: &Value) -> Result<Checked, String> {
         "fatigue_life {n}: D {}, life_repetitions {}, worst {worst_text}; Se {} MPa, Kf {}, a {}, b {}",
         precision_g(damage, 3),
         precision_g(life_reps, 3),
-        g(se),
+        if se.is_nan() {
+            "none".to_owned()
+        } else {
+            g(se)
+        },
         g(k),
         g(a),
         g(b)
@@ -711,7 +715,7 @@ fn case_record(typ: &str, case: &Value, checked: &Checked, loads: &Source) -> Re
     );
     let model = match typ {
         "fatigue_life" => {
-            "Shigley 10th ed. fatigue life: Marin endurance limit, Goodman mean-stress correction, Basquin S-N curve (Eqs. 6-13, 6-14, 6-16) and Palmgren-Miner duty-cycle damage (Eq. 6-59; docs/formulas.md FAT-004, FAT-008..011)"
+            "Shigley 10th ed. fatigue life: Marin endurance limit, Goodman mean-stress correction, Basquin S-N curve (Eqs. 6-13 to 6-16) and Palmgren-Miner duty-cycle damage (docs/formulas.md FAT-004, FAT-008..011)"
         }
         "fatigue" => {
             "Shigley fatigue model: Marin factors, Kf, Goodman / Gerber / ASME-elliptic and first-cycle yield (docs/formulas.md FAT-004, FAT-006..009)"
@@ -942,6 +946,21 @@ mod tests {
         assert!(matches!(fatigue_life(&c), Err(e) if e.contains("sn_a_mpa and sn_b")));
         c["sn_a_mpa"] = json!(1200);
         assert!(matches!(fatigue_life(&c), Err(e) if e.contains("sn_a_mpa and sn_b")));
+    }
+
+    #[test]
+    fn fatigue_life_aluminium_needs_only_the_explicit_curve() {
+        // Aluminium has no endurance limit: Se_mpa must not be required, and no block is free of damage.
+        let mut c = life_case(50., 1.);
+        c["material"] = json!("aluminium");
+        c["sn_a_mpa"] = json!(1166.4);
+        c["sn_b"] = json!(-0.111_484_6);
+        if let Some(fields) = c.as_object_mut() {
+            fields.remove("Se_mpa");
+        }
+        let r = fatigue_life(&c).unwrap();
+        assert!((r.measured.value - 0.7026).abs() < 0.001, "{}", r.head);
+        assert!(r.head.contains("Se none"), "{}", r.head);
     }
 
     #[test]
