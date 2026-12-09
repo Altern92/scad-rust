@@ -8,13 +8,24 @@ tag commit in Full CI, and every new gate has a negative case that fails without
 variants, verifies each against every requirement, and writes an approved design that a third party can re-verify,
 without ever approving on INCONCLUSIVE evidence. Measured parts can be compared against the approved model.
 
+**Already in place (v1.x), the base the loop builds on:** `scad_tests.json` requirements that point at validate
+checks (limits stay in locked declarations, never in the requirement file); `coverage` from the signed `--all`
+receipt (a requirement without a PASS record is UNVERIFIED, exit 2); `approval approve --quote` writing
+`requirements.lock` (spec sha256, geometry sha256, checker version, the human's words); `release-gate --profile`,
+fail-closed on FAIL, INCONCLUSIVE, UNVERIFIED, evidence below `min_evidence` or a missing approval; `variants --grid`.
+What is missing is the link between them: per-variant coverage and gating, a seeded sampler, an artifact that records
+the exploration and can be re-verified, and a benchmark.
+
 ## v2.0 release criteria
 
 Each must hold on the v2.0 tag commit:
 
-- **R1 (coverage):** every requirement maps to at least one check, or the run fails and names it (UNCOVERED).
-- **R2 (no false approval):** an approved design exists only when every requirement is PASS or carries an unexpired
-  waiver. Injected solver crashes, missing tools and INCONCLUSIVE results never yield an approval (negative tests).
+- **R1 (coverage per variant):** `variants` reports the `coverage` verdict of every requirement for every variant;
+  a requirement whose `select` matches no record in a variant is UNVERIFIED for that variant (exists for one model
+  today; v1.9 extends it to the grid).
+- **R2 (no false approval):** a variant is approvable only when `release-gate` would pass for it, or a requirement
+  carries an unexpired waiver. Injected solver crashes, missing tools and INCONCLUSIVE results never yield an
+  approval (negative tests at the variant level).
 - **R3 (reproducible):** `approve --verify approved.json` re-runs from the recorded model hash, parameters, seed and
   tool version and reproduces the same verdicts; a tampered artifact fails.
 - **R4 (benchmark):** at least 5 reference designs, each with at least one seeded violating variant; 100 % of the
@@ -47,8 +58,8 @@ Out of v1.8: ICP, deviation maps, the decision rule (v1.9).
 | 7 | **Point-to-plane ICP with diagnostics** (coarse start: declared datums or multi-start) | Given the nominal mesh sampled and moved by a known 5° / 2 mm offset with 0.02 mm noise, then the recovered transform is within 0.01° / 0.005 mm and the record reports RMS, overlap and the covariance condition number. Given a sphere or plain cylinder, then the degenerate direction is flagged and the verdict is INCONCLUSIVE. |
 | 8 | **Signed deviation map and statistics** | Given a synthetic scan with a +0.10 mm bump on a 10 mm² patch, then P99 ≥ 0.095 mm, the bump points are flagged, uncovered nominal area is reported, and points beyond the match distance count as unmatched, never as deviation. The viewer colours the map. |
 | 9 | **Conformance decision rule** (ISO 14253-1 style guard band from u_c = √(u_scanner² + u_registration² + u_fit²)) | Frozen only after the purchased ISO 14253-1 text is read. Given tolerance ±0.1 and u_c = 0.02, then a value well inside is PASS, one inside the guard band INCONCLUSIVE, one outside FAIL, and the record lists the guard band and every u component. |
-| 10 | **Requirements file** (EARS-lite: id, parent, statement, condition, quantity → check, limit, unit, sense, method, rationale, TBR) and `reqs lint` | Given an entry missing id, limit, sense or method, then lint exits non-zero naming each entry. A TBR entry is accepted but can never be approved. |
-| 11 | **Coverage table** in `validate --reqs` | Given requirements and a model, then every requirement id lists its Validation Record ids; a requirement with no check is UNCOVERED and fails the gate (R1). |
+| 10 | **Requirement traceability fields** in `scad_tests.json` (schema 2, optional): `parent`, `rationale`, `method` (test/analysis/inspection/demonstration), `status: tbr`; limits stay out of the file | Given a schema-1 file, then it still validates unchanged. Given a requirement with `status: tbr`, then `release-gate` never passes and names it. Given `method: inspection`, then a matching record of a non-inspection check does not satisfy it. |
+| 11 | **Per-variant coverage** in `variants` | Given a requirement file and a grid, then each variant's report lists the `coverage` verdict per requirement id and the record ids behind it; a variant is PASS only when `release-gate` (without the human approval step) would pass (R1). |
 | 12 | **Seeded sampler** for `variants` (Latin hypercube, `--seed`, `--budget`) and INCONCLUSIVE never approvable | Given the same seed, then the variant set and verdicts are identical across runs. Given an injected solver crash, then that variant is listed with its reason and never ranked as PASS (R2 negative test). |
 | 13 | **P65 Feature model type** (holes, faces, datums with stable ids) | Needed by item 11 (a requirement must name a feature) and by GD&T position. Given a model with declared holes, then each hole has a stable id across re-renders with unchanged parameters. |
 
@@ -57,7 +68,7 @@ Out of v1.8: ICP, deviation maps, the decision rule (v1.9).
 | # | Item | Acceptance criteria |
 |---|---|---|
 | 14 | **Cascade:** cheap checks (geometry, collisions) before expensive ones (FEA, fatigue, motion sweep) | Given a variant rejected by a cheap check, then no expensive check runs for it, and the log shows why. |
-| 15 | **`approve`** writes `approved.json` (requirement-set hash, model sha256, parameters, tool version, coverage with margins, waivers with id/reason/approver/expiry, exploration log); **`approve --verify`** | R2 and R3. |
+| 15 | **Approve a variant:** `approval approve --variant <n>` extends `requirements.lock` with the variant's parameters, the sampler seed and budget, the exploration summary (PASS/REJECTED/PROVISIONAL counts), coverage with margins and waivers (id, reason, approver, expiry); **`approval verify`** re-runs that variant | R2 and R3. |
 | 16 | **Loop benchmark** in CI | R4. |
 | 17 | **Minimum-zone flatness** | Given synthetic planes with a known peak-to-valley, then the minimum-zone value is at most the least-squares-based value and equals the known value to 1e-6. |
 | 18 | **NIST AMMT X4 end to end** | R5 second half. |
