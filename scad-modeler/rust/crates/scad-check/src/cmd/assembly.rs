@@ -4,7 +4,7 @@ use super::{finite_arg, nonneg_arg, positive_arg};
 use crate::output::CliOutput;
 use scad_checks::{
     assembly_sequence, behavior, check_fits, check_joint_graph, check_relations, check_stackup,
-    collisions, fasteners, motion_sweep,
+    collisions, fasteners, motion_sweep, service_access,
 };
 use scad_core::ExitMap;
 use std::path::PathBuf;
@@ -17,6 +17,37 @@ fn behavior_define(definition: &str) -> Result<(String, String), String> {
         .filter(|(name, value)| !name.is_empty() && !value.is_empty())
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .ok_or_else(|| "expected NAME=VALUE".into())
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct CheckServiceAccess {
+    #[arg(long, default_value = ".")]
+    project_dir: PathBuf,
+    #[arg(long)]
+    positioned: Option<PathBuf>,
+    #[arg(long)]
+    maintenance: Option<PathBuf>,
+    #[arg(long, default_value_t = 0.4)]
+    step_mm: f64,
+    #[arg(long, default_value_t = 0.1)]
+    eps_mm: f64,
+    #[arg(long, default_value_t = 30.0)]
+    time_budget: f64,
+}
+impl CheckServiceAccess {
+    pub(crate) fn run(self) -> CliOutput {
+        CliOutput::from_outcome(
+            service_access::run(
+                &self.project_dir,
+                self.positioned.as_deref(),
+                self.maintenance.as_deref(),
+                self.step_mm,
+                self.eps_mm,
+                self.time_budget,
+            ),
+            service_access::EXIT_MAP,
+        )
+    }
 }
 
 #[derive(Debug, clap::Args)]
