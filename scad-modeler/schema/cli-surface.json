@@ -286,6 +286,21 @@
         "usage": 4
       }
     },
+    "compare": {
+      "flags": {
+        "result": true,
+        "reference": true,
+        "spec": true,
+        "ccx-units": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
     "mcp": {
       "flags": {
         "root": true,
@@ -676,8 +691,19 @@
       "exit_map": null
     },
     "check-gcode": {
-      "flags": {"gcode": true, "profile": true, "profile-file": true, "stl": true, "help": false},
-      "exit_map": {"pass": 0, "fail": 3, "degraded": 2, "usage": 4}
+      "flags": {
+        "gcode": true,
+        "profile": true,
+        "profile-file": true,
+        "stl": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
     },
     "receipt-sign": {
       "flags": {
@@ -883,8 +909,18 @@
       }
     },
     "view": {
-      "flags": {"result": true, "out": true, "root": true, "help": false},
-      "exit_map": {"pass": 0, "fail": 3, "degraded": 2, "usage": 4}
+      "flags": {
+        "result": true,
+        "out": true,
+        "root": true,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": 2,
+        "usage": 4
+      }
     },
     "hook": {
       "flags": {

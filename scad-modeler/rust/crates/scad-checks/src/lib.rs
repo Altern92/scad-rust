@@ -25,6 +25,7 @@ pub mod check_silhouette;
 pub mod check_stackup;
 pub mod check_topology;
 pub mod collisions;
+pub mod compare;
 pub mod dependencies;
 pub mod diff;
 pub mod dimensions;
