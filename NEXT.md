@@ -291,7 +291,7 @@ Validation Record v2, and the coverage matrix shows unverified requirements as u
   10 Bash, 166 s; the earlier "37 commands / 17 min" had no source), then a short
   `SKILL.md` router with a reading budget and a CI test that every command it names exists in `scad-check --help`.
 
-## 6. Carried over (v1.7.0 released 2026-12-09; open items below belong to v1.8, scope in `VISION.md`)
+## 6. Carried over (v1.7.0 released 2026-12-09; open items below belong to v1.8, scope and per-item decisions in `docs/roadmap-v2.md`)
 
 - [ ] `[I]` **Incremental validation step 2: skip unchanged checks** (moved from v1.2, then to v1.4, then to v1.5, then to v1.6, then to v1.7, then to v1.8, 2026-12-09; the render cache part landed in v1.3, #110) — validate computes
   every check eagerly with shared mutable state (21 call sites), so skipping needs a runner refactor. Measured value today
