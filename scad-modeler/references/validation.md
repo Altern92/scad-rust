@@ -1014,3 +1014,5 @@ never extrapolates beyond it. RTP's stored convention is `per_force` (K in mm³/
 K per unit pressure, which is not interchangeable. The result is an ESTIMATED Archard depth based on the declared
 load, projected area, speed, and life, not a measured part-life guarantee. FDM/printed materials without a matching
 cited row, unknown counterfaces, unsupported lubrication, and unsupported temperatures remain INCONCLUSIVE.
+A row whose source states no test temperature (the RTP rows) is taken as tested at 23 °C (ASTM D618 laboratory
+conditions, an assumption), so a hotter declaration is INCONCLUSIVE.

@@ -15,6 +15,10 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     extra: &[("wear-data-insufficient", 5)],
 };
 
+// shortcut: a source that states no test temperature (RTP) is taken as ASTM D618 laboratory 23 C,
+// so a hotter declaration is INCONCLUSIVE; replace with the source's own value when one is published.
+const UNSTATED_TEST_AMBIENT_C: f64 = 23.0;
+
 const MATERIALS: &str = include_str!("../../../../materials/wear.toml");
 
 #[derive(Clone, Debug)]
@@ -194,11 +198,10 @@ fn record(
         ));
     }
     if let Some(row) = row {
-        let materials_path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../materials/wear.toml");
+        // Hash the embedded table: the source tree is absent next to an installed binary.
         r.derived_from.material_source = Some(Source {
             name: format!("{} [{}] ({})", row.source, row.id, row.url),
-            sha256: sha256(&materials_path),
+            sha256: Some(format!("{:x}", Sha256::digest(MATERIALS))),
         });
         r.assumptions.push(format!(
             "{} ({}) material row {}; K convention {}",
@@ -257,10 +260,11 @@ fn judge_item(
             "lubrication {lubrication} does not match row lubrication {}",
             row.map_or("unknown", |r| r.lubrication.as_str())
         ))
-    } else if row.is_some_and(|r| r.ambient_c.is_some_and(|limit| ambient > limit)) {
+    } else if let Some(limit) = row.map(|r| r.ambient_c.unwrap_or(UNSTATED_TEST_AMBIENT_C))
+        && ambient > limit
+    {
         Some(format!(
-            "ambient temperature {ambient} C exceeds row temperature {} C",
-            row.and_then(|r| r.ambient_c).unwrap_or_default()
+            "ambient temperature {ambient} C exceeds the row's test temperature {limit} C"
         ))
     } else {
         None
@@ -573,6 +577,13 @@ mod tests {
             Judged::Pass
         );
 
+        let mut hot = good.clone();
+        hot["ambient_C"] = json!(80.0);
+        assert_eq!(
+            judge_item(&hot, &rows, Path::new("wear.json")).unwrap().0,
+            Judged::Inconclusive
+        );
+
         let mut wrong_lubrication = good.clone();
         wrong_lubrication["lubrication"] = json!("greased");
         assert_eq!(
@@ -625,6 +636,11 @@ mod tests {
             "{records:#?}"
         );
         assert_eq!(records[0]["evidence_class"], "ESTIMATED");
+        let expected = format!("{:x}", Sha256::digest(MATERIALS));
+        assert_eq!(
+            records[0]["derived_from"]["material_source"]["sha256"],
+            expected.as_str()
+        );
         fs::write(&file, r#"{"items":[{"id":"bad","material":"x","counterface":"x","lubrication":"dry","load_N":-1,"projected_area_mm2":1,"speed_m_s":1,"ambient_C":20,"life_h":1,"max_wear_mm":1}]}"#).unwrap();
         assert!(matches!(
             run(&dir, Path::new("wear.json")).verdict,
