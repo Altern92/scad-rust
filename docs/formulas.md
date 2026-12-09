@@ -1424,7 +1424,7 @@ K_f=1+q(K_t-1)
 \sigma_a=\sigma'_f(2N_f)^b
 ```
 
-For `fatigue_life`, Shigley's S-N form is `S_f = a N^b`, with `a = (f S_ut)^2/S_e` and `b = -(1/3) log10(f S_ut/S_e)` (10th ed. Eqs. 6-13 to 6-16). This is the docs' `sigma'_f (2N)^b` form with `a = sigma'_f 2^b`.
+For `fatigue_life`, Shigley's S-N form is `S_f = a N^b` (Eq. 6-13), with `a = (f S_ut)^2/S_e` (Eq. 6-14), `b = -(1/3) log10(f S_ut/S_e)` (Eq. 6-15), and `N = (S_f/a)^(1/b)` (Eq. 6-16). This is the docs' `sigma'_f (2N)^b` form with `a = sigma'_f 2^b`.
 
 ### FAT-011. Palmgren–Miner cumulative damage
 
