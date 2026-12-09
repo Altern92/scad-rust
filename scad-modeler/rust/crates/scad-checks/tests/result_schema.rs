@@ -48,7 +48,7 @@ fn frozen_schema_accepts_only_minor_versions_of_major_one() {
         "records": []
     });
     assert!(valid(&doc));
-    for version in ["1.2", "1.99"] {
+    for version in ["1.2", "1.3", "1.99"] {
         doc["schema_version"] = json!(version);
         assert!(valid(&doc), "minor version {version} must be accepted");
     }

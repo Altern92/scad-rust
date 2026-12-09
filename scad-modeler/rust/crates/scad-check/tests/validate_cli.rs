@@ -48,9 +48,26 @@ impl Drop for Project {
 
 #[test]
 fn validate_output_is_identical_for_one_and_four_render_workers() {
-    let Some(openscad) = env::var_os("OPENSCAD") else {
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    let has_version_banner =
+        Command::new(&openscad)
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| {
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+                .contains("OpenSCAD")
+            });
+    if !has_version_banner {
+        if env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() == Ok("1") {
+            panic!("SCAD_TEST_REQUIRE_TOOLS=1 but OpenSCAD version banner was not found");
+        }
+        eprintln!("SKIP render worker comparison: OpenSCAD version banner unavailable");
         return;
-    };
+    }
     let project = Project::new();
     fs::write(project.0.join("parts/alpha.scad"), "cube(10);\n").unwrap();
     fs::write(
@@ -72,7 +89,14 @@ fn validate_output_is_identical_for_one_and_four_render_workers() {
     let sequential = run("1");
     let parallel = run("4");
     assert_eq!(sequential.status.code(), parallel.status.code());
-    assert_eq!(sequential.stdout, parallel.stdout);
+    let without_timings = |output: &Output| {
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| !line.starts_with("TIMINGS: "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(without_timings(&sequential), without_timings(&parallel));
 }
 
 #[test]
@@ -429,7 +453,7 @@ fn validate_rejects_invalid_budget_json_as_usage_without_check_result() {
 }
 
 // AC-7: validate --all --result-json writes a schema-valid envelope with a record for every
-// CHECK_RESULT line, and stdout is byte-identical to the run without the flag.
+// CHECK_RESULT line. The TIMINGS line is the only expected difference between runs.
 #[test]
 #[cfg(unix)]
 fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
@@ -456,8 +480,14 @@ fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
     let flagged = run(&["--result-json".as_ref(), out.as_os_str()]);
     assert_eq!(plain.status.code(), flagged.status.code());
     assert_eq!(
-        String::from_utf8_lossy(&plain.stdout),
+        String::from_utf8_lossy(&plain.stdout)
+            .lines()
+            .filter(|line| !line.starts_with("TIMINGS: "))
+            .collect::<Vec<_>>(),
         String::from_utf8_lossy(&flagged.stdout)
+            .lines()
+            .filter(|line| !line.starts_with("TIMINGS: "))
+            .collect::<Vec<_>>()
     );
     let doc: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
     let schema: Value =
@@ -465,6 +495,7 @@ fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
     let validator = jsonschema::validator_for(&schema).unwrap();
     let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
     assert!(errors.is_empty(), "{errors:?}");
+    assert!(doc["timings"]["gates"].is_object());
     let stdout = String::from_utf8_lossy(&flagged.stdout);
     let lines: Vec<(&str, &str)> = stdout
         .lines()
