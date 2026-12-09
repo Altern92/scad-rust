@@ -983,16 +983,20 @@ INCONCLUSIVE. `withdrawal.reverse_approach: true` checks the reverse translation
 `--positioned` or `--maintenance` to select other inputs.
 
 `allowed_contact.mesh` is a closed tool-tip region mesh in the same engagement pose as `tool.mesh`;
-the checker subtracts that region from the tool before checking target overlap, so a handle overlap
-cannot be hidden by the tip exception. A failed solid difference leaves the path inconclusive.
+the checker subtracts that region from the tool, so a handle overlap cannot be hidden by the tip
+exception. Along the whole path the full tool is swept against every other part, the tip-less
+handle against the target, and each hand envelope against all parts. Make the tip region cover
+every part of the tool that may legitimately come closer than `min_clearance_mm` to the target.
+A failed solid difference leaves the path inconclusive. The actuation envelope is tested against
+the target too, so it must not include the tip contact region.
 
 The minimum clearance declaration is in mm. `--step-mm` sets the smallest unresolved subdivision
 interval (default 0.4 mm); `--eps-mm` is a geometric uncertainty allowance (default 0.1 mm).
-Each accepted interval uses the translation bound `min(d_i, d_i+1) - step/2 - eps`. An item
+Each accepted interval uses the translation bound `min(d_i, d_i+1) - step/2 - eps`; a PASS
+record's measured value is the smallest such proven bound (BOUNDED), never below the limit. An item
 passes when at least one path is certified clear. Definite mesh intersections fail a path; paths
 that exhaust the time budget or retain an unresolved clearance interval are inconclusive.
-Declare tool tip contact separately in the maintenance plan; it is only permitted with the target
-during engagement. No automatic path planning or ergonomic/regulatory compliance is implied.
+No automatic path planning or ergonomic/regulatory compliance is implied.
 
 MIL-STD-1472F Figure 39 and DOD-HDBK-791 Figure 4-14 contain historical access-opening references
 that may inform project-specific requirements. Treat their dimensions as optional references and

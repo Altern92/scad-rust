@@ -226,6 +226,8 @@ fn hash(path: &Path) -> Option<String> {
 struct Sweep {
     verdict: Judged,
     min_clearance: f64,
+    /// Smallest proven lower bound over the certified intervals (infinite when nothing was in reach).
+    certified: f64,
     witness: Option<(String, f64)>,
 }
 
@@ -235,8 +237,6 @@ struct Sweep {
 fn sweep(
     tool: &QueryMesh,
     obstacles: &[(String, &QueryMesh)],
-    target: &str,
-    allow_engagement: bool,
     direction: [f64; 3],
     length: f64,
     limit: f64,
@@ -246,6 +246,7 @@ fn sweep(
     budget: f64,
 ) -> Sweep {
     let mut min_clearance = f64::INFINITY;
+    let mut certified = f64::INFINITY;
     let mut unresolved = false;
     let mut witness = None;
     let mut todo = vec![(0.0, length)];
@@ -259,9 +260,6 @@ fn sweep(
         for offset in [a, mid, b] {
             let pose = translated(direction, offset);
             for (name, obstacle) in obstacles {
-                if offset == 0.0 && name.eq_ignore_ascii_case(target) && allow_engagement {
-                    continue;
-                }
                 let hit = match intersects(tool, &pose, obstacle, &QueryPose::IDENTITY) {
                     Ok(value) => value,
                     Err(_) => {
@@ -283,6 +281,7 @@ fn sweep(
                     return Sweep {
                         verdict: Judged::Fail,
                         min_clearance,
+                        certified,
                         witness,
                     };
                 }
@@ -291,6 +290,7 @@ fn sweep(
         // The middle sample halves the maximum travel to a sampled pose.
         let bound = endpoint_min - (b - a) * 0.25 - eps;
         if bound >= limit {
+            certified = certified.min(bound);
             continue;
         }
         if b - a <= step {
@@ -307,11 +307,8 @@ fn sweep(
     };
     Sweep {
         verdict,
-        min_clearance: if min_clearance.is_finite() {
-            min_clearance
-        } else {
-            0.0
-        },
+        min_clearance,
+        certified,
         witness,
     }
 }
@@ -462,6 +459,15 @@ pub fn run(
             None
         };
         let contact_load_failed = tip_mesh.is_none();
+        // Tool minus the declared contact tip: the only part of the tool that must keep clear of the target.
+        let handle: Result<Option<QueryMesh>, ()> = match (&main_tool_mesh, &tip_mesh) {
+            (Some(tool), Some(tip)) => match handle_proxy(tool, tip) {
+                Some(mesh) if mesh.faces.is_empty() => Ok(None),
+                Some(mesh) => QueryMesh::new(&mesh).map(Some).map_err(|_| ()),
+                None => Err(()),
+            },
+            _ => Err(()),
+        };
         for path in item.paths.iter().filter_map(|p| p.actuation.as_ref()) {
             if loaded.contains_key(path) {
                 continue;
@@ -513,6 +519,7 @@ pub fn run(
         for path in &item.paths {
             let mut phase_verdict = Judged::Pass;
             let mut min_clearance = f64::INFINITY;
+            let mut certified = f64::INFINITY;
             let mut block = None;
             let mut phase = "approach";
             let direction = if path.reverse {
@@ -532,10 +539,12 @@ pub fn run(
             {
                 phase_verdict = Judged::Inconclusive;
             }
-            if let (Some(full), Some(tip), Some(raw_tool)) = (
+            if handle.is_err() {
+                phase_verdict = Judged::Inconclusive;
+            }
+            if let (Some(full), Some(tip)) = (
                 loaded.get(&item.tools[0]),
                 item.tip.as_ref().and_then(|p| loaded.get(p)),
-                main_tool_mesh.as_ref(),
             ) && let Some((target_name, target)) = obstacles
                 .iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case(&item.part))
@@ -544,33 +553,17 @@ pub fn run(
                     .unwrap_or(false);
                 let tip_hit = intersects(tip, &QueryPose::IDENTITY, target, &QueryPose::IDENTITY)
                     .unwrap_or(false);
-                let handle_hit = match handle_proxy(raw_tool, tip_mesh.as_ref().unwrap_or(raw_tool))
-                {
-                    Some(handle_mesh) if !handle_mesh.faces.is_empty() => {
-                        match QueryMesh::new(&handle_mesh) {
-                            Ok(handle) => match intersects(
-                                &handle,
-                                &QueryPose::IDENTITY,
-                                target,
-                                &QueryPose::IDENTITY,
-                            ) {
-                                Ok(value) => value,
-                                Err(_) => {
-                                    phase_verdict = Judged::Inconclusive;
-                                    false
-                                }
-                            },
+                let handle_hit = match &handle {
+                    Ok(Some(h)) => {
+                        match intersects(h, &QueryPose::IDENTITY, target, &QueryPose::IDENTITY) {
+                            Ok(value) => value,
                             Err(_) => {
                                 phase_verdict = Judged::Inconclusive;
                                 false
                             }
                         }
                     }
-                    Some(_) => false,
-                    None => {
-                        phase_verdict = Judged::Inconclusive;
-                        false
-                    }
+                    _ => false,
                 };
                 if full_hit && (!tip_hit || handle_hit) {
                     phase_verdict = Judged::Fail;
@@ -590,33 +583,47 @@ pub fn run(
                     break;
                 }
             }
-            for tool_path in &tool_meshes {
+            let (target_only, others): (Vec<_>, Vec<_>) = obstacles
+                .iter()
+                .cloned()
+                .partition(|(name, _)| name.eq_ignore_ascii_case(&item.part));
+            // Full tool vs every other part; tip-less handle vs the target; hand envelope vs everything.
+            let mut jobs: Vec<(&QueryMesh, &[(String, &QueryMesh)])> = Vec::new();
+            if let Some(full) = loaded.get(&item.tools[0]) {
+                jobs.push((full, &others));
+            }
+            if let Ok(Some(h)) = &handle {
+                jobs.push((h, &target_only));
+            }
+            for hand_path in item.tools.iter().skip(1) {
+                if let Some(hand) = loaded.get(hand_path) {
+                    jobs.push((hand, &obstacles));
+                }
+            }
+            for (tool, against) in jobs {
                 if phase_verdict == Judged::Fail {
                     break;
                 }
-                if let Some(tool) = loaded.get(tool_path) {
-                    let result = sweep(
-                        tool,
-                        &obstacles,
-                        &item.part,
-                        item.tip.is_some(),
-                        direction,
-                        path.length,
-                        item.clearance,
-                        eps_mm,
-                        step_mm,
-                        started,
-                        time_budget,
-                    );
-                    min_clearance = min_clearance.min(result.min_clearance);
-                    if result.verdict == Judged::Fail {
-                        phase_verdict = Judged::Fail;
-                        block = result.witness;
-                        break;
-                    }
-                    if result.verdict != Judged::Pass {
-                        phase_verdict = Judged::Inconclusive;
-                    }
+                let result = sweep(
+                    tool,
+                    against,
+                    direction,
+                    path.length,
+                    item.clearance,
+                    eps_mm,
+                    step_mm,
+                    started,
+                    time_budget,
+                );
+                min_clearance = min_clearance.min(result.min_clearance);
+                certified = certified.min(result.certified);
+                if result.verdict == Judged::Fail {
+                    phase_verdict = Judged::Fail;
+                    block = result.witness;
+                    break;
+                }
+                if result.verdict != Judged::Pass {
+                    phase_verdict = Judged::Inconclusive;
                 }
             }
             if phase_verdict == Judged::Pass
@@ -651,6 +658,7 @@ pub fn run(
                             }
                         };
                         min_clearance = min_clearance.min(d);
+                        certified = certified.min(d);
                         if hit || d < item.clearance {
                             phase_verdict = if path.actuation_over_approximation {
                                 Judged::Inconclusive
@@ -669,6 +677,12 @@ pub fn run(
             }
             if phase_verdict == Judged::Fail {
                 blocked_paths += 1;
+            }
+            if !min_clearance.is_finite() || !certified.is_finite() {
+                // Nothing within reach of any swept body: no distance was measured, so nothing is proven.
+                if phase_verdict == Judged::Pass {
+                    phase_verdict = Judged::Inconclusive;
+                }
             }
             if !min_clearance.is_finite() {
                 min_clearance = 0.0;
@@ -692,7 +706,7 @@ pub fn run(
                 },
             );
             let lower_bound = if judged == Judged::Pass {
-                (min_clearance - eps_mm - step_mm * 0.5).max(0.0)
+                certified
             } else {
                 min_clearance
             };
@@ -901,13 +915,28 @@ mod tests {
     }
     #[test]
     fn segment_clearance_uses_half_step_and_epsilon() {
-        let d0 = 1.8_f64;
-        let d1 = 2.0_f64;
-        let step = 0.4_f64;
-        let eps = 0.1_f64;
-        assert!((d0.min(d1) - step / 2.0 - eps - 1.5).abs() < 1.0e-12);
-        assert!(d0.min(d1) - step / 2.0 - eps >= 1.0);
-        assert!(d0.min(d1) - step / 2.0 - eps < 1.6);
+        // Obstacle a constant 2.0 mm away while the tool slides 0.8 mm along y:
+        // samples 0.4 mm apart -> bound 2.0 - 0.4/2 - 0.1 = 1.7 mm.
+        let tool = QueryMesh::new(&box_mesh(0.0, 1.0, 0.0, 1.0, 0.0, 1.0)).unwrap();
+        let wall = QueryMesh::new(&box_mesh(3.0, 4.0, -5.0, 5.0, 0.0, 1.0)).unwrap();
+        let result = sweep(
+            &tool,
+            &[("wall".into(), &wall)],
+            [0.0, 1.0, 0.0],
+            0.8,
+            1.0,
+            0.1,
+            0.4,
+            Instant::now(),
+            1.0,
+        );
+        assert_eq!(result.verdict, Judged::Pass);
+        assert!((result.min_clearance - 2.0).abs() < 1e-9);
+        assert!(
+            (result.certified - 1.7).abs() < 1e-9,
+            "{}",
+            result.certified
+        );
     }
     #[test]
     fn sampled_path_passes_only_when_the_continuous_bound_meets_clearance() {
@@ -917,8 +946,6 @@ mod tests {
         let clear = sweep(
             &tool,
             &[("far".into(), &far)],
-            "target",
-            true,
             [1.0, 0.0, 0.0],
             1.0,
             1.0,
@@ -933,8 +960,6 @@ mod tests {
         let blocked = sweep(
             &tool,
             &[("rib".into(), &near)],
-            "target",
-            true,
             [1.0, 0.0, 0.0],
             1.0,
             0.1,
@@ -983,6 +1008,28 @@ mod tests {
         assert_eq!(records.len(), 2);
         assert_eq!(records[1]["id"], "service-access/gear-service/clear");
         assert!(crate::records_schema_valid("check-service-access", records));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn engaged_tip_touching_the_target_withdraws_clear_with_a_proven_bound() {
+        // Real engagement: the tip face touches the target; only the tip may come that close.
+        let root = fixture_root();
+        setup_target(&root);
+        write_mesh(
+            &root.join("build/positioned/gear.stl"),
+            &box_mesh(1.0, 2.0, 0.0, 1.0, 0.0, 1.0),
+        );
+        let mut item = base_item(json!([path("withdraw", [-1.0, 0.0, 0.0])]));
+        item["paths"][0]["approach"]["length_mm"] = json!(3.0);
+        write_declaration(&root, json!([item]));
+        let outcome = run(&root, None, None, 0.4, 0.01, 2.0);
+        assert_eq!(outcome.verdict, Verdict::Pass, "{:?}", outcome.lines);
+        let record = &outcome.json.as_ref().unwrap()["records"][0];
+        let value = record["measured"]["value"].as_f64().unwrap();
+        let sampled = record["measured"]["uncertainty"]["hi"].as_f64().unwrap();
+        // Handle (x 0..0.75) sits 0.25 mm from the target at engagement.
+        assert!((0.1..=sampled).contains(&value), "{value} {sampled}");
+        assert!((sampled - 0.25).abs() < 1e-9, "{sampled}");
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
