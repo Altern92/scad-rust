@@ -67,6 +67,7 @@
         "all": false,
         "since": true,
         "plan": false,
+        "define": true,
         "help": false
       },
       "exit_map": {
@@ -75,6 +76,10 @@
         "degraded": 2,
         "usage": 5
       }
+    },
+    "variants": {
+      "flags": {"project": true, "grid": true, "jobs": true, "out": true, "no-short-circuit": false, "help": false},
+      "exit_map": {"pass": 0, "fail": 3, "degraded": null, "usage": 4}
     },
     "repair": {
       "flags": {

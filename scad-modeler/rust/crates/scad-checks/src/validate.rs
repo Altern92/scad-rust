@@ -19,8 +19,21 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
+
+static USER_VALIDATE_DEFINES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+static USER_BUILD_OVERRIDE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+fn user_validate_defines() -> Vec<String> {
+    USER_VALIDATE_DEFINES
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .map(|v| v.clone())
+        .unwrap_or_default()
+}
 
 pub const EXIT_MAP: ExitMap = ExitMap {
     pass: 0,
@@ -1498,6 +1511,14 @@ fn render(
     defines: &[String],
     __rewrite_preflight: bool,
 ) -> io::Result<(Rendered, String)> {
+    // User supplied validate defines apply to every render, including auxiliary source renders.
+    let user_defines = user_validate_defines();
+    let effective_defines = user_defines
+        .iter()
+        .cloned()
+        .chain(defines.iter().cloned())
+        .collect::<Vec<_>>();
+    let defines = effective_defines.as_slice();
     let cache_enabled = env::var("SCAD_NO_CACHE").as_deref() != Ok("1");
     let cache_file = render_record(dest);
     let cache_key = render_cache_key(project, source, backend, defines);
@@ -2728,7 +2749,7 @@ fn trusted_rendered_stls(project: &Path, build: &Path) -> Result<Vec<PathBuf>, &
 /// rendered STLs, read under the build lock. Any doubt is an error (fail closed).
 pub fn current_receipt(project: &Path) -> Result<Value, String> {
     let project = canonical(project).map_err(|_| "project directory is unavailable".to_owned())?;
-    let build = project.join(env_string("BUILD_DIR", "build"));
+    let build = build_directory(&project);
     if !build.is_dir() {
         return Err("no validation artifacts".into());
     }
@@ -2794,7 +2815,7 @@ pub(crate) fn check_bores_from_receipt(project: &Path) -> Outcome {
     let Ok(project) = canonical(project) else {
         return unavailable("project directory is unavailable");
     };
-    let build = project.join(env_string("BUILD_DIR", "build"));
+    let build = build_directory(&project);
     if !build.is_dir() {
         return unavailable("no validation artifacts");
     }
@@ -2850,6 +2871,47 @@ pub fn run(project: &Path, target: Option<&Path>) -> Outcome {
         return output;
     }
     run_validation(project, target)
+}
+
+/// Run validation with user supplied OpenSCAD defines. The values are included in every render
+/// command and cache key by `render`.
+pub fn run_with_defines(
+    project: &Path,
+    target: Option<&Path>,
+    defines: &[String],
+) -> Result<Outcome, String> {
+    run_with_options(project, target, defines, None)
+}
+
+/// Run validation with user defines and an isolated build directory.
+pub fn run_with_options(
+    project: &Path,
+    target: Option<&Path>,
+    defines: &[String],
+    build_dir: Option<&Path>,
+) -> Result<Outcome, String> {
+    let state = USER_VALIDATE_DEFINES.get_or_init(|| Mutex::new(Vec::new()));
+    let previous = {
+        let mut values = state.lock().map_err(|e| e.to_string())?;
+        std::mem::replace(&mut *values, defines.to_vec())
+    };
+    let build_state = USER_BUILD_OVERRIDE.get_or_init(|| Mutex::new(None));
+    let previous_build = {
+        let mut value = build_state.lock().map_err(|e| e.to_string())?;
+        std::mem::replace(&mut *value, build_dir.map(Path::to_path_buf))
+    };
+    let result = run(project, target);
+    *state.lock().map_err(|e| e.to_string())? = previous;
+    *build_state.lock().map_err(|e| e.to_string())? = previous_build;
+    Ok(result)
+}
+
+fn build_directory(project: &Path) -> PathBuf {
+    USER_BUILD_OVERRIDE
+        .get()
+        .and_then(|state| state.lock().ok().and_then(|value| value.clone()))
+        .map(|path| project.join(path))
+        .unwrap_or_else(|| project.join(env_string("BUILD_DIR", "build")))
 }
 
 fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
@@ -2987,7 +3049,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
             )]);
         }
     };
-    let build = project.join(env_string("BUILD_DIR", "build"));
+    let build = build_directory(&project);
     let _lock = match lock_build(&build) {
         Ok(lock) => lock,
         Err(error) => {

@@ -21,7 +21,7 @@ mod output;
 mod stop_gate;
 use cmd::{
     analysis, approvals, assembly, audit, compare, diff, geometry, list, materials, meta, orient,
-    plan, pmi, project, repair, requirements, step, validate, validation_log, view,
+    plan, pmi, project, repair, requirements, step, validate, validation_log, variants, view,
 };
 use output::{CliOutput, emit_with_result};
 use std::ffi::OsString;
@@ -54,6 +54,8 @@ enum Command {
     List(list::List),
     /// Render and validate an entire project or one SCAD part.
     Validate(validate::Validate),
+    /// Validate every combination in a declared parameter grid.
+    Variants(variants::Variants),
     /// Propose parameter changes that repair failing fits in a temporary project copy.
     Repair(repair::Repair),
     /// Check declared supports, clearances and movement across poses.
@@ -195,6 +197,7 @@ fn run(cli: Cli) -> CliOutput {
         Command::ValidateSchema(args) => args.run(),
         Command::List(args) => args.run(),
         Command::Validate(args) => args.run(),
+        Command::Variants(args) => args.run(),
         Command::Repair(args) => args.run(),
         Command::CheckBehavior(args) => args.run(),
         Command::CheckFasteners(args) => args.run(),

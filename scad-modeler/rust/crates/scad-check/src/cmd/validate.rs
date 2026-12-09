@@ -16,6 +16,9 @@ pub(crate) struct Validate {
     since: Option<PathBuf>,
     #[arg(long)]
     plan: bool,
+    /// OpenSCAD parameter override, repeatable (NAME=number|boolean|quoted string).
+    #[arg(long = "define", value_name = "NAME=VALUE")]
+    defines: Vec<String>,
 }
 
 impl Validate {
@@ -25,9 +28,29 @@ impl Validate {
             part,
             since,
             plan,
+            defines,
             ..
         } = self;
-        let mut outcome = validate::run(&project_dir, part.as_deref());
+        for define in &defines {
+            if let Err(error) = validate_define(define) {
+                return CliOutput {
+                    stderr: format!("ERROR: {error}\n"),
+                    exit_code: 5,
+                    ..CliOutput::default()
+                };
+            }
+        }
+        let mut outcome = match validate::run_with_defines(&project_dir, part.as_deref(), &defines)
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                return CliOutput {
+                    stderr: format!("ERROR: {error}\n"),
+                    exit_code: 4,
+                    ..CliOutput::default()
+                };
+            }
+        };
         if plan {
             let current = outcome.json.as_ref().and_then(|v| v.get("inputs"));
             let prior: Option<serde_json::Value> = since
@@ -82,6 +105,38 @@ impl Validate {
             }
         }
         CliOutput::from_outcome(outcome, validate::EXIT_MAP)
+    }
+}
+
+pub(crate) fn validate_define(input: &str) -> Result<(), String> {
+    let (name, value) = input.split_once('=').ok_or("expected NAME=VALUE")?;
+    let mut chars = name.chars();
+    let first = chars.next().ok_or("NAME must be an OpenSCAD identifier")?;
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err("NAME must be an OpenSCAD identifier".into());
+    }
+    let value = value.trim();
+    let valid_number = value.parse::<f64>().is_ok_and(f64::is_finite);
+    let valid_string = value.starts_with('"') && serde_json::from_str::<String>(value).is_ok();
+    if !(valid_number || matches!(value, "true" | "false") || valid_string) {
+        return Err("VALUE must be a number, true, false, or a quoted string".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod define_tests {
+    use super::validate_define;
+    #[test]
+    fn accepts_openscad_literals_and_rejects_expressions() {
+        for value in ["wall=1.5", "enabled=true", "label=\"part A\""] {
+            assert!(validate_define(value).is_ok(), "{value}");
+        }
+        for value in ["bad-name=1", "x=1+2", "x=undef", "x=\"unterminated"] {
+            assert!(validate_define(value).is_err(), "{value}");
+        }
     }
 }
 
