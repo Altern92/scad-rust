@@ -7,7 +7,7 @@ use scad_core::{
     },
 };
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub const EXIT_MAP: ExitMap = ExitMap {
     pass: 0,
@@ -38,6 +38,8 @@ pub struct Reference {
     pub unit: String,
     pub uncertainty: Option<f64>,
     pub frame: Option<String>,
+    /// Reduction the reference value already is (e.g. `ip_vm_max`); `None` for a raw value.
+    pub reduction: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -162,6 +164,7 @@ pub fn parse_csv(text: &str) -> Result<HashMap<String, Reference>, String> {
                     unit: cols[2].clone(),
                     uncertainty,
                     frame: None,
+                    reduction: None,
                 },
             )
             .is_some()
@@ -231,7 +234,8 @@ pub fn parse_calculix_dat(text: &str) -> Result<HashMap<String, Reference>, Stri
         if let Some((q, components, integration)) = quantity {
             let mut set = "_".to_string();
             let mut block = "1".to_string();
-            let mut j = i + 1;
+            // Real ccx (2.23) writes "... for set EALL and time  0.1000000E+01" on the header line itself.
+            let mut j = i;
             while j < lines.len() && j < i + 8 {
                 let meta = lines[j].trim();
                 let raw = lines[j];
@@ -244,12 +248,11 @@ pub fn parse_calculix_dat(text: &str) -> Result<HashMap<String, Reference>, Stri
                         .to_string();
                 }
                 if let Some((_, t)) = meta.split_once("time ") {
+                    let t = t.split_whitespace().next().unwrap_or("1");
+                    // "0.1000000E+01" and "1.0" both become "1" so keys do not depend on the print format.
                     block = t
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or("1")
-                        .trim_end_matches('.')
-                        .to_string();
+                        .parse::<f64>()
+                        .map_or_else(|_| t.trim_end_matches('.').to_string(), |x| format!("{x}"));
                 }
                 if meta.starts_with("(elem,")
                     || meta.starts_with("(node,")
@@ -257,7 +260,7 @@ pub fn parse_calculix_dat(text: &str) -> Result<HashMap<String, Reference>, Stri
                 {
                     break;
                 }
-                if !integration
+                if j > i
                     && q != "RF_TOTAL"
                     && raw
                         .get(..10)
@@ -265,7 +268,8 @@ pub fn parse_calculix_dat(text: &str) -> Result<HashMap<String, Reference>, Stri
                 {
                     break;
                 }
-                if q == "RF_TOTAL"
+                if j > i
+                    && q == "RF_TOTAL"
                     && raw
                         .get(6..20)
                         .is_some_and(|field| parse_finite(field).is_ok())
@@ -276,17 +280,16 @@ pub fn parse_calculix_dat(text: &str) -> Result<HashMap<String, Reference>, Stri
             }
             let comps: Vec<&str> = components.split(',').collect();
             let count_before = out.len();
-            let first_is_row = lines.get(j).is_some_and(|line| {
-                if integration {
-                    false
-                } else if q == "RF_TOTAL" {
-                    line.get(6..20)
-                        .is_some_and(|field| parse_finite(field).is_ok())
-                } else {
-                    line.get(..10)
-                        .is_some_and(|id| id.trim().parse::<u64>().is_ok())
-                }
-            });
+            let first_is_row = j > i
+                && lines.get(j).is_some_and(|line| {
+                    if q == "RF_TOTAL" {
+                        line.get(6..20)
+                            .is_some_and(|field| parse_finite(field).is_ok())
+                    } else {
+                        line.get(..10)
+                            .is_some_and(|id| id.trim().parse::<u64>().is_ok())
+                    }
+                });
             i = if first_is_row { j } else { j + 1 };
             let mut saw_row = false;
             while i < lines.len() {
@@ -330,7 +333,7 @@ pub fn parse_calculix_dat(text: &str) -> Result<HashMap<String, Reference>, Stri
                     }
                     let values = float_fields(l, 6, 3, 14)?;
                     for (c, v) in comps.iter().zip(values) {
-                        insert_ref(&mut out, format!("{q}:{block}:{c}"), v, "N")?;
+                        insert_ref(&mut out, format!("{q}:{set}:{block}:{c}"), v, "N")?;
                     }
                 } else {
                     if l.len() < 52 {
@@ -360,8 +363,12 @@ pub fn parse_calculix_dat(text: &str) -> Result<HashMap<String, Reference>, Stri
             while i < lines.len() && !lines[i].contains("EIGENVALUE") {
                 i += 1;
             }
-            i += 1;
-            while i < lines.len() && lines[i].trim().is_empty() {
+            // The column header spans several lines ("REAL PART", "(RAD/TIME)"); rows start with the mode number.
+            while i < lines.len()
+                && !lines[i]
+                    .get(0..7)
+                    .is_some_and(|m| m.trim().parse::<u32>().is_ok())
+            {
                 i += 1;
             }
             while i < lines.len() && !lines[i].trim().is_empty() {
@@ -390,7 +397,80 @@ pub fn parse_calculix_dat(text: &str) -> Result<HashMap<String, Reference>, Stri
         }
         i += 1;
     }
+    add_reductions(&mut out);
     Ok(out)
+}
+
+/// Derived reference values with the reduction tags `compare` matches against
+/// (research docs/research/2026-12-v17-research.md §4.3).
+fn add_reductions(out: &mut HashMap<String, Reference>) {
+    let mut stress: BTreeMap<(String, String, String, String), [f64; 6]> = BTreeMap::new();
+    let mut disp: BTreeMap<(String, String, String), [f64; 3]> = BTreeMap::new();
+    let mut keys: Vec<String> = out.keys().cloned().collect();
+    keys.sort();
+    for key in &keys {
+        let r = &out[key];
+        let p: Vec<&str> = key.split(':').collect();
+        match p.as_slice() {
+            ["S", set, block, elem, ip, c] => {
+                let idx = ["xx", "yy", "zz", "xy", "xz", "yz"]
+                    .iter()
+                    .position(|x| x == c);
+                if let Some(idx) = idx {
+                    stress
+                        .entry(((*set).into(), (*block).into(), (*elem).into(), (*ip).into()))
+                        .or_default()[idx] = r.value;
+                }
+            }
+            ["U", set, block, node, c] => {
+                if let Some(idx) = ["x", "y", "z"].iter().position(|x| x == c) {
+                    disp.entry(((*set).into(), (*block).into(), (*node).into()))
+                        .or_default()[idx] = r.value;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut put = |key: String, value: f64, unit: &str, tag: &str| {
+        let slot = out.entry(key).or_insert(Reference {
+            value: f64::NEG_INFINITY,
+            unit: unit.into(),
+            uncertainty: None,
+            frame: Some("global".into()),
+            reduction: Some(tag.into()),
+        });
+        slot.value = slot.value.max(value);
+    };
+    for ((set, block, _, _), [xx, yy, zz, xy, xz, yz]) in stress {
+        let vm = (((xx - yy).powi(2)
+            + (yy - zz).powi(2)
+            + (zz - xx).powi(2)
+            + 6. * (xy * xy + xz * xz + yz * yz))
+            / 2.)
+            .sqrt();
+        put(format!("S:{set}:{block}:ip_vm_max"), vm, "MPa", "ip_vm_max");
+    }
+    for ((set, block, _), [x, y, z]) in disp {
+        let norm = (x * x + y * y + z * z).sqrt();
+        put(
+            format!("U:{set}:{block}:nodal_u_norm_max"),
+            norm,
+            "mm",
+            "nodal_u_norm_max",
+        );
+    }
+    for key in &keys {
+        let tag = if key.starts_with("FREQ:MODE:") {
+            "modal_frequency_hz_by_mode"
+        } else if key.starts_with("RF_TOTAL:") {
+            "nodal_rf_vector_sum"
+        } else {
+            continue;
+        };
+        if let Some(r) = out.get_mut(key) {
+            r.reduction = Some(tag.into());
+        }
+    }
 }
 fn float_fields(line: &str, start: usize, count: usize, width: usize) -> Result<Vec<f64>, String> {
     let mut out = Vec::new();
@@ -427,6 +507,7 @@ fn insert_ref(
                 unit: unit.into(),
                 uncertainty: None,
                 frame: Some("global".into()),
+                reduction: None,
             },
         )
         .is_some()
@@ -481,20 +562,7 @@ pub fn compare(
             .iter()
             .find(|r| r["id"].as_str() == Some(&e.record_id));
         let reference = references.get(&e.reference_key);
-        let (verdict, ev, reason, s, d, tau, source_record) = if let Some(r) =
-            src.filter(|r| r["verdict"] == "FAIL")
-        {
-            has_fail = true;
-            (
-                Judged::Fail,
-                EvidenceClass::Unknown,
-                Some("source-record-failed".to_string()),
-                0.,
-                0.,
-                0.,
-                Some(r),
-            )
-        } else {
+        let (verdict, ev, reason, s, d, tau, source_record) = {
             match (src, reference) {
                 (None, _) => {
                     has_missing = true;
@@ -542,7 +610,11 @@ pub fn compare(
                     let frame = r["resolve"]["frame"].as_str();
                     let mismatch = converted_d.is_none()
                         || e.reduction.as_deref().is_some_and(|x| Some(x) != red)
-                        || dref.frame.as_deref().is_some_and(|x| Some(x) != frame);
+                        || dref.frame.as_deref().is_some_and(|x| Some(x) != frame)
+                        || dref
+                            .reduction
+                            .as_deref()
+                            .is_some_and(|x| Some(x) != e.reduction.as_deref());
                     let tau = e.tol_abs + e.tol_rel * d.abs();
                     let uref = if let Some(u) = e.u_ref {
                         Some(u)
@@ -636,7 +708,6 @@ pub fn compare(
             reason.as_deref(),
             Some("missing-record")
                 | Some("missing-reference-key")
-                | Some("source-record-failed")
                 | Some("unit-reduction-or-frame-mismatch")
         );
         if let Some(reason) = reason.as_ref() {
@@ -749,6 +820,7 @@ mod tests {
                 unit: "MPa".into(),
                 uncertainty: None,
                 frame: Some("global".into()),
+                reduction: None,
             },
         )])
     }
@@ -837,13 +909,13 @@ mod tests {
         assert!(parse_csv("key,value,unit\na,*,MPa").is_err());
         let dat = include_str!("../tests/fixtures/calculix_compare.dat");
         let parsed = parse_calculix_dat(dat).unwrap();
-        assert_eq!(parsed["S:EALL:1.0:7:2:yz"].value, 6.);
-        assert_eq!(parsed["S:EALL:1.0:7:2:xz"].value, 5.);
-        assert_eq!(parsed["S:EALL:2.0:7:2:xx"].value, 11.);
-        assert_eq!(parsed["S:EALL:1.0:7:2:xx"].value, 10.);
+        assert_eq!(parsed["S:EALL:1:7:2:yz"].value, 6.);
+        assert_eq!(parsed["S:EALL:1:7:2:xz"].value, 5.);
+        assert_eq!(parsed["S:EALL:2:7:2:xx"].value, 11.);
+        assert_eq!(parsed["S:EALL:1:7:2:xx"].value, 10.);
         assert_eq!(
             parsed.len(),
-            12,
+            14,
             "time blocks must remain separately selectable"
         );
         let duplicate = format!("{dat}{dat}");
@@ -869,24 +941,13 @@ mod tests {
             "displacements (vx,vy,vz)\nfor set NALL and time 1.0\n\n{nodal}\n\ntotal force (fx,fy,fz)\n(fx,fy,fz)\n\n{total}\n\nE I G E N V A L U E   O U T P U T\nMODE NO  EIGENVALUE  FREQUENCY\n\n{mode}\n"
         );
         let parsed = parse_calculix_dat(&dat).unwrap_or_else(|error| panic!("{error}\n{dat:?}"));
-        assert_eq!(parsed["U:NALL:1.0:3:x"].value, 1.);
-        assert_eq!(parsed["RF_TOTAL:1:x"].value, 4.);
+        assert_eq!(parsed["U:NALL:1:3:x"].value, 1.);
+        assert_eq!(parsed["RF_TOTAL:_:1:x"].value, 4.);
         assert!(
             (parsed["FREQ:MODE:1"].value - 100_f64.sqrt() / std::f64::consts::TAU).abs() < 1e-12
         );
         let negative = dat.replace(&format!("{:>14.7E}", 100.), &format!("{:>14.7E}", -100.));
         assert!(parse_calculix_dat(&negative).is_err());
-    }
-    #[test]
-    fn a_fail_record_wins_over_missing_data() {
-        let mut e = entry();
-        e.u_num = None;
-        e.u_input = None;
-        e.u_ref = None;
-        let result = json!({"records":[{"id":"r","verdict":"FAIL","evidence_class":"MEASURED","measured":{"value":20.,"unit":"MPa"},"resolve":{"reduction":"ip_vm_max"},"derived_from":{"geometry":[]}}]});
-        let out = compare(&result, &[e], &HashMap::new(), "ref", None).unwrap();
-        assert_eq!(out.exit_code, 3);
-        assert_eq!(out.records[0]["verdict"], "FAIL");
     }
     #[test]
     fn unit_mismatch_is_usage_error() {
@@ -918,6 +979,7 @@ mod tests {
                 unit: "mm".into(),
                 uncertainty: Some(2.),
                 frame: Some("global".into()),
+                reduction: None,
             },
         )]);
         assert_eq!(
@@ -926,6 +988,58 @@ mod tests {
                 .exit_code,
             0
         );
+    }
+    #[test]
+    fn real_calculix_2_23_dat_is_parsed_with_reductions() {
+        // Output of `ccx 2.23` for tests/fixtures/calculix_cube_real.inp: one C3D8 10 mm cube,
+        // 1000 N axial on 100 mm2 -> szz 10 MPa, uz = 10 * 10 / 210000 = 4.7619e-4 mm.
+        let refs =
+            parse_calculix_dat(include_str!("../tests/fixtures/calculix_cube_real.dat")).unwrap();
+        let v = |k: &str| {
+            refs.get(k)
+                .unwrap_or_else(|| panic!("missing {k}: {:?}", refs.keys().collect::<Vec<_>>()))
+                .value
+        };
+        assert!((v("S:EALL:1:1:1:zz") - 10.).abs() < 1e-9);
+        assert!((v("S:EALL:1:1:8:zz") - 10.).abs() < 1e-9);
+        assert!((v("U:NALL:1:7:z") - 4.761905e-4).abs() < 1e-10);
+        assert!((v("RF_TOTAL:FIX:1:z") + 1000.).abs() < 1e-9);
+        assert!((v("FREQ:MODE:1") / 5.270663e4 - 1.).abs() < 1e-6);
+        assert!((v("FREQ:MODE:3") / 7.207073e4 - 1.).abs() < 1e-6);
+        let vm = &refs["S:EALL:1:ip_vm_max"];
+        assert!((vm.value - 10.).abs() < 1e-9);
+        assert_eq!(vm.reduction.as_deref(), Some("ip_vm_max"));
+        let un = &refs["U:NALL:1:nodal_u_norm_max"];
+        let expected = (2. * 1.428571e-4_f64.powi(2) + 4.761905e-4_f64.powi(2)).sqrt();
+        assert!((un.value - expected).abs() < 1e-10);
+        assert_eq!(un.reduction.as_deref(), Some("nodal_u_norm_max"));
+        assert_eq!(
+            refs["FREQ:MODE:2"].reduction.as_deref(),
+            Some("modal_frequency_hz_by_mode")
+        );
+        assert_eq!(
+            refs["RF_TOTAL:FIX:1:z"].reduction.as_deref(),
+            Some("nodal_rf_vector_sum")
+        );
+        assert!(refs["S:EALL:1:1:1:zz"].reduction.is_none());
+    }
+    #[test]
+    fn reference_reduction_must_match_the_entry() {
+        let mut r = refs(10.);
+        r.get_mut("d").unwrap().reduction = Some("nodal_u_norm_max".into());
+        let out = compare(&source(), &[entry()], &r, "ref", Some("h".into())).unwrap();
+        assert_eq!(out.records[0]["verdict"], "INCONCLUSIVE");
+        assert_eq!(
+            out.records[0]["resolve"]["reason"],
+            "unit-reduction-or-frame-mismatch"
+        );
+    }
+    #[test]
+    fn a_failed_source_record_is_still_compared() {
+        let mut result = source();
+        result["records"][0]["verdict"] = json!("FAIL");
+        let out = compare(&result, &[entry()], &refs(10.), "ref", Some("h".into())).unwrap();
+        assert_eq!(out.records[0]["verdict"], "PASS");
     }
     #[test]
     fn parse_spec_rejects_reduction_tags_outside_the_v17_set() {
@@ -949,7 +1063,8 @@ mod tests {
         assert_eq!(out.exit_code, 5);
         assert_eq!(out.records[0]["verdict"], "INCONCLUSIVE");
         let failed = json!({"records":[{"id":"r","verdict":"FAIL","evidence_class":"MEASURED","derived_from":{"geometry":[{"path":"part.stl"}]}}]});
+        // A failed source record is compared like any other; here the reference key is missing.
         let out = compare(&failed, &[entry()], &HashMap::new(), "ref", None).unwrap();
-        assert_eq!(out.exit_code, 3);
+        assert_eq!(out.exit_code, 2);
     }
 }

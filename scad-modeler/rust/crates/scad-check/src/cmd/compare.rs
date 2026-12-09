@@ -14,6 +14,9 @@ pub(crate) struct Compare {
     reference: PathBuf,
     #[arg(long)]
     spec: PathBuf,
+    /// Unit system of a CalculiX .dat reference (the file states none). Only `N-mm-s` (MPa, mm, N, Hz).
+    #[arg(long)]
+    ccx_units: Option<String>,
 }
 
 impl Compare {
@@ -37,6 +40,12 @@ impl Compare {
                 .and_then(|x| x.to_str())
                 .is_some_and(|x| x.eq_ignore_ascii_case("dat"))
             {
+                if self.ccx_units.as_deref() != Some("N-mm-s") {
+                    return Err(
+                        "a CalculiX .dat states no units: pass --ccx-units N-mm-s (the only supported system)"
+                            .into(),
+                    );
+                }
                 scad_checks::compare::parse_calculix_dat(&ref_text)?
             } else {
                 scad_checks::compare::parse_csv(&ref_text)?

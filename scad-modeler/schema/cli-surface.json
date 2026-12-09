@@ -291,6 +291,7 @@
         "result": true,
         "reference": true,
         "spec": true,
+        "ccx-units": true,
         "help": false
       },
       "exit_map": {

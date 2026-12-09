@@ -45,3 +45,48 @@ fn compare_cli_emits_a_validation_record_and_keeps_usage_errors_at_four() {
     assert_eq!(bad.status.code(), Some(4));
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn compare_cli_reads_real_calculix_dat_only_with_declared_units() {
+    // Real `ccx 2.23` output: one C3D8 cube, szz 10 MPa everywhere.
+    let dat = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../scad-checks/tests/fixtures/calculix_cube_real.dat"
+    );
+    let dir = std::env::temp_dir().join(format!("scad-compare-ccx-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let result = dir.join("result.json");
+    let spec = dir.join("compare.json");
+    fs::write(&result, r#"{"records":[{"id":"stress","verdict":"PASS","evidence_class":"MEASURED","measured":{"value":10.2,"unit":"MPa"},"resolve":{"reduction":"ip_vm_max","frame":"global"},"derived_from":{"geometry":[{"path":"part.stl","sha256":"abcdef","repaired":false}]}}]}"#).unwrap();
+    fs::write(&spec, r#"[{"record_id":"stress","reference_key":"S:EALL:1:ip_vm_max","unit":"MPa","tol_abs":0,"tol_rel":0.05,"mode":"code_to_code","reduction":"ip_vm_max"}]"#).unwrap();
+    let run = |units: Option<&str>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_scad-check"));
+        c.args(["compare", "--result"])
+            .arg(&result)
+            .arg("--reference")
+            .arg(dat)
+            .arg("--spec")
+            .arg(&spec);
+        if let Some(u) = units {
+            c.args(["--ccx-units", u]);
+        }
+        c.output().unwrap()
+    };
+    assert_eq!(run(None).status.code(), Some(4), "units must be declared");
+    assert_eq!(
+        run(Some("SI")).status.code(),
+        Some(4),
+        "only N-mm-s is supported"
+    );
+    let ok = run(Some("N-mm-s"));
+    // |10.2 - 10| = 0.2 <= 0.05 * 10 = 0.5; uncertainties absent -> PASS, ESTIMATED.
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "{}{}",
+        String::from_utf8_lossy(&ok.stdout),
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let _ = fs::remove_dir_all(dir);
+}
