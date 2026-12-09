@@ -3,7 +3,7 @@
 use scad_core::{ExitMap, Outcome, Verdict};
 use std::path::PathBuf;
 
-pub(crate) const RESULT_SCHEMA_VERSION: &str = "1.2";
+pub(crate) const RESULT_SCHEMA_VERSION: &str = "1.3";
 
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(crate) struct CliOutput {
@@ -17,6 +17,8 @@ pub(crate) struct CliOutput {
     pub(crate) requirements: Option<serde_json::Value>,
     /// Command measurements for the envelope's optional `data` (e.g. stl-extent extents).
     pub(crate) data: Option<serde_json::Value>,
+    /// Validate wall-clock timings, excluded from receipts and signatures.
+    pub(crate) timings: Option<serde_json::Value>,
     /// Optional per-check input hashes.
     pub(crate) inputs: Option<serde_json::Value>,
     pub(crate) scad_check_version: Option<String>,
@@ -62,6 +64,11 @@ impl CliOutput {
             .as_ref()
             .and_then(|json| json.get("data"))
             .cloned();
+        let timings = outcome
+            .json
+            .as_ref()
+            .and_then(|json| json.get("timings"))
+            .cloned();
         let inputs = outcome
             .json
             .as_ref()
@@ -87,6 +94,7 @@ impl CliOutput {
             records,
             requirements,
             data,
+            timings,
             inputs,
             scad_check_version,
             openscad_version,
@@ -113,6 +121,9 @@ impl CliOutput {
         }
         if let (Some(data), Some(object)) = (&self.data, doc.as_object_mut()) {
             object.insert("data".into(), data.clone());
+        }
+        if let (Some(timings), Some(object)) = (&self.timings, doc.as_object_mut()) {
+            object.insert("timings".into(), timings.clone());
         }
         std::fs::write(path, format!("{doc:#}\n"))
     }

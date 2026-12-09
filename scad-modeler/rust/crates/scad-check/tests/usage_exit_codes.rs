@@ -33,7 +33,7 @@ fn result_json_is_written_for_every_verdict_and_leaves_stdout_unchanged() {
         assert_eq!(plain.status.code(), flagged.status.code(), "{args:?}");
         let doc: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
-        assert_eq!(doc["schema_version"], "1.2");
+        assert_eq!(doc["schema_version"], "1.3");
         assert_eq!(doc["command"], args[0]);
         assert_eq!(doc["exit_code"], plain.status.code().unwrap());
         assert!(doc["records"].is_array());
