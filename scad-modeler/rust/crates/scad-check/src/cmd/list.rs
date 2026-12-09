@@ -32,6 +32,16 @@ impl List {
         let commands = [
             ("validate", validate::EXIT_MAP),
             (
+                "variants",
+                scad_core::ExitMap {
+                    pass: 0,
+                    fail: 3,
+                    degraded: None,
+                    usage: 4,
+                    extra: &[],
+                },
+            ),
+            (
                 "materials",
                 scad_core::ExitMap {
                     pass: 0,

@@ -75,6 +75,52 @@ fn validate_output_is_identical_for_one_and_four_render_workers() {
     assert_eq!(sequential.stdout, parallel.stdout);
 }
 
+#[test]
+#[cfg(unix)]
+fn validate_define_is_forwarded_to_every_render_and_bad_values_are_usage_errors() {
+    let project = Project::new();
+    let (stub, mesh) = stub_openscad(&project);
+    let log = project.0.join("openscad-args.log");
+    let wrapper = project.0.join("openscad-wrapper");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            log.display(),
+            stub.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&wrapper, permissions).unwrap();
+    fs::write(project.0.join("parts/part.scad"), "cube(1);").unwrap();
+    let _output = project
+        .binary()
+        .env("OPENSCAD", &wrapper)
+        .env("FAKE_MESH", mesh)
+        .env("SCAD_NO_CACHE", "1")
+        .args(["validate", "--define", "wall=1.2"])
+        .output()
+        .unwrap();
+    let args = fs::read_to_string(&log).unwrap();
+    let renders: Vec<&str> = args.lines().filter(|line| line.contains("-o ")).collect();
+    assert!(!renders.is_empty(), "{args}");
+    // Every render, not just one, must carry the define.
+    assert!(
+        renders.iter().all(|line| line.contains("-D wall=1.2")),
+        "{args}"
+    );
+    let invalid = project
+        .binary()
+        .args(["validate", "--define", "wall=1+2"])
+        .output()
+        .unwrap();
+    assert_eq!(invalid.status.code(), Some(5));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("quoted string"));
+}
+
 /// A stub OpenSCAD that copies a 1 mm cube STL to every `-o` target.
 #[cfg(unix)]
 fn stub_openscad(project: &Project) -> (PathBuf, PathBuf) {
