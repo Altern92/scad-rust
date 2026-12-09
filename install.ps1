@@ -1,5 +1,5 @@
 $ErrorActionPreference = "Stop"
-$Expected = "scad-check 1.6.0"
+$Expected = "scad-check 1.7.0"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Bin = $null
 $Target = Join-Path $HOME ".claude\skills"

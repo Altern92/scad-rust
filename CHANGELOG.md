@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.7.0 — 2026-12-09
+
+- **Fatigue life:** `check-metal-strength` gains a `fatigue_life` case: Basquin S-N life (Shigley 10th ed. Eqs.
+  6-13 to 6-16, f from the explicit curve or 0.9 for Sut <= 482 MPa) and Palmgren-Miner damage over a declared duty
+  cycle, naming the most damaging block. Below Se the default is the Haibach knee (k2 = 2k-1) when some block exceeds
+  Se; an explicit S-N curve continues below Se and says so. Aluminium needs only the explicit curve; torsion is
+  rejected (#206, #207). Torsional endurance now uses kc = 1 because von Mises already carries the shear, which makes
+  torsion results about 1.7x less conservative than 1.6.
+- **Independent comparison:** `compare --result --reference --spec` compares MEASURED records with a CSV reference or
+  a real CalculiX `.dat` (S, U, RF totals, eigenfrequencies, with `ip_vm_max` / `nodal_u_norm_max` reductions) in the
+  ASME V&V 20 form E = S - D, U_val = k·sqrt(u_num² + u_input² + u_D²). PASS when |E| + U <= tolerance, FAIL when
+  |E| - U > tolerance, otherwise INCONCLUSIVE (exit 5); the standard itself sets no pass rule. A `.dat` needs
+  `--ccx-units N-mm-s`; reduction mismatches are usage errors (#208).
+- **Design variants:** `validate --define NAME=VALUE` (repeatable, literal-checked) reaches every OpenSCAD call,
+  including the CSG budget export, and is part of the render cache key. `variants --grid` validates a factorial grid
+  (with `max_variants`) and buckets each variant PASS / REJECTED (any FAIL, first blocking check named) /
+  PROVISIONAL; exit 0 when any variant passes, 3 when none does, 4 for usage. Variants run one after another (#209).
+- **Service access:** `check-service-access` reads `maintenance.json` and sweeps each declared tool (and hand envelope)
+  along straight approach paths against the positioned parts: the full tool against every other part, the tool minus
+  its declared contact tip against the target. Clearance is proven per interval with min(d) - spacing/2 - eps; PASS
+  records carry that bound. Optional actuation envelopes are checked at the target pose. A removed part without its own
+  removal path is INCONCLUSIVE. No path planning or ergonomic compliance is implied (#210).
+
 ## 1.6.0 — 2026-12-08
 
 - **Manufacturing profiles as versioned data:** `scad-modeler/profiles/manufacturing.toml` holds `fdm_generic`,
