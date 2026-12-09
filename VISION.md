@@ -111,11 +111,23 @@ INCONCLUSIVE, never as PASS.
   material.
 - **3D diagnostic viewer** — reads the Validation Record and colours failing places; computes nothing itself.
 
-## v1.7 – v1.9 — directions
+## v1.7 — durability and independent comparison (scope set 2026-12-09)
 
-- Durability and maintenance analysis (fatigue, service access, wear over life).
-- Independent comparison of CAD/CAE results (our numbers vs an external solver or a measured part).
-- Search over design variants: only variants that pass the release gate are kept.
+- **Fatigue life over a duty cycle** — a `fatigue_life` case in `metal_loads.json`: load blocks (amplitude, mean,
+  cycles) → Goodman-equivalent amplitude → Basquin S-N life (FAT-010) → Palmgren–Miner damage (FAT-011) against a
+  required life. Today `metal_strength` answers only "infinite life or not" at one stress state.
+- **Independent comparison** — a `compare` subcommand: our MEASURED records vs values from an external solver
+  (CalculiX `.dat`) or a measured part (CSV), per record id with a stated tolerance; the result is a record of its
+  own, never a silent overwrite.
+- **Design variant search** — a `variants` subcommand: run `validate` over a declared parameter grid (`-D`
+  overrides), keep only variants that pass the release gate, report why the others failed.
+- **Service access** — maintenance items declared in the plan (filter, battery, fastener) must have a tool path
+  that the assembly-insertion check can sweep; extends `check-service-envelope`.
+
+## v1.8 – v1.9 — directions
+
+- Wear over life (sliding contact, PV limits for plastic bearings) once a cited data source exists.
+- Comparison against measured parts beyond single values (point clouds) — joins v2.0 metrology import.
 
 ## v2.0 and later
 
