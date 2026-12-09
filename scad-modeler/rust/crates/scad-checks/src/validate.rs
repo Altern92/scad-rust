@@ -3115,7 +3115,12 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
             .and_then(|scratch| {
                 let csg = scratch.join(format!("{name}.csg"));
                 scratch
-                    .export_csg(source, &csg, crate::process::render_timeout())
+                    .export_csg(
+                        source,
+                        &csg,
+                        &user_validate_defines(),
+                        crate::process::render_timeout(),
+                    )
                     .map_err(|error| match error {
                         crate::scad_render::RenderError::Io(e) => e.to_string(),
                         crate::scad_render::RenderError::TimedOut => {
