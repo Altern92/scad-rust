@@ -21,7 +21,7 @@ mod output;
 mod stop_gate;
 use cmd::{
     analysis, approvals, assembly, audit, compare, diff, geometry, list, materials, meta, orient,
-    plan, pmi, project, repair, requirements, step, validate, validation_log, variants, view,
+    plan, pmi, project, repair, requirements, step, validate, validation_log, variants, view, wear,
 };
 use output::{CliOutput, emit_with_result};
 use std::ffi::OsString;
@@ -116,6 +116,8 @@ enum Command {
     CheckSubfeatureOverlap(geometry::CheckSubfeatureOverlap),
     /// Measure heat-set inserts and strength of loaded printed sections.
     CheckStrength(analysis::CheckStrength),
+    /// Check cited PV limits and Archard wear depth estimates.
+    CheckWear(wear::CheckWear),
     /// Check positioned meshes for interference and minimum clearance.
     CheckCollisions(assembly::CheckCollisions),
     /// Measure declared geometric relations between positioned parts.
@@ -229,6 +231,7 @@ fn run(cli: Cli) -> CliOutput {
         Command::CheckAttachment(args) => args.run(),
         Command::CheckSubfeatureOverlap(args) => args.run(),
         Command::CheckStrength(args) => args.run(),
+        Command::CheckWear(args) => args.run(),
         Command::CheckCollisions(args) => args.run(),
         Command::CheckRelations(args) => args.run(),
         Command::CheckFits(args) => args.run(),

@@ -23,6 +23,7 @@ pub(crate) mod validate;
 pub(crate) mod validation_log;
 pub(crate) mod variants;
 pub(crate) mod view;
+pub(crate) mod wear;
 
 /// Numeric flags: syntax (finite) for all, range where the flag has no check further in. A clap
 /// error exits 4 for every command.

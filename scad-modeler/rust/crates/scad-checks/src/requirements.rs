@@ -63,6 +63,7 @@ pub const CHECKS: &[&str] = &[
     "joints",
     "behavior",
     "strength",
+    "wear",
     "stackup",
     "metal",
     "dfm",

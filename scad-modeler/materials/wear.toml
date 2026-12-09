@@ -1,0 +1,70 @@
+# Hand-curated wear data from the cited primary sources. Values and test conditions stay source-specific.
+
+[[row]]
+id = "igus_iglidur_g_v0_steel_dry_20c"
+kind = "pv_limit"
+material = "igus iglidur G V0"
+counterface = "steel shaft"
+lubrication = "dry"
+ambient_C = 20.0
+wall_mm = 1.0
+housing = "steel"
+pv_max = 0.50
+pv_unit = "MPa*m/s"
+source = "igus iglidur G V0 material data"
+url = "https://www.igus.eu/info/plain-bearings-iglidur-gv0-material-data"
+checked_by = "claude"
+
+[[row]]
+id = "rtp_800_pom_1018_steel_pv70"
+kind = "wear_factor"
+material = "RTP 800 unfilled POM"
+counterface = "1018 C steel"
+lubrication = "dry"
+test = "ASTM D3702 thrust washer"
+pv = 70
+pv_unit = "kPa*m/s"
+speed_m_s = 0.25
+K = 187
+K_unit = "1e-8 mm^3/(N*m)"
+K_convention = "per_force"
+mu = 0.40
+source = "RTP 800 series metric wear resistance data"
+url = "https://www.rtpcompany.com/wear-resistance-data-800-series-metric/"
+checked_by = "claude"
+
+[[row]]
+id = "rtp_800_pom_1018_steel_pv175"
+kind = "wear_factor"
+material = "RTP 800 unfilled POM"
+counterface = "1018 C steel"
+lubrication = "dry"
+test = "ASTM D3702 thrust washer"
+pv = 175
+pv_unit = "kPa*m/s"
+speed_m_s = 0.50
+K = 205
+K_unit = "1e-8 mm^3/(N*m)"
+K_convention = "per_force"
+mu = 0.42
+source = "RTP 800 series metric wear resistance data"
+url = "https://www.rtpcompany.com/wear-resistance-data-800-series-metric/"
+checked_by = "claude"
+
+[[row]]
+id = "rtp_800_pom_1018_steel_pv350"
+kind = "wear_factor"
+material = "RTP 800 unfilled POM"
+counterface = "1018 C steel"
+lubrication = "dry"
+test = "ASTM D3702 thrust washer"
+pv = 350
+pv_unit = "kPa*m/s"
+speed_m_s = 0.25
+K = 302
+K_unit = "1e-8 mm^3/(N*m)"
+K_convention = "per_force"
+mu = 0.44
+source = "RTP 800 series metric wear resistance data"
+url = "https://www.rtpcompany.com/wear-resistance-data-800-series-metric/"
+checked_by = "claude"

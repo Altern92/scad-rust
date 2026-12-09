@@ -339,6 +339,15 @@ fn every_announced_check_name_is_selectable() {
         })
         .collect();
     assert!(names.len() > 20, "{}", stdout(&out));
+    assert!(
+        names.contains(&"wear".to_owned()),
+        "wear gate was not announced: {}",
+        stdout(&out)
+    );
+    assert!(
+        stdout(&out).contains("CHECK_RESULT wear=SKIP"),
+        "absent wear.json must be SKIP"
+    );
     for name in names {
         assert!(
             scad_checks::requirements::CHECKS.contains(&name.as_str()),
