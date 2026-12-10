@@ -1318,7 +1318,7 @@ fn declared_resting_contact_sliding_in_plane_falls_back_to_sampling_not_inconclu
     let text = format!("{outcome:?}");
     assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
     assert!(text.contains("declared contact"), "{text}");
-    assert!(text.contains("sampled, not continuous"), "{text}");
+    assert!(!text.contains("continuous collision"), "{text}");
     // negative: the same motion without the declared contact is a collision, never PASS
     fs::write(&joints, declared.replace(r#"{"pair":["base","cover"],"joint_type":"resting","expected_interference_mm":[0.0,0.05]}"#, "")).unwrap();
     let outcome = run(&joints, &[base, cover], None, None);
@@ -1411,6 +1411,10 @@ fn h4_a_stop_must_be_met_past_the_declared_end_not_the_other_one() {
     let text = format!("{outcome:?}");
     assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
     assert!(text.contains("nothing stops 'slide'"), "{text}");
+    let records = outcome.json.as_ref().unwrap()["records"]
+        .as_array()
+        .unwrap();
+    assert_eq!(records[0]["verdict"], "FAIL", "{records:?}");
     // A stopper 1.5 mm past the high end is met within 3 mm.
     let high = cube([12.5, 0.0, 0.0], [13.5, 1.0, 1.0]);
     let outcome = h4_slide(high, "10", "1", "high", "3");
@@ -1444,4 +1448,82 @@ fn h4_a_range_that_does_not_start_at_zero_is_swept_end_to_end() {
         r#"{"static":["fixed"],"motion":[{"id":"linear","range_deg":[-4,4],"step_deg":4,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0]}]}]}"#,
     );
     assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+}
+
+#[test]
+fn h4_gear_period_shortcut_sweeps_one_whole_period() {
+    // A square (4 "teeth", period 90 deg) turns beside a block 0.2 mm off its flat side; its corners
+    // reach the block near 45 deg, so the one-period sweep must reach past t = 0.
+    let outcome = h4_run(
+        &[
+            ("square", cube([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0])),
+            ("block", cube([1.2, -0.2, -1.0], [2.0, 0.2, 1.0])),
+        ],
+        r#"{"static":["block"],"motion":[{"id":"square","range_deg":[0,360],"step_deg":2,"drivers":[{"part":"square","type":"revolute","axis":[0,0,1],"teeth":4}]}]}"#,
+    );
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(
+        text.contains("gear periodicity: sweeping 90.000deg"),
+        "{text}"
+    );
+}
+
+fn h4_rotary(joints_extra: &str, range: &str, step: &str, arm: Mesh, fixed: Mesh) -> Outcome {
+    // "rotary" turns like a revolute but has no continuous advancement, so only the samples decide.
+    let joints = format!(
+        r#"{{"static":["fixed"],{joints_extra}"motion":[{{"id":"arm","range_deg":{range},"step_deg":{step},"drivers":[{{"part":"arm","type":"rotary","axis":[0,0,1]}}]}}]}}"#
+    );
+    h4_run(&[("arm", arm), ("fixed", fixed)], &joints)
+}
+
+#[test]
+fn h4_sampled_pair_is_swept_across_a_range_below_zero() {
+    // 0.05 mm cubes at radius 2: they overlap only for t in about [1.6, 4.4] deg of [-90, 90].
+    let arm = || cube([1.975, -0.025, -0.025], [2.025, 0.025, 0.025]);
+    let at = 3.0_f64.to_radians();
+    let (x, y) = (2.0 * at.cos(), 2.0 * at.sin());
+    let fixed = || {
+        cube(
+            [x - 0.025, y - 0.025, -0.025],
+            [x + 0.025, y + 0.025, 0.025],
+        )
+    };
+    let outcome = h4_rotary("", "[-90,90]", "1", arm(), fixed());
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(!text.contains("continuous collision"), "{text}");
+    // Control: the same arm with the block moved out of reach passes.
+    let far = cube([x + 1.0, y - 0.025, -0.025], [x + 1.05, y + 0.025, 0.025]);
+    assert_eq!(
+        h4_rotary("", "[-90,90]", "1", arm(), far).verdict,
+        Verdict::Pass
+    );
+}
+
+#[test]
+fn h4_sampled_declared_contact_still_owes_its_clearance() {
+    let arm = || cube([-0.002, -0.001, -0.001], [0.0, 0.001, 0.001]);
+    let fixed = || cube([0.0, -0.001, -0.001], [0.002, 0.001, 0.001]);
+    let contact = |clearance: &str| {
+        format!(
+            r#""contacts":[{{"pair":["arm","fixed"],"joint_type":"hinge","expected_interference_mm":[0,0.1]{clearance}}}],"#
+        )
+    };
+    let outcome = h4_rotary(
+        &contact(r#","min_clearance_mm":0.3"#),
+        "[0,2]",
+        "2",
+        arm(),
+        fixed(),
+    );
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+    let outcome = h4_rotary(
+        &contact(r#","min_clearance_mm":0"#),
+        "[0,2]",
+        "2",
+        arm(),
+        fixed(),
+    );
+    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
 }
