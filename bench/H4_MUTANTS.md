@@ -27,6 +27,7 @@ are those of that tree; later commits move the lines.
 | collisions.rs | 106 / 82 / 10 / 0 | 24 | 15 (11 in pass 2, 4 after it) | 41 | 2 |
 | fasteners.rs | 120 / 109 / 3 / 2 | 2 of 4 re-run | see table | see table | rest not re-run |
 | fasteners.rs, covered_host_holes + run_with_assets (2026-12-05, main 3944f6b) | 41 / 23 / 0 / 0 of 64 tested (158 in scope; stopped) | not re-run | 5 | 8 | 10 triaged none; 94 not tested |
+| fasteners.rs, covered_host_holes + run_with_assets, full (2026-12-10, main 49cf279) | 109 / 61 / 3 / 2 | 14 | 7 | 40 | 0 |
 | motion_sweep.rs | 47 / 152 / 4 / 0 | 51 of 71 re-run | 5 | 15 | 81 not re-run / not triaged |
 | motion_sweep.rs, evaluate + run_one + run (2026-12-10, main 1eae890) | 108 / 126 / 8 / 1 | 28 | 31 | 67 | 0 |
 | printability.rs | run stopped at 35 / 171 (6 / 21 / 0 / 0 at the last full read) | 0 | 3 | 18 | rest not run |
@@ -147,6 +148,47 @@ single-mutant run).
 | 773:17 `<`→`<=`, `<`→`==` | boundary: plane area exactly 1 mm² (`==` also checks smaller planes: stricter) |
 | 783:20 delete `!`, 792:16 delete `!`, 796:49 `*`→`+`/`/`, 797:50 `*`→`+`/`/`, 819:52/66/80 `+`→`-`, 819:80 `+`→`*` | **open**: survived the Rust tests, not triaged |
 | covered_host_holes after 819 and run_with_assets (94 mutants) | not tested in this pass |
+
+The open and untested rows above are superseded by the third pass below.
+
+### fasteners.rs, third pass (2026-12-10)
+
+Mac mini, main 49cf279, line numbers of that tree; every mutant of covered_host_holes and run_with_assets (175):
+109 caught, 61 missed, 3 unviable, 2 timeouts. Reproduce:
+
+```bash
+H4_OUT=<dir> CARGO_TARGET_DIR=<dir> bench/h4_mutants.sh fasteners "covered_host_holes|run_with_assets"
+CARGO_TARGET_DIR=<dir> bench/h4_rerun_missed.sh <dir>/mutants.out "*fasteners*" \
+  "binary(prop_inputs) | binary(metamorphic) | binary(validate_cli) | binary(upstream_diagnostics_cli)"
+```
+
+14 of the 61 were killed by the fixtures (fasteners_purchased 8, fasteners_mount_covers_host_hole_fail 2,
+p27_fasteners 2, fasteners_mount 1) and the Rust tests (1). New tests, each re-run against the survivors:
+`h4_unknown_tool_drive_on_an_otherwise_passing_screw_is_inconclusive`, `h4_a_mount_naming_no_positioned_part_fails`,
+`h4_no_fasteners_is_never_a_pass`, `h4_a_hole_just_off_a_coordinate_plane_is_found`, `h4_a_one_millimetre_hole_is_found`.
+
+| Mutant | Status |
+|---|---|
+| 1103:92 `<=`→`>` | killed by new test (hole points no longer join into one group) |
+| 1124:39 `-`→`/` | killed by new test (a hole spanning x 0.05..4.05 was dropped by a coordinate ratio) |
+| 1524:25 `\|\|`→`&&` | killed by new test (no fasteners passed instead of "nothing checked") |
+| 1640:31 `+=`→`-=`/`*=`, 1710:29 `>`→`<` | killed by new test (unknown tool drive on a passing screw became PASS) |
+| 1664:18 `+=`→`*=` | killed by new test (a mount naming no STL passed) |
+| 1010:22 `\|\|`→`&&` | stricter or a crash: checks the first of several matching parts instead of none; no part panics, never PASS |
+| 1041:22 (2), 1054:17 (2), 1113:28 (2) | boundary: exactly 3 samples, 1 mm² of plane, 3 points in a group (`==` also checks smaller ones: stricter) |
+| 1050:31, 1050:73, 1062:46, 1063:56, 1141:44, 1160:61 | boundary: normal, offset, ring fraction or covered_ok distance exactly at its tolerance |
+| 1077:49 (2) | equivalent: only the sort key; de-duplication on the 0.5 mm grid removes fewer points, never more |
+| 1078:50 `*`→`+` | density: a 1 mm grid instead of 0.5 mm still leaves at least 3 points over a 1.2 mm hole (`h4_a_one_millimetre_hole_is_found`) |
+| 1100:52/66/80 `+`→`-` | equivalent: `cell - d` over d in -1..=1 visits the same 27 cells |
+| 1100:80 `+`→`*` | report-only (reasoned, not measured): z neighbours are lost, so a hole in a non-horizontal plane splits into per-layer groups; each still has at least 3 points and is reported, possibly more than once |
+| 1124:48 `>`→`==`/`>=` | stricter (groups over 20 mm are also checked) or boundary (exactly 20 mm) |
+| 1141:33 `/`→`*` | stricter: any ring hit counts as surrounded |
+| 1161:69 (3) | report-only: changes how many nearby hole centres are listed; the first is always listed, so the mount still fails |
+| 1321:42, 1340 (2), 1417 (2), 1424:16, 1425:43, 1426:56, 1480:36 | usage-only: mount, purchased-name, position_tol and into_material validation |
+| 1508:30 `&&`→`\|\|` | stricter: also renders instances when STLs are given |
+| 1597:14, 1664:18, 1668:18, 1678:22 `+=`→`-=` | equivalent in release builds: the counter wraps to a non-zero value, so the result stays FAIL |
+
+Not covered: the 2 timeout mutants were not re-run; 1100:80 is reasoned, not measured.
 
 ## motion_sweep.rs
 
