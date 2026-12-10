@@ -17,7 +17,7 @@ has the relevant mesh region (currently collision overlap and overhang facets).
 
 ## Least-squares fits
 
-The metrology least-squares practice sets are checked against the NIST Algorithm Testing System reference pairs
+The metrology least-squares practice sets are compared against the NIST Algorithm Testing System reference pairs
 ([NIST L2 Reference Pairs](https://www.nist.gov/document/nist-l2-reference-pairszip)). The suite covers 2D and 3D
 lines and circles, planes, spheres, cylinders, and cones. Reference comparisons normalize direction sign; these
 regression values validate algorithm behavior and do not establish measurement uncertainty.
