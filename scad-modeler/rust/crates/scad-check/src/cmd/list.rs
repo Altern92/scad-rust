@@ -142,6 +142,16 @@ impl List {
             ("env-gate", env_gate::EXIT_MAP),
             ("incidents", incidents::EXIT_MAP),
             ("stl-extent", stl_extent::EXIT_MAP),
+            (
+                "scan-info",
+                scad_core::ExitMap {
+                    pass: 0,
+                    fail: 0,
+                    degraded: None,
+                    usage: 4,
+                    extra: &[],
+                },
+            ),
             ("diff", scad_checks::diff::EXIT_MAP),
             ("compare", scad_checks::compare::EXIT_MAP),
             ("coverage", requirements::EXIT_MAP),

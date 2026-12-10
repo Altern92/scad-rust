@@ -294,6 +294,19 @@
         "usage": 4
       }
     },
+    "scan-info": {
+      "flags": {
+        "units-mm-per-unit": true,
+        "json": false,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 0,
+        "degraded": null,
+        "usage": 4
+      }
+    },
     "voxel-audit": {
       "flags": {
         "pitch": true,

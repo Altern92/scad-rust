@@ -1033,3 +1033,13 @@ load, projected area, speed, and life, not a measured part-life guarantee. FDM/p
 cited row, unknown counterfaces, unsupported lubrication, and unsupported temperatures remain INCONCLUSIVE.
 A row whose source states no test temperature (the RTP rows) is taken as tested at 23 °C (ASTM D618 laboratory
 conditions, an assumption), so a hotter declaration is INCONCLUSIVE.
+
+# Scan ingest
+
+`scad-check scan-info` reads PLY (ASCII or binary, little or big endian), XYZ/TXT text files, and E57 point clouds.
+PLY and XYZ have no inherent unit; `--units-mm-per-unit` defaults to `1.0` and scales their coordinates for the
+reported millimetre bounding box. E57 coordinates are metres and are converted to millimetres. The E57 reader applies
+each scan's pose and converts spherical coordinates to Cartesian when needed. Non-finite coordinate values are
+rejected and counted separately from E57 records marked invalid (or containing direction-only coordinates). Scan
+ingest does not create verdict records. XYZ normals are returned only when all finite points have a normal. Registration
+and deviation mapping are planned for v1.9.

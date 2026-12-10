@@ -44,6 +44,7 @@ pub mod margin_provenance;
 mod mesh_assets;
 pub mod metal_dfm;
 pub mod metal_strength;
+pub mod metrology;
 pub mod model;
 pub mod motion_sweep;
 pub mod pmi;

@@ -21,7 +21,8 @@ mod output;
 mod stop_gate;
 use cmd::{
     analysis, approvals, assembly, audit, compare, diff, geometry, list, materials, meta, orient,
-    plan, pmi, project, repair, requirements, step, validate, validation_log, variants, view, wear,
+    plan, pmi, project, repair, requirements, scan, step, validate, validation_log, variants, view,
+    wear,
 };
 use output::{CliOutput, emit_with_result};
 use std::ffi::OsString;
@@ -142,6 +143,8 @@ enum Command {
     CheckStep(step::CheckStep),
     /// Read semantic PMI and check CAx-IF datum reference counts.
     Pmi(pmi::Pmi),
+    /// Read a PLY, XYZ or E57 point cloud and report its measured extent.
+    ScanInfo(scan::ScanInfo),
     /// Convert a supported STEP solid to a binary STL for mesh-based validation.
     ImportStep(step::ImportStep),
     /// Export a closed STL or a dimensioned solid box as STEP.
@@ -244,6 +247,7 @@ fn run(cli: Cli) -> CliOutput {
         Command::CheckFea(args) => args.run(),
         Command::CheckStep(args) => args.run(),
         Command::Pmi(args) => args.run(),
+        Command::ScanInfo(args) => args.run(),
         Command::ImportStep(args) => args.run(),
         Command::ExportStep(args) => args.run(),
         Command::CheckPrintability(args) => args.run(),
