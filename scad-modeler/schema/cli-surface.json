@@ -81,6 +81,10 @@
       "flags": {
         "project": true,
         "grid": true,
+        "sample": true,
+        "ranges": true,
+        "seed": true,
+        "budget": true,
         "out": true,
         "help": false
       },
@@ -294,19 +298,6 @@
         "usage": 4
       }
     },
-    "scan-info": {
-      "flags": {
-        "units-mm-per-unit": true,
-        "json": false,
-        "help": false
-      },
-      "exit_map": {
-        "pass": 0,
-        "fail": 0,
-        "degraded": null,
-        "usage": 4
-      }
-    },
     "voxel-audit": {
       "flags": {
         "pitch": true,
@@ -343,7 +334,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": null,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "mcp": {
@@ -625,7 +617,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": null,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "check-fea": {
@@ -665,6 +658,36 @@
         "fail": 3,
         "degraded": null,
         "usage": 4
+      }
+    },
+    "scan-info": {
+      "flags": {
+        "units-mm-per-unit": true,
+        "json": false,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 0,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "scan-register": {
+      "flags": {
+        "scan": true,
+        "nominal": true,
+        "max-match-mm": true,
+        "overlap-fraction": true,
+        "json": false,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 4,
+        "degraded": null,
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "import-step": {
@@ -853,7 +876,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": 2,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "test": {
@@ -865,7 +889,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": 2,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "approval": {
@@ -878,7 +903,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": 2,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "release-gate": {
@@ -891,7 +917,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": 2,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "check-bore-reachability": {

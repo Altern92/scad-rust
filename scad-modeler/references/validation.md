@@ -104,6 +104,23 @@ inputs (`RENDER_CACHE_INPUT`) and why a part is not cached (`RENDER_CACHE_WHY`).
 
 ## CLI semver policy
 
+## Parameter variant exploration
+
+`scad-check variants --project DIR --grid FILE` retains the full-factorial grid format. For reproducible exploration,
+`scad-check variants --project DIR --sample lhs --ranges FILE --seed N --budget K` reads the top-level `params` object and
+`max_variants` cap from JSON. Continuous parameters use `{ "min": 1.0, "max": 2.0 }`; each run shuffles the K
+strata and samples once uniformly inside each stratum. Integer ranges add `"type": "integer"`; the sampler treats
+each declared integer as an equal-width bin centered on that value, then samples the stratified continuous range
+from `min - 0.5` through `max + 0.5` and maps each sample to its containing integer bin. Thus when the budget equals
+the number of integer values, every value appears once. Enumerated parameters use a non-empty literal array; a
+stratified uniform point is mapped proportionally across the entries, so when K exceeds the number of entries some
+entries repeat. Validation setup errors (including an invalid project, define, or project specification) exit as
+usage errors; per-variant validation failures retain their reason and verdict bucket. Any verdict other than PASS
+cannot be reported in the PASS bucket; a FAIL in any check takes precedence over missing or inconclusive checks.
+SplitMix64 with the supplied 64-bit seed makes the list deterministic. `--sample` and `--grid` cannot be combined;
+`--budget` must be between 1 and `max_variants`. Reports include sampler, seed, budget and parameter values.
+INCONCLUSIVE results remain PROVISIONAL with their validation reason; only PASS variants can be ranked as PASS.
+
 The checked-in `schema/cli-surface.json` snapshot freezes the public `scad-check` command
 names, each command's long flags and whether each flag takes a value, plus its exit map.
 Removing or renaming a command or flag, changing whether a flag takes a value, or changing
@@ -1079,3 +1096,41 @@ each scan's pose and converts spherical coordinates to Cartesian when needed. No
 rejected and counted separately from E57 records marked invalid (or containing direction-only coordinates). Scan
 ingest does not create verdict records. XYZ normals are returned only when all finite points have a normal. Registration
 and deviation mapping are planned for v1.9.
+
+## Point-to-plane scan registration (v1.9 item 7)
+
+`scad-check scan-register --scan <file> --nominal <stl> [--max-match-mm d] [--overlap-fraction f] [--json]`
+aligns an XYZ, PLY or E57 scan (coordinates in mm) to the nominal STL and reports the rigid scan-to-nominal
+transform, RMS, overlap, iterations, convergence and the condition number. Exit codes: 0 converged and well
+conditioned (PASS), 5 converged but a direction is unobservable (INCONCLUSIVE), 4 usage error, unreadable input or
+no converged registration.
+
+Each iteration projects scan points to the nominal surface with the Parry mesh query (points farther than
+`--max-match-mm`, default 2 mm, are unmatched and unused), keeps the closest `overlap_fraction x N` matches (trimmed
+ICP, N = all scan points, default 0.8) and solves the point-to-plane least-squares system for a small rotation about
+the matched centroid plus a translation (faer thin SVD). Iteration stops when the update moves points by less than
+1e-9 mm or the RMS stops changing; 100 iterations without that is an error. Scans above 50 000 points are subsampled
+with a fixed stride for the iterations; the final statistics use every point. The default start is identity, so the
+scan must already be within roughly `--max-match-mm` of the nominal; the library API also accepts an initial
+transform or searches the 24 proper axis-aligned rotations with centroid alignment (lowest trimmed RMS wins).
+
+At the final pose fewer than `overlap_fraction x N` scan points within `--max-match-mm` is a failed registration
+(exit 4), not a PASS: a wrong local minimum typically matches only some faces with a small RMS. A scan with more
+clutter than `1 - overlap_fraction` needs a lower `--overlap-fraction` (or cropping).
+
+Observability: the condition number is the largest over the smallest eigenvalue of the 6x6 normal matrix built
+about the matched centroid with rotation columns scaled by the RMS radius of the matched points, so it does not
+depend on part size or position. Normals for this diagnostic are the STL's facet normals smoothed across edges where
+facets meet at less than 30 degrees, sharper edges kept (angle-weighted corner normals), so a tessellated cylinder or sphere is treated as
+the smooth surface it approximates. Above 1e4 the registration is INCONCLUSIVE and the record names the weakest
+direction as a unit twist about the origin (rotation X/Y/Z in rad, then translation X/Y/Z in mm); the solve does
+not move along such directions, so they keep the start pose. Measured on synthetic scans (4000 points, 0.02 mm
+noise): box 3.6, 100 x 20 x 3 mm plate 33; capped cylinders (30 to 128 facets) 7.7e7 to 3.8e9, sphere 4e8,
+open tube infinite. Consequence: a polygonal prism with facets meeting at less than 30 degrees (13 or more sides)
+is treated as a cylinder. The threshold is diagnostic, not a metrology acceptance tolerance.
+
+The Validation Record (`metrology.icp`, MEASURED) stores the trimmed RMS, the nominal STL SHA-256 and the full
+result (transform, overlap, matched and unmatched counts, iterations, condition number and limit, degenerate
+direction). Synthetic acceptance (unit tests): a box moved 5 degrees about a skew axis and 2 mm with 0.02 mm noise
+is recovered within 0.01 degree and 0.005 mm (measured 0.0025 degree, 0.0018 mm with 30 % outliers beyond
+`max_match_mm`, all counted unmatched); translation error is measured at the part centroid.
