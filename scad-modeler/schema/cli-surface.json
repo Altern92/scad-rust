@@ -81,6 +81,10 @@
       "flags": {
         "project": true,
         "grid": true,
+        "sample": true,
+        "ranges": true,
+        "seed": true,
+        "budget": true,
         "out": true,
         "help": false
       },
