@@ -1,0 +1,912 @@
+//! Orthogonal-distance least-squares fits for the NIST ATS geometries.
+//!
+//! Lines and planes are closed-form (SVD of the centred covariance). Circles, spheres,
+//! cylinders and cones use Levenberg-Marquardt on orthogonal distances with analytic
+//! Jacobians in a frame re-aligned with the current axis every iteration (Forbes, NPL
+//! DITC 140/89), in centred unit-scale coordinates. 3D circles follow the NIST ATS
+//! definition: least-squares plane, then the least-squares circle in that plane.
+use faer::{Mat, prelude::SolveLstsq};
+use std::path::Path;
+
+pub type Point = [f64; 3];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Geometry {
+    Line2d,
+    Line3d,
+    Plane,
+    Circle2d,
+    Circle3d,
+    Sphere,
+    Cylinder,
+    Cone,
+}
+
+#[derive(Clone, Debug)]
+pub struct FitResult {
+    pub geometry: Geometry,
+    /// NIST ordering: point/center, direction/normal where applicable, then size.
+    pub parameters: Vec<f64>,
+    pub residual_rms: f64,
+    pub iterations: usize,
+    pub converged: bool,
+}
+
+/// Gauss-Newton step norm (unit-scale coordinates) at which a fit counts as converged.
+const STEP_TOL: f64 = 1e-14;
+/// Larger step floor accepted only once Gauss-Newton steps stop shrinking (rounding noise).
+const STALL_TOL: f64 = 1e-10;
+const MAX_ITERATIONS: usize = 500;
+/// Axis directions tried as algebraic starts for cylinders and cones (one hemisphere).
+const AXIS_CANDIDATES: usize = 400;
+/// Best algebraic starts refined with LM; the lowest converged cost wins.
+const REFINED_STARTS: usize = 8;
+
+pub fn fit(points: &[Point], geometry: Geometry) -> Result<FitResult, String> {
+    let min = match geometry {
+        Geometry::Line2d => 2,
+        Geometry::Line3d => 2,
+        Geometry::Plane => 3,
+        Geometry::Circle2d | Geometry::Circle3d => 3,
+        Geometry::Sphere => 4,
+        Geometry::Cylinder | Geometry::Cone => 5,
+    };
+    if points.len() < min {
+        return Err(format!("{:?} needs at least {min} points", geometry));
+    }
+    if points.iter().flatten().any(|v| !v.is_finite()) {
+        return Err("points must be finite".into());
+    }
+    let mean = centroid(points);
+    let (vectors, values) = svd_vectors(covariance(points, mean))?;
+    let scale = values[0].abs().max(1.0);
+    if geometry == Geometry::Plane && values[1] <= scale * 1e-14 {
+        return Err("collinear points cannot define a plane".into());
+    }
+    let (params, iterations, rms) = match geometry {
+        Geometry::Line2d | Geometry::Line3d | Geometry::Plane => {
+            let d = if geometry == Geometry::Plane {
+                vectors[2]
+            } else {
+                vectors[0]
+            };
+            let params = vec![mean[0], mean[1], mean[2], d[0], d[1], d[2]];
+            let r = points.iter().map(|q| {
+                let v = sub(*q, mean);
+                if geometry == Geometry::Plane {
+                    dot(v, d)
+                } else {
+                    norm(cross(v, d))
+                }
+            });
+            let rms = (r.map(|e| e * e).sum::<f64>() / points.len() as f64).sqrt();
+            (params, 0, rms)
+        }
+        _ => fit_nonlinear(points, geometry, mean, vectors[2])?,
+    };
+    if !rms.is_finite() || params.iter().any(|p| !p.is_finite()) {
+        return Err("fit produced non-finite result".into());
+    }
+    Ok(FitResult {
+        geometry,
+        parameters: params,
+        residual_rms: rms,
+        iterations,
+        converged: true,
+    })
+}
+
+fn fit_nonlinear(
+    points: &[Point],
+    geometry: Geometry,
+    mean: Point,
+    plane_normal: Point,
+) -> Result<(Vec<f64>, usize, f64), String> {
+    // Centred unit-scale coordinates: lengths and angles share one step tolerance.
+    let size = points
+        .iter()
+        .map(|p| norm(sub(*p, mean)))
+        .fold(0., f64::max);
+    if size <= 0. {
+        return Err("coincident points".into());
+    }
+    let local = points
+        .iter()
+        .map(|p| mul(sub(*p, mean), 1. / size))
+        .collect::<Vec<_>>();
+    let (mut x, iterations) = match geometry {
+        Geometry::Sphere => lm(&local, geometry, sphere_guess(&local)?).map_err(|e| e.0)?,
+        Geometry::Circle2d | Geometry::Circle3d => {
+            // NIST ATS 3D circle: least-squares plane first, then the least-squares
+            // circle of the points projected into that plane.
+            let n = plane_normal;
+            let projected = local
+                .iter()
+                .map(|q| sub(*q, mul(n, dot(*q, n))))
+                .collect::<Vec<_>>();
+            lm(&projected, geometry, circle_guess(&projected, n)?).map_err(|e| e.0)?
+        }
+        _ => best_axial_fit(&local, geometry)?,
+    };
+    let (r, _) = eval(&local, geometry, &x);
+    let rms = size * (dot_slice(&r, &r) / local.len() as f64).sqrt();
+    if matches!(geometry, Geometry::Cylinder | Geometry::Cone) {
+        // Report the centroid (local origin) projected onto the axis.
+        let d = [x[3], x[4], x[5]];
+        let shift = -dot([x[0], x[1], x[2]], d);
+        let p = add([x[0], x[1], x[2]], mul(d, shift));
+        x[..3].copy_from_slice(&p);
+        if geometry == Geometry::Cone {
+            x[6] += shift * x[7].sin();
+            // Internal size is the orthogonal distance s; the API reports the radius.
+            x[6] /= x[7].cos();
+        }
+    }
+    let c = add(mean, mul([x[0], x[1], x[2]], size));
+    x[..3].copy_from_slice(&c);
+    let size_index = if geometry == Geometry::Sphere { 3 } else { 6 };
+    x[size_index] *= size;
+    Ok((x, iterations, rms))
+}
+
+/// Multi-start cylinder/cone fit: algebraic starts over a hemisphere of axis directions,
+/// LM refinement of the best few, lowest converged cost kept.
+fn best_axial_fit(points: &[Point], g: Geometry) -> Result<(Vec<f64>, usize), String> {
+    let golden = std::f64::consts::PI * (3. - 5f64.sqrt());
+    let mut starts = (0..AXIS_CANDIDATES)
+        .filter_map(|i| {
+            let z = (i as f64 + 0.5) / AXIS_CANDIDATES as f64;
+            let (s, c) = (i as f64 * golden).sin_cos();
+            let w = (1. - z * z).sqrt();
+            axial_start(points, g, [w * c, w * s, z])
+        })
+        .collect::<Vec<_>>();
+    starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut best: Option<(f64, Vec<f64>, usize)> = None;
+    let mut errors = Vec::new();
+    let mut lowest_failed = f64::INFINITY;
+    for (_, start) in starts.into_iter().take(REFINED_STARTS) {
+        match lm(points, g, start) {
+            Ok((mut x, iterations)) => {
+                if g == Geometry::Cone && x[7] < 0. {
+                    // Same surface with the opening direction reversed.
+                    for v in &mut x[3..6] {
+                        *v = -*v;
+                    }
+                    x[7] = -x[7];
+                }
+                let size_ok = x[6] > 0.;
+                let angle_ok =
+                    g != Geometry::Cone || (x[7] > 0. && x[7] < std::f64::consts::FRAC_PI_2);
+                if !(size_ok && angle_ok) {
+                    errors.push(format!("start converged to invalid {g:?} {x:?}"));
+                    continue;
+                }
+                let (r, _) = eval(points, g, &x);
+                let cost = dot_slice(&r, &r);
+                if best.as_ref().is_none_or(|b| cost < b.0) {
+                    best = Some((cost, x, iterations));
+                }
+            }
+            Err((e, cost)) => {
+                lowest_failed = lowest_failed.min(cost);
+                errors.push(e);
+            }
+        }
+    }
+    match best {
+        // A stalled start at the same minimum differs only by rounding (con9 on Linux CI: 1 ulp-scale);
+        // only a clearly lower non-converged cost means a better minimum was missed.
+        Some((cost, x, it)) if cost <= lowest_failed * (1.0 + 1e-6) => Ok((x, it)),
+        Some(_) => Err(format!(
+            "a non-converged {g:?} start reached a lower cost than the best converged one: {}",
+            errors.join("; ")
+        )),
+        None => Err(format!("all {g:?} starts failed: {}", errors.join("; "))),
+    }
+}
+
+/// Algebraic start for a given axis direction: in the plane through the centroid,
+/// `X^2+Y^2 = 2 cx X + 2 cy Y + A (+ B Z + C Z^2)`. Returns (geometric RMS, params).
+fn axial_start(points: &[Point], g: Geometry, axis: Point) -> Option<(f64, Vec<f64>)> {
+    let cone = g == Geometry::Cone;
+    let (u, v) = frame(axis);
+    let cols = if cone { 5 } else { 3 };
+    let mut a = Mat::zeros(points.len(), cols);
+    let mut b = Mat::zeros(points.len(), 1);
+    for (i, q) in points.iter().enumerate() {
+        let (x, y, z) = (dot(*q, u), dot(*q, v), dot(*q, axis));
+        a[(i, 0)] = 2. * x;
+        a[(i, 1)] = 2. * y;
+        a[(i, 2)] = 1.;
+        if cone {
+            a[(i, 3)] = z;
+            a[(i, 4)] = z * z;
+        }
+        b[(i, 0)] = x * x + y * y;
+    }
+    let s = a.svd().ok()?.solve_lstsq(b.as_ref());
+    let (cx, cy) = (s[(0, 0)], s[(1, 0)]);
+    let r2 = s[(2, 0)] + cx * cx + cy * cy;
+    if r2.is_nan() || r2 <= 0. {
+        return None;
+    }
+    let r0 = r2.sqrt();
+    let p = add(mul(u, cx), mul(v, cy));
+    let mut x = vec![p[0], p[1], p[2], axis[0], axis[1], axis[2], r0];
+    if cone {
+        let t = s[(3, 0)] / (2. * r0);
+        if t < 0. {
+            for v in &mut x[3..6] {
+                *v = -*v;
+            }
+        }
+        let psi = t.abs().max(1e-6).atan();
+        x[6] = r0 * psi.cos();
+        x.push(psi);
+    }
+    let (r, _) = eval(points, g, &x);
+    let cost = dot_slice(&r, &r);
+    cost.is_finite().then_some((cost, x))
+}
+
+/// Levenberg-Marquardt with analytic Jacobians. Converges when the Gauss-Newton step is
+/// below `STEP_TOL`, or below `STALL_TOL` once successive steps stop shrinking (rounding floor).
+/// Anything else is an error, never a silent result.
+/// Errors carry the cost reached, so a multi-start caller can tell whether a failed start
+/// had got lower than the best converged one.
+fn lm(points: &[Point], g: Geometry, mut x: Vec<f64>) -> Result<(Vec<f64>, usize), (String, f64)> {
+    let (mut r, mut j) = eval(points, g, &x);
+    let mut cost = dot_slice(&r, &r);
+    let mut lambda = 0.;
+    let mut previous_gn = f64::INFINITY;
+    for it in 0..MAX_ITERATIONS {
+        let gn = solve_step(&j, &r, 0.).map_err(|e| (e, cost))?;
+        let gn_norm = norm_vec(&gn);
+        let x_norm = 1. + norm_vec(&x);
+        if gn_norm <= STEP_TOL * x_norm {
+            return Ok((x, it));
+        }
+        // Gauss-Newton steps shrink geometrically near the optimum; once they stop
+        // shrinking at this size they are rounding noise.
+        if gn_norm <= STALL_TOL * x_norm && gn_norm >= 0.5 * previous_gn {
+            return Ok((x, it));
+        }
+        previous_gn = gn_norm;
+        let delta = if lambda == 0. {
+            gn
+        } else {
+            solve_step(&j, &r, lambda).map_err(|e| (e, cost))?
+        };
+        let jd = (0..j.nrows())
+            .map(|i| (0..j.ncols()).map(|k| j[(i, k)] * delta[k]).sum::<f64>())
+            .collect::<Vec<_>>();
+        let predicted = -2. * dot_slice(&r, &jd) - dot_slice(&jd, &jd);
+        let trial = step(g, &x, &delta);
+        let (rt, jt) = eval(points, g, &trial);
+        let ct = dot_slice(&rt, &rt);
+        // A step whose predicted gain is below the rounding of the cost cannot be
+        // judged by comparing costs; accept it unless the cost visibly rises.
+        let tiny_gn = predicted <= 1e-12 * cost && ct <= cost * (1. + 1e-12);
+        if ct.is_finite() && (ct < cost || tiny_gn) {
+            x = trial;
+            r = rt;
+            j = jt;
+            cost = ct;
+            lambda = if lambda < 1e-9 { 0. } else { lambda * 0.1 };
+        } else {
+            lambda = if lambda == 0. { 1e-6 } else { lambda * 10. };
+            if lambda > 1e12 {
+                return Err((
+                    format!("{g:?} LM stalled: cost {cost:e}, Gauss-Newton step {gn_norm:e}"),
+                    cost,
+                ));
+            }
+        }
+    }
+    Err((
+        format!("{g:?} LM exceeded {MAX_ITERATIONS} iterations (cost {cost:e})"),
+        cost,
+    ))
+}
+
+/// Solves `min |J d + r|^2 + lambda |diag(col norms) d|^2` via SVD (no normal equations).
+fn solve_step(j: &Mat<f64>, r: &[f64], lambda: f64) -> Result<Vec<f64>, String> {
+    let (m, n) = (j.nrows(), j.ncols());
+    let rows = if lambda > 0. { m + n } else { m };
+    let mut a = Mat::zeros(rows, n);
+    let mut b = Mat::zeros(rows, 1);
+    for i in 0..m {
+        b[(i, 0)] = -r[i];
+        for k in 0..n {
+            a[(i, k)] = j[(i, k)];
+        }
+    }
+    if lambda > 0. {
+        for k in 0..n {
+            let col = (0..m).map(|i| j[(i, k)] * j[(i, k)]).sum::<f64>();
+            a[(m + k, k)] = (lambda * col.max(1e-300)).sqrt();
+        }
+    }
+    let x = a
+        .svd()
+        .map_err(|e| format!("LM SVD failed: {e:?}"))?
+        .solve_lstsq(b.as_ref());
+    let d = (0..n).map(|k| x[(k, 0)]).collect::<Vec<_>>();
+    if d.iter().all(|v| v.is_finite()) {
+        Ok(d)
+    } else {
+        Err("non-finite LM step".into())
+    }
+}
+
+/// Parameter layouts: sphere [c, r]; circle [c, n, r]; cylinder [p, d, r];
+/// cone [p, d, s, psi] with s the orthogonal distance from p to the surface.
+/// Increments: sphere [dc(3), dr]; circle [du, dv, dn, a, b, dr];
+/// cylinder [du, dv, a, b, dr]; cone [du, dv, a, b, ds, dpsi], where (u, v, d) is
+/// `frame(d)` and the new axis is unit(d + a u + b v).
+fn step(g: Geometry, x: &[f64], delta: &[f64]) -> Vec<f64> {
+    let mut y = x.to_vec();
+    if g == Geometry::Sphere {
+        for k in 0..4 {
+            y[k] += delta[k];
+        }
+        return y;
+    }
+    let d = [x[3], x[4], x[5]];
+    let (u, v) = frame(d);
+    let circle = matches!(g, Geometry::Circle2d | Geometry::Circle3d);
+    let (dn, tilt, rest) = if circle { (delta[2], 3, 5) } else { (0., 2, 4) };
+    let shift = add(mul(u, delta[0]), add(mul(v, delta[1]), mul(d, dn)));
+    let c = add([x[0], x[1], x[2]], shift);
+    let n = unit(add(d, add(mul(u, delta[tilt]), mul(v, delta[tilt + 1]))));
+    y[..3].copy_from_slice(&c);
+    y[3..6].copy_from_slice(&n);
+    for (k, dk) in delta[rest..].iter().enumerate() {
+        y[6 + k] += dk;
+    }
+    y
+}
+
+/// Orthogonal-distance residuals and their Jacobian with respect to `step` increments.
+/// Circles use two residuals per point (in-plane radial, out-of-plane) whose squares sum
+/// to the squared 3D distance to the circle.
+fn eval(points: &[Point], g: Geometry, x: &[f64]) -> (Vec<f64>, Mat<f64>) {
+    let c = [x[0], x[1], x[2]];
+    let circle = matches!(g, Geometry::Circle2d | Geometry::Circle3d);
+    let (rows, cols) = match g {
+        Geometry::Sphere => (points.len(), 4),
+        Geometry::Cylinder => (points.len(), 5),
+        Geometry::Cone => (points.len(), 6),
+        _ => (2 * points.len(), 6),
+    };
+    let mut r = Vec::with_capacity(rows);
+    let mut j = Mat::zeros(rows, cols);
+    if g == Geometry::Sphere {
+        for (i, q) in points.iter().enumerate() {
+            let w = sub(*q, c);
+            let dist = norm(w);
+            r.push(dist - x[3]);
+            for k in 0..3 {
+                j[(i, k)] = -w[k] / dist;
+            }
+            j[(i, 3)] = -1.;
+        }
+        return (r, j);
+    }
+    let d = [x[3], x[4], x[5]];
+    let (u, v) = frame(d);
+    for (i, q) in points.iter().enumerate() {
+        let w = sub(*q, c);
+        let (px, py, pz) = (dot(w, u), dot(w, v), dot(w, d));
+        let rho = px.hypot(py);
+        let (ex, ey) = (px / rho, py / rho);
+        if circle {
+            r.push(rho - x[6]);
+            r.push(pz);
+            let (a, b) = (2 * i, 2 * i + 1);
+            j[(a, 0)] = -ex;
+            j[(a, 1)] = -ey;
+            j[(a, 3)] = -ex * pz;
+            j[(a, 4)] = -ey * pz;
+            j[(a, 5)] = -1.;
+            j[(b, 2)] = -1.;
+            j[(b, 3)] = px;
+            j[(b, 4)] = py;
+        } else if g == Geometry::Cylinder {
+            r.push(rho - x[6]);
+            j[(i, 0)] = -ex;
+            j[(i, 1)] = -ey;
+            j[(i, 2)] = -ex * pz;
+            j[(i, 3)] = -ey * pz;
+            j[(i, 4)] = -1.;
+        } else {
+            let (sn, cs) = x[7].sin_cos();
+            r.push(rho * cs - pz * sn - x[6]);
+            j[(i, 0)] = -ex * cs;
+            j[(i, 1)] = -ey * cs;
+            j[(i, 2)] = -ex * pz * cs - px * sn;
+            j[(i, 3)] = -ey * pz * cs - py * sn;
+            j[(i, 4)] = -1.;
+            j[(i, 5)] = -rho * sn - pz * cs;
+        }
+    }
+    (r, j)
+}
+
+/// Comparison tolerance for lengths, relative to the data extent. Every NIST ATS geometry
+/// meets it (measured worst 2.6e-11, cones); see the fixture README.
+pub const LENGTH_TOLERANCE: f64 = 1e-9;
+/// Comparison tolerance for directions and the cone half-angle, in radians (measured worst 2.7e-11).
+pub const ANGLE_TOLERANCE: f64 = 1e-9;
+
+/// Geometric deviations from a NIST reference: (label, value, is_angle). Lengths are
+/// absolute; angles in radians.
+pub fn deviations(
+    result: &FitResult,
+    reference: &[f64],
+) -> Result<Vec<(&'static str, f64, bool)>, String> {
+    if result.parameters.len() != reference.len() {
+        return Err(format!(
+            "parameter count {} != {}",
+            result.parameters.len(),
+            reference.len()
+        ));
+    }
+    let p = &result.parameters;
+    let angle = |a: Point, b: Point, signed: bool| {
+        let (a, b) = (unit(a), unit(b));
+        let d = dot(a, b);
+        let sine = norm(cross(a, b));
+        if signed {
+            sine.atan2(d).abs()
+        } else {
+            sine.atan2(d.abs())
+        }
+    };
+    let rp = [reference[0], reference[1], reference[2]];
+    let c = [p[0], p[1], p[2]];
+    // Spheres have no direction; the axis terms are unused for them.
+    let (d, rd) = if p.len() >= 6 {
+        (
+            [p[3], p[4], p[5]],
+            [reference[3], reference[4], reference[5]],
+        )
+    } else {
+        ([0., 0., 1.], [0., 0., 1.])
+    };
+    let axis_distance = norm(cross(sub(rp, c), unit(d)));
+    Ok(match result.geometry {
+        Geometry::Line2d | Geometry::Line3d => vec![
+            ("line distance", axis_distance, false),
+            ("line direction", angle(d, rd, false), true),
+        ],
+        Geometry::Plane => vec![
+            ("plane distance", dot(sub(rp, c), unit(d)).abs(), false),
+            ("plane normal", angle(d, rd, false), true),
+        ],
+        Geometry::Circle2d | Geometry::Circle3d => {
+            let mut out = vec![("circle center", norm(sub(rp, c)), false)];
+            if result.geometry == Geometry::Circle3d {
+                out.push(("circle normal", angle(d, rd, false), true));
+            }
+            out.push(("circle radius", (p[6] - reference[6] * 0.5).abs(), false));
+            out
+        }
+        Geometry::Sphere => vec![
+            ("sphere center", norm(sub(rp, c)), false),
+            ("sphere radius", (p[3] - reference[3] * 0.5).abs(), false),
+        ],
+        Geometry::Cylinder => vec![
+            ("cylinder axis distance", axis_distance, false),
+            ("cylinder axis", angle(d, rd, false), true),
+            ("cylinder radius", (p[6] - reference[6] * 0.5).abs(), false),
+        ],
+        Geometry::Cone => {
+            let half = reference[7].to_radians() * 0.5;
+            // NIST s1 is the orthogonal distance from its axis point to the surface;
+            // both axis points are centroid projections, so they coincide up to fit error.
+            let s1 = p[6] * p[7].cos();
+            vec![
+                ("cone axis distance", axis_distance, false),
+                ("cone opening direction", angle(d, rd, true), true),
+                ("cone half-angle", (p[7] - half).abs(), true),
+                (
+                    "cone orthogonal surface distance",
+                    (s1 - reference[6]).abs(),
+                    false,
+                ),
+            ]
+        }
+    })
+}
+
+pub fn compare_to_reference(
+    result: &FitResult,
+    reference: &[f64],
+    position_scale: f64,
+) -> Result<(), String> {
+    for (label, value, is_angle) in deviations(result, reference)? {
+        let tol = if is_angle {
+            ANGLE_TOLERANCE
+        } else {
+            LENGTH_TOLERANCE * position_scale
+        };
+        if value.is_nan() || value > tol {
+            return Err(format!("{label}: deviation {value:.6e} exceeds {tol:.3e}"));
+        }
+    }
+    Ok(())
+}
+
+pub fn read_dataset(ds: &Path) -> Result<(Vec<Point>, Vec<f64>), String> {
+    let stem = ds
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or("invalid dataset filename")?;
+    let fit_path = ds.with_file_name(format!("{stem}.fit"));
+    let data = std::fs::read_to_string(ds).map_err(|e| format!("{}: {e}", ds.display()))?;
+    let mut lines = data.lines();
+    let n: usize = lines
+        .next()
+        .ok_or("missing point count")?
+        .trim()
+        .parse()
+        .map_err(|_| "invalid point count")?;
+    let mut points = Vec::with_capacity(n);
+    for line in lines.filter(|l| !l.trim().is_empty()) {
+        let values = line
+            .split_whitespace()
+            .map(str::parse::<f64>)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "invalid coordinate")?;
+        if values.len() != 3 {
+            return Err(format!("expected 3 coordinates, got {}", values.len()));
+        }
+        points.push([values[0], values[1], values[2]]);
+    }
+    if points.len() != n {
+        return Err(format!("declared {n} points but read {}", points.len()));
+    }
+    let fit_text = std::fs::read_to_string(fit_path).map_err(|e| e.to_string())?;
+    let reference = fit_text
+        .split_whitespace()
+        .map(str::parse::<f64>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "invalid reference number")?;
+    Ok((points, reference))
+}
+
+fn centroid(p: &[Point]) -> Point {
+    let mut m = [0.; 3];
+    for q in p {
+        for i in 0..3 {
+            m[i] += q[i] / p.len() as f64;
+        }
+    }
+    m
+}
+fn covariance(p: &[Point], m: Point) -> [[f64; 3]; 3] {
+    let mut c = [[0.; 3]; 3];
+    for q in p {
+        for i in 0..3 {
+            for j in 0..3 {
+                c[i][j] += (q[i] - m[i]) * (q[j] - m[j]) / p.len() as f64;
+            }
+        }
+    }
+    c
+}
+fn svd_vectors(a: [[f64; 3]; 3]) -> Result<([Point; 3], [f64; 3]), String> {
+    let m = Mat::from_fn(3, 3, |i, j| a[i][j]);
+    let svd = m.svd().map_err(|e| format!("SVD failed: {e:?}"))?;
+    let v = svd.V();
+    let s = svd.S();
+    let mut vecs = [[0.; 3]; 3];
+    let mut vals = [0.; 3];
+    for k in 0..3 {
+        vals[k] = s[k];
+        for i in 0..3 {
+            vecs[k][i] = v[(i, k)];
+        }
+        normalize(&mut vecs[k]);
+    }
+    Ok((vecs, vals))
+}
+/// Algebraic (Kasa) circle in the plane through the origin with normal `n`.
+fn circle_guess(p: &[Point], n: Point) -> Result<Vec<f64>, String> {
+    let (u, v) = frame(n);
+    let mut a = Mat::zeros(p.len(), 3);
+    let mut b = Mat::zeros(p.len(), 1);
+    for (i, q) in p.iter().enumerate() {
+        let x = dot(*q, u);
+        let y = dot(*q, v);
+        a[(i, 0)] = 2. * x;
+        a[(i, 1)] = 2. * y;
+        a[(i, 2)] = 1.;
+        b[(i, 0)] = x * x + y * y;
+    }
+    let svd = a.svd().map_err(|e| format!("circle SVD failed: {e:?}"))?;
+    let coeff = svd.solve_lstsq(b.as_ref());
+    let cu = coeff[(0, 0)];
+    let cv = coeff[(1, 0)];
+    let r2 = coeff[(2, 0)] + cu * cu + cv * cv;
+    if r2.is_nan() || r2 <= 0. {
+        return Err("invalid circle initial radius".into());
+    }
+    let center = add(mul(u, cu), mul(v, cv));
+    Ok(vec![
+        center[0],
+        center[1],
+        center[2],
+        n[0],
+        n[1],
+        n[2],
+        r2.sqrt(),
+    ])
+}
+/// Algebraic (Kasa) sphere.
+fn sphere_guess(p: &[Point]) -> Result<Vec<f64>, String> {
+    let mut a = Mat::zeros(p.len(), 4);
+    let mut b = Mat::zeros(p.len(), 1);
+    for (i, q) in p.iter().enumerate() {
+        a[(i, 0)] = 2. * q[0];
+        a[(i, 1)] = 2. * q[1];
+        a[(i, 2)] = 2. * q[2];
+        a[(i, 3)] = 1.;
+        b[(i, 0)] = dot(*q, *q);
+    }
+    let svd = a.svd().map_err(|e| format!("sphere SVD failed: {e:?}"))?;
+    let x = svd.solve_lstsq(b.as_ref());
+    let c = [x[(0, 0)], x[(1, 0)], x[(2, 0)]];
+    let r2 = x[(3, 0)] + dot(c, c);
+    if r2.is_nan() || r2 <= 0. {
+        return Err("invalid sphere initial radius".into());
+    }
+    Ok(vec![c[0], c[1], c[2], r2.sqrt()])
+}
+
+fn normalize(v: &mut Point) {
+    let n = norm(*v);
+    if n > 0. {
+        for x in v {
+            *x /= n;
+        }
+    }
+}
+fn unit(v: Point) -> Point {
+    let mut u = v;
+    normalize(&mut u);
+    u
+}
+/// Orthonormal (u, v) with (u, v, n) right-handed.
+fn frame(n: Point) -> (Point, Point) {
+    let axis = if n[0].abs() < 0.8 {
+        [1., 0., 0.]
+    } else {
+        [0., 1., 0.]
+    };
+    let u = unit(cross(n, axis));
+    (u, cross(n, u))
+}
+fn dot(a: Point, b: Point) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn norm(a: Point) -> f64 {
+    dot(a, a).sqrt()
+}
+fn add(a: Point, b: Point) -> Point {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn sub(a: Point, b: Point) -> Point {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn mul(a: Point, s: f64) -> Point {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn cross(a: Point, b: Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn dot_slice(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+fn norm_vec(a: &[f64]) -> f64 {
+    dot_slice(a, a).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/nist_ats");
+    fn geometry(name: &str) -> Geometry {
+        match name {
+            "Line2d" => Geometry::Line2d,
+            "Line3d" => Geometry::Line3d,
+            "Plane" => Geometry::Plane,
+            "Circle2d" => Geometry::Circle2d,
+            "Circle3d" => Geometry::Circle3d,
+            "Sphere" => Geometry::Sphere,
+            "Cylinder" => Geometry::Cylinder,
+            _ => Geometry::Cone,
+        }
+    }
+    /// Bounding-box diagonal: the length scale for relative tolerances.
+    fn extent(points: &[Point]) -> f64 {
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        for point in points {
+            for axis in 0..3 {
+                low[axis] = low[axis].min(point[axis]);
+                high[axis] = high[axis].max(point[axis]);
+            }
+        }
+        norm(sub(high, low))
+    }
+    #[test]
+    fn every_nist_reference_pair_matches() {
+        let root = Path::new(ROOT);
+        let mut count = 0;
+        let mut failures = Vec::new();
+        // Worst (relative length, angle) deviation per geometry folder.
+        let mut worst = std::collections::BTreeMap::<String, (f64, f64, usize)>::new();
+        for entry in std::fs::read_dir(root)
+            .unwrap_or_else(|e| panic!("fixture root: {e}"))
+            .flatten()
+        {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            for ds in std::fs::read_dir(dir)
+                .unwrap_or_else(|e| panic!("fixture directory: {e}"))
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "ds"))
+            {
+                count += 1;
+                let (points, reference) =
+                    read_dataset(&ds).unwrap_or_else(|e| panic!("{}: {e}", ds.display()));
+                let result = match fit(&points, geometry(&name)) {
+                    Ok(result) => result,
+                    Err(e) => {
+                        failures.push(format!("{}: fit error: {e}", ds.display()));
+                        continue;
+                    }
+                };
+                let scale = extent(&points);
+                let entry = worst.entry(name.clone()).or_insert((0., 0., 0));
+                entry.2 += 1;
+                for (_, value, is_angle) in deviations(&result, &reference)
+                    .unwrap_or_else(|e| panic!("{}: {e}", ds.display()))
+                {
+                    if is_angle {
+                        entry.1 = entry.1.max(value);
+                    } else {
+                        entry.0 = entry.0.max(value / scale);
+                    }
+                }
+                if let Err(e) = compare_to_reference(&result, &reference, scale) {
+                    failures.push(format!(
+                        "{}: {e}; RMS {}; iterations {}; parameters {:?}",
+                        ds.display(),
+                        result.residual_rms,
+                        result.iterations,
+                        result.parameters
+                    ));
+                }
+            }
+        }
+        for (name, (length, angle, sets)) in &worst {
+            eprintln!(
+                "{name}: {sets} sets, worst relative length {length:.3e}, worst angle {angle:.3e} rad"
+            );
+        }
+        assert_eq!(count, 240, "every NIST reference pair must be compared");
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert_eq!(worst.values().map(|w| w.2).sum::<usize>(), 240);
+    }
+    #[test]
+    fn perturbed_point_fails_reference_comparison() {
+        let ds = Path::new(ROOT).join("Line3d/lin1.ds");
+        let (mut p, r) = read_dataset(&ds).unwrap_or_else(|e| panic!("{e}"));
+        p[0][0] += 10.;
+        let f = fit(&p, Geometry::Line3d).unwrap_or_else(|e| panic!("{e}"));
+        assert!(compare_to_reference(&f, &r, 1000.).is_err());
+    }
+    #[test]
+    fn perturbed_reference_fails_for_every_curved_geometry() {
+        // Shifting the reference size by ten tolerances must fail every comparison gate.
+        for (path, g, size) in [
+            ("Circle2d/cir2d1.ds", Geometry::Circle2d, 6),
+            ("Circle3d/cir1.ds", Geometry::Circle3d, 6),
+            ("Sphere/sph1.ds", Geometry::Sphere, 3),
+            ("Cylinder/cyl1.ds", Geometry::Cylinder, 6),
+            ("Cone/con1.ds", Geometry::Cone, 6),
+        ] {
+            let (p, mut r) =
+                read_dataset(&Path::new(ROOT).join(path)).unwrap_or_else(|e| panic!("{e}"));
+            let f = fit(&p, g).unwrap_or_else(|e| panic!("{path}: {e}"));
+            let scale = extent(&p);
+            assert!(compare_to_reference(&f, &r, scale).is_ok(), "{path}");
+            // Diameters for circle/sphere/cylinder (radius moves by half), s1 for the cone.
+            r[size] += 20. * LENGTH_TOLERANCE * scale;
+            let err = compare_to_reference(&f, &r, scale).expect_err(path);
+            assert!(
+                err.contains("radius") || err.contains("surface"),
+                "{path}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn degenerate_plane_and_too_few_points_are_errors() {
+        let line = [[0., 0., 0.], [1., 1., 1.], [2., 2., 2.], [3., 3., 3.]];
+        assert!(fit(&line, Geometry::Plane).is_err());
+        assert!(fit(&line[..2], Geometry::Sphere).is_err());
+    }
+
+    #[test]
+    fn line_comparison_uses_axis_geometry_not_arbitrary_point_coordinates() {
+        let points = [[0., 0., 0.], [1., 2., 3.], [2., 4., 6.]];
+        let result = fit(&points, Geometry::Line3d).unwrap();
+        let mut reference = result.parameters.clone();
+        for i in 0..3 {
+            reference[i] += 17. * reference[i + 3];
+        }
+        assert!(compare_to_reference(&result, &reference, 10.).is_ok());
+        reference[0] += 0.01;
+        assert!(compare_to_reference(&result, &reference, 10.).is_err());
+    }
+
+    #[test]
+    fn circle_reference_size_is_diameter() {
+        let points = (0..16)
+            .map(|i| {
+                let a = std::f64::consts::TAU * f64::from(i) / 16.;
+                [4. + 2. * a.cos(), -3. + 2. * a.sin(), 0.]
+            })
+            .collect::<Vec<_>>();
+        let result = fit(&points, Geometry::Circle2d).unwrap();
+        let mut reference = result.parameters.clone();
+        reference[6] *= 2.;
+        assert!(compare_to_reference(&result, &reference, 10.).is_ok());
+        reference[6] += 0.1;
+        assert!(compare_to_reference(&result, &reference, 10.).is_err());
+    }
+
+    #[test]
+    fn cylinder_and_cone_axis_points_follow_centroid_projection() {
+        let mut cylinder_points = Vec::new();
+        let mut cone_points = Vec::new();
+        for z in [-3., -1., 1., 3.] {
+            for i in 0..24 {
+                let a = std::f64::consts::TAU * f64::from(i) / 24.;
+                cylinder_points.push([3. * a.cos(), 3. * a.sin(), z]);
+                let radius = 4. + 0.25 * z;
+                cone_points.push([radius * a.cos(), radius * a.sin(), z]);
+            }
+        }
+        let cylinder = fit(&cylinder_points, Geometry::Cylinder).unwrap();
+        let cone = fit(&cone_points, Geometry::Cone).unwrap();
+        for result in [&cylinder, &cone] {
+            let d = [
+                result.parameters[3],
+                result.parameters[4],
+                result.parameters[5],
+            ];
+            let p = [
+                result.parameters[0],
+                result.parameters[1],
+                result.parameters[2],
+            ];
+            assert!(norm(cross(p, d)) < 1e-10);
+        }
+        assert!(cone.parameters[5] > 0.);
+        assert!((cone.parameters[7].tan() - 0.25).abs() < 1e-9);
+    }
+}
