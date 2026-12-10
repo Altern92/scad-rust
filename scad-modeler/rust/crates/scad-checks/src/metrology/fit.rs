@@ -195,7 +195,9 @@ fn best_axial_fit(points: &[Point], g: Geometry) -> Result<(Vec<f64>, usize), St
         }
     }
     match best {
-        Some((cost, x, it)) if cost <= lowest_failed => Ok((x, it)),
+        // A stalled start at the same minimum differs only by rounding (con9 on Linux CI: 1 ulp-scale);
+        // only a clearly lower non-converged cost means a better minimum was missed.
+        Some((cost, x, it)) if cost <= lowest_failed * (1.0 + 1e-6) => Ok((x, it)),
         Some(_) => Err(format!(
             "a non-converged {g:?} start reached a lower cost than the best converged one: {}",
             errors.join("; ")
