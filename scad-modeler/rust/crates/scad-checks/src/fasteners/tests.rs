@@ -1053,17 +1053,39 @@ fn h4_unknown_tool_drive_on_an_otherwise_passing_screw_is_inconclusive() {
 
 #[test]
 fn h4_a_mount_naming_no_positioned_part_fails() {
-    let (dir, out) = mount_project(&json!({
-        "fasteners": [h4_passing_screw()],
-        "mounts": [{"part": "no_such_part", "on": "frame", "min": 0}]
-    }));
+    let dir = std::env::temp_dir().join(format!(
+        "scad-fasteners-h4-mount-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let plate = dir.join("plate.stl");
+    let mesh = revolved(&[(10., 7.), (10., 10.), (2., 10.), (2., 7.)], 64);
+    scad_mesh::write_stl(&mut fs::File::create(&plate).unwrap(), &mesh).unwrap();
+    let fastener = json!({"name":"bolt A", "start":[0,0,10], "axis":[0,0,-1],
+        "d":4, "length":15, "head_d":8, "head_h":3, "drive_type":"hex_key"});
+    let mut verdicts = Vec::new();
+    for mounts in [
+        json!([]),
+        json!([{"part": "no_such_part", "on": "plate", "min": 0}]),
+    ] {
+        fs::write(
+            dir.join("fasteners.json"),
+            json!({"fasteners":[fastener], "mounts": mounts}).to_string(),
+        )
+        .unwrap();
+        let out = run(
+            &dir,
+            Path::new("fasteners.json"),
+            std::slice::from_ref(&plate),
+        );
+        verdicts.push((out.verdict, out.lines.join("\n")));
+    }
     let _ = fs::remove_dir_all(dir);
-    assert!(matches!(out.verdict, Verdict::Fail), "{out:?}");
+    assert_eq!(verdicts[0].0, Verdict::Pass, "control: {verdicts:?}");
+    assert_eq!(verdicts[1].0, Verdict::Fail, "{verdicts:?}");
     assert!(
-        out.lines
-            .join("\n")
-            .contains("part matches no positioned STL"),
-        "{out:?}"
+        verdicts[1].1.contains("part matches no positioned STL"),
+        "{verdicts:?}"
     );
 }
 
