@@ -65,7 +65,7 @@ impl Validate {
             let safe = prior.as_ref().is_some_and(|p| {
                 p.get("scad_check_version")
                     .and_then(serde_json::Value::as_str)
-                    == Some(env!("CARGO_PKG_VERSION"))
+                    == Some(scad_checks::checker_version())
                     && versions_match(
                         p.get("openscad_version")
                             .and_then(serde_json::Value::as_str),

@@ -510,7 +510,7 @@ fn contact_geometry(
 }
 
 pub fn run(project: &Path, geometry: Option<&Path>) -> Outcome {
-    run_with_assets(project, geometry, None)
+    run_with_assets(project, &project.join("build"), geometry, None)
 }
 
 /// Compute the spatial Grübler–Kutzbach estimate from declared joint types.
@@ -641,13 +641,15 @@ fn kinematics(joints: &Value, parts: &[String]) -> (Value, Vec<String>, bool) {
     (serde_json::json!({"components":output}), findings, unknown)
 }
 
+/// `build` is the build directory whose STLs mark which declared parts are built.
 pub(crate) fn run_with_assets(
     project: &Path,
+    build: &Path,
     geometry: Option<&Path>,
     assets: Option<&mut crate::mesh_assets::MeshAssets>,
 ) -> Outcome {
     let mut built = BTreeSet::new();
-    if let Ok(entries) = fs::read_dir(project.join("build")) {
+    if let Ok(entries) = fs::read_dir(build) {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.extension().is_some_and(|x| x == "stl") {
@@ -890,6 +892,37 @@ mod tests {
     use scad_core::Verdict;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    // #109 item 7: the built-part filter reads the build directory validate uses (BUILD_DIR), not
+    // project/build, which is what the contact_geometry cache key hashes.
+    #[test]
+    fn built_parts_come_from_the_given_build_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "joint-graph-build-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        let out = root.join("out");
+        for dir in [root.join("parts"), root.join("build"), out.clone()] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        for part in ["a", "b"] {
+            fs::write(root.join(format!("parts/{part}.scad")), "cube(1);\n").unwrap();
+            fs::write(out.join(format!("{part}.stl")), "solid x\nendsolid x\n").unwrap();
+        }
+        // A stale default build folder holding only one part.
+        fs::write(root.join("build/a.stl"), "solid x\nendsolid x\n").unwrap();
+        let stale = super::run_with_assets(&root, &root.join("build"), None, None);
+        assert!(matches!(stale.verdict, Verdict::NotApplicable(_)));
+        let real = super::run_with_assets(&root, &out, None, None);
+        assert!(
+            !matches!(real.verdict, Verdict::NotApplicable(_)),
+            "{:?} {:?}",
+            real.verdict,
+            real.lines
+        );
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn gear_coupling_gives_one_driven_mobility() {

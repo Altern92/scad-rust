@@ -151,6 +151,10 @@ fn sensitivity_records_measure_all_quantities_on_pass_and_fail() {
     );
     let requirement = scad_checks::requirements::Requirement {
         id: "direction".into(),
+        parent: None,
+        rationale: None,
+        method: None,
+        status: None,
         check: "sensitivity".into(),
         record_id: Some("parts/lid.scad SENSITIVE_TO[wall]".into()),
         min_evidence: None,

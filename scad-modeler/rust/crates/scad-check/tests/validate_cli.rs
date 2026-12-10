@@ -524,7 +524,12 @@ fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
             record["environment"]["openscad"],
             "OpenSCAD version records-test"
         );
-        assert_eq!(record["checker_version"], env!("CARGO_PKG_VERSION"));
+        // #109 item 1: the binary version plus this build's identity, not the bare version.
+        let version = record["checker_version"].as_str().unwrap();
+        assert!(
+            version.starts_with(concat!(env!("CARGO_PKG_VERSION"), "+")) && version.len() > 8,
+            "{version}"
+        );
     }
     let geometry = &records
         .iter()
@@ -1005,6 +1010,78 @@ fn warm_gear_reduction_reuses_assembly_verdicts_and_preserves_records() {
             "a stale {check} key was used: {rejected_stdout}"
         );
     }
+}
+
+/// #109 item 4: the motion sweep renders BOSL2 gears, so the resolved BOSL2 files are in its key.
+#[test]
+fn motion_sweep_cache_misses_when_the_resolved_bosl2_changes() {
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let installed = env::var_os("OPENSCADPATH")
+        .into_iter()
+        .flat_map(|paths| env::split_paths(&paths).collect::<Vec<_>>())
+        .chain([
+            home.join("Documents/OpenSCAD/libraries"),
+            home.join(".local/share/OpenSCAD/libraries"),
+            PathBuf::from("/usr/share/openscad/libraries"),
+        ])
+        .map(|root| root.join("BOSL2"))
+        .find(|dir| dir.join("gears.scad").is_file());
+    let (Some(installed), Some(_)) = (installed, env::var_os("SCAD_TEST_BOSL2")) else {
+        eprintln!("SKIP motion BOSL2 identity: BOSL2 or SCAD_TEST_BOSL2 unavailable");
+        return;
+    };
+    let project = Project::named("motion-bosl2-identity");
+    let library = project.0.join("lib");
+    fs::create_dir_all(library.join("BOSL2")).unwrap();
+    for entry in fs::read_dir(&installed).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "scad") {
+            fs::copy(&path, library.join("BOSL2").join(entry.file_name())).unwrap();
+        }
+    }
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/gear_reduction");
+    for path in [
+        "assembly.scad",
+        "layout.scad",
+        "params.scad",
+        "parts/pinion.scad",
+        "parts/spur.scad",
+        "behavior.json",
+        "joints.json",
+        "calculations.md",
+    ] {
+        fs::copy(example.join(path), project.0.join(path)).unwrap();
+    }
+    let run = || {
+        let output = project
+            .binary()
+            .env("OPENSCAD", &openscad)
+            .env("OPENSCADPATH", &library)
+            .args(["validate", "--all"])
+            .output()
+            .unwrap();
+        verify_success(&output)
+    };
+    run();
+    let warm = run();
+    assert!(
+        warm.contains("VERDICT CACHED: motion_sweep (assembly)"),
+        "warm run did not reuse the sweep: {warm}"
+    );
+    let gears = library.join("BOSL2/gears.scad");
+    let mut text = fs::read_to_string(&gears).unwrap();
+    text.push_str("\n// local edit\n");
+    fs::write(&gears, text).unwrap();
+    let edited = run();
+    assert!(
+        !edited.contains("VERDICT CACHED: motion_sweep (assembly)"),
+        "a changed BOSL2 gears.scad reused the sweep: {edited}"
+    );
+    assert!(
+        edited.contains("VERDICT CACHED: collisions (assembly)"),
+        "BOSL2 is no collisions input: {edited}"
+    );
 }
 
 fn validate_snapshot(output: &Output, result_path: &Path) -> Value {

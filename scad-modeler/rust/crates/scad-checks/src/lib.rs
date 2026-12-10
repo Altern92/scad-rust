@@ -72,6 +72,43 @@ pub(crate) fn static_regex(pattern: &str) -> regex::Regex {
     regex::Regex::new(pattern).expect("static regex pattern is valid")
 }
 
+/// This checker build (#109): `g<commit>` for a build from a clean git tree; for a dirty tree or a
+/// build without git (crates.io, tarball) the SHA-256 of the running executable takes its place,
+/// so two builds of different code never share it. None when neither is known: verdict caches
+/// then stay off. Computed once per process.
+pub fn build_identity() -> Option<&'static str> {
+    use sha2::{Digest, Sha256};
+    static IDENTITY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    IDENTITY
+        .get_or_init(|| {
+            let git = env!("SCAD_CHECK_GIT_IDENTITY");
+            if !git.is_empty() && !git.ends_with("-dirty") {
+                return Some(format!("g{git}"));
+            }
+            let exe = std::env::current_exe().and_then(std::fs::read).ok()?;
+            let exe = format!("{:x}", Sha256::digest(exe));
+            let exe = exe.get(..16)?;
+            Some(match git.strip_suffix("-dirty") {
+                Some(sha) => format!("g{sha}.dirty.exe.{exe}"),
+                None => format!("exe.{exe}"),
+            })
+        })
+        .as_deref()
+}
+
+/// `checker_version` of records and receipts: the scad-check binary version plus the build
+/// identity as semver build metadata, e.g. `1.7.0+g4d4d8b2…`.
+pub fn checker_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| {
+        format!(
+            "{}+{}",
+            env!("SCAD_CHECK_BINARY_VERSION"),
+            build_identity().unwrap_or("unknown")
+        )
+    })
+}
+
 /// Test helper: a `--result-json` document holding `records` validates against result.schema.json.
 #[cfg(test)]
 pub(crate) fn records_schema_valid(command: &str, records: &[serde_json::Value]) -> bool {

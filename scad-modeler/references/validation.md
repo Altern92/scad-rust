@@ -65,12 +65,24 @@ added to the `--result-json` output after the signed receipt is written, so rece
 signatures do not include it. Validate's text output adds one `TIMINGS:` summary line.
 
 Validate caches per-part checker verdicts and the assembly-level collision, contact geometry,
-assembly sequence and motion sweep verdicts under `build/.cache/verdict`. Assembly entries are
+assembly sequence and motion sweep verdicts under `build/.cache/verdict`. Both caches are keyed by
+the checker build identity: the git commit the `scad-check` binary was built from (a dirty tree or
+a build without git uses the SHA-256 of the running executable), so a rebuilt checker never reuses
+verdicts of an older one. A per-part entry is keyed by the checker, the STL bytes, the part's SCAD
+include closure, every other file that checker reads (the `// SILHOUETTE:` reference images; for
+sensitivity every `.scad` beside the part, which name the dependent parts of a FAIL) and the
+OpenSCAD identity. Assembly entries are
 keyed by the sorted positioned STL paths and bytes, the declaration/source files each checker
-reads (including the absence of optional declarations), its settings and the `scad-check` version;
-the motion sweep key also includes `libs.lock` and the OpenSCAD identity, because the sweep renders BOSL2
-gears and its records name both.
-Only PASS, FAIL and not-applicable outcomes are reused; inconclusive outcomes are recomputed.
+reads (including the absence of optional declarations) and its settings;
+the motion sweep key also includes `libs.lock`, the OpenSCAD identity and the BOSL2 it resolves
+(`BOSL2/std.scad`, `BOSL2/gears.scad` and every file they include, plus `OPENSCADPATH`), because the
+sweep renders BOSL2 gears; without a resolvable BOSL2 the sweep is not cached.
+In both caches only PASS, FAIL and not-applicable outcomes are stored and reused; usage errors,
+inconclusive and degraded outcomes, and any outcome with a step that OpenSCAD timed out on, are
+recomputed. An entry is stored only if its key is unchanged after the checker ran (an input saved
+during the run is not cached). Records name the checker as `checker_version`
+`<scad-check version>+<build identity>`; a receipt (`skill`) or an approval made by another build
+reads as made by another checker.
 `SCAD_NO_CACHE=1` disables both verdict caches.
 
 ## CLI semver policy
