@@ -1627,6 +1627,35 @@ mod tests {
     }
 
     #[test]
+    fn h4_non_convex_piece_depth_is_the_deepest_ray_of_each_coplanar_group() {
+        // H4 253:53 and 273:17 (bench/H4_MUTANTS.md): an L-shaped piece (10x10x2 base, 2x10x8 upright
+        // standing on it) plus a small cube turned 45 deg about Z. Grouping coplanar faces takes the
+        // deepest ray per group (8 mm through the upright); without grouping the thinnest wall (2 mm)
+        // wins, and the cube's small tilted groups (1 mm) must stay below the 10 % area cut.
+        let (c, s) = std::f64::consts::FRAC_PI_4.sin_cos();
+        let parts = [
+            box_mesh(10.0, 10.0, 2.0, |p| p),
+            box_mesh(2.0, 10.0, 8.0, |[x, y, z]| [x, y, z + 2.0]),
+            box_mesh(1.0, 1.0, 1.0, |[x, y, z]| {
+                [20.0 + x * c - y * s, x * s + y * c, z]
+            }),
+        ];
+        let mut piece = Mesh {
+            vertices: Vec::new(),
+            faces: Vec::new(),
+        };
+        for part in parts {
+            let offset = piece.vertices.len() as u32;
+            piece.vertices.extend(part.vertices);
+            piece
+                .faces
+                .extend(part.faces.iter().map(|f| f.map(|v| v + offset)));
+        }
+        let depth = piece_depth(&piece).unwrap();
+        assert!((depth - 8.0).abs() < 1e-3, "depth {depth}");
+    }
+
+    #[test]
     fn piece_depth_measures_true_thickness_of_a_tilted_slab() {
         // 10 x 10 x 2 slab tilted 45 deg about X: its bbox is ~8.49 mm thin, the slab itself 2 mm
         let (c, s) = (
