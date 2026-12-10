@@ -12,6 +12,7 @@ pub type Point = [f64; 3];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Geometry {
+    /// NIST 2D names are aliases for the corresponding orthogonal 3D fit.
     Line2d,
     Line3d,
     Plane,
@@ -25,7 +26,8 @@ pub enum Geometry {
 #[derive(Clone, Debug)]
 pub struct FitResult {
     pub geometry: Geometry,
-    /// NIST ordering: point/center, direction/normal where applicable, then size.
+    /// Point/center, direction/normal where applicable, then size. Radii are lengths;
+    /// cone fields end in orthogonal surface distance and half-angle in radians.
     pub parameters: Vec<f64>,
     pub residual_rms: f64,
     pub iterations: usize,
@@ -49,7 +51,7 @@ pub fn fit(points: &[Point], geometry: Geometry) -> Result<FitResult, String> {
         Geometry::Plane => 3,
         Geometry::Circle2d | Geometry::Circle3d => 3,
         Geometry::Sphere => 4,
-        Geometry::Cylinder | Geometry::Cone => 5,
+        Geometry::Cylinder | Geometry::Cone => 6,
     };
     if points.len() < min {
         return Err(format!("{:?} needs at least {min} points", geometry));
@@ -57,11 +59,23 @@ pub fn fit(points: &[Point], geometry: Geometry) -> Result<FitResult, String> {
     if points.iter().flatten().any(|v| !v.is_finite()) {
         return Err("points must be finite".into());
     }
+    let distinct = points.iter().fold(Vec::<Point>::new(), |mut acc, p| {
+        if !acc.contains(p) {
+            acc.push(*p);
+        }
+        acc
+    });
+    if distinct.len() < min {
+        return Err(format!("{geometry:?} needs at least {min} distinct points"));
+    }
     let mean = centroid(points);
     let (vectors, values) = svd_vectors(covariance(points, mean))?;
-    let scale = values[0].abs().max(1.0);
-    if geometry == Geometry::Plane && values[1] <= scale * 1e-14 {
+    let scale = values[0].abs();
+    if scale == 0. || (geometry == Geometry::Plane && values[1] <= scale * 1e-14) {
         return Err("collinear points cannot define a plane".into());
+    }
+    if matches!(geometry, Geometry::Line2d | Geometry::Line3d) && scale == 0. {
+        return Err("line points are coincident".into());
     }
     let (params, iterations, rms) = match geometry {
         Geometry::Line2d | Geometry::Line3d | Geometry::Plane => {
@@ -107,7 +121,7 @@ fn fit_nonlinear(
         .iter()
         .map(|p| norm(sub(*p, mean)))
         .fold(0., f64::max);
-    if size <= 0. {
+    if !size.is_finite() || size == 0. {
         return Err("coincident points".into());
     }
     let local = points
@@ -225,7 +239,7 @@ fn axial_start(points: &[Point], g: Geometry, axis: Point) -> Option<(f64, Vec<f
         }
         b[(i, 0)] = x * x + y * y;
     }
-    let s = a.svd().ok()?.solve_lstsq(b.as_ref());
+    let s = a.thin_svd().ok()?.solve_lstsq(b.as_ref());
     let (cx, cy) = (s[(0, 0)], s[(1, 0)]);
     let r2 = s[(2, 0)] + cx * cx + cy * cy;
     if r2.is_nan() || r2 <= 0. {
@@ -329,7 +343,7 @@ fn solve_step(j: &Mat<f64>, r: &[f64], lambda: f64) -> Result<Vec<f64>, String> 
         }
     }
     let x = a
-        .svd()
+        .thin_svd()
         .map_err(|e| format!("LM SVD failed: {e:?}"))?
         .solve_lstsq(b.as_ref());
     let d = (0..n).map(|k| x[(k, 0)]).collect::<Vec<_>>();
@@ -387,8 +401,10 @@ fn eval(points: &[Point], g: Geometry, x: &[f64]) -> (Vec<f64>, Mat<f64>) {
             let w = sub(*q, c);
             let dist = norm(w);
             r.push(dist - x[3]);
-            for k in 0..3 {
-                j[(i, k)] = -w[k] / dist;
+            if dist > 0. {
+                for k in 0..3 {
+                    j[(i, k)] = -w[k] / dist;
+                }
             }
             j[(i, 3)] = -1.;
         }
@@ -400,7 +416,11 @@ fn eval(points: &[Point], g: Geometry, x: &[f64]) -> (Vec<f64>, Mat<f64>) {
         let w = sub(*q, c);
         let (px, py, pz) = (dot(w, u), dot(w, v), dot(w, d));
         let rho = px.hypot(py);
-        let (ex, ey) = (px / rho, py / rho);
+        let (ex, ey) = if rho > 1e-14 {
+            (px / rho, py / rho)
+        } else {
+            (1., 0.)
+        };
         if circle {
             r.push(rho - x[6]);
             r.push(pz);
@@ -626,7 +646,9 @@ fn circle_guess(p: &[Point], n: Point) -> Result<Vec<f64>, String> {
         a[(i, 2)] = 1.;
         b[(i, 0)] = x * x + y * y;
     }
-    let svd = a.svd().map_err(|e| format!("circle SVD failed: {e:?}"))?;
+    let svd = a
+        .thin_svd()
+        .map_err(|e| format!("circle SVD failed: {e:?}"))?;
     let coeff = svd.solve_lstsq(b.as_ref());
     let cu = coeff[(0, 0)];
     let cv = coeff[(1, 0)];
@@ -656,7 +678,9 @@ fn sphere_guess(p: &[Point]) -> Result<Vec<f64>, String> {
         a[(i, 3)] = 1.;
         b[(i, 0)] = dot(*q, *q);
     }
-    let svd = a.svd().map_err(|e| format!("sphere SVD failed: {e:?}"))?;
+    let svd = a
+        .thin_svd()
+        .map_err(|e| format!("sphere SVD failed: {e:?}"))?;
     let x = svd.solve_lstsq(b.as_ref());
     let c = [x[(0, 0)], x[(1, 0)], x[(2, 0)]];
     let r2 = x[(3, 0)] + dot(c, c);
@@ -848,6 +872,59 @@ mod tests {
         let line = [[0., 0., 0.], [1., 1., 1.], [2., 2., 2.], [3., 3., 3.]];
         assert!(fit(&line, Geometry::Plane).is_err());
         assert!(fit(&line[..2], Geometry::Sphere).is_err());
+    }
+
+    #[test]
+    fn degenerate_and_duplicate_inputs_fail_closed() {
+        let repeated = [[1., 2., 3.]; 8];
+        for g in [
+            Geometry::Line3d,
+            Geometry::Plane,
+            Geometry::Sphere,
+            Geometry::Cylinder,
+            Geometry::Cone,
+        ] {
+            assert!(fit(&repeated, g).is_err(), "{g:?}");
+        }
+        let five = [
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [-1., 0., 0.],
+            [0., -1., 0.],
+            [0., 0., 1.],
+        ];
+        assert!(fit(&five, Geometry::Cone).is_err());
+        let non_planar = [[1., 0., 0.], [0., 1., 0.], [-1., 0., 1.]];
+        assert!(fit(&non_planar, Geometry::Circle2d).is_ok());
+    }
+
+    #[test]
+    fn small_point_counts_never_panic() {
+        let points = [
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 1.],
+            [1., 1., 1.],
+            [2., 1., 0.],
+        ];
+        for g in [
+            Geometry::Line2d,
+            Geometry::Line3d,
+            Geometry::Plane,
+            Geometry::Circle2d,
+            Geometry::Circle3d,
+            Geometry::Sphere,
+            Geometry::Cylinder,
+            Geometry::Cone,
+        ] {
+            for n in 0..=points.len() {
+                assert!(
+                    std::panic::catch_unwind(|| fit(&points[..n], g)).is_ok(),
+                    "{g:?} n={n}"
+                );
+            }
+        }
     }
 
     #[test]
