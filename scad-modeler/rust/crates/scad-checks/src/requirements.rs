@@ -570,7 +570,7 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
 /// The records of the current signed `--all` receipt made by this checker version.
 pub fn receipt_records(project: &Path) -> Result<(Value, Vec<Value>), String> {
     let receipt = crate::validate::current_receipt(project)?;
-    if receipt["skill"] != concat!("scad-rust-", env!("CARGO_PKG_VERSION")) {
+    if receipt["skill"] != crate::validate::checker_identity() {
         return Err("the receipt was made by another checker version".into());
     }
     let records = receipt["records"]
@@ -692,8 +692,6 @@ pub fn test(project: &Path, file: &Path) -> Outcome {
 }
 
 const LOCK: &str = "requirements.lock";
-/// The checker identity a receipt and an approval record (`skill` in the receipt).
-const CHECKER: &str = concat!("scad-rust-", env!("CARGO_PKG_VERSION"));
 
 /// sha256 over the sorted `path\tdigest\n` lines of the receipt's rendered STLs.
 fn geometry_sha256(receipt: &Value) -> Option<String> {
@@ -754,7 +752,7 @@ pub fn approval_state(project: &Path, spec: &Spec) -> Approval {
         geometry
             .as_deref()
             .map_or("UNVERIFIED", |g| state(lock["geometry_sha256"] == g)),
-        state(lock["checker_version"] == CHECKER),
+        state(lock["checker_version"] == crate::validate::checker_identity()),
     ];
     let quoted = lock["quote"]
         .as_str()
@@ -802,7 +800,7 @@ pub fn approval(action: &str, project: &Path, file: &Path, quote: Option<&str>) 
         );
     };
     let body = serde_json::json!({
-        "spec_sha256": spec.sha256, "geometry_sha256": geometry, "checker_version": CHECKER,
+        "spec_sha256": spec.sha256, "geometry_sha256": geometry, "checker_version": crate::validate::checker_identity(),
         "quote": quote, "when": crate::validation_log::utc_timestamp(),
     });
     let tmp = project.join(format!("{LOCK}.tmp"));
