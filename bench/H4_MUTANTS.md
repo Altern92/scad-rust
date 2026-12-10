@@ -24,7 +24,7 @@ are those of that tree; later commits move the lines.
 | File | cargo-mutants caught / missed / unviable / timeout | Killed by existing suite | Killed by new test | Equivalent | Open |
 |---|---|---|---|---|---|
 | check_limits.rs | 33 / 56 / 4 / 0 | 34 | 7 | 15 | 0 |
-| collisions.rs | 106 / 82 / 10 / 0 | 24 | 15 (11 in pass 2, 4 after it) | 41 | 2 |
+| collisions.rs | 106 / 82 / 10 / 0 | 24 | 17 (11 in pass 2, 4 after it, 2 on 2026-12-10) | 41 | 0 |
 | fasteners.rs | 120 / 109 / 3 / 2 | 2 of 4 re-run | see table | see table | rest not re-run |
 | fasteners.rs, covered_host_holes + run_with_assets (2026-12-05, main 3944f6b) | 41 / 23 / 0 / 0 of 64 tested (158 in scope; stopped) | not re-run | 5 | 8 | 10 triaged none; 94 not tested |
 | fasteners.rs, covered_host_holes + run_with_assets, full (2026-12-10, main 49cf279) | 109 / 61 / 3 / 2 | 14 | 7 | 40 | 0 |
@@ -73,9 +73,9 @@ New tests: `declared_contact_region_rules_each_fail_and_pass_on_their_own_geomet
 | 696:23 `>`→`<`, 696:32 delete `!` | killed by new test (press fit that does not touch) |
 | 862:17 `\|\|`→`&&` in run_with_assets | killed by new test (open part DEGRADED) |
 | 253:53 `>`→`>=` | boundary: face grouping at dot exactly 0.99 |
-| 253:53 `>`→`==` | equivalent for convex overlap pieces (split coplanar groups cast the same rays). **Open** for a non-convex piece with ~0 contact depth |
+| 253:53 `>`→`==` | killed by new test `h4_non_convex_piece_depth_is_the_deepest_ray_of_each_coplanar_group` (2026-12-10; depth 2.0 instead of 8.0) |
 | 273:17 `<`→`<=` | boundary: group area exactly 10 % of the largest |
-| 273:17 `<`→`==` | equivalent for convex pieces (small facet groups only add ray candidates ≥ the least thickness). **Open** for non-convex pieces with ~0 contact depth |
+| 273:17 `<`→`==` | killed by the same test (2026-12-10; the tilted 1 mm cube groups pass the area cut, depth 1.0 instead of 8.0) |
 | 294:31 `>`→`>=` | boundary: ray hit at exactly 1e-4 mm |
 | 299:22 `>`→`>=` | equivalent: every inward ray from a closed piece hits its far side; pieces under 1e-6 mm³ or 0.01 mm are dropped first |
 | 319:56 `>=`→`<` | equivalent for the verdict: drops small instead of large non-volume pieces; watertight intersections are closed volumes, an open part makes the run DEGRADED first |
