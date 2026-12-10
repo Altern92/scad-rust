@@ -57,6 +57,13 @@ These are elapsed wall-clock measurements and never affect a verdict or cache ke
 added to the `--result-json` output after the signed receipt is written, so receipts and their
 signatures do not include it. Validate's text output adds one `TIMINGS:` summary line.
 
+Validate caches per-part checker verdicts and the assembly-level collision, contact geometry,
+assembly sequence and motion sweep verdicts under `build/.cache/verdict`. Assembly entries are
+keyed by the sorted positioned STL paths and bytes, the declaration/source files each checker
+reads (including the absence of optional declarations), its settings and the `scad-check` version.
+Only PASS, FAIL and not-applicable outcomes are reused; inconclusive outcomes are recomputed.
+`SCAD_NO_CACHE=1` disables both verdict caches.
+
 ## CLI semver policy
 
 The checked-in `schema/cli-surface.json` snapshot freezes the public `scad-check` command

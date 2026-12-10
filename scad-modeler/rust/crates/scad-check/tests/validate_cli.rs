@@ -878,6 +878,109 @@ fn example_gear_reduction_validates_in_a_path_with_spaces() {
     }));
 }
 
+#[test]
+fn warm_gear_reduction_reuses_assembly_verdicts_and_preserves_records() {
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    let has_version_banner =
+        Command::new(&openscad)
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| {
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+                .contains("OpenSCAD")
+            });
+    if !has_version_banner || env::var_os("SCAD_TEST_BOSL2").is_none() {
+        if env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() == Ok("1") {
+            panic!("SCAD_TEST_REQUIRE_TOOLS=1 but OpenSCAD version banner or BOSL2 is unavailable");
+        }
+        eprintln!("SKIP assembly verdict cache: OpenSCAD version banner or BOSL2 unavailable");
+        return;
+    }
+    let project = Project::named("gear-assembly-verdict-cache");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/gear_reduction");
+    for path in [
+        "assembly.scad",
+        "layout.scad",
+        "params.scad",
+        "parts/pinion.scad",
+        "parts/spur.scad",
+        "behavior.json",
+        "joints.json",
+        "calculations.md",
+    ] {
+        fs::copy(example.join(path), project.0.join(path)).unwrap();
+    }
+    let cold_json = project.0.join("cold.json");
+    let cold = project
+        .binary()
+        .env("OPENSCAD", &openscad)
+        .args(["validate", "--all", "--result-json"])
+        .arg(&cold_json)
+        .output()
+        .unwrap();
+    verify_success(&cold);
+    let cold_result: Value = serde_json::from_slice(&fs::read(&cold_json).unwrap()).unwrap();
+
+    let warm_json = project.0.join("warm.json");
+    let warm = project
+        .binary()
+        .env("OPENSCAD", &openscad)
+        .args(["validate", "--all", "--result-json"])
+        .arg(&warm_json)
+        .output()
+        .unwrap();
+    let warm_stdout = verify_success(&warm);
+    for check in [
+        "collisions",
+        "contact_geometry",
+        "assembly_sequence",
+        "motion_sweep",
+    ] {
+        assert!(
+            warm_stdout.contains(&format!("VERDICT CACHED: {check} (assembly)")),
+            "warm run did not reuse {check}: {warm_stdout}"
+        );
+    }
+    let warm_result: Value = serde_json::from_slice(&fs::read(warm_json).unwrap()).unwrap();
+    assert_eq!(cold_result["records"], warm_result["records"]);
+
+    // A forged/stale key on every assembly entry must cause all four computations to rerun.
+    let verdict_dir = project.0.join("build/.cache/verdict");
+    for check in [
+        "collisions",
+        "contact_geometry",
+        "assembly_sequence",
+        "motion_sweep",
+    ] {
+        let entry = verdict_dir.join(format!("{check}_assembly.json"));
+        let mut value: Value = serde_json::from_slice(&fs::read(&entry).unwrap()).unwrap();
+        value["key"] = Value::String("attacker-controlled-wrong-key".into());
+        fs::write(entry, serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+    let rejected = project
+        .binary()
+        .env("OPENSCAD", &openscad)
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    let rejected_stdout = verify_success(&rejected);
+    for check in [
+        "collisions",
+        "contact_geometry",
+        "assembly_sequence",
+        "motion_sweep",
+    ] {
+        assert!(
+            !rejected_stdout.contains(&format!("VERDICT CACHED: {check} (assembly)")),
+            "a stale {check} key was used: {rejected_stdout}"
+        );
+    }
+}
+
 fn validate_snapshot(output: &Output, result_path: &Path) -> Value {
     assert!(
         output.status.code().is_some(),

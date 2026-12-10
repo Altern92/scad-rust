@@ -168,6 +168,52 @@ impl Validation<'_> {
         check()
     }
 
+    fn cached_assembly_checker(
+        &mut self,
+        name: &str,
+        stls: &[PathBuf],
+        inputs: &[PathBuf],
+        knobs: &[(&str, String)],
+        check: impl FnOnce(&mut MeshAssets) -> Outcome,
+    ) -> Outcome {
+        self.checker_total += 1;
+        if env::var("SCAD_NO_CACHE").as_deref() != Ok("1")
+            && let Some(key) = assembly_verdict_cache_key(name, stls, inputs, knobs)
+        {
+            let cache = self
+                .build
+                .join(".cache")
+                .join("verdict")
+                .join(format!("{name}_assembly.json"));
+            if let Ok(bytes) = fs::read(&cache)
+                && let Ok(record) = serde_json::from_slice::<Value>(&bytes)
+                && record.get("key").and_then(Value::as_str) == Some(&key)
+                && let Some(outcome) = outcome_from_json(record.get("outcome"))
+                && cacheable_assembly_outcome(&outcome)
+            {
+                self.checker_reused += 1;
+                self.output
+                    .lines
+                    .push(format!("VERDICT CACHED: {name} (assembly)"));
+                return outcome;
+            }
+            let outcome = check(&mut self.meshes);
+            if cacheable_assembly_outcome(&outcome)
+                && let Ok(value) = serde_json::to_vec(&json!({
+                    "key": key,
+                    "outcome": outcome_to_json(&outcome)
+                }))
+            {
+                if let Some(parent) = cache.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(cache, value);
+            }
+            return outcome;
+        }
+        check(&mut self.meshes)
+    }
+
     fn announce(&mut self, check: &str, status: Status, detail: &str) {
         let wall_s = self.gate_started.elapsed().as_secs_f64();
         let reused = self.render_reused + self.checker_reused > self.reused_at_gate_start;
@@ -880,34 +926,73 @@ impl Validation<'_> {
             return paths;
         }
         let declared_contacts = joints.is_file().then_some(joints.as_path());
-        let collision_outcome = collisions::run_with_assets(
+        let collision_inputs = [joints.clone()];
+        let collision_outcome = self.cached_assembly_checker(
+            "collisions",
             &paths,
-            0.0,
-            declared_contacts,
-            false,
-            0.05,
-            0.2,
-            Some(&mut self.meshes),
+            &collision_inputs,
+            &[
+                ("min_clearance", "0".into()),
+                ("strict", "false".into()),
+                ("touch_tolerance", "0.05".into()),
+                ("near_miss_tolerance", "0.2".into()),
+            ],
+            |assets| {
+                collisions::run_with_assets(
+                    &paths,
+                    0.0,
+                    declared_contacts,
+                    false,
+                    0.05,
+                    0.2,
+                    Some(assets),
+                )
+            },
         );
         self.check("collisions", collision_outcome, Status::Inconclusive);
         if joints.is_file() || project.join("attachments.json").is_file() {
-            let outcome = check_joint_graph::run_with_assets(
-                project,
-                Some(&directory),
-                Some(&mut self.meshes),
+            let mut contact_inputs = vec![
+                project.join("joints.json"),
+                project.join("attachments.json"),
+                project.join("behavior.json"),
+            ];
+            contact_inputs.extend(files(&project.join("parts"), "scad"));
+            let contact_stls = assembly_cache_mesh_inputs(&self.build, &paths);
+            let outcome = self.cached_assembly_checker(
+                "contact_geometry",
+                &contact_stls,
+                &contact_inputs,
+                &[],
+                |assets| {
+                    check_joint_graph::run_with_assets(project, Some(&directory), Some(assets))
+                },
             );
             let status = self.absorb(outcome, Status::Fail);
             self.announce("contact_geometry", status, "");
         } else {
             self.announce("contact_geometry", Status::Skip, "");
         }
-        let sequence_outcome = assembly_sequence::run_with_assets(
-            project,
-            Some(&directory),
-            None,
-            0.05,
-            self.assembly_sequence_seconds as f64,
-            Some(&mut self.meshes),
+        let sequence_inputs = [project.join("assembly.json")];
+        let sequence_stls = assembly_cache_mesh_inputs(&self.build, &paths);
+        let sequence_seconds = self.assembly_sequence_seconds;
+        let sequence_outcome = self.cached_assembly_checker(
+            "assembly_sequence",
+            &sequence_stls,
+            &sequence_inputs,
+            &[
+                ("clearance", "0.05".into()),
+                ("time_budget_seconds", sequence_seconds.to_string()),
+            ],
+            |assets| {
+                assembly_sequence::run_with_assets(
+                    project,
+                    Some(&directory),
+                    None,
+                    0.05,
+                    sequence_seconds as f64,
+                    Some(assets),
+                )
+            },
         );
         self.check("assembly_sequence", sequence_outcome, Status::Inconclusive);
         let fits_outcome = check_fits::run_with_assets(
@@ -925,11 +1010,14 @@ impl Validation<'_> {
         );
         self.check("fits", fits_outcome, Status::Inconclusive);
         if motion {
-            self.check(
-                "mechanics",
-                crate::motion_sweep::run(&joints, &paths, None, None),
-                Status::Inconclusive,
+            let motion_outcome = self.cached_assembly_checker(
+                "motion_sweep",
+                &paths,
+                std::slice::from_ref(&joints),
+                &[("step_override", "none".into())],
+                |_| crate::motion_sweep::run(&joints, &paths, None, None),
             );
+            self.check("mechanics", motion_outcome, Status::Inconclusive);
         } else {
             self.announce("mechanics", Status::Skip, "no motion declared");
         }
@@ -1371,7 +1459,7 @@ impl Validation<'_> {
             self.render_reused, self.render_total
         ));
         self.output.lines.push(format!(
-            "checks: {} of {} per-part verdicts reused from cache (SCAD_NO_CACHE=1 reruns all)",
+            "checks: {} of {} verdicts reused from cache (SCAD_NO_CACHE=1 reruns all)",
             self.checker_reused, self.checker_total
         ));
         let (slow_name, slow_s) = slowest.map_or(("none", 0.0), |(name, timing)| {
@@ -1890,6 +1978,98 @@ fn verdict_cache_key(name: &str, stl: &Path, source: &Path) -> Option<String> {
     Some(format!("{:x}", hash.finalize()))
 }
 
+fn assembly_cache_mesh_inputs(build: &Path, positioned: &[PathBuf]) -> Vec<PathBuf> {
+    let mut paths = positioned.to_vec();
+    // Both contact_geometry and assembly_sequence inspect build/*.stl to determine which
+    // declared parts have already been built, in addition to the positioned meshes.
+    paths.extend(
+        fs::read_dir(build)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "stl")),
+    );
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+fn assembly_verdict_cache_key(
+    name: &str,
+    stls: &[PathBuf],
+    inputs: &[PathBuf],
+    knobs: &[(&str, String)],
+) -> Option<String> {
+    assembly_verdict_cache_key_for_version(name, stls, inputs, knobs, env!("CARGO_PKG_VERSION"))
+}
+
+fn cacheable_assembly_outcome(outcome: &Outcome) -> bool {
+    matches!(
+        outcome.verdict,
+        Verdict::Pass | Verdict::Fail | Verdict::NotApplicable(_)
+    )
+}
+
+fn assembly_verdict_cache_key_for_version(
+    name: &str,
+    stls: &[PathBuf],
+    inputs: &[PathBuf],
+    knobs: &[(&str, String)],
+    version: &str,
+) -> Option<String> {
+    let mut hash = Sha256::new();
+    hash.update(name.as_bytes());
+    fn hash_files(paths: &[PathBuf], hash: &mut Sha256) -> Option<()> {
+        let mut paths = paths.to_vec();
+        paths.sort();
+        paths.dedup();
+        hash.update((paths.len() as u64).to_le_bytes());
+        for path in paths {
+            let name = path.to_string_lossy();
+            hash.update((name.len() as u64).to_le_bytes());
+            hash.update(name.as_bytes());
+            if path.exists() {
+                let bytes = fs::read(&path).ok()?;
+                hash.update(b"present");
+                hash.update((bytes.len() as u64).to_le_bytes());
+                hash.update(bytes);
+            } else {
+                // Optional declarations (e.g. assembly.json or attachments.json) are read
+                // as absent by these checkers. Their absence is a real input state; if one
+                // later appears the key changes. Required STL inputs are separately hashed
+                // below and still make the whole key unavailable when missing.
+                hash.update(b"absent");
+            }
+        }
+        Some(())
+    }
+    // Assembly checks read positioned STL meshes and declaration/source files. Specifically:
+    // collisions reads joints.json; contact_geometry reads joints.json, attachments.json,
+    // behavior.json and printable part SCAD markers; assembly_sequence reads assembly.json;
+    // motion_sweep reads joints.json (including motions, step/range, drivers and contacts).
+    // The caller supplies these per checker; root build STLs are also supplied where the
+    // checker's built-part discovery reads them.
+    if stls.iter().any(|path| !path.is_file()) {
+        return None;
+    }
+    hash.update(b"positioned-stls");
+    hash_files(stls, &mut hash)?;
+    hash.update(b"declarations-and-source-inputs");
+    hash_files(inputs, &mut hash)?;
+    let mut knobs = knobs.to_vec();
+    knobs.sort_by(|left, right| left.0.cmp(right.0));
+    for (name, value) in knobs {
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        hash.update((value.len() as u64).to_le_bytes());
+        hash.update(value.as_bytes());
+    }
+    hash.update((version.len() as u64).to_le_bytes());
+    hash.update(version.as_bytes());
+    Some(format!("{:x}", hash.finalize()))
+}
+
 fn outcome_to_json(outcome: &Outcome) -> Value {
     let verdict = match &outcome.verdict {
         Verdict::Pass => json!(["pass", ""]),
@@ -2189,10 +2369,12 @@ fn dynamic_primitive(text: &str) -> Option<bool> {
 #[allow(clippy::items_after_test_module)]
 mod render_cache_tests {
     use super::{
-        Rendered, has_dynamic_render_input, outcome_from_json, outcome_to_json,
-        positioned_part_sources, render, render_cache_key_for_version, verdict_cache_key,
+        Rendered, assembly_verdict_cache_key_for_version, cacheable_assembly_outcome,
+        has_dynamic_render_input, outcome_from_json, outcome_to_json, positioned_part_sources,
+        render, render_cache_key_for_version, verdict_cache_key,
     };
     use scad_core::{Outcome, Verdict};
+    use serde_json::{Value, json};
     use std::fs;
     use std::path::PathBuf;
 
@@ -2472,6 +2654,143 @@ mod render_cache_tests {
             .with_stderr(vec!["detail".into()]);
         let encoded = outcome_to_json(&expected);
         assert_eq!(outcome_from_json(Some(&encoded)), Some(expected));
+    }
+
+    #[test]
+    fn assembly_verdict_key_changes_for_declarations_mesh_bytes_and_version() {
+        let project = std::env::temp_dir().join(format!(
+            "scad-assembly-key-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        fs::create_dir_all(&project).unwrap();
+        let mesh = project.join("build/positioned/pinion.stl");
+        let joints = project.join("joints.json");
+        let behavior = project.join("behavior.json");
+        fs::create_dir_all(mesh.parent().unwrap()).unwrap();
+        fs::write(&mesh, b"mesh-a").unwrap();
+        fs::write(&joints, b"{\"motion\":[]}").unwrap();
+        fs::write(&behavior, b"{\"poses\":[]}").unwrap();
+        let key = |version| {
+            assembly_verdict_cache_key_for_version(
+                "motion_sweep",
+                std::slice::from_ref(&mesh),
+                &[joints.clone(), behavior.clone()],
+                &[("step", "none".into())],
+                version,
+            )
+        };
+        let initial = key("1.8.0").unwrap();
+        assert_ne!(initial, key("1.8.1").unwrap(), "version edits must miss");
+        fs::write(&joints, b"{\"motion\":[1]}").unwrap();
+        assert_ne!(
+            initial,
+            key("1.8.0").unwrap(),
+            "declaration edits must miss"
+        );
+        fs::write(&joints, b"{\"motion\":[]}").unwrap();
+        fs::write(&behavior, b"{\"poses\":[1]}").unwrap();
+        assert_ne!(initial, key("1.8.0").unwrap(), "behavior edits must miss");
+        fs::write(&behavior, b"{\"poses\":[]}").unwrap();
+        fs::write(&mesh, b"mesh-b").unwrap();
+        assert_ne!(initial, key("1.8.0").unwrap(), "mesh edits must miss");
+        let _ = fs::remove_dir_all(project);
+    }
+
+    #[test]
+    fn assembly_verdict_key_is_order_independent_and_missing_inputs_disable_it() {
+        let project = std::env::temp_dir().join(format!(
+            "scad-assembly-key-order-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        fs::create_dir_all(&project).unwrap();
+        let a = project.join("a.stl");
+        let b = project.join("b.stl");
+        let declaration = project.join("behavior.json");
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        fs::write(&declaration, b"{}").unwrap();
+        let first = assembly_verdict_cache_key_for_version(
+            "contact_geometry",
+            &[a.clone(), b.clone()],
+            std::slice::from_ref(&declaration),
+            &[],
+            "1.8.0",
+        );
+        let reversed = assembly_verdict_cache_key_for_version(
+            "contact_geometry",
+            &[b, a],
+            std::slice::from_ref(&declaration),
+            &[],
+            "1.8.0",
+        );
+        assert_eq!(first, reversed);
+        assert!(
+            assembly_verdict_cache_key_for_version(
+                "contact_geometry",
+                &[project.join("missing.stl")],
+                &[],
+                &[],
+                "1.8.0",
+            )
+            .is_none()
+        );
+        let _ = fs::remove_dir_all(project);
+    }
+
+    #[test]
+    fn assembly_cache_never_persists_inconclusive_outcomes() {
+        use scad_core::{Outcome, Verdict};
+        assert!(!cacheable_assembly_outcome(&Outcome::new(
+            Verdict::Inconclusive("timeout".into()),
+            vec!["timed out".into()]
+        )));
+        assert!(cacheable_assembly_outcome(&Outcome::new(
+            Verdict::Pass,
+            vec!["PASS".into()]
+        )));
+        assert!(cacheable_assembly_outcome(&Outcome::new(
+            Verdict::Fail,
+            vec!["FAIL".into()]
+        )));
+        assert!(cacheable_assembly_outcome(&Outcome::new(
+            Verdict::NotApplicable("none".into()),
+            Vec::new()
+        )));
+    }
+
+    #[test]
+    fn fail_record_with_missing_geometry_hash_stays_fail_in_cached_outcome() {
+        use scad_core::{
+            Outcome, Verdict,
+            record::{EvidenceClass, Geometry, Judged, Record},
+        };
+        let mut record = Record::new(
+            "collision pair",
+            "collisions",
+            "1.8.0",
+            Judged::Fail,
+            EvidenceClass::Measured,
+        );
+        record.derived_from.geometry.push(Geometry {
+            path: "build/positioned/pinion.stl".into(),
+            sha256: None,
+            repaired: false,
+        });
+        let mut records = Vec::new();
+        assert_eq!(scad_core::record::push(&record, &mut records), Ok(()));
+        let mut outcome = Outcome::new(Verdict::Fail, vec!["FAIL: collision".into()]);
+        outcome.json = Some(json!({"records": records}));
+        assert!(cacheable_assembly_outcome(&outcome));
+        let restored = outcome_from_json(Some(&outcome_to_json(&outcome))).unwrap();
+        assert_eq!(restored.verdict, Verdict::Fail);
+        let restored_json = restored.json.unwrap();
+        assert_eq!(restored_json["records"][0]["verdict"], "FAIL");
+        assert_eq!(
+            restored_json["records"][0]["derived_from"]["geometry"][0]["sha256"],
+            Value::Null
+        );
     }
 
     #[test]
