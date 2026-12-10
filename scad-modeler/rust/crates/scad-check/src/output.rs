@@ -49,7 +49,10 @@ impl CliOutput {
             .map(|mut record| {
                 // checker_version is the binary's version, not the library crate's.
                 if let Some(object) = record.as_object_mut() {
-                    object.insert("checker_version".into(), env!("CARGO_PKG_VERSION").into());
+                    object.insert(
+                        "checker_version".into(),
+                        scad_checks::checker_version().into(),
+                    );
                 }
                 record
             })

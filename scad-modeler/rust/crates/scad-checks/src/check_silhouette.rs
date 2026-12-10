@@ -310,6 +310,20 @@ fn iou(a: &[bool; GRID * GRID], b: &[bool; GRID * GRID]) -> f64 {
     both as f64 / either.max(1) as f64
 }
 
+/// The reference image a declaration names, resolved beside the SCAD file.
+fn reference_path(scad: &Path, reference: &str) -> PathBuf {
+    absolute(&scad.parent().unwrap_or(Path::new(".")).join(reference))
+}
+
+/// Every reference image `run` reads for `scad` (an input of the verdict cache key).
+pub(crate) fn reference_paths(scad: &Path) -> Vec<PathBuf> {
+    declarations(scad)
+        .unwrap_or_default()
+        .iter()
+        .map(|decl| reference_path(scad, &decl.reference))
+        .collect()
+}
+
 pub fn run(scad: &Path, stl: &Path) -> Outcome {
     for path in [scad, stl] {
         if !path.is_file() {
@@ -338,12 +352,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     let mut failures = Vec::new();
     let mut successes = Vec::new();
     for decl in declarations {
-        let reference_path = absolute(
-            &scad
-                .parent()
-                .unwrap_or(Path::new("."))
-                .join(&decl.reference),
-        );
+        let reference_path = reference_path(scad, &decl.reference);
         if !reference_path.is_file() {
             return usage(format!("reference not found: {}", reference_path.display()));
         }

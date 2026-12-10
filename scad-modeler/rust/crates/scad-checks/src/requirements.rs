@@ -82,12 +82,13 @@ pub const CHECKS: &[&str] = &[
 
 /// Strongest first. Used as a total order although SIMULATED, SAMPLED and MEASURED are not
 /// strictly comparable (a documented simplification: a profile minimum is a rank, not a kind).
-pub const EVIDENCE: [EvidenceClass; 8] = [
+pub const EVIDENCE: [EvidenceClass; 9] = [
     EvidenceClass::Proven,
     EvidenceClass::Bounded,
     EvidenceClass::Measured,
     EvidenceClass::Simulated,
     EvidenceClass::Sampled,
+    EvidenceClass::Inspection,
     EvidenceClass::Estimated,
     EvidenceClass::Heuristic,
     EvidenceClass::Unknown,
@@ -104,6 +105,10 @@ pub fn evidence_rank(name: &str) -> usize {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Requirement {
     pub id: String,
+    pub parent: Option<String>,
+    pub rationale: Option<String>,
+    pub method: Option<String>,
+    pub status: Option<String>,
     pub check: String,
     /// The one record ID selected, or `None` for every record of the check.
     pub record_id: Option<String>,
@@ -144,6 +149,70 @@ fn schema_errors(doc: &Value) -> Result<(), String> {
         Err(format!("schema: {}", errors.join("; ")))
     }
 }
+
+fn traceability_errors(doc: &Value) -> Result<(), String> {
+    let requirements = doc["requirements"].as_array().cloned().unwrap_or_default();
+    let ids: BTreeSet<&str> = requirements
+        .iter()
+        .filter_map(|r| r["id"].as_str())
+        .collect();
+    let schema = doc["schema"].as_u64().unwrap_or_default();
+    for requirement in &requirements {
+        let id = requirement["id"].as_str().unwrap_or("<unknown>");
+        for field in ["parent", "rationale", "method", "status"] {
+            if schema == 1 && requirement.get(field).is_some() {
+                return Err(format!("{id}: '{field}' is only valid in schema 2"));
+            }
+        }
+        if let Some(method) = requirement["method"].as_str()
+            && !METHODS.contains(&method)
+        {
+            return Err(format!(
+                "{id}: unknown method '{method}' (one of: {})",
+                METHODS.join(", ")
+            ));
+        }
+        if let Some(status) = requirement["status"].as_str()
+            && status != "tbr"
+        {
+            return Err(format!(
+                "{id}: unknown status '{status}' (only 'tbr' is supported)"
+            ));
+        }
+        if let Some(parent) = requirement["parent"].as_str()
+            && !ids.contains(parent)
+        {
+            return Err(format!(
+                "{id}: parent '{parent}' does not name a requirement in this file"
+            ));
+        }
+    }
+    let parents: BTreeMap<&str, &str> = requirements
+        .iter()
+        .filter_map(|r| Some((r["id"].as_str()?, r["parent"].as_str()?)))
+        .collect();
+    for id in parents.keys() {
+        let mut path = BTreeSet::new();
+        let mut at = *id;
+        while path.insert(at) {
+            let Some(parent) = parents.get(at) else { break };
+            at = parent;
+        }
+        if path.contains(at) && parents.contains_key(at) {
+            return Err(format!("{id}: parent cycle detected"));
+        }
+    }
+    Ok(())
+}
+
+/// Requirement method to acceptable record evidence classes. Keep in sync with references/requirements.md.
+pub const METHOD_EVIDENCE: &[(&str, &[&str])] = &[
+    ("test", &["MEASURED", "SAMPLED"]),
+    ("analysis", &["PROVEN", "BOUNDED", "ESTIMATED", "SIMULATED"]),
+    ("inspection", &["INSPECTION"]),
+    ("demonstration", &["SAMPLED", "SIMULATED"]),
+];
+const METHODS: &[&str] = &["test", "analysis", "inspection", "demonstration"];
 
 /// The shared name rule over positioned instances, or parts when nothing is positioned yet.
 fn resolve<'a>(model: &'a Model, name: &str) -> Result<&'a str, String> {
@@ -229,6 +298,7 @@ pub fn load(project: &Path, file: &Path) -> Result<Spec, String> {
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
     let doc: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+    traceability_errors(&doc).map_err(|e| format!("{}: {e}", file.display()))?;
     schema_errors(&doc).map_err(|e| format!("{}: {e}", file.display()))?;
     let model = crate::model::import(project, None)?;
     let mut seen = BTreeSet::new();
@@ -246,6 +316,10 @@ pub fn load(project: &Path, file: &Path) -> Result<Spec, String> {
             ));
         }
         requirements.push(Requirement {
+            parent: entry["parent"].as_str().map(str::to_owned),
+            rationale: entry["rationale"].as_str().map(str::to_owned),
+            method: entry["method"].as_str().map(str::to_owned),
+            status: entry["status"].as_str().map(str::to_owned),
             record_id: select(&id, check, &entry["select"], &model)?,
             check: check.to_owned(),
             min_evidence: entry["min_evidence"].as_str().map(str::to_owned),
@@ -328,6 +402,9 @@ impl Covered {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub id: String,
+    pub parent: Option<String>,
+    pub method: Option<String>,
+    pub status: Option<String>,
     pub verdict: Covered,
     /// Weakest evidence class of the PASS/ADVISORY records; only for a PASS.
     pub evidence: Option<String>,
@@ -341,7 +418,7 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
     requirements
         .iter()
         .map(|req| {
-            let matched: Vec<&Value> = records
+            let candidates: Vec<&Value> = records
                 .iter()
                 .filter(|r| {
                     r["check"] == req.check.as_str()
@@ -351,7 +428,23 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                             .is_none_or(|id| r["id"] == id.as_str())
                 })
                 .collect();
-            let verdicts: Vec<&str> = matched
+            let matched: Vec<&Value> = candidates
+                .iter()
+                .copied()
+                .filter(|r| {
+                    req.method.as_deref().is_none_or(|method| {
+                        METHOD_EVIDENCE
+                            .iter()
+                            .find(|(name, _)| *name == method)
+                            .is_some_and(|(_, classes)| {
+                                r["evidence_class"]
+                                    .as_str()
+                                    .is_some_and(|class| classes.contains(&class))
+                            })
+                    })
+                })
+                .collect();
+            let verdicts: Vec<&str> = candidates
                 .iter()
                 .map(|r| r["verdict"].as_str().unwrap_or_default())
                 .collect();
@@ -432,11 +525,14 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                     .any(|v| !["PASS", "NOT_APPLICABLE", "ADVISORY"].contains(v))
                 {
                     Covered::Inconclusive
-                } else if range_unverified || effect == Some(Covered::Unverified) {
+                } else if range_unverified
+                    || effect == Some(Covered::Unverified)
+                    || req.status.as_deref() == Some("tbr")
+                {
                     Covered::Unverified
                 } else if effect == Some(Covered::Pass) {
                     Covered::Pass
-                } else if !verdicts.contains(&"PASS") {
+                } else if !matched.iter().any(|record| record["verdict"] == "PASS") {
                     Covered::Unverified
                 } else {
                     Covered::Pass
@@ -456,6 +552,9 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                 .map(|class| class.as_str().to_owned());
             Row {
                 id: req.id.clone(),
+                parent: req.parent.clone(),
+                method: req.method.clone(),
+                status: req.status.clone(),
                 verdict,
                 evidence,
                 records: matched
@@ -471,7 +570,7 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
 /// The records of the current signed `--all` receipt made by this checker version.
 pub fn receipt_records(project: &Path) -> Result<(Value, Vec<Value>), String> {
     let receipt = crate::validate::current_receipt(project)?;
-    if receipt["skill"] != concat!("scad-rust-", env!("CARGO_PKG_VERSION")) {
+    if receipt["skill"] != crate::validate::checker_identity() {
         return Err("the receipt was made by another checker version".into());
     }
     let records = receipt["records"]
@@ -496,14 +595,23 @@ fn report(rows: &[Row]) -> (Verdict, Vec<String>, Value) {
         .iter()
         .map(|r| {
             format!(
-                "REQUIREMENT {} {} evidence={} records={}{}",
+                "REQUIREMENT {} {} evidence={} records={}{}{}{}{}",
                 r.id,
                 r.verdict.label(),
                 r.evidence.as_deref().unwrap_or("-"),
                 r.records.len(),
                 r.detail
                     .as_ref()
-                    .map_or_else(String::new, |detail| format!(" -- {detail}"))
+                    .map_or_else(String::new, |detail| format!(" -- {detail}")),
+                r.parent
+                    .as_deref()
+                    .map_or_else(String::new, |v| format!(" parent={v}")),
+                r.method
+                    .as_deref()
+                    .map_or_else(String::new, |v| format!(" method={v}")),
+                r.status
+                    .as_deref()
+                    .map_or_else(String::new, |v| format!(" status={v}"))
             )
         })
         .collect();
@@ -525,8 +633,18 @@ fn report(rows: &[Row]) -> (Verdict, Vec<String>, Value) {
     let json = Value::Array(
         rows.iter()
             .map(|r| {
-                serde_json::json!({"id": r.id, "verdict": r.verdict.label(),
-                    "evidence_class": r.evidence, "records": r.records, "detail": r.detail})
+                let mut value = serde_json::json!({"id": r.id, "verdict": r.verdict.label(),
+                    "evidence_class": r.evidence, "records": r.records, "detail": r.detail});
+                for (key, field) in [
+                    ("parent", &r.parent),
+                    ("method", &r.method),
+                    ("status", &r.status),
+                ] {
+                    if let Some(field) = field {
+                        value[key] = serde_json::json!(field);
+                    }
+                }
+                value
             })
             .collect(),
     );
@@ -574,8 +692,6 @@ pub fn test(project: &Path, file: &Path) -> Outcome {
 }
 
 const LOCK: &str = "requirements.lock";
-/// The checker identity a receipt and an approval record (`skill` in the receipt).
-const CHECKER: &str = concat!("scad-rust-", env!("CARGO_PKG_VERSION"));
 
 /// sha256 over the sorted `path\tdigest\n` lines of the receipt's rendered STLs.
 fn geometry_sha256(receipt: &Value) -> Option<String> {
@@ -636,7 +752,7 @@ pub fn approval_state(project: &Path, spec: &Spec) -> Approval {
         geometry
             .as_deref()
             .map_or("UNVERIFIED", |g| state(lock["geometry_sha256"] == g)),
-        state(lock["checker_version"] == CHECKER),
+        state(lock["checker_version"] == crate::validate::checker_identity()),
     ];
     let quoted = lock["quote"]
         .as_str()
@@ -684,7 +800,7 @@ pub fn approval(action: &str, project: &Path, file: &Path, quote: Option<&str>) 
         );
     };
     let body = serde_json::json!({
-        "spec_sha256": spec.sha256, "geometry_sha256": geometry, "checker_version": CHECKER,
+        "spec_sha256": spec.sha256, "geometry_sha256": geometry, "checker_version": crate::validate::checker_identity(),
         "quote": quote, "when": crate::validation_log::utc_timestamp(),
     });
     let tmp = project.join(format!("{LOCK}.tmp"));
@@ -747,6 +863,28 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
             );
         }
     };
+    let tbr: Vec<&Requirement> = spec
+        .requirements
+        .iter()
+        .filter(|requirement| requirement.status.as_deref() == Some("tbr"))
+        .collect();
+    if !tbr.is_empty() {
+        // Check all records for FAIL first; a TBR must not mask known failure evidence.
+        let all_rows = matrix(&spec.requirements.iter().collect::<Vec<_>>(), &records);
+        let (all_verdict, mut lines, _) = report(&all_rows);
+        if matches!(all_verdict, Verdict::Fail | Verdict::Inconclusive(_)) {
+            return blocked(all_verdict, lines, "coverage", None);
+        }
+        for requirement in tbr {
+            lines.push(format!("REQUIREMENT {} status=tbr", requirement.id));
+        }
+        return blocked(
+            Verdict::NotApplicable("unverified".into()),
+            lines,
+            "to-be-resolved requirements",
+            None,
+        );
+    }
     let selected: Vec<&Requirement> = match &chosen.requirements {
         None => spec.requirements.iter().collect(),
         Some(ids) => ids
@@ -890,6 +1028,10 @@ pub(crate) mod tests {
     fn motion_sweep_requirement_checks_measured_range_and_missing_motion_is_unverified() {
         let requirement = Requirement {
             id: "REQ-MOTION".into(),
+            parent: None,
+            rationale: None,
+            method: None,
+            status: None,
             check: "motion-sweep".into(),
             record_id: Some("motion sweep hinge".into()),
             min_evidence: None,
@@ -1030,6 +1172,66 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn schema_two_traceability_is_validated_with_requirement_ids() {
+        let schema2 = |items: &str| format!(r#"{{"schema":2,"requirements":[{items}]}}"#);
+        for (contents, expected) in [
+            (schema2(r#"{"id":"R1","require":"x","select":{"check":"fits"},"method":"other"}"#), "R1: unknown method"),
+            (schema2(r#"{"id":"R1","require":"x","select":{"check":"fits"},"status":"done"}"#), "R1: unknown status"),
+            (schema2(r#"{"id":"R1","require":"x","select":{"check":"fits"},"parent":"MISSING"}"#), "R1: parent 'MISSING'"),
+            (r#"{"schema":1,"requirements":[{"id":"R1","require":"x","select":{"check":"fits"},"method":"test"}]}"#.into(), "R1: 'method' is only valid in schema 2"),
+            (schema2(r#"{"id":"R1","require":"x","select":{"check":"fits"},"parent":"R2"},{"id":"R2","require":"y","select":{"check":"fits"},"parent":"R1"}"#), "R1: parent cycle"),
+        ] {
+            let err = load_with(&contents, &[]).unwrap_err();
+            assert!(err.contains(expected), "{contents}: {err}");
+        }
+        let valid = load_with(&schema2(r#"{"id":"R1","require":"x","select":{"check":"fits"},"parent":"R2","rationale":"why","method":"inspection"},{"id":"R2","require":"y","select":{"check":"fits"}}"#), &[]).unwrap();
+        assert_eq!(valid.requirements[0].parent.as_deref(), Some("R2"));
+        assert_eq!(valid.requirements[0].rationale.as_deref(), Some("why"));
+        assert_eq!(valid.requirements[0].method.as_deref(), Some("inspection"));
+        assert!(load_with(&schema2(r#"{"id":"R1","require":"x","select":{"check":"fits"},"parent":"R2"},{"id":"R2","require":"y","select":{"check":"fits"},"parent":"R3"},{"id":"R3","require":"z","select":{"check":"fits"}}"#), &[]).is_ok());
+    }
+
+    #[test]
+    fn method_inspection_requires_inspection_evidence_and_tbr_never_passes() {
+        let mut requirement = req("R-INSPECT", "dimensions", None);
+        requirement.method = Some("inspection".into());
+        let ordinary = rec("record", "dimensions", "PASS", "MEASURED");
+        assert_eq!(
+            matrix(&[&requirement], &[ordinary])[0].verdict,
+            Covered::Unverified
+        );
+        let inspection = rec("inspection record", "dimensions", "PASS", "INSPECTION");
+        assert_eq!(
+            matrix(&[&requirement], &[inspection])[0].verdict,
+            Covered::Pass
+        );
+
+        let mut tbr = req("R-TBR", "fits", None);
+        tbr.status = Some("tbr".into());
+        let pass = rec("fit record", "fits", "PASS", "BOUNDED");
+        let row = matrix(&[&tbr], std::slice::from_ref(&pass))[0].clone();
+        assert_eq!(row.verdict, Covered::Unverified);
+        let (_, lines, json) = report(&[row]);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("R-TBR") && line.contains("status=tbr"))
+        );
+        assert_eq!(json[0]["status"], "tbr");
+        let failed = rec("failed fit", "fits", "FAIL", "BOUNDED");
+        assert_eq!(matrix(&[&tbr], &[failed])[0].verdict, Covered::Fail);
+        let normal = req("R-NORMAL", "fits", None);
+        assert_eq!(matrix(&[&normal], &[pass])[0].verdict, Covered::Pass);
+
+        // Even when the evidence class is disallowed by method, a FAIL remains the strongest verdict.
+        let failing = rec("record", "dimensions", "FAIL", "MEASURED");
+        assert_eq!(
+            matrix(&[&requirement], &[failing])[0].verdict,
+            Covered::Fail
+        );
+    }
+
+    #[test]
     fn evidence_rank_is_strongest_first_and_unknown_names_are_weakest() {
         assert!(evidence_rank("PROVEN") < evidence_rank("MEASURED"));
         assert!(evidence_rank("MEASURED") < evidence_rank("HEURISTIC"));
@@ -1043,6 +1245,10 @@ pub(crate) mod tests {
     fn req(id: &str, check: &str, record: Option<&str>) -> Requirement {
         Requirement {
             id: id.into(),
+            parent: None,
+            rationale: None,
+            method: None,
+            status: None,
             check: check.into(),
             record_id: record.map(str::to_owned),
             min_evidence: None,
