@@ -13,6 +13,8 @@ pub(crate) struct ScanInfo {
 }
 
 impl ScanInfo {
+    // Exact comparison with the literal default 1.0 is intended: any other value was typed by the user.
+    #[allow(clippy::float_cmp)]
     pub(crate) fn run(self) -> CliOutput {
         if self.units_mm_per_unit <= 0.0 {
             return usage("--units-mm-per-unit must be greater than zero".into());
