@@ -18,6 +18,7 @@ pub(crate) mod pmi;
 pub(crate) mod project;
 pub(crate) mod repair;
 pub(crate) mod requirements;
+pub(crate) mod scan;
 pub(crate) mod step;
 pub(crate) mod validate;
 pub(crate) mod validation_log;

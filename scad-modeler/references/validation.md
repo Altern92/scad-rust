@@ -64,6 +64,15 @@ These are elapsed wall-clock measurements and never affect a verdict or cache ke
 added to the `--result-json` output after the signed receipt is written, so receipts and their
 signatures do not include it. Validate's text output adds one `TIMINGS:` summary line.
 
+Validate caches per-part checker verdicts and the assembly-level collision, contact geometry,
+assembly sequence and motion sweep verdicts under `build/.cache/verdict`. Assembly entries are
+keyed by the sorted positioned STL paths and bytes, the declaration/source files each checker
+reads (including the absence of optional declarations), its settings and the `scad-check` version;
+the motion sweep key also includes `libs.lock` and the OpenSCAD identity, because the sweep renders BOSL2
+gears and its records name both.
+Only PASS, FAIL and not-applicable outcomes are reused; inconclusive outcomes are recomputed.
+`SCAD_NO_CACHE=1` disables both verdict caches.
+
 ## CLI semver policy
 
 The checked-in `schema/cli-surface.json` snapshot freezes the public `scad-check` command
@@ -1031,3 +1040,13 @@ load, projected area, speed, and life, not a measured part-life guarantee. FDM/p
 cited row, unknown counterfaces, unsupported lubrication, and unsupported temperatures remain INCONCLUSIVE.
 A row whose source states no test temperature (the RTP rows) is taken as tested at 23 °C (ASTM D618 laboratory
 conditions, an assumption), so a hotter declaration is INCONCLUSIVE.
+
+# Scan ingest
+
+`scad-check scan-info` reads PLY (ASCII or binary, little or big endian), XYZ/TXT text files, and E57 point clouds.
+PLY and XYZ have no inherent unit; `--units-mm-per-unit` defaults to `1.0` and scales their coordinates for the
+reported millimetre bounding box. E57 coordinates are metres and are converted to millimetres. The E57 reader applies
+each scan's pose and converts spherical coordinates to Cartesian when needed. Non-finite coordinate values are
+rejected and counted separately from E57 records marked invalid (or containing direction-only coordinates). Scan
+ingest does not create verdict records. XYZ normals are returned only when all finite points have a normal. Registration
+and deviation mapping are planned for v1.9.
