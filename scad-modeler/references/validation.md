@@ -73,6 +73,28 @@ gears and its records name both.
 Only PASS, FAIL and not-applicable outcomes are reused; inconclusive outcomes are recomputed.
 `SCAD_NO_CACHE=1` disables both verdict caches.
 
+Part renders use `build/.cache/render`. Their key includes the complete resolved `include`/`use`
+closure, resolved library files, OpenSCAD identity, backend, and `-D` values. Before reusing a
+render, validate checks whether a dynamic primitive (`rands`, `text`, `textmetrics`, `import`, or
+`surface`) can run from the part's top-level code or a called module/function. Uncalled library
+helpers do not disable reuse. `include` executes a library's top-level code; `use` imports its
+definitions without executing that top level. Unbalanced or ambiguous source disables caching.
+Function literals passed through named calls are followed when their body is statically available;
+an unresolved function target disables caching. For example, BOSL2's gear path reaches
+`vnf_vertex_array()`'s unseeded `rands()` only under `style == "random"`; a statically propagated
+`style="default"` keeps that branch unreachable, while an unknown style disables reuse.
+
+Part renders use `build/.cache/render`. Their key includes the complete resolved `include`/`use`
+closure, resolved library files, OpenSCAD identity, backend, and `-D` values. Before reusing a
+render, validate checks whether a dynamic primitive (`rands`, `text`, `textmetrics`, `import`, or
+`surface`) can run from the part's top-level code or a called module/function. Uncalled library
+helpers do not disable reuse. `include` executes a library's top-level code; `use` imports its
+definitions without executing that top level. Unbalanced or ambiguous source disables caching.
+Function literals passed through named calls are followed when their body is statically available;
+an unresolved function target disables caching. For example, BOSL2's gear path reaches
+`vnf_vertex_array()`'s unseeded `rands()` only under `style == "random"`; a statically propagated
+`style="default"` keeps that branch unreachable, while an unknown style disables reuse.
+
 ## CLI semver policy
 
 The checked-in `schema/cli-surface.json` snapshot freezes the public `scad-check` command
