@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased (1.8)
+
+- **Timings:** `validate` adds `timings` to the result JSON and text output: per gate `wall_s` (time since the previous
+  gate) and `render_s` (summed OpenSCAD process seconds, counted at the process runner so pre-renders, the CSG budget
+  export and behavior renders are included). Records, verdicts, cache keys and the receipt signature do not depend on
+  them; result schema 1.3 (#215).
+- **Wear:** `check-wear` and the `wear` gate check bearing PV against a cited limit and Archard depth
+  h = K·p·v·t inside the tested window (`materials/wear.toml`: igus G, RTP 800 POM vs 1018 steel). A source without a
+  stated test temperature is taken as 23 C, so a hotter declaration is INCONCLUSIVE; records carry the sha256 of the
+  material table (#216).
+- **Mutation testing (H4):** every FAIL->PASS mutant left by cargo-mutants in `motion_sweep` (243) and `fasteners`
+  (175) is now killed by a test or fixture or listed as equivalent with its reason in `bench/H4_MUTANTS.md`;
+  `bench/h4_mutants.sh` and `bench/h4_rerun_missed.sh` reproduce the passes (#217, #218).
+
 ## 1.7.0 — 2026-12-09
 
 - **Fatigue life:** `check-metal-strength` gains a `fatigue_life` case: Basquin S-N life (Shigley 10th ed. Eqs.
