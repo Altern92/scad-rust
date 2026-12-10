@@ -1,0 +1,272 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use e57::{
+    E57Writer, Quaternion, Record, RecordDataType, RecordName, RecordValue, Transform, Translation,
+};
+use scad_checks::metrology::scan;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("scan-ingest-{}-{id}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn ply_header(format: &str, count: usize) -> String {
+    format!(
+        "ply\nformat {format} 1.0\nelement vertex {count}\nproperty double x\nproperty double y\nproperty double z\nend_header\n"
+    )
+}
+
+fn expected_points() -> Vec<[f64; 3]> {
+    vec![
+        [0.125, -2.0, 3.5],
+        [4.0, 5.0, 6.0],
+        [-7.0, 8.0, 9.0],
+        [10.0, 11.0, 12.0],
+    ]
+}
+
+fn write_ply(path: &Path, encoding: &str) {
+    let mut bytes = ply_header(encoding, 5).into_bytes();
+    let rows = [
+        [0.125, -2.0, 3.5],
+        [4.0, 5.0, 6.0],
+        [f64::NAN, 8.0, 9.0],
+        [-7.0, 8.0, 9.0],
+        [10.0, 11.0, 12.0],
+    ];
+    match encoding {
+        "ascii" => {
+            for (index, row) in rows.into_iter().enumerate() {
+                if index == 2 {
+                    bytes.extend_from_slice(b"1e999 8 9\n");
+                } else {
+                    bytes.extend_from_slice(
+                        format!("{} {} {}\n", row[0], row[1], row[2]).as_bytes(),
+                    );
+                }
+            }
+        }
+        "binary_little_endian" => {
+            for row in rows {
+                for value in row {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
+        "binary_big_endian" => {
+            for row in rows {
+                for value in row {
+                    bytes.extend_from_slice(&value.to_be_bytes());
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn ascii_and_both_binary_ply_encodings_load_same_finite_points() {
+    let scratch = Scratch::new();
+    for format in ["ascii", "binary_little_endian", "binary_big_endian"] {
+        let path = scratch.file(&format!("{format}.ply"));
+        write_ply(&path, format);
+        let cloud = scan::load(&path).unwrap();
+        assert_eq!(
+            cloud
+                .points
+                .iter()
+                .map(|p| p.map(f64::to_bits))
+                .collect::<Vec<_>>(),
+            expected_points()
+                .iter()
+                .map(|p| p.map(f64::to_bits))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(cloud.rejected_non_finite, 1);
+        assert_eq!(cloud.declared_count, Some(5));
+        assert_eq!(cloud.invalid_e57_points, 0);
+    }
+}
+
+#[test]
+fn ply_declared_vertex_count_mismatch_is_an_error() {
+    let scratch = Scratch::new();
+    let path = scratch.file("wrong-count.ply");
+    let mut bytes = ply_header("ascii", 6).into_bytes();
+    for point in expected_points().iter().take(4) {
+        bytes.extend_from_slice(format!("{} {} {}\n", point[0], point[1], point[2]).as_bytes());
+    }
+    bytes.extend_from_slice(b"1 2 3\n");
+    fs::write(path, bytes).unwrap();
+    assert!(
+        scan::load(&scratch.file("wrong-count.ply"))
+            .unwrap_err()
+            .to_string()
+            .contains("vertex")
+    );
+}
+
+#[test]
+fn xyz_accepts_three_or_six_columns_and_names_bad_line() {
+    let scratch = Scratch::new();
+    let valid = scratch.file("valid.xyz");
+    fs::write(&valid, "# points\n\n1 2 3\n4,5,6,0,0,1 # normal\n").unwrap();
+    let cloud = scan::load(&valid).unwrap();
+    assert_eq!(cloud.points, vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]);
+    assert_eq!(cloud.normals, None);
+    let with_normals = scratch.file("normals.xyz");
+    fs::write(&with_normals, "1 2 3 0 0 1\n4 5 6 1 0 0\n").unwrap();
+    assert_eq!(
+        scan::load(&with_normals).unwrap().normals,
+        Some(vec![[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])
+    );
+    let bad = scratch.file("bad.xyz");
+    fs::write(&bad, "1 2 3\nnot a point\n").unwrap();
+    let error = scan::load(&bad).unwrap_err().to_string();
+    assert!(error.contains("line 2"), "{error}");
+}
+
+fn e57_record(name: RecordName, ty: RecordDataType) -> Record {
+    Record {
+        name,
+        data_type: ty,
+    }
+}
+
+fn write_e57(path: &Path) {
+    let mut writer = E57Writer::from_file(path, "scan-ingest-test-guid").unwrap();
+    let prototype = vec![
+        e57_record(
+            RecordName::CartesianX,
+            RecordDataType::Double {
+                min: None,
+                max: None,
+            },
+        ),
+        e57_record(
+            RecordName::CartesianY,
+            RecordDataType::Double {
+                min: None,
+                max: None,
+            },
+        ),
+        e57_record(
+            RecordName::CartesianZ,
+            RecordDataType::Double {
+                min: None,
+                max: None,
+            },
+        ),
+        e57_record(
+            RecordName::CartesianInvalidState,
+            RecordDataType::Integer { min: 0, max: 2 },
+        ),
+    ];
+    {
+        let mut first = writer
+            .add_pointcloud("scan-one", prototype.clone())
+            .unwrap();
+        first
+            .add_point(vec![
+                RecordValue::Double(1.0),
+                RecordValue::Double(0.0),
+                RecordValue::Double(0.0),
+                RecordValue::Integer(0),
+            ])
+            .unwrap();
+        first
+            .add_point(vec![
+                RecordValue::Double(f64::NAN),
+                RecordValue::Double(0.0),
+                RecordValue::Double(0.0),
+                RecordValue::Integer(0),
+            ])
+            .unwrap();
+        first
+            .add_point(vec![
+                RecordValue::Double(0.0),
+                RecordValue::Double(0.0),
+                RecordValue::Double(0.0),
+                RecordValue::Integer(2),
+            ])
+            .unwrap();
+        first.finalize().unwrap();
+    }
+    {
+        let mut second = writer.add_pointcloud("scan-two", prototype).unwrap();
+        second.set_transform(Some(Transform {
+            rotation: Quaternion {
+                w: std::f64::consts::FRAC_1_SQRT_2,
+                x: 0.0,
+                y: 0.0,
+                z: std::f64::consts::FRAC_1_SQRT_2,
+            },
+            translation: Translation {
+                x: 1.0,
+                y: 2.0,
+                z: 3.0,
+            },
+        }));
+        second
+            .add_point(vec![
+                RecordValue::Double(1.0),
+                RecordValue::Double(0.0),
+                RecordValue::Double(0.0),
+                RecordValue::Integer(0),
+            ])
+            .unwrap();
+        second.finalize().unwrap();
+    }
+    writer.finalize().unwrap();
+}
+
+#[test]
+fn e57_reads_every_scan_applies_pose_and_separates_invalid_from_non_finite() {
+    let scratch = Scratch::new();
+    let path = scratch.file("scans.e57");
+    write_e57(&path);
+    let cloud = scan::load(&path).unwrap();
+    assert_eq!(cloud.declared_count, Some(4));
+    assert_eq!(cloud.points.len(), 2);
+    assert_eq!(cloud.invalid_e57_points, 1);
+    assert_eq!(cloud.rejected_non_finite, 1);
+    assert_eq!(cloud.points[0], [1000.0, 0.0, 0.0]);
+    for (actual, expected) in cloud.points[1].iter().zip([1000.0, 3000.0, 3000.0]) {
+        assert!((actual - expected).abs() <= 1e-9);
+    }
+}
+
+#[test]
+fn unknown_extensions_are_rejected() {
+    let scratch = Scratch::new();
+    let path = scratch.file("input.csv");
+    fs::write(path, "1,2,3").unwrap();
+    assert!(
+        scan::load(&scratch.file("input.csv"))
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported")
+    );
+}

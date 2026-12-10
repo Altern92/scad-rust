@@ -19,6 +19,7 @@ glam = { version = "0.24", optional = true }
 [dev-dependencies]
 jsonschema.workspace = true
 scad-mesh.workspace = true
+e57.workspace = true
 
 [features]
 default = []
