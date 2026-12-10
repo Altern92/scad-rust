@@ -1010,11 +1010,18 @@ impl Validation<'_> {
         );
         self.check("fits", fits_outcome, Status::Inconclusive);
         if motion {
+            // The sweep renders BOSL2 for gear centre distances and its records carry the
+            // OpenSCAD version and the libs.lock hash, so both are part of the key.
+            let motion_inputs = [joints.clone(), project.join("libs.lock")];
+            let openscad = openscad_identity().map(|id| format!("{:x}", Sha256::digest(id)));
             let motion_outcome = self.cached_assembly_checker(
                 "motion_sweep",
                 &paths,
-                std::slice::from_ref(&joints),
-                &[("step_override", "none".into())],
+                &motion_inputs,
+                &[
+                    ("step_override", "none".into()),
+                    ("openscad", openscad.unwrap_or_else(|| "unavailable".into())),
+                ],
                 |_| crate::motion_sweep::run(&joints, &paths, None, None),
             );
             self.check("mechanics", motion_outcome, Status::Inconclusive);

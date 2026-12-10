@@ -948,6 +948,32 @@ fn warm_gear_reduction_reuses_assembly_verdicts_and_preserves_records() {
     let warm_result: Value = serde_json::from_slice(&fs::read(warm_json).unwrap()).unwrap();
     assert_eq!(cold_result["records"], warm_result["records"]);
 
+    // Writing a library pin reruns the sweep (it renders BOSL2 gears) but not the collision check.
+    assert!(!project.0.join("libs.lock").exists());
+    let lock = project
+        .binary()
+        .env("OPENSCAD", &openscad)
+        .args(["env-gate", "--write-lock"])
+        .output()
+        .unwrap();
+    verify_success(&lock);
+    assert!(project.0.join("libs.lock").is_file());
+    let relocked = project
+        .binary()
+        .env("OPENSCAD", &openscad)
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    let relocked_stdout = verify_success(&relocked);
+    assert!(
+        !relocked_stdout.contains("VERDICT CACHED: motion_sweep (assembly)"),
+        "libs.lock change reused the sweep: {relocked_stdout}"
+    );
+    assert!(
+        relocked_stdout.contains("VERDICT CACHED: collisions (assembly)"),
+        "libs.lock change should not rerun collisions: {relocked_stdout}"
+    );
+
     // A forged/stale key on every assembly entry must cause all four computations to rerun.
     let verdict_dir = project.0.join("build/.cache/verdict");
     for check in [

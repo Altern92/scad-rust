@@ -60,7 +60,9 @@ signatures do not include it. Validate's text output adds one `TIMINGS:` summary
 Validate caches per-part checker verdicts and the assembly-level collision, contact geometry,
 assembly sequence and motion sweep verdicts under `build/.cache/verdict`. Assembly entries are
 keyed by the sorted positioned STL paths and bytes, the declaration/source files each checker
-reads (including the absence of optional declarations), its settings and the `scad-check` version.
+reads (including the absence of optional declarations), its settings and the `scad-check` version;
+the motion sweep key also includes `libs.lock` and the OpenSCAD identity, because the sweep renders BOSL2
+gears and its records name both.
 Only PASS, FAIL and not-applicable outcomes are reused; inconclusive outcomes are recomputed.
 `SCAD_NO_CACHE=1` disables both verdict caches.
 
