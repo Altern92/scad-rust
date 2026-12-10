@@ -1011,10 +1011,6 @@ fn tool_access_record_is_measured_and_missing_hash_does_not_hide_fail() {
 
 // H4 (bench/H4_MUTANTS.md): tests that kill FAIL->PASS mutants in covered_host_holes and run_with_assets.
 
-fn h4_passing_screw() -> serde_json::Value {
-    json!({"name": "s1", "start": [20, 20, 13], "axis": [0, 0, -1], "d": 3, "length": 8, "into": "frame"})
-}
-
 #[test]
 fn h4_unknown_tool_drive_on_an_otherwise_passing_screw_is_inconclusive() {
     let dir = std::env::temp_dir().join(format!(
