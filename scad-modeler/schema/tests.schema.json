@@ -7,7 +7,7 @@
   "additionalProperties": false,
   "required": ["schema", "requirements"],
   "properties": {
-    "schema": {"const": 1},
+    "schema": {"enum": [1, 2]},
     "requirements": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/requirement"}},
     "profiles": {
       "type": "object",
@@ -15,10 +15,13 @@
       "additionalProperties": {"$ref": "#/$defs/profile"}
     }
   },
+  "allOf": [
+    {"if": {"properties": {"schema": {"const": 1}}, "required": ["schema"]}, "then": {"properties": {"requirements": {"items": {"not": {"anyOf": [{"required": ["parent"]}, {"required": ["rationale"]}, {"required": ["method"]}, {"required": ["status"]}]}}}}}}
+  ],
   "$defs": {
     "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"},
     "text": {"type": "string", "minLength": 1, "maxLength": 500},
-    "evidence": {"enum": ["PROVEN", "BOUNDED", "MEASURED", "SIMULATED", "SAMPLED", "ESTIMATED", "HEURISTIC", "UNKNOWN"]},
+    "evidence": {"enum": ["PROVEN", "BOUNDED", "MEASURED", "SIMULATED", "SAMPLED", "INSPECTION", "ESTIMATED", "HEURISTIC", "UNKNOWN"]},
     "requirement": {
       "type": "object",
       "additionalProperties": false,
@@ -28,6 +31,10 @@
         "require": {"$ref": "#/$defs/text"},
         "applies": {"$ref": "#/$defs/text"},
         "exception": {"$ref": "#/$defs/text"},
+        "parent": {"$ref": "#/$defs/id"},
+        "rationale": {"$ref": "#/$defs/text"},
+        "method": {"enum": ["test", "analysis", "inspection", "demonstration"]},
+        "status": {"const": "tbr"},
         "min_evidence": {"$ref": "#/$defs/evidence"},
         "select": {
           "type": "object",
