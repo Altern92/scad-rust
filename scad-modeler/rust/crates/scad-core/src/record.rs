@@ -25,6 +25,7 @@ pub enum EvidenceClass {
     Measured,
     Simulated,
     Sampled,
+    Inspection,
     Estimated,
     Heuristic,
     Unknown,
@@ -39,6 +40,7 @@ impl EvidenceClass {
             Self::Measured => "MEASURED",
             Self::Simulated => "SIMULATED",
             Self::Sampled => "SAMPLED",
+            Self::Inspection => "INSPECTION",
             Self::Estimated => "ESTIMATED",
             Self::Heuristic => "HEURISTIC",
             Self::Unknown => "UNKNOWN",
@@ -586,6 +588,18 @@ mod tests {
         let value = r.to_value().unwrap_or_default();
         assert_eq!(value["verdict"], "FAIL");
         assert!(value["derived_from"]["geometry"][0]["sha256"].is_null());
+    }
+
+    #[test]
+    fn inspection_evidence_class_serializes_as_a_distinct_class() {
+        let record = Record::new(
+            "visual-check",
+            "dimensions",
+            "1.0.0",
+            Judged::Pass,
+            EvidenceClass::Inspection,
+        );
+        assert_eq!(record.to_value().unwrap()["evidence_class"], "INSPECTION");
     }
 
     #[test]
