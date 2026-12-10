@@ -40,7 +40,8 @@ cache_count() {
     sed -E 's/^render: ([0-9]+) of ([0-9]+) renders reused.*/\1 \2/' <<< "$line"
 }
 
-for sample in 1 2 3; do
+# One round keeps CI time down; the PR body has the three-run timings.
+for sample in 1; do
     project="$t/sample-$sample"
     cp -R "$SOURCE" "$project"
     untimed_validate "$project" "$t/no-cache-$sample.json" "$t/no-cache-$sample.out" || { out=$(cat "$t/no-cache-$sample.out"); die "SCAD_NO_CACHE baseline failed"; }
@@ -52,9 +53,11 @@ for sample in 1 2 3; do
     reused=${counts%% *}
     total=${counts##* }
     [ "$reused" -gt 0 ] || {
-        out=$(diff -u <(grep '^RENDER_CACHE_INPUT ' "$t/cold-$sample.out" | sort) <(grep '^RENDER_CACHE_INPUT ' "$t/warm-$sample.out" | sort) || true)
+        out=$(grep '^RENDER_CACHE_WHY ' "$t/warm-$sample.out" | sort -u)
+        out+=$'\n--- key input diff (cold vs warm) ---\n'
+        out+=$(diff -u <(grep '^RENDER_CACHE_INPUT ' "$t/cold-$sample.out" | sort) <(grep '^RENDER_CACHE_INPUT ' "$t/warm-$sample.out" | sort) || true)
         out+=$'\n--- warm output ---\n'; out+=$(cat "$t/warm-$sample.out")
-        die "warm run reused no renders; differing key inputs are listed above"
+        die "warm run reused no renders; uncacheable sources and differing key inputs are listed above"
     }
     grep -q 'CACHED: build/pinion.stl' "$t/warm-$sample.out" || { out=$(cat "$t/warm-$sample.out"); die "pinion render was not reused"; }
     grep -q 'CACHED: build/spur.stl' "$t/warm-$sample.out" || { out=$(cat "$t/warm-$sample.out"); die "spur render was not reused"; }

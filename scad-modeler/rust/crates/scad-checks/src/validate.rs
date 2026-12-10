@@ -109,6 +109,12 @@ struct Validation<'a> {
     reused_at_gate_start: usize,
 }
 
+/// The checker a receipt (`skill`) and an approval (`checker_version` in requirements.lock) were
+/// made by: `scad-rust-<binary version>+<build identity>`, so a rebuilt checker voids both.
+pub(crate) fn checker_identity() -> String {
+    format!("scad-rust-{}", crate::checker_version())
+}
+
 fn nanos_to_s(nanos: u64) -> f64 {
     std::time::Duration::from_nanos(nanos).as_secs_f64()
 }
@@ -145,6 +151,7 @@ impl Validation<'_> {
                 && let Ok(record) = serde_json::from_slice::<Value>(&bytes)
                 && record.get("key").and_then(Value::as_str) == Some(&key)
                 && let Some(outcome) = outcome_from_json(record.get("outcome"))
+                && cacheable_outcome(&outcome)
             {
                 self.checker_reused += 1;
                 let display = stl.strip_prefix(self.project).unwrap_or(stl);
@@ -155,8 +162,11 @@ impl Validation<'_> {
                 return outcome;
             }
             let outcome = check();
-            if let Ok(value) =
-                serde_json::to_vec(&json!({"key": key, "outcome": outcome_to_json(&outcome)}))
+            // Store only a settled verdict, and only if no input changed while the checker ran.
+            if cacheable_outcome(&outcome)
+                && verdict_cache_key(name, stl, source).as_deref() == Some(key.as_str())
+                && let Ok(value) =
+                    serde_json::to_vec(&json!({"key": key, "outcome": outcome_to_json(&outcome)}))
             {
                 if let Some(parent) = cache.parent() {
                     let _ = fs::create_dir_all(parent);
@@ -189,7 +199,7 @@ impl Validation<'_> {
                 && let Ok(record) = serde_json::from_slice::<Value>(&bytes)
                 && record.get("key").and_then(Value::as_str) == Some(&key)
                 && let Some(outcome) = outcome_from_json(record.get("outcome"))
-                && cacheable_assembly_outcome(&outcome)
+                && cacheable_outcome(&outcome)
             {
                 self.checker_reused += 1;
                 self.output
@@ -198,7 +208,9 @@ impl Validation<'_> {
                 return outcome;
             }
             let outcome = check(&mut self.meshes);
-            if cacheable_assembly_outcome(&outcome)
+            if cacheable_outcome(&outcome)
+                && assembly_verdict_cache_key(name, stls, inputs, knobs).as_deref()
+                    == Some(key.as_str())
                 && let Ok(value) = serde_json::to_vec(&json!({
                     "key": key,
                     "outcome": outcome_to_json(&outcome)
@@ -234,7 +246,7 @@ impl Validation<'_> {
         self.coverage[status as usize] += 1;
         self.checks.insert(
             check.into(),
-            json!({"status": label, "version": env!("CARGO_PKG_VERSION")}),
+            json!({"status": label, "version": crate::checker_version()}),
         );
         self.output
             .lines
@@ -958,13 +970,19 @@ impl Validation<'_> {
             ];
             contact_inputs.extend(files(&project.join("parts"), "scad"));
             let contact_stls = assembly_cache_mesh_inputs(&self.build, &paths);
+            let build = self.build.clone();
             let outcome = self.cached_assembly_checker(
                 "contact_geometry",
                 &contact_stls,
                 &contact_inputs,
                 &[],
                 |assets| {
-                    check_joint_graph::run_with_assets(project, Some(&directory), Some(assets))
+                    check_joint_graph::run_with_assets(
+                        project,
+                        &build,
+                        Some(&directory),
+                        Some(assets),
+                    )
                 },
             );
             let status = self.absorb(outcome, Status::Fail);
@@ -1014,16 +1032,24 @@ impl Validation<'_> {
             // OpenSCAD version and the libs.lock hash, so both are part of the key.
             let motion_inputs = [joints.clone(), project.join("libs.lock")];
             let openscad = openscad_identity().map(|id| format!("{:x}", Sha256::digest(id)));
-            let motion_outcome = self.cached_assembly_checker(
-                "motion_sweep",
-                &paths,
-                &motion_inputs,
-                &[
-                    ("step_override", "none".into()),
-                    ("openscad", openscad.unwrap_or_else(|| "unavailable".into())),
-                ],
-                |_| crate::motion_sweep::run(&joints, &paths, None, None),
-            );
+            let sweep = |_: &mut MeshAssets| crate::motion_sweep::run(&joints, &paths, None, None);
+            // It also resolves BOSL2 itself, so the resolved BOSL2 files are in the key too.
+            let motion_outcome = if let Some(bosl2) = bosl2_identity() {
+                self.cached_assembly_checker(
+                    "motion_sweep",
+                    &paths,
+                    &motion_inputs,
+                    &[
+                        ("step_override", "none".into()),
+                        ("openscad", openscad.unwrap_or_else(|| "unavailable".into())),
+                        ("bosl2", bosl2),
+                    ],
+                    sweep,
+                )
+            } else {
+                self.checker_total += 1;
+                sweep(&mut self.meshes)
+            };
             self.check("mechanics", motion_outcome, Status::Inconclusive);
         } else {
             self.announce("mechanics", Status::Skip, "no motion declared");
@@ -1034,7 +1060,7 @@ impl Validation<'_> {
     fn combined(&mut self, parts: &[PathBuf], stls: &[PathBuf], printable: usize) {
         let project = self.project;
         let joints_outcome =
-            check_joint_graph::run_with_assets(project, None, Some(&mut self.meshes));
+            check_joint_graph::run_with_assets(project, &self.build, None, Some(&mut self.meshes));
         self.check("joints", joints_outcome, Status::Fail);
         let behavior = project.join("behavior.json");
         if behavior.is_file() {
@@ -1231,7 +1257,11 @@ impl Validation<'_> {
         let mut records = Vec::new();
         for (check, status, claimed) in &self.announced {
             if !claimed.is_empty() {
-                records.extend(claimed.iter().cloned());
+                // Checker records carry the library crate's version; the receipt names this build.
+                records.extend(claimed.iter().cloned().map(|mut record| {
+                    record["checker_version"] = json!(crate::checker_version());
+                    record
+                }));
                 continue;
             }
             let (verdict, class) = match *status {
@@ -1244,7 +1274,7 @@ impl Validation<'_> {
             let mut record = Record::new(
                 format!("validate {check}"),
                 check,
-                env!("CARGO_PKG_VERSION"),
+                crate::checker_version(),
                 verdict,
                 class,
             );
@@ -1334,7 +1364,7 @@ impl Validation<'_> {
                     }
                 }
             }
-            record["skill"] = json!(concat!("scad-rust-", env!("CARGO_PKG_VERSION")));
+            record["skill"] = json!(checker_identity());
             // Requirement coverage reads verdicts only from signed records.
             record["records"] = json!(self.records(rendered_artifacts.as_ref()));
             record["limits_locked"] =
@@ -1457,7 +1487,7 @@ impl Validation<'_> {
         }
         if let Some(json) = self.output.json.as_mut() {
             json["inputs"] = Value::Object(inputs);
-            json["scad_check_version"] = json!(env!("CARGO_PKG_VERSION"));
+            json["scad_check_version"] = json!(crate::checker_version());
             json["openscad_version"] = json!(self.openscad_version);
         }
         let [skip, pass, advisory, inconclusive, fail] = self.coverage;
@@ -1667,6 +1697,9 @@ fn render(
     let cache_enabled = env::var("SCAD_NO_CACHE").as_deref() != Ok("1");
     let cache_file = render_record(dest);
     let cache_key = render_cache_key(project, source, backend, defines);
+    if cache_key.is_none() {
+        render_cache_debug(|| format!("uncacheable {}", source.display()));
+    }
     if cache_enabled
         && let Some(key) = cache_key.as_deref()
         && render_record_matches(&cache_file, key, dest)
@@ -1716,12 +1749,9 @@ fn render(
             let _ = fs::remove_file(&staged);
             return Err(error);
         }
-        let inputs_unchanged = cache_key.as_deref().is_some_and(|key| {
-            render_cache_key_inputs_match(
-                key,
-                render_cache_key(project, source, backend, defines).as_deref(),
-            )
-        });
+        // Store only if the inputs did not change while OpenSCAD ran (key recomputed after it).
+        let inputs_unchanged =
+            cache_key.is_some() && cache_key == render_cache_key(project, source, backend, defines);
         if cache_enabled
             && inputs_unchanged
             && let Some(key) = cache_key
@@ -1739,10 +1769,6 @@ fn render(
         Rendered::Failure
     };
     Ok((status, log))
-}
-
-fn render_cache_key_inputs_match(expected: &str, current: Option<&str>) -> bool {
-    current == Some(expected)
 }
 
 /// Render one part exactly as `assembly()` positions it, into the caller's scratch directory.
@@ -1780,7 +1806,8 @@ pub(crate) fn render_positioned_part(
 
 /// `include <f>` / `use <f>` anywhere on a line: OpenSCAD reads them after code too, so a line-start
 /// match missed dependencies. A match in a comment that names no file only turns caching off.
-const SCAD_DEPENDENCY: &str = r"\b(?:include|use)\s*<([^>]+)>";
+/// Not `\b`: `h = 1.0include <f>` is an include too (a digit before the keyword).
+const SCAD_DEPENDENCY: &str = r"(?:^|[^A-Za-z_$])(?:include|use)\s*<([^>]+)>";
 
 /// Render cache record of `dest`: `.cache/<file name>` beside it, holding the cache key and the
 /// SHA-256 of the mesh, so a replaced or truncated mesh is never reused.
@@ -1873,6 +1900,98 @@ fn render_cache_key_for_version(
     )
 }
 
+/// Hashes `path` and the files it includes or uses (resolved locally, then in `library_paths`),
+/// as length-prefixed path plus bytes, collecting their texts. None when a file cannot be read or
+/// resolved.
+fn scad_closure(
+    path: &Path,
+    library_paths: &[PathBuf],
+    seen: &mut BTreeSet<PathBuf>,
+    hash: &mut Sha256,
+    texts: &mut Vec<(PathBuf, String)>,
+) -> Option<()> {
+    scad_closure_with_roles(
+        path,
+        true,
+        false,
+        library_paths,
+        seen,
+        hash,
+        texts,
+        &mut BTreeSet::new(),
+        &mut BTreeSet::new(),
+    )
+}
+
+/// `scad_closure` that also records which files OpenSCAD executes the top level of
+/// (`include` from an executed file) and which are reached through `use`.
+#[allow(clippy::too_many_arguments)]
+fn scad_closure_with_roles(
+    path: &Path,
+    execute_top_level: bool,
+    used_context: bool,
+    library_paths: &[PathBuf],
+    seen: &mut BTreeSet<PathBuf>,
+    hash: &mut Sha256,
+    texts: &mut Vec<(PathBuf, String)>,
+    executed_top_level: &mut BTreeSet<PathBuf>,
+    used_top_level: &mut BTreeSet<PathBuf>,
+) -> Option<()> {
+    // Resolve children from the lexical path: OpenSCAD does this for symlinked sources.
+    let lexical_path = path.to_path_buf();
+    let canonical_path = fs::canonicalize(path).ok()?;
+    let newly_executed = execute_top_level && executed_top_level.insert(canonical_path.clone());
+    let newly_used = used_context && used_top_level.insert(canonical_path.clone());
+    let first_visit = seen.insert(canonical_path.clone());
+    // A file first reached by `use` and later by `include` must be walked again, so that
+    // the files it includes are marked as executed too (hashed only once).
+    if !first_visit && !newly_executed && !newly_used {
+        return Some(());
+    }
+    let bytes = fs::read(&lexical_path).ok()?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if first_visit {
+        texts.push((canonical_path.clone(), text.clone()));
+        let path_bytes = canonical_path.to_string_lossy();
+        if env::var("SCAD_DEBUG_RENDER_CACHE").as_deref() == Ok("1") {
+            eprintln!(
+                "RENDER_CACHE_INPUT {} {:x}",
+                path_bytes,
+                Sha256::digest(&bytes)
+            );
+        }
+        hash.update((path_bytes.len() as u64).to_le_bytes());
+        hash.update(path_bytes.as_bytes());
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(&bytes);
+    }
+    let include = Regex::new(r"(?:^|[^A-Za-z_$])(include|use)\s*<([^>]+)>").ok()?;
+    for capture in include.captures_iter(&text) {
+        let relative = Path::new(capture.get(2)?.as_str());
+        let local = lexical_path.parent()?.join(relative);
+        let child = if local.is_file() {
+            local
+        } else {
+            library_paths
+                .iter()
+                .map(|root| root.join(relative))
+                .find(|candidate| candidate.is_file())?
+        };
+        scad_closure_with_roles(
+            &child,
+            execute_top_level && capture.get(1)?.as_str() == "include",
+            used_context || capture.get(1)?.as_str() == "use",
+            library_paths,
+            seen,
+            hash,
+            texts,
+            executed_top_level,
+            used_top_level,
+        )?;
+    }
+    Some(())
+}
+
 fn render_cache_key_for_version_with_library_paths(
     project: &Path,
     source: &Path,
@@ -1881,77 +2000,11 @@ fn render_cache_key_for_version_with_library_paths(
     version: &[u8],
     library_paths: &[PathBuf],
 ) -> Option<String> {
-    #[allow(clippy::too_many_arguments)]
-    fn walk(
-        path: &Path,
-        execute_top_level: bool,
-        used_context: bool,
-        library_paths: &[PathBuf],
-        seen: &mut BTreeSet<PathBuf>,
-        hash: &mut Sha256,
-        texts: &mut Vec<(PathBuf, String)>,
-        executed_top_level: &mut BTreeSet<PathBuf>,
-        used_top_level: &mut BTreeSet<PathBuf>,
-    ) -> Option<()> {
-        // Resolve children from the lexical path: OpenSCAD does this for symlinked sources.
-        let lexical_path = path.to_path_buf();
-        let canonical_path = fs::canonicalize(path).ok()?;
-        let newly_executed = execute_top_level && executed_top_level.insert(canonical_path.clone());
-        let newly_used = used_context && used_top_level.insert(canonical_path.clone());
-        let first_visit = seen.insert(canonical_path.clone());
-        // A file first reached by `use` and later by `include` must be walked again, so that
-        // the files it includes are marked as executed too (hashed only once).
-        if !first_visit && !newly_executed && !newly_used {
-            return Some(());
-        }
-        let bytes = fs::read(&lexical_path).ok()?;
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        if first_visit {
-            texts.push((canonical_path.clone(), text.clone()));
-            let path_bytes = canonical_path.to_string_lossy();
-            if env::var("SCAD_DEBUG_RENDER_CACHE").as_deref() == Ok("1") {
-                eprintln!(
-                    "RENDER_CACHE_INPUT {} {:x}",
-                    path_bytes,
-                    Sha256::digest(&bytes)
-                );
-            }
-            hash.update((path_bytes.len() as u64).to_le_bytes());
-            hash.update(path_bytes.as_bytes());
-            hash.update((bytes.len() as u64).to_le_bytes());
-            hash.update(&bytes);
-        }
-        let include = Regex::new(r"(?:^|[^A-Za-z_$])(include|use)\s*<([^>]+)>").ok()?;
-        for capture in include.captures_iter(&text) {
-            let relative = Path::new(capture.get(2)?.as_str());
-            let local = lexical_path.parent()?.join(relative);
-            let child = if local.is_file() {
-                local
-            } else {
-                library_paths
-                    .iter()
-                    .map(|root| root.join(relative))
-                    .find(|candidate| candidate.is_file())?
-            };
-            walk(
-                &child,
-                execute_top_level && capture.get(1)?.as_str() == "include",
-                used_context || capture.get(1)?.as_str() == "use",
-                library_paths,
-                seen,
-                hash,
-                texts,
-                executed_top_level,
-                used_top_level,
-            )?;
-        }
-        Some(())
-    }
     let mut hash = Sha256::new();
     let mut texts = Vec::new();
     let mut executed_top_level = BTreeSet::new();
     let mut used_top_level = BTreeSet::new();
-    walk(
+    scad_closure_with_roles(
         source,
         true,
         false,
@@ -2000,17 +2053,32 @@ fn render_cache_key_for_version_with_library_paths(
 }
 
 fn verdict_cache_key(name: &str, stl: &Path, source: &Path) -> Option<String> {
+    verdict_cache_key_for_identity(name, stl, source, crate::build_identity()?)
+}
+
+/// Per-part verdict key: checker name, STL bytes, the SCAD include closure, every other file the
+/// checker reads, the OpenSCAD identity and the checker build. Every field is length-prefixed.
+fn verdict_cache_key_for_identity(
+    name: &str,
+    stl: &Path,
+    source: &Path,
+    identity: &str,
+) -> Option<String> {
+    fn field(hash: &mut Sha256, bytes: &[u8]) {
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
     let mut hash = Sha256::new();
-    hash.update(name.as_bytes());
-    hash.update(fs::read(stl).ok()?);
+    field(&mut hash, name.as_bytes());
+    field(&mut hash, &fs::read(stl).ok()?);
     fn source_hash(path: &Path, seen: &mut BTreeSet<PathBuf>, hash: &mut Sha256) -> Option<()> {
         let canonical = fs::canonicalize(path).ok()?;
         if !seen.insert(canonical.clone()) {
             return Some(());
         }
         let bytes = fs::read(&canonical).ok()?;
-        hash.update(canonical.to_string_lossy().as_bytes());
-        hash.update(&bytes);
+        field(hash, canonical.to_string_lossy().as_bytes());
+        field(hash, &bytes);
         let text = String::from_utf8_lossy(&bytes);
         let re = Regex::new(SCAD_DEPENDENCY).ok()?;
         for capture in re.captures_iter(&text) {
@@ -2023,31 +2091,58 @@ fn verdict_cache_key(name: &str, stl: &Path, source: &Path) -> Option<String> {
         Some(())
     }
     source_hash(source, &mut BTreeSet::new(), &mut hash)?;
-    // check_sensitivity and others render with OpenSCAD themselves
-    hash.update(openscad_identity().unwrap_or_default());
-    hash.update(env!("CARGO_PKG_VERSION").as_bytes());
-    fn hash_code(path: &Path, hash: &mut Sha256) -> Option<()> {
-        for entry in fs::read_dir(path).ok()? {
-            let entry = entry.ok()?;
-            let path = entry.path();
-            if path.is_dir() {
-                hash_code(&path, hash)?;
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
-                hash.update(
-                    path.strip_prefix(env!("CARGO_MANIFEST_DIR"))
-                        .ok()?
-                        .to_string_lossy()
-                        .as_bytes(),
-                );
-                hash.update(fs::read(path).ok()?);
+    // Files a per-part checker reads beyond the STL and the SCAD include closure (bytes or absence):
+    //   check_silhouette: each `// SILHOUETTE:` reference image, resolved as the checker does;
+    //   check_sensitivity: every *.scad beside the part (dependent parts of a FAIL record);
+    //   check_connectivity, check_dimensions, check_features, check_topology, check_proportions: none.
+    let extra = match name {
+        "check_silhouette" => check_silhouette::reference_paths(source),
+        "check_sensitivity" => files(source.parent()?, "scad"),
+        _ => Vec::new(),
+    };
+    field(&mut hash, &(extra.len() as u64).to_le_bytes());
+    for path in extra {
+        field(&mut hash, path.to_string_lossy().as_bytes());
+        match fs::read(&path) {
+            Ok(bytes) => {
+                field(&mut hash, b"present");
+                field(&mut hash, &bytes);
             }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => field(&mut hash, b"absent"),
+            Err(_) => return None,
         }
-        Some(())
     }
-    hash_code(
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
-        &mut hash,
-    )?;
+    // check_sensitivity and others render with OpenSCAD themselves
+    field(&mut hash, openscad_identity().unwrap_or_default());
+    field(&mut hash, identity.as_bytes());
+    Some(format!("{:x}", hash.finalize()))
+}
+
+/// The BOSL2 that the motion sweep's OpenSCAD runs resolve (#109 item 4): `BOSL2/std.scad` and
+/// `BOSL2/gears.scad` with every file they include, found as OpenSCAD searches (OPENSCADPATH, then
+/// the library folders), plus OPENSCADPATH itself. None when BOSL2 is not found: no cache key.
+fn bosl2_identity() -> Option<String> {
+    let search = env::var_os("OPENSCADPATH");
+    let library_paths =
+        crate::env_gate::library_roots(search.as_deref(), env::var_os("HOME").as_deref());
+    bosl2_identity_in(
+        &library_paths,
+        &search.unwrap_or_default().to_string_lossy(),
+    )
+}
+
+fn bosl2_identity_in(library_paths: &[PathBuf], openscadpath: &str) -> Option<String> {
+    let mut hash = Sha256::new();
+    let mut seen = BTreeSet::new();
+    for file in ["BOSL2/std.scad", "BOSL2/gears.scad"] {
+        let path = library_paths
+            .iter()
+            .map(|root| root.join(file))
+            .find(|path| path.is_file())?;
+        scad_closure(&path, library_paths, &mut seen, &mut hash, &mut Vec::new())?;
+    }
+    hash.update((openscadpath.len() as u64).to_le_bytes());
+    hash.update(openscadpath.as_bytes());
     Some(format!("{:x}", hash.finalize()))
 }
 
@@ -2074,14 +2169,21 @@ fn assembly_verdict_cache_key(
     inputs: &[PathBuf],
     knobs: &[(&str, String)],
 ) -> Option<String> {
-    assembly_verdict_cache_key_for_version(name, stls, inputs, knobs, env!("CARGO_PKG_VERSION"))
+    assembly_verdict_cache_key_for_version(name, stls, inputs, knobs, crate::build_identity()?)
 }
 
-fn cacheable_assembly_outcome(outcome: &Outcome) -> bool {
+/// Only settled verdicts are cached (#109 items 3, 8): never Usage, Inconclusive or Degraded, and
+/// never an outcome with a step left unchecked because OpenSCAD timed out (a motion sweep FAIL
+/// with a "NOT CHECKED: ... (OpenSCAD timed out)" note), since a rerun may complete that step.
+fn cacheable_outcome(outcome: &Outcome) -> bool {
     matches!(
         outcome.verdict,
         Verdict::Pass | Verdict::Fail | Verdict::NotApplicable(_)
-    )
+    ) && !outcome
+        .lines
+        .iter()
+        .chain(&outcome.stderr_lines)
+        .any(|line| line.contains("timed out"))
 }
 
 fn assembly_verdict_cache_key_for_version(
@@ -2248,6 +2350,13 @@ fn reachable_dynamic_input_with_use_assignments(
     result
 }
 
+/// `SCAD_DEBUG_RENDER_CACHE=1`: say why a render key is missing (`RENDER_CACHE_WHY <reason>`).
+fn render_cache_debug(message: impl FnOnce() -> String) {
+    if env::var("SCAD_DEBUG_RENDER_CACHE").as_deref() == Ok("1") {
+        eprintln!("RENDER_CACHE_WHY {}", message());
+    }
+}
+
 fn reachable_dynamic_input_uncached(
     files: &[(PathBuf, String)],
     _library_paths: &[PathBuf],
@@ -2257,8 +2366,12 @@ fn reachable_dynamic_input_uncached(
     let mut definitions = std::collections::BTreeMap::<String, Vec<(String, String)>>::new();
     let mut roots = Vec::new();
     for (path, text) in files {
-        let clean = strip_scad_comments_and_strings(text)?;
-        let (top, defs) = split_scad_definitions_with_args(&clean)?;
+        let parsed = strip_scad_comments_and_strings(text)
+            .and_then(|clean| split_scad_definitions_with_args(&clean));
+        let Some((top, defs)) = parsed else {
+            render_cache_debug(|| format!("unparseable {}", path.display()));
+            return None;
+        };
         // `include` executes library top-level code; `use` imports definitions only.
         if top_level_files.contains(path) {
             roots.push(top);
@@ -2284,10 +2397,31 @@ fn reachable_dynamic_input_uncached(
     while let Some((code, environment)) = pending.pop() {
         let is_dynamic = dynamic_primitive_with_environment(&code, &environment)?;
         if is_dynamic {
+            render_cache_debug(|| {
+                format!(
+                    "dynamic primitive in {}",
+                    code.trim().chars().take(120).collect::<String>()
+                )
+            });
             return Some(true);
         }
         let call_sites = scad_call_sites(&code)?;
-        let local_functions = scad_local_function_values(&code)?;
+        // Let-bound function literals can call each other (`f = function(u) q(u)` beside
+        // `q = function(u) ...`) and be passed on as arguments, so each body carries its
+        // siblings' definitions (a closure) and is bound like a value.
+        let mut local_functions = scad_local_function_values(&code)?;
+        let siblings = local_functions
+            .iter()
+            .map(|(name, body)| format!(", {name} = function() {body}"))
+            .collect::<String>();
+        for body in local_functions.values_mut() {
+            body.push(';');
+            body.push_str(&siblings);
+        }
+        let mut environment = environment;
+        for (name, body) in &local_functions {
+            environment.insert(name.clone(), format!("__SCAD_FUNCTION_BODY__{body}"));
+        }
         for (call, arguments, _call_start) in call_sites {
             if call == "function" {
                 continue;
@@ -2327,11 +2461,15 @@ fn reachable_dynamic_input_uncached(
                 {
                     // A formal parameter invocation with no statically resolved function value
                     // may call any function in the closure.
+                    render_cache_debug(|| {
+                        format!("call through unresolved function value {call}()")
+                    });
                     return Some(true);
                 }
             }
             let Some(overloads) = definitions.get(target) else {
                 if !resolved_literal && !is_scad_builtin(target) {
+                    render_cache_debug(|| format!("unresolved call {target}()"));
                     return Some(true);
                 }
                 continue;
@@ -2510,10 +2648,15 @@ fn scad_local_function_values(text: &str) -> Option<std::collections::BTreeMap<S
         let close = matching_delimiter(text, open, b'(', b')')?;
         let body_start = close + 1;
         let body_end = find_scad_expression_end(text, body_start)?;
-        values.insert(
-            name.to_owned(),
-            text[body_start..body_end].trim().to_owned(),
-        );
+        let body = text[body_start..body_end].trim();
+        // Two literals bound to one name: keep both bodies so neither can hide a call.
+        values
+            .entry(name.to_owned())
+            .and_modify(|bodies: &mut String| {
+                bodies.push_str(";\n");
+                bodies.push_str(body);
+            })
+            .or_insert_with(|| body.to_owned());
     }
     Some(values)
 }
@@ -2556,7 +2699,14 @@ fn dynamic_primitive_with_environment(
         let open = matched.end() - 1;
         let close = matching_delimiter(text, open, b'(', b')')?;
         let parts = top_level_args(&text[open + 1..close]);
-        let literal = |value: &str| value.trim().parse::<f64>().is_ok();
+        // A numeric literal only: Rust also parses `inf`/`nan`, which are SCAD variable names.
+        let literal = |value: &str| {
+            let value = value.trim();
+            value.parse::<f64>().is_ok()
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b".eE+-".contains(&b))
+        };
         let seeded = parts.get(3).is_some_and(|seed| literal(seed));
         if seeded {
             continue;
@@ -2723,6 +2873,7 @@ fn strip_scad_comments_and_strings(text: &str) -> Option<String> {
             let start = i + 1;
             i = start;
             let mut escaped = false;
+            let mut escape_seen = false;
             let mut value = Vec::new();
             while i < bytes.len() {
                 let byte = bytes[i];
@@ -2731,6 +2882,7 @@ fn strip_scad_comments_and_strings(text: &str) -> Option<String> {
                     escaped = false;
                 } else if byte == b'\\' {
                     escaped = true;
+                    escape_seen = true;
                 } else if byte == b'"' {
                     break;
                 } else {
@@ -2741,11 +2893,16 @@ fn strip_scad_comments_and_strings(text: &str) -> Option<String> {
             if i == bytes.len() {
                 return None;
             }
-            out.extend_from_slice(b"__SCAD_STRING_");
-            for byte in value {
-                out.extend_from_slice(format!("{byte:02x}").as_bytes());
+            if escape_seen {
+                // `"r\x61ndom"` is "random": an escaped string's value is unknown, never a literal.
+                out.extend_from_slice(b"__SCAD_ESCAPED_STRING__");
+            } else {
+                out.extend_from_slice(b"__SCAD_STRING_");
+                for byte in value {
+                    out.extend_from_slice(format!("{byte:02x}").as_bytes());
+                }
+                out.extend_from_slice(b"__");
             }
-            out.extend_from_slice(b"__");
             i += 1;
             continue;
         }
@@ -2826,7 +2983,8 @@ fn split_scad_definitions_with_args(text: &str) -> Option<(String, Vec<ScadDefin
                 let else_start = text.len() - tail.len() + "else".len();
                 end = find_scad_statement_end(text, else_start)?;
             }
-            (text[body_start..end].to_owned(), end)
+            let block = usize::from(text.as_bytes()[end] == b'}');
+            (text[body_start..end + block].to_owned(), end)
         };
         top.push_str(&text[last..start]);
         defs.push((cap[2].to_owned(), arguments, body));
@@ -2847,7 +3005,13 @@ fn find_scad_statement_end(text: &str, start: usize) -> Option<usize> {
             b'[' => brackets += 1,
             b']' => brackets = brackets.checked_sub(1)?,
             b'{' => braces += 1,
-            b'}' => braces = braces.checked_sub(1)?,
+            b'}' => {
+                braces = braces.checked_sub(1)?;
+                // `attachable() { ... }` is a whole statement: a child block ends it, no `;`.
+                if braces == 0 && parens == 0 && brackets == 0 {
+                    return Some(index);
+                }
+            }
             b';' if parens == 0 && brackets == 0 && braces == 0 => return Some(index),
             _ => {}
         }
@@ -2907,7 +3071,14 @@ fn dynamic_primitive(text: &str) -> Option<bool> {
         let open = m.end() - 1;
         let close = matching_delimiter(text, open, b'(', b')')?;
         let parts = top_level_args(&text[open + 1..close]);
-        let literal = |value: &str| value.trim().parse::<f64>().is_ok();
+        // A numeric literal only: Rust also parses `inf`/`nan`, which are SCAD variable names.
+        let literal = |value: &str| {
+            let value = value.trim();
+            value.parse::<f64>().is_ok()
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b".eE+-".contains(&b))
+        };
         let seeded = parts.get(3).is_some_and(|seed| literal(seed));
         if !seeded {
             return Some(true);
@@ -2920,9 +3091,9 @@ fn dynamic_primitive(text: &str) -> Option<bool> {
 #[allow(clippy::items_after_test_module)]
 mod render_cache_tests {
     use super::{
-        Rendered, assembly_verdict_cache_key_for_version, cacheable_assembly_outcome,
+        Rendered, assembly_verdict_cache_key_for_version, cacheable_outcome,
         has_dynamic_render_input, outcome_from_json, outcome_to_json, positioned_part_sources,
-        render, render_cache_key_for_version, render_cache_key_inputs_match, verdict_cache_key,
+        render, render_cache_key_for_version, verdict_cache_key,
     };
     use scad_core::{Outcome, Verdict};
     use serde_json::{Value, json};
@@ -3479,19 +3650,19 @@ mod render_cache_tests {
     #[test]
     fn assembly_cache_never_persists_inconclusive_outcomes() {
         use scad_core::{Outcome, Verdict};
-        assert!(!cacheable_assembly_outcome(&Outcome::new(
+        assert!(!cacheable_outcome(&Outcome::new(
             Verdict::Inconclusive("timeout".into()),
             vec!["timed out".into()]
         )));
-        assert!(cacheable_assembly_outcome(&Outcome::new(
+        assert!(cacheable_outcome(&Outcome::new(
             Verdict::Pass,
             vec!["PASS".into()]
         )));
-        assert!(cacheable_assembly_outcome(&Outcome::new(
+        assert!(cacheable_outcome(&Outcome::new(
             Verdict::Fail,
             vec!["FAIL".into()]
         )));
-        assert!(cacheable_assembly_outcome(&Outcome::new(
+        assert!(cacheable_outcome(&Outcome::new(
             Verdict::NotApplicable("none".into()),
             Vec::new()
         )));
@@ -3519,7 +3690,7 @@ mod render_cache_tests {
         assert_eq!(scad_core::record::push(&record, &mut records), Ok(()));
         let mut outcome = Outcome::new(Verdict::Fail, vec!["FAIL: collision".into()]);
         outcome.json = Some(json!({"records": records}));
-        assert!(cacheable_assembly_outcome(&outcome));
+        assert!(cacheable_outcome(&outcome));
         let restored = outcome_from_json(Some(&outcome_to_json(&outcome))).unwrap();
         assert_eq!(restored.verdict, Verdict::Fail);
         let restored_json = restored.json.unwrap();
@@ -3672,13 +3843,6 @@ mod render_cache_tests {
         Ok(())
     }
 
-    #[test]
-    fn render_cache_record_is_not_written_after_key_inputs_change() {
-        assert!(render_cache_key_inputs_match("before", Some("before")));
-        assert!(!render_cache_key_inputs_match("before", Some("after")));
-        assert!(!render_cache_key_inputs_match("before", None));
-    }
-
     /// H3 attack 3: the same source rendered to the same mesh path with a changed `-D` value must
     /// render again: the fresh mesh FAILs its declared bbox where the cached one PASSed.
     #[test]
@@ -3743,6 +3907,676 @@ mod render_cache_tests {
         assert_ne!(first, third);
         let _ = fs::remove_dir_all(root);
         Ok(())
+    }
+
+    fn scratch(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "scad-109-{label}-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::canonicalize(root).unwrap()
+    }
+
+    /// Writes `files` (relative path, text) into a fresh directory and returns the render key of
+    /// `main.scad` there, with no library paths. Used by the audit reproducers below.
+    fn audit_key(label: &str, files: &[(&str, &str)], defines: &[&str]) -> Option<String> {
+        let root = scratch(&format!("audit-{label}"));
+        for (path, text) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let defines = defines.iter().map(|d| (*d).to_owned()).collect::<Vec<_>>();
+        let key = super::render_cache_key_for_version_with_library_paths(
+            &root,
+            &root.join("main.scad"),
+            "Manifold",
+            &defines,
+            b"audit",
+            &[],
+        );
+        let _ = fs::remove_dir_all(root);
+        key
+    }
+
+    fn assert_uncached(label: &str, files: &[(&str, &str)]) {
+        assert!(
+            audit_key(label, files, &[]).is_none(),
+            "{label}: a reachable dynamic primitive was cached: {files:?}"
+        );
+    }
+
+    #[test]
+    fn audit_item_01_used_file_top_level_assignments_disable_cache() {
+        assert_uncached(
+            "A1",
+            &[
+                ("main.scad", "use <lib.scad>\npart();\n"),
+                (
+                    "lib.scad",
+                    "h = rands(5,10,1)[0];\nmodule part() { cube([10,10,h]); }\n",
+                ),
+            ],
+        );
+        assert_uncached(
+            "A2",
+            &[
+                ("main.scad", "use <lib.scad>\ncube([10,10,height()]);\n"),
+                (
+                    "lib.scad",
+                    "include <config.scad>\nfunction height() = h;\n",
+                ),
+                ("config.scad", "h = rands(5,10,1)[0];\n"),
+            ],
+        );
+    }
+
+    #[test]
+    fn audit_item_02_default_parameter_expressions_are_scanned() {
+        assert_uncached(
+            "B",
+            &[(
+                "main.scad",
+                "module part(h = rands(5,10,1)[0]) { cube([10,10,h]); }\npart();\n",
+            )],
+        );
+        assert_uncached(
+            "B2",
+            &[(
+                "main.scad",
+                "function jitter() = rands(5,10,1)[0];\nfunction height(h = jitter()) = h;\ncube([10,10,height()]);\n",
+            )],
+        );
+    }
+
+    #[test]
+    fn audit_item_03_undef_guards_skip_only_exact_whole_conditions() {
+        assert_uncached(
+            "D",
+            &[(
+                "main.scad",
+                "function rnd() = rands(5,10,1)[0];\nfunction pick(f) = is_undef(f) ? rnd() : f;\ncube([10,10,pick(undef)]);\n",
+            )],
+        );
+        assert_uncached(
+            "D2",
+            &[(
+                "main.scad",
+                "function rnd() = rands(5,10,1)[0];\nfunction pick(f) = is_undef(f) ? rnd() : f;\noverride = undef;\ncube([10,10,pick(override)]);\n",
+            )],
+        );
+        assert_uncached(
+            "E",
+            &[(
+                "main.scad",
+                "function rnd() = rands(5,10,1)[0];\nfunction pick(f, force=false) = force || is_undef(f) ? rnd() : f;\ncube([10,10,pick(7, force=true)]);\n",
+            )],
+        );
+        assert_uncached(
+            "V",
+            &[(
+                "main.scad",
+                "function jit() = rands(5,10,1)[0];\nmodule part(texture) {\n  texture = is_undef(texture) ? \"rough\" : texture;\n  h = !is_undef(texture) ? jit() : 3;\n  cube([10,10,h]);\n}\npart();\n",
+            )],
+        );
+    }
+
+    #[test]
+    fn audit_item_04_random_style_guard_is_not_fooled() {
+        assert_uncached(
+            "G",
+            &[(
+                "main.scad",
+                "module part(style=\"default\", wild=false) {\n  style = wild ? \"random\" : style;\n  h = (style == \"random\" && rands(0,1,1)[0] < 0.5) ? 5 : 8;\n  cube([10,10,h]);\n}\npart(wild=true);\n",
+            )],
+        );
+        assert_uncached(
+            "S",
+            &[(
+                "main.scad",
+                "module part(style=\"default\") {\n  for (style = [\"random\"]) cube([10,10,(style == \"random\" && rands(0,1,1)[0] < 0.5) ? 5 : 8]);\n}\npart();\n",
+            )],
+        );
+        assert_uncached(
+            "X",
+            &[(
+                "main.scad",
+                "style = \"random\";\nmodule inner(style=style) { cube([10,10,(style == \"random\" && rands(0,1,1)[0] < 0.5) ? 5 : 8]); }\nmodule outer(style=\"default\") { inner(); }\nouter();\n",
+            )],
+        );
+        assert_uncached(
+            "Q",
+            &[(
+                "main.scad",
+                "module part(style=\"default\", substyle=\"random\") {\n  h = (substyle == \"random\" && rands(0,1,1)[0] < 0.5) ? 5 : 8;\n  cube([10,10,h]);\n}\npart();\n",
+            )],
+        );
+        assert_uncached(
+            "K",
+            &[(
+                "main.scad",
+                "module part(style=\"default\") {\n  h = (style == \"random\" && rands(0,1,1)[0] < 0.5) ? 5 : 8;\n  cube([10,10,h]);\n}\npart(style=\"r\\x61ndom\");\n",
+            )],
+        );
+    }
+
+    #[test]
+    fn audit_item_05_comparisons_and_comprehensions_are_positional_arguments() {
+        assert_uncached(
+            "F",
+            &[(
+                "main.scad",
+                "function rnd() = rands(5,10,1)[0];\nfunction h(pts, f) = is_def(f) ? rnd() : 1;\nfunction is_def(x) = !is_undef(x);\ncube([10,10,h([for (i=[0:1]) i], 3)]);\n",
+            )],
+        );
+        assert_uncached(
+            "F2",
+            &[(
+                "main.scad",
+                "function h(ok, style=\"default\") = (style == \"random\" && rands(0,1,1)[0] < 0.5) ? 5 : 8;\ncube([10,10,h(1 <= 2, \"random\")]);\n",
+            )],
+        );
+    }
+
+    #[test]
+    fn audit_item_06_braceless_else_bodies_and_digit_led_names_are_definitions() {
+        assert_uncached(
+            "W",
+            &[
+                ("main.scad", "use <lib.scad>\npart();\n"),
+                (
+                    "lib.scad",
+                    "module rnd() { cube([10,10,rands(5,10,1)[0]]); }\nmodule part(flag=false) if (flag) cube(1); else rnd();\n",
+                ),
+            ],
+        );
+        assert_uncached(
+            "C",
+            &[
+                (
+                    "main.scad",
+                    "use <lib.scad>\nlinear_extrude(1) 2d_noise();\n",
+                ),
+                (
+                    "lib.scad",
+                    "module 2d_noise() { square(rands(5,10,1)[0]); }\n",
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn audit_item_07_function_value_does_not_hide_a_module_of_the_same_name() {
+        assert_uncached(
+            "H",
+            &[(
+                "main.scad",
+                "module foo() { cube([10,10,rands(5,10,1)[0]]); }\nfoo = function(x) x;\nfoo();\n",
+            )],
+        );
+    }
+
+    #[test]
+    fn audit_item_08_only_a_literal_fourth_positional_argument_seeds_rands() {
+        assert_uncached(
+            "I",
+            &[("main.scad", "cube([10,10,rands(5,10,seed_value=1)[0]]);\n")],
+        );
+        assert_uncached(
+            "I2",
+            &[(
+                "main.scad",
+                "INF = 1/0;\ncube([10,10,rands(5,10,1,INF)[0]]);\n",
+            )],
+        );
+        assert_uncached(
+            "I3",
+            &[("main.scad", "cube([10,10,rands(5,10,1,inf)[0]]);\n")],
+        );
+        assert!(
+            audit_key("I4", &[("main.scad", "cube(rands(1,2,1,42)[0]);\n")], &[]).is_some(),
+            "a literal seed is deterministic and stays cacheable"
+        );
+    }
+
+    #[test]
+    fn audit_item_09_double_slash_inside_an_include_path_is_not_a_comment() {
+        assert_uncached(
+            "L",
+            &[
+                (
+                    "main.scad",
+                    "include <sub//inc.scad> cube([w,10,rands(5,10,1)[0]]);\n",
+                ),
+                ("sub/inc.scad", "w = 10;\n"),
+            ],
+        );
+    }
+
+    #[test]
+    fn audit_item_10_include_directly_after_a_digit_is_followed() {
+        assert_uncached(
+            "M",
+            &[
+                (
+                    "main.scad",
+                    "h = 1.0include <tail.scad>\ncube([10,10,h]);\n",
+                ),
+                ("tail.scad", "+ rands(5,10,1)[0];\n"),
+            ],
+        );
+    }
+
+    #[test]
+    fn audit_item_12_dynamic_define_values_disable_cache() {
+        let files = [("main.scad", "h = 1;\ncube([10,10,h]);\n")];
+        assert!(audit_key("O-static", &files, &["h=2"]).is_some());
+        assert!(audit_key("O", &files, &["h=rands(5,10,1)[0]"]).is_none());
+        let project_call = [(
+            "main.scad",
+            "function jitter() = rands(5,10,1)[0];\nh = 1;\ncube([10,10,h]);\n",
+        )];
+        assert!(
+            audit_key("O2", &project_call, &["h=jitter()"]).is_none(),
+            "a define calling a project function that reaches rands() was cached"
+        );
+    }
+
+    #[test]
+    fn audit_item_14_render_key_fields_are_length_prefixed() {
+        // Without length prefixes path "<dir>/p" + bytes "11;cube(1);" and path "<dir>/p1" +
+        // bytes "1;cube(1);" hash the same byte stream.
+        let root = scratch("render-prefix");
+        fs::write(root.join("p"), "11;cube(1);").unwrap();
+        fs::write(root.join("p1"), "1;cube(1);").unwrap();
+        let key = |name: &str| {
+            super::render_cache_key_for_version_with_library_paths(
+                &root,
+                &root.join(name),
+                "Manifold",
+                &[],
+                b"audit",
+                &[],
+            )
+            .unwrap()
+        };
+        assert_ne!(key("p"), key("p1"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Item 15: BOSL2 8bf2408 (the CI pin) ends files with `module projection(cut) attachable()
+    /// { ... }`: a braceless body that is one call with a child block and no `;`. The splitter
+    /// returned None for shapes2d/shapes3d, so every BOSL2 part was uncached on CI.
+    #[test]
+    fn audit_item_15_braceless_body_with_child_block_parses_and_stays_sound() {
+        let lib = "module wrap() children();\nmodule projection(cut) wrap() {\n  _projection(cut=cut) children();\n  union(){}\n}\n";
+        let main = "use <lib.scad>\nprojection() cube(1);\n";
+        let mut files = vec![("main.scad", main), ("lib.scad", lib)];
+        assert!(
+            audit_key("15-ok", &files, &[]).is_none(),
+            "_projection is unknown here and must stay conservative"
+        );
+        let lib = "module wrap() children();\nmodule projection(cut) wrap() {\n  cube(1);\n  union(){}\n}\n";
+        files[1].1 = lib;
+        assert!(
+            audit_key("15-ok2", &files, &[]).is_some(),
+            "block-bodied module must parse"
+        );
+        let lib = "module wrap() children();\nmodule projection(cut) wrap() {\n  surface(\"a.png\");\n}\n";
+        files[1].1 = lib;
+        assert!(audit_key("15-dyn", &files, &[]).is_none());
+        // A used file's top-level assignment after a block statement is still evaluated.
+        assert_uncached(
+            "15-assign",
+            &[
+                ("main.scad", "use <lib.scad>\npart();\n"),
+                (
+                    "lib.scad",
+                    "if (true) { echo(1); }\nh = rands(5,10,1)[0];\nmodule part() cube(h);\n",
+                ),
+            ],
+        );
+    }
+
+    /// Item 15, second cause: BOSL2 8bf2408 `_attach_sweep_coord_bounds()` binds
+    /// `q = function(u) ...` and `f = function(u) ...*q(u)...` in one `let` and passes `f` on;
+    /// `q()` was an unresolved call, so every BOSL2 render was uncached on CI.
+    #[test]
+    fn let_bound_function_literals_resolve_each_other() {
+        let source = |q: &str| {
+            format!(
+                "function roots(f, a) = f(a);\nfunction b(k) = let(q=function(u) {q}, f=function(u) k*q(u)) roots(f, 1);\ncube(b(2));\n"
+            )
+        };
+        let clean = source("u*u");
+        assert!(audit_key("let-ok", &[("main.scad", &clean)], &[]).is_some());
+        let dynamic = source("u*rands(0,1,1)[0]");
+        assert_uncached("let-dyn", &[("main.scad", &dynamic)]);
+        let shadowed = "function b(k) = let(q=function(u) rands(0,1,1)[0], q=function(u) u) q(k);\ncube(b(2));\n";
+        assert_uncached("let-twice", &[("main.scad", shadowed)]);
+    }
+
+    #[test]
+    fn audit_builtins_hull_fill_roof_and_safe_code_stay_cacheable() {
+        for (label, text) in [
+            ("Y", "hull() { cube(1); translate([2,0,0]) cube(1); }\n"),
+            ("fill", "fill() square(1);\n"),
+            ("roof", "roof() square(1);\n"),
+            ("k1", "cube(rands(1,2,1,42)[0]); // text(\"x\")\n"),
+            ("k2", "echo(\"text(\\\"a\\\") import(x)\"); cube(1);\n"),
+            (
+                "k3",
+                "function f(style=\"default\") = style == \"random\" && rands(0,1,1)[0] < 2 ? 1 : 2; cube(f());\n",
+            ),
+            ("k4", "module unused() { text(\"a\"); } cube(1);\n"),
+        ] {
+            assert!(
+                audit_key(label, &[("main.scad", text)], &[]).is_some(),
+                "{label}: deterministic source lost its cache key: {text}"
+            );
+        }
+    }
+
+    fn validation(project: &std::path::Path) -> super::Validation<'_> {
+        super::Validation {
+            project,
+            model: scad_core::model::Model::default(),
+            build: project.join("build"),
+            openscad: "openscad".into(),
+            backend: "Manifold".into(),
+            mode: "--all".into(),
+            output: Outcome::new(Verdict::Pass, Vec::new()),
+            coverage: [0; 5],
+            checks: serde_json::Map::new(),
+            declaration_errors: Vec::new(),
+            meshes: crate::mesh_assets::MeshAssets::default(),
+            step_directory: None,
+            step_unavailable: false,
+            pre_rendered: std::collections::BTreeMap::new(),
+            render_total: 0,
+            render_reused: 0,
+            checker_total: 0,
+            checker_reused: 0,
+            pending_records: Vec::new(),
+            announced: Vec::new(),
+            openscad_version: None,
+            assembly_sequence_seconds: 0,
+            run_started: std::time::Instant::now(),
+            gate_started: std::time::Instant::now(),
+            render_nanos_at_run_start: 0,
+            render_nanos_at_gate_start: 0,
+            gate_timings: std::collections::BTreeMap::new(),
+            reused_at_gate_start: 0,
+        }
+    }
+
+    // #109 item 5: the per-part key holds the build identity and reads no source tree at run time.
+    #[test]
+    fn per_part_key_is_keyed_by_the_build_identity() {
+        let root = scratch("build-identity");
+        let source = root.join("part.scad");
+        let stl = root.join("part.stl");
+        fs::write(&source, "cube(1);\n").unwrap();
+        fs::write(&stl, b"mesh").unwrap();
+        let key =
+            |identity| super::verdict_cache_key_for_identity("check_a", &stl, &source, identity);
+        assert_ne!(
+            key("gaaaa"),
+            key("gbbbb"),
+            "another build reused the verdict"
+        );
+        assert_eq!(
+            verdict_cache_key("check_a", &stl, &source),
+            key(crate::build_identity().unwrap())
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    // #109 item 4: the motion sweep key holds the BOSL2 that OpenSCAD resolves.
+    #[test]
+    fn bosl2_identity_tracks_resolved_library_files_and_openscadpath() {
+        let root = scratch("bosl2");
+        let (first, second) = (root.join("first"), root.join("second"));
+        fs::create_dir_all(first.join("BOSL2")).unwrap();
+        fs::create_dir_all(second.join("BOSL2")).unwrap();
+        fs::write(
+            first.join("BOSL2/std.scad"),
+            "include <BOSL2/version.scad>\n",
+        )
+        .unwrap();
+        fs::write(
+            first.join("BOSL2/version.scad"),
+            "BOSL_VERSION = [2,0,1];\n",
+        )
+        .unwrap();
+        fs::write(
+            first.join("BOSL2/gears.scad"),
+            "function gear_dist() = 1;\n",
+        )
+        .unwrap();
+        let roots = vec![first.clone(), second.clone()];
+        let id = || super::bosl2_identity_in(&roots, "first").unwrap();
+        let initial = id();
+        fs::write(
+            first.join("BOSL2/version.scad"),
+            "BOSL_VERSION = [2,0,2];\n",
+        )
+        .unwrap();
+        assert_ne!(
+            initial,
+            id(),
+            "an included BOSL2 file edit reused the sweep"
+        );
+        let edited = id();
+        fs::write(
+            first.join("BOSL2/gears.scad"),
+            "function gear_dist() = 2;\n",
+        )
+        .unwrap();
+        assert_ne!(edited, id(), "a gears.scad edit reused the sweep");
+        assert_ne!(id(), super::bosl2_identity_in(&roots, "other").unwrap());
+        // An earlier search root shadowing gears.scad resolves to a different file.
+        let resolved = id();
+        fs::write(second.join("BOSL2/gears.scad"), "x = 1;\n").unwrap();
+        let shadowed = vec![second.clone(), first.clone()];
+        assert_ne!(Some(resolved), super::bosl2_identity_in(&shadowed, "first"));
+        assert_eq!(super::bosl2_identity_in(&[root.join("none")], ""), None);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    // #109 item 1: the version term of both verdict caches is this build, not the library's 0.1.0.
+    #[test]
+    fn cache_version_term_is_the_build_identity_not_the_library_version() {
+        let root = scratch("identity");
+        let stl = root.join("a.stl");
+        fs::write(&stl, b"mesh").unwrap();
+        let current =
+            super::assembly_verdict_cache_key("collisions", std::slice::from_ref(&stl), &[], &[]);
+        assert!(current.is_some());
+        assert_ne!(
+            current,
+            assembly_verdict_cache_key_for_version(
+                "collisions",
+                &[stl],
+                &[],
+                &[],
+                env!("CARGO_PKG_VERSION")
+            ),
+            "a new checker build must not reuse verdicts keyed by the constant library version"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    // #109 item 2: the silhouette reference image is an input of check_silhouette.
+    #[test]
+    fn verdict_key_tracks_silhouette_reference_image() {
+        let root = scratch("silhouette");
+        let source = root.join("part.scad");
+        let stl = root.join("part.stl");
+        let reference = root.join("ref.pgm");
+        fs::write(&source, "// SILHOUETTE: front ref.pgm >= 0.8\ncube(1);\n").unwrap();
+        fs::write(&stl, b"mesh").unwrap();
+        fs::write(&reference, b"P2 1 1 255 0\n").unwrap();
+        let key = || verdict_cache_key("check_silhouette", &stl, &source).unwrap();
+        let first = key();
+        fs::write(&reference, b"P2 1 1 255 255\n").unwrap();
+        let edited = key();
+        assert_ne!(
+            first, edited,
+            "a changed reference image reused the verdict"
+        );
+        fs::remove_file(&reference).unwrap();
+        let absent = key();
+        assert_ne!(
+            first, absent,
+            "a deleted reference image reused the verdict"
+        );
+        assert_ne!(edited, absent);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    // #109 item 6: sensitivity FAIL records name dependent parts from every parts/*.scad.
+    #[test]
+    fn sensitivity_verdict_key_tracks_the_parts_folder() {
+        let root = scratch("sensitivity");
+        let source = root.join("a.scad");
+        let sibling = root.join("b.scad");
+        let stl = root.join("a.stl");
+        fs::write(&source, "// SENSITIVE_TO: W\nW = 1;\ncube(1);\n").unwrap();
+        fs::write(&sibling, "cube(1);\n").unwrap();
+        fs::write(&stl, b"mesh").unwrap();
+        let key = |name| verdict_cache_key(name, &stl, &source).unwrap();
+        let (sensitivity, dimensions) = (key("check_sensitivity"), key("check_dimensions"));
+        fs::write(&sibling, "cube(W);\n").unwrap();
+        assert_ne!(sensitivity, key("check_sensitivity"), "sibling edit reused");
+        fs::write(root.join("c.scad"), "cube(W);\n").unwrap();
+        let added = key("check_sensitivity");
+        fs::remove_file(root.join("c.scad")).unwrap();
+        assert_ne!(added, key("check_sensitivity"), "new part file reused");
+        assert_eq!(
+            dimensions,
+            key("check_dimensions"),
+            "siblings are no dimensions input"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    // #109 item 9: fields are length-prefixed, so a byte moving between them changes the key.
+    #[test]
+    fn verdict_key_fields_are_length_prefixed() {
+        let root = scratch("prefix");
+        let source = root.join("part.scad");
+        fs::write(&source, "cube(1);\n").unwrap();
+        let (one, two) = (root.join("one.stl"), root.join("two.stl"));
+        fs::write(&one, b"Bmesh").unwrap();
+        fs::write(&two, b"mesh").unwrap();
+        assert_ne!(
+            verdict_cache_key("check_a", &one, &source).unwrap(),
+            verdict_cache_key("check_aB", &two, &source).unwrap()
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    // #109 item 8: a FAIL whose step was NOT CHECKED because OpenSCAD timed out is transient.
+    #[test]
+    fn cache_never_persists_an_outcome_with_a_timed_out_step() {
+        let fail = Outcome::new(
+            Verdict::Fail,
+            vec![
+                "FAIL: motion sweep".into(),
+                "NOT CHECKED: centre distance a<->b -- gear_dist() unavailable (OpenSCAD timed out)"
+                    .into(),
+            ],
+        );
+        assert!(!cacheable_outcome(&fail));
+        assert!(cacheable_outcome(&Outcome::new(
+            Verdict::Fail,
+            vec!["FAIL: motion sweep".into()]
+        )));
+    }
+
+    // #109 item 3: per-part Usage / Inconclusive / Degraded outcomes are neither stored nor reused.
+    #[test]
+    fn per_part_cache_never_stores_or_reuses_transient_outcomes() {
+        let root = scratch("transient");
+        let source = root.join("part.scad");
+        let stl = root.join("part.stl");
+        fs::write(&source, "cube(1);\n").unwrap();
+        fs::write(&stl, b"mesh").unwrap();
+        let mut run = validation(&root);
+        for (name, verdict) in [
+            ("check_a", Verdict::Usage("reference not found".into())),
+            ("check_b", Verdict::Inconclusive("gauge".into())),
+            ("check_c", Verdict::Degraded("OpenSCAD timed out".into())),
+        ] {
+            let mut calls = 0;
+            run.cached_checker(name, &stl, &source, || {
+                calls += 1;
+                Outcome::new(verdict.clone(), Vec::new())
+            });
+            run.cached_checker(name, &stl, &source, || {
+                calls += 1;
+                Outcome::new(Verdict::Pass, Vec::new())
+            });
+            assert_eq!(calls, 2, "{name}: {verdict:?} was reused");
+        }
+        // A planted transient entry under the right key is not served either.
+        let key = verdict_cache_key("check_d", &stl, &source).unwrap();
+        let id = format!(
+            "{:x}",
+            <sha2::Sha256 as sha2::Digest>::digest(stl.to_string_lossy().as_bytes())
+        );
+        let entry = root.join(format!("build/.cache/verdict/check_d_{id}.json"));
+        fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        let usage = Outcome::new(Verdict::Usage("stale".into()), Vec::new());
+        fs::write(
+            &entry,
+            serde_json::to_vec(&json!({"key": key, "outcome": outcome_to_json(&usage)})).unwrap(),
+        )
+        .unwrap();
+        let mut ran = false;
+        run.cached_checker("check_d", &stl, &source, || {
+            ran = true;
+            Outcome::new(Verdict::Pass, Vec::new())
+        });
+        assert!(ran, "a stored Usage outcome was reused");
+        // Positive control: the PASS just stored is reused.
+        let mut ran = false;
+        run.cached_checker("check_d", &stl, &source, || {
+            ran = true;
+            Outcome::new(Verdict::Pass, Vec::new())
+        });
+        assert!(!ran, "PASS was not reused");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    // #109 item 9: an input edited while the checker runs (editor save) must not be stored under
+    // the key computed before the run.
+    #[test]
+    fn per_part_cache_skips_the_store_when_inputs_change_during_the_check() {
+        let root = scratch("race");
+        let source = root.join("part.scad");
+        let stl = root.join("part.stl");
+        fs::write(&source, "cube(1);\n").unwrap();
+        fs::write(&stl, b"mesh").unwrap();
+        let mut run = validation(&root);
+        run.cached_checker("check_dimensions", &stl, &source, || {
+            fs::write(&source, "cube(2);\n").unwrap();
+            Outcome::new(Verdict::Fail, vec!["FAIL: judged cube(2)".into()])
+        });
+        fs::write(&source, "cube(1);\n").unwrap();
+        let mut ran = false;
+        run.cached_checker("check_dimensions", &stl, &source, || {
+            ran = true;
+            Outcome::new(Verdict::Pass, Vec::new())
+        });
+        assert!(
+            ran,
+            "a verdict judged on edited inputs was stored under the old key"
+        );
+        let _ = fs::remove_dir_all(root);
     }
 }
 
@@ -4188,7 +5022,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         let mut record = scad_core::record::Record::new(
             "validate budget",
             "budget",
-            env!("CARGO_PKG_VERSION"),
+            crate::checker_version(),
             scad_core::record::Judged::Inconclusive,
             scad_core::record::EvidenceClass::Estimated,
         );
@@ -4270,7 +5104,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         checks: Map::from_iter([(
             "env".into(),
             json!({
-                "status": "PASS", "version": env!("CARGO_PKG_VERSION")
+                "status": "PASS", "version": crate::checker_version()
             }),
         )]),
         declaration_errors: Vec::new(),
@@ -4368,7 +5202,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
             let mut record = scad_core::record::Record::new(
                 "validate budget",
                 "budget",
-                env!("CARGO_PKG_VERSION"),
+                crate::checker_version(),
                 scad_core::record::Judged::Inconclusive,
                 scad_core::record::EvidenceClass::Estimated,
             );
@@ -4387,7 +5221,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
             let record = scad_core::record::Record::new(
                 "validate budget",
                 "budget",
-                env!("CARGO_PKG_VERSION"),
+                crate::checker_version(),
                 scad_core::record::Judged::Inconclusive,
                 scad_core::record::EvidenceClass::Estimated,
             );
@@ -4403,7 +5237,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         let mut budget_record = scad_core::record::Record::new(
             "validate budget",
             "budget",
-            env!("CARGO_PKG_VERSION"),
+            crate::checker_version(),
             scad_core::record::Judged::Pass,
             scad_core::record::EvidenceClass::Estimated,
         );
@@ -4553,7 +5387,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         let mut record = scad_core::record::Record::new(
             "validate budget",
             "budget",
-            env!("CARGO_PKG_VERSION"),
+            crate::checker_version(),
             scad_core::record::Judged::Inconclusive,
             scad_core::record::EvidenceClass::Measured,
         );

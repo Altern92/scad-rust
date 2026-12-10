@@ -65,25 +65,42 @@ added to the `--result-json` output after the signed receipt is written, so rece
 signatures do not include it. Validate's text output adds one `TIMINGS:` summary line.
 
 Validate caches per-part checker verdicts and the assembly-level collision, contact geometry,
-assembly sequence and motion sweep verdicts under `build/.cache/verdict`. Assembly entries are
+assembly sequence and motion sweep verdicts under `build/.cache/verdict`. Both caches are keyed by
+the checker build identity: the git commit the `scad-check` binary was built from (a dirty tree or
+a build without git uses the SHA-256 of the running executable), so a rebuilt checker never reuses
+verdicts of an older one. A per-part entry is keyed by the checker, the STL bytes, the part's SCAD
+include closure, every other file that checker reads (the `// SILHOUETTE:` reference images; for
+sensitivity every `.scad` beside the part, which name the dependent parts of a FAIL) and the
+OpenSCAD identity. Assembly entries are
 keyed by the sorted positioned STL paths and bytes, the declaration/source files each checker
-reads (including the absence of optional declarations), its settings and the `scad-check` version;
-the motion sweep key also includes `libs.lock` and the OpenSCAD identity, because the sweep renders BOSL2
-gears and its records name both.
-Only PASS, FAIL and not-applicable outcomes are reused; inconclusive outcomes are recomputed.
+reads (including the absence of optional declarations) and its settings;
+the motion sweep key also includes `libs.lock`, the OpenSCAD identity and the BOSL2 it resolves
+(`BOSL2/std.scad`, `BOSL2/gears.scad` and every file they include, plus `OPENSCADPATH`), because the
+sweep renders BOSL2 gears; without a resolvable BOSL2 the sweep is not cached.
+In both caches only PASS, FAIL and not-applicable outcomes are stored and reused; usage errors,
+inconclusive and degraded outcomes, and any outcome with a step that OpenSCAD timed out on, are
+recomputed. An entry is stored only if its key is unchanged after the checker ran (an input saved
+during the run is not cached). Records name the checker as `checker_version`
+`<scad-check version>+<build identity>`; a receipt (`skill`) or an approval made by another build
+reads as made by another checker.
 `SCAD_NO_CACHE=1` disables both verdict caches.
 
-Part renders use `build/.cache/render`. Their key includes the complete resolved `include`/`use`
-closure, resolved library files, OpenSCAD identity, backend, and `-D` values. Before reusing a
-render, validate checks whether a dynamic primitive (`rands`, `text`, `textmetrics`, `import`, or
-`surface`) can run from the part's top-level code or a called module/function. Uncalled library
-helpers do not disable reuse. `include` executes library top-level code; `use` imports definitions,
-and its top-level assignments are evaluated when an imported module or function runs, so these
-assignments and their includes are checked too. Unbalanced or ambiguous source disables caching.
-Function literals passed through named calls are followed when their body is statically available;
-an unresolved function target disables caching. For example, BOSL2's gear path reaches
-`vnf_vertex_array()`'s unseeded `rands()` only under `style == "random"`; a statically propagated
-`style="default"` keeps that branch unreachable, while an unknown style disables reuse.
+Part renders are cached beside the mesh (`build/.cache/<part>.stl` holds the key and the mesh
+SHA-256). The key hashes (length-prefixed) every file of the resolved `include`/`use` closure,
+library files too, plus the OpenSCAD identity, backend and `-D` values. It is recomputed after
+OpenSCAD runs and the record is stored only if it is unchanged. Before reusing a render, validate
+checks whether a dynamic primitive (`rands` without a numeric-literal fourth argument as seed,
+`text`, `textmetrics`, `import` or `surface`) can run from the part's top-level code, its `-D`
+values or a called module/function, including parameter defaults. Uncalled library helpers do not
+disable reuse. `include` executes library top-level code; `use` imports definitions, and its
+top-level assignments (and the files it includes) are evaluated when an imported module or
+function runs, so they are checked too. Unbalanced or ambiguous source disables caching. Function
+literals passed as arguments or bound in a `let` are followed when their body is statically
+available; an unresolved call target or function value disables caching. For example, BOSL2's gear
+path reaches `vnf_vertex_array()`'s unseeded `rands()` only under `style == "random"`; a
+statically propagated `style="default"` keeps that branch unreachable, while an unknown style (a
+variable, a string with escapes) disables reuse. `SCAD_DEBUG_RENDER_CACHE=1` prints the hashed
+inputs (`RENDER_CACHE_INPUT`) and why a part is not cached (`RENDER_CACHE_WHY`).
 
 ## CLI semver policy
 
