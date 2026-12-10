@@ -24,6 +24,110 @@ pub struct ScenarioId(pub String);
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct MaterialId(pub String);
 
+/// Feature identity is quantised to 0.001 mm for geometric keys.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct FeatureId(pub String);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FeatureKind {
+    Hole,
+    PlanarFace,
+    CylindricalFace,
+    Datum,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FeatureOrigin {
+    Declared,
+    Discovered,
+    Imported,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FeatureGeometry {
+    Hole {
+        axis_point: [f64; 3],
+        axis_direction: [f64; 3],
+        diameter_mm: f64,
+        depth_mm: f64,
+        through: bool,
+    },
+    Plane {
+        point: [f64; 3],
+        normal: [f64; 3],
+    },
+    Axis {
+        point: [f64; 3],
+        direction: [f64; 3],
+        radius_mm: f64,
+    },
+    Datum {
+        name: String,
+        reference: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Feature {
+    pub id: FeatureId,
+    pub part: PartId,
+    pub body: Option<BodyId>,
+    pub kind: FeatureKind,
+    pub geometry: FeatureGeometry,
+    pub origin: FeatureOrigin,
+}
+
+impl Feature {
+    /// Stable geometric key: coordinates and dimensions are rounded to 0.001 mm.
+    pub fn geometric_id(part: &PartId, kind: FeatureKind, geometry: &FeatureGeometry) -> FeatureId {
+        fn q(value: f64) -> String {
+            let rounded = format!("{value:.3}");
+            if rounded == "-0.000" {
+                "0.000".into()
+            } else {
+                rounded
+            }
+        }
+        fn q3(values: [f64; 3]) -> String {
+            format!("[{}]", values.map(q).join(", "))
+        }
+        let kind = match kind {
+            FeatureKind::Hole => "hole",
+            FeatureKind::PlanarFace => "plane",
+            FeatureKind::CylindricalFace => "cylinder",
+            FeatureKind::Datum => "datum",
+        };
+        let key = match geometry {
+            FeatureGeometry::Hole {
+                axis_point,
+                axis_direction,
+                diameter_mm,
+                depth_mm,
+                through,
+            } => format!(
+                "{}:{}:{}:{}:{}",
+                q3(*axis_point),
+                q3(*axis_direction),
+                q(*diameter_mm),
+                q(*depth_mm),
+                through
+            ),
+            FeatureGeometry::Plane { point, normal } => {
+                format!("{}:{}", q3(*point), q3(*normal))
+            }
+            FeatureGeometry::Axis {
+                point,
+                direction,
+                radius_mm,
+            } => {
+                format!("{}:{}:{}", q3(*point), q3(*direction), q(*radius_mm))
+            }
+            FeatureGeometry::Datum { name, reference } => format!("{name}:{reference}"),
+        };
+        FeatureId(format!("{}:{kind}:{key}", part.0))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     pub id: PartId,
@@ -85,6 +189,7 @@ pub struct Model {
     pub bodies: Vec<Body>,
     pub joints: Vec<Joint>,
     pub scenarios: Vec<Scenario>,
+    pub features: Vec<Feature>,
     pub dangling: Vec<Dangling>,
 }
 

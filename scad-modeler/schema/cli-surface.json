@@ -1,6 +1,10 @@
 {
   "schema_version": "1.0",
   "commands": {
+    "model": {
+      "flags": {"project-dir": true, "json": false, "help": false},
+      "exit_map": null
+    },
     "version": {
       "flags": {
         "help": false

@@ -316,6 +316,14 @@ fn fit_record(
     record
 }
 
+fn uniquely_selected_hole(ctx: &RecordContext<'_>, part: &str) -> Option<String> {
+    let mut features = ctx.model.features.iter().filter(|feature| {
+        feature.part.0 == part && feature.kind == scad_core::model::FeatureKind::Hole
+    });
+    let id = features.next()?.id.0.clone();
+    features.next().is_none().then_some(id)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct FitOptions {
     pub tolerance: f64,
@@ -765,6 +773,7 @@ fn measure_fit(
             Judged::Inconclusive
         };
         let mut record = fit_record(peg, hole, pn, hn, judged, EvidenceClass::Measured, ctx);
+        record.feature_id = uniquely_selected_hole(ctx, hn);
         record.formulas = vec![formula::TOL_001, formula::TOL_002];
         if judged != Judged::Pass {
             record.parametric = parametric(fit, ctx, None, None, false);
@@ -870,6 +879,7 @@ fn measure_fit(
             .as_ref()
             .map_or(EvidenceClass::Measured, Interval::evidence_class);
         let mut record = fit_record(peg, hole, pn, hn, judged, class, ctx);
+        record.feature_id = uniquely_selected_hole(ctx, hn);
         record.formulas = vec![formula::TOL_004, formula::NUM_001, formula::NUM_007];
         if judged != Judged::Pass {
             let measured_gain = if judged == Judged::Fail {

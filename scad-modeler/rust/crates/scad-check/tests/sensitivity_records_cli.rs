@@ -157,6 +157,7 @@ fn sensitivity_records_measure_all_quantities_on_pass_and_fail() {
         status: None,
         check: "sensitivity".into(),
         record_id: Some("parts/lid.scad SENSITIVE_TO[wall]".into()),
+        feature_id: None,
         min_evidence: None,
         motion_range: None,
         parameter_effect: Some(("x".into(), true)),

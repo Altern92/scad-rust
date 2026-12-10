@@ -1,8 +1,8 @@
 //! Builds the engineering model (`scad_core::model`) of a project directory: parts, positioned
 //! instances and the declarations that name them. JSON formats are read as they are.
 use scad_core::model::{
-    Body, BodyId, Instance, InstanceId, Joint, JointId, Model, Part, PartId, Scenario, ScenarioId,
-    ScenarioKind,
+    Body, BodyId, Feature, FeatureGeometry, FeatureId, FeatureKind, FeatureOrigin, Instance,
+    InstanceId, Joint, JointId, Model, Part, PartId, Scenario, ScenarioId, ScenarioKind,
 };
 use scad_mesh::Mesh;
 use scad_mesh::boolean::{PreparedSolid, symmetric_difference_volume};
@@ -187,6 +187,101 @@ fn text(value: &Value) -> String {
 /// joints/relations/loads/fasteners. A declaration that is not valid JSON is a usage error.
 pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, String> {
     let mut model = instances(project, positioned);
+    let drawing = declaration(project, "drawing.json")?;
+    if let Some(parts) = drawing.get("parts").and_then(Value::as_object) {
+        for (part_name, spec) in parts {
+            let part = model
+                .resolve_part(part_name)
+                .map_err(|error| error.to_string())?
+                .id
+                .clone();
+            if let Some(datums) = spec.get("datums").and_then(Value::as_object) {
+                for (name, reference) in datums {
+                    let reference = reference.as_str().ok_or_else(|| {
+                        format!("drawing.json datum {name} must name a face or hole")
+                    })?;
+                    push_feature(
+                        &mut model,
+                        Feature {
+                            id: FeatureId(name.clone()),
+                            part: part.clone(),
+                            body: None,
+                            kind: FeatureKind::Datum,
+                            geometry: FeatureGeometry::Datum {
+                                name: name.clone(),
+                                reference: reference.to_owned(),
+                            },
+                            origin: FeatureOrigin::Declared,
+                        },
+                    )?;
+                }
+            }
+        }
+    }
+    for extension in ["step", "stp"] {
+        for step in files(&project.join("parts"), extension) {
+            let Some(name) = step.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let Ok(part) = model.resolve_part(name) else {
+                continue;
+            };
+            let part = part.id.clone();
+            let parsed =
+                crate::pmi::read(&step).map_err(|error| format!("{}: {error}", step.display()))?;
+            for name in parsed.datum_names() {
+                push_feature(
+                    &mut model,
+                    Feature {
+                        id: FeatureId(name.clone()),
+                        part: part.clone(),
+                        body: None,
+                        kind: FeatureKind::Datum,
+                        geometry: FeatureGeometry::Datum {
+                            name,
+                            reference: format!(
+                                "{} PMI",
+                                step.file_name().unwrap_or_default().to_string_lossy()
+                            ),
+                        },
+                        origin: FeatureOrigin::Imported,
+                    },
+                )?;
+            }
+        }
+    }
+    let parts = model.parts.clone();
+    for part in &parts {
+        let source = fs::read_to_string(&part.scad)
+            .map_err(|error| format!("{}: {error}", part.scad.display()))?;
+        for (line_no, line) in source.lines().enumerate() {
+            if let Some(captures) = crate::check_features::DECLARATION.captures(line)
+                && let Some(hole) = crate::check_features::Hole::parse(captures, line_no + 1)
+            {
+                let mut direction = [0.0; 3];
+                direction[hole.axis] = 1.0;
+                let geometry = FeatureGeometry::Hole {
+                    axis_point: hole.xyz,
+                    axis_direction: direction,
+                    diameter_mm: hole.diameter,
+                    depth_mm: hole.depth.unwrap_or(0.0),
+                    through: false,
+                };
+                let id = Feature::geometric_id(&part.id, FeatureKind::Hole, &geometry);
+                push_feature(
+                    &mut model,
+                    Feature {
+                        id,
+                        part: part.id.clone(),
+                        body: None,
+                        kind: FeatureKind::Hole,
+                        geometry,
+                        origin: FeatureOrigin::Declared,
+                    },
+                )?;
+            }
+        }
+    }
     let joints = declaration(project, "joints.json")?;
     for contact in rows(&joints, "contacts") {
         let Some(pair) = contact.get("pair").and_then(Value::as_array) else {
@@ -266,7 +361,82 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
             model.check_name(format!("fasteners.json [{i}].insert_in"), host);
         }
     }
+    let instances = model.instances.clone();
+    for instance in &instances {
+        let (Some(part_id), Ok(mesh)) = (&instance.part, scad_mesh::load(&instance.stl)) else {
+            continue;
+        };
+        for (point, normal) in crate::check_relations::discovered_planar_faces(&mesh) {
+            let geometry = FeatureGeometry::Plane { point, normal };
+            let id = Feature::geometric_id(part_id, FeatureKind::PlanarFace, &geometry);
+            push_feature(
+                &mut model,
+                Feature {
+                    id,
+                    part: part_id.clone(),
+                    body: None,
+                    kind: FeatureKind::PlanarFace,
+                    geometry,
+                    origin: FeatureOrigin::Discovered,
+                },
+            )?;
+        }
+        for candidate in scad_mesh::feature_discovery::discover(&mesh) {
+            if candidate.kind != "hole" {
+                continue;
+            }
+            let geometry = FeatureGeometry::Hole {
+                axis_point: candidate.axis_point,
+                axis_direction: candidate.axis_direction,
+                diameter_mm: candidate.diameter_mm,
+                depth_mm: candidate.depth_mm,
+                through: candidate.through,
+            };
+            let id = Feature::geometric_id(part_id, FeatureKind::Hole, &geometry);
+            push_feature(
+                &mut model,
+                Feature {
+                    id,
+                    part: part_id.clone(),
+                    body: None,
+                    kind: FeatureKind::Hole,
+                    geometry,
+                    origin: FeatureOrigin::Discovered,
+                },
+            )?;
+            let cylindrical = FeatureGeometry::Axis {
+                point: candidate.axis_point,
+                direction: candidate.axis_direction,
+                radius_mm: candidate.diameter_mm / 2.0,
+            };
+            let cylinder_id =
+                Feature::geometric_id(part_id, FeatureKind::CylindricalFace, &cylindrical);
+            push_feature(
+                &mut model,
+                Feature {
+                    id: cylinder_id,
+                    part: part_id.clone(),
+                    body: None,
+                    kind: FeatureKind::CylindricalFace,
+                    geometry: cylindrical,
+                    origin: FeatureOrigin::Discovered,
+                },
+            )?;
+        }
+    }
     Ok(model)
+}
+
+fn push_feature(model: &mut Model, feature: Feature) -> Result<(), String> {
+    if model
+        .features
+        .iter()
+        .any(|existing| existing.id == feature.id)
+    {
+        return Err(format!("duplicate feature key '{}'", feature.id.0));
+    }
+    model.features.push(feature);
+    Ok(())
 }
 
 /// Whether two meshes are the same solid.
@@ -435,6 +605,94 @@ mod tests {
         let p = project(&files);
         let err = import(&p.0, None).unwrap_err();
         assert!(err.contains("loads.json"), "{err}");
+    }
+
+    #[test]
+    fn declared_hole_ids_repeat_and_only_move_with_their_geometry() {
+        let p = project(&[(
+            "parts/plate.scad",
+            "// EXPECTED_HOLE: [1, 2, 0, Z, 4, 8]\n// EXPECTED_HOLE: [8, 2, 0, Z, 4, 8]\ncube(1);\n",
+        )]);
+        let first = import(&p.0, None).unwrap();
+        let second = import(&p.0, None).unwrap();
+        assert_eq!(
+            first
+                .features
+                .iter()
+                .map(|f| f.id.clone())
+                .collect::<Vec<_>>(),
+            second
+                .features
+                .iter()
+                .map(|f| f.id.clone())
+                .collect::<Vec<_>>()
+        );
+        let moved = project(&[(
+            "parts/plate.scad",
+            "// EXPECTED_HOLE: [1, 2.001, 0, Z, 4, 8]\n// EXPECTED_HOLE: [8, 2, 0, Z, 4, 8]\ncube(1);\n",
+        )]);
+        let moved = import(&moved.0, None).unwrap();
+        assert_ne!(first.features[0].id, moved.features[0].id);
+        assert_eq!(first.features[1].id, moved.features[1].id);
+        let subresolution = project(&[(
+            "parts/plate.scad",
+            "// EXPECTED_HOLE: [1, 2.0004, 0, Z, 4, 8]\n// EXPECTED_HOLE: [8, 2, 0, Z, 4, 8]\ncube(1);\n",
+        )]);
+        let subresolution = import(&subresolution.0, None).unwrap();
+        assert_eq!(first.features[0].id, subresolution.features[0].id);
+    }
+
+    #[test]
+    fn duplicate_geometric_feature_key_is_an_error() {
+        let mut model = Model::default();
+        let geometry = FeatureGeometry::Hole {
+            axis_point: [0.0; 3],
+            axis_direction: [0.0, 0.0, 1.0],
+            diameter_mm: 4.0,
+            depth_mm: 8.0,
+            through: false,
+        };
+        let part = PartId("plate".into());
+        let feature = Feature {
+            id: Feature::geometric_id(&part, FeatureKind::Hole, &geometry),
+            part: part.clone(),
+            body: None,
+            kind: FeatureKind::Hole,
+            geometry: geometry.clone(),
+            origin: FeatureOrigin::Declared,
+        };
+        push_feature(&mut model, feature.clone()).unwrap();
+        assert!(
+            push_feature(&mut model, feature)
+                .unwrap_err()
+                .contains("duplicate feature key")
+        );
+    }
+
+    #[test]
+    fn mesh_import_populates_discovered_planar_face_features() {
+        let p = project(&[("parts/plate.scad", "cube(10);\n")]);
+        let stl = p.0.join("build/positioned/plate.stl");
+        fs::create_dir_all(stl.parent().unwrap()).unwrap();
+        scad_mesh::write_stl(&mut fs::File::create(&stl).unwrap(), &cube(10.0, 0.0)).unwrap();
+        let model = import(&p.0, None).unwrap();
+        let faces: Vec<_> = model
+            .features
+            .iter()
+            .filter(|feature| feature.kind == FeatureKind::PlanarFace)
+            .collect();
+        assert_eq!(faces.len(), 6);
+        assert!(
+            faces
+                .iter()
+                .all(|feature| feature.origin == FeatureOrigin::Discovered)
+        );
+        assert!(
+            faces
+                .iter()
+                .all(|feature| matches!(feature.geometry, FeatureGeometry::Plane { .. }))
+        );
+        assert_ne!(faces[0].id, faces[1].id);
     }
 
     fn cube(size: f64, offset: f64) -> Mesh {

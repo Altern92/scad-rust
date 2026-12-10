@@ -112,6 +112,7 @@ pub struct Requirement {
     pub check: String,
     /// The one record ID selected, or `None` for every record of the check.
     pub record_id: Option<String>,
+    pub feature_id: Option<String>,
     pub min_evidence: Option<String>,
     /// The protected range for a motion-sweep requirement, copied from joints.json.
     pub motion_range: Option<[f64; 2]>,
@@ -234,6 +235,12 @@ fn joint_record_id(check: &str, joint: &Joint, model: &Model) -> String {
 }
 
 fn select(id: &str, check: &str, select: &Value, model: &Model) -> Result<Option<String>, String> {
+    if let Some(feature) = select.get("feature").and_then(Value::as_str) {
+        if !model.features.iter().any(|f| f.id.0 == feature) {
+            return Err(format!("{id}: no feature with id '{feature}'"));
+        }
+        return Ok(None);
+    }
     if let Some(want) = select.get("id").and_then(Value::as_str) {
         if check == "motion-sweep" {
             let motion_id = model
@@ -321,6 +328,7 @@ pub fn load(project: &Path, file: &Path) -> Result<Spec, String> {
             method: entry["method"].as_str().map(str::to_owned),
             status: entry["status"].as_str().map(str::to_owned),
             record_id: select(&id, check, &entry["select"], &model)?,
+            feature_id: entry["select"]["feature"].as_str().map(str::to_owned),
             check: check.to_owned(),
             min_evidence: entry["min_evidence"].as_str().map(str::to_owned),
             motion_range: if check == "motion-sweep" {
@@ -422,6 +430,10 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                 .iter()
                 .filter(|r| {
                     r["check"] == req.check.as_str()
+                        && req
+                            .feature_id
+                            .as_ref()
+                            .is_none_or(|feature| r["feature_id"] == feature.as_str())
                         && req
                             .record_id
                             .as_ref()
@@ -1025,6 +1037,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn feature_selection_resolves_schema_two_and_coverage_is_unverified_without_its_record() {
+        let tests = r#"{"schema":2,"requirements":[{"id":"REQ-HOLE","require":"hole is clear","select":{"check":"features","feature":"board:hole:[0.000, 0.000, 0.000]:[0.000, 0.000, 1.000]:4.000:8.000:false"}}]}"#;
+        let spec = load_with(
+            tests,
+            &[(
+                "parts/board.scad",
+                "// EXPECTED_HOLE: [0, 0, 0, Z, 4, 8]\ncube(1);\n",
+            )],
+        )
+        .unwrap();
+        let requirement = &spec.requirements[0];
+        assert_eq!(
+            requirement.feature_id.as_deref(),
+            Some("board:hole:[0.000, 0.000, 0.000]:[0.000, 0.000, 1.000]:4.000:8.000:false")
+        );
+        assert_eq!(matrix(&[requirement], &[])[0].verdict, Covered::Unverified);
+        let matching = serde_json::json!({"id":"hole record","check":"features","feature_id":"board:hole:[0.000, 0.000, 0.000]:[0.000, 0.000, 1.000]:4.000:8.000:false","verdict":"PASS","evidence_class":"MEASURED"});
+        assert_eq!(
+            matrix(&[requirement], &[matching])[0].verdict,
+            Covered::Pass
+        );
+        let wrong = serde_json::json!({"id":"wrong feature","check":"features","feature_id":"other","verdict":"PASS","evidence_class":"MEASURED"});
+        assert_eq!(
+            matrix(&[requirement], &[wrong])[0].verdict,
+            Covered::Unverified
+        );
+        let fail = serde_json::json!({"id":"bad hole","check":"features","feature_id":"board:hole:[0.000, 0.000, 0.000]:[0.000, 0.000, 1.000]:4.000:8.000:false","verdict":"FAIL","evidence_class":"MEASURED"});
+        assert_eq!(matrix(&[requirement], &[fail])[0].verdict, Covered::Fail);
+    }
+
+    #[test]
+    fn feature_selector_for_unknown_id_is_a_usage_error() {
+        let tests = r#"{"schema":2,"requirements":[{"id":"REQ-HOLE","require":"hole is clear","select":{"check":"features","feature":"missing"}}]}"#;
+        let err = load_with(tests, &[]).unwrap_err();
+        assert!(err.contains("no feature with id 'missing'"), "{err}");
+    }
+
+    #[test]
+    fn feature_selector_is_rejected_by_schema_one() {
+        let tests = r#"{"schema":1,"requirements":[{"id":"REQ-HOLE","require":"hole is clear","select":{"check":"features","feature":"missing"}}]}"#;
+        let err = load_with(tests, &[]).unwrap_err();
+        assert!(err.contains("schema"), "{err}");
+    }
+
+    #[test]
     fn motion_sweep_requirement_checks_measured_range_and_missing_motion_is_unverified() {
         let requirement = Requirement {
             id: "REQ-MOTION".into(),
@@ -1034,6 +1091,7 @@ pub(crate) mod tests {
             status: None,
             check: "motion-sweep".into(),
             record_id: Some("motion sweep hinge".into()),
+            feature_id: None,
             min_evidence: None,
             motion_range: Some([0.0, 90.0]),
             parameter_effect: None,
@@ -1251,6 +1309,7 @@ pub(crate) mod tests {
             status: None,
             check: check.into(),
             record_id: record.map(str::to_owned),
+            feature_id: None,
             min_evidence: None,
             motion_range: None,
             parameter_effect: None,
