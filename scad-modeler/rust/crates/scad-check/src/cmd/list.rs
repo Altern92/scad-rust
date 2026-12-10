@@ -120,6 +120,7 @@ impl List {
             ("check-attachment", attachment::EXIT_MAP),
             ("check-subfeature-overlap", subfeature_overlap::EXIT_MAP),
             ("check-strength", strength::EXIT_MAP),
+            ("check-wear", scad_checks::wear::EXIT_MAP),
             ("check-collisions", collisions::EXIT_MAP),
             ("check-relations", check_relations::EXIT_MAP),
             ("check-fits", check_fits::EXIT_MAP),

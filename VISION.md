@@ -149,6 +149,12 @@ The release-by-release plan with acceptance criteria and the v2.0 release criter
 - CFD, topology optimisation, parameter optimiser — separate products, only for a concrete project with analytic
   benchmarks.
 - **P57** drawing parity rest; **P31** creep/relaxation once a cited data source exists.
+- After v2.0, ideas from the 2026-12-10 review (none started):
+  - stale-evidence detection: link the verdict-cache sha256 keys to `approved.json` and flag an approval whose inputs
+    have changed;
+  - worst-case search over the declared tolerance interval instead of the nominal value only;
+  - QIF (ISO 23952) export of measured characteristics;
+  - per-printer and per-material calibration profiles for the printability limits.
 
 Sources: replanning discussion 2026-12-05; Obsidian vault notes "scad-rust GPU CAE vizija", "Rust crate'ai 3D
 validacijai", "scad-rust plano auditas 2026-12-03", "Repozitorijos funkcionalumo apžvalga".
