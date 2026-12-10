@@ -1,19 +1,26 @@
 //! Point-to-plane iterative closest point registration against a nominal STL mesh.
 use crate::metrology::scan::PointCloud;
-use faer::{Mat, prelude::SolveLstsq};
+use faer::Mat;
 use scad_mesh::{
     Mesh, Point,
     query::{QueryMesh, QueryPose},
 };
 
-/// A singular-value ratio above this value is treated as an unobservable direction.
-pub const DEGENERACY_CONDITION_LIMIT: f64 = 1.0e10;
+/// Largest over smallest eigenvalue of the centred, size-normalised 6x6 normal matrix above
+/// which the weakest direction is reported as unobservable (and is not moved by the solve).
+/// Rotation columns are scaled by the RMS radius of the matched points about their centroid,
+/// so the number does not depend on part size or on where the part sits in the frame.
+pub const DEGENERACY_CONDITION_LIMIT: f64 = 1.0e4;
+/// Adjacent facets meeting at less than this angle are treated as one smooth surface.
+pub const SMOOTH_ANGLE_DEG: f64 = 30.;
 const MAX_ITERATIONS: usize = 100;
 const DEFAULT_TRIM_FRACTION: f64 = 0.8;
+/// Larger scans are subsampled with a fixed stride while iterating; final statistics use all points.
+const MAX_SOLVE_POINTS: usize = 50_000;
 
-#[allow(clippy::cast_possible_truncation)]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn keep_count(count: usize, fraction: f64) -> usize {
-    ((count as f64 * fraction).ceil() as usize).max(1)
+    ((count as f64 * fraction).ceil() as usize).max(6)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,7 +43,9 @@ impl Transform {
 #[derive(Clone, Debug)]
 pub struct IcpOptions {
     pub max_match_mm: f64,
-    /// Fraction of closest correspondences retained by residual magnitude.
+    /// Fraction of all scan points expected to lie on the nominal (trimmed ICP overlap):
+    /// the solve uses the closest `overlap_fraction * N` matches, and fewer matches than
+    /// that within `max_match_mm` is a failed registration.
     pub overlap_fraction: f64,
     pub initial: Option<Transform>,
     pub multi_start: bool,
@@ -56,15 +65,34 @@ impl Default for IcpOptions {
 #[derive(Clone, Debug)]
 pub struct IcpResult {
     pub transform: Transform,
+    /// RMS point-to-surface distance of the trimmed matches.
     pub rms_mm: f64,
+    /// Matched scan points within `max_match_mm` over all scan points.
     pub overlap_fraction: f64,
     pub matched_points: usize,
     pub unmatched_points: usize,
     pub iterations: usize,
     pub converged: bool,
     pub condition_number: f64,
+    /// Unit twist (rotation X/Y/Z in rad, translation X/Y/Z in mm, about the origin) of the
+    /// weakest direction, present when `condition_number > DEGENERACY_CONDITION_LIMIT`.
     pub weak_direction: Option<[f64; 6]>,
-    pub symmetric_degeneracy: Option<&'static str>,
+}
+
+struct Surface<'a> {
+    mesh: &'a Mesh,
+    query: QueryMesh,
+    corner_normals: Vec<[Point; 3]>,
+}
+
+struct Pair {
+    distance: f64,
+    point: Point,
+    foot: Point,
+    /// Facet normal: exact point-to-plane geometry for the solve.
+    facet: Point,
+    /// Smoothed normal of the surface the facets approximate: used for observability only.
+    smooth: Point,
 }
 
 pub fn register(
@@ -84,176 +112,294 @@ pub fn register(
     if scan.points.iter().flatten().any(|x| !x.is_finite()) {
         return Err("scan points must be finite".into());
     }
-    let query = QueryMesh::new(nominal).map_err(|e| e.to_string())?;
+    let surface = Surface {
+        mesh: nominal,
+        query: QueryMesh::new(nominal).map_err(|e| e.to_string())?,
+        corner_normals: corner_normals(nominal),
+    };
+    let stride = scan.points.len().div_ceil(MAX_SOLVE_POINTS);
+    let sample: Vec<Point> = scan.points.iter().step_by(stride).copied().collect();
     let starts = if let Some(t) = options.initial {
         vec![t]
     } else if options.multi_start {
-        axis_starts(&scan.points, nominal)
+        axis_starts(&sample, nominal)
     } else {
         vec![Transform::IDENTITY]
     };
     let mut best: Option<IcpResult> = None;
     let mut errors = Vec::new();
     for start in starts {
-        match solve(
-            &scan.points,
-            nominal,
-            &query,
-            start,
-            options.max_match_mm,
-            options.overlap_fraction,
-        ) {
+        let result = iterate(&sample, &surface, start, options)
+            .and_then(|(t, iterations)| diagnose(&scan.points, &surface, t, iterations, options));
+        match result {
             Ok(r) if best.as_ref().is_none_or(|b| r.rms_mm < b.rms_mm) => best = Some(r),
             Ok(_) => {}
             Err(e) => errors.push(e),
         }
     }
-    best.ok_or_else(|| format!("ICP did not converge: {}", errors.join("; ")))
-}
-
-fn solve(
-    points: &[Point],
-    mesh: &Mesh,
-    query: &QueryMesh,
-    mut transform: Transform,
-    max_match: f64,
-    overlap: f64,
-) -> Result<IcpResult, String> {
-    let pose = QueryPose::identity();
-    let mut converged = false;
-    let mut last_rms = f64::INFINITY;
-    let mut used_iterations = 0;
-    for iteration in 0..MAX_ITERATIONS {
-        let pairs = correspondences(points, mesh, query, &pose, &transform, max_match)?;
-        if pairs.len() < 6 {
-            return Err(format!(
-                "only {} points matched within max_match_mm",
-                pairs.len()
-            ));
-        }
-        let keep = keep_count(pairs.len(), overlap).max(6).min(pairs.len());
-        let mut pairs = pairs;
-        pairs.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
-        pairs.truncate(keep);
-        let mut a = Mat::zeros(keep, 6);
-        let mut b = Mat::zeros(keep, 1);
-        let mut sq = 0.;
-        for (i, (residual, p, n)) in pairs.iter().enumerate() {
-            let rotational = cross(*p, *n);
-            let row = [
-                rotational[0],
-                rotational[1],
-                rotational[2],
-                n[0],
-                n[1],
-                n[2],
-            ];
-            for j in 0..6 {
-                a[(i, j)] = row[j];
-                b[(i, 0)] = -residual;
-            }
-            sq += residual * residual;
-        }
-        let rms = (sq / keep as f64).sqrt();
-        if rms <= 1e-12 {
-            converged = true;
-            used_iterations = iteration + 1;
-            break;
-        }
-        let step = a
-            .svd()
-            .map_err(|e| format!("ICP SVD failed: {e:?}"))?
-            .solve_lstsq(b.as_ref());
-        let delta: [f64; 6] = std::array::from_fn(|i| step[(i, 0)]);
-        if delta.iter().any(|x| !x.is_finite()) {
-            return Err("ICP solve produced non-finite step".into());
-        }
-        transform = left_update(transform, delta);
-        used_iterations = iteration + 1;
-        if norm6(delta) < 1e-10 || (last_rms - rms).abs() < 1e-11 {
-            converged = true;
-            break;
-        }
-        last_rms = rms;
-    }
-    if !converged {
-        return Err(format!("ICP exceeded {MAX_ITERATIONS} iterations"));
-    }
-    let all = correspondences(points, mesh, query, &pose, &transform, max_match)?;
-    if all.is_empty() {
-        return Err("no scan points matched".into());
-    }
-    let final_keep = keep_count(all.len(), overlap);
-    let mut residuals: Vec<f64> = all.iter().map(|p| p.0 * p.0).collect();
-    residuals.sort_by(f64::total_cmp);
-    residuals.truncate(final_keep);
-    let mut final_pairs = all.clone();
-    final_pairs.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
-    final_pairs.truncate(keep_count(final_pairs.len(), overlap).max(6));
-    let mut normal = [[0.; 6]; 6];
-    for (_, p, n) in &final_pairs {
-        let c = cross(*p, *n);
-        let row = [c[0], c[1], c[2], n[0], n[1], n[2]];
-        for i in 0..6 {
-            for j in 0..6 {
-                normal[i][j] += row[i] * row[j];
-            }
-        }
-    }
-    let condition = condition_and_vector(normal);
-    let symmetry = symmetric_scan_direction(points);
-    let weak_direction = if condition.0 > DEGENERACY_CONDITION_LIMIT {
-        Some(condition.1)
-    } else {
-        symmetry.map(|(direction, _)| direction)
-    };
-    Ok(IcpResult {
-        transform,
-        rms_mm: (residuals.iter().sum::<f64>() / residuals.len() as f64).sqrt(),
-        overlap_fraction: all.len() as f64 / points.len() as f64,
-        matched_points: all.len(),
-        unmatched_points: points.len() - all.len(),
-        iterations: used_iterations,
-        converged,
-        condition_number: condition.0,
-        weak_direction,
-        symmetric_degeneracy: symmetry.map(|(_, kind)| kind),
+    best.ok_or_else(|| {
+        errors.dedup();
+        format!("ICP did not converge: {}", errors.join("; "))
     })
 }
 
-fn correspondences(
+fn iterate(
     points: &[Point],
-    mesh: &Mesh,
-    query: &QueryMesh,
-    pose: &QueryPose,
+    surface: &Surface,
+    mut transform: Transform,
+    options: &IcpOptions,
+) -> Result<(Transform, usize), String> {
+    let mut last_rms = f64::INFINITY;
+    for iteration in 1..=MAX_ITERATIONS {
+        // Early iterations may match less than the declared overlap; only the final pose is held to it.
+        let mut pairs = matches(points, surface, &transform, options.max_match_mm)?;
+        if pairs.len() < 6 {
+            return Err(format!(
+                "only {} scan points lie within max_match_mm {} of the nominal",
+                pairs.len(),
+                options.max_match_mm
+            ));
+        }
+        pairs.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        pairs.truncate(keep_count(points.len(), options.overlap_fraction));
+        let rms = rms(&pairs);
+        let (centre, scale, a, b) = system(&pairs, false);
+        let svd = a.thin_svd().map_err(|e| format!("ICP SVD failed: {e:?}"))?;
+        let (s, u, v) = (svd.S(), svd.U(), svd.V());
+        let s_max = (0..6).map(|k| s[k]).fold(0., f64::max);
+        let mut step = [0.; 6];
+        for k in 0..6 {
+            if s[k] * s[k] * DEGENERACY_CONDITION_LIMIT < s_max * s_max {
+                continue;
+            }
+            let ub = (0..b.nrows()).map(|i| u[(i, k)] * b[(i, 0)]).sum::<f64>() / s[k];
+            for (j, x) in step.iter_mut().enumerate() {
+                *x += v[(j, k)] * ub;
+            }
+        }
+        // Directions the true (smoothed) surface does not constrain stay where the start put
+        // them; otherwise facet noise drags a free rotation around and the solve never settles.
+        for weak in weak_directions(system(&pairs, true).2)? {
+            let along = (0..6).map(|j| step[j] * weak[j]).sum::<f64>();
+            for (x, w) in step.iter_mut().zip(weak) {
+                *x -= along * w;
+            }
+        }
+        if step.iter().any(|x| !x.is_finite()) {
+            return Err("ICP solve produced a non-finite step".into());
+        }
+        let w = mulv([step[0], step[1], step[2]], 1. / scale);
+        transform = update_about(transform, w, [step[3], step[4], step[5]], centre);
+        let motion_mm = norm(w) * scale + norm([step[3], step[4], step[5]]);
+        if motion_mm < 1e-9 || (last_rms - rms).abs() < 1e-11 {
+            return Ok((transform, iteration));
+        }
+        last_rms = rms;
+    }
+    Err(format!("ICP exceeded {MAX_ITERATIONS} iterations"))
+}
+
+fn diagnose(
+    points: &[Point],
+    surface: &Surface,
+    transform: Transform,
+    iterations: usize,
+    options: &IcpOptions,
+) -> Result<IcpResult, String> {
+    let all = matches(points, surface, &transform, options.max_match_mm)?;
+    let matched = all.len();
+    let pairs = trim(all, points.len(), options)?;
+    let (centre, scale, a, _) = system(&pairs, true);
+    let (condition_number, weakest) = condition(a)?;
+    let weak_direction = (condition_number > DEGENERACY_CONDITION_LIMIT).then(|| {
+        // Undo the size scaling and move the twist from the centroid to the origin.
+        let w = mulv([weakest[0], weakest[1], weakest[2]], 1. / scale);
+        let t = sub([weakest[3], weakest[4], weakest[5]], cross(w, centre));
+        let twist = [w[0], w[1], w[2], t[0], t[1], t[2]];
+        let n = twist.iter().map(|x| x * x).sum::<f64>().sqrt();
+        twist.map(|x| x / n)
+    });
+    Ok(IcpResult {
+        transform,
+        rms_mm: rms(&pairs),
+        overlap_fraction: matched as f64 / points.len() as f64,
+        matched_points: matched,
+        unmatched_points: points.len() - matched,
+        iterations,
+        converged: true,
+        condition_number,
+        weak_direction,
+    })
+}
+
+/// Condition number of the normal matrix (squared singular-value ratio) and the weakest
+/// right singular vector, in the scaled coordinates of `system`.
+fn condition(a: Mat<f64>) -> Result<(f64, [f64; 6]), String> {
+    let svd = a.thin_svd().map_err(|e| format!("ICP SVD failed: {e:?}"))?;
+    let (s, v) = (svd.S(), svd.V());
+    let k_min = (0..6).min_by(|x, y| s[*x].total_cmp(&s[*y])).unwrap_or(0);
+    let s_max = (0..6).map(|k| s[k]).fold(0., f64::max);
+    let condition = if s[k_min] > 0. {
+        (s_max / s[k_min]).powi(2)
+    } else {
+        f64::INFINITY
+    };
+    Ok((condition, std::array::from_fn(|j| v[(j, k_min)])))
+}
+
+fn weak_directions(a: Mat<f64>) -> Result<Vec<[f64; 6]>, String> {
+    let svd = a.thin_svd().map_err(|e| format!("ICP SVD failed: {e:?}"))?;
+    let (s, v) = (svd.S(), svd.V());
+    let s_max = (0..6).map(|k| s[k]).fold(0., f64::max);
+    Ok((0..6)
+        .filter(|k| s[*k] * s[*k] * DEGENERACY_CONDITION_LIMIT < s_max * s_max)
+        .map(|k| std::array::from_fn(|j| v[(j, k)]))
+        .collect())
+}
+
+/// Keep the closest `overlap_fraction` of all scan points; fewer matches means the pose
+/// (or the declared overlap) is wrong, not that the remaining points are a good fit.
+fn trim(mut pairs: Vec<Pair>, total: usize, options: &IcpOptions) -> Result<Vec<Pair>, String> {
+    let keep = keep_count(total, options.overlap_fraction).min(total);
+    if pairs.len() < keep {
+        return Err(format!(
+            "only {} of {total} scan points ({:.1}%) lie within max_match_mm {} of the nominal; \
+             overlap fraction {} needs {keep}",
+            pairs.len(),
+            100. * pairs.len() as f64 / total as f64,
+            options.max_match_mm,
+            options.overlap_fraction,
+        ));
+    }
+    pairs.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    pairs.truncate(keep);
+    Ok(pairs)
+}
+
+fn rms(pairs: &[Pair]) -> f64 {
+    (pairs.iter().map(|p| p.distance * p.distance).sum::<f64>() / pairs.len() as f64).sqrt()
+}
+
+/// Point-to-plane rows linearised about the matched centroid, rotation columns scaled by the
+/// RMS radius: unknowns are (rotation * scale, translation).
+fn system(pairs: &[Pair], smooth: bool) -> (Point, f64, Mat<f64>, Mat<f64>) {
+    let centre = centroid(&pairs.iter().map(|p| p.point).collect::<Vec<_>>());
+    let scale = (pairs
+        .iter()
+        .map(|p| dot(sub(p.point, centre), sub(p.point, centre)))
+        .sum::<f64>()
+        / pairs.len() as f64)
+        .sqrt()
+        .max(1e-9);
+    let mut a = Mat::zeros(pairs.len(), 6);
+    let mut b = Mat::zeros(pairs.len(), 1);
+    for (i, pair) in pairs.iter().enumerate() {
+        let n = if smooth { pair.smooth } else { pair.facet };
+        let r = mulv(cross(sub(pair.point, centre), n), 1. / scale);
+        let row = [r[0], r[1], r[2], n[0], n[1], n[2]];
+        for (j, x) in row.into_iter().enumerate() {
+            a[(i, j)] = x;
+        }
+        b[(i, 0)] = -dot(sub(pair.point, pair.foot), n);
+    }
+    (centre, scale, a, b)
+}
+
+fn matches(
+    points: &[Point],
+    surface: &Surface,
     t: &Transform,
     limit: f64,
-) -> Result<Vec<(f64, Point, Point)>, String> {
+) -> Result<Vec<Pair>, String> {
+    let pose = QueryPose::identity();
     let mut out = Vec::new();
     for point in points {
         let p = t.apply(*point);
-        let Some(hit) = query
-            .closest_point(pose, p, false, Some(limit))
+        let Some(hit) = surface
+            .query
+            .closest_point(&pose, p, false, Some(limit))
             .map_err(|e| e.to_string())?
         else {
             continue;
         };
-        let d = sub(p, hit.point);
-        let distance = norm(d);
-        if distance > limit {
+        let distance = norm(sub(p, hit.point));
+        let (Some(face), Some(corners)) = (
+            surface.mesh.faces.get(hit.face_index),
+            surface.corner_normals.get(hit.face_index),
+        ) else {
             continue;
-        }
-        if let Some(face) = mesh.faces.get(hit.face_index) {
-            let a = mesh.vertices[face[0] as usize];
-            let b = mesh.vertices[face[1] as usize];
-            let c = mesh.vertices[face[2] as usize];
-            let n = unit(cross(sub(b, a), sub(c, a)));
-            if norm(n) > 0. {
-                out.push((dot(d, n), p, n));
-            }
+        };
+        let [a, b, c] = face.map(|i| surface.mesh.vertices[i as usize]);
+        let w = barycentric(a, b, c, hit.point);
+        let smooth = unit(add(
+            add(mulv(corners[0], w[0]), mulv(corners[1], w[1])),
+            mulv(corners[2], w[2]),
+        ));
+        let facet = unit(cross(sub(b, a), sub(c, a)));
+        if distance <= limit && facet.iter().chain(&smooth).all(|x| x.is_finite()) {
+            out.push(Pair {
+                distance,
+                point: p,
+                foot: hit.point,
+                facet,
+                smooth,
+            });
         }
     }
     Ok(out)
+}
+
+/// Per face corner, the angle-weighted normal of the facets around that vertex that meet the
+/// face within `SMOOTH_ANGLE_DEG`: a tessellated cylinder or sphere gets its true (radial)
+/// normals, so its free rotation is seen as free, while sharp box edges stay sharp.
+fn corner_normals(mesh: &Mesh) -> Vec<[Point; 3]> {
+    let face_normals: Vec<Point> = mesh
+        .faces
+        .iter()
+        .map(|f| {
+            let [a, b, c] = f.map(|i| mesh.vertices[i as usize]);
+            unit(cross(sub(b, a), sub(c, a)))
+        })
+        .collect();
+    // Weighting by the corner angle keeps the result independent of how quads were split.
+    let mut around = vec![Vec::new(); mesh.vertices.len()];
+    for (i, f) in mesh.faces.iter().enumerate() {
+        for k in 0..3 {
+            let [o, p, q] =
+                [f[k], f[(k + 1) % 3], f[(k + 2) % 3]].map(|v| mesh.vertices[v as usize]);
+            let angle = dot(unit(sub(p, o)), unit(sub(q, o))).clamp(-1., 1.).acos();
+            around[f[k] as usize].push((i, angle));
+        }
+    }
+    let cos = SMOOTH_ANGLE_DEG.to_radians().cos();
+    mesh.faces
+        .iter()
+        .zip(&face_normals)
+        .map(|(f, own)| {
+            f.map(|v| {
+                unit(
+                    around[v as usize]
+                        .iter()
+                        .filter(|(g, _)| dot(face_normals[*g], *own) >= cos)
+                        .map(|(g, angle)| mulv(face_normals[*g], *angle))
+                        .fold([0.; 3], add),
+                )
+            })
+        })
+        .collect()
+}
+
+fn barycentric(a: Point, b: Point, c: Point, q: Point) -> [f64; 3] {
+    let (v0, v1, v2) = (sub(b, a), sub(c, a), sub(q, a));
+    let (d00, d01, d11) = (dot(v0, v0), dot(v0, v1), dot(v1, v1));
+    let (d20, d21) = (dot(v2, v0), dot(v2, v1));
+    let den = d00 * d11 - d01 * d01;
+    if den.abs() <= f64::EPSILON * d00 * d11 {
+        return [1. / 3.; 3];
+    }
+    let v = (d11 * d20 - d01 * d21) / den;
+    let w = (d00 * d21 - d01 * d20) / den;
+    [1. - v - w, v, w]
 }
 
 fn axis_starts(points: &[Point], mesh: &Mesh) -> Vec<Transform> {
@@ -277,12 +423,10 @@ fn axis_starts(points: &[Point], mesh: &Mesh) -> Vec<Transform> {
                         r[i][perm[i]] = signs[i];
                     }
                     if det(r) > 0. {
-                        let mut t = Transform {
+                        out.push(Transform {
                             rotation: r,
-                            translation_mm: [0.; 3],
-                        };
-                        t.translation_mm = sub(mc, mul(r, sc));
-                        out.push(t);
+                            translation_mm: sub(mc, mul(r, sc)),
+                        });
                     }
                 }
             }
@@ -290,185 +434,39 @@ fn axis_starts(points: &[Point], mesh: &Mesh) -> Vec<Transform> {
     }
     out
 }
-fn left_update(t: Transform, d: [f64; 6]) -> Transform {
-    let w = [d[0], d[1], d[2]];
-    let angle = norm(w);
-    let r = if angle < 1e-15 {
-        [[1., -w[2], w[1]], [w[2], 1., -w[0]], [-w[1], w[0], 1.]]
-    } else {
-        let u = mulv(w, 1. / angle);
-        let c = angle.cos();
-        let s = angle.sin();
-        [
-            [
-                c + u[0] * u[0] * (1. - c),
-                u[0] * u[1] * (1. - c) - u[2] * s,
-                u[0] * u[2] * (1. - c) + u[1] * s,
-            ],
-            [
-                u[1] * u[0] * (1. - c) + u[2] * s,
-                c + u[1] * u[1] * (1. - c),
-                u[1] * u[2] * (1. - c) - u[0] * s,
-            ],
-            [
-                u[2] * u[0] * (1. - c) - u[1] * s,
-                u[2] * u[1] * (1. - c) + u[0] * s,
-                c + u[2] * u[2] * (1. - c),
-            ],
-        ]
-    };
+
+/// Apply rotation `w` (rad) about `centre`, then translation `v`, after `t`.
+fn update_about(t: Transform, w: Point, v: Point, centre: Point) -> Transform {
+    let r = rotation(w);
     Transform {
         rotation: mulm(r, t.rotation),
-        translation_mm: add(mul(r, t.translation_mm), [d[3], d[4], d[5]]),
-    }
-}
-fn condition_and_vector(mut a: [[f64; 6]; 6]) -> (f64, [f64; 6]) {
-    let mut v = [[0.; 6]; 6];
-    for (i, row) in v.iter_mut().enumerate() {
-        row[i] = 1.;
-    }
-    for _ in 0..300 {
-        let (mut p, mut q) = (0, 1);
-        for i in 0..6 {
-            for j in i + 1..6 {
-                if a[i][j].abs() > a[p][q].abs() {
-                    p = i;
-                    q = j;
-                }
-            }
-        }
-        if a[p][q].abs() < 1e-12 {
-            break;
-        }
-        let tau = (a[q][q] - a[p][p]) / (2. * a[p][q]);
-        let t = if tau >= 0. {
-            1. / (tau + (1. + tau * tau).sqrt())
-        } else {
-            -1. / (-tau + (1. + tau * tau).sqrt())
-        };
-        let c = 1. / (1. + t * t).sqrt();
-        let s = t * c;
-        let app = a[p][p];
-        let aqq = a[q][q];
-        let apq = a[p][q];
-        a[p][p] = app - t * apq;
-        a[q][q] = aqq + t * apq;
-        a[p][q] = 0.;
-        a[q][p] = 0.;
-        for k in 0..6 {
-            if k != p && k != q {
-                let akp = a[k][p];
-                let akq = a[k][q];
-                a[k][p] = c * akp - s * akq;
-                a[p][k] = a[k][p];
-                a[k][q] = s * akp + c * akq;
-                a[q][k] = a[k][q];
-            }
-            let vkp = v[k][p];
-            let vkq = v[k][q];
-            v[k][p] = c * vkp - s * vkq;
-            v[k][q] = s * vkp + c * vkq;
-        }
-    }
-    let vals = [a[0][0], a[1][1], a[2][2], a[3][3], a[4][4], a[5][5]];
-    let max = vals.iter().copied().fold(0., f64::max);
-    let (i, min) =
-        vals.iter()
-            .enumerate()
-            .skip(1)
-            .fold((0, vals[0]), |(best_i, best), (i, value)| {
-                if value.total_cmp(&best).is_lt() {
-                    (i, *value)
-                } else {
-                    (best_i, best)
-                }
-            });
-    let weak = std::array::from_fn(|r| v[r][i]);
-    (
-        if min <= max * 1e-15 {
-            f64::INFINITY
-        } else {
-            max / min
-        },
-        weak,
-    )
-}
-
-/// Recognize continuous spherical or cylindrical symmetry that can be numerically broken by
-/// STL facets. The reported normal-matrix condition remains the actual computed value.
-fn symmetric_scan_direction(points: &[Point]) -> Option<([f64; 6], &'static str)> {
-    if points.len() < 12 {
-        return None;
-    }
-    let center = centroid(points);
-    let mut covariance = [[0.; 3]; 3];
-    let radii = points
-        .iter()
-        .map(|p| norm(sub(*p, center)))
-        .collect::<Vec<_>>();
-    let mean_radius = radii.iter().sum::<f64>() / radii.len() as f64;
-    if mean_radius <= 0. {
-        return None;
-    }
-    let radial_cv =
-        (radii.iter().map(|r| (r - mean_radius).powi(2)).sum::<f64>() / radii.len() as f64).sqrt()
-            / mean_radius;
-    for p in points {
-        let d = sub(*p, center);
-        for i in 0..3 {
-            for j in 0..3 {
-                covariance[i][j] += d[i] * d[j] / points.len() as f64;
-            }
-        }
-    }
-    let trace = covariance[0][0] + covariance[1][1] + covariance[2][2];
-    let mut axis = unit([1., 1., 1.]);
-    for _ in 0..50 {
-        axis = unit(std::array::from_fn(|i| {
-            (0..3).map(|j| covariance[i][j] * axis[j]).sum()
-        }));
-    }
-    let axial_variance = dot(
-        axis,
-        std::array::from_fn(|i| (0..3).map(|j| covariance[i][j] * axis[j]).sum()),
-    );
-    let radial_variance = (trace - axial_variance) / 2.;
-    if radial_cv < 0.02 && axial_variance / radial_variance.max(1e-300) < 3. {
-        let axis = [1., 0., 0.];
-        return Some((twist_about(axis, center), "spherical rotational symmetry"));
-    }
-    let axial = points
-        .iter()
-        .map(|p| dot(sub(*p, center), axis).abs())
-        .fold(0., f64::max)
-        * 2.;
-    let radial = points
-        .iter()
-        .map(|p| {
-            let d = sub(*p, center);
-            norm(sub(d, mulv(axis, dot(d, axis))))
-        })
-        .collect::<Vec<_>>();
-    let mr = radial.iter().sum::<f64>() / radial.len() as f64;
-    let cv = (radial.iter().map(|r| (r - mr).powi(2)).sum::<f64>() / radial.len() as f64).sqrt()
-        / mr.max(1e-300);
-    if cv < 0.02 && axial > mr {
-        Some((twist_about(axis, center), "cylindrical rotational symmetry"))
-    } else {
-        None
+        translation_mm: add(add(mul(r, sub(t.translation_mm, centre)), centre), v),
     }
 }
 
-fn twist_about(axis: Point, center: Point) -> [f64; 6] {
-    let rotation = unit(axis);
-    let translation = mulv(cross(rotation, center), -1.);
+fn rotation(w: Point) -> [[f64; 3]; 3] {
+    let angle = norm(w);
+    if angle < 1e-15 {
+        return [[1., -w[2], w[1]], [w[2], 1., -w[0]], [-w[1], w[0], 1.]];
+    }
+    let u = mulv(w, 1. / angle);
+    let (c, s) = (angle.cos(), angle.sin());
     [
-        rotation[0],
-        rotation[1],
-        rotation[2],
-        translation[0],
-        translation[1],
-        translation[2],
+        [
+            c + u[0] * u[0] * (1. - c),
+            u[0] * u[1] * (1. - c) - u[2] * s,
+            u[0] * u[2] * (1. - c) + u[1] * s,
+        ],
+        [
+            u[1] * u[0] * (1. - c) + u[2] * s,
+            c + u[1] * u[1] * (1. - c),
+            u[1] * u[2] * (1. - c) - u[0] * s,
+        ],
+        [
+            u[2] * u[0] * (1. - c) - u[1] * s,
+            u[2] * u[1] * (1. - c) + u[0] * s,
+            c + u[2] * u[2] * (1. - c),
+        ],
     ]
 }
 
@@ -514,9 +512,6 @@ fn norm(a: Point) -> f64 {
 }
 fn unit(a: Point) -> Point {
     mulv(a, 1. / norm(a))
-}
-fn norm6(a: [f64; 6]) -> f64 {
-    a.iter().map(|x| x * x).sum::<f64>().sqrt()
 }
 
 #[cfg(test)]
@@ -644,28 +639,16 @@ mod tests {
             &mesh,
             &IcpOptions {
                 max_match_mm: 20.,
-                overlap_fraction: 0.8,
+                overlap_fraction: 0.6,
                 ..Default::default()
             },
         )
         .unwrap();
-        let rotation_error = (0..3)
-            .map(|i| {
-                (0..3)
-                    .map(|j| (result.transform.rotation[i][j] - truth.rotation[i][j]).powi(2))
-                    .sum::<f64>()
-            })
-            .sum::<f64>()
-            .sqrt();
-        assert!(rotation_error < 0.00025, "rotation error {rotation_error}");
-        let translation_error = norm(sub(result.transform.translation_mm, truth.translation_mm));
-        assert!(
-            translation_error < 0.005,
-            "translation error {translation_error}"
-        );
+        let (deg, mm) = pose_error(result.transform, truth, centroid(&mesh.vertices));
+        assert!(deg < 0.01 && mm < 0.005, "{deg} deg, {mm} mm");
         assert!(result.rms_mm < 0.04);
-        assert!(result.unmatched_points >= inliers * 3 / 7);
-        assert!(!result.weak_direction.is_some());
+        assert_eq!(result.unmatched_points, inliers * 3 / 7);
+        assert!(result.weak_direction.is_none());
         assert!(result.overlap_fraction > 0.65 && result.overlap_fraction < 0.75);
     }
 
@@ -684,17 +667,6 @@ mod tests {
     }
 
     #[test]
-    fn singular_normal_matrix_reports_an_explicit_weak_direction() {
-        let mut normal = [[0.; 6]; 6];
-        for (i, row) in normal.iter_mut().enumerate().take(5) {
-            row[i] = 1.;
-        }
-        let (condition, weak) = condition_and_vector(normal);
-        assert!(condition > DEGENERACY_CONDITION_LIMIT);
-        assert!(weak[5].abs() > 0.99);
-    }
-
-    #[test]
     fn multi_start_enumerates_exactly_the_24_proper_axis_rotations_and_centres_them() {
         let mesh = box_mesh();
         let points = box_surface();
@@ -707,45 +679,6 @@ mod tests {
             let aligned = add(mul(start.rotation, source), start.translation_mm);
             assert!(norm(sub(aligned, target)) < 1e-10);
         }
-    }
-
-    fn normal_for(samples: &[(Point, Point)]) -> [[f64; 6]; 6] {
-        let mut a = [[0.; 6]; 6];
-        for (p, n) in samples {
-            let c = cross(*p, *n);
-            let row = [c[0], c[1], c[2], n[0], n[1], n[2]];
-            for i in 0..6 {
-                for j in 0..6 {
-                    a[i][j] += row[i] * row[j];
-                }
-            }
-        }
-        a
-    }
-
-    #[test]
-    fn sphere_and_plain_cylinder_are_degenerate_but_box_is_observable() {
-        let mut sphere = Vec::new();
-        let mut cylinder = Vec::new();
-        let mut box_samples = Vec::new();
-        for i in 0..128 {
-            let z = -1. + 2. * (i as f64 + 0.5) / 128.;
-            let angle = i as f64 * 2.399_963_229_728_653;
-            let radial = (1. - z * z).sqrt();
-            let n = [radial * angle.cos(), radial * angle.sin(), z];
-            sphere.push((mulv(n, 50.), n));
-            let cn = [angle.cos(), angle.sin(), 0.];
-            cylinder.push(([20. * cn[0], 20. * cn[1], (i as f64 % 17.) - 8.], cn));
-            box_samples.push(([50., angle.sin() * 40., z * 30.], [1., 0., 0.]));
-            box_samples.push(([-50., angle.sin() * 40., z * 30.], [-1., 0., 0.]));
-            box_samples.push(([angle.sin() * 50., 40., z * 30.], [0., 1., 0.]));
-            box_samples.push(([angle.sin() * 50., -40., z * 30.], [0., -1., 0.]));
-            box_samples.push(([angle.sin() * 50., z * 40., 30.], [0., 0., 1.]));
-            box_samples.push(([angle.sin() * 50., z * 40., -30.], [0., 0., -1.]));
-        }
-        assert!(condition_and_vector(normal_for(&sphere)).0 > DEGENERACY_CONDITION_LIMIT);
-        assert!(condition_and_vector(normal_for(&cylinder)).0 > DEGENERACY_CONDITION_LIMIT);
-        assert!(condition_and_vector(normal_for(&box_samples)).0 <= DEGENERACY_CONDITION_LIMIT);
     }
 
     #[allow(clippy::cast_possible_truncation)] // These synthetic test meshes are fixed at a few thousand vertices.
@@ -818,28 +751,242 @@ mod tests {
         Mesh { vertices, faces }
     }
 
+    #[allow(clippy::cast_possible_truncation)]
+    fn closed_cylinder_mesh(segments: usize, radius: f64, half: f64) -> Mesh {
+        let mut vertices = vec![[0., 0., -half], [0., 0., half]];
+        for z in [-half, half] {
+            for s in 0..segments {
+                let angle = std::f64::consts::TAU * s as f64 / segments as f64;
+                vertices.push([radius * angle.cos(), radius * angle.sin(), z]);
+            }
+        }
+        let mut faces = Vec::new();
+        for s in 0..segments {
+            let n = (s + 1) % segments;
+            let (b0, b1, t0, t1) = (2 + s, 2 + n, 2 + segments + s, 2 + segments + n);
+            faces.extend([
+                [b0 as u32, b1 as u32, t1 as u32],
+                [b0 as u32, t1 as u32, t0 as u32],
+                [0, b1 as u32, b0 as u32],
+                [1, t0 as u32, t1 as u32],
+            ]);
+        }
+        Mesh { vertices, faces }
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn sample_surface(mesh: &Mesh, count: usize, rng: &mut Rng) -> Vec<Point> {
+        let tri = |f: &[u32; 3]| {
+            let [a, b, c] = f.map(|i| mesh.vertices[i as usize]);
+            (a, b, c, norm(cross(sub(b, a), sub(c, a))) / 2.)
+        };
+        let total: f64 = mesh.faces.iter().map(|f| tri(f).3).sum();
+        let mut out = Vec::new();
+        for f in &mesh.faces {
+            let (a, b, c, area) = tri(f);
+            let k = (count as f64 * area / total).round() as usize;
+            for _ in 0..k {
+                let (mut u, mut v) = (rng.next(), rng.next());
+                if u + v > 1. {
+                    (u, v) = (1. - u, 1. - v);
+                }
+                out.push(add(a, add(mulv(sub(b, a), u), mulv(sub(c, a), v))));
+            }
+        }
+        out
+    }
+    fn moved(mesh: &Mesh, truth: Transform, count: usize, noise: f64, seed: u64) -> Vec<Point> {
+        let mut rng = Rng(seed);
+        sample_surface(mesh, count, &mut rng)
+            .into_iter()
+            .map(|p| inverse(truth, p).map(|v| v + noise * rng.normal()))
+            .collect()
+    }
+    fn translated(mut mesh: Mesh, by: Point) -> Mesh {
+        for v in &mut mesh.vertices {
+            *v = add(*v, by);
+        }
+        mesh
+    }
+
+    fn about(mesh: &Mesh, axis: Point, degrees: f64, t: Point) -> Transform {
+        let r = transform(axis, degrees.to_radians(), t);
+        let c = centroid(&mesh.vertices);
+        Transform {
+            rotation: r.rotation,
+            translation_mm: add(t, sub(c, mul(r.rotation, c))),
+        }
+    }
+    /// Rotation error in degrees and, in mm, how far the two poses put the scan point that
+    /// truly lies at the nominal centroid (an origin-frame translation would mix in the
+    /// rotation error times the distance of the part from the origin).
+    fn pose_error(found: Transform, truth: Transform, centre: Point) -> (f64, f64) {
+        let trace = (0..3)
+            .map(|i| {
+                (0..3)
+                    .map(|k| found.rotation[i][k] * truth.rotation[i][k])
+                    .sum::<f64>()
+            })
+            .sum::<f64>();
+        let at = inverse(truth, centre);
+        (
+            ((trace - 1.) / 2.).clamp(-1., 1.).acos().to_degrees(),
+            norm(sub(found.apply(at), truth.apply(at))),
+        )
+    }
+    fn plate_mesh() -> Mesh {
+        let mut mesh = box_mesh();
+        for v in &mut mesh.vertices {
+            *v = [v[0], v[1] / 4., v[2] / 20.];
+        }
+        mesh
+    }
+
     #[test]
-    fn spherical_and_cylindrical_mesh_scans_return_degenerate_registration_diagnostics() {
-        for (mesh, expected) in [
-            (sphere_mesh(24, 48), "spherical rotational symmetry"),
-            (open_cylinder_mesh(128), "cylindrical rotational symmetry"),
+    fn part_far_from_origin_is_registered_within_tolerance() {
+        // Linearising about the origin produced a non-finite step here.
+        let mesh = translated(box_mesh(), [800., -600., 400.]);
+        let truth = about(&mesh, [1., 2., 3.], 5., [1.2, -0.8, 1.4]);
+        let result = register(
+            &cloud(moved(&mesh, truth, 4000, 0.02, 7)),
+            &mesh,
+            &IcpOptions::default(),
+        )
+        .unwrap();
+        let (deg, mm) = pose_error(result.transform, truth, centroid(&mesh.vertices));
+        assert!(deg < 0.01 && mm < 0.005, "{deg} deg, {mm} mm");
+        assert!(result.weak_direction.is_none());
+    }
+
+    #[test]
+    fn wrong_local_minimum_is_an_error_not_a_pass() {
+        // 40 deg off with an identity start used to "converge" with 47 % overlap and exit PASS.
+        let truth = transform([0., 0., 1.], 40_f64.to_radians(), [0.; 3]);
+        let error = register(
+            &cloud(moved(&box_mesh(), truth, 4000, 0.02, 9)),
+            &box_mesh(),
+            &IcpOptions::default(),
+        )
+        .unwrap_err();
+        assert!(error.contains("did not converge"), "{error}");
+    }
+
+    #[test]
+    fn multi_start_recovers_a_quarter_turn_that_identity_cannot() {
+        let mesh = box_mesh();
+        let truth = about(&mesh, [0.1, 0.2, 1.], 95., [2., -1., 0.5]);
+        let scan = cloud(moved(&mesh, truth, 4000, 0.02, 11));
+        assert!(register(&scan, &mesh, &IcpOptions::default()).is_err());
+        let result = register(
+            &scan,
+            &mesh,
+            &IcpOptions {
+                max_match_mm: 10.,
+                multi_start: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // The box is symmetric under half turns about its axes, so any of those poses is right.
+        let (deg, mm) = [[1., 1., 1.], [1., -1., -1.], [-1., 1., -1.], [-1., -1., 1.]]
+            .into_iter()
+            .map(|d| {
+                let flip = |p: Point| [p[0] * d[0], p[1] * d[1], p[2] * d[2]];
+                let equivalent = Transform {
+                    rotation: std::array::from_fn(|i| truth.rotation[i].map(|x| x * d[i])),
+                    translation_mm: flip(truth.translation_mm),
+                };
+                pose_error(result.transform, equivalent, centroid(&mesh.vertices))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap();
+        assert!(deg < 0.01 && mm < 0.005, "{deg} deg, {mm} mm");
+    }
+
+    #[test]
+    fn cylinders_and_spheres_are_degenerate_about_their_axis_box_and_plate_are_not() {
+        let truth = |m: &Mesh| about(m, [1., 2., 3.], 5., [1.2, -0.8, 1.4]);
+        for (name, mesh, axis) in [
+            (
+                "capped cylinder 30",
+                closed_cylinder_mesh(30, 10., 20.),
+                Some([0., 0., 1.]),
+            ),
+            (
+                "capped cylinder 128",
+                closed_cylinder_mesh(128, 10., 20.),
+                Some([0., 0., 1.]),
+            ),
+            (
+                "open cylinder 128",
+                open_cylinder_mesh(128),
+                Some([0., 0., 1.]),
+            ),
+            ("sphere", sphere_mesh(24, 48), None),
+            ("box", box_mesh(), None),
+            ("plate", plate_mesh(), None),
         ] {
+            let degenerate = name.contains("cylinder") || name == "sphere";
             let result = register(
-                &cloud(mesh.vertices.clone()),
+                &cloud(moved(&mesh, truth(&mesh), 4000, 0.02, 7)),
                 &mesh,
                 &IcpOptions {
-                    max_match_mm: 0.1,
+                    max_match_mm: 5.,
                     ..Default::default()
                 },
             )
             .unwrap();
-            assert!(result.converged);
-            assert!(
+            assert_eq!(
                 result.weak_direction.is_some(),
-                "condition number {}",
+                degenerate,
+                "{name}: condition {}",
                 result.condition_number
             );
-            assert_eq!(result.symmetric_degeneracy, Some(expected));
+            if degenerate {
+                assert!(
+                    result.condition_number > 1e2 * DEGENERACY_CONDITION_LIMIT,
+                    "{name}"
+                );
+                let w = result.weak_direction.unwrap();
+                let rotation = unit([w[0], w[1], w[2]]);
+                if name.starts_with("open") {
+                    // An open tube also slides freely along its axis: either free twist may be weakest.
+                    assert!(w[2].hypot(w[5]) > 0.999, "{name}: {w:?}");
+                } else if let Some(axis) = axis {
+                    assert!(dot(rotation, axis).abs() > 0.999, "{name}: {w:?}");
+                }
+            } else {
+                assert!(
+                    result.condition_number < 1e-2 * DEGENERACY_CONDITION_LIMIT,
+                    "{name}"
+                );
+                let (deg, mm) =
+                    pose_error(result.transform, truth(&mesh), centroid(&mesh.vertices));
+                assert!(deg < 0.01 && mm < 0.005, "{name}: {deg} deg, {mm} mm");
+            }
         }
+    }
+
+    #[test]
+    fn large_scan_is_subsampled_for_the_solve_but_every_point_is_reported() {
+        let mesh = box_mesh();
+        let truth = about(&mesh, [1., 2., 3.], 5., [1.2, -0.8, 1.4]);
+        let points = moved(&mesh, truth, 2 * MAX_SOLVE_POINTS + 10, 0.02, 13);
+        let total = points.len();
+        let result = register(&cloud(points), &mesh, &IcpOptions::default()).unwrap();
+        assert_eq!(result.matched_points + result.unmatched_points, total);
+        let (deg, mm) = pose_error(result.transform, truth, centroid(&mesh.vertices));
+        assert!(deg < 0.01 && mm < 0.005, "{deg} deg, {mm} mm");
+    }
+
+    #[test]
+    fn non_finite_points_and_empty_nominal_are_errors_not_panics() {
+        let mut points = box_surface();
+        points[3] = [f64::NAN, 0., 0.];
+        assert!(register(&cloud(points), &box_mesh(), &IcpOptions::default()).is_err());
+        let empty = Mesh {
+            vertices: Vec::new(),
+            faces: Vec::new(),
+        };
+        assert!(register(&cloud(box_surface()), &empty, &IcpOptions::default()).is_err());
     }
 }

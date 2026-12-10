@@ -175,7 +175,21 @@ impl ScanRegister {
             "trimmed overlap fraction: {}",
             self.overlap_fraction
         ));
-        record.resolve = serde_json::json!({"rms_mm":result.rms_mm,"overlap_fraction":result.overlap_fraction,"matched_points":result.matched_points,"unmatched_points":result.unmatched_points,"iterations":result.iterations,"converged":result.converged,"condition_number":result.condition_number,"degenerate_direction":result.weak_direction,"symmetric_degeneracy":result.symmetric_degeneracy,"transform":{"rotation":result.transform.rotation,"translation_mm":result.transform.translation_mm}});
+        record.resolve = json!({
+            "rms_mm": result.rms_mm,
+            "overlap_fraction": result.overlap_fraction,
+            "matched_points": result.matched_points,
+            "unmatched_points": result.unmatched_points,
+            "iterations": result.iterations,
+            "converged": result.converged,
+            "condition_number": result.condition_number,
+            "condition_limit": icp::DEGENERACY_CONDITION_LIMIT,
+            "degenerate_direction": result.weak_direction,
+            "transform": {
+                "rotation": result.transform.rotation,
+                "translation_mm": result.transform.translation_mm,
+            },
+        });
         let mut records = Vec::new();
         if let Err(e) = record::push(&record, &mut records) {
             return usage(e);
@@ -184,26 +198,36 @@ impl ScanRegister {
         let stdout = if self.json {
             format!("{data:#}\n")
         } else {
+            let r = result.transform.rotation;
             format!(
-                "RMS: {:.6} mm\noverlap: {:.1}%\niterations: {}\ncondition number: {:.6e}\ntransform translation (mm): {:?}\n{}",
+                "converged: {} after {} iterations\nRMS: {:.6} mm\noverlap: {:.1}% ({} matched, {} unmatched)\n\
+                 condition number: {:.3e} (limit {:.0e})\n\
+                 transform (scan -> nominal, mm):\n  [{:.9} {:.9} {:.9} | {:.6}]\n  [{:.9} {:.9} {:.9} | {:.6}]\n  [{:.9} {:.9} {:.9} | {:.6}]\n{}",
+                result.converged,
+                result.iterations,
                 result.rms_mm,
                 result.overlap_fraction * 100.,
-                result.iterations,
+                result.matched_points,
+                result.unmatched_points,
                 result.condition_number,
-                result.transform.translation_mm,
-                if let Some(v) = result.weak_direction {
-                    let reason = result.symmetric_degeneracy.map_or_else(
-                        || {
-                            format!(
-                                "condition number exceeds {:.1e}",
-                                icp::DEGENERACY_CONDITION_LIMIT
-                            )
-                        },
-                        str::to_owned,
-                    );
-                    format!("INCONCLUSIVE: weak direction eigenvector {v:?}; {reason}\n")
-                } else {
-                    "PASS: registration converged and is well conditioned\n".into()
+                icp::DEGENERACY_CONDITION_LIMIT,
+                r[0][0],
+                r[0][1],
+                r[0][2],
+                result.transform.translation_mm[0],
+                r[1][0],
+                r[1][1],
+                r[1][2],
+                result.transform.translation_mm[1],
+                r[2][0],
+                r[2][1],
+                r[2][2],
+                result.transform.translation_mm[2],
+                match result.weak_direction {
+                    Some(v) => format!(
+                        "INCONCLUSIVE: unobservable direction (rot x/y/z rad, trans x/y/z mm) {v:?}\n"
+                    ),
+                    None => "PASS: registration converged and is well conditioned\n".into(),
                 }
             )
         };
