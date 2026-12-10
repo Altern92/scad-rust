@@ -85,6 +85,23 @@ during the run is not cached). Records name the checker as `checker_version`
 reads as made by another checker.
 `SCAD_NO_CACHE=1` disables both verdict caches.
 
+Part renders are cached beside the mesh (`build/.cache/<part>.stl` holds the key and the mesh
+SHA-256). The key hashes (length-prefixed) every file of the resolved `include`/`use` closure,
+library files too, plus the OpenSCAD identity, backend and `-D` values. It is recomputed after
+OpenSCAD runs and the record is stored only if it is unchanged. Before reusing a render, validate
+checks whether a dynamic primitive (`rands` without a numeric-literal fourth argument as seed,
+`text`, `textmetrics`, `import` or `surface`) can run from the part's top-level code, its `-D`
+values or a called module/function, including parameter defaults. Uncalled library helpers do not
+disable reuse. `include` executes library top-level code; `use` imports definitions, and its
+top-level assignments (and the files it includes) are evaluated when an imported module or
+function runs, so they are checked too. Unbalanced or ambiguous source disables caching. Function
+literals passed as arguments or bound in a `let` are followed when their body is statically
+available; an unresolved call target or function value disables caching. For example, BOSL2's gear
+path reaches `vnf_vertex_array()`'s unseeded `rands()` only under `style == "random"`; a
+statically propagated `style="default"` keeps that branch unreachable, while an unknown style (a
+variable, a string with escapes) disables reuse. `SCAD_DEBUG_RENDER_CACHE=1` prints the hashed
+inputs (`RENDER_CACHE_INPUT`) and why a part is not cached (`RENDER_CACHE_WHY`).
+
 ## CLI semver policy
 
 ## Parameter variant exploration
