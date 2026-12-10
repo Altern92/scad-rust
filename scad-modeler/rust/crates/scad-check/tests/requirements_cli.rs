@@ -541,6 +541,19 @@ fn release_gate_completes_only_when_every_step_passes() {
         "{last}"
     );
     assert!(last.contains(" geometry="), "{last}");
+    // Schema 2 TBR blocks the gate and identifies the requirement; removing it restores the
+    // original (already approved) schema-1 result byte for byte.
+    let baseline_spec = fs::read_to_string(&spec).unwrap();
+    fs::write(
+        &spec,
+        r#"{"schema":2,"requirements":[{"id":"REQ-TBR","require":"future","select":{"check":"scad_lint"},"status":"tbr"}],"profiles":{"print":{"requirements":"all"}}}"#,
+    )
+    .unwrap();
+    let pending = gate(&p, &spec, "print");
+    assert_eq!(code(&pending), 2, "{}", stdout(&pending));
+    assert!(stdout(&pending).contains("REQUIREMENT REQ-TBR status=tbr"));
+    fs::write(&spec, baseline_spec).unwrap();
+    assert_eq!(gate_code(&p, &spec, "print"), 0);
     // Step 1: unknown profile.
     assert_eq!(gate_code(&p, &spec, "ghost"), 4);
     // Step 3: FAIL 3 (also over UNVERIFIED), UNVERIFIED 2 (AC-1).
