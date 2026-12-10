@@ -84,6 +84,17 @@ fn truncated_e57_is_not_success() {
         points.finalize().unwrap();
     }
     writer.finalize().unwrap();
+    assert_eq!(run(&full_path).status.code(), Some(0));
+    let scaled = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["scan-info", "--units-mm-per-unit", "25.4"])
+        .arg(&full_path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        scaled.status.code(),
+        Some(4),
+        "E57 is metres; a unit override must be refused"
+    );
     let complete = fs::read(&full_path).unwrap();
     assert!(complete.len() > 2);
     let path = scratch.file("truncated.e57");

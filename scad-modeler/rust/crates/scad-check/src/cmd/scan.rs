@@ -18,6 +18,9 @@ impl ScanInfo {
             return usage("--units-mm-per-unit must be greater than zero".into());
         }
         match scan::load(&self.file) {
+            Ok(_) if self.units_mm_per_unit != 1.0 && self.file.extension().is_some_and(|e| e.eq_ignore_ascii_case("e57")) => {
+                usage("--units-mm-per-unit does not apply to E57: E57 coordinates are metres by the standard".into())
+            }
             Ok(mut cloud) => {
                 let unit_scale = if cloud.source_format == "E57" {
                     1000.0

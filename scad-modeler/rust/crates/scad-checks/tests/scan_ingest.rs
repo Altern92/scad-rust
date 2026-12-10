@@ -132,7 +132,7 @@ fn ply_declared_vertex_count_mismatch_is_an_error() {
 fn xyz_accepts_three_or_six_columns_and_names_bad_line() {
     let scratch = Scratch::new();
     let valid = scratch.file("valid.xyz");
-    fs::write(&valid, "# points\n\n1 2 3\n4,5,6,0,0,1 # normal\n").unwrap();
+    fs::write(&valid, "# points\n\n1 2 3\n4,5,6 # comma separated\n").unwrap();
     let cloud = scan::load(&valid).unwrap();
     assert_eq!(cloud.points, vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]);
     assert_eq!(cloud.normals, None);
@@ -141,6 +141,13 @@ fn xyz_accepts_three_or_six_columns_and_names_bad_line() {
     assert_eq!(
         scan::load(&with_normals).unwrap().normals,
         Some(vec![[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])
+    );
+    let mixed = scratch.file("mixed.xyz");
+    fs::write(&mixed, "1 2 3\n4 5 6 0 0 1\n").unwrap();
+    let error = scan::load(&mixed).unwrap_err().to_string();
+    assert!(
+        error.contains("line 2") && error.contains("mixes"),
+        "{error}"
     );
     let bad = scratch.file("bad.xyz");
     fs::write(&bad, "1 2 3\nnot a point\n").unwrap();

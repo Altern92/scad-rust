@@ -1,6 +1,6 @@
 //! Point-cloud ingest for PLY, XYZ and E57 inputs.
 
-use e57::{CartesianCoordinate, E57Reader, Point as E57Point, SphericalCoordinate};
+use e57::{CartesianCoordinate, E57Reader, Point as E57Point};
 use ply_rs_bw::ply::{DefaultElement, Property};
 use std::fmt;
 use std::fs::File;
@@ -182,7 +182,12 @@ fn load_xyz(path: &Path) -> Result<PointCloud, ScanError> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let line_has_normals = columns.len() == 6;
-        has_normals = Some(has_normals.unwrap_or(true) && line_has_normals);
+        if *has_normals.get_or_insert(line_has_normals) != line_has_normals {
+            return Err(error(format!(
+                "XYZ line {} mixes 3- and 6-column rows",
+                line_index + 1
+            )));
+        }
         let point = [values[0], values[1], values[2]];
         if !point.iter().all(|v| v.is_finite()) {
             rejected_non_finite += 1;
@@ -245,26 +250,12 @@ fn load_e57(path: &Path) -> Result<PointCloud, ScanError> {
     })
 }
 
+// PointCloudReaderSimple already converts spherical records to Cartesian with the pose applied;
+// anything still not Cartesian here has no usable location.
 fn e57_position(point: E57Point) -> Option<[f64; 3]> {
     match point.cartesian {
         CartesianCoordinate::Valid { x, y, z } => Some([x, y, z]),
-        CartesianCoordinate::Direction { .. } | CartesianCoordinate::Invalid => {
-            match point.spherical {
-                SphericalCoordinate::Valid {
-                    range,
-                    azimuth,
-                    elevation,
-                } => {
-                    let cos_elevation = elevation.cos();
-                    Some([
-                        range * cos_elevation * azimuth.cos(),
-                        range * cos_elevation * azimuth.sin(),
-                        range * elevation.sin(),
-                    ])
-                }
-                SphericalCoordinate::Direction { .. } | SphericalCoordinate::Invalid => None,
-            }
-        }
+        CartesianCoordinate::Direction { .. } | CartesianCoordinate::Invalid => None,
     }
 }
 
