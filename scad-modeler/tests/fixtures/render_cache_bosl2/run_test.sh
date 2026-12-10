@@ -24,7 +24,7 @@ fi
 TIMEFORMAT='%3R'
 timed_validate() {
     local project="$1" result_json="$2" output="$3" timing="$4"
-    { time (cd "$project" && "$SCAD_CHECK_BIN" validate --all --result-json "$result_json" >"$output" 2>&1); } 2>"$timing"
+    { time (cd "$project" && SCAD_DEBUG_RENDER_CACHE=1 "$SCAD_CHECK_BIN" validate --all --result-json "$result_json" >"$output" 2>&1); } 2>"$timing"
     local rc=$?
     [ "$rc" -eq 0 ] || { out=$(cat "$output"); die "validate --all failed in $project"; }
     cat "$timing"
@@ -40,7 +40,7 @@ cache_count() {
     sed -E 's/^render: ([0-9]+) of ([0-9]+) renders reused.*/\1 \2/' <<< "$line"
 }
 
-for sample in 1; do  # one round; timings are measured in the PR, not here
+for sample in 1 2 3; do
     project="$t/sample-$sample"
     cp -R "$SOURCE" "$project"
     untimed_validate "$project" "$t/no-cache-$sample.json" "$t/no-cache-$sample.out" || { out=$(cat "$t/no-cache-$sample.out"); die "SCAD_NO_CACHE baseline failed"; }
@@ -51,7 +51,11 @@ for sample in 1; do  # one round; timings are measured in the PR, not here
     counts=$(cache_count "$t/warm-$sample.out") || { out=$(cat "$t/warm-$sample.out"); die "warm run has no render-cache summary"; }
     reused=${counts%% *}
     total=${counts##* }
-    [ "$reused" -gt 0 ] || { out=$(cat "$t/warm-$sample.out"); die "warm run reused no renders"; }
+    [ "$reused" -gt 0 ] || {
+        out=$(diff -u <(grep '^RENDER_CACHE_INPUT ' "$t/cold-$sample.out" | sort) <(grep '^RENDER_CACHE_INPUT ' "$t/warm-$sample.out" | sort) || true)
+        out+=$'\n--- warm output ---\n'; out+=$(cat "$t/warm-$sample.out")
+        die "warm run reused no renders; differing key inputs are listed above"
+    }
     grep -q 'CACHED: build/pinion.stl' "$t/warm-$sample.out" || { out=$(cat "$t/warm-$sample.out"); die "pinion render was not reused"; }
     grep -q 'CACHED: build/spur.stl' "$t/warm-$sample.out" || { out=$(cat "$t/warm-$sample.out"); die "spur render was not reused"; }
     diff -u <(jq -S '.records' "$t/no-cache-$sample.json") <(jq -S '.records' "$t/warm-$sample.json") || die "warm records differ from SCAD_NO_CACHE records"
