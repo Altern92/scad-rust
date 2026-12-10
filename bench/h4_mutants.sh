@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Reproduce one H4 mutant pass (see bench/H4_MUTANTS.md).
+# Usage: H4_OUT=<dir outside the repo> bench/h4_mutants.sh <checker file stem> [function regex]
+# --in-place: scad-checks include_str!s scad-modeler/schema, outside the workspace cargo-mutants copies,
+# so run this in a throwaway worktree. Printability lib tests are skipped for other files (~400 s per mutant).
+set -euo pipefail
+file=$1
+re=${2:-}
+out=${H4_OUT:?set H4_OUT to a directory outside the repository}
+cd "$(dirname "$0")/../scad-modeler/rust"
+args=(--in-place --profile release -f "crates/scad-checks/src/$file.rs" --output "$out")
+[ -n "$re" ] && args+=(-F "(in |replace )($re)\\b")
+skip=()
+[ "$file" != printability ] && skip=(--skip printability::)
+exec cargo mutants "${args[@]}" -- -- "${skip[@]}"

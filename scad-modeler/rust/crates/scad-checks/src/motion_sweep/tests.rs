@@ -1325,3 +1325,123 @@ fn declared_resting_contact_sliding_in_plane_falls_back_to_sampling_not_inconclu
     assert_ne!(outcome.verdict, Verdict::Pass, "{outcome:?}");
     let _ = fs::remove_dir_all(dir);
 }
+
+// H4 (bench/H4_MUTANTS.md): tests that kill FAIL->PASS mutants in evaluate and run_one.
+
+fn h4_run(parts: &[(&str, Mesh)], joints: &str) -> Outcome {
+    let dir = std::env::temp_dir().join(format!("scad-motion-h4-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&dir).unwrap();
+    let paths: Vec<PathBuf> = parts
+        .iter()
+        .map(|(name, mesh)| {
+            let path = dir.join(format!("{name}.stl"));
+            scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), mesh).unwrap();
+            path
+        })
+        .collect();
+    let joints_path = dir.join("joints.json");
+    fs::write(&joints_path, joints).unwrap();
+    let outcome = run(&joints_path, &paths, None, None);
+    let _ = fs::remove_dir_all(dir);
+    outcome
+}
+
+fn h4_pair(b: usize, required: f64, allow: Option<f64>) -> Pair {
+    Pair {
+        a: 0,
+        b,
+        allow,
+        required,
+        declared_joint_type: None,
+        declared_window: None,
+    }
+}
+
+#[test]
+fn h4_worst_pair_is_the_smallest_margin_not_the_smallest_distance() {
+    let unit = || prepared_part("m.stl", cube([0.0; 3], [1.0; 3]));
+    // a: 1.0 mm against 2.0 required (margin -1.0); b: 1.5 mm against 0 (margin +1.5).
+    let parts = vec![
+        unit(),
+        prepared_part("a.stl", cube([2.0, 0.0, 0.0], [3.0, 1.0, 1.0])),
+        prepared_part("b.stl", cube([-2.5, 0.0, 0.0], [-1.5, 1.0, 1.0])),
+    ];
+    let (worst, wp, clashes, _) = evaluate(
+        &parts,
+        &[h4_pair(1, 2.0, None), h4_pair(2, 0.0, None)],
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!((wp, clashes.len()), (Some(0), 0), "worst {worst}");
+    assert!((worst - 1.0).abs() < 1e-9, "worst {worst}");
+
+    // An allowed contact still owes its clearance: 0.05 mm inside the allowance with 0.5 mm required
+    // (margin -0.5) outranks a clear pair 0.2 mm away (margin +0.2).
+    let parts = vec![
+        unit(),
+        prepared_part("t.stl", cube([0.95, 0.0, 0.0], [1.95, 1.0, 1.0])),
+        prepared_part("n.stl", cube([-1.2, 0.0, 0.0], [-0.2, 1.0, 1.0])),
+    ];
+    let (worst, wp, clashes, _) = evaluate(
+        &parts,
+        &[h4_pair(1, 0.5, Some(0.1)), h4_pair(2, 0.0, None)],
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!((wp, clashes.len()), (Some(0), 0), "worst {worst}");
+    assert_eq!(worst, 0.0);
+}
+
+const H4_SLIDE: &str = r#"{"static":["s"],"motion":[{"id":"slide","range_deg":[0,RANGE_HI],"step_deg":STEP,"stops":{"ends":["END"],"within_deg":WITHIN},"drivers":[{"part":"m","type":"prismatic","axis":[1,0,0]}]}]}"#;
+
+fn h4_slide(stopper: Mesh, hi: &str, step: &str, end: &str, within: &str) -> Outcome {
+    let joints = H4_SLIDE
+        .replace("RANGE_HI", hi)
+        .replace("STEP", step)
+        .replace("END", end)
+        .replace("WITHIN", within);
+    h4_run(&[("m", cube([0.0; 3], [1.0; 3])), ("s", stopper)], &joints)
+}
+
+#[test]
+fn h4_a_stop_must_be_met_past_the_declared_end_not_the_other_one() {
+    // Past the low end only: the declared high end has nothing to stop it.
+    let low = || cube([-2.5, 0.0, 0.0], [-1.5, 1.0, 1.0]);
+    let outcome = h4_slide(low(), "10", "1", "high", "3");
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(text.contains("nothing stops 'slide'"), "{text}");
+    // A stopper 1.5 mm past the high end is met within 3 mm.
+    let high = cube([12.5, 0.0, 0.0], [13.5, 1.0, 1.0]);
+    let outcome = h4_slide(high, "10", "1", "high", "3");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    let outcome = h4_slide(low(), "10", "1", "low", "3");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+}
+
+#[test]
+fn h4_the_low_stop_is_probed_below_the_range_not_inside_it() {
+    // 0.03 mm short of the moving part at the high end of the range: clear, but within the 0.05 mm
+    // "meets" distance, so a probe that walks into the range instead of past the low end finds it.
+    let near_high = cube([3.03, 0.0, 0.0], [4.0, 1.0, 1.0]);
+    let outcome = h4_slide(near_high, "2", "0.5", "low", "2");
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(text.contains("nothing stops 'slide'"), "{text}");
+}
+
+#[test]
+fn h4_a_range_that_does_not_start_at_zero_is_swept_end_to_end() {
+    // The contact sits at t = 2.13 in [-4, 4]; samples that never leave t = lo miss it.
+    let outcome = h4_run(
+        &[
+            (
+                "moving",
+                cube([-2.131, -0.001, -0.001], [-2.129, 0.001, 0.001]),
+            ),
+            ("fixed", cube([-0.001; 3], [0.001; 3])),
+        ],
+        r#"{"static":["fixed"],"motion":[{"id":"linear","range_deg":[-4,4],"step_deg":4,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0]}]}]}"#,
+    );
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+}
