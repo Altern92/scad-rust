@@ -15,6 +15,13 @@ and `bbox_mm` as two XYZ corners in millimetres. Locations are generated only wh
 has the relevant mesh region (currently collision overlap and overhang facets).
 # Validation cycle — full reference
 
+## Least-squares fits
+
+The metrology least-squares practice sets are checked against the NIST Algorithm Testing System reference pairs
+([NIST L2 Reference Pairs](https://www.nist.gov/document/nist-l2-reference-pairszip)). The suite covers 2D and 3D
+lines and circles, planes, spheres, cylinders, and cones. Reference comparisons normalize direction sign; these
+regression values validate algorithm behavior and do not establish measurement uncertainty.
+
 ## Pre-render complexity budget
 
 `scad-check validate` checks `budget.json` before starting its full geometry render. OpenSCAD exports each selected part's evaluated CSG tree to a temporary `.csg` file; the gate counts boolean operations and maximum CSG nesting from that output. It also checks loaded STL triangle counts, part count, motion sample declarations, and JSON nesting depth where those inputs are available. An exceeded limit or unavailable CSG export is `INCONCLUSIVE` and prevents rendering; malformed `budget.json` is a usage error under the existing validate exit map.
