@@ -1,6 +1,11 @@
 use crate::output::CliOutput;
+use scad_checks::metrology::icp::{self, IcpOptions};
 use scad_checks::metrology::scan;
+use scad_core::record::{
+    self, DerivedFrom, EvidenceClass, Geometry, Judged, Measured, Record, Sense,
+};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 #[derive(Debug, clap::Args)]
@@ -97,5 +102,126 @@ fn usage(message: String) -> CliOutput {
         stderr: format!("{message}\n"),
         exit_code: 4,
         ..Default::default()
+    }
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct ScanRegister {
+    #[arg(long)]
+    scan: PathBuf,
+    #[arg(long)]
+    nominal: PathBuf,
+    #[arg(long, default_value_t = 2.0, value_parser = super::positive_arg)]
+    max_match_mm: f64,
+    #[arg(long, default_value_t = 0.8, value_parser = super::finite_arg)]
+    overlap_fraction: f64,
+    #[arg(long)]
+    json: bool,
+}
+
+impl ScanRegister {
+    pub(crate) fn run(self) -> CliOutput {
+        let run = || -> Result<(icp::IcpResult, String), String> {
+            let cloud = scan::load(&self.scan).map_err(|e| e.to_string())?;
+            let mesh =
+                scad_mesh::load(&self.nominal).map_err(|e| format!("invalid nominal STL: {e}"))?;
+            let bytes = std::fs::read(&self.nominal)
+                .map_err(|e| format!("cannot read nominal STL: {e}"))?;
+            let hash = format!("{:x}", Sha256::digest(&bytes));
+            let result = icp::register(
+                &cloud,
+                &mesh,
+                &IcpOptions {
+                    max_match_mm: self.max_match_mm,
+                    overlap_fraction: self.overlap_fraction,
+                    ..Default::default()
+                },
+            )?;
+            Ok((result, hash))
+        };
+        let (result, hash) = match run() {
+            Ok(v) => v,
+            Err(e) => return usage(format!("scan-register: {e}")),
+        };
+        let verdict = if result.weak_direction.is_some() {
+            Judged::Inconclusive
+        } else {
+            Judged::Pass
+        };
+        let mut record = Record::new(
+            "metrology.icp",
+            "point-to-plane ICP registration",
+            env!("CARGO_PKG_VERSION"),
+            verdict,
+            EvidenceClass::Measured,
+        );
+        record.measured = Some(Measured {
+            value: result.rms_mm,
+            unit: "mm RMS".into(),
+            uncertainty: None,
+            limit: self.max_match_mm,
+            sense: Sense::AtMost,
+        });
+        record.derived_from = DerivedFrom {
+            geometry: vec![Geometry {
+                path: self.nominal.display().to_string(),
+                sha256: Some(hash),
+                repaired: false,
+            }],
+            solver: Some("point-to-plane ICP; faer SVD".into()),
+            ..Default::default()
+        };
+        record.assumptions.push(format!(
+            "trimmed overlap fraction: {}",
+            self.overlap_fraction
+        ));
+        record.resolve = serde_json::json!({"rms_mm":result.rms_mm,"overlap_fraction":result.overlap_fraction,"matched_points":result.matched_points,"unmatched_points":result.unmatched_points,"iterations":result.iterations,"converged":result.converged,"condition_number":result.condition_number,"degenerate_direction":result.weak_direction,"symmetric_degeneracy":result.symmetric_degeneracy,"transform":{"rotation":result.transform.rotation,"translation_mm":result.transform.translation_mm}});
+        let mut records = Vec::new();
+        if let Err(e) = record::push(&record, &mut records) {
+            return usage(e);
+        }
+        let data = record.resolve.clone();
+        let stdout = if self.json {
+            format!("{data:#}\n")
+        } else {
+            format!(
+                "RMS: {:.6} mm\noverlap: {:.1}%\niterations: {}\ncondition number: {:.6e}\ntransform translation (mm): {:?}\n{}",
+                result.rms_mm,
+                result.overlap_fraction * 100.,
+                result.iterations,
+                result.condition_number,
+                result.transform.translation_mm,
+                if let Some(v) = result.weak_direction {
+                    let reason = result.symmetric_degeneracy.map_or_else(
+                        || {
+                            format!(
+                                "condition number exceeds {:.1e}",
+                                icp::DEGENERACY_CONDITION_LIMIT
+                            )
+                        },
+                        str::to_owned,
+                    );
+                    format!("INCONCLUSIVE: weak direction eigenvector {v:?}; {reason}\n")
+                } else {
+                    "PASS: registration converged and is well conditioned\n".into()
+                }
+            )
+        };
+        CliOutput {
+            stdout,
+            exit_code: if result.weak_direction.is_some() {
+                5
+            } else {
+                0
+            },
+            verdict: Some(if result.weak_direction.is_some() {
+                "INCONCLUSIVE"
+            } else {
+                "PASS"
+            }),
+            records,
+            data: Some(data),
+            ..Default::default()
+        }
     }
 }

@@ -1050,3 +1050,22 @@ each scan's pose and converts spherical coordinates to Cartesian when needed. No
 rejected and counted separately from E57 records marked invalid (or containing direction-only coordinates). Scan
 ingest does not create verdict records. XYZ normals are returned only when all finite points have a normal. Registration
 and deviation mapping are planned for v1.9.
+
+## Point-to-plane scan registration (v1.9 item 7)
+
+`scad-check scan-register --scan <file> --nominal <stl> [--max-match-mm d] [--json]` aligns an XYZ, PLY or E57
+scan (coordinates in mm) to the nominal STL. Each iteration projects scan points to the nominal surface with the
+Parry mesh query, associates the closest triangle normal, trims residuals to the configured overlap fraction
+(default 0.8), and solves the linearized six degree of freedom point-to-plane least-squares system with faer.
+The default initial pose is identity; the library API also accepts an initial rigid transform or searches the 24
+proper axis-aligned rotations with centroid alignment.
+
+The report includes RMS, matched overlap, iterations, the scan-to-nominal rigid transform, and the condition number
+of the final 6x6 normal matrix. A condition number above 1e10 is flagged INCONCLUSIVE with the corresponding weak
+eigenvector. Spherical and axially symmetric scans are also flagged for their unobservable rotation even when STL
+faceting makes the computed matrix appear numerically well-conditioned; the record names this symmetry explicitly.
+Unmatched points
+outside `--max-match-mm` do not participate in the solve. The Validation Record stores the measured RMS and the
+nominal STL SHA-256; a missing geometry hash cannot be serialized as PASS. The condition threshold is diagnostic,
+not a metrology acceptance tolerance. The six eigenvector components are ordered rotation X/Y/Z followed by
+translation X/Y/Z; rotations are radians and translations are millimetres.
