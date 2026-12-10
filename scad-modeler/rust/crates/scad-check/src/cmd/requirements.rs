@@ -64,7 +64,13 @@ impl Approval {
         } = self;
         let file = file.unwrap_or_else(|| project_dir.join(requirements::DEFAULT_FILE));
         CliOutput::from_outcome(
-            requirements::approval(&action, &project_dir, &file, quote.as_deref()),
+            requirements::approval(
+                &action,
+                &project_dir,
+                &file,
+                &std::env::var("SCAD_REQUIREMENTS_PROFILE").unwrap_or_else(|_| "all".into()),
+                quote.as_deref(),
+            ),
             requirements::EXIT_MAP,
         )
     }

@@ -799,8 +799,10 @@ no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, 
   measured `swept_deg`; requirement coverage passes only when that interval covers the declared range
   and the sweep record passes without collision. A short sweep or collision fails with the motion ID
   and reached versus required range. A missing motion, range, or measured interval stays UNVERIFIED.
-- A parameter-effect requirement selects `check: "sensitivity"`, the exact sensitivity record ID,
-  and `effect: {"quantity":"x","direction":"increase"}` (quantities: `x`, `y`, `z`, `volume`,
+- A parameter-effect requirement selects `check: "sensitivity"` and
+  `effect: {"quantity":"x","direction":"increase","parameter":"width","part":"body"}`. The
+  named part and parameter must resolve to exactly one MEASURED PASS record; the delta and uncertainty
+  are read from that same record (quantities: `x`, `y`, `z`, `volume`,
   `area`, `diagonal`; direction: `increase` or `decrease`). Each successful x1.5 re-render records
   `resolve.measured.quantities.<quantity>.before`, `.after`, `.change`, and `.uncertainty` with
   evidence class MEASURED. Uncertainty is the existing mesh comparison tolerance (`1e-6 *
@@ -810,19 +812,29 @@ no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, 
   measurement evidence and cannot satisfy this requirement.
 - `scad-check coverage [file]` reads the records in the **signed** `--all` receipt (`records`). A receipt
   that is unsigned, edited, from a single-part run or another checker version, or older than any
-  source, declaration or rendered STL is `COVERAGE_MATRIX: NOT CHECKED`, exit 2. Per requirement:
+  project SCAD/include/import/surface/library source, JSON or Markdown declaration, `limits.lock`,
+  `libs.lock`, or rendered STL is `COVERAGE_MATRIX: NOT CHECKED`, exit 2. A receipt created with
+  user-supplied `--define` values is also rejected. Validation keeps a status record for every
+  `CHECK_RESULT` line even when a check emitted its own records, so the row takes the worse verdict.
+  Subcheck records (for example `volume_formula`) count under their parent check. Per requirement:
   any FAIL record → FAIL; else any INCONCLUSIVE → INCONCLUSIVE; else no PASS record (none, or only
   NOT_APPLICABLE / ADVISORY) → UNVERIFIED. Exit: FAIL 3, else INCONCLUSIVE 5, else UNVERIFIED 2, else 0
-  with `STATUS: PROPOSED_COMPLETE`. Evidence is the weakest class of the PASS and ADVISORY records.
+  with `STATUS: PROPOSED_COMPLETE`. Check-wide per-part requirements need PASS evidence for every part;
+  `select.part` scopes the row to one part and the report shows `k of n subjects`. ADVISORY is not PASS.
+  A measured PASS whose uncertainty interval crosses its limit is treated as INCONCLUSIVE. Evidence is
+  the weakest class of the PASS and ADVISORY records.
 - `scad-check test [file]` runs `validate --all` and then `coverage`; a validate that cannot run is NOT CHECKED.
-- `scad-check approval status|approve [file] --quote "<the user's words>"` (P76) writes `requirements.lock`:
-  the test file's sha256, the geometry sha256 (sorted path/digest of the receipt's rendered STLs) and the
-  checker version. `status` prints `SPEC_CHECKSUM`, `GEOMETRY`, `CHECKER` and `HUMAN_APPROVAL` apart; a
+- `scad-check approval status|approve [file] --quote "<the user's words>"` (P76) writes `requirements.lock`;
+  set `SCAD_REQUIREMENTS_PROFILE=<name>` for a profile-specific approval (default `all`):
+  the test file's sha256, geometry sha256, source/declaration digest, profile name and checker version.
+  Approval requires a quote of at least eight characters and refuses coverage containing FAIL.
+  `status` prints the quote and approval date with `SPEC_CHECKSUM`, `GEOMETRY`, `INPUTS`, `CHECKER` and `HUMAN_APPROVAL`; a
   changed or unverifiable item makes the approval `VOID`, and a matching checksum without a quote is
   `WAITING`. Only `APPROVED` exits 0. The stop hook checks this lock's quote like `acceptance.lock`.
 - `scad-check release-gate [file] --profile <name>` is **fail-closed**, first failing step wins:
   unknown profile 4; no current signed receipt 2; FAIL 3 / INCONCLUSIVE 5 / UNVERIFIED 2; evidence
-  below the profile's or the requirement's `min_evidence` 2; approval not `APPROVED` 2. Only then
+  below the profile's or the requirement's `min_evidence` 2; failed or inconclusive `limits`, `env`,
+  `declarations` or `receipt` checks; approval not `APPROVED` for the same profile 2. Only then
   `RELEASE_STATUS: COMPLETE profile=… spec=… geometry=…`, exit 0. Evidence classes are ranked
   PROVEN > BOUNDED > MEASURED > SIMULATED > SAMPLED > ESTIMATED > HEURISTIC > UNKNOWN; SIMULATED, SAMPLED
   and MEASURED are not truly comparable, so a minimum is a rank, not a kind. Most checks still emit
@@ -844,8 +856,7 @@ the checker, so an agent can re-sign an edited receipt. HMAC receipts catch acci
 not a dishonest agent; they are not independent proof. Independent proof needs the validator to run
 sandboxed under rights the agent does not have (planned for v1.2).
 
-Deferred: exceptions that waive a FAIL, per-feature selection, motion range and parameter-effect
-direction as selections, per-row relations/motion records.
+Deferred: exceptions that waive a FAIL, per-feature selection, and per-row relations/motion records.
 
 ---
 

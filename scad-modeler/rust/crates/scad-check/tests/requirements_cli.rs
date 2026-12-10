@@ -275,6 +275,94 @@ fn coverage_is_not_checked_without_a_current_signed_receipt() {
     not_checked("changed source");
 }
 
+#[test]
+fn define_receipt_cannot_support_coverage_or_release() {
+    let p = Project::new();
+    let spec = p.spec(&tests_file(
+        &[LINT],
+        ",\"profiles\":{\"print\":{\"requirements\":\"all\"}}",
+    ));
+    let validation = p.run(&["validate", "--all", "--define", "width=42"]);
+    assert!(p.receipt_path().is_file(), "{}", stdout(&validation));
+    assert_eq!(p.run(&["coverage", &spec]).status.code(), Some(2));
+    assert!(stdout(&p.run(&["coverage", &spec])).contains("user supplied OpenSCAD defines"));
+    let gate = p.run(&["release-gate", &spec, "--profile", "print"]);
+    assert_ne!(code(&gate), 0);
+    assert!(!says_complete(&gate));
+}
+
+#[test]
+fn line_check_failure_beats_a_passing_subcheck_record() {
+    let p = Project::new();
+    p.validate();
+    let spec = p.spec(&tests_file(
+        &[r#"{"id":"DIM","require":"measured dimensions","select":{"check":"dimensions"}}"#],
+        "",
+    ));
+    p.resign(|receipt| {
+        receipt["checks"]["dimensions"]["status"] = "FAIL".into();
+        let records = receipt["records"].as_array_mut().unwrap();
+        records.retain(|record| {
+            record["check"] != "dimensions" || record["id"] == "validate dimensions"
+        });
+        let line = records
+            .iter_mut()
+            .find(|record| record["id"] == "validate dimensions")
+            .unwrap();
+        line["verdict"] = "FAIL".into();
+        records.push(serde_json::json!({"id":"parts/board.scad volume formula",
+            "check":"volume_formula","verdict":"PASS","evidence_class":"MEASURED"}));
+    });
+    let out = p.run(&["coverage", &spec]);
+    assert_eq!(code(&out), 3, "{}", stdout(&out));
+    assert!(stdout(&out).contains("REQUIREMENT DIM FAIL"));
+}
+
+#[test]
+fn check_wide_coverage_requires_every_part_to_pass() {
+    let p = Project::new();
+    p.validate();
+    let spec = p.spec(&tests_file(
+        &[r#"{"id":"DIM","require":"all dimensions","select":{"check":"dimensions"}}"#],
+        "",
+    ));
+    p.resign(|receipt| {
+        receipt["checks"]["dimensions"]["status"] = "PASS".into();
+        let records = receipt["records"].as_array_mut().unwrap();
+        records.retain(|record| record["check"] != "dimensions");
+        records.push(serde_json::json!({"id":"parts/board.scad dimensions",
+            "check":"dimensions","verdict":"PASS","evidence_class":"MEASURED"}));
+    });
+    let out = p.run(&["coverage", &spec]);
+    assert_eq!(code(&out), 2, "{}", stdout(&out));
+    assert!(stdout(&out).contains("REQUIREMENT DIM UNVERIFIED"));
+    assert!(stdout(&out).contains("1 of 2 subjects"));
+}
+
+#[test]
+fn sensitivity_effect_requires_parameter_and_part_selectors() {
+    let p = Project::new();
+    let spec = p.spec(&tests_file(
+        &[r#"{"id":"EFFECT","require":"width changes x","select":{"check":"sensitivity","effect":{"quantity":"x","direction":"increase","part":"board"}}}"#],
+        "",
+    ));
+    let out = p.run(&["coverage", &spec]);
+    assert_eq!(code(&out), 4, "{}", stdout(&out));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("parameter"));
+}
+
+#[test]
+fn nested_markdown_declaration_changes_invalidate_coverage_receipt() {
+    let p = Project::new();
+    p.validate();
+    let spec = p.spec(&tests_file(&[LINT], ""));
+    fs::create_dir_all(p.dir.join("docs/nested")).unwrap();
+    fs::write(p.dir.join("docs/nested/plan.md"), "updated design input\n").unwrap();
+    let out = p.run(&["coverage", &spec]);
+    assert_eq!(code(&out), 2, "{}", stdout(&out));
+    assert!(stdout(&out).contains("NOT CHECKED"));
+}
+
 // The default file name, --result-json rows, and usage errors (exit 4) for a bad file.
 #[test]
 fn coverage_default_file_result_json_and_usage_errors() {
@@ -394,15 +482,30 @@ fn status_lines(out: &Output) -> Vec<String> {
 
 fn approval_status(p: &Project, spec: &str) -> (i32, Vec<String>) {
     let out = p.run(&["approval", "status", spec]);
-    (code(&out), status_lines(&out))
+    let lines = status_lines(&out)
+        .into_iter()
+        .filter(|line| {
+            [
+                "SPEC_CHECKSUM ",
+                "GEOMETRY ",
+                "INPUTS ",
+                "CHECKER ",
+                "HUMAN_APPROVAL ",
+            ]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+        })
+        .collect();
+    (code(&out), lines)
 }
 
-fn expect(states: [&str; 4]) -> Vec<String> {
+fn expect(states: [&str; 5]) -> Vec<String> {
     vec![
         format!("SPEC_CHECKSUM {}", states[0]),
         format!("GEOMETRY {}", states[1]),
-        format!("CHECKER {}", states[2]),
-        format!("HUMAN_APPROVAL {}", states[3]),
+        format!("INPUTS {}", states[2]),
+        format!("CHECKER {}", states[3]),
+        format!("HUMAN_APPROVAL {}", states[4]),
     ]
 }
 
@@ -420,10 +523,16 @@ fn approval_is_voided_by_a_changed_spec_geometry_or_checker() {
         approval_status(&p, &spec),
         (
             2,
-            expect(["UNRECORDED", "UNRECORDED", "UNRECORDED", "WAITING"])
+            expect([
+                "UNRECORDED",
+                "UNRECORDED",
+                "UNRECORDED",
+                "UNRECORDED",
+                "WAITING"
+            ])
         )
     );
-    for quote in [None, Some("   ")] {
+    for quote in [None, Some("   "), Some("short")] {
         let mut args = vec!["approval", "approve", spec.as_str()];
         args.extend(quote.map(|q| ["--quote", q]).into_iter().flatten());
         assert_eq!(code(&p.run(&args)), 4);
@@ -431,14 +540,22 @@ fn approval_is_voided_by_a_changed_spec_geometry_or_checker() {
     assert!(!p.dir.join("requirements.lock").exists());
     let ok = p.run(&["approval", "approve", &spec, "--quote", "taip, tinka"]);
     assert_eq!(code(&ok), 0, "{}", stdout(&ok));
-    let approved = (0, expect(["MATCH", "MATCH", "MATCH", "APPROVED"]));
+    let approved = (0, expect(["MATCH", "MATCH", "MATCH", "MATCH", "APPROVED"]));
     assert_eq!(approval_status(&p, &spec), approved);
+    let other_profile = p
+        .binary()
+        .env("SCAD_REQUIREMENTS_PROFILE", "print")
+        .args(["approval", "status", &spec])
+        .output()
+        .unwrap();
+    assert_eq!(code(&other_profile), 2);
+    assert!(stdout(&other_profile).contains("APPROVAL_PROFILE CHANGED"));
 
     // Spec changed.
     p.spec(&format!("{body}\n"));
     assert_eq!(
         approval_status(&p, &spec),
-        (2, expect(["CHANGED", "MATCH", "MATCH", "VOID"]))
+        (2, expect(["CHANGED", "MATCH", "MATCH", "MATCH", "VOID"]))
     );
     p.spec(&body);
     assert_eq!(approval_status(&p, &spec), approved);
@@ -453,13 +570,16 @@ fn approval_is_voided_by_a_changed_spec_geometry_or_checker() {
     p.resign(|r| r["rendered_stls"]["build/lid.stl"] = digest.into());
     assert_eq!(
         approval_status(&p, &spec),
-        (2, expect(["MATCH", "CHANGED", "MATCH", "VOID"]))
+        (2, expect(["MATCH", "CHANGED", "MATCH", "MATCH", "VOID"]))
     );
     // Changed on disk but not re-validated: geometry unverified, still void.
     fs::write(&stl, &original).unwrap();
     assert_eq!(
         approval_status(&p, &spec),
-        (2, expect(["MATCH", "UNVERIFIED", "MATCH", "VOID"]))
+        (
+            2,
+            expect(["MATCH", "UNVERIFIED", "UNVERIFIED", "MATCH", "VOID"])
+        )
     );
     p.validate();
     assert_eq!(approval_status(&p, &spec), approved);
@@ -472,7 +592,7 @@ fn approval_is_voided_by_a_changed_spec_geometry_or_checker() {
     fs::write(&lock_path, lock.to_string()).unwrap();
     assert_eq!(
         approval_status(&p, &spec),
-        (2, expect(["MATCH", "MATCH", "CHANGED", "VOID"]))
+        (2, expect(["MATCH", "MATCH", "MATCH", "CHANGED", "VOID"]))
     );
     // Every checksum matches but nobody approved: waiting, not approved.
     let mut lock: Value = serde_json::from_slice(&lock_bytes).unwrap();
@@ -480,14 +600,20 @@ fn approval_is_voided_by_a_changed_spec_geometry_or_checker() {
     fs::write(&lock_path, lock.to_string()).unwrap();
     assert_eq!(
         approval_status(&p, &spec),
-        (2, expect(["MATCH", "MATCH", "MATCH", "WAITING"]))
+        (2, expect(["MATCH", "MATCH", "MATCH", "MATCH", "WAITING"]))
     );
     fs::write(&lock_path, "not json").unwrap();
     assert_eq!(
         approval_status(&p, &spec),
         (
             2,
-            expect(["UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "VOID"])
+            expect([
+                "UNVERIFIED",
+                "UNVERIFIED",
+                "UNVERIFIED",
+                "UNVERIFIED",
+                "VOID"
+            ])
         )
     );
 }
@@ -527,22 +653,36 @@ fn release_gate_completes_only_when_every_step_passes() {
     // Step 2: no receipt.
     assert_eq!(gate_code(&p, &spec, "print"), 2);
     p.validate();
-    // Step 5 (AC-5): everything passes but nobody approved.
+    // A profile cannot hide a failing global check outside its requirement rows.
+    p.resign(|receipt| receipt["checks"]["declarations"]["status"] = "FAIL".into());
+    let out = gate(&p, &spec, "print");
+    assert_eq!(code(&out), 3, "{}", stdout(&out));
+    assert!(stdout(&out).contains("CHECK_RESULT declarations=FAIL"));
+    assert!(stdout(&out).contains("RELEASE_STATUS: BLOCKED"));
+    // With every global check passing, approval and the profile rows control completion.
+    p.resign(|receipt| {
+        for check in ["limits", "env", "declarations", "receipt"] {
+            receipt["checks"][check]["status"] = "PASS".into();
+        }
+        for record in receipt["records"].as_array_mut().unwrap() {
+            record["verdict"] = "PASS".into();
+        }
+    });
     assert_eq!(gate_code(&p, &spec, "print"), 2);
     assert!(stdout(&gate(&p, &spec, "print")).contains("HUMAN_APPROVAL WAITING"));
-    let ok = p.run(&["approval", "approve", &spec, "--quote", "taip, tinka"]);
-    assert_eq!(code(&ok), 0);
-    // The PASS path.
-    let out = gate(&p, &spec, "print");
-    assert_eq!(code(&out), 0, "{}", stdout(&out));
-    let last = stdout(&out).lines().last().unwrap_or_default().to_owned();
-    assert!(
-        last.starts_with("RELEASE_STATUS: COMPLETE profile=print spec="),
-        "{last}"
-    );
-    assert!(last.contains(" geometry="), "{last}");
-    // Schema 2 TBR blocks the gate and identifies the requirement; removing it restores the
-    // original (already approved) schema-1 result byte for byte.
+    let ok = p
+        .binary()
+        .env("SCAD_REQUIREMENTS_PROFILE", "print")
+        .args(["approval", "approve", &spec, "--quote", "taip, tinka"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&ok), 0, "{}", stdout(&ok));
+    let complete = gate(&p, &spec, "print");
+    assert_eq!(code(&complete), 0, "{}", stdout(&complete));
+    assert!(stdout(&complete).contains("RELEASE_STATUS: COMPLETE profile=print"));
+    assert!(stdout(&complete).contains("APPROVAL_QUOTE \"taip, tinka\""));
+    assert!(stdout(&complete).contains("APPROVAL_DATE "));
+    // Schema 2 TBR blocks the gate, even with current approval.
     let baseline_spec = fs::read_to_string(&spec).unwrap();
     fs::write(
         &spec,
@@ -554,44 +694,64 @@ fn release_gate_completes_only_when_every_step_passes() {
     assert!(stdout(&pending).contains("REQUIREMENT REQ-TBR status=tbr"));
     fs::write(&spec, baseline_spec).unwrap();
     assert_eq!(gate_code(&p, &spec, "print"), 0);
-    // Step 1: unknown profile.
-    assert_eq!(gate_code(&p, &spec, "ghost"), 4);
-    // Step 3: FAIL 3 (also over UNVERIFIED), UNVERIFIED 2 (AC-1).
+
+    // FAIL outranks missing data and INCONCLUSIVE remains distinct.
+    p.set_record("joints", "FAIL", "UNKNOWN");
     assert_eq!(gate_code(&p, &spec, "joints"), 3);
     assert_eq!(gate_code(&p, &spec, "everything"), 3);
+    p.set_record("joints", "PASS", "UNKNOWN");
+    p.set_record("strength", "NOT_APPLICABLE", "UNKNOWN");
     assert_eq!(gate_code(&p, &spec, "strength"), 2);
     assert!(stdout(&gate(&p, &spec, "strength")).contains("REQUIREMENT REQ-002 UNVERIFIED"));
-    // Step 4: evidence below the profile minimum or the requirement's own minimum.
     assert_eq!(gate_code(&p, &spec, "measured"), 2);
     assert!(
         stdout(&gate(&p, &spec, "measured")).contains("EVIDENCE REQ-001 UNKNOWN below MEASURED")
     );
     assert_eq!(gate_code(&p, &spec, "strict"), 2);
     p.set_record("render", "PASS", "PROVEN");
-    assert_eq!(
-        gate_code(&p, &spec, "strict"),
-        0,
-        "strong enough evidence passes"
-    );
-    // Step 3 (AC-3): a required INCONCLUSIVE record is 5, never COMPLETE.
+    let strict_approval = p
+        .binary()
+        .env("SCAD_REQUIREMENTS_PROFILE", "strict")
+        .args([
+            "approval",
+            "approve",
+            &spec,
+            "--quote",
+            "strict is approved",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(code(&strict_approval), 0, "{}", stdout(&strict_approval));
+    assert_eq!(gate_code(&p, &spec, "strict"), 0);
     p.set_record("scad_lint", "INCONCLUSIVE", "UNKNOWN");
     assert_eq!(gate_code(&p, &spec, "print"), 5);
     p.set_record("scad_lint", "PASS", "UNKNOWN");
+    let print_approval = p
+        .binary()
+        .env("SCAD_REQUIREMENTS_PROFILE", "print")
+        .args(["approval", "approve", &spec, "--quote", "print is approved"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&print_approval), 0, "{}", stdout(&print_approval));
     assert_eq!(gate_code(&p, &spec, "print"), 0);
-    // Step 2 (AC-8): receipt edited after signing.
-    let receipt = fs::read(p.receipt_path()).unwrap();
-    let mut edited: Value = serde_json::from_slice(&receipt).unwrap();
+    let receipt_bytes = fs::read(p.receipt_path()).unwrap();
+    let mut edited: Value = serde_json::from_slice(&receipt_bytes).unwrap();
     edited["when"] = "later".into();
     fs::write(p.receipt_path(), edited.to_string()).unwrap();
     assert_eq!(gate_code(&p, &spec, "print"), 2);
-    fs::write(p.receipt_path(), &receipt).unwrap();
+    fs::write(p.receipt_path(), receipt_bytes).unwrap();
     assert_eq!(gate_code(&p, &spec, "print"), 0);
-    // Step 5 (AC-2): the approved spec changed, so approval is void.
     fs::write(&spec, format!("{} ", fs::read_to_string(&spec).unwrap())).unwrap();
-    let out = gate(&p, &spec, "print");
-    assert_eq!(code(&out), 2, "{}", stdout(&out));
-    assert!(stdout(&out).contains("HUMAN_APPROVAL VOID"));
-    assert!(!says_complete(&out));
+    let changed = gate(&p, &spec, "print");
+    assert_eq!(code(&changed), 2, "{}", stdout(&changed));
+    assert!(stdout(&changed).contains("HUMAN_APPROVAL VOID"));
+    assert!(!says_complete(&changed));
+    p.resign(|receipt| receipt["checks"]["env"]["status"] = "FAIL".into());
+    let env_failure = gate(&p, &spec, "print");
+    assert_eq!(code(&env_failure), 3, "{}", stdout(&env_failure));
+    assert!(stdout(&env_failure).contains("CHECK_RESULT env=FAIL"));
+    // Unknown profiles are usage errors before receipt checks run.
+    assert_eq!(gate_code(&p, &spec, "ghost"), 4);
 }
 
 // AC-7: the test file cannot set or loosen limits: a limit-like key is a usage error and

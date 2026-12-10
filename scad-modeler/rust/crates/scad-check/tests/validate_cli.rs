@@ -508,18 +508,19 @@ fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
     groups.dedup();
     let checks: Vec<&str> = lines.iter().map(|(check, _)| *check).collect();
     assert_eq!(groups, checks, "{doc:#}");
-    for record in records {
-        let (check, status) = lines
+    for (check, status) in &lines {
+        let record = records
             .iter()
-            .find(|(check, _)| record["check"] == *check)
-            .unwrap();
-        assert_eq!(record["check"], *check, "{record:#}");
+            .find(|record| record["id"] == format!("validate {check}"))
+            .unwrap_or_else(|| panic!("missing CHECK_RESULT record for {check}: {doc:#}"));
         let want = if *status == "SKIP" {
             "NOT_APPLICABLE"
         } else {
             status
         };
         assert_eq!(record["verdict"], want, "{record:#}");
+    }
+    for record in records {
         assert_eq!(
             record["environment"]["openscad"],
             "OpenSCAD version records-test"
@@ -538,7 +539,7 @@ fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
     assert_eq!(geometry["path"], "build/rec_part.stl", "{doc:#}");
     let dimensions: Vec<_> = records
         .iter()
-        .filter(|r| r["check"] == "dimensions")
+        .filter(|r| r["check"] == "dimensions" && r["id"] != "validate dimensions")
         .collect();
     assert_eq!(dimensions.len(), 3, "{doc:#}");
     for r in dimensions {
@@ -866,7 +867,10 @@ fn example_gear_reduction_validates_in_a_path_with_spaces() {
     }
     let receipt = project.read_receipt();
     let source_hashes = receipt["sources"].as_object().unwrap();
-    assert_eq!(source_hashes.len(), sources.len());
+    assert!(
+        source_hashes.len() >= sources.len(),
+        "receipt must include the rendered project sources and any resolved library files: {source_hashes:?}"
+    );
     for path in sources {
         assert_eq!(source_hashes[path].as_str().unwrap().len(), 64);
     }
