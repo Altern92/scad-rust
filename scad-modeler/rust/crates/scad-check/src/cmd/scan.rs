@@ -1,4 +1,5 @@
 use crate::output::CliOutput;
+use scad_checks::metrology::deviation;
 use scad_checks::metrology::icp::{self, IcpOptions};
 use scad_checks::metrology::scan;
 use scad_core::record::{
@@ -117,6 +118,141 @@ pub(crate) struct ScanRegister {
     overlap_fraction: f64,
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct ScanDeviation {
+    #[arg(long)]
+    nominal: PathBuf,
+    #[arg(long)]
+    scan: PathBuf,
+    #[arg(long)]
+    transform: Option<PathBuf>,
+    #[arg(long = "max-match", value_parser = super::positive_arg)]
+    max_match: f64,
+    #[arg(long, default_value_t = 0.1, value_parser = super::finite_arg)]
+    tolerance_band: f64,
+    #[arg(long, default_value_t = 1.0, value_parser = super::positive_arg)]
+    sampling_radius: f64,
+    #[arg(long)]
+    json: bool,
+}
+impl ScanDeviation {
+    pub(crate) fn run(self) -> CliOutput {
+        let run = || -> Result<(deviation::DeviationStats, String), String> {
+            let cloud = scan::load(&self.scan).map_err(|e| e.to_string())?;
+            let mesh =
+                scad_mesh::load(&self.nominal).map_err(|e| format!("invalid nominal STL: {e}"))?;
+            let bytes = std::fs::read(&self.nominal)
+                .map_err(|e| format!("cannot read nominal STL: {e}"))?;
+            let hash = format!("{:x}", Sha256::digest(&bytes));
+            let transform = if let Some(path) = &self.transform {
+                let v: serde_json::Value = serde_json::from_slice(
+                    &std::fs::read(path).map_err(|e| format!("cannot read transform: {e}"))?,
+                )
+                .map_err(|e| format!("invalid transform JSON: {e}"))?;
+                let t = v.get("transform").unwrap_or(&v);
+                icp::Transform {
+                    rotation: serde_json::from_value(
+                        t.get("rotation")
+                            .cloned()
+                            .ok_or("transform missing rotation")?,
+                    )
+                    .map_err(|e| e.to_string())?,
+                    translation_mm: serde_json::from_value(
+                        t.get("translation_mm")
+                            .cloned()
+                            .ok_or("transform missing translation_mm")?,
+                    )
+                    .map_err(|e| e.to_string())?,
+                }
+            } else {
+                icp::Transform::IDENTITY
+            };
+            Ok((
+                deviation::analyze(
+                    &cloud,
+                    &mesh,
+                    transform,
+                    self.max_match,
+                    self.tolerance_band,
+                    self.sampling_radius,
+                )?,
+                hash,
+            ))
+        };
+        let (r, hash) = match run() {
+            Ok(x) => x,
+            Err(e) => return usage(format!("scan-deviation: {e}")),
+        };
+        let verdict = if r.points.iter().any(|p| p.flagged) {
+            Judged::Fail
+        } else {
+            Judged::Pass
+        };
+        let mut record = Record::new(
+            "metrology.deviation",
+            "signed scan deviation map",
+            env!("CARGO_PKG_VERSION"),
+            verdict,
+            EvidenceClass::Measured,
+        );
+        record.derived_from.geometry.push(Geometry {
+            path: self.nominal.display().to_string(),
+            sha256: Some(hash),
+            repaired: false,
+        });
+        record.derived_from.solver =
+            Some("Parry BVH nearest triangle; signed face-normal distance".into());
+        record.assumptions.push(format!(
+            "flag tolerance band: ±{} mm; nominal face coverage sampling radius: {} mm",
+            self.tolerance_band, self.sampling_radius
+        ));
+        let point_values = r.points.iter().map(|p| {
+            let color_rgb = p.deviation_mm.map_or([0.45, 0.45, 0.45], |d| {
+                let intensity = (d.abs() / self.tolerance_band.max(1e-12)).clamp(0.0, 1.0);
+                if d >= 0.0 { [1.0, 1.0 - intensity, 1.0 - intensity] } else { [1.0 - intensity, 1.0 - intensity, 1.0] }
+            });
+            serde_json::json!({"point":p.point,"deviation_mm":p.deviation_mm,"face_id":p.face_id,"flagged":p.flagged,"color_rgb":color_rgb})
+        }).collect::<Vec<_>>();
+        let clusters = r.clusters.iter().map(|c| serde_json::json!({"point_count":c.point_count,"area_mm2":c.area_mm2,"peak_deviation_mm":c.peak_deviation_mm})).collect::<Vec<_>>();
+        record.resolve = serde_json::json!({"matched":r.matched,"unmatched":r.unmatched,"mean_mm":r.mean_mm,"std_mm":r.std_mm,"min_mm":r.min_mm,"max_mm":r.max_mm,"p1_mm":r.percentiles_mm[0],"p5_mm":r.percentiles_mm[1],"p50_mm":r.percentiles_mm[2],"p95_mm":r.percentiles_mm[3],"p99_mm":r.percentiles_mm[4],"uncovered_area_mm2":r.uncovered_area_mm2,"uncovered_percent":r.uncovered_percent,"clusters":clusters,"points":point_values});
+        let mut records = Vec::new();
+        if let Err(e) = record::push(&record, &mut records) {
+            return usage(e);
+        }
+        let data = record.resolve.clone();
+        let stdout = if self.json {
+            format!("{data:#}\n")
+        } else {
+            format!(
+                "matched: {}\nunmatched: {}\nmean/std: {:?} / {:?} mm\nmin/max: {:?} / {:?} mm\nP1/P5/P50/P95/P99: {:?}\nuncovered nominal area: {:.6} mm² ({:.3}%)\nflagged points: {}\nflagged clusters: {:?}\n",
+                r.matched,
+                r.unmatched,
+                r.mean_mm,
+                r.std_mm,
+                r.min_mm,
+                r.max_mm,
+                r.percentiles_mm,
+                r.uncovered_area_mm2,
+                r.uncovered_percent,
+                r.points.iter().filter(|p| p.flagged).count(),
+                r.clusters
+            )
+        };
+        CliOutput {
+            stdout,
+            exit_code: if verdict == Judged::Fail { 3 } else { 0 },
+            verdict: Some(if verdict == Judged::Fail {
+                "FAIL"
+            } else {
+                "PASS"
+            }),
+            records,
+            data: Some(data),
+            ..Default::default()
+        }
+    }
 }
 
 impl ScanRegister {

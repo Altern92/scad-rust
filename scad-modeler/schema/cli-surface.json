@@ -690,6 +690,19 @@
         "inconclusive": 5
       }
     },
+    "scan-deviation": {
+      "flags": {
+        "nominal": true,
+        "scan": true,
+        "transform": true,
+        "max-match": true,
+        "tolerance-band": true,
+        "sampling-radius": true,
+        "json": false,
+        "help": false
+      },
+      "exit_map": null
+    },
     "import-step": {
       "flags": {
         "step": true,
