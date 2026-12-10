@@ -12,4 +12,4 @@ args=(--in-place --profile release -f "crates/scad-checks/src/$file.rs" --output
 [ -n "$re" ] && args+=(-F "(in |replace )($re)\\b")
 skip=()
 [ "$file" != printability ] && skip=(--skip printability::)
-exec cargo mutants "${args[@]}" -- -- "${skip[@]}"
+exec cargo mutants "${args[@]}" -- -- ${skip[@]+"${skip[@]}"}  # macOS bash 3.2: an empty array is unbound under set -u
