@@ -40,7 +40,7 @@ cache_count() {
     sed -E 's/^render: ([0-9]+) of ([0-9]+) renders reused.*/\1 \2/' <<< "$line"
 }
 
-for sample in 1 2 3; do
+for sample in 1; do  # one round; timings are measured in the PR, not here
     project="$t/sample-$sample"
     cp -R "$SOURCE" "$project"
     untimed_validate "$project" "$t/no-cache-$sample.json" "$t/no-cache-$sample.out" || { out=$(cat "$t/no-cache-$sample.out"); die "SCAD_NO_CACHE baseline failed"; }
@@ -66,4 +66,4 @@ printf '\necho(rands(0,1,1)[0]);\n' >> "$negative/parts/pinion.scad"
 out=$(cd "$negative" && "$SCAD_CHECK_BIN" validate --all 2>&1) || die "negative validation failed"
 grep -q 'CACHED: build/spur.stl' <<< "$out" || die "unchanged spur render did not hit cache"
 grep -q 'CACHED: build/pinion.stl' <<< "$out" && die "part with direct rands() was reused"
-echo "render_cache_bosl2: three cold/warm runs, records match, SCAD_NO_CACHE misses, direct rands() misses"
+echo "render_cache_bosl2: cold/warm run, records match, SCAD_NO_CACHE misses, direct rands() misses"

@@ -1880,17 +1880,20 @@ fn render_cache_key_for_version_with_library_paths(
         executed_top_level: &mut BTreeSet<PathBuf>,
     ) -> Option<()> {
         let path = fs::canonicalize(path).ok()?;
-        if execute_top_level {
-            executed_top_level.insert(path.clone());
-        }
-        if !seen.insert(path.clone()) {
+        let newly_executed = execute_top_level && executed_top_level.insert(path.clone());
+        let first_visit = seen.insert(path.clone());
+        // A file first reached by `use` and later by `include` must be walked again, so that
+        // the files it includes are marked as executed too (hashed only once).
+        if !first_visit && !newly_executed {
             return Some(());
         }
         let bytes = fs::read(&path).ok()?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        texts.push((path.clone(), text.clone()));
-        hash.update(path.to_string_lossy().as_bytes());
-        hash.update(&bytes);
+        if first_visit {
+            texts.push((path.clone(), text.clone()));
+            hash.update(path.to_string_lossy().as_bytes());
+            hash.update(&bytes);
+        }
         let include = Regex::new(r"\b(include|use)\s*<([^>]+)>").ok()?;
         for capture in include.captures_iter(&text) {
             let relative = Path::new(capture.get(2)?.as_str());
@@ -3309,6 +3312,33 @@ mod render_cache_tests {
             restored_json["records"][0]["derived_from"]["geometry"][0]["sha256"],
             Value::Null
         );
+    }
+
+    #[test]
+    fn include_after_use_still_runs_the_nested_include_top_level()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // lib.scad is reached first by `use` (top level not run), then by `include` (run); the file it
+        // includes must count as executed too, or its top-level rands() would be cached.
+        let root = std::env::temp_dir().join(format!(
+            "render-key-use-include-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        fs::create_dir_all(&root)?;
+        let source = root.join("model.scad");
+        fs::write(&source, "use <lib.scad>\ninclude <lib.scad>\ncube(1);\n")?;
+        fs::write(
+            root.join("lib.scad"),
+            "include <noise.scad>\nmodule m() { cube(1); }\n",
+        )?;
+        fs::write(root.join("noise.scad"), "jitter = rands(0, 1, 1)[0];\n")?;
+        let key = render_cache_key_for_version(&root, &source, "Manifold", &[], b"OpenSCAD test");
+        let _ = fs::remove_dir_all(&root);
+        assert!(
+            key.is_none(),
+            "top-level rands() reached through include was cached"
+        );
+        Ok(())
     }
 
     #[test]
