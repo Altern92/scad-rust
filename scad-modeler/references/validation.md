@@ -80,9 +80,14 @@ Only PASS, FAIL and not-applicable outcomes are reused; inconclusive outcomes ar
 `scad-check variants --project DIR --grid FILE` retains the full-factorial grid format. For reproducible exploration,
 `scad-check variants --project DIR --sample lhs --ranges FILE --seed N --budget K` reads the top-level `params` object and
 `max_variants` cap from JSON. Continuous parameters use `{ "min": 1.0, "max": 2.0 }`; each run shuffles the K
-strata and samples once uniformly inside each stratum. Integer ranges add `"type": "integer"` and round each
-continuous sample to the nearest integer. Enumerated parameters use a non-empty literal array; strata are assigned
-proportionally across the entries, then shuffled, so when K exceeds the number of entries some entries repeat.
+strata and samples once uniformly inside each stratum. Integer ranges add `"type": "integer"`; the sampler treats
+each declared integer as an equal-width bin centered on that value, then samples the stratified continuous range
+from `min - 0.5` through `max + 0.5` and maps each sample to its containing integer bin. Thus when the budget equals
+the number of integer values, every value appears once. Enumerated parameters use a non-empty literal array; a
+stratified uniform point is mapped proportionally across the entries, so when K exceeds the number of entries some
+entries repeat. Validation setup errors (including an invalid project, define, or project specification) exit as
+usage errors; per-variant validation failures retain their reason and verdict bucket. Any verdict other than PASS
+cannot be reported in the PASS bucket; a FAIL in any check takes precedence over missing or inconclusive checks.
 SplitMix64 with the supplied 64-bit seed makes the list deterministic. `--sample` and `--grid` cannot be combined;
 `--budget` must be between 1 and `max_variants`. Reports include sampler, seed, budget and parameter values.
 INCONCLUSIVE results remain PROVISIONAL with their validation reason; only PASS variants can be ranked as PASS.
