@@ -154,6 +154,16 @@ impl List {
             ),
             ("diff", scad_checks::diff::EXIT_MAP),
             ("compare", scad_checks::compare::EXIT_MAP),
+            (
+                "conformance",
+                scad_core::ExitMap {
+                    pass: 0,
+                    fail: 1,
+                    degraded: None,
+                    usage: 4,
+                    extra: &[("uncertainty zone", 2)],
+                },
+            ),
             ("coverage", requirements::EXIT_MAP),
             ("test", requirements::EXIT_MAP),
             ("approval", requirements::EXIT_MAP),

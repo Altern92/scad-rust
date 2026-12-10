@@ -294,19 +294,6 @@
         "usage": 4
       }
     },
-    "scan-info": {
-      "flags": {
-        "units-mm-per-unit": true,
-        "json": false,
-        "help": false
-      },
-      "exit_map": {
-        "pass": 0,
-        "fail": 0,
-        "degraded": null,
-        "usage": 4
-      }
-    },
     "voxel-audit": {
       "flags": {
         "pitch": true,
@@ -342,6 +329,24 @@
       "exit_map": {
         "pass": 0,
         "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "conformance": {
+      "flags": {
+        "value": true,
+        "lower": true,
+        "upper": true,
+        "u": true,
+        "p-accept": true,
+        "p-reject": true,
+        "json": false,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 1,
         "degraded": null,
         "usage": 4
       }
@@ -663,6 +668,19 @@
       "exit_map": {
         "pass": 0,
         "fail": 3,
+        "degraded": null,
+        "usage": 4
+      }
+    },
+    "scan-info": {
+      "flags": {
+        "units-mm-per-unit": true,
+        "json": false,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 0,
         "degraded": null,
         "usage": 4
       }

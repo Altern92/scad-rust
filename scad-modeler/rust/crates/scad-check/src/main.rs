@@ -20,9 +20,9 @@ mod mcp;
 mod output;
 mod stop_gate;
 use cmd::{
-    analysis, approvals, assembly, audit, compare, diff, geometry, list, materials, meta, orient,
-    plan, pmi, project, repair, requirements, scan, step, validate, validation_log, variants, view,
-    wear,
+    analysis, approvals, assembly, audit, compare, conformance, diff, geometry, list, materials,
+    meta, orient, plan, pmi, project, repair, requirements, scan, step, validate, validation_log,
+    variants, view, wear,
 };
 use output::{CliOutput, emit_with_result};
 use std::ffi::OsString;
@@ -94,6 +94,8 @@ enum Command {
     Diff(diff::Diff),
     /// Compare measured Validation Records with an independent reference.
     Compare(compare::Compare),
+    /// Decide conformance from combined standard uncertainty.
+    Conformance(conformance::Conformance),
     /// Serve validate, measure, check-rules and emit-part to an MCP client over stdio.
     Mcp(meta::Mcp),
     /// Count declared through-holes in a watertight STL.
@@ -224,6 +226,7 @@ fn run(cli: Cli) -> CliOutput {
         Command::VoxelAudit(args) => args.run(),
         Command::Diff(args) => args.run(),
         Command::Compare(args) => args.run(),
+        Command::Conformance(args) => args.run(),
         Command::Mcp(args) => args.run(),
         Command::CheckTopology(args) => args.run(),
         Command::CheckConnectivity(args) => args.run(),

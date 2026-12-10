@@ -1062,3 +1062,20 @@ each scan's pose and converts spherical coordinates to Cartesian when needed. No
 rejected and counted separately from E57 records marked invalid (or containing direction-only coordinates). Scan
 ingest does not create verdict records. XYZ normals are returned only when all finite points have a normal. Registration
 and deviation mapping are planned for v1.9.
+
+## Normal conformance decision from uncertainty
+
+`scad-check conformance` combines named independent standard uncertainties as
+`u_c = sqrt(sum(u_i^2))`. For a normal distribution, two-sided conformance is
+`p_c = Phi((T_U-y)/u_c) - Phi((T_L-y)/u_c)`; lower-only and upper-only use
+`Phi((y-T_L)/u_c)` and `Phi((T_U-y)/u_c)`. It reports `p_nc = 1-p_c`,
+acceptance and rejection limits, and uses explicit `p_acc` and `p_rej` (both
+0.95 by default): PASS requires `p_c >= p_acc`, FAIL requires `p_nc >= p_rej`,
+and the overlap is INCONCLUSIVE. The two-sided limits are numerical roots; if
+the target probability is unreachable there is no acceptance interval.
+
+The probability equations and the use of standard uncertainty are based on
+JCGM 106:2012, expressions (11) and clauses 7.2.6–7.7. The ISO 14253-1:2017
+Foreword's 95% default is represented by explicit parameters; its clauses 4–6
+and the nonconformance probability limit wording/value were not verified. The
+old `w=2u` rule is not used as a default.
