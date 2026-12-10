@@ -28,6 +28,7 @@ are those of that tree; later commits move the lines.
 | fasteners.rs | 120 / 109 / 3 / 2 | 2 of 4 re-run | see table | see table | rest not re-run |
 | fasteners.rs, covered_host_holes + run_with_assets (2026-12-05, main 3944f6b) | 41 / 23 / 0 / 0 of 64 tested (158 in scope; stopped) | not re-run | 5 | 8 | 10 triaged none; 94 not tested |
 | motion_sweep.rs | 47 / 152 / 4 / 0 | 51 of 71 re-run | 5 | 15 | 81 not re-run / not triaged |
+| motion_sweep.rs, evaluate + run_one + run (2026-12-10, main 1eae890) | 108 / 126 / 8 / 1 | 28 | 31 | 67 | 0 |
 | printability.rs | run stopped at 35 / 171 (6 / 21 / 0 / 0 at the last full read) | 0 | 3 | 18 | rest not run |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
@@ -164,7 +165,67 @@ New test: `declared_allowance_belongs_to_its_own_pair_and_odd_drivers_get_no_sho
 | 591:36 (3 mutants) | stricter or equal: geometric depth replaces the contact depth (as collisions 381) |
 | 672:31, 672:45 | equivalent: differ only for a zero ratio, which line 670 reports |
 | 699:9 `<`→`<=` | boundary: period mismatch exactly 1e-6 |
-| 714 onwards (evaluate, run_one, run; 116 mutants) | 81 not re-run or not triaged when the pass was lost; the evaluate return-value mutants were killed by the fixtures as far as the pass got |
+| 714 onwards (evaluate, run_one, run; 116 mutants) | superseded by the second pass below |
+
+### motion_sweep.rs, second pass (2026-12-10)
+
+Mac mini, main 1eae890, line numbers of that tree. Reproduce:
+
+```bash
+H4_OUT=<dir> CARGO_TARGET_DIR=<dir> bench/h4_mutants.sh motion_sweep "evaluate|run_one|run"
+CARGO_TARGET_DIR=<dir> bench/h4_rerun_missed.sh <dir>/mutants.out "*motion*" \
+  "binary(prop_inputs) | binary(metamorphic) | binary(validate_cli) | binary(fail_hint_wording_cli)"
+```
+
+`h4_rerun_missed.sh` first runs the same tests and fixtures on the unmutated tree and stops if they fail (a
+first version passed `-q` to nextest, which rejects it, and reported every survivor as killed; see
+I-1523). 243 mutants, 3 h: 108 caught, 126 missed, 8 unviable, 1 timeout. Of the 126, 28 were killed by
+the CLI tests and fixtures (motion_period_shortcut_clearance 10, motion_groups 5, motion_sweep_input_validation
+4, p27_motion 2, motion_groups_unassigned_fail 1, Rust tests 6).
+
+New tests (each re-run against the survivors, the kills re-checked one mutant at a time on a clean tree):
+`h4_worst_pair_is_the_smallest_margin_not_the_smallest_distance`, `h4_a_stop_must_be_met_past_the_declared_end_not_the_other_one`,
+`h4_the_low_stop_is_probed_below_the_range_not_inside_it`, `h4_a_range_that_does_not_start_at_zero_is_swept_end_to_end`,
+`h4_gear_period_shortcut_sweeps_one_whole_period`, `h4_sampled_pair_is_swept_across_a_range_below_zero`,
+`h4_sampled_declared_contact_still_owes_its_clearance`, `h4_samples_reach_the_high_end_when_the_closest_approach_is_at_the_low_end`
+(scad-checks), `unavailable_gear_dist_keeps_motion_sweep_degraded` (scad-check `h4_motion_cli`).
+
+| Mutant | Status |
+|---|---|
+| 1806:29 `-`→`+`, 1819:23 `-`→`+` | killed by new test (the violating pair stops being the worst one) |
+| 1951:30, 1952:22, 1953:16, 1954:30 `>`→`<` | killed by the new stop tests (stops validation accepts bad input that then probes wrongly) |
+| 1977:27 `-`→`+`, 1980:56 `-`→`+`/`/` | killed by new tests (sampled-only pair over [-90, 90]; samples stop short of the high end) |
+| 1995:47 `-`→`+` | killed by new test |
+| 2032:38 `+`→`*` | killed by new test (the period sweep shrank to t = lo) |
+| 2040:23 `<`→`==`, `>` | killed by new test |
+| 2166:55 `\|\|`→`&&`, 2166:77 `>`→`==`/`<` | killed by new test (a sampled declared contact with a clearance requirement) |
+| 2176:37, 2178:47, 2182 (8), 2184:20, 2184:39 | killed by the new stop tests |
+| 2453:14 `\|=`→`&=` | killed by new CLI test (DEGRADED gear axis check became PASS) |
+| 2472:39 `==`→`!=` | killed by new test (the motion record said PASS on a failing sweep) |
+| 2540:13 delete json | killed by new test (records missing on FAIL) |
+| 1798:31, 1799:27 `>`→`>=` | boundary: own volume exactly 0, overlap exactly at the fraction |
+| 1801 (4) | report-only: the overlap percentage in the FAIL line; the swallowed list decides |
+| 1806:29 `-`→`/` | report-only: margin 0 instead of -required only renames the worst pair when another pair also violates |
+| 1807:22, 1820:18 `<`→`<=` | boundary: equal margins, both or neither violate |
+| 1814:25 delete `-` | report-only: the clash list decides; worst only names and centres refinement on a sample that already clashed |
+| 1921:11 `>`→`>=` | equivalent: swapping equal ends |
+| 1933:21, 1934:36, 1950:17, 1952:12, 1953:13, 1954 (5) | usage-only: range/step/stops limits (USAGE vs accepted) |
+| 1977:57 `+`→`*`, 1990:24, 1992:34, 1993:16 | sampling density: one fewer sample or a narrower refinement; continuous pairs are covered by advancement between samples that still span [lo, hi]; sampled pairs carry the printed sampling caveat |
+| 2008:43, 2012:21 | conservative: only picks the symmetry tolerance; the deviation bound at 2040 still has to hold |
+| 2018 (4), 2035 (3), 2038 (2), 2040:23 `<=`, 2040:52 `<=` | equivalent: a period shortcut needs revolute drivers with teeth, so its pairs are continuous and the parts symmetric to 1e-10 mm; the swept period then holds every pose and the bound only decides at that scale. A shortcut past the range (2018) sweeps more, never less |
+| 2046 (2) | report-only: `hi` is only reported after this line |
+| 2071, 2074, 2089, 2090 (6) | report/evidence-only: pair counters in the text and the record scope, not the verdict |
+| 2109 (2), 2115:63 | equivalent: the advancement sample is pushed into the results, where the violation filter finds it; 2115 only de-duplicates a FAIL line |
+| 2132:25, 2135:22 | report-only |
+| 2165:25, 2165:46 | boundary: within 2e-12 mm of the requirement |
+| 2166:77 `>`→`>=` | equivalent: an allowed pair with required 0 has worst 0, never below -1e-12 |
+| 2179 (2), 2184:34 | stricter: fewer probes or fewer hits can only add a stop failure |
+| 2229 (5) | report-only: the clearance value in the JSON |
+| 2234:28, 2237:12, 2238 (2) | never PASS: only moves a run with unresolved intervals between FAIL and INCONCLUSIVE; `ok` is false either way |
+| 2555:13 delete json | never PASS: records dropped on a DEGRADED result leave coverage UNVERIFIED |
+
+Not covered: the shell fixtures were run only for the 126 survivors of this pass, not for the earlier pass;
+the timeout mutant (1977:57 `+`→`-`) was not re-run.
 
 ## printability.rs
 
