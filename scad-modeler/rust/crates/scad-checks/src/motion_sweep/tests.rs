@@ -1421,6 +1421,25 @@ fn h4_a_stop_must_be_met_past_the_declared_end_not_the_other_one() {
     assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
     let outcome = h4_slide(low(), "10", "1", "low", "3");
     assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    // 3.5 mm past the high end is further than within_deg allows: not a stop.
+    let beyond = cube([14.5, 0.0, 0.0], [15.5, 1.0, 1.0]);
+    let outcome = h4_slide(beyond, "10", "1", "high", "3");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+}
+
+#[test]
+fn h4_samples_reach_the_high_end_when_the_closest_approach_is_at_the_low_end() {
+    // 0.1 mm clear of a block at t = 0, then a clash only for t > 9.5 of [0, 10]: the refinement
+    // centres on t = 0, so the plain samples themselves must reach t = 10.
+    let outcome = h4_run(
+        &[
+            ("m", cube([0.0; 3], [1.0; 3])),
+            ("near", cube([-1.1, 0.0, 0.0], [-0.1, 1.0, 1.0])),
+            ("far", cube([10.5, 0.0, 0.0], [11.5, 1.0, 1.0])),
+        ],
+        r#"{"static":["near","far"],"motion":[{"id":"slide","range_deg":[0,10],"step_deg":5,"drivers":[{"part":"m","type":"prismatic","axis":[1,0,0]}]}]}"#,
+    );
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
 }
 
 #[test]
