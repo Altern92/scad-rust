@@ -1645,7 +1645,7 @@ mod tests {
             faces: Vec::new(),
         };
         for part in parts {
-            let offset = piece.vertices.len() as u32;
+            let offset = u32::try_from(piece.vertices.len()).unwrap();
             piece.vertices.extend(part.vertices);
             piece
                 .faces
