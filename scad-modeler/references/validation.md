@@ -1075,7 +1075,10 @@ and the overlap is INCONCLUSIVE. The two-sided limits are numerical roots; if
 the target probability is unreachable there is no acceptance interval.
 
 The probability equations and the use of standard uncertainty are based on
-JCGM 106:2012, expressions (11) and clauses 7.2.6–7.7. The ISO 14253-1:2017
-Foreword's 95% default is represented by explicit parameters; its clauses 4–6
-and the nonconformance probability limit wording/value were not verified. The
-old `w=2u` rule is not used as a default.
+JCGM 106:2012, expression (11) and clauses 7.2.6–7.7. The defaults
+`p_acc=p_rej=0.95` follow ISO 14253-1:2017 clauses 4.2 and 4.3; these are
+separate limits, not complements. The exact normal probability determines the
+verdict. For a narrow normal distribution, the 95% guard band is approximately
+`1.65 u_c` (ISO clauses 5.2.2/5.3.2); this approximation is not used for the
+decision. Clause 6 written-agreement wording was not independently checked.
+The old `w=2u` rule is not used as a default.

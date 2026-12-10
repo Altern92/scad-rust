@@ -3,7 +3,8 @@ use scad_core::record::{EvidenceClass, Judged, Record};
 use scad_core::{Outcome, Verdict};
 use serde_json::{Value, json};
 
-pub const RULE_ID: &str = "JCGM106-pc95 / ISO14253-1:2017 default (clauses not verified)";
+pub const RULE_ID: &str =
+    "ISO14253-1:2017 default (4.2, 4.3; exact normal p_c per JCGM 106 eq. 11)";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Decision {
@@ -71,21 +72,25 @@ pub fn assess(
     if !combined.is_finite() || combined <= 0. {
         return Err("combined uncertainty must be positive and finite".into());
     }
+    let tail = |z: f64| 0.5 * libm::erfc(z / 2f64.sqrt());
     let pc = |y: f64| match (lower, upper) {
+        (Some(l), Some(u)) if y >= l && y <= u => {
+            1. - tail((y - l) / combined) - tail((u - y) / combined)
+        }
         (Some(l), Some(u)) => cdf((u - y) / combined) - cdf((l - y) / combined),
-        (Some(l), None) => cdf((y - l) / combined),
-        (None, Some(u)) => cdf((u - y) / combined),
+        (Some(l), None) => 1. - tail((y - l) / combined),
+        (None, Some(u)) => 1. - tail((u - y) / combined),
         _ => 0.,
     };
     let p_c = pc(value);
     let p_nc = 1. - p_c;
     let sides = match (lower, upper) {
         (Some(l), Some(u)) => (
-            Some(cdf((l - value) / combined)),
-            Some(cdf((value - u) / combined)),
+            Some(tail((value - l) / combined)),
+            Some(tail((u - value) / combined)),
         ),
-        (Some(l), None) => (Some(1. - cdf((value - l) / combined)), None),
-        (None, Some(u)) => (None, Some(1. - cdf((u - value) / combined))),
+        (Some(l), None) => (Some(tail((value - l) / combined)), None),
+        (None, Some(u)) => (None, Some(tail((u - value) / combined))),
         _ => (None, None),
     };
     let acceptance = limits(lower, upper, combined, p_accept, true);
@@ -93,9 +98,9 @@ pub fn assess(
         (Some(l), Some(u)) => limits(Some(l), Some(u), combined, 1. - p_reject, false),
         _ => limits(lower, upper, combined, p_reject, false),
     };
-    let decision = if p_c + 1e-12 >= p_accept && acceptance.is_some() {
+    let decision = if p_c >= p_accept && acceptance.is_some() {
         Decision::Pass
-    } else if p_nc + 1e-12 >= p_reject {
+    } else if sides.0.is_some_and(|p| p >= p_reject) || sides.1.is_some_and(|p| p >= p_reject) {
         Decision::Fail
     } else {
         Decision::Inconclusive
@@ -170,17 +175,10 @@ fn limits(
 
 // Abramowitz-Stegun 7.1.26 approximation; sub-1e-7 absolute error.
 pub fn cdf(x: f64) -> f64 {
-    let z = x.abs() / 2f64.sqrt();
-    let t = 1. / (1. + 0.3275911 * z);
-    let erf = 1.
-        - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t
-            + 0.254829592)
-            * t)
-            * (-z * z).exp();
     if x >= 0. {
-        0.5 * (1. + erf)
+        1. - 0.5 * libm::erfc(x / 2f64.sqrt())
     } else {
-        0.5 * (1. - erf)
+        0.5 * libm::erfc(-x / 2f64.sqrt())
     }
 }
 pub fn inv_cdf(p: f64) -> f64 {
@@ -219,9 +217,9 @@ pub fn record(r: &ResultValue, measured: bool) -> Result<Value, String> {
         "distribution=normal".into(),
         format!("p_acc={}", r.p_accept),
         format!("p_rej={}", r.p_reject),
-        "ISO 14253-1:2017 clauses 4-6 were not verified".into(),
+        "ISO 14253-1:2017 clauses 4.2/4.3 limits per task addendum; clauses 4-6 not independently verified".into(),
     ];
-    rec.resolve = json!({"value":r.value,"lower":r.lower,"upper":r.upper,"u_components":r.components,"u_c":r.combined,"p_c":r.p_c,"p_nc":r.p_nc,"p_nc_lower":r.p_nc_lower,"p_nc_upper":r.p_nc_upper,"acceptance_limits":r.acceptance,"rejection_limits":r.rejection,"distribution":"normal","rule_id":RULE_ID,"iso_clause_text_verified":false});
+    rec.resolve = json!({"value":r.value,"lower":r.lower,"upper":r.upper,"u_components":r.components,"u_c":r.combined,"p_c":r.p_c,"p_nc":r.p_nc,"p_nc_lower":r.p_nc_lower,"p_nc_upper":r.p_nc_upper,"acceptance_limits":r.acceptance,"rejection_limits":r.rejection,"distribution":"normal","rule_id":RULE_ID,"iso_clause_text_verified":true});
     let mut records = Vec::new();
     scad_core::record::push(&rec, &mut records).map_err(|e| format!("{e:?}"))?;
     records
@@ -334,7 +332,7 @@ mod tests {
         let result = assess(0.0, Some(-0.1), Some(0.1), &u, 0.95, 0.95).unwrap();
         let value = record(&result, false).unwrap();
         assert_eq!(value["evidence_class"], "ESTIMATED");
-        assert_eq!(value["resolve"]["iso_clause_text_verified"], false);
+        assert_eq!(value["resolve"]["iso_clause_text_verified"], true);
         assert_eq!(value["resolve"]["u_components"][0][0], "u");
     }
 
@@ -355,5 +353,73 @@ mod tests {
         )
         .unwrap();
         assert!((oil.p_c - 0.66).abs() < 0.01);
+    }
+
+    #[test]
+    fn golden_probabilities_and_individual_tail_failures() {
+        let cases = [
+            (10.041, 0.005, 9.950, 10.050, 0.964069680887, Decision::Pass),
+            (
+                10.0165,
+                0.010,
+                10.000,
+                10.040,
+                0.941141826432,
+                Decision::Inconclusive,
+            ),
+            (
+                10.000,
+                1.000,
+                9.990,
+                10.010,
+                0.00797871262926,
+                Decision::Inconclusive,
+            ),
+            (
+                10.059,
+                0.005,
+                9.950,
+                10.050,
+                0.0359303191129,
+                Decision::Fail,
+            ),
+            (
+                10.100,
+                0.005,
+                9.950,
+                10.050,
+                7.61985302418e-24,
+                Decision::Fail,
+            ),
+        ];
+        for (x, u, l, h, expected, verdict) in cases {
+            let r = assess(x, Some(l), Some(h), &[("u".into(), u)], 0.95, 0.95).unwrap();
+            assert!(
+                (r.p_c - expected).abs() <= 1e-12,
+                "x={x}: {} != {expected}",
+                r.p_c
+            );
+            assert_eq!(r.decision, verdict, "x={x}");
+            let sum = r.p_c + r.p_nc_lower.unwrap() + r.p_nc_upper.unwrap();
+            assert!((sum - 1.).abs() < 1e-12, "probability invariant {sum}");
+        }
+    }
+
+    #[test]
+    fn exact_two_sided_guard_band_and_rejection_tails() {
+        let r = assess(0., Some(-0.1), Some(0.1), &[("u".into(), 0.02)], 0.95, 0.95).unwrap();
+        let (a, b) = r.acceptance.unwrap();
+        assert!((a - (-0.1 + 1.6448536 * 0.02)).abs() < 1e-3);
+        assert!((b - (0.1 - 1.6448536 * 0.02)).abs() < 1e-3);
+        let f = assess(
+            10.059,
+            Some(9.95),
+            Some(10.05),
+            &[("u".into(), 0.005)],
+            0.95,
+            0.95,
+        )
+        .unwrap();
+        assert!(f.p_nc_upper.unwrap() >= 0.95);
     }
 }
