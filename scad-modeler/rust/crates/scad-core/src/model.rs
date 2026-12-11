@@ -75,6 +75,8 @@ pub struct Feature {
     pub kind: FeatureKind,
     pub geometry: FeatureGeometry,
     pub origin: FeatureOrigin,
+    /// All sources reconciled into this feature.
+    pub origins: Vec<FeatureOrigin>,
 }
 
 impl Feature {

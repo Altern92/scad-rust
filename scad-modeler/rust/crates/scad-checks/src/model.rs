@@ -190,11 +190,13 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
     let drawing = declaration(project, "drawing.json")?;
     if let Some(parts) = drawing.get("parts").and_then(Value::as_object) {
         for (part_name, spec) in parts {
-            let part = model
-                .resolve_part(part_name)
-                .map_err(|error| error.to_string())?
-                .id
-                .clone();
+            let Ok(part) = model.resolve_part(part_name) else {
+                eprintln!(
+                    "WARNING: drawing.json part '{part_name}' has no matching .scad; skipping its datums"
+                );
+                continue;
+            };
+            let part = part.id.clone();
             if let Some(datums) = spec.get("datums").and_then(Value::as_object) {
                 for (name, reference) in datums {
                     let reference = reference.as_str().ok_or_else(|| {
@@ -203,7 +205,7 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
                     push_feature(
                         &mut model,
                         Feature {
-                            id: FeatureId(name.clone()),
+                            id: FeatureId(format!("{}:datum:{name}", part.0)),
                             part: part.clone(),
                             body: None,
                             kind: FeatureKind::Datum,
@@ -212,6 +214,7 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
                                 reference: reference.to_owned(),
                             },
                             origin: FeatureOrigin::Declared,
+                            origins: vec![FeatureOrigin::Declared],
                         },
                     )?;
                 }
@@ -227,13 +230,41 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
                 continue;
             };
             let part = part.id.clone();
-            let parsed =
-                crate::pmi::read(&step).map_err(|error| format!("{}: {error}", step.display()))?;
+            let parsed = match crate::pmi::read(&step) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    eprintln!(
+                        "WARNING: could not read STEP PMI {}: {error}; skipping imported features",
+                        step.display()
+                    );
+                    continue;
+                }
+            };
+            let mut labels = std::collections::BTreeSet::new();
             for name in parsed.datum_names() {
+                if !labels.insert(name.clone()) {
+                    eprintln!(
+                        "WARNING: STEP {} repeats datum label '{name}'; ignoring duplicate",
+                        step.display()
+                    );
+                    continue;
+                }
+                let id = FeatureId(format!("{}:datum:{name}", part.0));
+                if model
+                    .features
+                    .iter()
+                    .any(|feature| feature.id == id && feature.origin == FeatureOrigin::Imported)
+                {
+                    eprintln!(
+                        "WARNING: duplicate STEP datum label '{name}' for part '{}'; ignoring duplicate",
+                        part.0
+                    );
+                    continue;
+                }
                 push_feature(
                     &mut model,
                     Feature {
-                        id: FeatureId(name.clone()),
+                        id,
                         part: part.clone(),
                         body: None,
                         kind: FeatureKind::Datum,
@@ -245,6 +276,7 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
                             ),
                         },
                         origin: FeatureOrigin::Imported,
+                        origins: vec![FeatureOrigin::Imported],
                     },
                 )?;
             }
@@ -277,6 +309,7 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
                         kind: FeatureKind::Hole,
                         geometry,
                         origin: FeatureOrigin::Declared,
+                        origins: vec![FeatureOrigin::Declared],
                     },
                 )?;
             }
@@ -366,7 +399,19 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
         let (Some(part_id), Ok(mesh)) = (&instance.part, scad_mesh::load(&instance.stl)) else {
             continue;
         };
-        for (point, normal) in crate::check_relations::discovered_planar_faces(&mesh) {
+        let origin = mesh
+            .vertices
+            .iter()
+            .fold([f64::INFINITY; 3], |mut min, point| {
+                for axis in 0..3 {
+                    min[axis] = min[axis].min(point[axis]);
+                }
+                min
+            });
+        for (mut point, normal) in crate::check_relations::discovered_planar_faces(&mesh) {
+            for axis in 0..3 {
+                point[axis] -= origin[axis];
+            }
             let geometry = FeatureGeometry::Plane { point, normal };
             let id = Feature::geometric_id(part_id, FeatureKind::PlanarFace, &geometry);
             push_feature(
@@ -378,6 +423,7 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
                     kind: FeatureKind::PlanarFace,
                     geometry,
                     origin: FeatureOrigin::Discovered,
+                    origins: vec![FeatureOrigin::Discovered],
                 },
             )?;
         }
@@ -385,8 +431,12 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
             if candidate.kind != "hole" {
                 continue;
             }
+            let mut axis_point = candidate.axis_point;
+            for axis in 0..3 {
+                axis_point[axis] -= origin[axis];
+            }
             let geometry = FeatureGeometry::Hole {
-                axis_point: candidate.axis_point,
+                axis_point,
                 axis_direction: candidate.axis_direction,
                 diameter_mm: candidate.diameter_mm,
                 depth_mm: candidate.depth_mm,
@@ -402,10 +452,11 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
                     kind: FeatureKind::Hole,
                     geometry,
                     origin: FeatureOrigin::Discovered,
+                    origins: vec![FeatureOrigin::Discovered],
                 },
             )?;
             let cylindrical = FeatureGeometry::Axis {
-                point: candidate.axis_point,
+                point: axis_point,
                 direction: candidate.axis_direction,
                 radius_mm: candidate.diameter_mm / 2.0,
             };
@@ -420,6 +471,7 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
                     kind: FeatureKind::CylindricalFace,
                     geometry: cylindrical,
                     origin: FeatureOrigin::Discovered,
+                    origins: vec![FeatureOrigin::Discovered],
                 },
             )?;
         }
@@ -428,12 +480,22 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
 }
 
 fn push_feature(model: &mut Model, feature: Feature) -> Result<(), String> {
-    if model
+    if let Some(existing) = model
         .features
-        .iter()
-        .any(|existing| existing.id == feature.id)
+        .iter_mut()
+        .find(|existing| existing.id == feature.id)
     {
-        return Err(format!("duplicate feature key '{}'", feature.id.0));
+        if existing.origins.contains(&feature.origin) {
+            return Err(format!("duplicate feature key '{}'", feature.id.0));
+        }
+        existing.origins.push(feature.origin);
+        if existing.origin == FeatureOrigin::Discovered && feature.origin == FeatureOrigin::Declared
+        {
+            existing.id = feature.id;
+            existing.origin = FeatureOrigin::Declared;
+            existing.geometry = feature.geometry;
+        }
+        return Ok(());
     }
     model.features.push(feature);
     Ok(())
@@ -608,6 +670,60 @@ mod tests {
     }
 
     #[test]
+    fn import_scopes_datums_and_reconciles_declared_with_step_pmi() {
+        let p = project(&[
+            ("parts/left.scad", "cube(1);"),
+            ("parts/right.scad", "cube(1);"),
+            (
+                "parts/left.step",
+                "#1=DATUM('',#9,.F.,'A');#2=DATUM('',#9,.F.,'A');",
+            ),
+            (
+                "drawing.json",
+                r#"{"parts":{"left":{"datums":{"A":"face-1"}},"right":{"datums":{"A":"face-2"}}}}"#,
+            ),
+        ]);
+        let model = import(&p.0, None).unwrap();
+        let left = model
+            .features
+            .iter()
+            .find(|f| f.id.0 == "left:datum:A")
+            .unwrap();
+        assert_eq!(
+            left.origins,
+            [FeatureOrigin::Declared, FeatureOrigin::Imported]
+        );
+        assert!(model.features.iter().any(|f| f.id.0 == "right:datum:A"));
+        assert_eq!(model.features.len(), 2);
+    }
+
+    #[test]
+    fn import_skips_drawing_parts_without_scad_and_unparsable_step() {
+        let p = project(&[
+            ("parts/kept.scad", "cube(1);"),
+            ("parts/kept.step", "not a STEP file"),
+            (
+                "drawing.json",
+                r#"{"parts":{"missing":{"datums":{"A":"face"}}}}"#,
+            ),
+        ]);
+        assert!(import(&p.0, None).unwrap().features.is_empty());
+    }
+
+    #[test]
+    fn import_rejects_duplicate_declared_feature_key() {
+        let p = project(&[(
+            "parts/plate.scad",
+            "// EXPECTED_HOLE: [1, 2, 0, Z, 4, 8]\n// EXPECTED_HOLE: [1, 2, 0, Z, 4, 8]\ncube(1);",
+        )]);
+        assert!(
+            import(&p.0, None)
+                .unwrap_err()
+                .contains("duplicate feature key")
+        );
+    }
+
+    #[test]
     fn declared_hole_ids_repeat_and_only_move_with_their_geometry() {
         let p = project(&[(
             "parts/plate.scad",
@@ -660,6 +776,7 @@ mod tests {
             kind: FeatureKind::Hole,
             geometry: geometry.clone(),
             origin: FeatureOrigin::Declared,
+            origins: vec![FeatureOrigin::Declared],
         };
         push_feature(&mut model, feature.clone()).unwrap();
         assert!(
@@ -693,6 +810,63 @@ mod tests {
                 .all(|feature| matches!(feature.geometry, FeatureGeometry::Plane { .. }))
         );
         assert_ne!(faces[0].id, faces[1].id);
+    }
+
+    #[test]
+    fn mesh_discovered_ids_are_stable_across_two_real_openscad_renders() {
+        use std::process::Command;
+        let p = project(&[(
+            "parts/plate.scad",
+            "difference(){cube([20,20,10]);translate([10,10,-1])cylinder(h=12,d=5,$fn=48);}",
+        )]);
+        let first = p.0.join("render-one/plate.stl");
+        let second = p.0.join("render-two/plate.stl");
+        fs::create_dir_all(first.parent().unwrap()).unwrap();
+        fs::create_dir_all(second.parent().unwrap()).unwrap();
+        for output in [&first, &second] {
+            let result = Command::new(crate::process::openscad())
+                .args([
+                    "-o",
+                    output.to_str().unwrap(),
+                    p.0.join("parts/plate.scad").to_str().unwrap(),
+                ])
+                .output()
+                .expect("OpenSCAD must be available for this render stability test");
+            assert!(
+                result.status.success(),
+                "OpenSCAD failed: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        let model_a = import(&p.0, Some(std::slice::from_ref(&first))).unwrap();
+        let model_b = import(&p.0, Some(std::slice::from_ref(&second))).unwrap();
+        let ids = |model: &Model| {
+            model
+                .features
+                .iter()
+                .map(|f| f.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            !model_a.features.is_empty(),
+            "render yielded no discovered features"
+        );
+        assert_eq!(ids(&model_a), ids(&model_b));
+    }
+
+    #[test]
+    fn discovered_feature_ids_ignore_instance_translation() {
+        let p = project(&[("parts/plate.scad", "cube(10);")]);
+        let a = p.0.join("build/positioned/plate.stl");
+        fs::create_dir_all(a.parent().unwrap()).unwrap();
+        scad_mesh::write_stl(&mut fs::File::create(&a).unwrap(), &cube(10.0, 0.0)).unwrap();
+        let first = import(&p.0, None).unwrap();
+        scad_mesh::write_stl(&mut fs::File::create(&a).unwrap(), &cube(10.0, 25.0)).unwrap();
+        let moved = import(&p.0, None).unwrap();
+        assert_eq!(
+            first.features.iter().map(|f| &f.id).collect::<Vec<_>>(),
+            moved.features.iter().map(|f| &f.id).collect::<Vec<_>>()
+        );
     }
 
     fn cube(size: f64, offset: f64) -> Mesh {

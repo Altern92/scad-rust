@@ -28,8 +28,9 @@ impl List {
     pub(crate) fn run(self) -> CliOutput {
         let Self { exit_map } = self;
         let mut stdout =
-            String::from("list\nversion\ndoctor\nmaterials\nselftest\nvalidate-schema\n");
+            String::from("list\nversion\ndoctor\nmaterials\nselftest\nvalidate-schema\nmodel\n");
         let commands = [
+            ("model", super::model::EXIT_MAP),
             ("validate", validate::EXIT_MAP),
             (
                 "variants",

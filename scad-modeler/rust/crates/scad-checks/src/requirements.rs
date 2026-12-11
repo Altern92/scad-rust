@@ -236,6 +236,16 @@ fn joint_record_id(check: &str, joint: &Joint, model: &Model) -> String {
 
 fn select(id: &str, check: &str, select: &Value, model: &Model) -> Result<Option<String>, String> {
     if let Some(feature) = select.get("feature").and_then(Value::as_str) {
+        if select.get("id").is_some() || select.get("parts").is_some() {
+            return Err(format!(
+                "{id}: select.feature cannot be combined with id or parts"
+            ));
+        }
+        if check != "features" {
+            return Err(format!(
+                "{id}: select.feature is supported only by the features check"
+            ));
+        }
         if !model.features.iter().any(|f| f.id.0 == feature) {
             return Err(format!("{id}: no feature with id '{feature}'"));
         }
@@ -1079,6 +1089,14 @@ pub(crate) mod tests {
         let tests = r#"{"schema":1,"requirements":[{"id":"REQ-HOLE","require":"hole is clear","select":{"check":"features","feature":"missing"}}]}"#;
         let err = load_with(tests, &[]).unwrap_err();
         assert!(err.contains("schema"), "{err}");
+    }
+
+    #[test]
+    fn feature_selector_rejects_other_checks_and_other_selectors() {
+        let unsupported = r#"{"schema":2,"requirements":[{"id":"REQ-HOLE","require":"x","select":{"check":"fits","feature":"missing"}}]}"#;
+        assert!(load_with(unsupported, &[]).unwrap_err().contains("schema"));
+        let combined = r#"{"schema":2,"requirements":[{"id":"REQ-HOLE","require":"x","select":{"check":"features","feature":"missing","id":"x"}}]}"#;
+        assert!(load_with(combined, &[]).unwrap_err().contains("schema"));
     }
 
     #[test]

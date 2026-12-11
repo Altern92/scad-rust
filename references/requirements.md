@@ -16,3 +16,8 @@ locked engineering declarations, never in `scad_tests.json`.
 
 `INSPECTION` is a distinct Validation Record evidence class for direct inspection evidence. A record with another class
 cannot satisfy an inspection requirement, even when its check and id match.
+
+Schema 2 requirements may use `select.feature` with an engineering-model feature ID. Feature selection is currently
+supported only for the `features` check, whose records carry `feature_id`; fit records do not identify a particular
+hole and cannot be selected this way. An unknown feature ID is a usage error, and a known feature without a matching
+record is `UNVERIFIED`.

@@ -45,6 +45,7 @@ fn model_json_lists_declared_feature_ids_and_geometry() {
         .unwrap();
     assert_eq!(feature["kind"], "Hole");
     assert_eq!(feature["origin"], "Declared");
+    assert_eq!(feature["origins"], serde_json::json!(["Declared"]));
     assert_eq!(feature["part"], "plate");
     assert_eq!(feature["geometry"]["diameter_mm"], 4.0);
     assert!(
@@ -58,16 +59,18 @@ fn model_json_lists_declared_feature_ids_and_geometry() {
         .iter()
         .find(|feature| feature["kind"] == "Datum")
         .unwrap();
-    assert_eq!(datum["id"], "A");
+    assert_eq!(datum["id"], "plate:datum:A");
     assert_eq!(datum["kind"], "Datum");
     assert_eq!(datum["origin"], "Declared");
+    assert_eq!(datum["origins"], serde_json::json!(["Declared"]));
     let imported = value["features"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|feature| feature["id"] == "B")
+        .find(|feature| feature["id"] == "plate:datum:B")
         .unwrap();
     assert_eq!(imported["kind"], "Datum");
     assert_eq!(imported["origin"], "Imported");
+    assert_eq!(imported["origins"], serde_json::json!(["Imported"]));
     fs::remove_dir_all(project).unwrap();
 }

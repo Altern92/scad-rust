@@ -3,6 +3,14 @@ use clap::Args;
 use serde_json::json;
 use std::path::PathBuf;
 
+pub(crate) const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: None,
+    usage: 4,
+    extra: &[],
+};
+
 #[derive(Debug, Args)]
 pub(crate) struct Model {
     #[arg(long, default_value = ".")]
@@ -40,6 +48,11 @@ impl Model {
                                 scad_core::model::FeatureOrigin::Discovered => "Discovered",
                                 scad_core::model::FeatureOrigin::Imported => "Imported",
                             },
+                            "origins": feature.origins.iter().map(|origin| match origin {
+                                scad_core::model::FeatureOrigin::Declared => "Declared",
+                                scad_core::model::FeatureOrigin::Discovered => "Discovered",
+                                scad_core::model::FeatureOrigin::Imported => "Imported",
+                            }).collect::<Vec<_>>(),
                             "geometry": geometry
                         })
                     })

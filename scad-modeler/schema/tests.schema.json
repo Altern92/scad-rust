@@ -40,6 +40,7 @@
           "type": "object",
           "allOf": [
             {"if": {"properties": {"check": {"const": "motion-sweep"}}, "required": ["check"]}, "then": {"required": ["id"]}},
+            {"if": {"required": ["feature"]}, "then": {"properties": {"check": {"const": "features"}}, "not": {"anyOf": [{"required": ["id"]}, {"required": ["parts"]}]}}},
             {"if": {"required": ["effect"]}, "then": {"properties": {"check": {"const": "sensitivity"}}}}
           ],
           "additionalProperties": false,
@@ -48,7 +49,7 @@
           "properties": {
             "check": {"type": "string", "minLength": 1},
             "id": {"type": "string", "minLength": 1, "description": "Exact joint or scenario ID; coaxial requirements select the joints.json contacts[a|b] record here; motion-sweep requirements select a joints.json motion by its id."},
-            "feature": {"type": "string", "minLength": 1, "description": "Feature ID from the engineering model (schema 2 only)."},
+            "feature": {"type": "string", "minLength": 1, "description": "Feature ID from the engineering model; schema 2 only and supported only for check=features."},
             "parts": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string", "minLength": 1}},
             "effect": {"type": "object", "additionalProperties": false, "required": ["quantity", "direction"], "properties": {"quantity": {"enum": ["x", "y", "z", "volume", "area", "diagonal"]}, "direction": {"enum": ["increase", "decrease"]}}}
           }
