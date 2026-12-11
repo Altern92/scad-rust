@@ -152,6 +152,16 @@ impl List {
                     extra: &[],
                 },
             ),
+            (
+                "scan-register",
+                scad_core::ExitMap {
+                    pass: 0,
+                    fail: 4,
+                    degraded: None,
+                    usage: 4,
+                    extra: &[("inconclusive", 5)],
+                },
+            ),
             ("diff", scad_checks::diff::EXIT_MAP),
             ("compare", scad_checks::compare::EXIT_MAP),
             ("coverage", requirements::EXIT_MAP),
@@ -183,10 +193,17 @@ impl List {
         for (name, map) in commands {
             if exit_map {
                 use std::fmt::Write;
+                let inconclusive = map
+                    .extra
+                    .iter()
+                    .find_map(|(verdict, code)| {
+                        (*verdict == "inconclusive").then(|| format!(" inconclusive={code}"))
+                    })
+                    .unwrap_or_default();
                 let _ = writeln!(
                     stdout,
-                    "{name} pass={} fail={} degraded={:?} usage={}",
-                    map.pass, map.fail, map.degraded, map.usage,
+                    "{name} pass={} fail={} degraded={:?} usage={}{}",
+                    map.pass, map.fail, map.degraded, map.usage, inconclusive,
                 );
             } else {
                 stdout.push_str(name);

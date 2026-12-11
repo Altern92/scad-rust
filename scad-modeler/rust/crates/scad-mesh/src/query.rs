@@ -102,6 +102,7 @@ impl QueryMesh {
         Ok(projected.map(|projection| ClosestPoint {
             point: array(projection.point),
             is_inside: projection.is_inside,
+            face_index: usize::try_from(projection.subshape).unwrap_or(usize::MAX),
         }))
     }
 
@@ -147,6 +148,8 @@ impl QueryMesh {
 pub struct ClosestPoint {
     pub point: Point,
     pub is_inside: bool,
+    /// Face index for a triangle-mesh query; identifies the Parry sub-shape.
+    pub face_index: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -9,8 +9,16 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 pub(crate) struct Variants {
     #[arg(long)]
     project: PathBuf,
-    #[arg(long)]
-    grid: PathBuf,
+    #[arg(long, required_unless_present = "sample", conflicts_with_all = ["sample", "seed", "budget"])]
+    grid: Option<PathBuf>,
+    #[arg(long, value_parser = ["lhs"], requires_all = ["seed", "budget"], conflicts_with = "grid")]
+    sample: Option<String>,
+    #[arg(long, requires = "sample", conflicts_with = "grid")]
+    ranges: Option<PathBuf>,
+    #[arg(long, requires = "sample")]
+    seed: Option<u64>,
+    #[arg(long, requires = "sample")]
+    budget: Option<usize>,
     #[arg(long)]
     out: Option<PathBuf>,
 }
@@ -59,6 +67,119 @@ fn grid_values(value: &Value) -> Result<Vec<BTreeMap<String, Value>>, String> {
     Ok(rows)
 }
 
+#[allow(clippy::cast_possible_truncation, clippy::float_cmp)] // Integer sampling is bounded by the user-declared numeric range; integer endpoints require exact whole values.
+fn lhs_values(
+    value: &Value,
+    seed: u64,
+    budget: usize,
+) -> Result<Vec<BTreeMap<String, Value>>, String> {
+    let params = value
+        .get("params")
+        .and_then(Value::as_object)
+        .ok_or("sample requires an object named params")?;
+    if params.is_empty() {
+        return Err("sample params must not be empty".into());
+    }
+    let max = value
+        .get("max_variants")
+        .and_then(Value::as_u64)
+        .ok_or("sample requires integer max_variants")?;
+    if budget == 0 || budget as u64 > max {
+        return Err(format!("budget must be between 1 and max_variants ({max})"));
+    }
+    let mut rng = SplitMix64(seed);
+    let mut rows = vec![BTreeMap::new(); budget];
+    for (name, spec) in params {
+        super::validate::validate_define(&format!("{name}=0"))?;
+        let values = if let Some(items) = spec.as_array() {
+            if items.is_empty()
+                || items
+                    .iter()
+                    .any(|v| !(v.is_number() || v.is_string() || v == true || v == false))
+            {
+                return Err(format!(
+                    "parameter {name} must be a non-empty literal array"
+                ));
+            }
+            let mut strata: Vec<usize> = (0..budget).collect();
+            shuffle(&mut strata, &mut rng);
+            strata
+                .into_iter()
+                .map(|stratum| {
+                    let unit = (stratum as f64 + rng.unit()) / budget as f64;
+                    let idx = ((unit * items.len() as f64) as usize).min(items.len() - 1);
+                    items[idx].clone()
+                })
+                .collect::<Vec<_>>()
+        } else {
+            let min = spec
+                .get("min")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| format!("parameter {name} requires numeric min"))?;
+            let max = spec
+                .get("max")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| format!("parameter {name} requires numeric max"))?;
+            if !min.is_finite() || !max.is_finite() || min >= max {
+                return Err(format!("parameter {name} requires finite min < max"));
+            }
+            let integer = spec.get("type").and_then(Value::as_str) == Some("integer");
+            let (sample_min, sample_max) = if integer {
+                let lo = min.ceil();
+                let hi = max.floor();
+                if lo != min || hi != max || lo > hi {
+                    return Err(format!(
+                        "integer parameter {name} requires integer min <= max"
+                    ));
+                }
+                // Integer values own equal-width bins centered on the declared value.
+                (min - 0.5, max + 0.5)
+            } else {
+                (min, max)
+            };
+            let mut strata: Vec<usize> = (0..budget).collect();
+            shuffle(&mut strata, &mut rng);
+            strata
+                .into_iter()
+                .map(|s| {
+                    let unit = (s as f64 + rng.unit()) / budget as f64;
+                    let n = sample_min + unit * (sample_max - sample_min);
+                    if integer {
+                        json!(n.round() as i64)
+                    } else {
+                        json!(n)
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        for (row, sampled) in rows.iter_mut().zip(values) {
+            row.insert(name.clone(), sampled);
+        }
+    }
+    Ok(rows)
+}
+
+struct SplitMix64(u64);
+impl SplitMix64 {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        z ^ (z >> 31)
+    }
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / ((1u64 << 53) as f64)
+    }
+}
+fn shuffle<T>(values: &mut [T], rng: &mut SplitMix64) {
+    for i in (1..values.len()).rev() {
+        let modulus = u64::try_from(i + 1).unwrap_or(u64::MAX);
+        let index = usize::try_from(rng.next() % modulus).unwrap_or_default();
+        values.swap(i, index);
+    }
+}
+
 fn bucket(verdict: &scad_core::Verdict) -> &'static str {
     match verdict {
         scad_core::Verdict::Pass => "PASS",
@@ -87,14 +208,27 @@ fn first_blocking(lines: &[String]) -> Option<String> {
 
 impl Variants {
     pub(crate) fn run(self) -> CliOutput {
-        let grid: Value = match fs::read(&self.grid)
+        let input_path = self.grid.as_ref().or(self.ranges.as_ref());
+        let Some(input_path) = input_path else {
+            return usage("--sample requires --ranges JSON");
+        };
+        let grid: Value = match fs::read(input_path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
         {
             Some(v) => v,
-            None => return usage("could not read variants grid JSON"),
+            None => return usage("could not read variants JSON"),
         };
-        let rows = match grid_values(&grid) {
+        let sampler = if self.sample.is_some() { "lhs" } else { "grid" };
+        let rows = match if sampler == "lhs" {
+            lhs_values(
+                &grid,
+                self.seed.unwrap_or_default(),
+                self.budget.unwrap_or_default(),
+            )
+        } else {
+            grid_values(&grid)
+        } {
             Ok(rows) => rows,
             Err(error) => return usage(&error),
         };
@@ -120,10 +254,15 @@ impl Variants {
             let outcome =
                 match validate::run_with_options(&project, None, &defines, Some(&relative)) {
                     Ok(o) => o,
-                    Err(e) => {
-                        return usage(&e);
+                    Err(error) => {
+                        // This API's errors are setup/state errors; render and validation failures
+                        // are returned as an Outcome and handled by bucket() below.
+                        return usage(&error);
                     }
                 };
+            if let scad_core::Verdict::Usage(message) = &outcome.verdict {
+                return usage(message);
+            }
             let verdict_bucket = bucket(&outcome.verdict);
             let blocking = first_blocking(&outcome.lines);
             let records = outcome
@@ -136,7 +275,29 @@ impl Variants {
                 .and_then(|values| values.iter().find(|record| record["check"].as_str() == blocking.as_deref()))
                 .map(|record| json!({"measured":record.get("measured").cloned().unwrap_or(Value::Null),"limit":record.get("resolve").cloned().unwrap_or(Value::Null)}))
                 .unwrap_or_else(|| json!({"measured":null,"limit":null}));
-            variants.push(json!({"id":id,"overrides":overrides,"bucket":verdict_bucket,"first_blocking_check":blocking,"measurement":measurement,"checks":outcome.json.as_ref().and_then(|v|v.get("checks")).cloned().unwrap_or(Value::Null),"records":records}));
+            let record_reasons = records
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|record| record.get("assumptions").and_then(Value::as_array))
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|reason| !reason.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let reason = if !record_reasons.is_empty() {
+                json!(record_reasons.join("; "))
+            } else if !outcome.stderr_lines.is_empty() {
+                json!(outcome.stderr_lines.join("; "))
+            } else {
+                outcome
+                    .json
+                    .as_ref()
+                    .and_then(|v| v.get("verdict"))
+                    .cloned()
+                    .unwrap_or_else(|| json!(format!("{:?}", outcome.verdict)))
+            };
+            variants.push(json!({"id":id,"overrides":overrides,"bucket":verdict_bucket,"reason":reason,"first_blocking_check":blocking,"measurement":measurement,"checks":outcome.json.as_ref().and_then(|v|v.get("checks")).cloned().unwrap_or(Value::Null),"records":records}));
         }
         let pass = variants.iter().filter(|v| v["bucket"] == "PASS").count();
         let provisional = variants
@@ -155,7 +316,7 @@ impl Variants {
                 *rejection_counts.entry(check.to_owned()).or_default() += 1;
             }
         }
-        let report = json!({"summary":{"pass":pass,"provisional":provisional,"rejected":rejected,"total":variants.len()},"rejections_by_check":rejection_counts,"variants":variants});
+        let report = json!({"sampler":sampler,"seed":self.seed,"budget":if sampler == "lhs" {Some(variants.len())} else {None},"summary":{"pass":pass,"provisional":provisional,"rejected":rejected,"total":variants.len()},"rejections_by_check":rejection_counts,"variants":variants});
         if let Some(path) = self.out
             && fs::write(
                 &path,
@@ -166,18 +327,25 @@ impl Variants {
             return usage("could not write report");
         }
         let mut stdout = format!(
-            "variants: {} total, {pass} PASS, {provisional} PROVISIONAL, {rejected} REJECTED\nID\tOVERRIDES\tBUCKET\tFIRST BLOCKING CHECK\tMEASURED\tLIMIT\n",
+            "variants: sampler={sampler} seed={} budget={} {} total, {pass} PASS, {provisional} PROVISIONAL, {rejected} REJECTED\nID\tOVERRIDES\tBUCKET\tFIRST BLOCKING CHECK\tMEASURED\tLIMIT\tREASON\n",
+            self.seed
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "-".into()),
+            self.budget
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "-".into()),
             variants.len()
         );
         for row in &variants {
             stdout.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 row["id"].as_str().unwrap_or(""),
                 row["overrides"],
                 row["bucket"].as_str().unwrap_or(""),
                 row["first_blocking_check"].as_str().unwrap_or("-"),
                 row["measurement"]["measured"],
-                row["measurement"]["limit"]
+                row["measurement"]["limit"],
+                row["reason"].as_str().unwrap_or("")
             ));
         }
         for (check, count) in &rejection_counts {
@@ -240,5 +408,43 @@ mod tests {
             "CHECK_RESULT wall=FAIL".into(),
         ];
         assert_eq!(first_blocking(&lines).as_deref(), Some("wall"));
+    }
+    #[test]
+    fn lhs_is_seeded_and_has_one_sample_per_continuous_stratum() {
+        let spec = json!({"params":{"x":{"min":0,"max":1}},"max_variants":8});
+        let a = lhs_values(&spec, 42, 8).unwrap();
+        assert_eq!(a, lhs_values(&spec, 42, 8).unwrap());
+        assert_ne!(a, lhs_values(&spec, 43, 8).unwrap());
+        for stratum in 0..8 {
+            let lower = f64::from(stratum) / 8.0;
+            let upper = f64::from(stratum + 1) / 8.0;
+            assert_eq!(
+                a.iter()
+                    .filter(|r| {
+                        let x = r["x"].as_f64().unwrap();
+                        x >= lower && x < upper
+                    })
+                    .count(),
+                1
+            );
+        }
+    }
+    #[test]
+    fn lhs_rejects_zero_or_over_limit_budget() {
+        let spec = json!({"params":{"x":{"min":0,"max":1}},"max_variants":2});
+        assert!(lhs_values(&spec, 1, 0).is_err());
+        assert!(lhs_values(&spec, 1, 3).is_err());
+    }
+
+    #[test]
+    fn integer_lhs_covers_each_integer_when_budget_matches_range_size() {
+        let spec = json!({"params":{"x":{"min":2,"max":5,"type":"integer"}},"max_variants":4});
+        let rows = lhs_values(&spec, 918, 4).unwrap();
+        let mut values = rows
+            .iter()
+            .map(|row| row["x"].as_i64().unwrap())
+            .collect::<Vec<_>>();
+        values.sort_unstable();
+        assert_eq!(values, vec![2, 3, 4, 5]);
     }
 }
