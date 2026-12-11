@@ -916,6 +916,7 @@
     "approval": {
       "flags": {
         "quote": true,
+        "profile": true,
         "project-dir": true,
         "help": false
       },

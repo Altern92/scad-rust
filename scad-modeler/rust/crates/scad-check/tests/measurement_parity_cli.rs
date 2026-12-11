@@ -1,5 +1,6 @@
 #![allow(clippy::panic, clippy::unwrap_used)]
 
+use serde_json::Value;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -131,6 +132,7 @@ fn coarse_hole_fails_as_inscribed_polygon_and_fine_hole_passes() {
     let dir = scratch("feature");
     for (fn_value, expected_code) in [(12, 3), (128, 0)] {
         let scad = dir.0.join(format!("hole-{fn_value}.scad"));
+        let result_json = dir.0.join(format!("hole-{fn_value}.json"));
         fs::write(&scad, format!("difference() {{ cube([20,20,5], center=true); cylinder(d=10, h=6, center=true, $fn={fn_value}); }}\n// EXPECTED_HOLE: [0, 0, 0, \"Z\", 10]\n")).unwrap();
         let stl = render(&scad);
         let output = cli(&[
@@ -141,6 +143,8 @@ fn coarse_hole_fails_as_inscribed_polygon_and_fine_hole_passes() {
             &scad,
             Path::new("--tol"),
             Path::new("0.2"),
+            Path::new("--result-json"),
+            &result_json,
         ]);
         let text = format!(
             "{}{}",
@@ -213,6 +217,27 @@ fn coarse_hole_fails_as_inscribed_polygon_and_fine_hole_passes() {
                 text.contains("OK: ") && text.contains("across-flats"),
                 "{text}"
             );
+            let result: Value = serde_json::from_slice(&fs::read(&result_json).unwrap()).unwrap();
+            let requirement = scad_checks::requirements::Requirement {
+                id: "FEATURES".into(),
+                parent: None,
+                rationale: None,
+                method: None,
+                status: None,
+                check: "features".into(),
+                record_id: None,
+                selected_part: None,
+                subjects: vec!["hole-128".into()],
+                min_evidence: None,
+                motion_range: None,
+                parameter_effect: None,
+            };
+            let row = scad_checks::requirements::matrix(
+                &[&requirement],
+                result["records"].as_array().unwrap(),
+            );
+            assert_eq!(row[0].verdict, scad_checks::requirements::Covered::Pass);
+            assert_eq!((row[0].subjects_passed, row[0].subjects_total), (1, 1));
         }
     }
 }

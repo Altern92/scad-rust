@@ -354,7 +354,13 @@ impl Record {
             return Err(RecordError::EmpiricalClaimedBounded);
         }
         let repaired = self.derived_from.geometry.iter().any(|g| g.repaired);
-        let verdict = if repaired && self.verdict == Judged::Pass {
+        let interval_verdict = self.measured.as_ref().and_then(|m| {
+            let uncertainty = m.uncertainty.as_ref()?;
+            Some(judge(uncertainty, m.limit, m.sense))
+        });
+        let verdict = if self.verdict == Judged::Pass
+            && (repaired || interval_verdict.is_some_and(|judged| judged != Judged::Pass))
+        {
             Judged::Inconclusive
         } else {
             self.verdict
@@ -637,6 +643,32 @@ mod tests {
         assert_eq!(r.to_value().unwrap_or_default()["verdict"], "INCONCLUSIVE");
         r.verdict = Judged::Fail;
         assert_eq!(r.to_value().unwrap_or_default()["verdict"], "FAIL");
+    }
+
+    #[test]
+    fn pass_with_interval_not_wholly_within_limit_is_inconclusive() {
+        let mut r = Record::new(
+            "measurement",
+            "dimensions",
+            "1",
+            Judged::Pass,
+            EvidenceClass::Measured,
+        );
+        r.measured = Some(Measured {
+            value: 0.9,
+            unit: "mm".into(),
+            uncertainty: Some(Interval {
+                lo: 0.9,
+                hi: 1.1,
+                bound: Bound::Empirical,
+                basis: "mesh uncertainty".into(),
+            }),
+            limit: 1.0,
+            sense: Sense::AtMost,
+        });
+        assert_eq!(r.to_value().unwrap()["verdict"], "INCONCLUSIVE");
+        r.verdict = Judged::Fail;
+        assert_eq!(r.to_value().unwrap()["verdict"], "FAIL");
     }
 
     #[test]
