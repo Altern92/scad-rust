@@ -185,7 +185,7 @@ fn coverage_matrix_exits_by_the_worst_requirement() {
     p.validate();
     let pass = p.run(&["coverage", &p.spec(&tests_file(&[LINT, RENDER], ""))]);
     assert_eq!(code(&pass), 0, "{}", stdout(&pass));
-    assert!(stdout(&pass).contains("REQUIREMENT REQ-001 PASS evidence=UNKNOWN records=1"));
+    assert!(stdout(&pass).contains("REQUIREMENT REQ-001 PASS evidence=- records=1"));
     assert!(stdout(&pass).contains("STATUS: PROPOSED_COMPLETE"));
     assert!(!says_complete(&pass), "{}", stdout(&pass));
 
@@ -722,7 +722,8 @@ fn release_gate_completes_only_when_every_step_passes() {
         .output()
         .unwrap();
     assert_eq!(code(&strict_approval), 0, "{}", stdout(&strict_approval));
-    assert_eq!(gate_code(&p, &spec, "strict"), 0);
+    // The test edited only the synthesized line record; that record cannot satisfy BOUNDED evidence.
+    assert_eq!(gate_code(&p, &spec, "strict"), 2);
     p.set_record("scad_lint", "INCONCLUSIVE", "UNKNOWN");
     assert_eq!(gate_code(&p, &spec, "print"), 5);
     p.set_record("scad_lint", "PASS", "UNKNOWN");
@@ -752,6 +753,83 @@ fn release_gate_completes_only_when_every_step_passes() {
     assert!(stdout(&env_failure).contains("CHECK_RESULT env=FAIL"));
     // Unknown profiles are usage errors before receipt checks run.
     assert_eq!(gate_code(&p, &spec, "ghost"), 4);
+}
+
+#[test]
+fn validate_approval_release_gate_uses_unmodified_real_receipt() {
+    let p = Project::new();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/minimal_fit");
+    fs::remove_dir_all(p.dir.join("parts")).unwrap();
+    fs::create_dir_all(p.dir.join("parts")).unwrap();
+    for path in [
+        "assembly.scad",
+        "behavior.json",
+        "joints.json",
+        "params.scad",
+        "parts/peg.scad",
+    ] {
+        fs::copy(example.join(path), p.dir.join(path)).unwrap();
+    }
+    let requirement = r#"{"id":"REQ-CLI","require":"parts render","select":{"check":"render"}}"#;
+    let spec = p.spec(&tests_file(
+        &[requirement],
+        r#", "profiles":{"print":{"requirements":["REQ-CLI"]}}"#,
+    ));
+    let validation = p.run(&["validate", "--all"]);
+    assert!(p.receipt_path().is_file(), "{}", stdout(&validation));
+    let receipt: Value = serde_json::from_slice(&fs::read(p.receipt_path()).unwrap()).unwrap();
+    assert_eq!(receipt["checks"]["receipt"]["status"], "PASS");
+    let approval = p.run(&[
+        "approval",
+        "approve",
+        &spec,
+        "--profile",
+        "print",
+        "--quote",
+        "parts render as requested",
+    ]);
+    assert_eq!(code(&approval), 0, "{}", stdout(&approval));
+    let gate = p.run(&["release-gate", &spec, "--profile", "print"]);
+    assert_eq!(code(&gate), 0, "{}", stdout(&gate));
+    assert!(says_complete(&gate), "{}", stdout(&gate));
+    assert!(stdout(&gate).contains("APPROVAL_QUOTE parts render as requested"));
+    assert!(stdout(&gate).contains("APPROVAL_DATE "));
+}
+
+#[test]
+fn real_dimensions_records_resolve_the_part_subject() {
+    let p = Project::new();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/minimal_fit");
+    fs::remove_dir_all(p.dir.join("parts")).unwrap();
+    fs::create_dir_all(p.dir.join("parts")).unwrap();
+    for path in [
+        "assembly.scad",
+        "behavior.json",
+        "joints.json",
+        "params.scad",
+    ] {
+        fs::copy(example.join(path), p.dir.join(path)).unwrap();
+    }
+    fs::write(
+        p.dir.join("parts/peg.scad"),
+        "// EXPECTED_BBOX: [1, 1, 1]\n// NO_THROUGH_HOLES_CHECK: minimal fixture\n// NO_RETENTION: minimal fixture\ninclude <../params.scad>\nmodule peg() { cube(1); }\npeg();\n",
+    )
+    .unwrap();
+    let requirement =
+        r#"{"id":"REQ-DIM","require":"measured part dimensions","select":{"check":"dimensions"}}"#;
+    let spec = p.spec(&tests_file(
+        &[requirement],
+        r#", "profiles":{"measured":{"requirements":["REQ-DIM"],"min_evidence":"MEASURED"}}"#,
+    ));
+    let validation = p.run(&["validate", "--all"]);
+    assert!(p.receipt_path().is_file(), "{}", stdout(&validation));
+    let coverage = p.run(&["coverage", &spec]);
+    assert_eq!(code(&coverage), 0, "{}", stdout(&coverage));
+    assert!(
+        stdout(&coverage).contains("REQUIREMENT REQ-DIM PASS evidence=BOUNDED"),
+        "{}",
+        stdout(&coverage)
+    );
 }
 
 // AC-7: the test file cannot set or loosen limits: a limit-like key is a usage error and

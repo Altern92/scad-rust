@@ -33,3 +33,8 @@ when a profile omits those checks. Validation receipts produced with user `--def
 Human approval is profile-specific and bound to the source/declaration snapshot as well as the spec, geometry and
 checker build; set `SCAD_REQUIREMENTS_PROFILE` while approving (default `all`), and use a quote of at least eight
 characters.
+
+`approval approve` and `approval status` also accept `--profile <name>`; it takes precedence over
+`SCAD_REQUIREMENTS_PROFILE`. When the requirements file defines profiles, an unknown profile is a usage error.
+The synthesized `validate <check>` record contributes to the requirement verdict but never to its minimum
+evidence class. A successful `validate --all` receipt explicitly records `receipt=PASS` before signing.

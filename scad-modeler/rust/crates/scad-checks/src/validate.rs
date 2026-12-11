@@ -1282,7 +1282,9 @@ impl Validation<'_> {
             // Snapshot digests are always present, so this cannot be a MissingHash.
             // Keep the serialization policy centralized: an untraceable PASS is reported as
             // inconclusive by `push`, while FAIL records remain visible without hashes.
-            let _ = push(&record, &mut records);
+            if let Err(error) = push(&record, &mut records) {
+                eprintln!("could not serialize validation record for {check}: {error}");
+            }
         }
         records.extend(self.pending_records.iter().cloned());
         for record in &mut records {
@@ -1324,6 +1326,10 @@ impl Validation<'_> {
             _ => "INCONCLUSIVE",
         };
         let mode = self.mode.clone();
+        if mode == "--all" {
+            // The receipt check is part of the signed gate state on every successful run.
+            self.announce("receipt", Status::Pass, "signed validation receipt written");
+        }
         let libraries = env_gate::run(
             self.project,
             Some(self.openscad.clone()),

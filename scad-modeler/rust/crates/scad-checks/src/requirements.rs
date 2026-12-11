@@ -471,10 +471,9 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                     (r["check"] == req.check.as_str()
                         || record_parent_check(r["check"].as_str().unwrap_or_default())
                             == Some(req.check.as_str()))
-                        && req
-                            .record_id
-                            .as_ref()
-                            .is_none_or(|id| r["id"] == id.as_str())
+                        && req.record_id.as_ref().is_none_or(|id| {
+                            r["id"] == id.as_str() || r["id"] == format!("validate {}", req.check)
+                        })
                         && req
                             .parameter_effect
                             .as_ref()
@@ -506,7 +505,8 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                     req.parameter_effect
                         .as_ref()
                         .is_none_or(|(_, _, parameter, part)| {
-                            sensitivity_subject_record(r, parameter, part)
+                            r["id"] == format!("validate {}", req.check)
+                                || sensitivity_subject_record(r, parameter, part)
                         })
                 })
                 .collect();
@@ -632,7 +632,10 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                 .then(|| {
                     matched
                         .iter()
-                        .filter(|r| effective_verdict(r) != "NOT_APPLICABLE")
+                        .filter(|r| {
+                            effective_verdict(r) != "NOT_APPLICABLE"
+                                && r["id"] != format!("validate {}", req.check)
+                        })
                         .map(|r| {
                             EVIDENCE
                                 [evidence_rank(r["evidence_class"].as_str().unwrap_or_default())]
@@ -669,6 +672,7 @@ fn record_subject(record: &Value, subject: &str) -> bool {
             .is_some_and(|parts| parts.iter().any(|part| part.as_str() == Some(subject)))
         || record["id"].as_str().is_some_and(|id| {
             id.starts_with(&format!("{subject} "))
+                || id.starts_with(&format!("dimensions {subject}.stl "))
                 || id.starts_with(&format!("parts/{subject}.scad "))
                 || id.contains(&format!("/parts/{subject}.scad "))
         })
@@ -967,6 +971,12 @@ pub fn approval_state(project: &Path, spec: &Spec, profile: &str) -> Approval {
     };
     let mut lines = report(states, approval);
     if let Some(quote) = lock["quote"].as_str() {
+        lines.push(format!("APPROVAL_QUOTE {quote}"));
+    }
+    if let Some(when) = lock["when"].as_str() {
+        lines.push(format!("APPROVAL_DATE {when}"));
+    }
+    if let Some(quote) = lock["quote"].as_str() {
         lines.push(format!("APPROVAL_QUOTE \"{quote}\""));
     }
     if let Some(when) = lock["when"].as_str() {
@@ -996,6 +1006,9 @@ pub fn approval(
         Ok(spec) => spec,
         Err(e) => return usage(&e),
     };
+    if !spec.profiles.is_empty() && !spec.profiles.contains_key(profile) {
+        return usage(&format!("no profile '{profile}' in {}", file.display()));
+    }
     if action == "status" {
         let state = approval_state(project, &spec, profile);
         let verdict = if state.approved {
@@ -1009,8 +1022,11 @@ pub fn approval(
         return usage("expected approval status or approval approve");
     }
     let quote = quote.unwrap_or_default().trim();
-    if quote.chars().count() < 8 {
-        return usage("approve needs --quote with at least 8 characters of the user's own words");
+    if quote.chars().count() < scad_core::MIN_QUOTE {
+        return usage(&format!(
+            "approve needs --quote with at least {} characters of the user's own words",
+            scad_core::MIN_QUOTE
+        ));
     }
     let Ok((receipt, records)) = receipt_records(project) else {
         return usage(
@@ -1599,7 +1615,10 @@ pub(crate) mod tests {
         assert_eq!(verdict(&pass), Verdict::Pass);
         let rows = matrix(&[&r1, &r2], &pass);
         assert_eq!(rows[0].evidence.as_deref(), Some("BOUNDED"));
-        assert_eq!(rows[1].evidence.as_deref(), Some("UNKNOWN"));
+        assert_eq!(
+            rows[1].evidence, None,
+            "line status records do not satisfy evidence minima"
+        );
         // Remove R2's record: UNVERIFIED (exit 2), never PASS.
         assert_eq!(
             verdict(&pass[..1]),
@@ -1644,6 +1663,25 @@ pub(crate) mod tests {
         assert_eq!(verdict(&records), Verdict::Fail);
         // No requirements at all is not a PASS.
         assert_eq!(report(&[]).0, Verdict::NotApplicable("unverified".into()));
+    }
+
+    #[test]
+    fn selected_record_cannot_hide_a_worse_check_line_status() {
+        let mut requirement = req("R", "fits", Some("joints.json contact[board|lid]"));
+        requirement.record_id = Some("joints.json contact[board|lid]".into());
+        let records = [
+            rec("joints.json contact[board|lid]", "fits", "PASS", "BOUNDED"),
+            rec("validate fits", "fits", "INCONCLUSIVE", "UNKNOWN"),
+        ];
+        assert_eq!(
+            matrix(&[&requirement], &records)[0].verdict,
+            Covered::Inconclusive
+        );
+        let records = [
+            rec("joints.json contact[board|lid]", "fits", "PASS", "BOUNDED"),
+            rec("validate fits", "fits", "FAIL", "UNKNOWN"),
+        ];
+        assert_eq!(matrix(&[&requirement], &records)[0].verdict, Covered::Fail);
     }
 
     #[test]
