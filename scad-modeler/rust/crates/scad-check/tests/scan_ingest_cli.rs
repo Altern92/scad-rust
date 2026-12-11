@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use e57::{E57Writer, Record, RecordDataType, RecordName, RecordValue};
+use e57::{
+    E57Writer, Quaternion, Record, RecordDataType, RecordName, RecordValue, Transform, Translation,
+};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -32,6 +34,48 @@ fn run(path: &PathBuf) -> std::process::Output {
         .arg(path)
         .output()
         .unwrap()
+}
+
+fn write_e57(path: &PathBuf, points_xyz: &[[f64; 3]], quaternion: Option<[f64; 4]>) {
+    let prototype = [
+        RecordName::CartesianX,
+        RecordName::CartesianY,
+        RecordName::CartesianZ,
+    ]
+    .into_iter()
+    .map(|name| Record {
+        name,
+        data_type: RecordDataType::Double {
+            min: None,
+            max: None,
+        },
+    })
+    .collect();
+    let mut writer = E57Writer::from_file(path, "scan audit regression").unwrap();
+    {
+        let mut points = writer.add_pointcloud("scan", prototype).unwrap();
+        if let Some([w, x, y, z]) = quaternion {
+            points.set_transform(Some(Transform {
+                rotation: Quaternion { w, x, y, z },
+                translation: Translation {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            }));
+        }
+        for [x, y, z] in points_xyz {
+            points
+                .add_point(vec![
+                    RecordValue::Double(*x),
+                    RecordValue::Double(*y),
+                    RecordValue::Double(*z),
+                ])
+                .unwrap();
+        }
+        points.finalize().unwrap();
+    }
+    writer.finalize().unwrap();
 }
 
 #[test]
@@ -123,4 +167,55 @@ fn json_cli_reports_scaled_bounds_and_scan_counts() {
         result["bounding_box_mm"]["min"],
         serde_json::json!([2.5, 5.0, 7.5])
     );
+}
+
+#[test]
+fn e57_non_unit_and_zero_pose_quaternions_are_usage_errors() {
+    let scratch = Scratch::new();
+    for (name, quaternion) in [
+        ("nonunit.e57", [2.0, 0.0, 0.0, 0.0]),
+        ("zero.e57", [0.0, 0.0, 0.0, 0.0]),
+    ] {
+        let path = scratch.file(name);
+        write_e57(
+            &path,
+            &[[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 3.0]],
+            Some(quaternion),
+        );
+        let output = run(&path);
+        assert_eq!(
+            output.status.code(),
+            Some(4),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stderr).contains("quaternion"));
+    }
+}
+
+#[test]
+fn e57_overflow_after_metre_to_millimetre_scaling_is_counted_non_finite() {
+    let scratch = Scratch::new();
+    let path = scratch.file("overflow.e57");
+    write_e57(
+        &path,
+        &[[1.0, 0.0, 0.0], [1e306, 2.0, 0.0], [0.0, 0.0, 3.0]],
+        None,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .arg("scan-info")
+        .arg("--json")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let data: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(data["declared_count"], 3);
+    assert_eq!(data["loaded_count"], 2);
+    assert_eq!(data["rejected_non_finite"], 1);
 }
