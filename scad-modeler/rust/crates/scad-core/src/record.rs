@@ -275,6 +275,7 @@ impl Parametric {
 pub struct Record {
     pub id: String,
     pub check: String,
+    pub feature_id: Option<String>,
     pub checker_version: String,
     pub verdict: Judged,
     pub evidence_class: EvidenceClass,
@@ -312,6 +313,7 @@ impl Record {
         Self {
             id: id.into(),
             check: check.into(),
+            feature_id: None,
             checker_version: checker_version.into(),
             verdict,
             evidence_class,
@@ -399,6 +401,9 @@ impl Record {
                 "arch": std::env::consts::ARCH,
             },
         });
+        if let (Some(feature_id), Some(object)) = (&self.feature_id, value.as_object_mut()) {
+            object.insert("feature_id".into(), json!(feature_id));
+        }
         if let (Some(p), Some(object)) = (&self.parametric, value.as_object_mut()) {
             object.insert("parametric".into(), p.to_value());
         }
@@ -459,6 +464,23 @@ mod tests {
         assert!(value.get("location").is_none() && value["verdict"] == "FAIL");
         r.location.as_mut().unwrap().bbox_mm = [[0., 0., f64::INFINITY], [1., 1., 1.]];
         assert!(r.to_value().unwrap().get("location").is_none());
+    }
+
+    #[test]
+    fn feature_id_is_serialized_only_when_present() {
+        let mut record = Record::new(
+            "hole",
+            "features",
+            "1.0.0",
+            Judged::Fail,
+            EvidenceClass::Measured,
+        );
+        assert!(record.to_value().unwrap().get("feature_id").is_none());
+        record.feature_id = Some("plate:hole:stable".into());
+        assert_eq!(
+            record.to_value().unwrap()["feature_id"],
+            "plate:hole:stable"
+        );
     }
 
     #[test]

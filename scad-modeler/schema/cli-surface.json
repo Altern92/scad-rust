@@ -7,6 +7,19 @@
       },
       "exit_map": null
     },
+    "model": {
+      "flags": {
+        "project-dir": true,
+        "json": false,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 4,
+        "degraded": null,
+        "usage": 4
+      }
+    },
     "materials": {
       "flags": {
         "json": false,

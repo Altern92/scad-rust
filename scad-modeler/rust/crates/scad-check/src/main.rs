@@ -21,8 +21,8 @@ mod output;
 mod stop_gate;
 use cmd::{
     analysis, approvals, assembly, audit, compare, conformance, diff, geometry, list, materials,
-    meta, orient, plan, pmi, project, repair, requirements, scan, step, validate, validation_log,
-    variants, view, wear,
+    meta, model, orient, plan, pmi, project, repair, requirements, scan, step, validate,
+    validation_log, variants, view, wear,
 };
 use output::{CliOutput, emit_with_result};
 use std::ffi::OsString;
@@ -43,6 +43,8 @@ struct Cli {
 enum Command {
     /// Print the CLI version.
     Version,
+    /// List engineering model features and stable IDs.
+    Model(model::Model),
     /// List sourced material profiles and their stiffness validation status.
     Materials(materials::Materials),
     /// Report validation tools, libraries, and printer calibration status.
@@ -202,6 +204,7 @@ enum Command {
 fn run(cli: Cli) -> CliOutput {
     match cli.command {
         Command::Version => meta::version(),
+        Command::Model(args) => args.run(),
         Command::Materials(args) => args.run(),
         Command::Doctor(args) => args.run(),
         Command::Selftest => meta::selftest(),

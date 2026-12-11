@@ -201,6 +201,14 @@ fn face_features(m: &Mesh) -> Vec<Face> {
     }
     out
 }
+
+/// Existing relation face segmentation exposed for stable engineering model features.
+pub(crate) fn discovered_planar_faces(mesh: &Mesh) -> Vec<([f64; 3], [f64; 3])> {
+    face_features(mesh)
+        .into_iter()
+        .map(|face| (face.c.0, face.n.0))
+        .collect()
+}
 fn pick_face(m: &Mesh, name: &str, normal: Option<V>) -> Result<Face, String> {
     let fs = face_features(m);
     if fs.is_empty() {

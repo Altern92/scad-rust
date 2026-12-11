@@ -127,6 +127,16 @@ pub fn read(path: &Path) -> Result<Part21, String> {
 }
 
 impl Part21 {
+    /// Datum identifiers carried by STEP PMI `DATUM` entities, in entity order.
+    pub(crate) fn datum_names(&self) -> Vec<String> {
+        self.entities
+            .values()
+            .filter(|entity| entity.kinds.iter().any(|kind| kind == "DATUM"))
+            .filter_map(|entity| quoted_values(&entity.body).last().cloned())
+            .filter(|name| !name.is_empty())
+            .collect()
+    }
+
     pub fn report(&self) -> Report {
         let mut out = Report::default();
         let systems: BTreeMap<u64, Vec<u64>> = self
@@ -658,6 +668,14 @@ mod tests {
                 .kinds
                 .contains(&"POSITION_TOLERANCE".to_owned())
         );
+    }
+
+    #[test]
+    fn extracts_named_step_datum_features() {
+        let parsed = parse("#1=DATUM('',#9,.F.,'A');\n#2=DATUM('',#9,.F.,'B');\n").unwrap();
+        assert_eq!(parsed.datum_names(), ["A", "B"]);
+        let no_label = parse("#1=DATUM('',#9,.F.,'');\n").unwrap();
+        assert!(no_label.datum_names().is_empty());
     }
     #[test]
     fn rejects_dangling_tolerance_reference() {

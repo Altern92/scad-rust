@@ -43,3 +43,8 @@ checker build; existing `requirements.lock` approvals without those bindings are
 `SCAD_REQUIREMENTS_PROFILE`. When the requirements file defines profiles, an unknown profile is a usage error.
 The synthesized `validate <check>` record contributes to the requirement verdict but never to its minimum
 evidence class. A successful `validate --all` receipt explicitly records `receipt=PASS` before signing.
+
+Schema 2 requirements may use `select.feature` with an engineering-model feature ID. Feature selection is currently
+supported only for the `features` check, whose records carry `feature_id`; fit records do not identify a particular
+hole and cannot be selected this way. An unknown feature ID is a usage error, and a known feature without a matching
+record is `UNVERIFIED`.
