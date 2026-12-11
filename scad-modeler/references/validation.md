@@ -1097,6 +1097,27 @@ rejected and counted separately from E57 records marked invalid (or containing d
 ingest does not create verdict records. XYZ normals are returned only when all finite points have a normal. Registration
 and deviation mapping are planned for v1.9.
 
+## Normal conformance decision from uncertainty
+
+`scad-check conformance` combines named independent standard uncertainties as
+`u_c = sqrt(sum(u_i^2))`. For a normal distribution, two-sided conformance is
+`p_c = Phi((T_U-y)/u_c) - Phi((T_L-y)/u_c)`; lower-only and upper-only use
+`Phi((y-T_L)/u_c)` and `Phi((T_U-y)/u_c)`. It reports `p_nc = 1-p_c`,
+acceptance and rejection limits, and uses explicit `p_acc` and `p_rej` (both
+0.95 by default): PASS requires `p_c >= p_acc`, FAIL requires one tail alone (`p_nc_lower >= p_rej` or `p_nc_upper >= p_rej`; never `1-p_c`),
+and the overlap is INCONCLUSIVE. `--U NAME=VALUE --k K` accepts expanded
+uncertainty components and converts each to standard uncertainty as `U/K`.
+The two-sided limits are numerical roots; if the target probability is
+unreachable there is no acceptance interval.
+
+The probability equations and the use of standard uncertainty are based on
+JCGM 106:2012, expressions (6)–(11), clauses 7.2.6–7.7 and 8.3.2–8.3.3.
+The supplied ISO 14253-1:2017 foreword states that the third edition replaces
+the old default `w=2u` guard band with a 95% default conformance probability.
+Both `p_acc` and `p_rej` remain explicit parameters, each defaulting to 0.95;
+the ISO nonconformance limit value and the text of clauses 4–6 were not read or
+verified. The exact JCGM 106 probability determines the verdict; no `w=2u`
+default is used.
 ## Point-to-plane scan registration (v1.9 item 7)
 
 `scad-check scan-register --scan <file> --nominal <stl> [--max-match-mm d] [--overlap-fraction f] [--json]`
