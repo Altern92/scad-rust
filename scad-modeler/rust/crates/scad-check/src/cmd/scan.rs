@@ -128,7 +128,7 @@ pub(crate) struct ScanDeviation {
     scan: PathBuf,
     #[arg(long)]
     transform: Option<PathBuf>,
-    #[arg(long = "max-match-mm", value_parser = super::positive_arg)]
+    #[arg(long = "max-match-mm", alias = "max-match", value_parser = super::positive_arg)]
     max_match: f64,
     #[arg(long, required = true, value_parser = super::finite_arg)]
     tolerance_band: f64,
@@ -222,7 +222,7 @@ impl ScanDeviation {
             .fold(0.0, f64::max)
             .max(self.tolerance_band);
         let mut ply = format!(
-            "ply\nformat ascii 1.0\nelement vertex {}\nproperty double x\nproperty double y\nproperty double z\nproperty double deviation_mm\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n",
+            "ply\nformat ascii 1.0\nelement vertex {}\nproperty double x\nproperty double y\nproperty double z\nproperty int face_id\nproperty double deviation_mm\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n",
             r.points.len()
         );
         for p in &r.points {
@@ -235,9 +235,16 @@ impl ScanDeviation {
             } else {
                 [channel((1.0 + t) * 255.0), channel((1.0 + t) * 255.0), 255]
             };
+            let face_id = match p.face_id {
+                Some(face) => match i32::try_from(face) {
+                    Ok(face_id) => face_id,
+                    Err(_) => return usage("nominal face id exceeds PLY int range".into()),
+                },
+                None => -1,
+            };
             ply.push_str(&format!(
-                "{:.9} {:.9} {:.9} {:.9} {} {} {}\n",
-                p.point[0], p.point[1], p.point[2], d, rgb[0], rgb[1], rgb[2]
+                "{:.9} {:.9} {:.9} {} {:.9} {} {} {}\n",
+                p.point[0], p.point[1], p.point[2], face_id, d, rgb[0], rgb[1], rgb[2]
             ));
         }
         if let Err(e) = std::fs::write(&self.out, ply.as_bytes()) {
@@ -279,10 +286,10 @@ impl ScanDeviation {
                 Judged::Inconclusive => 5,
                 _ => 0,
             },
-            verdict: Some(if verdict == Judged::Fail {
-                "FAIL"
-            } else {
-                "PASS"
+            verdict: Some(match verdict {
+                Judged::Fail => "FAIL",
+                Judged::Inconclusive => "INCONCLUSIVE",
+                _ => "PASS",
             }),
             records,
             data: Some(data),
