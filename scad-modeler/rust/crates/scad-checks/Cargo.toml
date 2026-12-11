@@ -17,6 +17,7 @@ toml.workspace = true
 hmac = "=0.12.1"
 getrandom = "=0.4.3"
 serde_norway.workspace = true
+serde = { version = "1", features = ["derive"] }
 glob.workspace = true
 e57.workspace = true
 ply-rs-bw.workspace = true
