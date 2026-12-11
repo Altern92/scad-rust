@@ -1595,7 +1595,12 @@ fn tree_files(dir: &Path, extension: &str) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     while let Some(current) = pending.pop() {
         if current.file_name().is_some_and(|name| {
-            name == "build" || name == ".git" || name.to_string_lossy().starts_with("codex-")
+            name == "build"
+                || name == ".git"
+                || name == ".claude"
+                || name == "node_modules"
+                || name == "target"
+                || name.to_string_lossy().starts_with("codex-")
         }) || current == build
         {
             continue;
@@ -4411,6 +4416,50 @@ mod render_cache_tests {
                 .iter()
                 .any(|path| path.ends_with(".validation_state.json"))
         );
+        for excluded in [".claude", "node_modules", "target"] {
+            fs::create_dir_all(root.join(excluded)).unwrap();
+            fs::write(root.join(excluded).join("ignored.json"), "{}\n").unwrap();
+        }
+        let json_files = super::tree_files(&root, "json");
+        assert!(json_files.iter().all(|path| {
+            ![".claude", "node_modules", "target"]
+                .iter()
+                .any(|excluded| path.starts_with(root.join(excluded)))
+        }));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn receipt_source_closure_parses_import_arguments_and_external_paths() {
+        let root = scratch("source-closure-arguments");
+        fs::create_dir_all(root.join("parts")).unwrap();
+        let main = root.join("parts/main.scad");
+        let external = root.with_extension("shared.scad");
+        fs::write(&external, "cube(1);\n").unwrap();
+        fs::write(
+            &main,
+            format!(
+                "import(\"a.stl\", convexity=3); import(file=\"b.stl\", center=true); include <../../{}>;\n",
+                external.file_name().unwrap().to_string_lossy()
+            ),
+        )
+        .unwrap();
+        for file in ["a.stl", "b.stl"] {
+            fs::write(root.join("parts").join(file), "mesh\n").unwrap();
+        }
+        let closure = super::input_sources(&root, std::slice::from_ref(&main));
+        for path in [
+            main,
+            root.join("parts/a.stl"),
+            root.join("parts/b.stl"),
+            external,
+        ] {
+            assert!(
+                closure.contains(&path.canonicalize().unwrap()),
+                "{}",
+                path.display()
+            );
+        }
         let _ = fs::remove_dir_all(root);
     }
 
@@ -4435,6 +4484,36 @@ mod render_cache_tests {
         assert_eq!(files.len(), 2);
         assert!(files.contains(&library_root.join("BOSL2/std.scad")));
         assert!(files.contains(&library_root.join("BOSL2/submodules/math.scad")));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn snapshot_key_hash_resolves_library_keys_against_library_roots() {
+        let root = scratch("library-snapshot-key");
+        let project = root.join("project");
+        let library_root = root.join("libraries");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(library_root.join("BOSL2/submodules")).unwrap();
+        let library_file = library_root.join("BOSL2/submodules/math.scad");
+        fs::write(&library_file, "function helper() = 1;\n").unwrap();
+        let digest = super::hash(&library_file).unwrap();
+        assert_eq!(
+            super::snapshot_key_hash(
+                &project,
+                std::slice::from_ref(&library_root),
+                "lib:BOSL2/submodules/math.scad"
+            ),
+            Some(digest.clone())
+        );
+        fs::write(&library_file, "function helper() = 2;\n").unwrap();
+        assert_ne!(
+            super::snapshot_key_hash(
+                &project,
+                std::slice::from_ref(&library_root),
+                "lib:BOSL2/submodules/math.scad"
+            ),
+            Some(digest)
+        );
         let _ = fs::remove_dir_all(root);
     }
 
@@ -4773,10 +4852,22 @@ pub(crate) fn hash(path: &Path) -> Option<String> {
 }
 
 fn key(project: &Path, path: &Path) -> String {
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     path.strip_prefix(project)
-        .unwrap_or(path)
+        .unwrap_or(&path)
         .to_string_lossy()
         .replace('\\', "/")
+}
+
+fn snapshot_key_hash(project: &Path, roots: &[PathBuf], name: &str) -> Option<String> {
+    if let Some(relative) = name.strip_prefix("lib:") {
+        return roots
+            .iter()
+            .map(|root| root.join(relative))
+            .find(|path| path.is_file())
+            .and_then(|path| hash(&path));
+    }
+    hash(&project.join(name))
 }
 
 fn snapshot(
@@ -4801,7 +4892,7 @@ fn input_sources(project: &Path, chosen: &[PathBuf]) -> BTreeSet<PathBuf> {
         let Ok(path) = canonical(&path) else {
             continue;
         };
-        if !path.starts_with(project) || !visited.insert(path.clone()) {
+        if !visited.insert(path.clone()) {
             continue;
         }
         if is_step_source(&path) {
@@ -4823,25 +4914,44 @@ fn input_sources(project: &Path, chosen: &[PathBuf]) -> BTreeSet<PathBuf> {
                     .or_else(|| capture.get(3))
                     .map(|m| m.as_str().trim());
                 let Some(raw) = raw else { continue };
-                let name = raw
-                    .strip_prefix("file")
-                    .unwrap_or(raw)
-                    .trim_start_matches('=')
-                    .trim()
-                    .trim_matches(['\"', '\'']);
+                let name = if capture.get(3).is_some() {
+                    let args = top_level_args(raw);
+                    args.iter()
+                        .find_map(|arg| {
+                            arg.trim()
+                                .strip_prefix("file")
+                                .and_then(|tail| tail.trim_start().strip_prefix('='))
+                                .and_then(string_literal)
+                        })
+                        .or_else(|| args.first().and_then(|arg| string_literal(arg)))
+                        .unwrap_or_default()
+                } else {
+                    raw.trim_matches(['\"', '\''])
+                };
                 if name.is_empty() {
                     continue;
                 }
                 let dependency = parent.join(name);
-                if let Ok(dependency) = canonical(&dependency)
-                    && dependency.starts_with(project)
-                {
+                if let Ok(dependency) = canonical(&dependency) {
                     pending.push(dependency);
                 }
             }
         }
     }
     visited
+}
+
+fn string_literal(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let quote = value.as_bytes().first().copied()?;
+    if !matches!(quote, b'\'' | b'"') {
+        return None;
+    }
+    let end = value.as_bytes()[1..]
+        .iter()
+        .position(|byte| *byte == quote)?
+        + 1;
+    Some(&value[1..end])
 }
 
 fn positioned_part_sources(
@@ -4898,8 +5008,33 @@ fn full_source_snapshot(
             .map(|name| project.join(name))
             .filter(|path| path.is_file()),
     );
-    candidates.extend(library_sources(project));
-    snapshot(project, input_sources(project, &candidates))
+    let libraries = library_sources(project);
+    let roots = library_roots();
+    let mut result = snapshot(project, input_sources(project, &candidates))?;
+    let library_paths = input_sources(project, &libraries);
+    for path in library_paths {
+        let relative = roots
+            .iter()
+            .find_map(|root| path.strip_prefix(root).ok())
+            .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"));
+        let name = format!("lib:{relative}");
+        let digest = hash(&path).ok_or_else(|| format!("could not hash {name}"))?;
+        result.insert(name, Value::String(digest));
+    }
+    Ok(result)
+}
+
+fn library_roots() -> Vec<PathBuf> {
+    let search = env::var_os("OPENSCADPATH");
+    let home = env::home_dir();
+    env_gate::library_roots(
+        search.as_deref(),
+        home.as_ref().map(|path| path.as_os_str()),
+    )
+    .into_iter()
+    .filter_map(|root| canonical(&root).ok())
+    .collect()
 }
 
 fn library_sources(project: &Path) -> Vec<PathBuf> {
@@ -4928,13 +5063,7 @@ fn library_sources(project: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    let search = env::var_os("OPENSCADPATH");
-    let home = env::home_dir();
-    let roots = env_gate::library_roots(
-        search.as_deref(),
-        home.as_ref().map(|path| path.as_os_str()),
-    );
-    library_sources_from_roots(&libraries, &roots)
+    library_sources_from_roots(&libraries, &library_roots())
 }
 
 fn library_sources_from_roots(libraries: &BTreeSet<String>, roots: &[PathBuf]) -> Vec<PathBuf> {
@@ -5687,10 +5816,9 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
                 .iter()
                 .any(|file| !declarations.contains_key(&key(&project, file))));
     let inputs_changed = new_inputs
-        || sources
-            .iter()
-            .chain(&declarations)
-            .any(|(file, expected)| expected.as_str() != hash(&project.join(file)).as_deref());
+        || sources.iter().chain(&declarations).any(|(file, expected)| {
+            expected.as_str() != snapshot_key_hash(&project, &library_roots(), file).as_deref()
+        });
     if inputs_changed {
         run.announce(
             "input_snapshot",

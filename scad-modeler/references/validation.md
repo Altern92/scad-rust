@@ -853,14 +853,21 @@ no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, 
   Subcheck records (for example `volume_formula`) count under their parent check. Per requirement:
   any FAIL record → FAIL; else any INCONCLUSIVE → INCONCLUSIVE; else no PASS record (none, or only
   NOT_APPLICABLE / ADVISORY) → UNVERIFIED. Exit: FAIL 3, else INCONCLUSIVE 5, else UNVERIFIED 2, else 0
-  with `STATUS: PROPOSED_COMPLETE`. Check-wide per-part requirements need PASS evidence for every part;
-  `select.part` scopes the row to one part and the report shows `k of n subjects`. ADVISORY is not PASS.
+  with `STATUS: PROPOSED_COMPLETE`. Check-wide per-part requirements need PASS evidence for every applicable
+  part; `NO_BBOX` opts a part out of dimensions, and parts without `EXPECTED_HOLE` are not feature subjects.
+  Feature record IDs such as `features peg.stl …` are attributed to `peg`. `select.part` and a sensitivity
+  effect's `part` scope the row to that part, and the report shows `k of n subjects`. ADVISORY is not PASS.
+  `topology`, `proportions`, `silhouette`, `bore_reachability`, and `printability` have no per-part records;
+  their check-line status is the subject for the whole check, so they do not claim per-part coverage. Fasteners
+  records are per fastener, not per part, so that check also uses its whole-check status. The current printability
+  status is ADVISORY and cannot satisfy a PASS requirement.
   A measured PASS whose uncertainty interval crosses its limit is treated as INCONCLUSIVE. Evidence is
   the weakest class of the PASS and ADVISORY records.
 - `scad-check test [file]` runs `validate --all` and then `coverage`; a validate that cannot run is NOT CHECKED.
 - `scad-check approval status|approve [file] --quote "<the user's words>"` (P76) writes `requirements.lock`;
   set `SCAD_REQUIREMENTS_PROFILE=<name>` for a profile-specific approval (default `all`):
   the test file's sha256, geometry sha256, source/declaration digest, profile name and checker version.
+  Existing locks without the source/declaration digest and profile binding are VOID and must be renewed.
   Approval requires a quote of at least eight characters and refuses coverage containing FAIL.
   `status` prints the quote and approval date with `SPEC_CHECKSUM`, `GEOMETRY`, `INPUTS`, `CHECKER` and `HUMAN_APPROVAL`; a
   changed or unverifiable item makes the approval `VOID`, and a matching checksum without a quote is

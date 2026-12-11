@@ -327,26 +327,32 @@ pub fn load(project: &Path, file: &Path) -> Result<Spec, String> {
             .map(|name| resolve_part(&model, name).map(str::to_owned))
             .transpose()
             .map_err(|e| format!("{id}: {e}"))?;
-        let mut subjects = if matches!(
-            check,
-            "dimensions"
-                | "sensitivity"
-                | "features"
-                | "topology"
-                | "proportions"
-                | "silhouette"
-                | "printability"
-                | "bore_reachability"
-                | "fasteners"
-        ) {
+        let effect_part = entry["select"]["effect"]["part"]
+            .as_str()
+            .map(|name| resolve_part(&model, name).map(str::to_owned))
+            .transpose()
+            .map_err(|error| format!("{id}: {error}"))?;
+        let mut subjects = if matches!(check, "dimensions" | "sensitivity" | "features") {
             model
                 .parts
                 .iter()
+                .filter(|part| {
+                    let source = fs::read_to_string(project.join(&part.scad)).unwrap_or_default();
+                    match check {
+                        "dimensions" => !source.contains("// NO_BBOX:"),
+                        "features" => source.contains("EXPECTED_HOLE"),
+                        "sensitivity" => source.contains("SENSITIVE_TO"),
+                        _ => true,
+                    }
+                })
                 .map(|part| part.id.0.clone())
                 .collect::<Vec<_>>()
         } else {
             Vec::new()
         };
+        if let Some(part) = effect_part {
+            subjects = vec![part];
+        }
         if let Some(part) = &selected_part {
             subjects = vec![part.clone()];
         }
@@ -490,16 +496,23 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                 .iter()
                 .copied()
                 .filter(|r| {
-                    req.method.as_deref().is_none_or(|method| {
-                        METHOD_EVIDENCE
-                            .iter()
-                            .find(|(name, _)| *name == method)
-                            .is_some_and(|(_, classes)| {
-                                r["evidence_class"]
-                                    .as_str()
-                                    .is_some_and(|class| classes.contains(&class))
-                            })
-                    })
+                    // The check-line record remains a candidate so its worse status can
+                    // override a selected record, but it cannot satisfy a narrower selector.
+                    let line_status = r["id"] == format!("validate {}", req.check);
+                    !(line_status
+                        && (req.record_id.is_some()
+                            || req.selected_part.is_some()
+                            || req.parameter_effect.is_some()))
+                        && req.method.as_deref().is_none_or(|method| {
+                            METHOD_EVIDENCE
+                                .iter()
+                                .find(|(name, _)| *name == method)
+                                .is_some_and(|(_, classes)| {
+                                    r["evidence_class"]
+                                        .as_str()
+                                        .is_some_and(|class| classes.contains(&class))
+                                })
+                        })
                 })
                 .filter(|r| {
                     req.parameter_effect
@@ -673,6 +686,7 @@ fn record_subject(record: &Value, subject: &str) -> bool {
         || record["id"].as_str().is_some_and(|id| {
             id.starts_with(&format!("{subject} "))
                 || id.starts_with(&format!("dimensions {subject}.stl "))
+                || id.starts_with(&format!("features {subject}.stl "))
                 || id.starts_with(&format!("parts/{subject}.scad "))
                 || id.contains(&format!("/parts/{subject}.scad "))
         })
@@ -972,12 +986,6 @@ pub fn approval_state(project: &Path, spec: &Spec, profile: &str) -> Approval {
     let mut lines = report(states, approval);
     if let Some(quote) = lock["quote"].as_str() {
         lines.push(format!("APPROVAL_QUOTE {quote}"));
-    }
-    if let Some(when) = lock["when"].as_str() {
-        lines.push(format!("APPROVAL_DATE {when}"));
-    }
-    if let Some(quote) = lock["quote"].as_str() {
-        lines.push(format!("APPROVAL_QUOTE \"{quote}\""));
     }
     if let Some(when) = lock["when"].as_str() {
         lines.push(format!("APPROVAL_DATE {when}"));
@@ -1581,6 +1589,16 @@ pub(crate) mod tests {
             matrix(&[&requirement], &[fits_only])[0].verdict,
             Covered::Unverified
         );
+        let other_parameter = serde_json::json!({
+            "id":"part.scad SENSITIVE_TO[height]", "check":"sensitivity", "verdict":"PASS",
+            "parametric":{"parameter":"height"}, "evidence_class":"MEASURED",
+            "resolve":{"measured":{"quantities":{"x":{"change":9.0,"uncertainty":0.1}}}}
+        });
+        assert_eq!(
+            matrix(&[&requirement], &[other_parameter])[0].verdict,
+            Covered::Unverified,
+            "a different parameter's sensitivity record cannot satisfy this effect"
+        );
         assert_eq!(
             matrix(&[&requirement], &[measured("FAIL", 0.0, 1.0)])[0].verdict,
             Covered::Fail
@@ -1682,6 +1700,23 @@ pub(crate) mod tests {
             rec("validate fits", "fits", "FAIL", "UNKNOWN"),
         ];
         assert_eq!(matrix(&[&requirement], &records)[0].verdict, Covered::Fail);
+
+        // A passing line status is still insufficient when the selected record is absent.
+        // This applies to joint IDs, scenario IDs, and fits selectors alike.
+        for (check, id) in [
+            ("collisions", "J1"),
+            ("strength", "loads.json cases[c1]"),
+            ("fits", "joints.json contact[board|lid]"),
+        ] {
+            let mut selected = req("R-SELECTED", check, Some(id));
+            selected.record_id = Some(id.into());
+            let line = rec(&format!("validate {check}"), check, "PASS", "UNKNOWN");
+            assert_eq!(
+                matrix(&[&selected], &[line])[0].verdict,
+                Covered::Unverified,
+                "{check} selector {id} must not fall back to the check line"
+            );
+        }
     }
 
     #[test]
@@ -1740,6 +1775,71 @@ pub(crate) mod tests {
         let row = matrix(&[&requirement], &[one])[0].clone();
         assert_eq!(row.verdict, Covered::Unverified);
         assert_eq!((row.subjects_passed, row.subjects_total), (1, 2));
+    }
+
+    #[test]
+    fn no_bbox_part_is_not_a_dimensions_subject_and_features_ids_map_to_parts() {
+        let tests = one(r#"{"check":"dimensions"}"#);
+        let spec = load_with(
+            &tests,
+            &[
+                (
+                    "parts/board.scad",
+                    "// EXPECTED_BBOX: [1, 1, 1]\ncube(1);\n",
+                ),
+                ("parts/lid.scad", "// NO_BBOX: test opt-out\ncube(1);\n"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(spec.requirements[0].subjects, ["board"]);
+        let mut requirement = spec.requirements[0].clone();
+        let board = rec(
+            "parts/board.scad dimensions",
+            "dimensions",
+            "PASS",
+            "MEASURED",
+        );
+        assert_eq!(matrix(&[&requirement], &[board])[0].verdict, Covered::Pass);
+
+        requirement = req("FEATURES", "features", None);
+        requirement.subjects = vec!["peg".into()];
+        let feature = rec(
+            "features peg.stl Z(0,0,0) Ø3",
+            "features",
+            "PASS",
+            "MEASURED",
+        );
+        let row = matrix(&[&requirement], &[feature])[0].clone();
+        assert_eq!(row.verdict, Covered::Pass);
+        assert_eq!((row.subjects_passed, row.subjects_total), (1, 1));
+    }
+
+    #[test]
+    fn sensitivity_effect_part_scopes_subjects_to_that_part() {
+        let body = r#"{"schema":1,"requirements":[{"id":"E","require":"width changes x","select":{"check":"sensitivity","effect":{"quantity":"x","direction":"increase","parameter":"size","part":"board"}}}]}"#;
+        let spec = load_with(
+            body,
+            &[
+                ("parts/board.scad", "// SENSITIVE_TO: size\ncube(1);\n"),
+                ("parts/lid.scad", "// SENSITIVE_TO: size\ncube(1);\n"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(spec.requirements[0].subjects, ["board"]);
+        let mut record = serde_json::json!({
+            "id":"parts/board.scad SENSITIVE_TO[size]", "check":"sensitivity", "verdict":"PASS",
+            "evidence_class":"MEASURED", "parametric":{"parameter":"size"},
+            "resolve":{"measured":{"quantities":{"x":{"change":2.0,"uncertainty":0.1}}}}
+        });
+        assert_eq!(
+            matrix(&[&spec.requirements[0]], &[record.clone()])[0].verdict,
+            Covered::Pass
+        );
+        record["id"] = "parts/lid.scad SENSITIVE_TO[size]".into();
+        assert_eq!(
+            matrix(&[&spec.requirements[0]], &[record])[0].verdict,
+            Covered::Unverified
+        );
     }
 
     #[test]

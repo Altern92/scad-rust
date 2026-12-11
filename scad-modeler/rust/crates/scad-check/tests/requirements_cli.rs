@@ -319,6 +319,67 @@ fn line_check_failure_beats_a_passing_subcheck_record() {
 }
 
 #[test]
+fn selected_record_absence_cannot_fall_back_to_a_passing_check_line() {
+    let joint_id = "joints.json contacts[board|lid]";
+    for (check, id, required_record) in [
+        ("collisions", joint_id, joint_id),
+        ("strength", "loads.json cases[c1]", "loads.json cases[c1]"),
+        ("fits", joint_id, joint_id),
+    ] {
+        let p = Project::new();
+        fs::write(
+            p.dir.join("joints.json"),
+            r#"{"contacts":[{"pair":["board","lid"],"min_clearance_mm":0.2}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            p.dir.join("loads.json"),
+            r#"{"cases":[{"name":"c1","part":"lid"}]}"#,
+        )
+        .unwrap();
+        p.validate();
+        let select = format!(r#"{{"check":"{check}","id":"{id}"}}"#);
+        let spec = p.spec(&tests_file(
+            &[&format!(
+                r#"{{"id":"SELECTED","require":"selected evidence","select":{select}}}"#
+            )],
+            "",
+        ));
+        p.resign(|receipt| {
+            receipt["checks"][check]["status"] = "PASS".into();
+            let version = receipt["checks"]["render"]["version"]
+                .as_str()
+                .unwrap_or("unknown")
+                .to_owned();
+            let records = receipt["records"].as_array_mut().unwrap();
+            records.retain(|record| record["id"] != required_record);
+            if let Some(line) = records
+                .iter_mut()
+                .find(|record| record["id"] == format!("validate {check}"))
+            {
+                line["verdict"] = "PASS".into();
+            } else {
+                let record = scad_core::record::Record::new(
+                    format!("validate {check}"),
+                    check,
+                    version,
+                    scad_core::record::Judged::Pass,
+                    scad_core::record::EvidenceClass::Unknown,
+                );
+                scad_core::record::push(&record, records).unwrap();
+            }
+        });
+        let out = p.run(&["coverage", &spec]);
+        assert_eq!(code(&out), 2, "{check}: {}", stdout(&out));
+        assert!(
+            stdout(&out).contains("REQUIREMENT SELECTED UNVERIFIED"),
+            "{check}: {}",
+            stdout(&out)
+        );
+    }
+}
+
+#[test]
 fn check_wide_coverage_requires_every_part_to_pass() {
     let p = Project::new();
     p.validate();
@@ -337,6 +398,82 @@ fn check_wide_coverage_requires_every_part_to_pass() {
     assert_eq!(code(&out), 2, "{}", stdout(&out));
     assert!(stdout(&out).contains("REQUIREMENT DIM UNVERIFIED"));
     assert!(stdout(&out).contains("1 of 2 subjects"));
+}
+
+#[test]
+fn dimensions_check_wide_subjects_skip_parts_with_no_bbox() {
+    let p = Project::new();
+    fs::write(
+        p.dir.join("parts/board.scad"),
+        "// EXPECTED_BBOX: [1, 1, 1]\ncube(1);\n",
+    )
+    .unwrap();
+    fs::write(
+        p.dir.join("parts/lid.scad"),
+        "// NO_BBOX: intentionally outside the dimension requirement\ncube(1);\n",
+    )
+    .unwrap();
+    let spec = p.spec(&tests_file(
+        &[r#"{"id":"DIM","require":"all applicable dimensions","select":{"check":"dimensions"}}"#],
+        "",
+    ));
+    p.validate();
+    let out = p.run(&["coverage", &spec]);
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("REQUIREMENT DIM PASS"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(stdout(&out).contains("1 of 1 subjects"), "{}", stdout(&out));
+}
+
+#[test]
+fn aggregate_check_requirements_use_real_validation_line_records() {
+    let p = Project::new();
+    p.validate();
+    let checks = [
+        "topology",
+        "proportions",
+        "silhouette",
+        "bore_reachability",
+        "printability",
+        "fasteners",
+    ];
+    let requirements: Vec<_> = checks
+        .iter()
+        .enumerate()
+        .map(|(index, check)| {
+            format!(
+                r#"{{"id":"AGG-{index}","require":"{check} whole check","select":{{"check":"{check}"}}}}"#
+            )
+        })
+        .collect();
+    let requirement_refs: Vec<_> = requirements.iter().map(String::as_str).collect();
+    let spec = p.spec(&tests_file(&requirement_refs, ""));
+    let out = p.run(&["coverage", &spec]);
+    let receipt: Value = serde_json::from_slice(&fs::read(p.receipt_path()).unwrap()).unwrap();
+    for (index, check) in checks.iter().enumerate() {
+        let line = format!("validate {check}");
+        assert!(
+            receipt["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|record| record["id"] == line),
+            "missing real validation status for {check}"
+        );
+        assert!(stdout(&out).contains(&format!("REQUIREMENT AGG-{index}")));
+    }
+    assert!(
+        !stdout(&out).contains("subjects"),
+        "aggregate checks are line-scoped"
+    );
+    assert!(
+        stdout(&out).contains("REQUIREMENT AGG-4 UNVERIFIED"),
+        "the real printability advisory is not PASS evidence: {}",
+        stdout(&out)
+    );
 }
 
 #[test]
@@ -361,6 +498,49 @@ fn nested_markdown_declaration_changes_invalidate_coverage_receipt() {
     let out = p.run(&["coverage", &spec]);
     assert_eq!(code(&out), 2, "{}", stdout(&out));
     assert!(stdout(&out).contains("NOT CHECKED"));
+}
+
+#[test]
+fn library_files_are_hashed_under_lib_keys_and_invalidate_coverage() {
+    let p = Project::new();
+    let library_root = p.root.join("openscad-libraries");
+    fs::create_dir_all(library_root.join("TestLib")).unwrap();
+    let library = library_root.join("TestLib/helper.scad");
+    fs::write(&library, "module helper() {}\n").unwrap();
+    fs::write(
+        p.dir.join("parts/board.scad"),
+        "use <TestLib/helper.scad>;\ncube(1);\n",
+    )
+    .unwrap();
+    let spec = p.spec(&tests_file(&[LINT], ""));
+    let validation = p
+        .binary()
+        .env("OPENSCADPATH", &library_root)
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    assert!(p.receipt_path().is_file(), "{}", stdout(&validation));
+    let receipt: Value = serde_json::from_slice(&fs::read(p.receipt_path()).unwrap()).unwrap();
+    assert!(
+        receipt["sources"]["lib:TestLib/helper.scad"]
+            .as_str()
+            .is_some(),
+        "{:?}",
+        receipt["sources"]
+    );
+    fs::write(&library, "module helper() { sphere(1); }\n").unwrap();
+    let stale = p
+        .binary()
+        .env("OPENSCADPATH", &library_root)
+        .args(["coverage", &spec])
+        .output()
+        .unwrap();
+    assert_eq!(code(&stale), 2, "{}", stdout(&stale));
+    assert!(
+        stdout(&stale).contains("SCAD sources changed"),
+        "{}",
+        stdout(&stale)
+    );
 }
 
 // The default file name, --result-json rows, and usage errors (exit 4) for a bad file.
@@ -618,6 +798,33 @@ fn approval_is_voided_by_a_changed_spec_geometry_or_checker() {
     );
 }
 
+#[test]
+fn approval_is_refused_when_coverage_has_a_fail() {
+    let p = Project::new();
+    let spec = p.spec(&tests_file(&[LINT], ""));
+    p.validate();
+    p.resign(|receipt| {
+        receipt["checks"]["scad_lint"]["status"] = "FAIL".into();
+        let line = receipt["records"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|record| record["id"] == "validate scad_lint")
+            .unwrap();
+        line["verdict"] = "FAIL".into();
+    });
+    let approval = p.run(&[
+        "approval",
+        "approve",
+        &spec,
+        "--quote",
+        "reviewed after failure",
+    ]);
+    assert_eq!(code(&approval), 3, "{}", stdout(&approval));
+    assert!(stdout(&approval).contains("approval refused: coverage contains FAIL"));
+    assert!(!p.dir.join("requirements.lock").exists());
+}
+
 const STRICT: &str = r#"{"id":"REQ-005","require":"renders, proven","select":{"check":"render"},"min_evidence":"BOUNDED"}"#;
 const PROFILES: &str = r#","profiles":{
   "print":{"requirements":["REQ-001","REQ-003"],"min_evidence":"UNKNOWN"},
@@ -680,7 +887,8 @@ fn release_gate_completes_only_when_every_step_passes() {
     let complete = gate(&p, &spec, "print");
     assert_eq!(code(&complete), 0, "{}", stdout(&complete));
     assert!(stdout(&complete).contains("RELEASE_STATUS: COMPLETE profile=print"));
-    assert!(stdout(&complete).contains("APPROVAL_QUOTE \"taip, tinka\""));
+    assert!(stdout(&complete).contains("APPROVAL_QUOTE taip, tinka"));
+    assert_eq!(stdout(&complete).matches("APPROVAL_QUOTE").count(), 1);
     assert!(stdout(&complete).contains("APPROVAL_DATE "));
     // Schema 2 TBR blocks the gate, even with current approval.
     let baseline_spec = fs::read_to_string(&spec).unwrap();
@@ -756,6 +964,42 @@ fn release_gate_completes_only_when_every_step_passes() {
 }
 
 #[test]
+fn approval_rejects_short_quotes_and_coverage_failures() {
+    let p = Project::new();
+    let spec = p.spec(&tests_file(
+        &[LINT],
+        r#", "profiles":{"print":{"requirements":"all"}}"#,
+    ));
+    p.validate();
+
+    let short_quote = p.run(&[
+        "approval",
+        "approve",
+        &spec,
+        "--profile",
+        "print",
+        "--quote",
+        "nope",
+    ]);
+    assert_eq!(code(&short_quote), 4, "{}", stdout(&short_quote));
+    assert!(String::from_utf8_lossy(&short_quote.stderr).contains("at least 8 characters"));
+
+    p.set_record("scad_lint", "FAIL", "UNKNOWN");
+    let failed_coverage = p.run(&[
+        "approval",
+        "approve",
+        &spec,
+        "--profile",
+        "print",
+        "--quote",
+        "coverage reviewed",
+    ]);
+    assert_eq!(code(&failed_coverage), 3, "{}", stdout(&failed_coverage));
+    assert!(stdout(&failed_coverage).contains("coverage contains FAIL"));
+    assert!(!p.dir.join("requirements.lock").exists());
+}
+
+#[test]
 fn validate_approval_release_gate_uses_unmodified_real_receipt() {
     let p = Project::new();
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/minimal_fit");
@@ -793,6 +1037,7 @@ fn validate_approval_release_gate_uses_unmodified_real_receipt() {
     assert_eq!(code(&gate), 0, "{}", stdout(&gate));
     assert!(says_complete(&gate), "{}", stdout(&gate));
     assert!(stdout(&gate).contains("APPROVAL_QUOTE parts render as requested"));
+    assert_eq!(stdout(&gate).matches("APPROVAL_QUOTE").count(), 1);
     assert!(stdout(&gate).contains("APPROVAL_DATE "));
 }
 
@@ -819,7 +1064,7 @@ fn real_dimensions_records_resolve_the_part_subject() {
         r#"{"id":"REQ-DIM","require":"measured part dimensions","select":{"check":"dimensions"}}"#;
     let spec = p.spec(&tests_file(
         &[requirement],
-        r#", "profiles":{"measured":{"requirements":["REQ-DIM"],"min_evidence":"MEASURED"}}"#,
+        r#", "profiles":{"measured":{"requirements":["REQ-DIM"],"min_evidence":"MEASURED"},"proven":{"requirements":["REQ-DIM"],"min_evidence":"PROVEN"}}"#,
     ));
     let validation = p.run(&["validate", "--all"]);
     assert!(p.receipt_path().is_file(), "{}", stdout(&validation));
@@ -829,6 +1074,37 @@ fn real_dimensions_records_resolve_the_part_subject() {
         stdout(&coverage).contains("REQUIREMENT REQ-DIM PASS evidence=BOUNDED"),
         "{}",
         stdout(&coverage)
+    );
+    let approve_measured = p.run(&[
+        "approval",
+        "approve",
+        &spec,
+        "--profile",
+        "measured",
+        "--quote",
+        "measured dimensions reviewed",
+    ]);
+    assert_eq!(code(&approve_measured), 0, "{}", stdout(&approve_measured));
+    let measured_gate = gate(&p, &spec, "measured");
+    assert_eq!(code(&measured_gate), 0, "{}", stdout(&measured_gate));
+
+    let approve_proven = p.run(&[
+        "approval",
+        "approve",
+        &spec,
+        "--profile",
+        "proven",
+        "--quote",
+        "proven evidence reviewed",
+    ]);
+    assert_eq!(code(&approve_proven), 0, "{}", stdout(&approve_proven));
+    let proven_gate = gate(&p, &spec, "proven");
+    assert_eq!(code(&proven_gate), 2, "{}", stdout(&proven_gate));
+    assert!(!says_complete(&proven_gate));
+    assert!(
+        stdout(&proven_gate).contains("below PROVEN"),
+        "{}",
+        stdout(&proven_gate)
     );
 }
 
