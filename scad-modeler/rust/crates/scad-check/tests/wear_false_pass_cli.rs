@@ -206,6 +206,34 @@ fn case_13_rtp_rpm_speed_below_tested_range_is_inconclusive_naming_the_speed() {
     );
 }
 
+/// Case 09 uses the higher K of the two PV rows bracketing 0.26 MPa*m/s, so 2.83 mm exceeds budget.
+#[test]
+fn case_09_between_rows_uses_conservative_k_and_fails() {
+    let run = assert_exit("audit_09_rtp_nearest_nonconservative", FAIL);
+    let fail = line_starting(&run, "FAIL wear b");
+    assert!(fail.contains("2.82672"), "{fail}");
+    assert!(fail.contains("conservative bracket"), "{fail}");
+    assert!(fail.contains("K=302"), "{fail}");
+}
+
+#[test]
+fn case_11_unknown_field_is_usage_and_names_the_field() {
+    let run = assert_exit("audit_11_unknown_fields", USAGE);
+    assert!(run.stderr.contains("load_kN"), "{}", run.stderr);
+}
+
+#[test]
+fn case_12_below_pv_window_reports_window_without_false_limit() {
+    let run = assert_exit("audit_12_rtp_below_window", INCONCLUSIVE);
+    let line = line_starting(&run, "INCONCLUSIVE wear b");
+    assert!(
+        line.contains("tested window [0.07, 0.35] MPa*m/s"),
+        "{line}"
+    );
+    assert!(line.contains("lies outside"), "{line}");
+    assert!(!line.contains("at_most"), "{line}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Item 2 (F2): a pv_limit row never evaluates a wear-depth budget.
 // ---------------------------------------------------------------------------------------------
