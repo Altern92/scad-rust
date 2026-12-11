@@ -183,6 +183,26 @@ fn text(value: &Value) -> String {
         .map_or_else(|| value.to_string(), str::to_owned)
 }
 
+/// Render the source part without its assembly placement. `build/positioned` meshes are in
+/// world coordinates, while feature ids and declarations are part local.
+fn local_feature_mesh(part: &Part) -> Option<Mesh> {
+    let output = std::env::temp_dir().join(format!(
+        "scad-feature-{}-{}.stl",
+        std::process::id(),
+        part.id.0
+    ));
+    let result = std::process::Command::new(crate::process::openscad())
+        .args(["-o", output.to_str()?, part.scad.to_str()?])
+        .output()
+        .ok()?;
+    let mesh = result
+        .status
+        .success()
+        .then(|| scad_mesh::load(&output).ok())??;
+    let _ = fs::remove_file(output);
+    Some(mesh)
+}
+
 /// The whole model: [`instances`] plus joints, bodies, scenarios and the `dangling` names in
 /// joints/relations/loads/fasteners. A declaration that is not valid JSON is a usage error.
 pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, String> {
@@ -399,11 +419,24 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
     }
     let instances = model.instances.clone();
     for instance in &instances {
-        let (Some(part_id), Ok(mesh)) = (&instance.part, scad_mesh::load(&instance.stl)) else {
+        let (Some(part_id), Some(part)) = (
+            &instance.part,
+            model
+                .parts
+                .iter()
+                .find(|part| Some(&part.id) == instance.part.as_ref()),
+        ) else {
             continue;
         };
-        // MODE=part renders the source part in its SCAD coordinate frame. Do not normalize
-        // to the mesh bounds: that loses meaningful negative coordinates.
+        // A MODE=part render is positioned by assembly.scad. Render the source file itself so
+        // discovery and its stable key use the same local coordinates as declarations.
+        let Some(mesh) = local_feature_mesh(part) else {
+            eprintln!(
+                "WARNING: could not render part {} in its local frame; skipping discovery",
+                part.id.0
+            );
+            continue;
+        };
         for (point, normal) in crate::check_relations::discovered_planar_faces(&mesh) {
             let geometry = FeatureGeometry::Plane { point, normal };
             let id = Feature::geometric_id(part_id, FeatureKind::PlanarFace, &geometry);
@@ -427,7 +460,6 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
             if candidate.kind != "hole" {
                 continue;
             }
-            // Part-only meshes are already expressed in the source SCAD coordinate frame.
             let axis_point = candidate.axis_point;
             let geometry = FeatureGeometry::Hole {
                 axis_point,
@@ -480,7 +512,11 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
             if let Some(index) = match_index {
                 let declared = &mut model.features[index];
                 if declared.origins.contains(&FeatureOrigin::Discovered) {
-                    return Err(format!("duplicate feature key '{}'", declared.id.0));
+                    eprintln!(
+                        "WARNING: repeated discovered hole for feature '{}'; ignoring duplicate",
+                        declared.id.0
+                    );
+                    continue;
                 }
                 declared.origins.push(FeatureOrigin::Discovered);
                 declared.discovered_geometry = Some(geometry.clone());
@@ -930,7 +966,7 @@ mod tests {
     }
 
     #[test]
-    fn discovered_feature_ids_follow_part_coordinate_translation() {
+    fn discovered_feature_ids_ignore_assembly_translation() {
         let p = project(&[("parts/plate.scad", "cube(10);")]);
         let a = p.0.join("build/positioned/plate.stl");
         fs::create_dir_all(a.parent().unwrap()).unwrap();
@@ -938,9 +974,70 @@ mod tests {
         let first = import(&p.0, None).unwrap();
         scad_mesh::write_stl(&mut fs::File::create(&a).unwrap(), &cube(10.0, 25.0)).unwrap();
         let moved = import(&p.0, None).unwrap();
-        assert_ne!(
+        assert_eq!(
             first.features.iter().map(|f| &f.id).collect::<Vec<_>>(),
             moved.features.iter().map(|f| &f.id).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn discovered_features_use_local_frame_for_rotated_assembly_instance() {
+        use std::process::Command;
+        let p = project(&[
+            (
+                "parts/plate.scad",
+                "difference(){cube([20,20,10]); translate([10,10,-1]) cylinder(h=12,d=5,$fn=48);}",
+            ),
+            (
+                "assembly.scad",
+                "MODE=is_undef(MODE)?\"assembly\":MODE; PART=is_undef(PART)?\"\":PART; if(MODE==\"part\" && PART==\"plate\") translate([50,0,0]) rotate([90,0,0]) import(\"build/part.stl\");",
+            ),
+        ]);
+        // The positioned file simulates the assembly transform; import discovers by rendering
+        // parts/plate.scad independently, preserving the local bore axis.
+        let stl = p.0.join("build/positioned/plate.stl");
+        fs::create_dir_all(stl.parent().unwrap()).unwrap();
+        let part_stl = p.0.join("build/part.stl");
+        let rendered = Command::new(crate::process::openscad())
+            .args([
+                "-o",
+                part_stl.to_str().unwrap(),
+                p.0.join("parts/plate.scad").to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(rendered.status.success());
+        let positioned = Command::new(crate::process::openscad())
+            .args([
+                "-o",
+                stl.to_str().unwrap(),
+                "-D",
+                "MODE=\"part\"",
+                "-D",
+                "PART=\"plate\"",
+                p.0.join("assembly.scad").to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            positioned.status.success(),
+            "{}",
+            String::from_utf8_lossy(&positioned.stderr)
+        );
+        let model = import(&p.0, None).unwrap();
+        let hole = model
+            .features
+            .iter()
+            .find(|f| f.kind == FeatureKind::Hole)
+            .unwrap();
+        let FeatureGeometry::Hole { axis_point, .. } = hole.geometry else {
+            panic!("hole expected")
+        };
+        assert!((axis_point[0] - 10.0).abs() < 0.1);
+        assert!((axis_point[1] - 10.0).abs() < 0.1);
+        assert!(
+            axis_point[0] < 20.0,
+            "assembly translation leaked into local geometry: {axis_point:?}"
         );
     }
 
