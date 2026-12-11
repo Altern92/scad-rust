@@ -95,7 +95,7 @@ pub fn analyze(
         || !sampling_radius.is_finite()
         || sampling_radius <= 0.
     {
-        return Err("max-match and sampling-radius must be positive finite values; tolerance must be nonnegative".into());
+        return Err("max-match and sampling-radius must be positive finite values; tolerance must be positive".into());
     }
     let query = QueryMesh::new(mesh).map_err(|e| e.to_string())?;
     if is_closed(mesh) && signed_volume(mesh) < 0.0 {
@@ -850,11 +850,12 @@ mod tests {
 
     #[test]
     fn separated_flagged_patches_remain_distinct_clusters() {
+        // Gap 0.5 mm = 5·s (s = 0.1): fails if the linkage radius grows past 5·s.
         let mut points = Vec::new();
         for y in 0..100 {
             for x in 0..100 {
                 let bump =
-                    ((10..20).contains(&x) || (60..70).contains(&x)) && (40..50).contains(&y);
+                    ((10..20).contains(&x) || (24..34).contains(&x)) && (40..50).contains(&y);
                 points.push([
                     (x as f64 + 0.5) * 0.1,
                     (y as f64 + 0.5) * 0.1,
