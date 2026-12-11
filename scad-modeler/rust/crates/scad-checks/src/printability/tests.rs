@@ -614,3 +614,20 @@ fn voxel_pass_is_identical_sequentially_and_in_parallel() {
     let parallel = super::thickest_section_with_mode(&mesh, 4.0, true);
     assert_eq!(sequential, parallel);
 }
+
+#[test]
+fn zero_net_volume_mesh_is_not_convex() {
+    let mut mesh = cube([0.0; 3], [20.0; 3], false);
+    for part in [
+        cube([5.0; 3], [15.0; 3], true),
+        cube([30.0, 0.0, 0.0], [40.0, 20.0, 35.0], true),
+    ] {
+        let offset = u32::try_from(mesh.vertices.len()).unwrap();
+        mesh.vertices.extend(part.vertices);
+        mesh.faces
+            .extend(part.faces.into_iter().map(|f| f.map(|i| i + offset)));
+    }
+    assert_eq!(mesh.metrics().volume, 0.0);
+    assert!(!super::is_convex(&mesh));
+    assert!(super::restricted_drain(&mesh, 3.5, None).trapped.is_some());
+}

@@ -81,7 +81,7 @@ New tests: `declared_contact_region_rules_each_fail_and_pass_on_their_own_geomet
 | 319:56 `>=`→`<` | equivalent for the verdict: drops small instead of large non-volume pieces; watertight intersections are closed volumes, an open part makes the run DEGRADED first |
 | 322:25 `<`→`==` / `<=` | stricter (sub-floor slivers become extra regions) / boundary 0.5 mm³ |
 | 369:54 `<`→`<=` | boundary: thickness exactly 0.01 mm |
-| 381:32 `>`→`>=` / `==` | boundary / stricter or equal: the geometric depth replaces the contact depth; it is an upper bound floored by 2V/A |
+| 381:32 `>`→`>=` / `==` | killed by `tilted_corner_contact_depth_exceeds_declared_window`: tilted corner contact depth is 1.0 mm while geometric depth is only 0.808 mm |
 | 394:25 `>`→`>=` | stricter: a zero-volume part is never swallowed |
 | 488:67 `>`→`==` / `>=` | equivalent: far-pair skip; a far pair measured anyway is above every tolerance |
 | 521:60 `>`→`>=` / 522:55 `>`→`>=` | boundary: depth 1e-8 / volume 1e-6 |
@@ -118,7 +118,7 @@ Single-mutant runs, each failing a new test: 260:12 `>`→`==` (no position_tol 
 | 357:9, 359:58 | stricter: the engagement rule runs in more cases |
 | 365 (all) | report-only: plastic engagement is a WARN |
 | 443:46 | stricter: only an axis along X changes; the ring is then NaN and the nut has no seat (FAIL) |
-| 563:27, 563:45 | equivalent: differ only for non-finite numbers, which JSON cannot hold |
+| 563:27, 563:45 | killed by `hole_in_vertical_contact_face_of_narrow_host_is_found` and `small_holes_under_large_plate_are_found`; `fastener_numbers` runs before mount counting |
 | 617:10, 620:17 | equivalent: at t exactly 0 or 1 the recomputed s is the same optimum |
 | covered_host_holes (722–873, 25 mutants), run_with_assets (1065–1363, 32 mutants) | not re-run: the pass for them was lost in the restart. The run_with_assets mutants at 1065–1311 are input validation (USAGE vs accepted); 1363 is the verdict and is covered by the fasteners pass/fail fixtures, but that was not re-measured here |
 
@@ -177,9 +177,8 @@ p27_fasteners 2, fasteners_mount 1) and the Rust tests (1). New tests, each re-r
 | 1010:22 `\|\|`→`&&` | stricter or a crash: checks the first of several matching parts instead of none; no part panics, never PASS |
 | 1041:22 (2), 1054:17 (2), 1113:28 (2) | boundary: exactly 3 samples, 1 mm² of plane, 3 points in a group (`==` also checks smaller ones: stricter) |
 | 1050:31, 1050:73, 1062:46, 1063:56, 1141:44, 1160:61 | boundary: normal, offset, ring fraction or covered_ok distance exactly at its tolerance |
-| 1077:49 (2) | equivalent: only the sort key; de-duplication on the 0.5 mm grid removes fewer points, never more |
-| 1078:50 `*`→`+` | density: a 1 mm grid instead of 0.5 mm still leaves at least 3 points over a 1.2 mm hole (`h4_a_one_millimetre_hole_is_found`) |
-| 1100:52/66/80 `+`→`-` | equivalent: `cell - d` over d in -1..=1 visits the same 27 cells |
+| 1077:49 (2), 1078:50 `*`→`+` | killed by `small_holes_under_large_plate_are_found`; half-millimetre quantization merges sub-millimetre hole samples |
+| 1100:52/66/80 `+`→`-` | killed by `hole_in_vertical_contact_face_of_narrow_host_is_found`; shifted neighbor-cell search misses a hole on the vertical face |
 | 1100:80 `+`→`*` | report-only (reasoned, not measured): z neighbours are lost, so a hole in a non-horizontal plane splits into per-layer groups; each still has at least 3 points and is reported, possibly more than once |
 | 1124:48 `>`→`==`/`>=` | stricter (groups over 20 mm are also checked) or boundary (exactly 20 mm) |
 | 1141:33 `/`→`*` | stricter: any ring hit counts as surrounded |
@@ -204,7 +203,7 @@ New test: `declared_allowance_belongs_to_its_own_pair_and_odd_drivers_get_no_sho
 | 510:5, 510:39 | equivalent: AABB prefilter; a wider prefilter only measures more pairs exactly |
 | 514:5 (3 constant bounds) | equivalent: equal constant boxes always overlap, so every pair is measured |
 | 586:22 `>`→`>=` | boundary: overlap volume exactly 1e-8 |
-| 591:36 (3 mutants) | stricter or equal: geometric depth replaces the contact depth (as collisions 381) |
+| 591:36 (3 mutants) | killed by `tilted_corner_contact_depth_exceeds_declared_window`: a tilted corner's 1.0 mm contact depth exceeds the 0.808 mm geometric depth |
 | 672:31, 672:45 | equivalent: differ only for a zero ratio, which line 670 reports |
 | 699:9 `<`→`<=` | boundary: period mismatch exactly 1e-6 |
 | 714 onwards (evaluate, run_one, run; 116 mutants) | superseded by the second pass below |
@@ -247,23 +246,23 @@ New tests (each re-run against the survivors, the kills re-checked one mutant at
 | 2540:13 delete json | killed by new test (records missing on FAIL) |
 | 1798:31, 1799:27 `>`→`>=` | boundary: own volume exactly 0, overlap exactly at the fraction |
 | 1801 (4) | report-only: the overlap percentage in the FAIL line; the swallowed list decides |
-| 1806:29 `-`→`/` | report-only: margin 0 instead of -required only renames the worst pair when another pair also violates |
+| 1806:29 `-`→`/` | killed by `clearance_violation_is_reported_after_pair_at_exact_requirement` |
 | 1807:22, 1820:18 `<`→`<=` | boundary: equal margins, both or neither violate |
 | 1814:25 delete `-` | report-only: the clash list decides; worst only names and centres refinement on a sample that already clashed |
 | 1921:11 `>`→`>=` | equivalent: swapping equal ends |
 | 1933:21, 1934:36, 1950:17, 1952:12, 1953:13, 1954 (5) | usage-only: range/step/stops limits (USAGE vs accepted) |
-| 1977:57 `+`→`*`, 1990:24, 1992:34, 1993:16 | sampling density: one fewer sample or a narrower refinement; continuous pairs are covered by advancement between samples that still span [lo, hi]; sampled pairs carry the printed sampling caveat |
+| 1977:57 `+`→`*`, 1990:24, 1992:34, 1993:16 | killed by `refinement_finds_clash_between_coarse_samples` and `declared_step_samples_the_grid_point_after_refinement` |
 | 2008:43, 2012:21 | conservative: only picks the symmetry tolerance; the deviation bound at 2040 still has to hold |
 | 2018 (4), 2035 (3), 2038 (2), 2040:23 `<=`, 2040:52 `<=` | equivalent: a period shortcut needs revolute drivers with teeth, so its pairs are continuous and the parts symmetric to 1e-10 mm; the swept period then holds every pose and the bound only decides at that scale. A shortcut past the range (2018) sweeps more, never less |
 | 2046 (2) | report-only: `hi` is only reported after this line |
-| 2071, 2074, 2089, 2090 (6) | report/evidence-only: pair counters in the text and the record scope, not the verdict |
+| 2071, 2074, 2089, 2090 (6) | killed by `declared_resting_contact_sliding_in_plane_falls_back_to_sampling_not_inconclusive` and `concrete_collision_keeps_fail_precedence_over_an_unresolved_pair`; these mutants overstate the evidence text |
 | 2109 (2), 2115:63 | equivalent: the advancement sample is pushed into the results, where the violation filter finds it; 2115 only de-duplicates a FAIL line |
 | 2132:25, 2135:22 | report-only |
 | 2165:25, 2165:46 | boundary: within 2e-12 mm of the requirement |
 | 2166:77 `>`→`>=` | equivalent: an allowed pair with required 0 has worst 0, never below -1e-12 |
-| 2179 (2), 2184:34 | stricter: fewer probes or fewer hits can only add a stop failure |
+| 2179 (2), 2184:34 | killed by `stop_probes_detect_thin_plate_between_nominal_steps`; sparse probes tunnel past a 0.3 mm stop plate, which is an intended stop |
 | 2229 (5) | report-only: the clearance value in the JSON |
-| 2234:28, 2237:12, 2238 (2) | never PASS: only moves a run with unresolved intervals between FAIL and INCONCLUSIVE; `ok` is false either way |
+| 2234:28, 2237:12, 2238 (2) | change FAIL to DEGRADED; killed by `concrete_collision_keeps_fail_precedence_over_an_unresolved_pair` |
 | 2555:13 delete json | never PASS: records dropped on a DEGRADED result leave coverage UNVERIFIED |
 
 Not covered: the shell fixtures were run only for the 126 survivors of this pass, not for the earlier pass;
@@ -281,7 +280,7 @@ an inside-out (negative volume) hollow is not convex, an inside-out cube is.
 |---|---|
 | 603:66 `<`→`==` / `>`, 603:84 `<`→`==` in is_convex | killed by new test (the convex shortcut skips the drain grid, so a false "convex" would PASS a trapped cavity) |
 | 586:5 → false, 587:15, 587:78 (3), 603:30, 603:42 (2), 603:72, 603:84 `>` | speed only: never convex, the full drain grid runs |
-| 587:22 `\|\|`→`&&` | equivalent: differs only for a zero-volume mesh or one over the 20M size cap |
+| 587:22 `\|\|`→`&&` | killed by `zero_net_volume_mesh_is_not_convex` |
 | 603:24 `>`→`>=`, 603:66 `<`→`<=` | equivalent: volume exactly 0 already returned false |
 | 603:84 `<`→`<=` | boundary: vertex exactly -tolerance behind a face |
 | 627:44, 627:90 (4) in is_cardinal_extrusion | equivalent: the vertex scan is only an early exit; the face loop alone proves a constant section |

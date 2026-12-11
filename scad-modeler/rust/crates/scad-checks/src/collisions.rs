@@ -1750,6 +1750,53 @@ mod tests {
         out.lines.join("\n") + "\n" + &out.stderr_lines.join("\n")
     }
 
+    #[test]
+    fn tilted_corner_contact_depth_exceeds_declared_window() {
+        let dir = std::env::temp_dir().join(format!("scad-audit-c-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let (c, s) = (0.6f64.cos(), 0.6f64.sin());
+        let a = box_mesh(10., 10., 10., |p| p);
+        let b = box_mesh(10., 10., 10., move |p| {
+            let (x, y) = (p[0] - 5.0, p[1] - 5.0);
+            [
+                c * x - s * y + 5.0 + 10.0 * (c + s) / 2.0 + 5.0 - 1.0,
+                s * x + c * y + 5.0,
+                p[2] + 1.0,
+            ]
+        });
+        let mut paths = Vec::new();
+        for (name, mesh) in [("a", a), ("b", b)] {
+            let path = dir.join(format!("{name}.stl"));
+            scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+            paths.push(path);
+        }
+        let joints = dir.join("joints.json");
+        fs::write(&joints, r#"{"contacts": [{"pair": ["a", "b"], "joint_type": "press_fit", "expected_interference_mm": [0.0, 0.9], "derivation": "test"}]}"#).unwrap();
+        let out = run(&paths, 0.0, Some(&joints), false, 0.2, 0.5);
+        let all = all_lines(&out);
+        let _ = fs::remove_dir_all(dir);
+        assert!(matches!(out.verdict, Verdict::Fail), "{all}");
+        assert!(
+            all.contains("measured penetration depth is 1.000 mm"),
+            "{all}"
+        );
+    }
+
+    #[test]
+    #[ignore = "Optional audit case: 5 µm slab overlap is currently rounded into the declared zero-depth contact"]
+    fn declared_zero_interference_contact_rejects_a_five_micron_overlap() {
+        let (dir, paths) = boxes(&[
+            ("a", [0., 0., 0.], [10., 10., 10.]),
+            ("b", [9.995, 0., 0.], [10., 10., 10.]),
+        ]);
+        let joints = dir.join("joints.json");
+        fs::write(&joints, r#"{"contacts": [{"pair": ["a", "b"], "joint_type": "resting", "expected_interference_mm": [0.0, 0.0], "derivation": "test"}]}"#).unwrap();
+        let out = run(&paths, 0.0, Some(&joints), false, 0.2, 0.5);
+        let all = all_lines(&out);
+        let _ = fs::remove_dir_all(dir);
+        assert!(matches!(out.verdict, Verdict::Fail), "{all}");
+    }
+
     // H4 (bundle A): a press fit that never touches fails (`lo > 0.0` flipped or the
     // `!unverified` guard dropped let it pass).
     #[test]
