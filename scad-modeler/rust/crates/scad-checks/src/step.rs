@@ -662,7 +662,9 @@ fn fail(message: impl Into<String>) -> Outcome {
 }
 
 fn usage(message: impl Into<String>) -> Outcome {
-    Outcome::new(Verdict::Usage(message.into()), Vec::new())
+    let message = message.into();
+    Outcome::new(Verdict::Usage(message.clone()), Vec::new())
+        .with_stderr(vec![format!("ERROR: {message}")])
 }
 
 fn entity_records(instance: &ruststep::ast::EntityInstance) -> Vec<&ruststep::ast::Record> {
@@ -2703,6 +2705,13 @@ fn mesh_to_solid(mesh: &scad_mesh::Mesh) -> io::Result<Solid> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn step_usage_error_prints_its_reason() {
+        let outcome = usage("STEP file is malformed");
+        assert!(matches!(outcome.verdict, Verdict::Usage(_)));
+        assert_eq!(outcome.stderr_lines, ["ERROR: STEP file is malformed"]);
+    }
 
     #[test]
     fn scanner_reads_gvp_even_when_unrelated_step_syntax_is_unparsable() {

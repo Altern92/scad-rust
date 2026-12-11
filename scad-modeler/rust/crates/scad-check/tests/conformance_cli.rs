@@ -54,6 +54,25 @@ fn conformance_cli_reports_pass_fail_and_usage() {
         "1.0",
     ]);
     assert_eq!(usage.status.code(), Some(4));
+    assert!(
+        String::from_utf8_lossy(&usage.stderr).contains("probability limits"),
+        "{}",
+        String::from_utf8_lossy(&usage.stderr)
+    );
+
+    let malformed_component = run(&[
+        "conformance",
+        "--value",
+        "0",
+        "--lower",
+        "-0.1",
+        "--upper",
+        "0.1",
+        "--u",
+        "scanner",
+    ]);
+    assert_eq!(malformed_component.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&malformed_component.stderr).contains("NAME=VALUE"));
 }
 
 #[test]

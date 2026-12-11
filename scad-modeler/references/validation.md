@@ -1109,8 +1109,15 @@ never extrapolates beyond it. RTP's stored convention is `per_force` (K in mm³/
 K per unit pressure, which is not interchangeable. The result is an ESTIMATED Archard depth based on the declared
 load, projected area, speed, and life, not a measured part-life guarantee. FDM/printed materials without a matching
 cited row, unknown counterfaces, unsupported lubrication, and unsupported temperatures remain INCONCLUSIVE.
-A row whose source states no test temperature (the RTP rows) is taken as tested at 23 °C (ASTM D618 laboratory
-conditions, an assumption), so a hotter declaration is INCONCLUSIVE.
+A row's test temperature is used when checking ambient compatibility. The igus PV limit is stated at +20 °C;
+the cited igus operating range is −40 to +130 °C. An igus ambient outside that range is INCONCLUSIVE, and a
+different ambient adds a caveat to the record because the PV limit remains tied to +20 °C. RTP wear-factor
+rows do not state a test temperature, so this repository assumes 23 °C from ASTM D618 laboratory conditions;
+this is an assumption, not a temperature reported by RTP. For these rows, an ambient more than 10 °C from
+23 °C in either direction is INCONCLUSIVE. Absolute-zero and colder ambient values are accepted when above
+−273.15 °C. If any wear item is malformed, the command reports the usage reason on stderr. When another
+well-formed item FAILs, FAIL takes precedence over USAGE: the command exits 3 and retains the FAIL record
+lines while reporting malformed-item details on stderr.
 
 # Scan ingest
 

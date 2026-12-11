@@ -16,8 +16,8 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     extra: &[("wear-data-insufficient", 5)],
 };
 
-// shortcut: a source that states no test temperature (RTP) is taken as ASTM D618 laboratory 23 C,
-// so a hotter declaration is INCONCLUSIVE; replace with the source's own value when one is published.
+// RTP sources state no test temperature; 23 C is the repository's ASTM D618 laboratory-condition
+// assumption. Ambient differences beyond 10 C in either direction are INCONCLUSIVE.
 const UNSTATED_TEST_AMBIENT_C: f64 = 23.0;
 
 const MATERIALS: &str = include_str!("../../../../materials/wear.toml");
@@ -1050,6 +1050,11 @@ mod tests {
                 .contains("RTP test temperature assumed to be 23 C")
         );
         rtp["ambient_C"] = json!(33.0001);
+        assert_eq!(
+            judge_item(&rtp, &rows, file).unwrap().0,
+            Judged::Inconclusive
+        );
+        rtp["ambient_C"] = json!(-5.0);
         assert_eq!(
             judge_item(&rtp, &rows, file).unwrap().0,
             Judged::Inconclusive

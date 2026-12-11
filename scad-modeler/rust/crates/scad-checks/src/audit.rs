@@ -798,7 +798,7 @@ pub fn run(project: &Path) -> Outcome {
             outcome.json.get_or_insert_with(|| json!({"data":{}}))["data"]["scenarios"] =
                 json!({"required":rows,"coverage":{"unverified":unverified}});
         }
-        Err(error) => return Outcome::new(Verdict::Usage(error), Vec::new()),
+        Err(error) => return usage(error),
     }
     match fmea(project, &features) {
         Ok((entries, lines, unverified)) => {
@@ -806,10 +806,16 @@ pub fn run(project: &Path) -> Outcome {
             outcome.json.get_or_insert_with(|| json!({"data":{}}))["data"]["fmea"] =
                 json!({"entries":entries,"coverage":{"unverified":unverified}});
         }
-        Err(error) => return Outcome::new(Verdict::Usage(error), Vec::new()),
+        Err(error) => return usage(error),
     }
     outcome.lines.splice(0..0, notes);
     outcome
+}
+
+fn usage(message: impl Into<String>) -> Outcome {
+    let message = message.into();
+    Outcome::new(Verdict::Usage(message.clone()), Vec::new())
+        .with_stderr(vec![format!("ERROR: {message}")])
 }
 
 #[cfg(test)]
@@ -818,6 +824,13 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT_PROJECT: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn audit_usage_error_prints_its_reason() {
+        let outcome = super::usage("scenarios.json is malformed");
+        assert!(matches!(outcome.verdict, Verdict::Usage(_)));
+        assert_eq!(outcome.stderr_lines, ["ERROR: scenarios.json is malformed"]);
+    }
 
     #[test]
     fn scenarios_report_missing_coverage_and_reject_unknown_references() {
