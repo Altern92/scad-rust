@@ -1951,7 +1951,7 @@ fn run_one(
                     .any(|x| !matches!(x.as_str(), Some("low" | "high")))
         }) || within <= 0.0
             || !within.is_finite()
-            || within / step > MAX_SWEEP_STEPS
+            || within / step.min(0.25) > MAX_SWEEP_STEPS
         {
             return Err(format!(
                 "ERROR: motion '{id}': stops needs \"ends\" from [\"low\",\"high\"] and \"within_deg\" > 0 (got {s})"
@@ -1972,9 +1972,14 @@ fn run_one(
             .insert(t.to_bits(), result.clone());
         Ok(result)
     };
-    // the step count is capped above, so the usize conversion cannot wrap
     let sweep = |lo: f64, hi: f64| -> Result<Vec<_>, SweepError> {
-        let steps = (((hi - lo) / step).ceil() as usize + 1).max(2);
+        let raw_steps = ((hi - lo) / step).ceil() + 1.0;
+        if !raw_steps.is_finite() || raw_steps > MAX_SWEEP_STEPS + 1.0 {
+            return Err(SweepError::Usage(format!(
+                "ERROR: motion '{id}': sweep sample count exceeds {MAX_SWEEP_STEPS}"
+            )));
+        }
+        let steps = (raw_steps as usize).max(2);
         let mut results = Vec::new();
         for i in 0..steps {
             let t = lo + i as f64 * (hi - lo) / (steps - 1) as f64;
@@ -1988,8 +1993,8 @@ fn run_one(
             .map(|(i, _)| i)
             .unwrap_or(0);
         let span = (hi - lo) / (steps - 1) as f64;
-        let flo = (results[wi].0 - span).max(lo);
-        let fhi = (results[wi].0 + span).min(hi);
+        let flo = (results[wi].0 - 2.0 * span).max(lo);
+        let fhi = (results[wi].0 + 2.0 * span).min(hi);
         if fhi > flo {
             for i in 0..=20 {
                 let t = flo + i as f64 * (fhi - flo) / 20.0;
@@ -2176,7 +2181,7 @@ fn run_one(
             let high = end.as_str() == Some("high");
             let edge = if high { original.1 } else { original.0 };
             let sign = if high { 1.0 } else { -1.0 };
-            let n = ((within / step).ceil() as usize).max(2);
+            let n = (within / step.min(0.25)).ceil() as usize;
             let mut hit = None;
             for i in 1..=n {
                 let t = edge + sign * within * i as f64 / n as f64;

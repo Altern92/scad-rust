@@ -342,6 +342,26 @@
         "inconclusive": 5
       }
     },
+    "conformance": {
+      "flags": {
+        "value": true,
+        "lower": true,
+        "upper": true,
+        "u": true,
+        "U": true,
+        "k": true,
+        "p-accept": true,
+        "p-reject": true,
+        "json": false,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 1,
+        "degraded": null,
+        "usage": 4
+      }
+    },
     "mcp": {
       "flags": {
         "root": true,

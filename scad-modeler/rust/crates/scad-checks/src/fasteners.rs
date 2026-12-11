@@ -1055,7 +1055,9 @@ fn covered_host_holes(
             continue;
         }
         let submesh = mesh_from_faces(mesh, &selected);
-        let count = 20_000usize.max((4. * area) as usize).min(400_000);
+        // Keep the linear sample spacing bounded as host faces grow; tiny holes vanish
+        // when a fixed number of samples is spread over a large contact face.
+        let count = 20_000usize.max((16. * area) as usize).min(400_000);
         let extra = sampling::sample_surface_seed_zero(&submesh, count);
         let mut candidates = Vec::new();
         for (i, sample) in base.iter().enumerate() {
@@ -1074,8 +1076,9 @@ fn covered_host_holes(
                 candidates.push(p);
             }
         }
-        candidates.sort_by_key(|p| p.map(|x| (x * 2.).round() as i64));
-        candidates.dedup_by_key(|p| p.map(|x| (x * 2.).round() as i64));
+        // Keep sub-millimetre holes distinct; half-millimetre quantization merges them.
+        candidates.sort_by_key(|p| p.map(|x| (x * 20.).round() as i64));
+        candidates.dedup_by_key(|p| p.map(|x| (x * 20.).round() as i64));
         let mut grid: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
         for (i, p) in candidates.iter().enumerate() {
             grid.entry(p.map(|x| (x / 1.5).floor() as i64))
@@ -1652,20 +1655,20 @@ pub(crate) fn run_with_assets(
         record(format!("fasteners crossing {}", i + 1), false);
     }
     lines.extend(cross.iter().map(|e| format!("FAIL {e}")));
-    let mut mbad = 0;
+    let mut mount_failures = Vec::new();
     for m in &mounts {
         let part = text(m, "part").unwrap_or("?");
         let on = text(m, "on").unwrap_or("?");
         let k = mount_count(m, &fs, &meshes);
         let need = m.get("min").and_then(Value::as_i64).unwrap_or(1).max(0) as usize;
-        let mbad_before = mbad;
+        let mut mount_failed = false;
         if k.is_none() {
             lines.push(format!("FAIL mount {part} -> {on}: part matches no positioned STL -- Hint: name a positioned STL (file name without .stl) in the mount's \"part\""));
-            mbad += 1;
+            mount_failed = true;
         } else if k.unwrap_or(0) < need {
             let n = k.unwrap_or(0);
             lines.push(if n==0{format!("FAIL mount {part} -> {on}: no declared fastener goes through it into {on} -- Hint: declare the screw in fasteners.json with this part in its path and \"into\": \"{on}\"")}else{format!("FAIL mount {part} -> {on}: {n} fastener(s), need {need} -- Hint: declare more fasteners through it into {on}, or lower the mount's \"min\"")});
-            mbad += 1;
+            mount_failed = true;
         } else {
             lines.push(format!(
                 "OK   mount {part} -> {on}: {} fastener(s)",
@@ -1675,13 +1678,11 @@ pub(crate) fn run_with_assets(
         if k.is_some() {
             for c in covered_host_holes(m, &meshes) {
                 lines.push(format!("FAIL mount {part} -> {on}: covers host hole at ({:.1}, {:.1}, {:.1}) -- no declared fastener uses it; Hint: add a hole/relief, declare its screw, or list it in covered_ok",c[0],c[1],c[2]));
-                mbad += 1;
+                mount_failed = true;
             }
         }
-        record(
-            format!("fasteners mount {part} -> {on}"),
-            mbad == mbad_before,
-        );
+        record(format!("fasteners mount {part} -> {on}"), !mount_failed);
+        mount_failures.push(mount_failed);
     }
     lines.push(format!(
         "fasteners: {}/{} OK, {} crossing pair(s){}",
@@ -1693,7 +1694,7 @@ pub(crate) fn run_with_assets(
         } else {
             format!(
                 ", mounts {}/{} OK",
-                mounts.len().saturating_sub(mbad),
+                mount_failures.iter().filter(|failed| !**failed).count(),
                 mounts.len()
             )
         }
@@ -1705,16 +1706,17 @@ pub(crate) fn run_with_assets(
         }
     }
     // FAIL first; a PASS that cannot be traced to hashed inputs is INCONCLUSIVE, never PASS.
-    let verdict = if nbad > 0 || !cross.is_empty() || mbad > 0 || ntool_blocked > 0 {
-        Verdict::Fail
-    } else if ntool_unknown > 0 {
-        Verdict::Inconclusive("fasteners-tool-access-unknown".to_owned())
-    } else if untraceable.is_empty() {
-        Verdict::Pass
-    } else {
-        lines.extend(untraceable);
-        Verdict::Inconclusive("fasteners-untraceable".to_owned())
-    };
+    let verdict =
+        if nbad > 0 || !cross.is_empty() || mount_failures.contains(&true) || ntool_blocked > 0 {
+            Verdict::Fail
+        } else if ntool_unknown > 0 {
+            Verdict::Inconclusive("fasteners-tool-access-unknown".to_owned())
+        } else if untraceable.is_empty() {
+            Verdict::Pass
+        } else {
+            lines.extend(untraceable);
+            Verdict::Inconclusive("fasteners-untraceable".to_owned())
+        };
     Outcome {
         json: Some(serde_json::json!({ "records": records })),
         ..Outcome::new(verdict, lines)
