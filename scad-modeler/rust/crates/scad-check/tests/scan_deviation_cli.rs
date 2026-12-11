@@ -97,7 +97,7 @@ fn roadmap_deviation_acceptance_with_transform_and_point_ply() {
         .args(["--transform"])
         .arg(&transform)
         .args([
-            "--max-match",
+            "--max-match-mm",
             "0.2",
             "--tolerance-band",
             "0.05",
@@ -220,7 +220,7 @@ fn fail_precedes_low_coverage_inconclusive() {
         .arg(&nominal)
         .args(["--scan"])
         .arg(&scan)
-        .args(["--max-match", "0.5", "--tolerance-band", "0.1", "--out"])
+        .args(["--max-match-mm", "0.5", "--tolerance-band", "0.1", "--out"])
         .arg(&out)
         .args(["--json", "--result-json"])
         .arg(&result_file)
@@ -264,7 +264,7 @@ fn zero_matches_are_inconclusive_and_not_pass() {
         .arg(&nominal)
         .args(["--scan"])
         .arg(&scan)
-        .args(["--max-match", "0.5", "--tolerance-band", "0.1", "--out"])
+        .args(["--max-match-mm", "0.5", "--tolerance-band", "0.1", "--out"])
         .arg(&out)
         .args(["--json"])
         .output()
@@ -297,7 +297,7 @@ fn less_than_half_matched_without_flags_is_inconclusive() {
         .arg(&nominal)
         .args(["--scan"])
         .arg(&scan)
-        .args(["--max-match", "0.5", "--tolerance-band", "0.1", "--out"])
+        .args(["--max-match-mm", "0.5", "--tolerance-band", "0.1", "--out"])
         .arg(&out)
         .args(["--json", "--result-json"])
         .arg(&result_file)

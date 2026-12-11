@@ -132,7 +132,7 @@ pub(crate) struct ScanDeviation {
     transform: Option<PathBuf>,
     #[arg(long = "max-match-mm", alias = "max-match", value_parser = super::positive_arg)]
     max_match: f64,
-    #[arg(long, required = true, value_parser = super::finite_arg)]
+    #[arg(long, required = true, value_parser = super::positive_arg)]
     tolerance_band: f64,
     #[arg(long, default_value_t = 1.0, value_parser = super::positive_arg)]
     sampling_radius: f64,
