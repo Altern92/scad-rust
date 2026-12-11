@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 pub(crate) const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     pass: 0,
-    fail: 3,
+    fail: 4,
     degraded: None,
     usage: 4,
     extra: &[],
@@ -53,7 +53,13 @@ impl Model {
                                 scad_core::model::FeatureOrigin::Discovered => "Discovered",
                                 scad_core::model::FeatureOrigin::Imported => "Imported",
                             }).collect::<Vec<_>>(),
-                            "geometry": geometry
+                            "geometry": geometry,
+                            "discovered_geometry": feature.discovered_geometry.as_ref().map(|geometry| match geometry {
+                                scad_core::model::FeatureGeometry::Hole { axis_point, axis_direction, diameter_mm, depth_mm, through } => json!({"axis_point_mm":axis_point,"axis_direction":axis_direction,"diameter_mm":diameter_mm,"depth_mm":depth_mm,"through":through}),
+                                scad_core::model::FeatureGeometry::Plane { point, normal } => json!({"plane":{"point_mm":point,"normal":normal}}),
+                                scad_core::model::FeatureGeometry::Axis { point, direction, radius_mm } => json!({"axis":{"point_mm":point,"direction":direction,"radius_mm":radius_mm}}),
+                                scad_core::model::FeatureGeometry::Datum { name, reference } => json!({"name":name,"reference":reference}),
+                            })
                         })
                     })
                     .collect::<Vec<_>>();

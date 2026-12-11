@@ -213,6 +213,7 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
                                 name: name.clone(),
                                 reference: reference.to_owned(),
                             },
+                            discovered_geometry: None,
                             origin: FeatureOrigin::Declared,
                             origins: vec![FeatureOrigin::Declared],
                         },
@@ -275,6 +276,7 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
                                 step.file_name().unwrap_or_default().to_string_lossy()
                             ),
                         },
+                        discovered_geometry: None,
                         origin: FeatureOrigin::Imported,
                         origins: vec![FeatureOrigin::Imported],
                     },
@@ -308,6 +310,7 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
                         body: None,
                         kind: FeatureKind::Hole,
                         geometry,
+                        discovered_geometry: None,
                         origin: FeatureOrigin::Declared,
                         origins: vec![FeatureOrigin::Declared],
                     },
@@ -399,19 +402,9 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
         let (Some(part_id), Ok(mesh)) = (&instance.part, scad_mesh::load(&instance.stl)) else {
             continue;
         };
-        let origin = mesh
-            .vertices
-            .iter()
-            .fold([f64::INFINITY; 3], |mut min, point| {
-                for axis in 0..3 {
-                    min[axis] = min[axis].min(point[axis]);
-                }
-                min
-            });
-        for (mut point, normal) in crate::check_relations::discovered_planar_faces(&mesh) {
-            for axis in 0..3 {
-                point[axis] -= origin[axis];
-            }
+        // MODE=part renders the source part in its SCAD coordinate frame. Do not normalize
+        // to the mesh bounds: that loses meaningful negative coordinates.
+        for (point, normal) in crate::check_relations::discovered_planar_faces(&mesh) {
             let geometry = FeatureGeometry::Plane { point, normal };
             let id = Feature::geometric_id(part_id, FeatureKind::PlanarFace, &geometry);
             push_feature(
@@ -422,19 +415,20 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
                     body: None,
                     kind: FeatureKind::PlanarFace,
                     geometry,
+                    discovered_geometry: None,
                     origin: FeatureOrigin::Discovered,
                     origins: vec![FeatureOrigin::Discovered],
                 },
             )?;
         }
+        // Reconcile in the part's SCAD frame: axis parallel within 1 degree, axis-line
+        // distance at most 0.2 mm, and diameter within max(0.1 mm, 2 percent).
         for candidate in scad_mesh::feature_discovery::discover(&mesh) {
             if candidate.kind != "hole" {
                 continue;
             }
-            let mut axis_point = candidate.axis_point;
-            for axis in 0..3 {
-                axis_point[axis] -= origin[axis];
-            }
+            // Part-only meshes are already expressed in the source SCAD coordinate frame.
+            let axis_point = candidate.axis_point;
             let geometry = FeatureGeometry::Hole {
                 axis_point,
                 axis_direction: candidate.axis_direction,
@@ -443,18 +437,68 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
                 through: candidate.through,
             };
             let id = Feature::geometric_id(part_id, FeatureKind::Hole, &geometry);
-            push_feature(
-                &mut model,
-                Feature {
-                    id,
-                    part: part_id.clone(),
-                    body: None,
-                    kind: FeatureKind::Hole,
-                    geometry,
-                    origin: FeatureOrigin::Discovered,
-                    origins: vec![FeatureOrigin::Discovered],
-                },
-            )?;
+            let match_index = model.features.iter().position(|declared| {
+                if declared.part != *part_id
+                    || declared.kind != FeatureKind::Hole
+                    || declared.origin != FeatureOrigin::Declared
+                {
+                    return false;
+                }
+                let FeatureGeometry::Hole {
+                    axis_point: p,
+                    axis_direction: d,
+                    diameter_mm,
+                    ..
+                } = declared.geometry
+                else {
+                    return false;
+                };
+                let dot = d
+                    .iter()
+                    .zip(candidate.axis_direction)
+                    .map(|(a, b)| a * b)
+                    .sum::<f64>()
+                    .abs()
+                    .clamp(-1.0, 1.0);
+                let parallel = dot.acos().to_degrees() <= 1.0;
+                let offset = [
+                    axis_point[0] - p[0],
+                    axis_point[1] - p[1],
+                    axis_point[2] - p[2],
+                ];
+                let cross = [
+                    offset[1] * d[2] - offset[2] * d[1],
+                    offset[2] * d[0] - offset[0] * d[2],
+                    offset[0] * d[1] - offset[1] * d[0],
+                ];
+                let line_distance = cross.iter().map(|v| v * v).sum::<f64>().sqrt();
+                parallel
+                    && line_distance <= 0.2
+                    && (diameter_mm - candidate.diameter_mm).abs()
+                        <= 0.1_f64.max(diameter_mm * 0.02)
+            });
+            if let Some(index) = match_index {
+                let declared = &mut model.features[index];
+                if declared.origins.contains(&FeatureOrigin::Discovered) {
+                    return Err(format!("duplicate feature key '{}'", declared.id.0));
+                }
+                declared.origins.push(FeatureOrigin::Discovered);
+                declared.discovered_geometry = Some(geometry.clone());
+            } else {
+                push_feature(
+                    &mut model,
+                    Feature {
+                        id,
+                        part: part_id.clone(),
+                        body: None,
+                        kind: FeatureKind::Hole,
+                        geometry,
+                        discovered_geometry: None,
+                        origin: FeatureOrigin::Discovered,
+                        origins: vec![FeatureOrigin::Discovered],
+                    },
+                )?;
+            }
             let cylindrical = FeatureGeometry::Axis {
                 point: axis_point,
                 direction: candidate.axis_direction,
@@ -470,6 +514,7 @@ pub fn import(project: &Path, positioned: Option<&[PathBuf]>) -> Result<Model, S
                     body: None,
                     kind: FeatureKind::CylindricalFace,
                     geometry: cylindrical,
+                    discovered_geometry: None,
                     origin: FeatureOrigin::Discovered,
                     origins: vec![FeatureOrigin::Discovered],
                 },
@@ -489,6 +534,9 @@ fn push_feature(model: &mut Model, feature: Feature) -> Result<(), String> {
             return Err(format!("duplicate feature key '{}'", feature.id.0));
         }
         existing.origins.push(feature.origin);
+        if feature.origin == FeatureOrigin::Discovered {
+            existing.discovered_geometry = Some(feature.geometry.clone());
+        }
         if existing.origin == FeatureOrigin::Discovered && feature.origin == FeatureOrigin::Declared
         {
             existing.id = feature.id;
@@ -701,7 +749,7 @@ mod tests {
     fn import_skips_drawing_parts_without_scad_and_unparsable_step() {
         let p = project(&[
             ("parts/kept.scad", "cube(1);"),
-            ("parts/kept.step", "not a STEP file"),
+            ("parts/kept.step", "#1=FOO("),
             (
                 "drawing.json",
                 r#"{"parts":{"missing":{"datums":{"A":"face"}}}}"#,
@@ -775,6 +823,7 @@ mod tests {
             body: None,
             kind: FeatureKind::Hole,
             geometry: geometry.clone(),
+            discovered_geometry: None,
             origin: FeatureOrigin::Declared,
             origins: vec![FeatureOrigin::Declared],
         };
@@ -817,7 +866,7 @@ mod tests {
         use std::process::Command;
         let p = project(&[(
             "parts/plate.scad",
-            "difference(){cube([20,20,10]);translate([10,10,-1])cylinder(h=12,d=5,$fn=48);}",
+            "// EXPECTED_HOLE: [10,10,0,Z,5,10]\ndifference(){cube([20,20,10]);translate([10,10,-1])cylinder(h=12,d=5,$fn=48);}",
         )]);
         let first = p.0.join("render-one/plate.stl");
         let second = p.0.join("render-two/plate.stl");
@@ -852,10 +901,36 @@ mod tests {
             "render yielded no discovered features"
         );
         assert_eq!(ids(&model_a), ids(&model_b));
+        let holes: Vec<_> = model_a
+            .features
+            .iter()
+            .filter(|f| f.kind == FeatureKind::Hole)
+            .collect();
+        assert_eq!(
+            holes.len(),
+            1,
+            "declared and discovered bore should reconcile"
+        );
+        assert_eq!(
+            holes[0].origins,
+            [FeatureOrigin::Declared, FeatureOrigin::Discovered]
+        );
+        let Some(FeatureGeometry::Hole {
+            diameter_mm,
+            depth_mm,
+            through,
+            ..
+        }) = &holes[0].discovered_geometry
+        else {
+            panic!("the reconciled feature must retain its measured hole geometry");
+        };
+        assert!((*diameter_mm - 5.0).abs() < 0.1);
+        assert!((*depth_mm - 10.0).abs() < 0.1);
+        assert!(*through);
     }
 
     #[test]
-    fn discovered_feature_ids_ignore_instance_translation() {
+    fn discovered_feature_ids_follow_part_coordinate_translation() {
         let p = project(&[("parts/plate.scad", "cube(10);")]);
         let a = p.0.join("build/positioned/plate.stl");
         fs::create_dir_all(a.parent().unwrap()).unwrap();
@@ -863,7 +938,7 @@ mod tests {
         let first = import(&p.0, None).unwrap();
         scad_mesh::write_stl(&mut fs::File::create(&a).unwrap(), &cube(10.0, 25.0)).unwrap();
         let moved = import(&p.0, None).unwrap();
-        assert_eq!(
+        assert_ne!(
             first.features.iter().map(|f| &f.id).collect::<Vec<_>>(),
             moved.features.iter().map(|f| &f.id).collect::<Vec<_>>()
         );
@@ -915,5 +990,46 @@ mod tests {
             same_geometry(&broken, &cube(10.0, 0.0)),
             Geometry::Inconclusive(_)
         ));
+    }
+
+    #[test]
+    fn discovered_hole_axis_uses_part_coordinates_with_negative_geometry() {
+        use std::process::Command;
+        let p = project(&[(
+            "parts/plate.scad",
+            "difference(){translate([-15,-10,-10]) cube([20,20,20]); translate([-5,0,-11]) cylinder(h=22,d=5,$fn=48);}",
+        )]);
+        let stl = p.0.join("build/positioned/plate.stl");
+        fs::create_dir_all(stl.parent().unwrap()).unwrap();
+        let result = Command::new(crate::process::openscad())
+            .args([
+                "-o",
+                stl.to_str().unwrap(),
+                p.0.join("parts/plate.scad").to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "OpenSCAD failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let model = import(&p.0, None).unwrap();
+        let hole = model
+            .features
+            .iter()
+            .find(|f| f.kind == FeatureKind::Hole)
+            .unwrap();
+        let FeatureGeometry::Hole { axis_point, .. } = hole.geometry else {
+            panic!("hole geometry expected")
+        };
+        assert!(
+            (axis_point[0] + 5.0).abs() < 0.1,
+            "unexpected part-local point: {axis_point:?}"
+        );
+        assert!(
+            axis_point[0] < 0.0,
+            "negative SCAD coordinates must remain negative"
+        );
     }
 }

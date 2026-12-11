@@ -1,15 +1,24 @@
 {
   "schema_version": "1.0",
   "commands": {
-    "model": {
-      "flags": {"project-dir": true, "json": false, "help": false},
-      "exit_map": {"pass": 0, "fail": 3, "degraded": null, "usage": 4}
-    },
     "version": {
       "flags": {
         "help": false
       },
       "exit_map": null
+    },
+    "model": {
+      "flags": {
+        "project-dir": true,
+        "json": false,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 4,
+        "degraded": null,
+        "usage": 4
+      }
     },
     "materials": {
       "flags": {

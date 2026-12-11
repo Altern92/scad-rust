@@ -74,6 +74,8 @@ pub struct Feature {
     pub body: Option<BodyId>,
     pub kind: FeatureKind,
     pub geometry: FeatureGeometry,
+    /// Mesh measurement retained when a declaration and discovered feature reconcile.
+    pub discovered_geometry: Option<FeatureGeometry>,
     pub origin: FeatureOrigin,
     /// All sources reconciled into this feature.
     pub origins: Vec<FeatureOrigin>,
