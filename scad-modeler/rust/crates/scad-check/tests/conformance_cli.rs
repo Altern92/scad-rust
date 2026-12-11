@@ -55,3 +55,42 @@ fn conformance_cli_reports_pass_fail_and_usage() {
     ]);
     assert_eq!(usage.status.code(), Some(4));
 }
+
+#[test]
+fn conformance_cli_accepts_expanded_uncertainty_and_rejects_model_input() {
+    let standard = run(&[
+        "conformance",
+        "--value",
+        "0",
+        "--lower",
+        "-0.1",
+        "--upper",
+        "0.1",
+        "-U",
+        "scanner=0.04",
+        "--k",
+        "2",
+        "--json",
+    ]);
+    assert_eq!(standard.status.code(), Some(0));
+    let data: serde_json::Value = serde_json::from_slice(&standard.stdout).expect("JSON output");
+    assert_eq!(data["u_c"], 0.02);
+    assert_eq!(data["components"][0][1], 0.02);
+
+    let model = run(&[
+        "conformance",
+        "--value",
+        "0",
+        "--lower",
+        "-0.1",
+        "--upper",
+        "0.1",
+        "--u",
+        "scanner=0.02",
+        "--model",
+        "some-model.scad",
+    ]);
+    assert_eq!(model.status.code(), Some(4));
+    let stderr = String::from_utf8_lossy(&model.stderr);
+    assert!(stderr.contains("--model"), "{stderr}");
+}

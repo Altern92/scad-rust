@@ -1,10 +1,9 @@
 //! Normal-distribution conformance decisions from combined standard uncertainty.
-use scad_core::record::{EvidenceClass, Judged, Record};
+use scad_core::record::{EvidenceClass, Judged, Measured, Record, Sense};
 use scad_core::{Outcome, Verdict};
 use serde_json::{Value, json};
 
-pub const RULE_ID: &str =
-    "ISO14253-1:2017 default (4.2, 4.3; exact normal p_c per JCGM 106 eq. 11)";
+pub const RULE_ID: &str = "JCGM106-pc95 / ISO14253-1:2017 default (clauses not verified)";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Decision {
@@ -24,6 +23,7 @@ pub struct ResultValue {
     pub p_reject: f64,
     pub p_c: f64,
     pub p_nc: f64,
+    pub expanded_inputs: Vec<(String, f64, f64)>,
     pub p_nc_lower: Option<f64>,
     pub p_nc_upper: Option<f64>,
     pub acceptance: Option<(f64, f64)>,
@@ -115,6 +115,7 @@ pub fn assess(
         p_reject,
         p_c,
         p_nc,
+        expanded_inputs: Vec::new(),
         p_nc_lower: sides.0,
         p_nc_upper: sides.1,
         acceptance,
@@ -217,9 +218,21 @@ pub fn record(r: &ResultValue, measured: bool) -> Result<Value, String> {
         "distribution=normal".into(),
         format!("p_acc={}", r.p_accept),
         format!("p_rej={}", r.p_reject),
-        "ISO 14253-1:2017 clauses 4.2/4.3 limits per task addendum; clauses 4-6 not independently verified".into(),
+        "ISO 14253-1:2017 clause text was not verified; both probability limits are explicit parameters, default 0.95".into(),
     ];
-    rec.resolve = json!({"value":r.value,"lower":r.lower,"upper":r.upper,"u_components":r.components,"u_c":r.combined,"p_c":r.p_c,"p_nc":r.p_nc,"p_nc_lower":r.p_nc_lower,"p_nc_upper":r.p_nc_upper,"acceptance_limits":r.acceptance,"rejection_limits":r.rejection,"distribution":"normal","rule_id":RULE_ID,"iso_clause_text_verified":true});
+    rec.assumptions.extend(
+        r.components
+            .iter()
+            .map(|(name, standard)| format!("standard uncertainty {name}={standard}")),
+    );
+    rec.measured = Some(Measured {
+        value: r.p_c,
+        unit: "probability".into(),
+        uncertainty: None,
+        limit: r.p_accept,
+        sense: Sense::AtLeast,
+    });
+    rec.resolve = json!({"value":r.value,"lower":r.lower,"upper":r.upper,"u_components":r.components,"expanded_uncertainty_inputs":r.expanded_inputs,"u_c":r.combined,"p_c":r.p_c,"p_nc":r.p_nc,"p_nc_lower":r.p_nc_lower,"p_nc_upper":r.p_nc_upper,"p_acc":r.p_accept,"p_rej":r.p_reject,"acceptance_limits":r.acceptance,"rejection_limits":r.rejection,"distribution":"normal","rule_id":RULE_ID,"iso_clause_text_verified":false});
     let mut records = Vec::new();
     scad_core::record::push(&rec, &mut records).map_err(|e| format!("{e:?}"))?;
     records
@@ -329,11 +342,36 @@ mod tests {
         let upper = assess(0.0, None, Some(0.0), &u, 0.95, 0.95).unwrap();
         assert!((lower.acceptance.unwrap().0 + upper.acceptance.unwrap().1).abs() < 1e-12);
         assert_eq!(lower.rejection.unwrap().1, 0.0 - inv_cdf(0.95) * 0.02);
+        let lower_fail = assess(-0.04, Some(0.0), None, &u, 0.95, 0.95).unwrap();
+        let upper_fail = assess(0.04, None, Some(0.0), &u, 0.95, 0.95).unwrap();
+        assert_eq!(lower_fail.decision, Decision::Fail);
+        assert_eq!(upper_fail.decision, Decision::Fail);
+        assert!((lower_fail.p_nc - upper_fail.p_nc).abs() < 1e-12);
         let result = assess(0.0, Some(-0.1), Some(0.1), &u, 0.95, 0.95).unwrap();
         let value = record(&result, false).unwrap();
         assert_eq!(value["evidence_class"], "ESTIMATED");
-        assert_eq!(value["resolve"]["iso_clause_text_verified"], true);
+        assert_eq!(value["measured"]["value"], result.p_c);
+        assert_eq!(value["measured"]["limit"], result.p_accept);
+        assert_eq!(value["resolve"]["iso_clause_text_verified"], false);
         assert_eq!(value["resolve"]["u_components"][0][0], "u");
+    }
+
+    #[test]
+    fn expanded_uncertainty_provenance_is_preserved_in_record() {
+        let mut result = assess(
+            0.0,
+            Some(-1.0),
+            Some(1.0),
+            &[("scanner".into(), 0.02)],
+            0.95,
+            0.95,
+        )
+        .unwrap();
+        result.expanded_inputs.push(("scanner".into(), 0.04, 2.0));
+        let value = record(&result, false).unwrap();
+        assert_eq!(value["resolve"]["expanded_uncertainty_inputs"][0][1], 0.04);
+        assert_eq!(value["resolve"]["expanded_uncertainty_inputs"][0][2], 2.0);
+        assert_eq!(value["resolve"]["iso_clause_text_verified"], false);
     }
 
     #[test]
@@ -421,5 +459,17 @@ mod tests {
         )
         .unwrap();
         assert!(f.p_nc_upper.unwrap() >= 0.95);
+        let lower_fail = assess(
+            9.941,
+            Some(9.95),
+            Some(10.05),
+            &[("u".into(), 0.005)],
+            0.95,
+            0.95,
+        )
+        .unwrap();
+        assert_eq!(lower_fail.decision, Decision::Fail);
+        assert!(lower_fail.p_nc_lower.unwrap() >= 0.95);
+        assert!(lower_fail.p_nc_upper.unwrap() < 0.95);
     }
 }

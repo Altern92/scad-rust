@@ -1071,14 +1071,16 @@ and deviation mapping are planned for v1.9.
 `Phi((y-T_L)/u_c)` and `Phi((T_U-y)/u_c)`. It reports `p_nc = 1-p_c`,
 acceptance and rejection limits, and uses explicit `p_acc` and `p_rej` (both
 0.95 by default): PASS requires `p_c >= p_acc`, FAIL requires `p_nc >= p_rej`,
-and the overlap is INCONCLUSIVE. The two-sided limits are numerical roots; if
-the target probability is unreachable there is no acceptance interval.
+and the overlap is INCONCLUSIVE. `--U NAME=VALUE --k K` accepts expanded
+uncertainty components and converts each to standard uncertainty as `U/K`.
+The two-sided limits are numerical roots; if the target probability is
+unreachable there is no acceptance interval.
 
 The probability equations and the use of standard uncertainty are based on
-JCGM 106:2012, expression (11) and clauses 7.2.6–7.7. The defaults
-`p_acc=p_rej=0.95` follow ISO 14253-1:2017 clauses 4.2 and 4.3; these are
-separate limits, not complements. The exact normal probability determines the
-verdict. For a narrow normal distribution, the 95% guard band is approximately
-`1.65 u_c` (ISO clauses 5.2.2/5.3.2); this approximation is not used for the
-decision. Clause 6 written-agreement wording was not independently checked.
-The old `w=2u` rule is not used as a default.
+JCGM 106:2012, expressions (6)–(11), clauses 7.2.6–7.7 and 8.3.2–8.3.3.
+The supplied ISO 14253-1:2017 foreword states that the third edition replaces
+the old default `w=2u` guard band with a 95% default conformance probability.
+Both `p_acc` and `p_rej` remain explicit parameters, each defaulting to 0.95;
+the ISO nonconformance limit value and the text of clauses 4–6 were not read or
+verified. The exact JCGM 106 probability determines the verdict; no `w=2u`
+default is used.

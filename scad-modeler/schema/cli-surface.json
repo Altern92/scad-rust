@@ -339,6 +339,8 @@
         "lower": true,
         "upper": true,
         "u": true,
+        "U": true,
+        "k": true,
         "p-accept": true,
         "p-reject": true,
         "json": false,
