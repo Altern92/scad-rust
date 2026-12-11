@@ -83,7 +83,11 @@ pub fn fit(points: &[Point], geometry: Geometry) -> Result<FitResult, String> {
     let mean = centroid(points);
     let (vectors, values) = point_svd(points, mean)?;
     let scale = values[0];
-    if scale == 0. {
+    let coordinate_scale = points
+        .iter()
+        .flat_map(|p| p.iter().map(|v| v.abs()))
+        .fold(0.0_f64, f64::max);
+    if scale <= 1e-12 * coordinate_scale {
         return Err("points are coincident".into());
     }
     let closed_condition = match geometry {
@@ -149,7 +153,11 @@ fn fit_nonlinear(
         .iter()
         .map(|p| norm(sub(*p, mean)))
         .fold(0., f64::max);
-    if !size.is_finite() || size == 0. {
+    let coordinate_scale = points
+        .iter()
+        .flat_map(|p| p.iter().map(|v| v.abs()))
+        .fold(0.0_f64, f64::max);
+    if !size.is_finite() || size <= 1e-12 * coordinate_scale {
         return Err("coincident points".into());
     }
     let local = points
@@ -276,7 +284,7 @@ fn best_axial_fit(points: &[Point], g: Geometry) -> Result<(Vec<f64>, usize, usi
         // precision. In that case LM has no representable cost improvement to make.
         let (initial_residual, _) = eval(points, g, &start);
         let initial_cost = dot_slice(&initial_residual, &initial_residual);
-        if initial_cost <= 1e-16 {
+        if initial_cost <= 1e-24 {
             if let Some(projected) = reproject_axial_parameters(&start, g) {
                 let (r, _) = eval(points, g, &projected);
                 let cost = dot_slice(&r, &r);
@@ -319,6 +327,15 @@ fn best_axial_fit(points: &[Point], g: Geometry) -> Result<(Vec<f64>, usize, usi
             }
         }
     }
+    finish_axial_starts(g, best, lowest_failed, errors)
+}
+
+fn finish_axial_starts(
+    g: Geometry,
+    best: Option<(f64, Vec<f64>, usize)>,
+    lowest_failed: f64,
+    errors: Vec<String>,
+) -> Result<(Vec<f64>, usize, usize), String> {
     match best {
         // A stalled start at the same minimum differs only by rounding (con9 on Linux CI: 1 ulp-scale);
         // only a clearly lower non-converged cost means a better minimum was missed.
@@ -493,8 +510,9 @@ fn solve_step(j: &Mat<f64>, r: &[f64], lambda: f64) -> Result<Vec<f64>, String> 
         }
     }
     let svd = a.thin_svd().map_err(|e| format!("LM SVD failed: {e:?}"))?;
-    // faer's least-squares solve truncates singular values at its numerical rank
-    // threshold while keeping the SVD thin (the augmented LM system has only n columns).
+    // Keep the SVD thin (the augmented LM system has only n columns). faer 0.24.4's
+    // least-squares solve does not truncate small singular values, so rank is checked
+    // separately on the fitted Jacobian.
     let solution = svd.solve_lstsq(b.as_ref());
     let d = (0..n).map(|k| solution[(k, 0)]).collect::<Vec<_>>();
     if d.iter().all(|v| v.is_finite()) {
@@ -765,7 +783,11 @@ fn point_svd(p: &[Point], mean: Point) -> Result<([Point; 3], [f64; 3]), String>
         .iter()
         .flat_map(|q| (0..3).map(move |i| (q[i] - mean[i]).abs()))
         .fold(0.0_f64, f64::max);
-    if scale == 0. || !scale.is_finite() {
+    let coordinate_scale = p
+        .iter()
+        .flat_map(|q| q.iter().map(|v| v.abs()))
+        .fold(0.0_f64, f64::max);
+    if scale <= 1e-12 * coordinate_scale || !scale.is_finite() {
         return Ok(([[0.; 3]; 3], [0.; 3]));
     }
     let m = Mat::from_fn(p.len(), 3, |i, j| (p[i][j] - mean[j]) / scale);
@@ -1101,6 +1123,53 @@ mod tests {
     }
 
     #[test]
+    fn sphere_rejects_coordinate_scale_degeneracy_but_accepts_small_origin_cube() {
+        let side = 2.0_f64.powi(-52);
+        let translated = (0..8)
+            .map(|bits| {
+                [0, 1, 2].map(|axis| 1.0 + if bits & (1 << axis) == 0 { 0.0 } else { side })
+            })
+            .collect::<Vec<_>>();
+        assert!(fit(&translated, Geometry::Sphere).is_err());
+
+        let small = (0..8)
+            .map(|bits| [0, 1, 2].map(|axis| if bits & (1 << axis) == 0 { 0.0 } else { 1e-6 }))
+            .collect::<Vec<_>>();
+        assert!(fit(&small, Geometry::Sphere).is_ok());
+    }
+
+    #[test]
+    fn lower_cost_start_rejected_after_reprojection_fails_closed() {
+        // The centroid projection moves this cone's surface offset below zero.
+        let invalid = [
+            0.0,
+            0.0,
+            10.0,
+            0.0,
+            0.0,
+            1.0,
+            0.1,
+            std::f64::consts::FRAC_PI_4,
+        ];
+        assert!(reproject_axial_parameters(&invalid, Geometry::Cone).is_none());
+
+        let points = [[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 2.0]];
+        let (residual, _) = eval(&points, Geometry::Cone, &invalid);
+        let rejected_cost = dot_slice(&residual, &residual);
+        assert!(rejected_cost.is_finite() && rejected_cost > 0.0);
+        let best_cost = rejected_cost * 2.0;
+        let error = finish_axial_starts(
+            Geometry::Cone,
+            Some((best_cost, vec![0.0; 8], 4)),
+            rejected_cost,
+            vec!["rejected (invalid after reprojection) algebraic start".into()],
+        )
+        .unwrap_err();
+        assert!(error.contains("rejected Cone start reached a lower cost"));
+        assert!(error.contains("rejected (invalid after reprojection)"));
+    }
+
+    #[test]
     #[ignore = "performance bound is meaningful in release builds only"]
     fn eight_thousand_point_cylinder_fit_finishes_under_two_seconds() {
         let points = (0..8_000)
@@ -1147,8 +1216,8 @@ mod tests {
             -tilt / (1. + tilt * tilt).sqrt(),
             1. / (1. + tilt * tilt).sqrt(),
         ];
-        let cosine = dot([n[0], n[1], n[2]], expected).abs().clamp(0.0, 1.0);
-        assert!(cosine.acos() < 1e-9);
+        let error = norm(cross([n[0], n[1], n[2]], expected));
+        assert!(error < 1e-9);
     }
 
     #[test]
