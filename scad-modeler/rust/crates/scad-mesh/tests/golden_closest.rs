@@ -31,6 +31,7 @@ fn golden_closest_matches_trimesh_surface_projection() {
             .closest_point(&QueryPose::IDENTITY, point, false, None)
             .unwrap()
             .unwrap();
+        assert!(projection.face_index < mesh.faces.len());
         for axis in 0..3 {
             assert!(
                 (projection.point[axis] - expected[axis]).abs() <= 1e-6,
