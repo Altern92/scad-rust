@@ -175,8 +175,15 @@ pub fn analyze(
     let min = values.first().copied();
     let max = values.last().copied();
     let mut scan_grid = std::collections::HashMap::<(i64, i64, i64), Vec<[f64; 3]>>::new();
+    let coverage_cell = sampling_radius * 0.5;
+    let mut scan_min = [f64::INFINITY; 3];
+    let mut scan_max = [f64::NEG_INFINITY; 3];
     for p in &matched_positions {
-        let key = grid_key(*p, sampling_radius);
+        for axis in 0..3 {
+            scan_min[axis] = scan_min[axis].min(p[axis]);
+            scan_max[axis] = scan_max[axis].max(p[axis]);
+        }
+        let key = grid_key(*p, coverage_cell);
         scan_grid.entry(key).or_default().push(*p);
     }
     let mut uncovered = 0.0;
@@ -202,7 +209,14 @@ pub fn analyze(
                 let wb = root_u * (1.0 - v);
                 let wc = root_u * v;
                 let q = std::array::from_fn(|axis| a[axis] * wa + b[axis] * wb + c[axis] * wc);
-                if !grid_has_nearby(&scan_grid, q, sampling_radius) {
+                if !grid_has_nearby(
+                    &scan_grid,
+                    q,
+                    coverage_cell,
+                    sampling_radius,
+                    scan_min,
+                    scan_max,
+                ) {
                     uncovered += per_sample;
                 }
             }
@@ -215,29 +229,21 @@ pub fn analyze(
         .enumerate()
         .filter_map(|(i, p)| p.flagged.then_some(i))
         .collect();
-    let mesh_area = mesh_area(mesh);
-    // For a surface scan, area/count estimates the area represented by one sample. This
-    // makes both cluster connectivity and reported cluster area follow scan density.
-    let fallback_area = if matched > 0 {
-        mesh_area / matched as f64
-    } else {
-        0.0
-    };
-    let spacing_hint = fallback_area.sqrt();
-    let sample_areas = represented_sample_areas(&matched_scan_points, spacing_hint, fallback_area);
-    let mut matched_area_index = 0;
-    let mut represented_areas = vec![0.0; pts.len()];
-    for (i, point) in pts.iter().enumerate() {
-        if point.deviation_mm.is_some() {
-            represented_areas[i] = sample_areas[matched_area_index];
-            matched_area_index += 1;
-        }
-    }
-    let cluster_cell = 1.5 * spacing_hint;
+    let (representatives, represented_areas, spacing_hint) =
+        flagged_sample_areas(&pts, &flagged, &matched_scan_points);
+    let cluster_cell = 4.0 * spacing_hint;
     let mut parent: Vec<usize> = (0..flagged.len()).collect();
     let mut rank = vec![0u8; flagged.len()];
+    for (local, &rep) in representatives.iter().enumerate() {
+        if local != rep {
+            union(&mut parent, &mut rank, local, rep);
+        }
+    }
     let mut grid = std::collections::HashMap::<(i64, i64, i64), Vec<usize>>::new();
     for (local, &point_index) in flagged.iter().enumerate() {
+        if representatives[local] != local {
+            continue;
+        }
         let p = pts[point_index].point;
         if cluster_cell <= 0.0 {
             continue;
@@ -254,10 +260,7 @@ pub fn analyze(
                             ) else {
                                 continue;
                             };
-                            let pair_radius = 1.5
-                                * (represented_areas[point_index]
-                                    .max(represented_areas[flagged[other]])
-                                    .sqrt());
+                            let pair_radius = cluster_cell;
                             if a.is_sign_positive() == b.is_sign_positive()
                                 && norm(sub(p, pts[flagged[other]].point)) <= pair_radius
                             {
@@ -282,7 +285,9 @@ pub fn analyze(
             peak_deviation_mm: deviation,
         });
         cluster.point_count += 1;
-        cluster.area_mm2 += represented_areas[point_index];
+        if representatives[local] == local {
+            cluster.area_mm2 += represented_areas[local];
+        }
         if deviation.abs() > cluster.peak_deviation_mm.abs() {
             cluster.peak_deviation_mm = deviation;
         }
@@ -307,16 +312,6 @@ pub fn analyze(
         clusters,
         points: pts,
     })
-}
-
-fn mesh_area(mesh: &Mesh) -> f64 {
-    mesh.faces
-        .iter()
-        .map(|f| {
-            let [a, b, c] = f.map(|i| mesh.vertices[i as usize]);
-            norm(cross(sub(b, a), sub(c, a))) * 0.5
-        })
-        .sum()
 }
 
 fn feature_pseudo_normal(
@@ -363,32 +358,99 @@ fn feature_pseudo_normal(
     unit(sum)
 }
 
-fn represented_sample_areas(points: &[[f64; 3]], spacing_hint: f64, fallback: f64) -> Vec<f64> {
-    if points.len() < 2 || spacing_hint <= 0.0 {
-        return vec![fallback; points.len()];
+/// Estimate local surface area from the nearest-neighbour radius. The scale comes from the
+/// scan's own footprint, never the nominal mesh area, so partial scans keep a useful index.
+/// Near-coincident returns are collapsed before estimating density; repeated passes must not
+/// multiply the represented area or shrink the cluster-link radius.
+fn flagged_sample_areas(
+    points: &[DeviationPoint],
+    flagged: &[usize],
+    matched_points: &[[f64; 3]],
+) -> (Vec<usize>, Vec<f64>, f64) {
+    let mut representative = (0..flagged.len()).collect::<Vec<_>>();
+    let mut areas = vec![0.0; flagged.len()];
+    if flagged.is_empty() {
+        return (representative, areas, 0.0);
     }
-    let mut grid = std::collections::HashMap::<(i64, i64, i64), Vec<usize>>::new();
-    for (i, point) in points.iter().enumerate() {
-        grid.entry(grid_key(*point, spacing_hint))
+    let pitch = footprint_pitch(matched_points).max(1e-9);
+    let duplicate_radius = (pitch * 0.02).clamp(1e-6, 0.0015);
+    let duplicate_cell = duplicate_radius;
+    let mut cells = std::collections::HashMap::<(i64, i64, i64), Vec<usize>>::new();
+    let mut unique = Vec::<usize>::new();
+    for (local, &point_index) in flagged.iter().enumerate() {
+        let p = points[point_index].point;
+        let key = grid_key(p, duplicate_cell);
+        let prior = (-1..=1)
+            .flat_map(|dx| (-1..=1).flat_map(move |dy| (-1..=1).map(move |dz| (dx, dy, dz))))
+            .filter_map(|(dx, dy, dz)| cells.get(&(key.0 + dx, key.1 + dy, key.2 + dz)))
+            .flatten()
+            .copied()
+            .find(|&other| norm(sub(p, points[flagged[other]].point)) <= duplicate_radius);
+        if let Some(other) = prior {
+            representative[local] = representative[other];
+        } else {
+            unique.push(local);
+            cells.entry(key).or_default().push(local);
+        }
+    }
+    let mut grid = std::collections::HashMap::<(i64, i64, i64), Vec<[f64; 3]>>::new();
+    let search_cell = pitch * 2.0;
+    for point in matched_points {
+        grid.entry(grid_key(*point, search_cell))
             .or_default()
-            .push(i);
+            .push(*point);
     }
-    points
-        .iter()
-        .enumerate()
-        .map(|(i, point)| {
-            let key = grid_key(*point, spacing_hint);
-            let nearest = (-1..=1)
-                .flat_map(|dx| (-1..=1).flat_map(move |dy| (-1..=1).map(move |dz| (dx, dy, dz))))
-                .filter_map(|(dx, dy, dz)| grid.get(&(key.0 + dx, key.1 + dy, key.2 + dz)))
-                .flat_map(|indices| indices.iter().copied())
-                .filter(|other| *other != i)
-                .map(|other| norm(sub(*point, points[other])))
-                .filter(|distance| *distance > 0.0)
-                .min_by(f64::total_cmp);
-            nearest.map_or(fallback, |distance| distance * distance)
-        })
-        .collect()
+    let mut nearest = Vec::with_capacity(unique.len());
+    for &local in &unique {
+        let p = points[flagged[local]].point;
+        let key = grid_key(p, search_cell);
+        let distance = (-1..=1)
+            .flat_map(|dx| (-1..=1).flat_map(move |dy| (-1..=1).map(move |dz| (dx, dy, dz))))
+            .filter_map(|(dx, dy, dz)| grid.get(&(key.0 + dx, key.1 + dy, key.2 + dz)))
+            .flatten()
+            .map(|other| norm(sub(p, *other)))
+            .filter(|distance| *distance > duplicate_radius)
+            .min_by(f64::total_cmp)
+            .unwrap_or(pitch);
+        nearest.push((local, distance));
+    }
+    let mean = nearest.iter().map(|(_, d)| d).sum::<f64>() / nearest.len() as f64;
+    let variance =
+        nearest.iter().map(|(_, d)| (d - mean).powi(2)).sum::<f64>() / nearest.len() as f64;
+    let regular = mean > 0.0 && variance.sqrt() / mean < 0.2;
+    let factor = if regular { 1.0 } else { std::f64::consts::PI };
+    let typical = {
+        let mut values = nearest.iter().map(|(_, d)| *d).collect::<Vec<_>>();
+        values.sort_by(f64::total_cmp);
+        values[values.len() / 2]
+    };
+    for (local, distance) in nearest {
+        areas[local] = factor * distance * distance;
+    }
+    (representative, areas, typical)
+}
+
+fn footprint_pitch(points: &[[f64; 3]]) -> f64 {
+    if points.len() < 2 {
+        return 1.0;
+    }
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for point in points {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(point[axis]);
+            max[axis] = max[axis].max(point[axis]);
+        }
+    }
+    let extent = std::array::from_fn::<_, 3, _>(|axis| max[axis] - min[axis]);
+    let area = (extent[0] * extent[1])
+        .max(extent[0] * extent[2])
+        .max(extent[1] * extent[2]);
+    if area > 1e-18 {
+        (area / points.len() as f64).sqrt().max(1e-9)
+    } else {
+        extent.into_iter().fold(0.0, f64::max) / (points.len() as f64).sqrt().max(1.0)
+    }
 }
 fn find(parent: &mut [usize], x: usize) -> usize {
     if parent[x] != x {
@@ -429,16 +491,47 @@ fn grid_key(p: [f64; 3], cell: f64) -> (i64, i64, i64) {
 fn grid_has_nearby(
     grid: &std::collections::HashMap<(i64, i64, i64), Vec<[f64; 3]>>,
     q: [f64; 3],
+    cell: f64,
     radius: f64,
+    scan_min: [f64; 3],
+    scan_max: [f64; 3],
 ) -> bool {
-    let (x, y, z) = grid_key(q, radius);
-    for dx in -1..=1 {
-        for dy in -1..=1 {
-            for dz in -1..=1 {
-                if let Some(points) = grid.get(&(x + dx, y + dy, z + dz))
-                    && points.iter().any(|p| norm(sub(*p, q)) <= radius)
-                {
-                    return true;
+    if (0..3).any(|axis| q[axis] < scan_min[axis] - radius || q[axis] > scan_max[axis] + radius) {
+        return false;
+    }
+    let (x, y, z) = grid_key(q, cell);
+    if grid.contains_key(&(x, y, z)) {
+        // A cell's diagonal is √3 * cell, below the query radius (cell = radius / 2).
+        return true;
+    }
+    for dx in -3..=3 {
+        for dy in -3..=3 {
+            for dz in -3..=3 {
+                if let Some(points) = grid.get(&(x + dx, y + dy, z + dz)) {
+                    let cell_key = (x + dx, y + dy, z + dz);
+                    let min = [cell_key.0 as f64, cell_key.1 as f64, cell_key.2 as f64]
+                        .map(|coordinate| coordinate * cell);
+                    let max = min.map(|coordinate| coordinate + cell);
+                    let nearest_delta = std::array::from_fn(|axis| {
+                        if q[axis] < min[axis] {
+                            min[axis] - q[axis]
+                        } else if q[axis] > max[axis] {
+                            q[axis] - max[axis]
+                        } else {
+                            0.0
+                        }
+                    });
+                    if norm(nearest_delta) > radius {
+                        continue;
+                    }
+                    let farthest_delta = std::array::from_fn(|axis| {
+                        (q[axis] - min[axis]).abs().max((q[axis] - max[axis]).abs())
+                    });
+                    if norm(farthest_delta) <= radius
+                        || points.iter().any(|p| norm(sub(*p, q)) <= radius)
+                    {
+                        return true;
+                    }
                 }
             }
         }
@@ -526,6 +619,32 @@ mod tests {
             invalid_e57_points: 0,
         };
         assert!(analyze(&c, &plane(), Transform::IDENTITY, 0., 0.1, 1.).is_err());
+    }
+
+    #[test]
+    fn dense_coverage_cells_use_bounds_and_keep_the_radius_check() {
+        let grid = std::collections::HashMap::from([(
+            (0, 0, 0),
+            (0..10_000)
+                .map(|i| [0.2 + i as f64 * 1e-8, 0.2, 0.0])
+                .collect::<Vec<_>>(),
+        )]);
+        assert!(grid_has_nearby(
+            &grid,
+            [0.5, 0.5, 0.0],
+            0.5,
+            1.0,
+            [0.2, 0.2, 0.0],
+            [0.3, 0.2, 0.0]
+        ));
+        assert!(!grid_has_nearby(
+            &grid,
+            [3.0, 0.5, 0.0],
+            0.5,
+            1.0,
+            [0.2, 0.2, 0.0],
+            [0.3, 0.2, 0.0]
+        ));
     }
 
     #[test]
@@ -710,7 +829,11 @@ mod tests {
         let result = analyze(&scan, &plate_mesh(1), Transform::IDENTITY, 1., 0.05, 0.1).unwrap();
         assert_eq!(result.clusters.len(), 1);
         assert_eq!(result.clusters[0].point_count, 4);
-        assert!((result.clusters[0].area_mm2 - 1.).abs() < 1e-9);
+        assert!(
+            (result.clusters[0].area_mm2 - 1.).abs() < 1e-9,
+            "{}",
+            result.clusters[0].area_mm2
+        );
         assert!((result.clusters[0].peak_deviation_mm - 0.1).abs() < 1e-9);
     }
 
@@ -728,7 +851,11 @@ mod tests {
         let result = analyze(&scan, &plate_mesh(100), Transform::IDENTITY, 1., 0.05, 0.1).unwrap();
         assert_eq!(result.clusters.len(), 1);
         assert_eq!(result.clusters[0].point_count, 100);
-        assert!((result.clusters[0].area_mm2 - 1.).abs() < 1e-9);
+        assert!(
+            (result.clusters[0].area_mm2 - 1.).abs() < 1e-9,
+            "{}",
+            result.clusters[0].area_mm2
+        );
         assert!((result.clusters[0].peak_deviation_mm - 0.1).abs() < 1e-9);
     }
 
@@ -749,6 +876,56 @@ mod tests {
             assert_eq!(result.clusters.len(), 1);
             assert!((result.clusters[0].area_mm2 - 1.0).abs() < 0.1);
         }
+    }
+
+    #[test]
+    fn duplicate_and_near_duplicate_passes_do_not_inflate_cluster_area() {
+        let mut points = flagged_plate_points(100, 40..50);
+        for (index, point) in points.iter_mut().enumerate() {
+            let x = index % 100;
+            point[2] = if (40..50).contains(&x) { 0.1 } else { 0.0 };
+        }
+        let mut second_pass = points.clone();
+        for point in &mut second_pass {
+            point[0] += 0.001;
+        }
+        points.extend(second_pass);
+        let scan = PointCloud {
+            points,
+            normals: None,
+            source_format: "test",
+            declared_count: None,
+            rejected_non_finite: 0,
+            invalid_e57_points: 0,
+        };
+        let result = analyze(&scan, &plate_mesh(1), Transform::IDENTITY, 1.0, 0.05, 0.1).unwrap();
+        assert_eq!(result.clusters.len(), 1);
+        assert_eq!(result.clusters[0].point_count, 2000);
+        assert!((7.0..=13.0).contains(&result.clusters[0].area_mm2));
+    }
+
+    #[test]
+    fn random_scan_cluster_area_uses_local_density() {
+        let mut state = 0x5eed_u32;
+        let mut points = Vec::new();
+        for _ in 0..10_000 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let x = f64::from(state >> 8) / f64::from(1_u32 << 24) * 10.0;
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let y = f64::from(state >> 8) / f64::from(1_u32 << 24) * 10.0;
+            points.push([x, y, if x < 1.0 && y < 1.0 { 0.1 } else { 0.0 }]);
+        }
+        let scan = PointCloud {
+            points,
+            normals: None,
+            source_format: "test",
+            declared_count: None,
+            rejected_non_finite: 0,
+            invalid_e57_points: 0,
+        };
+        let result = analyze(&scan, &plate_mesh(1), Transform::IDENTITY, 1.0, 0.05, 0.1).unwrap();
+        assert_eq!(result.clusters.len(), 1, "clusters: {:?}", result.clusters);
+        assert!((0.7..=1.3).contains(&result.clusters[0].area_mm2));
     }
 
     #[test]
@@ -830,6 +1007,44 @@ mod tests {
         assert!(
             elapsed.as_secs_f64() < 10.0,
             "elapsed {:.3}s exceeds 10 s",
+            elapsed.as_secs_f64()
+        );
+    }
+
+    #[test]
+    #[ignore = "release partial-coverage performance benchmark"]
+    fn million_point_partial_scan_uses_local_index_under_ten_seconds() {
+        let mut mesh = plate_mesh(158);
+        for vertex in &mut mesh.vertices {
+            vertex[0] *= 100.0;
+            vertex[1] *= 100.0;
+        }
+        let points = (0..1000)
+            .flat_map(|y| {
+                (0..1000).map(move |x| [(x as f64 + 0.5) * 0.01, (y as f64 + 0.5) * 0.01, 0.2])
+            })
+            .collect();
+        let scan = PointCloud {
+            points,
+            normals: None,
+            source_format: "partial benchmark",
+            declared_count: None,
+            rejected_non_finite: 0,
+            invalid_e57_points: 0,
+        };
+        let started = std::time::Instant::now();
+        let result = analyze(&scan, &mesh, Transform::IDENTITY, 0.3, 1.0, 1.0).unwrap();
+        let elapsed = started.elapsed();
+        eprintln!(
+            "1,000,000 partial points / {} triangles: {:.3}s",
+            mesh.faces.len(),
+            elapsed.as_secs_f64()
+        );
+        assert_eq!((result.matched, result.unmatched), (1_000_000, 0));
+        assert!(result.clusters.is_empty());
+        assert!(
+            elapsed.as_secs_f64() < 10.0,
+            "elapsed {:.3}s",
             elapsed.as_secs_f64()
         );
     }
