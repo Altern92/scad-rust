@@ -7,6 +7,7 @@ mod argparse;
 pub(crate) mod assembly;
 pub(crate) mod audit;
 pub(crate) mod compare;
+pub(crate) mod conformance;
 pub(crate) mod diff;
 pub(crate) mod geometry;
 pub(crate) mod list;
