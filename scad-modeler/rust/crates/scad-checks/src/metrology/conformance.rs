@@ -444,6 +444,94 @@ mod tests {
     }
 
     #[test]
+    fn remaining_golden_vectors_including_one_sided_limits() {
+        // Vectors 01-14 recomputed independently with Python math.erfc; 02, 04, 07, 10, 14 are above.
+        let cases = [
+            (
+                10.000,
+                0.005,
+                Some(9.950),
+                Some(10.050),
+                1.0,
+                Decision::Pass,
+            ),
+            (
+                10.041775,
+                0.005,
+                Some(9.950),
+                Some(10.050),
+                0.950015094461,
+                Decision::Pass,
+            ),
+            (
+                10.020,
+                0.010,
+                Some(10.000),
+                Some(10.040),
+                0.954499736104,
+                Decision::Pass,
+            ),
+            (
+                10.0195,
+                0.010,
+                Some(10.000),
+                Some(10.039),
+                0.948823880957,
+                Decision::Inconclusive,
+            ),
+            (
+                10.050,
+                0.005,
+                Some(9.950),
+                Some(10.050),
+                0.5,
+                Decision::Inconclusive,
+            ),
+            (
+                10.055,
+                0.005,
+                Some(9.950),
+                Some(10.050),
+                0.158655253932,
+                Decision::Inconclusive,
+            ),
+            (
+                9.9375,
+                0.005,
+                Some(9.950),
+                Some(10.050),
+                0.00620966532578,
+                Decision::Fail,
+            ),
+            (
+                0.033,
+                0.010,
+                None,
+                Some(0.050),
+                0.955434537241,
+                Decision::Pass,
+            ),
+            (
+                96.0,
+                2.0,
+                Some(100.0),
+                None,
+                0.0227501319482,
+                Decision::Fail,
+            ),
+        ];
+        for (x, u, l, h, expected, verdict) in cases {
+            let r = assess(x, l, h, &[("u".into(), u)], 0.95, 0.95).unwrap();
+            assert!(
+                (r.p_c - expected).abs() <= 1e-11,
+                "x={x}: {} != {expected}",
+                r.p_c
+            );
+            assert_eq!(r.decision, verdict, "x={x}");
+        }
+    }
+
+    #[test]
     fn exact_two_sided_guard_band_and_rejection_tails() {
         let r = assess(0., Some(-0.1), Some(0.1), &[("u".into(), 0.02)], 0.95, 0.95).unwrap();
         let (a, b) = r.acceptance.unwrap();

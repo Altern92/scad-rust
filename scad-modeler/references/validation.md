@@ -1104,7 +1104,7 @@ and deviation mapping are planned for v1.9.
 `p_c = Phi((T_U-y)/u_c) - Phi((T_L-y)/u_c)`; lower-only and upper-only use
 `Phi((y-T_L)/u_c)` and `Phi((T_U-y)/u_c)`. It reports `p_nc = 1-p_c`,
 acceptance and rejection limits, and uses explicit `p_acc` and `p_rej` (both
-0.95 by default): PASS requires `p_c >= p_acc`, FAIL requires `p_nc >= p_rej`,
+0.95 by default): PASS requires `p_c >= p_acc`, FAIL requires one tail alone (`p_nc_lower >= p_rej` or `p_nc_upper >= p_rej`; never `1-p_c`),
 and the overlap is INCONCLUSIVE. `--U NAME=VALUE --k K` accepts expanded
 uncertainty components and converts each to standard uncertainty as `U/K`.
 The two-sided limits are numerical roots; if the target probability is
