@@ -14,6 +14,11 @@ pv_unit = "MPa*m/s"
 source = "igus iglidur G V0 material data"
 url = "https://www.igus.eu/info/plain-bearings-iglidur-gv0-material-data"
 checked_by = "claude"
+p_max_MPa = 75.0
+v_max_rotating_m_s = 1.0
+v_max_oscillating_m_s = 0.7
+v_max_linear_m_s = 4.0
+checked = "2026-12-11"
 
 [[row]]
 id = "rtp_800_pom_1018_steel_pv70"

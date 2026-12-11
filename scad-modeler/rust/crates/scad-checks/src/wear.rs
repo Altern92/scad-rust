@@ -37,6 +37,9 @@ struct Row {
     pv_max: Option<f64>,
     pv: Option<f64>,
     pv_unit: Option<String>,
+    p_max: Option<f64>,
+    v_max: Option<f64>,
+    speed_m_s: Option<f64>,
     k: Option<f64>,
     k_unit: Option<String>,
     k_convention: Option<String>,
@@ -79,6 +82,16 @@ fn materials() -> Result<Materials, String> {
                 .get("pv_unit")
                 .and_then(toml::Value::as_str)
                 .map(str::to_owned),
+            p_max: optional_number(row, "p_max_MPa"),
+            v_max: [
+                "v_max_rotating_m_s",
+                "v_max_oscillating_m_s",
+                "v_max_linear_m_s",
+            ]
+            .iter()
+            .filter_map(|key| optional_number(row, key))
+            .reduce(f64::min),
+            speed_m_s: optional_number(row, "speed_m_s"),
             k: optional_number(row, "K"),
             k_unit: row
                 .get("K_unit")
@@ -148,7 +161,10 @@ fn speed(item: &Value) -> Result<f64, String> {
     }
 }
 
-fn validate_item(item: &Value) -> Result<(f64, f64, f64, f64, f64), String> {
+fn validate_item(
+    item: &Value,
+    budget_required: bool,
+) -> Result<(f64, f64, f64, f64, Option<f64>), String> {
     for key in ["id", "material", "counterface", "lubrication"] {
         text(item, key)?;
     }
@@ -161,8 +177,11 @@ fn validate_item(item: &Value) -> Result<(f64, f64, f64, f64, f64), String> {
     }
     let spd = speed(item)?;
     let ambient = required("ambient_C")?;
-    let life = required("life_h")?;
-    required("max_wear_mm")?;
+    let life = finite_nonnegative(item, "life_h", budget_required)?;
+    let wear = finite_nonnegative(item, "max_wear_mm", budget_required)?;
+    if life.is_some() != wear.is_some() {
+        return Err("life_h and max_wear_mm must be provided together".into());
+    }
     Ok((load, area, spd, ambient, life))
 }
 
@@ -190,10 +209,11 @@ fn record(
         });
         r.assumptions.push(format!(
             "Formula: {}",
-            if unit == "mm" {
-                "h = K * load_N * speed_m_s * life_s / projected_area_mm2"
-            } else {
-                "PV = load_N / projected_area_mm2 * speed_m_s"
+            match unit {
+                "mm" => "h = K * load_N * speed_m_s * life_s / projected_area_mm2",
+                "MPa" => "p = load_N / projected_area_mm2",
+                "m/s" => "v = speed_m_s",
+                _ => "PV = load_N / projected_area_mm2 * speed_m_s",
             }
         ));
     }
@@ -227,10 +247,13 @@ fn judge_item(
     let material_id = text(item, "material")?;
     let counterface = text(item, "counterface")?;
     let lubrication = text(item, "lubrication")?;
-    let (load, area, speed, ambient, life) = validate_item(item)?;
-    let max_wear = finite_nonnegative(item, "max_wear_mm", true)?
-        .ok_or_else(|| "missing max_wear_mm".to_owned())?;
+    let selected_pv_limit = rows
+        .iter()
+        .any(|r| r.id == material_id && r.kind == "pv_limit");
+    let (load, area, speed, ambient, life) = validate_item(item, !selected_pv_limit)?;
+    let max_wear = finite_nonnegative(item, "max_wear_mm", !selected_pv_limit)?;
     let pv = load / area * speed;
+    let pressure = load / area;
     if !pv.is_finite() {
         return Err("calculated PV must be finite".into());
     }
@@ -298,6 +321,95 @@ fn judge_item(
             records,
         ));
     }
+    if let Some(limit_row) = rows
+        .iter()
+        .find(|r| r.id == material_id && r.kind == "pv_limit")
+    {
+        if let Some(limit) = limit_row.p_max
+            && pressure > limit
+        {
+            add_record(record(
+                id,
+                Judged::Fail,
+                Some((pressure, "MPa", limit)),
+                Some(limit_row),
+                declaration,
+            ));
+            return Ok((
+                Judged::Fail,
+                format!(
+                    "FAIL wear {id}: pressure {pressure:.6} MPa at_most {limit} MPa ({}; {})",
+                    limit_row.source, limit_row.url
+                ),
+                records,
+            ));
+        }
+        if let Some(limit) = limit_row.v_max
+            && speed > limit
+        {
+            add_record(record(
+                id,
+                Judged::Fail,
+                Some((speed, "m/s", limit)),
+                Some(limit_row),
+                declaration,
+            ));
+            return Ok((
+                Judged::Fail,
+                format!(
+                    "FAIL wear {id}: speed {speed:.6} m/s at_most {limit} m/s ({}; {})",
+                    limit_row.source, limit_row.url
+                ),
+                records,
+            ));
+        }
+    }
+    if let Some(sample_row) = rows
+        .iter()
+        .find(|r| r.id == material_id && r.kind == "wear_factor")
+    {
+        let samples: Vec<&Row> = rows
+            .iter()
+            .filter(|r| {
+                r.material == sample_row.material
+                    && r.counterface == counterface
+                    && r.kind == "wear_factor"
+            })
+            .collect();
+        let speeds: Vec<f64> = samples.iter().filter_map(|r| r.speed_m_s).collect();
+        let pressures: Vec<f64> = samples
+            .iter()
+            .filter_map(|r| Some(row_pv_mpa(r) / r.speed_m_s?))
+            .collect();
+        let min_v = speeds.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_v = speeds.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let min_p = pressures.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_p = pressures.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if speed < min_v || speed > max_v || pressure < min_p || pressure > max_p {
+            add_record(record(
+                id,
+                Judged::Inconclusive,
+                None,
+                Some(sample_row),
+                declaration,
+            ));
+            return Ok((
+                Judged::Inconclusive,
+                format!(
+                    "INCONCLUSIVE wear {id}: pressure {pressure:.3} MPa or speed {speed:.3} m/s outside tested RTP conditions (pressure [{min_p:.2}, {max_p:.2}] MPa; speed [{min_v:.2}, {max_v:.2}] m/s)"
+                ),
+                records,
+            ));
+        }
+    }
+    if speed == 0.0 {
+        add_record(record(id, Judged::Inconclusive, None, row, declaration));
+        return Ok((
+            Judged::Inconclusive,
+            format!("INCONCLUSIVE wear {id}: zero speed is a static load, not a wear case"),
+            records,
+        ));
+    }
     if let Some(reason) = reason {
         add_record(record(id, Judged::Inconclusive, None, row, declaration));
         return Ok((
@@ -312,6 +424,22 @@ fn judge_item(
     match row.kind.as_str() {
         "pv_limit" => {
             let limit = row.pv_max.ok_or("pv_limit row lacks pv_max")?;
+            if life.is_some() {
+                add_record(record(
+                    id,
+                    Judged::Inconclusive,
+                    Some((pv, "MPa*m/s", limit)),
+                    Some(row),
+                    declaration,
+                ));
+                return Ok((
+                    Judged::Inconclusive,
+                    format!(
+                        "INCONCLUSIVE wear {id}: PV within the cited limit; no wear-rate data for depth"
+                    ),
+                    records,
+                ));
+            }
             let verdict = if pv > limit {
                 Judged::Fail
             } else {
@@ -377,6 +505,8 @@ fn judge_item(
             let selected = candidates.first().ok_or("wear_factor rows are absent")?;
             let k = selected.k.ok_or("wear_factor row lacks K")? * 1e-8;
             // K [mm^3/(N*m)] * load [N] * speed [m/s] * life [s] / area [mm^2] = depth [mm].
+            let life = life.ok_or("wear_factor row requires life_h")?;
+            let max_wear = max_wear.ok_or("wear_factor row requires max_wear_mm")?;
             let depth = k * load * speed * (life * 3600.0) / area;
             if !depth.is_finite() {
                 return Err("calculated Archard depth must be finite".into());
@@ -396,8 +526,9 @@ fn judge_item(
             Ok((
                 verdict,
                 format!(
-                    "{} wear {id}: Archard depth {depth:.9} mm at_most {max_wear} mm using row {} K={} {} ({})",
+                    "{} wear {id}: Archard depth {depth:.9} mm at_most {} mm using row {} K={} {} ({})",
                     verdict.as_str(),
+                    max_wear,
                     selected.id,
                     selected.k.unwrap_or_default(),
                     selected.k_unit.as_deref().unwrap_or(""),
@@ -414,15 +545,26 @@ pub fn run(project: &Path, declaration: &Path) -> Outcome {
     let path = project.join(declaration);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(e) => return Outcome::new(Verdict::Usage(format!("{}: {e}", path.display())), vec![]),
+        Err(e) => {
+            let message = format!("{}: {e}", path.display());
+            return Outcome {
+                verdict: Verdict::Usage(message.clone()),
+                lines: vec![],
+                stderr_lines: vec![message],
+                json: None,
+            };
+        }
     };
     let data: Value = match serde_json::from_slice(&bytes) {
         Ok(data) => data,
         Err(e) => {
-            return Outcome::new(
-                Verdict::Usage(format!("bad {}: {e}", path.display())),
-                vec![],
-            );
+            let message = format!("bad {}: {e}", path.display());
+            return Outcome {
+                verdict: Verdict::Usage(message.clone()),
+                lines: vec![],
+                stderr_lines: vec![message],
+                json: None,
+            };
         }
     };
     let items = data
@@ -430,14 +572,32 @@ pub fn run(project: &Path, declaration: &Path) -> Outcome {
         .and_then(Value::as_array)
         .or_else(|| data.as_array());
     let Some(items) = items else {
-        return Outcome::new(
-            Verdict::Usage("wear.json must contain items array".into()),
-            vec![],
-        );
+        let message = "wear.json must contain items array".to_owned();
+        return Outcome {
+            verdict: Verdict::Usage(message.clone()),
+            lines: vec![],
+            stderr_lines: vec![message],
+            json: None,
+        };
     };
+    if items.is_empty() {
+        return Outcome {
+            verdict: Verdict::Usage("wear items array must not be empty".into()),
+            lines: vec![],
+            stderr_lines: vec!["wear items array must not be empty".into()],
+            json: None,
+        };
+    }
     let rows = match materials() {
         Ok(m) => m.row,
-        Err(e) => return Outcome::new(Verdict::Usage(e), vec![]),
+        Err(e) => {
+            return Outcome {
+                verdict: Verdict::Usage(e.clone()),
+                lines: vec![],
+                stderr_lines: vec![e],
+                json: None,
+            };
+        }
     };
     let mut lines = Vec::new();
     let mut records = Vec::new();
@@ -453,7 +613,15 @@ pub fn run(project: &Path, declaration: &Path) -> Outcome {
                     _ => Judged::Pass,
                 };
             }
-            Err(e) => return Outcome::new(Verdict::Usage(format!("wear.json item: {e}")), vec![]),
+            Err(e) => {
+                let message = format!("wear.json item: {e}");
+                return Outcome {
+                    verdict: Verdict::Usage(message.clone()),
+                    lines: vec![],
+                    stderr_lines: vec![message],
+                    json: None,
+                };
+            }
         }
     }
     let result = match verdict {
@@ -501,12 +669,10 @@ mod tests {
         assert!(line.contains("0.5"));
         assert!(line.contains("https://www.igus.eu/info/plain-bearings-iglidur-gv0-material-data"));
         assert_eq!(records[0]["measured"]["value"], 0.6);
-        let (v, _, _) = judge_item(
-            &base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 50.0, 1.0),
-            &rows,
-            file,
-        )
-        .unwrap();
+        let mut no_budget = base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 50.0, 0.5);
+        no_budget.as_object_mut().unwrap().remove("life_h");
+        no_budget.as_object_mut().unwrap().remove("max_wear_mm");
+        let (v, _, _) = judge_item(&no_budget, &rows, file).unwrap();
         assert_eq!(v, Judged::Pass, "{line}");
     }
 
@@ -527,14 +693,12 @@ mod tests {
     #[test]
     fn rtp_depth_uses_nearest_row_and_hand_calculated_units() {
         let rows = materials().unwrap().row;
-        // PV = (8.75 N/mm²)*(0.02 m/s) = 0.175 MPa*m/s, selecting K=205.
-        // h = 205e-8 mm³/(N*m) * 875 N * 0.02 m/s * 3600 s / 100 mm² = 0.0012915 mm.
-        let mut item = base("rtp_800_pom_1018_steel_pv175", "1018 C steel", 875.0, 0.02);
-        item["projected_area_mm2"] = json!(100.0);
+        // PV = 0.49 MPa * 0.25 m/s = 0.1225 MPa*m/s, tie selects K=205.
+        let item = base("rtp_800_pom_1018_steel_pv175", "1018 C steel", 49.0, 0.25);
         let (v, line, records) = judge_item(&item, &rows, Path::new("wear.json")).unwrap();
         assert_eq!(v, Judged::Pass, "{line}");
         assert!(line.contains("rtp_800_pom_1018_steel_pv175"));
-        assert!((records[0]["measured"]["value"].as_f64().unwrap() - 0.0012915).abs() < 1e-12);
+        assert!((records[0]["measured"]["value"].as_f64().unwrap() - 0.00090405).abs() < 1e-12);
         assert_eq!(records[0]["evidence_class"], "ESTIMATED");
         assert!(
             records[0]["derived_from"]["material_source"]["name"]
@@ -544,12 +708,12 @@ mod tests {
         );
 
         // Exactly midway between 70 and 175 kPa*m/s; the specified tie rule selects higher K=205.
-        let tie = base("rtp_800_pom_1018_steel_pv70", "1018 C steel", 1225.0, 0.01);
+        let tie = base("rtp_800_pom_1018_steel_pv70", "1018 C steel", 49.0, 0.25);
         let (_, tie_line, _) = judge_item(&tie, &rows, Path::new("wear.json")).unwrap();
         assert!(tie_line.contains("K=205"), "{tie_line}");
 
         let mut depth_fail = item;
-        depth_fail["max_wear_mm"] = json!(0.001);
+        depth_fail["max_wear_mm"] = json!(0.00001);
         assert_eq!(
             judge_item(&depth_fail, &rows, Path::new("wear.json"))
                 .unwrap()
@@ -562,8 +726,8 @@ mod tests {
     fn fdm_unknown_counterface_and_out_of_window_are_inconclusive() {
         let rows = materials().unwrap().row;
         for item in [
-            base("FDM PLA", "steel", 1.0, 1.0),
-            base("rtp_800_pom_1018_steel_pv70", "unknown", 1.0, 1.0),
+            base("FDM PLA", "steel", 1.0, 0.5),
+            base("rtp_800_pom_1018_steel_pv70", "unknown", 1.0, 0.5),
             base("rtp_800_pom_1018_steel_pv70", "1018 C steel", 80.0, 0.5),
         ] {
             assert_eq!(
@@ -571,7 +735,7 @@ mod tests {
                 Judged::Inconclusive
             );
         }
-        let good = base("rtp_800_pom_1018_steel_pv70", "1018 C steel", 7.0, 1.0);
+        let good = base("rtp_800_pom_1018_steel_pv70", "1018 C steel", 50.0, 0.5);
         assert_eq!(
             judge_item(&good, &rows, Path::new("wear.json")).unwrap().0,
             Judged::Pass
@@ -592,7 +756,9 @@ mod tests {
                 .0,
             Judged::Inconclusive
         );
-        let igus = base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 50.0, 1.0);
+        let mut igus = base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 50.0, 0.5);
+        igus.as_object_mut().unwrap().remove("life_h");
+        igus.as_object_mut().unwrap().remove("max_wear_mm");
         assert_eq!(
             judge_item(&igus, &rows, Path::new("wear.json")).unwrap().0,
             Judged::Pass
@@ -617,6 +783,7 @@ mod tests {
         assert_eq!(records[0]["verdict"], "FAIL");
         let mut within = item;
         within["load_N"] = json!(50.0);
+        within["speed_m_s"] = json!(0.5);
         assert_eq!(
             judge_item(&within, &rows, Path::new("wear.json"))
                 .unwrap()
