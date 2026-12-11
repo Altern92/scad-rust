@@ -14,8 +14,8 @@ fn run(project: &std::path::Path) -> std::process::Output {
 fn check_wear_cli_maps_fail_inconclusive_and_pass() {
     let dir = std::env::temp_dir().join(format!("scad-wear-cli-{}", scad_core::unique_suffix()));
     std::fs::create_dir_all(&dir).unwrap();
-    let prefix = r#"{"items":[{"id":"bearing","material":"igus_iglidur_g_v0_steel_dry_20c","counterface":"steel shaft","lubrication":"dry","projected_area_mm2":100,"speed_m_s":1,"ambient_C":20,"life_h":100,"max_wear_mm":0.1,"load_N":"#;
-    let fail = format!("{prefix}60}}]}}");
+    let prefix = r#"{"items":[{"id":"bearing","material":"igus_iglidur_g_v0_steel_dry_20c","counterface":"steel shaft","lubrication":"dry","projected_area_mm2":100,"speed_m_s":0.5,"ambient_C":20,"life_h":100,"max_wear_mm":0.1,"load_N":"#;
+    let fail = format!("{prefix}120}}]}}");
     std::fs::write(dir.join("wear.json"), &fail).unwrap();
     let out = run(&dir);
     assert_eq!(out.status.code(), Some(3));
@@ -28,7 +28,8 @@ fn check_wear_cli_maps_fail_inconclusive_and_pass() {
     std::fs::write(dir.join("wear.json"), inconclusive).unwrap();
     assert_eq!(run(&dir).status.code(), Some(5));
 
-    std::fs::write(dir.join("wear.json"), fail.replace("60", "50")).unwrap();
+    let pass = r#"{"items":[{"id":"bearing","material":"igus_iglidur_g_v0_steel_dry_20c","counterface":"steel shaft","lubrication":"dry","projected_area_mm2":100,"speed_m_s":0.5,"ambient_C":20,"load_N":50}]}"#;
+    std::fs::write(dir.join("wear.json"), pass).unwrap();
     assert_eq!(run(&dir).status.code(), Some(0));
     let _ = std::fs::remove_dir_all(dir);
 }

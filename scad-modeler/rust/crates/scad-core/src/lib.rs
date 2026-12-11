@@ -11,6 +11,9 @@ pub mod record;
 pub mod tessellation;
 pub mod units;
 
+/// Minimum length for a human approval quote.
+pub const MIN_QUOTE: usize = 8;
+
 #[cfg(test)]
 mod component_registry;
 

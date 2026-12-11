@@ -50,6 +50,9 @@ pub(crate) struct Approval {
     file: Option<PathBuf>,
     #[arg(long)]
     quote: Option<String>,
+    /// Requirement profile (falls back to SCAD_REQUIREMENTS_PROFILE, then all).
+    #[arg(long)]
+    profile: Option<String>,
     #[arg(long, default_value = ".")]
     project_dir: PathBuf,
 }
@@ -60,11 +63,20 @@ impl Approval {
             action,
             file,
             quote,
+            profile,
             project_dir,
         } = self;
         let file = file.unwrap_or_else(|| project_dir.join(requirements::DEFAULT_FILE));
+        let env_profile =
+            std::env::var("SCAD_REQUIREMENTS_PROFILE").unwrap_or_else(|_| "all".into());
         CliOutput::from_outcome(
-            requirements::approval(&action, &project_dir, &file, quote.as_deref()),
+            requirements::approval(
+                &action,
+                &project_dir,
+                &file,
+                profile.as_deref().unwrap_or(&env_profile),
+                quote.as_deref(),
+            ),
             requirements::EXIT_MAP,
         )
     }

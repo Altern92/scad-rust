@@ -1125,3 +1125,171 @@ fn h4_a_one_millimetre_hole_is_found() {
     let out = h4_covered_hole(0.6, [15.0, 15.0]);
     assert!(out.lines.join("\n").contains("covers host hole"), "{out:?}");
 }
+
+fn run_mount_case(frame: Mesh, bracket: Mesh, mounts: serde_json::Value) -> Outcome {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-fasteners-mount-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let mut plate = revolved(&[(10., 7.), (10., 10.), (2., 10.), (2., 7.)], 64);
+    for v in &mut plate.vertices {
+        v[0] += 300.0;
+    }
+    let mut stls = Vec::new();
+    for (name, mesh) in [("frame", frame), ("bracket", bracket), ("plate", plate)] {
+        let path = dir.join(format!("{name}.stl"));
+        scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+        stls.push(path);
+    }
+    let fastener = json!({"name":"bolt A", "start":[300,0,10], "axis":[0,0,-1],
+        "d":4, "length":15, "head_d":8, "head_h":3, "drive_type":"hex_key"});
+    fs::write(
+        dir.join("fasteners.json"),
+        json!({"fasteners":[fastener], "mounts": mounts}).to_string(),
+    )
+    .unwrap();
+    let out = run(&dir, Path::new("fasteners.json"), &stls);
+    let _ = fs::remove_dir_all(dir);
+    out
+}
+
+fn frame_with_covered_hole() -> (Mesh, Mesh) {
+    let mut frame = revolved(&[(20.0, 0.0), (20.0, 10.0), (2.0, 10.0), (2.0, 0.0)], 64);
+    for v in &mut frame.vertices {
+        v[0] += 15.0;
+        v[1] += 15.0;
+    }
+    (frame, cuboid([7.0, 7.0, 10.0], [23.0, 23.0, 13.0]))
+}
+
+#[test]
+fn no_mounts_passes_control_case() {
+    let (frame, bracket) = frame_with_covered_hole();
+    let out = run_mount_case(frame, bracket, json!([]));
+    assert_eq!(out.verdict, Verdict::Pass, "{out:?}");
+}
+
+#[test]
+fn covered_hole_mount_failure_is_not_lost_after_an_earlier_mount() {
+    let (frame, bracket) = frame_with_covered_hole();
+    let out = run_mount_case(frame, bracket, json!([{"part": "bracket", "on": "frame"}]));
+    let text = out.lines.join("\n");
+    assert_eq!(text.matches("covers host hole at (").count(), 1, "{text}");
+    assert!(
+        text.contains("no declared fastener goes through it"),
+        "{text}"
+    );
+    assert!(text.contains("mounts 0/1 OK"), "{text}");
+    assert_eq!(out.verdict, Verdict::Fail, "{text}");
+    let records = out.json.as_ref().unwrap()["records"].as_array().unwrap();
+    let mount_record = records
+        .iter()
+        .find(|record| record["id"] == "fasteners mount bracket -> frame")
+        .expect("mount validation record");
+    assert_eq!(mount_record["verdict"], "FAIL", "{mount_record}");
+}
+
+#[test]
+fn missing_part_and_covered_hole_mounts_both_fail() {
+    let (frame, bracket) = frame_with_covered_hole();
+    let out = run_mount_case(
+        frame,
+        bracket,
+        json!([{"part": "no_such", "on": "frame", "min": 0}, {"part": "bracket", "on": "frame", "min": 0}]),
+    );
+    let text = out.lines.join("\n");
+    assert_eq!(text.matches("covers host hole at (").count(), 1, "{text}");
+    assert!(text.contains("part matches no positioned STL"), "{text}");
+    assert!(text.contains("mounts 0/2 OK"), "{text}");
+    assert_eq!(out.verdict, Verdict::Fail, "{text}");
+}
+
+#[test]
+fn too_few_fasteners_marks_mount_record_failed() {
+    let (frame, bracket) = frame_with_covered_hole();
+    let out = run_mount_case(
+        frame,
+        bracket,
+        json!([{"part": "bracket", "on": "frame", "min": 1}]),
+    );
+    let text = out.lines.join("\n");
+    assert!(
+        text.contains("no declared fastener goes through it"),
+        "{text}"
+    );
+    assert!(text.contains("mounts 0/1 OK"), "{text}");
+    assert_eq!(out.verdict, Verdict::Fail, "{text}");
+    let records = out.json.as_ref().unwrap()["records"].as_array().unwrap();
+    let mount_record = records
+        .iter()
+        .find(|record| record["id"] == "fasteners mount bracket -> frame")
+        .expect("mount validation record");
+    assert_eq!(mount_record["verdict"], "FAIL", "{mount_record}");
+}
+
+#[test]
+fn hole_in_vertical_contact_face_of_narrow_host_is_found() {
+    // Host: tube along x (outer r 4.5, bore r 2.5, x 0..10) with its axis at y=0, z=6.
+    // Bracket: 6.2 mm square pad on the x=10 end face, covering the bore.
+    let ring = revolved(&[(4.5, 0.0), (4.5, 10.0), (2.5, 10.0), (2.5, 0.0)], 64);
+    let frame = Mesh {
+        vertices: ring
+            .vertices
+            .iter()
+            .map(|v| [v[2], v[0], v[1] + 6.0])
+            .collect(),
+        faces: ring.faces.clone(),
+    };
+    let bracket = cuboid([10.0, -3.1, 2.9], [13.0, 3.1, 9.1]);
+    let out = run_mount_case(
+        frame,
+        bracket,
+        json!([{"part": "bracket", "on": "frame", "min": 0}]),
+    );
+    let text = out.lines.join("\n");
+    assert!(text.contains("covers host hole"), "{text}");
+    assert_eq!(out.verdict, Verdict::Fail, "{text}");
+}
+
+fn big_plate_hole_is_found(radius: f64, c: [f64; 2]) -> bool {
+    let mut frame = revolved(
+        &[(150.0, 0.0), (150.0, 10.0), (radius, 10.0), (radius, 0.0)],
+        64,
+    );
+    for v in &mut frame.vertices {
+        v[0] += c[0];
+        v[1] += c[1];
+    }
+    let plate = cuboid([0.0, 0.0, 10.0], [200.0, 200.0, 13.0]);
+    let out = run_mount_case(
+        frame,
+        plate,
+        json!([{"part": "bracket", "on": "frame", "min": 0}]),
+    );
+    out.lines.join("\n").contains("covers host hole")
+}
+
+#[test]
+fn small_holes_under_large_plate_are_found() {
+    assert!(big_plate_hole_is_found(0.6, [90.0, 110.0]));
+    assert!(big_plate_hole_is_found(0.7, [60.0, 120.0]));
+}
+
+#[test]
+fn submillimetre_hole_samples_remain_distinct_under_large_plate() {
+    for radius in [0.6, 0.65, 0.7, 0.8] {
+        for center in [
+            [100.0, 100.0],
+            [100.0, 101.0],
+            [90.0, 110.0],
+            [60.0, 120.0],
+            [100.25, 100.25],
+        ] {
+            assert!(
+                big_plate_hole_is_found(radius, center),
+                "missed radius {radius} at {center:?}"
+            );
+        }
+    }
+}

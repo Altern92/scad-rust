@@ -1318,7 +1318,30 @@ fn declared_resting_contact_sliding_in_plane_falls_back_to_sampling_not_inconclu
     let text = format!("{outcome:?}");
     assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
     assert!(text.contains("declared contact"), "{text}");
+    assert!(
+        text.contains("sampled, not continuous: coupled or unsupported motion paths"),
+        "{text}"
+    );
     assert!(!text.contains("continuous collision"), "{text}");
+    let records = outcome.json.as_ref().unwrap()["records"]
+        .as_array()
+        .unwrap();
+    let assumptions = records[0]["assumptions"].as_array().unwrap();
+    assert!(
+        assumptions.iter().any(|a| {
+            a.as_str().is_some_and(|s| {
+                s.starts_with("finite pose sampling:") && s.ends_with("step size 15 deg")
+            })
+        }),
+        "{assumptions:?}"
+    );
+    assert!(
+        assumptions.iter().all(|a| !a
+            .as_str()
+            .unwrap_or_default()
+            .contains("pair(s) remain sampled")),
+        "{assumptions:?}"
+    );
     // negative: the same motion without the declared contact is a collision, never PASS
     fs::write(&joints, declared.replace(r#"{"pair":["base","cover"],"joint_type":"resting","expected_interference_mm":[0.0,0.05]}"#, "")).unwrap();
     let outcome = run(&joints, &[base, cover], None, None);
@@ -1545,4 +1568,118 @@ fn h4_sampled_declared_contact_still_owes_its_clearance() {
         fixed(),
     );
     assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+}
+
+fn small_rotating_target(angle_deg: f64) -> Mesh {
+    let at = angle_deg.to_radians();
+    let (x, y) = (2.0 * at.cos(), 2.0 * at.sin());
+    cube(
+        [x - 0.025, y - 0.025, -0.025],
+        [x + 0.025, y + 0.025, 0.025],
+    )
+}
+
+#[test]
+fn refinement_finds_clash_between_coarse_samples() {
+    let arm = cube([1.975, -0.025, -0.025], [2.025, 0.025, 0.025]);
+    let outcome = h4_rotary("", "[0,40]", "10", arm, small_rotating_target(13.0));
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+}
+
+#[test]
+fn declared_step_samples_the_grid_point_after_refinement() {
+    // clash only around t=50 (a grid point of step 10 over [0,90]); a 0.035 mm near miss at t=0 draws the refinement.
+    let outcome = h4_run(
+        &[
+            ("arm", cube([1.975, -0.025, -0.025], [2.025, 0.025, 0.025])),
+            ("decoy", cube([2.06, -0.025, -0.025], [2.11, 0.025, 0.025])),
+            ("fixed", small_rotating_target(50.0)),
+        ],
+        r#"{"static":["fixed","decoy"],"motion":[{"id":"arm","range_deg":[0,90],"step_deg":10,"drivers":[{"part":"arm","type":"rotary","axis":[0,0,1]}]}]}"#,
+    );
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+}
+
+#[test]
+fn clearance_violation_is_reported_after_pair_at_exact_requirement() {
+    let outcome = h4_run(
+        &[
+            ("m", cube([0.0; 3], [1.0; 3])),
+            ("n", cube([2.0, 0.0, 0.0], [3.0, 1.0, 1.0])),
+            ("t", cube([0.95, 0.0, 0.0], [1.95, 1.0, 1.0])),
+        ],
+        r#"{"static":["n","t"],"contacts":[{"pair":["m","t"],"joint_type":"hinge","expected_interference_mm":[0,0.1],"min_clearance_mm":0.5}],"motion":[{"id":"arm","range_deg":[0,0],"step_deg":1,"min_clearance_mm":1.0,"drivers":[{"part":"m","type":"rotary","axis":[0,0,1]}]}]}"#,
+    );
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+}
+
+#[test]
+fn concrete_collision_keeps_fail_precedence_over_an_unresolved_pair() {
+    let outcome = h4_run(
+        &[
+            ("moving", cube([0.0; 3], [1.0; 3])),
+            ("overlap", cube([0.5, 0.0, 0.0], [1.5, 1.0, 1.0])),
+            ("near", cube([1.01, 0.0, 0.0], [2.01, 1.0, 1.0])),
+        ],
+        r#"{"motion":[{"id":"precedence","range_deg":[0,100],"step_deg":100,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":100},{"part":"near","type":"prismatic","axis":[1,0,0],"ratio":100}]}]}"#,
+    );
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(
+        text.contains("continuous advancement left unresolved intervals"),
+        "{text}"
+    );
+}
+
+#[test]
+fn absurd_step_count_is_usage_error() {
+    let arm = cube([1.975, -0.025, -0.025], [2.025, 0.025, 0.025]);
+    let outcome = h4_rotary("", "[-90,90]", "1e-18", arm, small_rotating_target(3.0));
+    assert!(matches!(outcome.verdict, Verdict::Usage(_)), "{outcome:?}");
+}
+
+#[test]
+fn stop_probes_detect_thin_plate_between_nominal_steps() {
+    // a 0.3 mm plate 1.6 mm past the high end: the two probes (1.5 and 3.0 past) straddle it.
+    let plate = cube([12.6, 0.0, 0.0], [12.9, 1.0, 1.0]);
+    let outcome = h4_slide(plate, "10", "4", "high", "3");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    assert!(
+        outcome
+            .lines
+            .join("\n")
+            .contains("stop at the high end: parts meet"),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn stop_probe_count_over_limit_is_usage_error() {
+    let outcome = h4_slide(
+        cube([100.0, 0.0, 0.0], [101.0, 1.0, 1.0]),
+        "10",
+        "4",
+        "high",
+        "1000000",
+    );
+    assert!(matches!(outcome.verdict, Verdict::Usage(_)), "{outcome:?}");
+}
+
+#[test]
+fn tilted_corner_contact_depth_exceeds_declared_window() {
+    let (c, s) = (0.6f64.cos(), 0.6f64.sin());
+    let mut b = cube([0.0; 3], [10.0; 3]);
+    for p in &mut b.vertices {
+        let (x, y) = (p[0] - 5.0, p[1] - 5.0);
+        *p = [
+            c * x - s * y + 5.0 + 10.0 * (c + s) / 2.0 + 5.0 - 1.0,
+            s * x + c * y + 5.0,
+            p[2] + 1.0,
+        ];
+    }
+    let outcome = h4_run(
+        &[("a", cube([0.0; 3], [10.0; 3])), ("b", b)],
+        r#"{"static":["a"],"contacts":[{"pair":["a","b"],"joint_type":"hinge","expected_interference_mm":[0,0.9]}],"motion":[{"id":"arm","range_deg":[0,0],"step_deg":1,"drivers":[{"part":"b","type":"rotary","axis":[0,0,1]}]}]}"#,
+    );
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
 }

@@ -3,7 +3,7 @@
 //! verdicts come from the Validation Records of `validate --all`. The file holds no limits, so it
 //! cannot change or loosen what limits.lock protects (schema `additionalProperties: false`).
 use scad_core::model::{Joint, Model, resolve_name};
-use scad_core::record::EvidenceClass;
+use scad_core::record::{Bound, EvidenceClass, Interval, Judged, Sense, judge};
 use scad_core::{ExitMap, Outcome, Verdict};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -112,10 +112,12 @@ pub struct Requirement {
     pub check: String,
     /// The one record ID selected, or `None` for every record of the check.
     pub record_id: Option<String>,
+    pub selected_part: Option<String>,
+    pub subjects: Vec<String>,
     pub min_evidence: Option<String>,
     /// The protected range for a motion-sweep requirement, copied from joints.json.
     pub motion_range: Option<[f64; 2]>,
-    pub parameter_effect: Option<(String, bool)>,
+    pub parameter_effect: Option<(String, bool, String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,6 +226,11 @@ fn resolve<'a>(model: &'a Model, name: &str) -> Result<&'a str, String> {
     result.map_err(|e| e.to_string())
 }
 
+fn resolve_part<'a>(model: &'a Model, name: &str) -> Result<&'a str, String> {
+    resolve_name(model.parts.iter().map(|part| part.id.0.as_str()), name)
+        .map_err(|error| error.to_string())
+}
+
 fn joint_record_id(check: &str, joint: &Joint, model: &Model) -> String {
     if check == "fits" {
         let name = |n: &str| resolve(model, n).map_or_else(|_| n.to_owned(), str::to_owned);
@@ -315,12 +322,48 @@ pub fn load(project: &Path, file: &Path) -> Result<Spec, String> {
                 CHECKS.join(", ")
             ));
         }
+        let selected_part = entry["select"]["part"]
+            .as_str()
+            .map(|name| resolve_part(&model, name).map(str::to_owned))
+            .transpose()
+            .map_err(|e| format!("{id}: {e}"))?;
+        let effect_part = entry["select"]["effect"]["part"]
+            .as_str()
+            .map(|name| resolve_part(&model, name).map(str::to_owned))
+            .transpose()
+            .map_err(|error| format!("{id}: {error}"))?;
+        let mut subjects = if matches!(check, "dimensions" | "sensitivity" | "features") {
+            model
+                .parts
+                .iter()
+                .filter(|part| {
+                    let source = fs::read_to_string(project.join(&part.scad)).unwrap_or_default();
+                    match check {
+                        "dimensions" => !source.contains("// NO_BBOX:"),
+                        "features" => source.contains("EXPECTED_HOLE"),
+                        "sensitivity" => source.contains("SENSITIVE_TO"),
+                        _ => true,
+                    }
+                })
+                .map(|part| part.id.0.clone())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        if let Some(part) = effect_part {
+            subjects = vec![part];
+        }
+        if let Some(part) = &selected_part {
+            subjects = vec![part.clone()];
+        }
         requirements.push(Requirement {
             parent: entry["parent"].as_str().map(str::to_owned),
             rationale: entry["rationale"].as_str().map(str::to_owned),
             method: entry["method"].as_str().map(str::to_owned),
             status: entry["status"].as_str().map(str::to_owned),
             record_id: select(&id, check, &entry["select"], &model)?,
+            selected_part,
+            subjects,
             check: check.to_owned(),
             min_evidence: entry["min_evidence"].as_str().map(str::to_owned),
             motion_range: if check == "motion-sweep" {
@@ -337,12 +380,20 @@ pub fn load(project: &Path, file: &Path) -> Result<Spec, String> {
             } else {
                 None
             },
-            parameter_effect: entry["select"]["effect"].as_object().and_then(|effect| {
-                Some((
-                    effect.get("quantity")?.as_str()?.to_owned(),
-                    effect.get("direction")?.as_str()? == "increase",
-                ))
-            }),
+            parameter_effect: entry["select"]["effect"]
+                .as_object()
+                .map(|effect| {
+                    let part = effect["part"].as_str().unwrap_or_default();
+                    Ok::<_, String>((
+                        effect["quantity"].as_str().unwrap_or_default().to_owned(),
+                        effect["direction"] == "increase",
+                        effect["parameter"].as_str().unwrap_or_default().to_owned(),
+                        resolve_part(&model, part)
+                            .map_err(|error| format!("{id}: {error}"))?
+                            .to_owned(),
+                    ))
+                })
+                .transpose()?,
             id,
         });
     }
@@ -409,6 +460,8 @@ pub struct Row {
     /// Weakest evidence class of the PASS/ADVISORY records; only for a PASS.
     pub evidence: Option<String>,
     pub records: Vec<String>,
+    pub subjects_passed: usize,
+    pub subjects_total: usize,
     pub detail: Option<String>,
 }
 
@@ -421,64 +474,101 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
             let candidates: Vec<&Value> = records
                 .iter()
                 .filter(|r| {
-                    r["check"] == req.check.as_str()
+                    (r["check"] == req.check.as_str()
+                        || record_parent_check(r["check"].as_str().unwrap_or_default())
+                            == Some(req.check.as_str()))
+                        && req.record_id.as_ref().is_none_or(|id| {
+                            r["id"] == id.as_str() || r["id"] == format!("validate {}", req.check)
+                        })
                         && req
-                            .record_id
+                            .parameter_effect
                             .as_ref()
-                            .is_none_or(|id| r["id"] == id.as_str())
+                            .is_none_or(|(_, _, parameter, part)| {
+                                r["id"] == format!("validate {}", req.check)
+                                    || sensitivity_subject_record(r, parameter, part)
+                            })
+                        && req.selected_part.as_ref().is_none_or(|part| {
+                            r["id"] == format!("validate {}", req.check) || record_subject(r, part)
+                        })
                 })
                 .collect();
             let matched: Vec<&Value> = candidates
                 .iter()
                 .copied()
                 .filter(|r| {
-                    req.method.as_deref().is_none_or(|method| {
-                        METHOD_EVIDENCE
-                            .iter()
-                            .find(|(name, _)| *name == method)
-                            .is_some_and(|(_, classes)| {
-                                r["evidence_class"]
-                                    .as_str()
-                                    .is_some_and(|class| classes.contains(&class))
-                            })
-                    })
+                    // The check-line record remains a candidate so its worse status can
+                    // override a selected record, but it cannot satisfy a narrower selector.
+                    let line_status = r["id"] == format!("validate {}", req.check);
+                    !(line_status
+                        && (req.record_id.is_some()
+                            || req.selected_part.is_some()
+                            || req.parameter_effect.is_some()))
+                        && req.method.as_deref().is_none_or(|method| {
+                            METHOD_EVIDENCE
+                                .iter()
+                                .find(|(name, _)| *name == method)
+                                .is_some_and(|(_, classes)| {
+                                    r["evidence_class"]
+                                        .as_str()
+                                        .is_some_and(|class| classes.contains(&class))
+                                })
+                        })
+                })
+                .filter(|r| {
+                    req.parameter_effect
+                        .as_ref()
+                        .is_none_or(|(_, _, parameter, part)| {
+                            r["id"] == format!("validate {}", req.check)
+                                || sensitivity_subject_record(r, parameter, part)
+                        })
                 })
                 .collect();
-            let verdicts: Vec<&str> = candidates
-                .iter()
-                .map(|r| r["verdict"].as_str().unwrap_or_default())
-                .collect();
-            let effect = req.parameter_effect.as_ref().map(|(quantity, increase)| {
-                let effect_records: Vec<_> = matched
-                    .iter()
-                    .filter(|r| r["check"] == "sensitivity" && r["evidence_class"] == "MEASURED")
-                    .collect();
-                let delta = effect_records.iter().find_map(|r| {
-                    r["resolve"]["measured"]["quantities"][quantity]["change"].as_f64()
-                });
-                let uncertainty = effect_records.iter().find_map(|r| {
-                    r["resolve"]["measured"]["quantities"][quantity]["uncertainty"]
-                        .as_f64()
-                        .or_else(|| {
-                            r["resolve"]["measured"]["quantities"][quantity]["render_tolerance"]
-                                .as_f64()
+            let verdicts: Vec<&str> = candidates.iter().map(|r| effective_verdict(r)).collect();
+            let effect = req
+                .parameter_effect
+                .as_ref()
+                .map(|(quantity, increase, _, _)| {
+                    let effects: Vec<_> = matched
+                        .iter()
+                        .filter(|r| {
+                            r["check"] == "sensitivity" && r["evidence_class"] == "MEASURED"
                         })
-                });
-                match (delta, uncertainty) {
-                    (Some(delta), Some(u)) if delta.abs() > u => {
-                        if (delta > 0.0) == *increase {
-                            Covered::Pass
-                        } else {
+                        .collect();
+                    let effect_record = (effects.len() == 1).then(|| effects[0]);
+                    let delta = effect_record.and_then(|r| {
+                        r["resolve"]["measured"]["quantities"][quantity]["change"].as_f64()
+                    });
+                    let uncertainty = effect_record.and_then(|r| {
+                        r["resolve"]["measured"]["quantities"][quantity]["uncertainty"]
+                            .as_f64()
+                            .or_else(|| {
+                                r["resolve"]["measured"]["quantities"][quantity]["render_tolerance"]
+                                    .as_f64()
+                            })
+                    });
+                    match (effect_record, delta, uncertainty) {
+                        (Some(record), Some(delta), Some(u))
+                            if effective_verdict(record) == "PASS" && delta.abs() > u =>
+                        {
+                            if (delta > 0.0) == *increase {
+                                Covered::Pass
+                            } else {
+                                Covered::Fail
+                            }
+                        }
+                        (Some(record), _, _) if effective_verdict(record) == "FAIL" => {
                             Covered::Fail
                         }
+                        (Some(record), _, _) if effective_verdict(record) == "INCONCLUSIVE" => {
+                            Covered::Inconclusive
+                        }
+                        _ => Covered::Unverified,
                     }
-                    _ => Covered::Unverified,
-                }
-            });
+                });
             let range_short = req.check == "motion-sweep"
                 && req.motion_range.is_some_and(|required| {
                     matched.iter().any(|r| {
-                        r["verdict"] == "PASS"
+                        effective_verdict(r) == "PASS"
                             && r["resolve"]["swept_deg"]
                                 .as_array()
                                 .and_then(|swept| {
@@ -491,7 +581,7 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                 && (!req.motion_range.is_some()
                     || (verdicts.contains(&"PASS")
                         && matched.iter().any(|r| {
-                            r["verdict"] == "PASS"
+                            effective_verdict(r) == "PASS"
                                 && r["resolve"]["swept_deg"]
                                     .as_array()
                                     .and_then(|swept| {
@@ -516,6 +606,16 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                 } else {
                     None
                 };
+            let subjects_passed = req
+                .subjects
+                .iter()
+                .filter(|subject| {
+                    matched
+                        .iter()
+                        .any(|r| record_subject(r, subject) && effective_verdict(r) == "PASS")
+                })
+                .count();
+            let subjects_total = req.subjects.len();
             // FAIL first: a missing protected range must never hide a failing sweep.
             let verdict =
                 if verdicts.contains(&"FAIL") || range_short || effect == Some(Covered::Fail) {
@@ -528,11 +628,15 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                 } else if range_unverified
                     || effect == Some(Covered::Unverified)
                     || req.status.as_deref() == Some("tbr")
+                    || (subjects_total > 0 && subjects_passed < subjects_total)
                 {
                     Covered::Unverified
                 } else if effect == Some(Covered::Pass) {
                     Covered::Pass
-                } else if !matched.iter().any(|record| record["verdict"] == "PASS") {
+                } else if !matched
+                    .iter()
+                    .any(|record| effective_verdict(record) == "PASS")
+                {
                     Covered::Unverified
                 } else {
                     Covered::Pass
@@ -541,7 +645,10 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                 .then(|| {
                     matched
                         .iter()
-                        .filter(|r| r["verdict"] != "NOT_APPLICABLE")
+                        .filter(|r| {
+                            effective_verdict(r) != "NOT_APPLICABLE"
+                                && r["id"] != format!("validate {}", req.check)
+                        })
                         .map(|r| {
                             EVIDENCE
                                 [evidence_rank(r["evidence_class"].as_str().unwrap_or_default())]
@@ -561,15 +668,105 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                     .iter()
                     .map(|r| r["id"].as_str().unwrap_or_default().to_owned())
                     .collect(),
+                subjects_passed,
+                subjects_total,
                 detail,
             }
         })
         .collect()
 }
 
+fn record_subject(record: &Value, subject: &str) -> bool {
+    let subject = subject.strip_suffix(".scad").unwrap_or(subject);
+    record["location"]["part"].as_str() == Some(subject)
+        || record["parametric"]["part"].as_str() == Some(subject)
+        || record["parametric"]["parts"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|part| part.as_str() == Some(subject)))
+        || record["id"].as_str().is_some_and(|id| {
+            id.starts_with(&format!("{subject} "))
+                || id.starts_with(&format!("dimensions {subject}.stl "))
+                || id.starts_with(&format!("features {subject}.stl "))
+                || id.starts_with(&format!("parts/{subject}.scad "))
+                || id.contains(&format!("/parts/{subject}.scad "))
+        })
+}
+
+fn sensitivity_subject_record(record: &Value, parameter: &str, part: &str) -> bool {
+    let Some(id) = record["id"].as_str() else {
+        return false;
+    };
+    let parameter_matches = record["parametric"]["parameter"] == parameter
+        || id.contains(&format!("SENSITIVE_TO[{parameter}]"));
+    let part_matches = id.starts_with(&format!("parts/{part}.scad "))
+        || id.contains(&format!("/parts/{part}.scad "))
+        || id.starts_with(&format!("{part}.scad "))
+        || id.starts_with(&format!("{part} SENSITIVE_TO["));
+    parameter_matches && part_matches
+}
+
+fn record_parent_check(check: &str) -> Option<&'static str> {
+    match check {
+        "volume_formula" => Some("dimensions"),
+        "joint-contact" | "joint-graph" => Some("joints"),
+        "assembly-insertion" => Some("assembly_sequence"),
+        "check-wear" => Some("wear"),
+        "service-access" => Some("service_envelope"),
+        "voxel-audit" => Some("collisions"),
+        _ => None,
+    }
+}
+
+fn effective_verdict(record: &Value) -> &str {
+    if record["verdict"] != "PASS" {
+        return record["verdict"].as_str().unwrap_or("INCONCLUSIVE");
+    }
+    let measured = &record["measured"];
+    let Some(lo) = measured["uncertainty"]["lo"].as_f64() else {
+        return "PASS";
+    };
+    let Some(hi) = measured["uncertainty"]["hi"].as_f64() else {
+        return "INCONCLUSIVE";
+    };
+    let Some(limit) = measured["limit"].as_f64() else {
+        return "INCONCLUSIVE";
+    };
+    let bound = match measured["uncertainty"]["bound"].as_str() {
+        Some("proven") => Bound::Proven,
+        Some("empirical") => Bound::Empirical,
+        _ => return "INCONCLUSIVE",
+    };
+    let sense = match measured["sense"].as_str() {
+        Some("at_most") => Sense::AtMost,
+        Some("at_least") => Sense::AtLeast,
+        _ => return "INCONCLUSIVE",
+    };
+    if judge(
+        &Interval {
+            lo,
+            hi,
+            bound,
+            basis: "recorded interval".into(),
+        },
+        limit,
+        sense,
+    ) == Judged::Pass
+    {
+        "PASS"
+    } else {
+        "INCONCLUSIVE"
+    }
+}
+
 /// The records of the current signed `--all` receipt made by this checker version.
 pub fn receipt_records(project: &Path) -> Result<(Value, Vec<Value>), String> {
     let receipt = crate::validate::current_receipt(project)?;
+    if receipt["defines"]
+        .as_array()
+        .is_some_and(|defines| !defines.is_empty())
+    {
+        return Err("validation used user supplied OpenSCAD defines".into());
+    }
     if receipt["skill"] != crate::validate::checker_identity() {
         return Err("the receipt was made by another checker version".into());
     }
@@ -595,7 +792,7 @@ fn report(rows: &[Row]) -> (Verdict, Vec<String>, Value) {
         .iter()
         .map(|r| {
             format!(
-                "REQUIREMENT {} {} evidence={} records={}{}{}{}{}",
+                "REQUIREMENT {} {} evidence={} records={}{}{}{}{}{}",
                 r.id,
                 r.verdict.label(),
                 r.evidence.as_deref().unwrap_or("-"),
@@ -611,7 +808,12 @@ fn report(rows: &[Row]) -> (Verdict, Vec<String>, Value) {
                     .map_or_else(String::new, |v| format!(" method={v}")),
                 r.status
                     .as_deref()
-                    .map_or_else(String::new, |v| format!(" status={v}"))
+                    .map_or_else(String::new, |v| format!(" status={v}")),
+                if r.subjects_total > 0 {
+                    format!(" {} of {} subjects", r.subjects_passed, r.subjects_total)
+                } else {
+                    String::new()
+                }
             )
         })
         .collect();
@@ -634,7 +836,8 @@ fn report(rows: &[Row]) -> (Verdict, Vec<String>, Value) {
         rows.iter()
             .map(|r| {
                 let mut value = serde_json::json!({"id": r.id, "verdict": r.verdict.label(),
-                    "evidence_class": r.evidence, "records": r.records, "detail": r.detail});
+                    "evidence_class": r.evidence, "records": r.records, "detail": r.detail,
+                    "subjects_passed": r.subjects_passed, "subjects_total": r.subjects_total});
                 for (key, field) in [
                     ("parent", &r.parent),
                     ("method", &r.method),
@@ -714,22 +917,31 @@ pub struct Approval {
     pub geometry: Option<String>,
 }
 
-pub fn approval_state(project: &Path, spec: &Spec) -> Approval {
+fn input_sha256(receipt: &Value) -> Option<String> {
+    let value = serde_json::json!({"sources": receipt.get("sources")?, "declarations": receipt.get("declarations")?});
+    Some(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&value).ok()?)
+    ))
+}
+
+pub fn approval_state(project: &Path, spec: &Spec, profile: &str) -> Approval {
     let geometry = receipt_records(project)
         .ok()
         .and_then(|(receipt, _)| geometry_sha256(&receipt));
-    let report = |states: [&str; 3], approval: &str| {
+    let report = |states: [&str; 4], approval: &str| {
         vec![
             format!("SPEC_CHECKSUM {}", states[0]),
             format!("GEOMETRY {}", states[1]),
-            format!("CHECKER {}", states[2]),
+            format!("INPUTS {}", states[2]),
+            format!("CHECKER {}", states[3]),
             format!("HUMAN_APPROVAL {approval}"),
         ]
     };
     let lock = match fs::read(project.join(LOCK)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Approval {
-                lines: report(["UNRECORDED"; 3], "WAITING"),
+                lines: report(["UNRECORDED"; 4], "WAITING"),
                 approved: false,
                 geometry,
             };
@@ -741,31 +953,49 @@ pub fn approval_state(project: &Path, spec: &Spec) -> Approval {
     };
     let Some(lock) = lock else {
         return Approval {
-            lines: report(["UNVERIFIED"; 3], "VOID"),
+            lines: report(["UNVERIFIED"; 4], "VOID"),
             approved: false,
             geometry,
         };
     };
     let state = |matches: bool| if matches { "MATCH" } else { "CHANGED" };
+    let receipt_inputs = receipt_records(project)
+        .ok()
+        .and_then(|(receipt, _)| input_sha256(&receipt));
     let states = [
         state(lock["spec_sha256"] == spec.sha256.as_str()),
         geometry
             .as_deref()
             .map_or("UNVERIFIED", |g| state(lock["geometry_sha256"] == g)),
+        receipt_inputs.as_deref().map_or("UNVERIFIED", |digest| {
+            state(lock["inputs_sha256"] == digest)
+        }),
         state(lock["checker_version"] == crate::validate::checker_identity()),
     ];
     let quoted = lock["quote"]
         .as_str()
         .is_some_and(|quote| !quote.trim().is_empty());
-    let approval = if states.iter().any(|s| *s != "MATCH") {
+    let profile_matches = lock["profile"] == profile;
+    let approval = if states.iter().any(|s| *s != "MATCH") || !profile_matches {
         "VOID"
     } else if quoted {
         "APPROVED"
     } else {
         "WAITING"
     };
+    let mut lines = report(states, approval);
+    if let Some(quote) = lock["quote"].as_str() {
+        lines.push(format!("APPROVAL_QUOTE {quote}"));
+    }
+    if let Some(when) = lock["when"].as_str() {
+        lines.push(format!("APPROVAL_DATE {when}"));
+    }
+    lines.push(format!(
+        "APPROVAL_PROFILE {}",
+        if profile_matches { profile } else { "CHANGED" }
+    ));
     Approval {
-        lines: report(states, approval),
+        lines,
         approved: approval == "APPROVED",
         geometry,
     }
@@ -773,13 +1003,22 @@ pub fn approval_state(project: &Path, spec: &Spec) -> Approval {
 
 /// `scad-check approval status|approve`: status exits 0 only when APPROVED (else 2); approve
 /// needs the user's own words and a current signed receipt, and writes requirements.lock.
-pub fn approval(action: &str, project: &Path, file: &Path, quote: Option<&str>) -> Outcome {
+pub fn approval(
+    action: &str,
+    project: &Path,
+    file: &Path,
+    profile: &str,
+    quote: Option<&str>,
+) -> Outcome {
     let spec = match load(project, file) {
         Ok(spec) => spec,
         Err(e) => return usage(&e),
     };
+    if !spec.profiles.is_empty() && !spec.profiles.contains_key(profile) {
+        return usage(&format!("no profile '{profile}' in {}", file.display()));
+    }
     if action == "status" {
-        let state = approval_state(project, &spec);
+        let state = approval_state(project, &spec, profile);
         let verdict = if state.approved {
             Verdict::Pass
         } else {
@@ -791,17 +1030,35 @@ pub fn approval(action: &str, project: &Path, file: &Path, quote: Option<&str>) 
         return usage("expected approval status or approval approve");
     }
     let quote = quote.unwrap_or_default().trim();
-    if quote.is_empty() {
-        return usage("approve needs --quote \"<the user's own words>\"; the stop hook checks it");
+    if quote.chars().count() < scad_core::MIN_QUOTE {
+        return usage(&format!(
+            "approve needs --quote with at least {} characters of the user's own words",
+            scad_core::MIN_QUOTE
+        ));
     }
-    let Some(geometry) = approval_state(project, &spec).geometry else {
+    let Ok((receipt, records)) = receipt_records(project) else {
         return usage(
             "approve needs a current signed validate --all receipt: run scad-check validate --all",
         );
     };
+    let coverage_rows = matrix(&spec.requirements.iter().collect::<Vec<_>>(), &records);
+    if coverage_rows.iter().any(|row| row.verdict == Covered::Fail) {
+        return Outcome::new(
+            Verdict::Fail,
+            vec!["approval refused: coverage contains FAIL".into()],
+        );
+    }
+    let Some(geometry) = geometry_sha256(&receipt) else {
+        return usage(
+            "approve needs a current signed validate --all receipt: run scad-check validate --all",
+        );
+    };
+    let Some(inputs) = input_sha256(&receipt) else {
+        return usage("receipt source/declaration digest is missing");
+    };
     let body = serde_json::json!({
-        "spec_sha256": spec.sha256, "geometry_sha256": geometry, "checker_version": crate::validate::checker_identity(),
-        "quote": quote, "when": crate::validation_log::utc_timestamp(),
+        "spec_sha256": spec.sha256, "geometry_sha256": geometry, "inputs_sha256": inputs, "checker_version": crate::validate::checker_identity(),
+        "profile": profile, "quote": quote, "when": crate::validation_log::utc_timestamp(),
     });
     let tmp = project.join(format!("{LOCK}.tmp"));
     let written =
@@ -813,7 +1070,7 @@ pub fn approval(action: &str, project: &Path, file: &Path, quote: Option<&str>) 
     Outcome::new(
         Verdict::Pass,
         vec![format!(
-            "approved {} ({}, geometry {}): \"{quote}\"",
+            "approved {} profile={profile} ({}, geometry {}): \"{quote}\"",
             file.display(),
             &spec.sha256[..12],
             &geometry[..12]
@@ -850,8 +1107,8 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
             }
         ));
     };
-    let records = match receipt_records(project) {
-        Ok((_, records)) => records,
+    let (receipt, records) = match receipt_records(project) {
+        Ok((receipt, records)) => (receipt, records),
         Err(reason) => {
             return blocked(
                 Verdict::NotApplicable("not-checked".into()),
@@ -863,6 +1120,43 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
             );
         }
     };
+    for check in ["limits", "env", "declarations", "receipt"] {
+        match receipt["checks"][check]["status"].as_str() {
+            Some("FAIL") => {
+                return blocked(
+                    Verdict::Fail,
+                    vec![format!("CHECK_RESULT {check}=FAIL")],
+                    "validation check failed",
+                    None,
+                );
+            }
+            Some("INCONCLUSIVE") => {
+                return blocked(
+                    Verdict::Inconclusive("inconclusive".into()),
+                    vec![format!("CHECK_RESULT {check}=INCONCLUSIVE")],
+                    "validation check inconclusive",
+                    None,
+                );
+            }
+            Some("PASS" | "SKIP" | "ADVISORY") => {}
+            None => {
+                return blocked(
+                    Verdict::NotApplicable("not-checked".into()),
+                    vec![format!("CHECK_RESULT {check}=UNVERIFIED")],
+                    "validation check unverified",
+                    None,
+                );
+            }
+            _ => {
+                return blocked(
+                    Verdict::NotApplicable("not-checked".into()),
+                    vec![format!("CHECK_RESULT {check}=UNVERIFIED")],
+                    "validation check unverified",
+                    None,
+                );
+            }
+        }
+    }
     let tbr: Vec<&Requirement> = spec
         .requirements
         .iter()
@@ -918,7 +1212,7 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
             Some(json),
         );
     }
-    let state = approval_state(project, &spec);
+    let state = approval_state(project, &spec, profile);
     lines.extend(state.lines);
     let geometry = state.geometry.as_deref().and_then(|g| g.get(..12));
     let (true, Some(geometry)) = (state.approved, geometry) else {
@@ -1034,6 +1328,8 @@ pub(crate) mod tests {
             status: None,
             check: "motion-sweep".into(),
             record_id: Some("motion sweep hinge".into()),
+            selected_part: None,
+            subjects: Vec::new(),
             min_evidence: None,
             motion_range: Some([0.0, 90.0]),
             parameter_effect: None,
@@ -1147,6 +1443,7 @@ pub(crate) mod tests {
                 "limits",
             ),
             (one(r#"{"check":"no_such_check"}"#), "unknown check"),
+            (one(r#"{"check":"sensitivity","effect":{"quantity":"x","direction":"increase"}}"#), "schema"),
             (
                 r#"{"schema":1,"requirements":[{"id":"R1","require":"x","select":{"check":"fits"}},{"id":"R1","require":"y","select":{"check":"fits"}}]}"#.into(),
                 "duplicate requirement id",
@@ -1251,6 +1548,8 @@ pub(crate) mod tests {
             status: None,
             check: check.into(),
             record_id: record.map(str::to_owned),
+            selected_part: None,
+            subjects: Vec::new(),
             min_evidence: None,
             motion_range: None,
             parameter_effect: None,
@@ -1259,11 +1558,16 @@ pub(crate) mod tests {
 
     #[test]
     fn parameter_effect_uses_measured_delta_and_uncertainty_and_fail_precedes_missing_data() {
-        let mut requirement = req("REQ-DIR", "sensitivity", Some("part SENSITIVE_TO[size]"));
-        requirement.parameter_effect = Some(("x".into(), true));
+        let mut requirement = req(
+            "REQ-DIR",
+            "sensitivity",
+            Some("part.scad SENSITIVE_TO[size]"),
+        );
+        requirement.parameter_effect = Some(("x".into(), true, "size".into(), "part".into()));
         let measured = |verdict: &str, change: f64, uncertainty: f64| {
             serde_json::json!({
-                "id":"part SENSITIVE_TO[size]", "check":"sensitivity", "verdict":verdict,
+                "id":"part.scad SENSITIVE_TO[size]", "check":"sensitivity", "verdict":verdict,
+                "parametric":{"parameter":"size"},
                 "evidence_class":"MEASURED", "resolve":{"measured":{"quantities":{"x":{"change":change,"uncertainty":uncertainty}}}}
             })
         };
@@ -1285,12 +1589,23 @@ pub(crate) mod tests {
             matrix(&[&requirement], &[fits_only])[0].verdict,
             Covered::Unverified
         );
+        let other_parameter = serde_json::json!({
+            "id":"part.scad SENSITIVE_TO[height]", "check":"sensitivity", "verdict":"PASS",
+            "parametric":{"parameter":"height"}, "evidence_class":"MEASURED",
+            "resolve":{"measured":{"quantities":{"x":{"change":9.0,"uncertainty":0.1}}}}
+        });
+        assert_eq!(
+            matrix(&[&requirement], &[other_parameter])[0].verdict,
+            Covered::Unverified,
+            "a different parameter's sensitivity record cannot satisfy this effect"
+        );
         assert_eq!(
             matrix(&[&requirement], &[measured("FAIL", 0.0, 1.0)])[0].verdict,
             Covered::Fail
         );
         let failing_without_measurement = serde_json::json!({
-            "id":"part SENSITIVE_TO[size]", "check":"sensitivity", "verdict":"FAIL",
+            "id":"part.scad SENSITIVE_TO[size]", "check":"sensitivity", "verdict":"FAIL",
+            "parametric":{"parameter":"size"},
             "evidence_class":"MEASURED"
         });
         assert_eq!(
@@ -1318,7 +1633,10 @@ pub(crate) mod tests {
         assert_eq!(verdict(&pass), Verdict::Pass);
         let rows = matrix(&[&r1, &r2], &pass);
         assert_eq!(rows[0].evidence.as_deref(), Some("BOUNDED"));
-        assert_eq!(rows[1].evidence.as_deref(), Some("UNKNOWN"));
+        assert_eq!(
+            rows[1].evidence, None,
+            "line status records do not satisfy evidence minima"
+        );
         // Remove R2's record: UNVERIFIED (exit 2), never PASS.
         assert_eq!(
             verdict(&pass[..1]),
@@ -1363,6 +1681,165 @@ pub(crate) mod tests {
         assert_eq!(verdict(&records), Verdict::Fail);
         // No requirements at all is not a PASS.
         assert_eq!(report(&[]).0, Verdict::NotApplicable("unverified".into()));
+    }
+
+    #[test]
+    fn selected_record_cannot_hide_a_worse_check_line_status() {
+        let mut requirement = req("R", "fits", Some("joints.json contact[board|lid]"));
+        requirement.record_id = Some("joints.json contact[board|lid]".into());
+        let records = [
+            rec("joints.json contact[board|lid]", "fits", "PASS", "BOUNDED"),
+            rec("validate fits", "fits", "INCONCLUSIVE", "UNKNOWN"),
+        ];
+        assert_eq!(
+            matrix(&[&requirement], &records)[0].verdict,
+            Covered::Inconclusive
+        );
+        let records = [
+            rec("joints.json contact[board|lid]", "fits", "PASS", "BOUNDED"),
+            rec("validate fits", "fits", "FAIL", "UNKNOWN"),
+        ];
+        assert_eq!(matrix(&[&requirement], &records)[0].verdict, Covered::Fail);
+
+        // A passing line status is still insufficient when the selected record is absent.
+        // This applies to joint IDs, scenario IDs, and fits selectors alike.
+        for (check, id) in [
+            ("collisions", "J1"),
+            ("strength", "loads.json cases[c1]"),
+            ("fits", "joints.json contact[board|lid]"),
+        ] {
+            let mut selected = req("R-SELECTED", check, Some(id));
+            selected.record_id = Some(id.into());
+            let line = rec(&format!("validate {check}"), check, "PASS", "UNKNOWN");
+            assert_eq!(
+                matrix(&[&selected], &[line])[0].verdict,
+                Covered::Unverified,
+                "{check} selector {id} must not fall back to the check line"
+            );
+        }
+    }
+
+    #[test]
+    fn parent_check_failure_beats_a_passing_subcheck_record() {
+        let requirement = req("DIM", "dimensions", None);
+        let records = [
+            rec("validate dimensions", "dimensions", "FAIL", "UNKNOWN"),
+            rec("formula", "volume_formula", "PASS", "MEASURED"),
+        ];
+        assert_eq!(matrix(&[&requirement], &records)[0].verdict, Covered::Fail);
+    }
+
+    #[test]
+    fn named_subchecks_are_visible_to_their_parent_requirement() {
+        for (subcheck, parent) in [
+            ("volume_formula", "dimensions"),
+            ("joint-contact", "joints"),
+            ("joint-graph", "joints"),
+            ("assembly-insertion", "assembly_sequence"),
+            ("check-wear", "wear"),
+            ("service-access", "service_envelope"),
+            ("voxel-audit", "collisions"),
+        ] {
+            let requirement = req("SUBCHECK", parent, None);
+            let record = rec("subcheck record", subcheck, "PASS", "MEASURED");
+            assert_eq!(
+                matrix(&[&requirement], &[record])[0].verdict,
+                Covered::Pass,
+                "{subcheck} must count for {parent}"
+            );
+        }
+    }
+
+    #[test]
+    fn pass_with_uncertainty_crossing_its_limit_is_inconclusive() {
+        let requirement = req("LIMIT", "dimensions", None);
+        let mut record = rec("measurement", "dimensions", "PASS", "MEASURED");
+        record["measured"] = serde_json::json!({"value": 0.9, "limit": 1.0, "sense":"at_most",
+            "uncertainty":{"lo":0.9,"hi":1.1,"bound":"empirical","basis":"sample"}});
+        assert_eq!(
+            matrix(&[&requirement], &[record])[0].verdict,
+            Covered::Inconclusive
+        );
+    }
+
+    #[test]
+    fn check_wide_requirement_needs_pass_for_every_subject() {
+        let mut requirement = req("ALL-DIMS", "dimensions", None);
+        requirement.subjects = vec!["board".into(), "lid".into()];
+        let one = rec(
+            "parts/board.scad dimensions",
+            "dimensions",
+            "PASS",
+            "MEASURED",
+        );
+        let row = matrix(&[&requirement], &[one])[0].clone();
+        assert_eq!(row.verdict, Covered::Unverified);
+        assert_eq!((row.subjects_passed, row.subjects_total), (1, 2));
+    }
+
+    #[test]
+    fn no_bbox_part_is_not_a_dimensions_subject_and_features_ids_map_to_parts() {
+        let tests = one(r#"{"check":"dimensions"}"#);
+        let spec = load_with(
+            &tests,
+            &[
+                (
+                    "parts/board.scad",
+                    "// EXPECTED_BBOX: [1, 1, 1]\ncube(1);\n",
+                ),
+                ("parts/lid.scad", "// NO_BBOX: test opt-out\ncube(1);\n"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(spec.requirements[0].subjects, ["board"]);
+        let mut requirement = spec.requirements[0].clone();
+        let board = rec(
+            "parts/board.scad dimensions",
+            "dimensions",
+            "PASS",
+            "MEASURED",
+        );
+        assert_eq!(matrix(&[&requirement], &[board])[0].verdict, Covered::Pass);
+
+        requirement = req("FEATURES", "features", None);
+        requirement.subjects = vec!["peg".into()];
+        let feature = rec(
+            "features peg.stl Z(0,0,0) Ø3",
+            "features",
+            "PASS",
+            "MEASURED",
+        );
+        let row = matrix(&[&requirement], &[feature])[0].clone();
+        assert_eq!(row.verdict, Covered::Pass);
+        assert_eq!((row.subjects_passed, row.subjects_total), (1, 1));
+    }
+
+    #[test]
+    fn sensitivity_effect_part_scopes_subjects_to_that_part() {
+        let body = r#"{"schema":1,"requirements":[{"id":"E","require":"width changes x","select":{"check":"sensitivity","effect":{"quantity":"x","direction":"increase","parameter":"size","part":"board"}}}]}"#;
+        let spec = load_with(
+            body,
+            &[
+                ("parts/board.scad", "// SENSITIVE_TO: size\ncube(1);\n"),
+                ("parts/lid.scad", "// SENSITIVE_TO: size\ncube(1);\n"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(spec.requirements[0].subjects, ["board"]);
+        let mut record = serde_json::json!({
+            "id":"parts/board.scad SENSITIVE_TO[size]", "check":"sensitivity", "verdict":"PASS",
+            "evidence_class":"MEASURED", "parametric":{"parameter":"size"},
+            "resolve":{"measured":{"quantities":{"x":{"change":2.0,"uncertainty":0.1}}}}
+        });
+        assert_eq!(
+            matrix(&[&spec.requirements[0]], &[record.clone()])[0].verdict,
+            Covered::Pass
+        );
+        record["id"] = "parts/lid.scad SENSITIVE_TO[size]".into();
+        assert_eq!(
+            matrix(&[&spec.requirements[0]], &[record])[0].verdict,
+            Covered::Unverified
+        );
     }
 
     #[test]
