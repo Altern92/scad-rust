@@ -303,6 +303,22 @@ fn colliding_variant_runs_no_expensive_check_and_the_record_and_log_say_why() {
         run.context()
     );
     assert_eq!(colliding["bucket"], "REJECTED", "{}", run.context());
+    assert!(
+        has_record_with_check(&records, "contact_geometry"),
+        "unclassed contact_geometry must still run after a cheap FAIL\n{}",
+        run.context()
+    );
+    assert!(
+        has_record_with_check(&records, "fits"),
+        "unclassed fits must still run after a cheap FAIL\n{}",
+        run.context()
+    );
+    assert_eq!(
+        run.stdout().matches("VARIANT_REJECTED ").count(),
+        1,
+        "a rejected variant must emit one rejection entry\n{}",
+        run.context()
+    );
 
     // No expensive checker ran: none of their own records exist.
     for check in EXPENSIVE_CHECKER_RECORDS {
@@ -366,6 +382,46 @@ fn colliding_variant_runs_no_expensive_check_and_the_record_and_log_say_why() {
     // Negative case in the same grid: the clean variant ran every expensive check.
     let clean = run.variant("peg_shift", &json!(0));
     assert_expensive_checks_ran(&run, clean);
+}
+
+#[test]
+fn dimensions_rejected_variant_logs_the_first_cheap_failure_once() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    let peg = fixture.project.join("parts/peg.scad");
+    let source = fs::read_to_string(&peg).unwrap();
+    fs::write(
+        peg,
+        source.replace(
+            "// NO_BBOX: cascade fixture; only the fit, the collision and the hole are checked",
+            "// EXPECTED_BBOX: [999, 999, 999]",
+        ),
+    )
+    .unwrap();
+
+    let run = fixture.variants(json!({"peg_shift": [0]}), &[]);
+    let variant = run.variant("peg_shift", &json!(0));
+    let records = records(variant);
+    assert_eq!(
+        line_verdict(&records, "dimensions").as_deref(),
+        Some("FAIL"),
+        "fixture precondition: the deliberately wrong bbox must fail dimensions\n{}",
+        run.context()
+    );
+    assert_eq!(variant["bucket"], "REJECTED", "{}", run.context());
+    let stdout = run.stdout();
+    assert_eq!(
+        stdout.matches("VARIANT_REJECTED ").count(),
+        1,
+        "a dimensions-rejected variant must emit one rejection entry\n{}",
+        run.context()
+    );
+    assert!(
+        stdout.contains("rejected by dimensions:"),
+        "the rejection must name the first cheap FAIL\n{}",
+        run.context()
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
