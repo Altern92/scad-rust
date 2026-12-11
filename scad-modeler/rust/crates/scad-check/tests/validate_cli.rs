@@ -100,6 +100,32 @@ fn validate_output_is_identical_for_one_and_four_render_workers() {
 }
 
 #[test]
+fn validate_keeps_wear_fail_when_a_sibling_item_is_malformed() {
+    let project = Project::new();
+    fs::write(project.0.join("parts/part.scad"), "cube(1);\n").unwrap();
+    fs::write(
+        project.0.join("wear.json"),
+        r#"{"items":[{"id":"bad-pv","material":"igus_iglidur_g_v0_steel_dry_20c","counterface":"steel shaft","lubrication":"dry","motion":"rotating","process":"moulded","projected_area_mm2":100,"speed_m_s":1,"ambient_C":20,"load_N":60},{"id":"bad-item","material":"igus_iglidur_g_v0_steel_dry_20c","counterface":"steel shaft","lubrication":"dry","motion":"diagonal","process":"moulded","projected_area_mm2":100,"speed_m_s":1,"ambient_C":20,"load_N":1}]}"#,
+    )
+    .unwrap();
+
+    let output = project
+        .binary()
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(output.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert!(stdout.contains("FAIL wear bad-pv"), "{stdout}");
+    assert!(stdout.contains("CHECK_RESULT wear=FAIL"), "{stdout}");
+    assert!(
+        stderr.contains("wear.json item 1") && stderr.contains("motion"),
+        "{stderr}"
+    );
+}
+
+#[test]
 #[cfg(unix)]
 fn validate_define_is_forwarded_to_every_render_and_bad_values_are_usage_errors() {
     let project = Project::new();
