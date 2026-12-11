@@ -1170,6 +1170,24 @@ mod tests {
     }
 
     #[test]
+    fn successful_axial_fit_reports_rejected_start_count() {
+        let parameters = vec![0.0; 8];
+        let (result, iterations, rejected) = finish_axial_starts(
+            Geometry::Cone,
+            Some((1.0, parameters, 3)),
+            2.0,
+            vec![
+                "one start did not converge".into(),
+                "one start was invalid".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(result.len(), 8);
+        assert_eq!(iterations, 3);
+        assert_eq!(rejected, 2);
+    }
+
+    #[test]
     #[ignore = "performance bound is meaningful in release builds only"]
     fn eight_thousand_point_cylinder_fit_finishes_under_two_seconds() {
         let points = (0..8_000)
