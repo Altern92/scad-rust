@@ -83,11 +83,8 @@ pub fn fit(points: &[Point], geometry: Geometry) -> Result<FitResult, String> {
     let mean = centroid(points);
     let (vectors, values) = point_svd(points, mean)?;
     let scale = values[0];
-    let coordinate_scale = points
-        .iter()
-        .flat_map(|p| p.iter().map(|v| v.abs()))
-        .fold(0.0_f64, f64::max);
-    if scale <= 1e-12 * coordinate_scale {
+    // values are normalized (unitless); point_svd already applied the relative 1e-12 size test and returns zeros.
+    if scale == 0. {
         return Err("points are coincident".into());
     }
     let closed_condition = match geometry {
@@ -1136,6 +1133,19 @@ mod tests {
             .map(|bits| [0, 1, 2].map(|axis| if bits & (1 << axis) == 0 { 0.0 } else { 1e-6 }))
             .collect::<Vec<_>>();
         assert!(fit(&small, Geometry::Sphere).is_ok());
+
+        // Scale invariance: the size test must not compare normalized values with absolute coordinates.
+        let huge = (0..8)
+            .map(|bits| [0, 1, 2].map(|axis| if bits & (1 << axis) == 0 { 0.0 } else { 2e13 }))
+            .collect::<Vec<_>>();
+        let r = fit(&huge, Geometry::Sphere).unwrap().parameters[3];
+        assert!((r / (3.0_f64.sqrt() * 1e13) - 1.).abs() < 1e-9, "r = {r}");
+        let far = (0..8)
+            .map(|bits| {
+                [0, 1, 2].map(|axis| 1e11 + if bits & (1 << axis) == 0 { 0.0 } else { 1.0 })
+            })
+            .collect::<Vec<_>>();
+        assert!(fit(&far, Geometry::Sphere).is_ok());
     }
 
     #[test]
