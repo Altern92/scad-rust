@@ -118,7 +118,7 @@ Single-mutant runs, each failing a new test: 260:12 `>`→`==` (no position_tol 
 | 357:9, 359:58 | stricter: the engagement rule runs in more cases |
 | 365 (all) | report-only: plastic engagement is a WARN |
 | 443:46 | stricter: only an axis along X changes; the ring is then NaN and the nut has no seat (FAIL) |
-| 563:27, 563:45 | killed by `hole_in_vertical_contact_face_of_narrow_host_is_found` and `small_holes_under_large_plate_are_found`; `fastener_numbers` runs first and already fails these fixtures, so this row is not evidence that mount-hole detection handles them |
+| 563:27, 563:45 | equivalent: `fastener_numbers` runs first and rejects non-finite values (audit 6, 2026-12-11; the earlier reason "JSON cannot hold non-finite" was not checked) |
 | 617:10, 620:17 | equivalent: at t exactly 0 or 1 the recomputed s is the same optimum |
 | covered_host_holes (722–873, 25 mutants), run_with_assets (1065–1363, 32 mutants) | not re-run: the pass for them was lost in the restart. The run_with_assets mutants at 1065–1311 are input validation (USAGE vs accepted); 1363 is the verdict and is covered by the fasteners pass/fail fixtures, but that was not re-measured here |
 
@@ -178,14 +178,15 @@ p27_fasteners 2, fasteners_mount 1) and the Rust tests (1). New tests, each re-r
 | 1041:22 (2), 1054:17 (2), 1113:28 (2) | boundary: exactly 3 samples, 1 mm² of plane, 3 points in a group (`==` also checks smaller ones: stricter) |
 | 1050:31, 1050:73, 1062:46, 1063:56, 1141:44, 1160:61 | boundary: normal, offset, ring fraction or covered_ok distance exactly at its tolerance |
 | 1077:49 (2), 1078:50 `*`→`+` | killed by `submillimetre_hole_samples_remain_distinct_under_large_plate`; coarser de-duplication merges the samples needed to detect a 0.6 mm radius hole |
-| 1100:52/66/80 `+`→`-` | killed by `hole_in_vertical_contact_face_of_narrow_host_is_found`; shifted neighbor-cell search misses a hole on the vertical face |
+| 1100:52/66/80 `+`→`-` | equivalent: `cell - d` over d in -1..=1 visits the same 27 cells (audit 6 confirmed) |
 | 1100:80 `+`→`*` | killed by `hole_in_vertical_contact_face_of_narrow_host_is_found`; multiplying the z cell loses neighboring cells for the vertical contact face |
 | 1124:48 `>`→`==`/`>=` | stricter (groups over 20 mm are also checked) or boundary (exactly 20 mm) |
 | 1141:33 `/`→`*` | stricter: any ring hit counts as surrounded |
 | 1161:69 (3) | report-only: changes how many nearby hole centres are listed; the first is always listed, so the mount still fails |
 | 1321:42, 1340 (2), 1417 (2), 1424:16, 1425:43, 1426:56, 1480:36 | usage-only: mount, purchased-name, position_tol and into_material validation |
 | 1508:30 `&&`→`\|\|` | stricter: also renders instances when STLs are given |
-| 1597:14, 1664:18, 1668:18, 1678:22 `+=`→`-=` | killed by `covered_hole_mount_failure_is_not_lost_after_an_earlier_mount`, `too_few_fasteners_marks_mount_record_failed`, and `missing_part_and_covered_hole_mounts_both_fail`; decremented failure counts can wrap and overstate the evidence text |
+| 1597:14 `+=`→`-=` | equivalent: `nbad` has a single write site and cannot wrap back to 0 (audit 6) |
+| 1664:18, 1668:18, 1678:22 `+=`→`-=` | the counter is now a per-mount bool list, so these mutants no longer exist; regression tests `covered_hole_mount_failure_is_not_lost_after_an_earlier_mount`, `too_few_fasteners_marks_mount_record_failed`, and `missing_part_and_covered_hole_mounts_both_fail`; audit 6 reproduced FAIL→PASS with the old counter |
 
 Not covered: the 2 timeout mutants were not re-run; 1100:80 is reasoned, not measured.
 
@@ -246,23 +247,23 @@ New tests (each re-run against the survivors, the kills re-checked one mutant at
 | 2540:13 delete json | killed by new test (records missing on FAIL) |
 | 1798:31, 1799:27 `>`→`>=` | boundary: own volume exactly 0, overlap exactly at the fraction |
 | 1801 (4) | report-only: the overlap percentage in the FAIL line; the swallowed list decides |
-| 1806:29 `-`→`/` | killed by `clearance_violation_is_reported_after_pair_at_exact_requirement` |
+| 1806:29 `-`→`/` | killed by `clearance_violation_is_reported_after_pair_at_exact_requirement` (expected; mutant not re-run) |
 | 1807:22, 1820:18 `<`→`<=` | boundary: equal margins, both or neither violate |
 | 1814:25 delete `-` | report-only: the clash list decides; worst only names and centres refinement on a sample that already clashed |
 | 1921:11 `>`→`>=` | equivalent: swapping equal ends |
-| 1933:21, 1934:36, 1950:17, 1952:12, 1953:13, 1954 (5) | killed by `absurd_step_count_is_usage_error` and `stop_probe_count_over_limit_is_usage_error`; invalid sweep and stop counts must return USAGE before sampling |
+| 1933:21, 1934:36, 1950:17, 1952:12, 1953:13, 1954 (5) | killed by `absurd_step_count_is_usage_error` and `stop_probe_count_over_limit_is_usage_error`; invalid sweep and stop counts must return USAGE before sampling (expected; mutant not re-run) |
 | 1977:57 `+`→`*`, 1990:24, 1992:34, 1993:16 | killed by `refinement_finds_clash_between_coarse_samples` and `declared_step_samples_the_grid_point_after_refinement` |
 | 2008:43, 2012:21 | conservative: only picks the symmetry tolerance; the deviation bound at 2040 still has to hold |
 | 2018 (4), 2035 (3), 2038 (2), 2040:23 `<=`, 2040:52 `<=` | equivalent: a period shortcut needs revolute drivers with teeth, so its pairs are continuous and the parts symmetric to 1e-10 mm; the swept period then holds every pose and the bound only decides at that scale. A shortcut past the range (2018) sweeps more, never less |
 | 2046 (2) | report-only: `hi` is only reported after this line |
-| 2071, 2074, 2089, 2090 (6) | killed by `declared_resting_contact_sliding_in_plane_falls_back_to_sampling_not_inconclusive` and `concrete_collision_keeps_fail_precedence_over_an_unresolved_pair`; these mutants overstate the evidence text |
+| 2071, 2074, 2089, 2090 (6) | killed by `declared_resting_contact_sliding_in_plane_falls_back_to_sampling_not_inconclusive` and `concrete_collision_keeps_fail_precedence_over_an_unresolved_pair`; these mutants overstate the evidence text (expected; mutant not re-run) |
 | 2109 (2), 2115:63 | equivalent: the advancement sample is pushed into the results, where the violation filter finds it; 2115 only de-duplicates a FAIL line |
 | 2132:25, 2135:22 | report-only |
 | 2165:25, 2165:46 | boundary: within 2e-12 mm of the requirement |
 | 2166:77 `>`→`>=` | equivalent: an allowed pair with required 0 has worst 0, never below -1e-12 |
-| 2179 (2), 2184:34 | killed by `stop_probes_detect_thin_plate_between_nominal_steps`; stop detection should find a 0.3 mm plate between nominal probes, so probe spacing is capped at the detection length |
+| 2179 (2), 2184:34 | killed by `stop_probes_detect_thin_plate_between_nominal_steps`; stop detection should find a 0.3 mm plate between nominal probes, so probe spacing is capped at the detection length (expected; mutant not re-run) |
 | 2229 (5) | report-only: the clearance value in the JSON |
-| 2234:28, 2237:12, 2238 (2) | change FAIL to DEGRADED; killed by `concrete_collision_keeps_fail_precedence_over_an_unresolved_pair` |
+| 2234:28, 2237:12, 2238 (2) | change FAIL to DEGRADED; killed by `concrete_collision_keeps_fail_precedence_over_an_unresolved_pair` (expected; mutant not re-run) |
 | 2555:13 delete json | never PASS: records dropped on a DEGRADED result leave coverage UNVERIFIED |
 
 Not covered: the shell fixtures were run only for the 126 survivors of this pass, not for the earlier pass;
