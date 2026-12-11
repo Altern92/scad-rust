@@ -163,6 +163,16 @@ impl List {
                     extra: &[("inconclusive", 5)],
                 },
             ),
+            (
+                "scan-deviation",
+                scad_core::ExitMap {
+                    pass: 0,
+                    fail: 3,
+                    degraded: None,
+                    usage: 4,
+                    extra: &[("inconclusive", 5)],
+                },
+            ),
             ("diff", scad_checks::diff::EXIT_MAP),
             ("compare", scad_checks::compare::EXIT_MAP),
             (

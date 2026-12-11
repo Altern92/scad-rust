@@ -723,6 +723,26 @@
         "inconclusive": 5
       }
     },
+    "scan-deviation": {
+      "flags": {
+        "nominal": true,
+        "scan": true,
+        "transform": true,
+        "max-match-mm": true,
+        "tolerance-band": true,
+        "sampling-radius": true,
+        "out": true,
+        "json": false,
+        "help": false
+      },
+      "exit_map": {
+        "pass": 0,
+        "fail": 3,
+        "degraded": null,
+        "usage": 4,
+        "inconclusive": 5
+      }
+    },
     "import-step": {
       "flags": {
         "step": true,

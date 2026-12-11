@@ -151,6 +151,8 @@ enum Command {
     ScanInfo(scan::ScanInfo),
     /// Register a measured point cloud to a nominal STL with point-to-plane ICP.
     ScanRegister(scan::ScanRegister),
+    /// Measure signed scan deviations from a nominal STL after optional registration.
+    ScanDeviation(scan::ScanDeviation),
     /// Convert a supported STEP solid to a binary STL for mesh-based validation.
     ImportStep(step::ImportStep),
     /// Export a closed STL or a dimensioned solid box as STEP.
@@ -257,6 +259,7 @@ fn run(cli: Cli) -> CliOutput {
         Command::Pmi(args) => args.run(),
         Command::ScanInfo(args) => args.run(),
         Command::ScanRegister(args) => args.run(),
+        Command::ScanDeviation(args) => args.run(),
         Command::ImportStep(args) => args.run(),
         Command::ExportStep(args) => args.run(),
         Command::CheckPrintability(args) => args.run(),
