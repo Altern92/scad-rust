@@ -622,7 +622,7 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                     Covered::Fail
                 } else if verdicts
                     .iter()
-                    .any(|v| !["PASS", "NOT_APPLICABLE", "ADVISORY"].contains(v))
+                    .any(|v| !["PASS", "NOT_APPLICABLE", "ADVISORY", "SKIPPED"].contains(v))
                 {
                     Covered::Inconclusive
                 } else if range_unverified

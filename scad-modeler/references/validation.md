@@ -121,6 +121,12 @@ SplitMix64 with the supplied 64-bit seed makes the list deterministic. `--sample
 `--budget` must be between 1 and `max_variants`. Reports include sampler, seed, budget and parameter values.
 INCONCLUSIVE results remain PROVISIONAL with their validation reason; only PASS variants can be ranked as PASS.
 
+Variant validation runs cheap gates before expensive gates. Cheap: `render`, `dimensions`, `collisions`,
+`connectivity`, `topology`, `features`. Expensive: `fea`, `assembly_sequence`, `wear`, `mechanics` (motion sweep),
+`metal` (fatigue, bolts, welds). Unclassified gates retain their ordinary validation behavior. A cheap FAIL rejects
+the variant and records applicable expensive gates as `SKIPPED`; `--no-cascade` on `variants` runs every gate for audits.
+Plain `validate` does not enable the cascade.
+
 The checked-in `schema/cli-surface.json` snapshot freezes the public `scad-check` command
 names, each command's long flags and whether each flag takes a value, plus its exit map.
 Removing or renaming a command or flag, changing whether a flag takes a value, or changing

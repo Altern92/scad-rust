@@ -95,6 +95,7 @@ pub enum Judged {
     Fail,
     Inconclusive,
     NotApplicable,
+    Skipped,
     Advisory,
 }
 
@@ -106,6 +107,7 @@ impl Judged {
             Self::Fail => "FAIL",
             Self::Inconclusive => "INCONCLUSIVE",
             Self::NotApplicable => "NOT_APPLICABLE",
+            Self::Skipped => "SKIPPED",
             Self::Advisory => "ADVISORY",
         }
     }

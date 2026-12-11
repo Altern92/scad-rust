@@ -535,7 +535,8 @@ fn plain_validate_runs_expensive_checks_after_a_collision() {
     assert!(stdout.contains("CHECK_RESULT wear=PASS"), "{stdout}");
     assert!(!stdout.contains("=SKIPPED"), "{stdout}");
     assert!(!stdout.contains(SKIP_PHRASE), "{stdout}");
-    assert_eq!(output.status.code(), Some(3), "{stdout}");
+    // validate keeps its own exit map (fail: 1, cli-surface.json), unlike the generic 3.
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
 }
 
 // ---------------------------------------------------------------------------------------------
