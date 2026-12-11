@@ -99,6 +99,7 @@
         "seed": true,
         "budget": true,
         "out": true,
+        "no-cascade": false,
         "help": false
       },
       "exit_map": {
