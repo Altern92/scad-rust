@@ -1752,7 +1752,10 @@ mod tests {
 
     #[test]
     fn tilted_corner_contact_depth_exceeds_declared_window() {
-        let dir = std::env::temp_dir().join(format!("scad-audit-c-{}", scad_core::unique_suffix()));
+        let dir = std::env::temp_dir().join(format!(
+            "scad-collision-depth-{}",
+            scad_core::unique_suffix()
+        ));
         fs::create_dir_all(&dir).unwrap();
         let (c, s) = (0.6f64.cos(), 0.6f64.sin());
         let a = box_mesh(10., 10., 10., |p| p);
@@ -1779,6 +1782,35 @@ mod tests {
         assert!(
             all.contains("measured penetration depth is 1.000 mm"),
             "{all}"
+        );
+    }
+
+    #[test]
+    fn tilted_corner_contact_depth_can_exceed_geometric_intersection_depth() {
+        let id = QueryPose::IDENTITY;
+        let a = box_mesh(10., 10., 10., |p| p);
+        let (c, s) = (0.6f64.cos(), 0.6f64.sin());
+        let b = box_mesh(10., 10., 10., move |p| {
+            let (x, y) = (p[0] - 5.0, p[1] - 5.0);
+            [
+                c * x - s * y + 5.0 + 10.0 * (c + s) / 2.0 + 5.0 - 1.0,
+                s * x + c * y + 5.0,
+                p[2] + 1.0,
+            ]
+        });
+        let qa = QueryMesh::new(&a).unwrap();
+        let qb = QueryMesh::new(&b).unwrap();
+        let contact_depth = contact(&qa, &id, &qb, &id, 0.0)
+            .ok()
+            .flatten()
+            .map(|hit| -hit.signed_distance)
+            .expect("tilted corner contact");
+        let intersection = boolean::intersection(&a, &b).expect("intersection mesh");
+        let measured = bounded_depth(Some(contact_depth), Some(&intersection), &a, &b).unwrap();
+        let geometric = bounded_depth(None, Some(&intersection), &a, &b).unwrap();
+        assert!(
+            measured > geometric + 0.1,
+            "contact {measured:.3} mm should exceed geometric depth {geometric:.3} mm"
         );
     }
 

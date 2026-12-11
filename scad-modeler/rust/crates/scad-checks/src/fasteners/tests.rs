@@ -1127,7 +1127,10 @@ fn h4_a_one_millimetre_hole_is_found() {
 }
 
 fn run_mount_case(frame: Mesh, bracket: Mesh, mounts: serde_json::Value) -> Outcome {
-    let dir = std::env::temp_dir().join(format!("scad-audit-f-{}", scad_core::unique_suffix()));
+    let dir = std::env::temp_dir().join(format!(
+        "scad-fasteners-mount-{}",
+        scad_core::unique_suffix()
+    ));
     fs::create_dir_all(&dir).unwrap();
     let mut plate = revolved(&[(10., 7.), (10., 10.), (2., 10.), (2., 7.)], 64);
     for v in &mut plate.vertices {
@@ -1271,4 +1274,22 @@ fn big_plate_hole_is_found(radius: f64, c: [f64; 2]) -> bool {
 fn small_holes_under_large_plate_are_found() {
     assert!(big_plate_hole_is_found(0.6, [90.0, 110.0]));
     assert!(big_plate_hole_is_found(0.7, [60.0, 120.0]));
+}
+
+#[test]
+fn submillimetre_hole_samples_remain_distinct_under_large_plate() {
+    for radius in [0.6, 0.65, 0.7, 0.8] {
+        for center in [
+            [100.0, 100.0],
+            [100.0, 101.0],
+            [90.0, 110.0],
+            [60.0, 120.0],
+            [100.25, 100.25],
+        ] {
+            assert!(
+                big_plate_hole_is_found(radius, center),
+                "missed radius {radius} at {center:?}"
+            );
+        }
+    }
 }
