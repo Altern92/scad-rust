@@ -6,7 +6,7 @@
 //! (`codex-jobs/inputs/fable-audit-wear/<NN>_*/wear.json`), copied byte for byte.
 //!
 //! Exit codes: 0 PASS, 3 FAIL, 4 USAGE, 5 INCONCLUSIVE.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
