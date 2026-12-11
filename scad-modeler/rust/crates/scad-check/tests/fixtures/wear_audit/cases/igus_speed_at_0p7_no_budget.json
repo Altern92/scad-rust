@@ -1,1 +1,1 @@
-{"items":[{"id":"b","material":"igus_iglidur_g_v0_steel_dry_20c","counterface":"steel shaft","lubrication":"dry","load_N":50,"projected_area_mm2":100,"speed_m_s":0.7,"ambient_C":20}]}
+{"items":[{"id":"b","material":"igus_iglidur_g_v0_steel_dry_20c","counterface":"steel shaft","lubrication":"dry","motion":"oscillating","process":"moulded","load_N":50,"projected_area_mm2":100,"speed_m_s":0.7,"ambient_C":20}]}

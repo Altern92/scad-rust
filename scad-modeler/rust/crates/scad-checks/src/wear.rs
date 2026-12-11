@@ -2,6 +2,7 @@
 
 use scad_core::record::{EvidenceClass, Judged, Measured, Record, Sense, Source};
 use scad_core::{ExitMap, Outcome, Verdict};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -38,13 +39,51 @@ struct Row {
     pv: Option<f64>,
     pv_unit: Option<String>,
     p_max: Option<f64>,
-    v_max: Option<f64>,
+    v_max_rotating: Option<f64>,
+    v_max_oscillating: Option<f64>,
+    v_max_linear: Option<f64>,
+    wall_mm: Option<f64>,
+    housing: Option<String>,
+    test: Option<String>,
+    test_purpose: Option<String>,
+    process: Option<String>,
     speed_m_s: Option<f64>,
     k: Option<f64>,
     k_unit: Option<String>,
     k_convention: Option<String>,
     source: String,
     url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WearItem {
+    #[serde(rename = "id")]
+    _id: Option<String>,
+    #[serde(rename = "material")]
+    _material: Option<String>,
+    #[serde(rename = "counterface")]
+    _counterface: Option<String>,
+    #[serde(rename = "lubrication")]
+    _lubrication: Option<String>,
+    motion: String,
+    process: Option<String>,
+    #[serde(rename = "load_N")]
+    _load_n: Option<Value>,
+    #[serde(rename = "projected_area_mm2")]
+    _projected_area_mm2: Option<Value>,
+    #[serde(rename = "speed_m_s")]
+    _speed_m_s: Option<Value>,
+    #[serde(rename = "rpm")]
+    _rpm: Option<Value>,
+    #[serde(rename = "diameter_mm")]
+    _diameter_mm: Option<Value>,
+    #[serde(rename = "ambient_C")]
+    _ambient_c: Option<Value>,
+    #[serde(rename = "life_h")]
+    _life_h: Option<Value>,
+    #[serde(rename = "max_wear_mm")]
+    _max_wear_mm: Option<Value>,
 }
 
 fn materials() -> Result<Materials, String> {
@@ -83,14 +122,26 @@ fn materials() -> Result<Materials, String> {
                 .and_then(toml::Value::as_str)
                 .map(str::to_owned),
             p_max: optional_number(row, "p_max_MPa"),
-            v_max: [
-                "v_max_rotating_m_s",
-                "v_max_oscillating_m_s",
-                "v_max_linear_m_s",
-            ]
-            .iter()
-            .filter_map(|key| optional_number(row, key))
-            .reduce(f64::min),
+            v_max_rotating: optional_number(row, "v_max_rotating_m_s"),
+            v_max_oscillating: optional_number(row, "v_max_oscillating_m_s"),
+            v_max_linear: optional_number(row, "v_max_linear_m_s"),
+            wall_mm: optional_number(row, "wall_mm"),
+            housing: row
+                .get("housing")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned),
+            test: row
+                .get("test")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned),
+            test_purpose: row
+                .get("test_purpose")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned),
+            process: row
+                .get("process")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned),
             speed_m_s: optional_number(row, "speed_m_s"),
             k: optional_number(row, "K"),
             k_unit: row
@@ -165,6 +216,20 @@ fn validate_item(
     item: &Value,
     budget_required: bool,
 ) -> Result<(f64, f64, f64, f64, Option<f64>), String> {
+    let fields: WearItem = serde_json::from_value(item.clone()).map_err(|e| e.to_string())?;
+    if !matches!(
+        fields.motion.as_str(),
+        "rotating" | "oscillating" | "linear"
+    ) {
+        return Err("motion must be rotating, oscillating, or linear".into());
+    }
+    if fields
+        .process
+        .as_deref()
+        .is_some_and(|p| !matches!(p, "machined" | "moulded" | "fdm" | "sla" | "other"))
+    {
+        return Err("process must be machined, moulded, fdm, sla, or other".into());
+    }
     for key in ["id", "material", "counterface", "lubrication"] {
         text(item, key)?;
     }
@@ -230,6 +295,27 @@ fn record(
             row.id,
             row.k_convention.as_deref().unwrap_or("not applicable")
         ));
+        if row.kind == "pv_limit" {
+            if let (Some(wall), Some(housing), Some(temp)) =
+                (row.wall_mm, row.housing.as_deref(), row.ambient_c)
+            {
+                r.assumptions.push(format!(
+                    "Test conditions: {wall} mm wall in a {housing} housing, {}, +{temp} C",
+                    row.lubrication
+                ));
+            }
+        } else if row.kind == "wear_factor" {
+            r.assumptions.push(format!(
+                "Test conditions: {}; {}; speed {} m/s, PV {} {}",
+                row.test.as_deref().unwrap_or("test conditions not stated"),
+                row.test_purpose.as_deref().unwrap_or("purpose not stated"),
+                row.speed_m_s
+                    .map_or_else(|| "not stated".into(), |v| v.to_string()),
+                row.pv
+                    .map_or_else(|| "not stated".into(), |v| v.to_string()),
+                row.pv_unit.as_deref().unwrap_or("")
+            ));
+        }
     }
     r.derived_from.requirement_source = Some(Source {
         name: declaration.display().to_string(),
@@ -244,6 +330,7 @@ fn judge_item(
     declaration: &Path,
 ) -> Result<(Judged, String, Vec<Value>), String> {
     let id = text(item, "id")?;
+    let fields: WearItem = serde_json::from_value(item.clone()).map_err(|e| e.to_string())?;
     let material_id = text(item, "material")?;
     let counterface = text(item, "counterface")?;
     let lubrication = text(item, "lubrication")?;
@@ -267,13 +354,23 @@ fn judge_item(
         })
         .unwrap_or_default();
     let row = matched.iter().copied().find(|r| r.id == material_id);
-    let reason = if material_id.to_ascii_lowercase().contains("fdm")
-        || material_id.to_ascii_lowercase().contains("printed")
-        || declared_row.is_some_and(|r| {
-            let material = r.material.to_ascii_lowercase();
-            material.contains("fdm") || material.contains("printed")
-        }) {
-        Some("FDM/printed wear data is unavailable".to_owned())
+    let reason = if let Some(r) = row.filter(|r| r.process.is_some())
+        && (fields.process.is_none() || matches!(fields.process.as_deref(), Some("fdm" | "sla")))
+    {
+        Some(format!(
+            "declared process {:?} does not match row-tested process {}",
+            fields.process,
+            r.process.as_deref().unwrap_or("unknown")
+        ))
+    } else if fields.process.as_deref().is_some_and(|p| p == "other") {
+        Some("process other has no matching cited test row".to_owned())
+    } else if fields.process.as_deref().is_some_and(|process| {
+        row.is_some_and(|r| r.process.as_deref().is_some_and(|rp| rp != process))
+    }) {
+        Some(format!(
+            "declared process {} does not match the row-tested process",
+            fields.process.as_deref().unwrap_or("unknown")
+        ))
     } else if row.is_none() {
         Some(format!(
             "no cited row for material {material_id} and counterface {counterface}"
@@ -344,7 +441,13 @@ fn judge_item(
                 records,
             ));
         }
-        if let Some(limit) = limit_row.v_max
+        let speed_limit = match fields.motion.as_str() {
+            "rotating" => limit_row.v_max_rotating,
+            "oscillating" => limit_row.v_max_oscillating,
+            "linear" => limit_row.v_max_linear,
+            _ => None,
+        };
+        if let Some(limit) = speed_limit
             && speed > limit
         {
             add_record(record(
@@ -364,6 +467,7 @@ fn judge_item(
             ));
         }
     }
+    let mut wear_condition_mismatch = None;
     if let Some(sample_row) = rows
         .iter()
         .find(|r| r.id == material_id && r.kind == "wear_factor")
@@ -381,11 +485,23 @@ fn judge_item(
             .iter()
             .filter_map(|r| Some(row_pv_mpa(r) / r.speed_m_s?))
             .collect();
-        let min_v = speeds.iter().copied().fold(f64::INFINITY, f64::min);
-        let max_v = speeds.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let min_p = pressures.iter().copied().fold(f64::INFINITY, f64::min);
-        let max_p = pressures.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        if speed < min_v || speed > max_v || pressure < min_p || pressure > max_p {
+        if samples.is_empty() {
+            add_record(record(id, Judged::Inconclusive, None, None, declaration));
+            return Ok((
+                Judged::Inconclusive,
+                format!("INCONCLUSIVE wear {id}: no cited row for this material and counterface"),
+                records,
+            ));
+        }
+        let min_tested_pv = samples
+            .iter()
+            .map(|r| row_pv_mpa(r))
+            .fold(f64::INFINITY, f64::min);
+        let max_tested_pv = samples
+            .iter()
+            .map(|r| row_pv_mpa(r))
+            .fold(f64::NEG_INFINITY, f64::max);
+        if pv < min_tested_pv || pv > max_tested_pv {
             add_record(record(
                 id,
                 Judged::Inconclusive,
@@ -396,9 +512,18 @@ fn judge_item(
             return Ok((
                 Judged::Inconclusive,
                 format!(
-                    "INCONCLUSIVE wear {id}: pressure {pressure:.3} MPa or speed {speed:.3} m/s outside tested RTP conditions (pressure [{min_p:.2}, {max_p:.2}] MPa; speed [{min_v:.2}, {max_v:.2}] m/s)"
+                    "INCONCLUSIVE wear {id}: PV {pv:.6} MPa*m/s lies outside tested window [{min_tested_pv:.2}, {max_tested_pv:.2}] MPa*m/s"
                 ),
                 records,
+            ));
+        }
+        let min_v = speeds.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_v = speeds.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let min_p = pressures.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_p = pressures.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if speed < min_v || speed > max_v || pressure < min_p || pressure > max_p {
+            wear_condition_mismatch = Some(format!(
+                "pressure {pressure:.3} MPa or speed {speed:.3} m/s outside tested RTP conditions (pressure [{min_p:.2}, {max_p:.2}] MPa; speed [{min_v:.2}, {max_v:.2}] m/s)"
             ));
         }
     }
@@ -470,39 +595,27 @@ fn judge_item(
                 .into_iter()
                 .filter(|r| r.kind == "wear_factor")
                 .collect();
-            candidates.sort_by(|a, b| {
-                let apv = row_pv_mpa(a);
-                let bpv = row_pv_mpa(b);
-                let da = (apv - pv).abs();
-                let db = (bpv - pv).abs();
-                da.total_cmp(&db)
-                    .then_with(|| b.k.unwrap_or_default().total_cmp(&a.k.unwrap_or_default()))
-            });
-            let min = candidates
+            candidates.sort_by(|a, b| row_pv_mpa(a).total_cmp(&row_pv_mpa(b)));
+            let (selected, bracket) = if let Some(exact) = candidates
                 .iter()
-                .map(|r| row_pv_mpa(r))
-                .fold(f64::INFINITY, f64::min);
-            let max = candidates
-                .iter()
-                .map(|r| row_pv_mpa(r))
-                .fold(f64::NEG_INFINITY, f64::max);
-            if pv < min || pv > max {
-                add_record(record(
-                    id,
-                    Judged::Inconclusive,
-                    Some((pv, "MPa*m/s", max)),
-                    Some(row),
-                    declaration,
-                ));
-                return Ok((
-                    Judged::Inconclusive,
-                    format!(
-                        "INCONCLUSIVE wear {id}: PV {pv:.6} MPa*m/s outside tested window [{min:.6}, {max:.6}] MPa*m/s"
-                    ),
-                    records,
-                ));
-            }
-            let selected = candidates.first().ok_or("wear_factor rows are absent")?;
+                .find(|r| (row_pv_mpa(r) - pv).abs() <= 16.0 * f64::EPSILON * pv.abs().max(1.0))
+            {
+                (*exact, None)
+            } else {
+                let upper = candidates
+                    .iter()
+                    .position(|r| row_pv_mpa(r) > pv)
+                    .ok_or("bracketing wear row missing")?;
+                let lower_row = candidates[upper - 1];
+                let upper_row = candidates[upper];
+                let selected = if lower_row.k.unwrap_or_default() >= upper_row.k.unwrap_or_default()
+                {
+                    lower_row
+                } else {
+                    upper_row
+                };
+                (selected, Some((lower_row, upper_row)))
+            };
             let k = selected.k.ok_or("wear_factor row lacks K")? * 1e-8;
             // K [mm^3/(N*m)] * load [N] * speed [m/s] * life [s] / area [mm^2] = depth [mm].
             let life = life.ok_or("wear_factor row requires life_h")?;
@@ -516,19 +629,62 @@ fn judge_item(
             } else {
                 Judged::Pass
             };
-            add_record(record(
+            if verdict != Judged::Fail
+                && let Some(condition) = wear_condition_mismatch
+            {
+                add_record(record(
+                    id,
+                    Judged::Inconclusive,
+                    None,
+                    Some(selected),
+                    declaration,
+                ));
+                return Ok((
+                    Judged::Inconclusive,
+                    format!("INCONCLUSIVE wear {id}: {condition}"),
+                    records,
+                ));
+            }
+            let mut depth_record = record(
                 id,
                 verdict,
                 Some((depth, "mm", max_wear)),
                 Some(selected),
                 declaration,
-            ));
+            );
+            if let Some((lower, upper)) = bracket {
+                depth_record.assumptions.push(format!(
+                    "Conservative bracket: row {} at PV {} {} K={}, and row {} at PV {} {} K={}; used the higher K row {}",
+                    lower.id,
+                    lower.pv.unwrap_or_default(),
+                    lower.pv_unit.as_deref().unwrap_or(""),
+                    lower.k.unwrap_or_default(),
+                    upper.id,
+                    upper.pv.unwrap_or_default(),
+                    upper.pv_unit.as_deref().unwrap_or(""),
+                    upper.k.unwrap_or_default(),
+                    selected.id
+                ));
+            } else {
+                depth_record.assumptions.push(format!(
+                    "Exact PV row: {} ({} {})",
+                    selected.id,
+                    selected.pv.unwrap_or_default(),
+                    selected.pv_unit.as_deref().unwrap_or("")
+                ));
+            }
+            add_record(depth_record);
             Ok((
                 verdict,
                 format!(
-                    "{} wear {id}: Archard depth {depth:.9} mm at_most {} mm using row {} K={} {} ({})",
+                    "{} wear {id}: Archard depth {depth:.9} mm at_most {} mm using {} row {} K={} {} ({})",
                     verdict.as_str(),
                     max_wear,
+                    if bracket.is_some() {
+                        "conservative bracket"
+                    } else {
+                        "exact PV"
+                    },
                     selected.id,
                     selected.k.unwrap_or_default(),
                     selected.k_unit.as_deref().unwrap_or(""),
@@ -651,7 +807,7 @@ mod tests {
 
     fn base(material: &str, counterface: &str, load: f64, speed: f64) -> Value {
         json!({"id":"case", "material":material,"counterface":counterface,"lubrication":"dry",
-            "load_N":load,"projected_area_mm2":100.0,"speed_m_s":speed,"ambient_C":20.0,
+            "motion":"rotating","process":"moulded","load_N":load,"projected_area_mm2":100.0,"speed_m_s":speed,"ambient_C":20.0,
             "life_h":1.0,"max_wear_mm":1.0})
     }
 
@@ -669,6 +825,11 @@ mod tests {
         assert!(line.contains("0.5"));
         assert!(line.contains("https://www.igus.eu/info/plain-bearings-iglidur-gv0-material-data"));
         assert_eq!(records[0]["measured"]["value"], 0.6);
+        assert!(
+            records[0]["assumptions"]
+                .to_string()
+                .contains("1 mm wall in a steel housing, dry, +20 C")
+        );
         let mut no_budget = base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 50.0, 0.5);
         no_budget.as_object_mut().unwrap().remove("life_h");
         no_budget.as_object_mut().unwrap().remove("max_wear_mm");
@@ -691,9 +852,9 @@ mod tests {
     }
 
     #[test]
-    fn rtp_depth_uses_nearest_row_and_hand_calculated_units() {
+    fn rtp_depth_uses_conservative_bracket_and_hand_calculated_units() {
         let rows = materials().unwrap().row;
-        // PV = 0.49 MPa * 0.25 m/s = 0.1225 MPa*m/s, tie selects K=205.
+        // PV = 0.49 MPa * 0.25 m/s = 0.1225 MPa*m/s; the bracket's higher K is 205.
         let item = base("rtp_800_pom_1018_steel_pv175", "1018 C steel", 49.0, 0.25);
         let (v, line, records) = judge_item(&item, &rows, Path::new("wear.json")).unwrap();
         assert_eq!(v, Judged::Pass, "{line}");
@@ -706,11 +867,36 @@ mod tests {
                 .unwrap()
                 .contains("rtpcompany.com")
         );
+        let assumptions = records[0]["assumptions"].to_string();
+        assert!(
+            assumptions.contains("Conservative bracket"),
+            "{assumptions}"
+        );
+        assert!(
+            assumptions.contains("rtp_800_pom_1018_steel_pv70")
+                && assumptions.contains("rtp_800_pom_1018_steel_pv175"),
+            "{assumptions}"
+        );
+        assert!(assumptions.contains("K=187"), "{assumptions}");
+        assert!(assumptions.contains("K=205"), "{assumptions}");
 
-        // Exactly midway between 70 and 175 kPa*m/s; the specified tie rule selects higher K=205.
+        // This declaration gives 0.1225 MPa*m/s, between the 0.07 and 0.175 rows.
         let tie = base("rtp_800_pom_1018_steel_pv70", "1018 C steel", 49.0, 0.25);
         let (_, tie_line, _) = judge_item(&tie, &rows, Path::new("wear.json")).unwrap();
         assert!(tie_line.contains("K=205"), "{tie_line}");
+
+        let mut exact = base("rtp_800_pom_1018_steel_pv175", "1018 C steel", 50.0, 0.35);
+        exact["max_wear_mm"] = json!(1.5);
+        let (exact_verdict, exact_line, exact_records) =
+            judge_item(&exact, &rows, Path::new("wear.json")).unwrap();
+        assert_eq!(exact_verdict, Judged::Pass, "{exact_line}");
+        assert!(exact_line.contains("exact PV"), "{exact_line}");
+        assert!(
+            exact_records[0]["assumptions"]
+                .to_string()
+                .contains("Exact PV row"),
+            "{exact_records:#?}"
+        );
 
         let mut depth_fail = item;
         depth_fail["max_wear_mm"] = json!(0.00001);
@@ -723,10 +909,106 @@ mod tests {
     }
 
     #[test]
+    fn missing_process_does_not_hide_a_known_fail() {
+        let rows = materials().unwrap().row;
+        let mut item = base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 60.0, 1.0);
+        item.as_object_mut().unwrap().remove("process");
+        let (verdict, _, records) = judge_item(&item, &rows, Path::new("wear.json")).unwrap();
+        assert_eq!(verdict, Judged::Fail);
+        assert_eq!(records[0]["verdict"], "FAIL");
+    }
+
+    #[test]
+    fn motion_selects_the_matching_igus_speed_limit() {
+        let rows = materials().unwrap().row;
+        let mut item = base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 1.0, 0.8);
+        item.as_object_mut().unwrap().remove("life_h");
+        item.as_object_mut().unwrap().remove("max_wear_mm");
+        item["motion"] = json!("rotating");
+        assert_eq!(
+            judge_item(&item, &rows, Path::new("wear.json")).unwrap().0,
+            Judged::Pass
+        );
+        item["motion"] = json!("oscillating");
+        assert_eq!(
+            judge_item(&item, &rows, Path::new("wear.json")).unwrap().0,
+            Judged::Fail
+        );
+        item["motion"] = json!("linear");
+        assert_eq!(
+            judge_item(&item, &rows, Path::new("wear.json")).unwrap().0,
+            Judged::Pass
+        );
+    }
+
+    #[test]
+    fn unknown_item_field_is_a_usage_error_naming_the_field() {
+        let mut item = base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 1.0, 0.5);
+        item["load_kN"] = json!(1.0);
+        let (dir, _) = declaration(item);
+        let out = run(&dir, Path::new("wear.json"));
+        assert!(matches!(out.verdict, Verdict::Usage(_)));
+        assert!(
+            out.stderr_lines[0].contains("load_kN"),
+            "{:?}",
+            out.stderr_lines
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn motion_is_required() {
+        let rows = materials().unwrap().row;
+        let mut item = base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 1.0, 0.5);
+        item.as_object_mut().unwrap().remove("motion");
+        assert!(judge_item(&item, &rows, Path::new("wear.json")).is_err());
+    }
+
+    #[test]
+    fn inconclusive_wear_record_has_test_conditions_and_no_false_pv_limit() {
+        let rows = materials().unwrap().row;
+        let item = base("rtp_800_pom_1018_steel_pv70", "1018 C steel", 1.0, 1.0);
+        let (verdict, line, records) = judge_item(&item, &rows, Path::new("wear.json")).unwrap();
+        assert_eq!(verdict, Judged::Inconclusive, "{line}");
+        assert!(
+            line.contains("tested window [0.07, 0.35] MPa*m/s"),
+            "{line}"
+        );
+        assert!(records[0]["measured"].is_null(), "{records:#?}");
+        let assumptions = records[0]["assumptions"].to_string();
+        assert!(
+            assumptions.contains("ASTM D3702 thrust washer"),
+            "{assumptions}"
+        );
+        assert!(
+            assumptions.contains("for material comparison"),
+            "{assumptions}"
+        );
+    }
+
+    #[test]
     fn fdm_unknown_counterface_and_out_of_window_are_inconclusive() {
         let rows = materials().unwrap().row;
+        let mut fdm = base("rtp_800_pom_1018_steel_pv70", "1018 C steel", 50.0, 0.5);
+        fdm["process"] = json!("fdm");
+        let mut sla = fdm.clone();
+        sla["process"] = json!("sla");
+        let mut missing_process = fdm.clone();
+        missing_process.as_object_mut().unwrap().remove("process");
+        let mut machined = fdm.clone();
+        machined["process"] = json!("machined");
+        let mut pla_without_process = fdm.clone();
+        pla_without_process["material"] = json!("PLA");
+        pla_without_process
+            .as_object_mut()
+            .unwrap()
+            .remove("process");
         for item in [
-            base("FDM PLA", "steel", 1.0, 0.5),
+            fdm,
+            sla,
+            missing_process,
+            machined,
+            pla_without_process,
             base("rtp_800_pom_1018_steel_pv70", "unknown", 1.0, 0.5),
             base("rtp_800_pom_1018_steel_pv70", "1018 C steel", 80.0, 0.5),
         ] {
