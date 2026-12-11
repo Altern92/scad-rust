@@ -1,0 +1,825 @@
+//! Acceptance tests for v2.0 item 14 (docs/roadmap-v2.md): `scad-check variants` runs the cheap
+//! validate gates first and runs no expensive gate for a variant a cheap gate rejected.
+//!
+//! "Given a variant rejected by a cheap check, then no expensive check runs for it, and the log
+//! shows why."
+//!
+//! Cost classes (task text): cheap = render, dimensions, collisions, connectivity, topology,
+//! features; expensive = fea, assembly_sequence, wear, mechanics, metal.
+//!
+//! The fixture `tests/fixtures/variant_cascade/` is a copy of `examples/minimal_fit/` (see its
+//! README): `peg_shift = 1` makes the declared peg/hole contact overlap (collisions FAIL),
+//! `oval = 1.1` with an `EXPECTED_HOLE` makes `features` INCONCLUSIVE, and `wear.json` makes the
+//! expensive `wear` gate run. "An expensive check ran" is proved from the variant's records (the
+//! checkers' own records `check-wear` / `assembly-insertion`), never from timing.
+//!
+//! Tests that render need OpenSCAD (`OPENSCAD` or `openscad` on PATH); without it they print SKIP
+//! and return, unless `SCAD_TEST_REQUIRE_TOOLS=1`.
+//!
+//! Exit codes: 0 PASS, 2 not checked, 3 FAIL, 4 usage, 5 inconclusive.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+/// Expensive gates the fixture actually runs: `assembly_sequence` (two positioned parts) and
+/// `wear` (wear.json is present).
+const EXPENSIVE_THAT_RUN: [&str; 2] = ["assembly_sequence", "wear"];
+/// Records written by the expensive checkers themselves (not the validate line records).
+const EXPENSIVE_CHECKER_RECORDS: [&str; 2] = ["check-wear", "assembly-insertion"];
+const SKIP_PHRASE: &str = "skipped expensive checks: ";
+
+fn fixture_source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/variant_cascade")
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn openscad() -> Option<std::ffi::OsString> {
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    let banner = Command::new(&openscad)
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| {
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .contains("OpenSCAD")
+        });
+    if banner {
+        return Some(openscad);
+    }
+    if env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() == Ok("1") {
+        panic!("SCAD_TEST_REQUIRE_TOOLS=1 but the OpenSCAD version banner was not found");
+    }
+    eprintln!("SKIP variant cascade test: OpenSCAD version banner unavailable");
+    None
+}
+
+struct Fixture {
+    root: PathBuf,
+    project: PathBuf,
+    openscad: std::ffi::OsString,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+struct Run {
+    output: Output,
+    report: Value,
+}
+
+impl Run {
+    fn stdout(&self) -> String {
+        String::from_utf8_lossy(&self.output.stdout).into_owned()
+    }
+
+    fn context(&self) -> String {
+        format!(
+            "exit={:?}\nstdout:\n{}\nstderr:\n{}\nreport:\n{}",
+            self.output.status.code(),
+            self.stdout(),
+            String::from_utf8_lossy(&self.output.stderr),
+            serde_json::to_string_pretty(&self.report).unwrap_or_default()
+        )
+    }
+
+    /// The variant whose override `name` equals `value`.
+    fn variant(&self, name: &str, value: &Value) -> &Value {
+        self.report["variants"]
+            .as_array()
+            .unwrap_or_else(|| panic!("report has no variants array\n{}", self.context()))
+            .iter()
+            .find(|variant| variant["overrides"][name] == *value)
+            .unwrap_or_else(|| panic!("no variant with {name}={value}\n{}", self.context()))
+    }
+}
+
+impl Fixture {
+    fn new() -> Option<Self> {
+        let openscad = openscad()?;
+        let root = env::temp_dir().join(format!(
+            "scad-variant-cascade-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        let project = root.join("project");
+        copy_dir(&fixture_source(), &project);
+        Some(Self {
+            root,
+            project,
+            openscad,
+        })
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_scad-check"));
+        command
+            .current_dir(&self.project)
+            .env("OPENSCAD", &self.openscad)
+            .env("SCAD_RECEIPT_KEY", self.root.join("receipt.key"))
+            .env("SCAD_MODELER_LOG_DIR", self.root.join("log"))
+            .env("SCAD_PYTHON", self.root.join("missing-python"))
+            .env("SCAD_NO_CACHE", "1")
+            .env_remove("BUILD_DIR")
+            .env_remove("SCAD_GEOMETRY_STATS")
+            .env_remove("BACKEND");
+        command
+    }
+
+    /// `scad-check variants --project <p> --grid <grid> --out <report> [extra...]`.
+    fn variants(&self, params: Value, extra: &[&str]) -> Run {
+        let count = params
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|values| values.as_array().unwrap().len())
+            .product::<usize>();
+        let grid = self.root.join("grid.json");
+        fs::write(
+            &grid,
+            json!({"params": params, "max_variants": count}).to_string(),
+        )
+        .unwrap();
+        let report = self.root.join("report.json");
+        let _ = fs::remove_file(&report);
+        let output = self
+            .command()
+            .args(["variants", "--project"])
+            .arg(&self.project)
+            .arg("--grid")
+            .arg(grid)
+            .arg("--out")
+            .arg(&report)
+            .args(extra)
+            .output()
+            .unwrap();
+        let report = fs::read(report)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null);
+        Run { output, report }
+    }
+
+    /// Every file the run wrote under SCAD_MODELER_LOG_DIR, concatenated.
+    fn log_text(&self) -> String {
+        fn walk(dir: &Path, text: &mut String) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, text);
+                } else if let Ok(content) = fs::read(&path) {
+                    text.push_str(&String::from_utf8_lossy(&content));
+                    text.push('\n');
+                }
+            }
+        }
+        let mut text = String::new();
+        walk(&self.root.join("log"), &mut text);
+        text
+    }
+}
+
+fn records(variant: &Value) -> Vec<Value> {
+    variant["records"].as_array().cloned().unwrap_or_default()
+}
+
+/// The validate line record of `check` (`id == "validate <check>"`).
+fn line_record<'a>(records: &'a [Value], check: &str) -> Option<&'a Value> {
+    let id = format!("validate {check}");
+    records.iter().find(|record| record["id"] == id.as_str())
+}
+
+fn line_verdict(records: &[Value], check: &str) -> Option<String> {
+    line_record(records, check).and_then(|record| record["verdict"].as_str().map(str::to_owned))
+}
+
+fn has_record_with_check(records: &[Value], check: &str) -> bool {
+    records.iter().any(|record| record["check"] == check)
+}
+
+fn skipped(records: &[Value]) -> Vec<String> {
+    records
+        .iter()
+        .filter(|record| record["verdict"] == "SKIPPED")
+        .map(|record| record["check"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// (id, check, verdict) of every record, for comparing a cascade run with a --no-cascade run.
+fn record_set(records: &[Value]) -> BTreeSet<(String, String, String)> {
+    records
+        .iter()
+        .map(|record| {
+            (
+                record["id"].as_str().unwrap_or_default().to_owned(),
+                record["check"].as_str().unwrap_or_default().to_owned(),
+                record["verdict"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The `<list>` of "skipped expensive checks: <list>; rejected by ..." in `text`.
+fn skip_list(text: &str) -> Option<&str> {
+    let start = text.find(SKIP_PHRASE)? + SKIP_PHRASE.len();
+    let rest = &text[start..];
+    let end = rest.find("; rejected by ")?;
+    Some(&rest[..end])
+}
+
+fn assert_expensive_checks_ran(run: &Run, variant: &Value) {
+    let records = records(variant);
+    assert!(
+        skipped(&records).is_empty(),
+        "no check may be SKIPPED: {:?}\n{}",
+        skipped(&records),
+        run.context()
+    );
+    for check in EXPENSIVE_THAT_RUN {
+        let verdict = line_verdict(&records, check);
+        assert!(
+            verdict.as_deref().is_some_and(|v| v != "SKIPPED"),
+            "{check} must have run (line record verdict {verdict:?})\n{}",
+            run.context()
+        );
+    }
+    assert!(
+        has_record_with_check(&records, "check-wear"),
+        "the wear checker's own records must be present\n{}",
+        run.context()
+    );
+    assert!(
+        !variant.to_string().contains(SKIP_PHRASE),
+        "a variant that ran everything must not say it skipped checks\n{}",
+        run.context()
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// (a) A colliding variant in a grid: its expensive checks never run, they are SKIPPED, and the
+//     record and the log say why.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn colliding_variant_runs_no_expensive_check_and_the_record_and_log_say_why() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    let run = fixture.variants(json!({"peg_shift": [0, 1]}), &[]);
+    let colliding = run.variant("peg_shift", &json!(1));
+    let records = records(colliding);
+
+    // Precondition: the defect is a cheap collisions FAIL.
+    assert_eq!(
+        line_verdict(&records, "collisions").as_deref(),
+        Some("FAIL"),
+        "fixture precondition: peg_shift=1 must make collisions FAIL\n{}",
+        run.context()
+    );
+    assert_eq!(colliding["bucket"], "REJECTED", "{}", run.context());
+
+    // No expensive checker ran: none of their own records exist.
+    for check in EXPENSIVE_CHECKER_RECORDS {
+        assert!(
+            !has_record_with_check(&records, check),
+            "{check} records prove the expensive checker ran for a rejected variant\n{}",
+            run.context()
+        );
+    }
+    // The skipped gates are reported as SKIPPED: not PASS, not omitted, not the old SKIP label.
+    for check in EXPENSIVE_THAT_RUN {
+        assert_eq!(
+            line_verdict(&records, check).as_deref(),
+            Some("SKIPPED"),
+            "{check} must be reported as SKIPPED\n{}",
+            run.context()
+        );
+    }
+    for check in ["fea", "assembly_sequence", "wear", "mechanics", "metal"] {
+        assert_ne!(
+            line_verdict(&records, check).as_deref(),
+            Some("PASS"),
+            "a skipped expensive check {check} must never read PASS\n{}",
+            run.context()
+        );
+    }
+
+    // The per-variant record says which checks were skipped and why.
+    let text = colliding.to_string();
+    let list = skip_list(&text).unwrap_or_else(|| {
+        panic!(
+            "variant record lacks \"skipped expensive checks: <list>; rejected by <check>: <reason>\"\n{}",
+            run.context()
+        )
+    });
+    for check in EXPENSIVE_THAT_RUN {
+        assert!(list.contains(check), "list {list:?} must name {check}");
+    }
+    assert!(
+        text.contains("; rejected by collisions: "),
+        "the record must name collisions as the rejecting check\n{}",
+        run.context()
+    );
+
+    // The log line says the same.
+    let log = format!("{}\n{}", run.stdout(), fixture.log_text());
+    let logged = skip_list(&log).unwrap_or_else(|| {
+        panic!(
+            "no log line \"skipped expensive checks: ...; rejected by collisions: ...\" in stdout or the validation log\n{}\nlog:\n{log}",
+            run.context()
+        )
+    });
+    for check in EXPENSIVE_THAT_RUN {
+        assert!(
+            logged.contains(check),
+            "logged list {logged:?} must name {check}"
+        );
+    }
+    assert!(log.contains("; rejected by collisions: "), "log:\n{log}");
+
+    // Negative case in the same grid: the clean variant ran every expensive check.
+    let clean = run.variant("peg_shift", &json!(0));
+    assert_expensive_checks_ran(&run, clean);
+}
+
+// ---------------------------------------------------------------------------------------------
+// (b) A passing variant still runs every check: the cascade changes nothing for it.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn passing_variant_runs_every_check_exactly_as_with_no_cascade() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    let cascade = fixture.variants(json!({"peg_shift": [0]}), &[]);
+    let audit = fixture.variants(json!({"peg_shift": [0]}), &["--no-cascade"]);
+    assert_eq!(audit.output.status.code(), Some(0), "{}", audit.context());
+    assert_eq!(
+        cascade.output.status.code(),
+        Some(0),
+        "{}",
+        cascade.context()
+    );
+
+    let with = cascade.variant("peg_shift", &json!(0));
+    let without = audit.variant("peg_shift", &json!(0));
+    // Clean baseline: the unseeded fixture passes.
+    assert_eq!(with["bucket"], "PASS", "{}", cascade.context());
+    assert_eq!(without["bucket"], "PASS", "{}", audit.context());
+    assert_expensive_checks_ran(&cascade, with);
+    assert_eq!(
+        record_set(&records(with)),
+        record_set(&records(without)),
+        "a passing variant must produce the same records with and without the cascade"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// (c) A cheap INCONCLUSIVE does not reject: the expensive checks still run, and the variant is
+//     not PASS.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn cheap_inconclusive_still_runs_the_expensive_checks_and_is_never_pass() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    // Declare the hole so `features` measures it; an oval section can only be INCONCLUSIVE.
+    let hole = fixture.project.join("parts/hole.scad");
+    let source = fs::read_to_string(&hole).unwrap();
+    fs::write(
+        hole,
+        format!("// EXPECTED_HOLE: [0, 0, 5, Z, 10.5]\n{source}"),
+    )
+    .unwrap();
+
+    let cascade = fixture.variants(json!({"oval": [1.1]}), &[]);
+    let variant = cascade.variant("oval", &json!(1.1));
+    let records = records(variant);
+
+    // Precondition: a cheap gate is INCONCLUSIVE and none is FAIL.
+    assert_eq!(
+        line_verdict(&records, "features").as_deref(),
+        Some("INCONCLUSIVE"),
+        "fixture precondition: oval=1.1 must make features INCONCLUSIVE\n{}",
+        cascade.context()
+    );
+    for check in [
+        "render",
+        "dimensions",
+        "collisions",
+        "connectivity",
+        "topology",
+        "features",
+    ] {
+        assert_ne!(
+            line_verdict(&records, check).as_deref(),
+            Some("FAIL"),
+            "fixture precondition: cheap check {check} must not FAIL\n{}",
+            cascade.context()
+        );
+    }
+
+    assert_expensive_checks_ran(&cascade, variant);
+    assert!(
+        !variant.to_string().contains("rejected by "),
+        "an INCONCLUSIVE cheap check must not reject the variant\n{}",
+        cascade.context()
+    );
+    assert_ne!(
+        variant["bucket"],
+        "PASS",
+        "a variant with an INCONCLUSIVE check is never PASS\n{}",
+        cascade.context()
+    );
+
+    let audit = fixture.variants(json!({"oval": [1.1]}), &["--no-cascade"]);
+    assert_eq!(
+        record_set(&records),
+        record_set(&self::records(audit.variant("oval", &json!(1.1)))),
+        "a cheap INCONCLUSIVE must run the same checks as --no-cascade\n{}",
+        audit.context()
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// (e) --no-cascade runs everything, even for a variant a cheap check rejects.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn no_cascade_runs_every_expensive_check_for_a_rejected_variant() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    let run = fixture.variants(json!({"peg_shift": [1]}), &["--no-cascade"]);
+    assert_ne!(
+        run.output.status.code(),
+        Some(4),
+        "--no-cascade must be accepted\n{}",
+        run.context()
+    );
+    let variant = run.variant("peg_shift", &json!(1));
+    let records = records(variant);
+    assert_eq!(
+        line_verdict(&records, "collisions").as_deref(),
+        Some("FAIL"),
+        "fixture precondition\n{}",
+        run.context()
+    );
+    assert_eq!(variant["bucket"], "REJECTED", "{}", run.context());
+    assert_expensive_checks_ran(&run, variant);
+    assert_eq!(
+        line_verdict(&records, "wear").as_deref(),
+        Some("PASS"),
+        "{}",
+        run.context()
+    );
+    let log = format!("{}\n{}", run.stdout(), fixture.log_text());
+    assert!(
+        !log.contains(SKIP_PHRASE),
+        "--no-cascade must not log skipped checks\n{log}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The cascade is off by default for plain `validate`.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn plain_validate_runs_expensive_checks_after_a_collision() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    let params = fixture.project.join("params.scad");
+    let text = fs::read_to_string(&params)
+        .unwrap()
+        .replace("peg_shift = 0;", "peg_shift = 1;");
+    assert!(text.contains("peg_shift = 1;"));
+    fs::write(params, text).unwrap();
+    let output = fixture
+        .command()
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("CHECK_RESULT collisions=FAIL"),
+        "fixture precondition:\n{stdout}"
+    );
+    assert!(stdout.contains("CHECK_RESULT wear=PASS"), "{stdout}");
+    assert!(!stdout.contains("=SKIPPED"), "{stdout}");
+    assert!(!stdout.contains(SKIP_PHRASE), "{stdout}");
+    // validate keeps its own exit map (fail: 1, cli-surface.json), unlike the generic 3.
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// (d) A SKIPPED expensive check makes a requirement on it UNVERIFIED in coverage, never PASS,
+//     and the release gate never treats it as passed. Uses a stub OpenSCAD and a signed receipt.
+// ---------------------------------------------------------------------------------------------
+
+#[cfg(unix)]
+mod coverage {
+    use super::*;
+
+    const WEAR_REQ: &str =
+        r#"{"id":"REQ-W","require":"bearing wear within limits","select":{"check":"wear"}}"#;
+
+    struct Project {
+        root: PathBuf,
+        dir: PathBuf,
+    }
+
+    impl Drop for Project {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    impl Project {
+        fn new() -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let root = env::temp_dir().join(format!(
+                "scad-cascade-coverage-{}-{}",
+                std::process::id(),
+                scad_core::unique_suffix()
+            ));
+            let dir = root.join("project");
+            fs::create_dir_all(dir.join("parts")).unwrap();
+            fs::write(dir.join("parts/board.scad"), "cube(1);\n").unwrap();
+            fs::write(dir.join("parts/lid.scad"), "cube(1);\n").unwrap();
+            fs::copy(fixture_source().join("wear.json"), dir.join("wear.json")).unwrap();
+            let corners = [
+                (0, 0, 0),
+                (1, 0, 0),
+                (1, 1, 0),
+                (0, 1, 0),
+                (0, 0, 1),
+                (1, 0, 1),
+                (1, 1, 1),
+                (0, 1, 1),
+            ];
+            let faces = [
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ];
+            let mut stl = String::from("solid cube\n");
+            for face in faces {
+                stl.push_str("facet normal 0 0 1\nouter loop\n");
+                for index in face {
+                    let (x, y, z) = corners[index];
+                    stl.push_str(&format!("vertex {x} {y} {z}\n"));
+                }
+                stl.push_str("endloop\nendfacet\n");
+            }
+            stl.push_str("endsolid cube\n");
+            fs::write(root.join("mesh.stl"), stl).unwrap();
+            let fake = root.join("openscad-stub");
+            fs::write(&fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version cascade-test'; exit 0; fi\nout=\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=$2; shift 2; else shift; fi; done\ncp \"$FAKE_MESH\" \"$out\"\n").unwrap();
+            let mut permissions = fs::metadata(&fake).unwrap().permissions();
+            permissions.set_mode(0o700);
+            fs::set_permissions(&fake, permissions).unwrap();
+            Self { root, dir }
+        }
+
+        fn run(&self, args: &[&str]) -> Output {
+            Command::new(env!("CARGO_BIN_EXE_scad-check"))
+                .current_dir(&self.dir)
+                .env("SCAD_RECEIPT_KEY", self.root.join("receipt.key"))
+                .env("SCAD_MODELER_LOG_DIR", self.root.join("log"))
+                .env("SCAD_PYTHON", self.root.join("missing-python"))
+                .env("OPENSCAD", self.root.join("openscad-stub"))
+                .env("FAKE_MESH", self.root.join("mesh.stl"))
+                .env("SCAD_NO_CACHE", "1")
+                .env_remove("BUILD_DIR")
+                .env_remove("SCAD_GEOMETRY_STATS")
+                .env_remove("BACKEND")
+                .args(args)
+                .output()
+                .unwrap()
+        }
+
+        fn receipt_path(&self) -> PathBuf {
+            self.dir.join("build/.validation_state.json")
+        }
+
+        fn spec(&self) -> String {
+            let path = self.root.join("tests.json");
+            fs::write(
+                &path,
+                format!(
+                    r#"{{"schema":1,"requirements":[{WEAR_REQ}],"profiles":{{"print":{{"requirements":"all"}}}}}}"#
+                ),
+            )
+            .unwrap();
+            path.to_string_lossy().into_owned()
+        }
+
+        /// Edit the receipt and re-sign it with the test key.
+        fn resign(&self, edit: impl FnOnce(&mut Value)) {
+            let path = self.receipt_path();
+            let mut receipt: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            receipt.as_object_mut().unwrap().remove("hmac");
+            edit(&mut receipt);
+            fs::write(&path, receipt.to_string()).unwrap();
+            let out = self.run(&["receipt-sign", "sign", path.to_str().unwrap()]);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        /// Make the receipt look like a cascade run that skipped `wear`: its line record and
+        /// check status read SKIPPED and the wear checker's own records are absent.
+        fn skip_wear(receipt: &mut Value) {
+            receipt["checks"]["wear"]["status"] = "SKIPPED".into();
+            let records = receipt["records"].as_array_mut().unwrap();
+            records.retain(|record| record["check"] != "check-wear");
+            let line = records
+                .iter_mut()
+                .find(|record| record["id"] == "validate wear")
+                .expect("receipt has a validate wear record");
+            line["verdict"] = "SKIPPED".into();
+        }
+    }
+
+    fn stdout(out: &Output) -> String {
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn says_complete(out: &Output) -> bool {
+        stdout(out)
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|word| word == "COMPLETE")
+    }
+
+    #[test]
+    fn skipped_expensive_check_makes_its_requirement_unverified_never_pass() {
+        let p = Project::new();
+        let validation = p.run(&["validate", "--all"]);
+        assert!(p.receipt_path().is_file(), "{}", stdout(&validation));
+        let spec = p.spec();
+
+        // Negative case: with wear actually run and passing, the requirement is PASS.
+        let baseline = p.run(&["coverage", &spec]);
+        assert_eq!(
+            baseline.status.code(),
+            Some(0),
+            "baseline: wear ran and passed\n{}",
+            stdout(&baseline)
+        );
+        assert!(
+            stdout(&baseline).contains("REQUIREMENT REQ-W PASS"),
+            "{}",
+            stdout(&baseline)
+        );
+
+        // SKIPPED: UNVERIFIED (exit 2), not PASS and not INCONCLUSIVE.
+        p.resign(Project::skip_wear);
+        let out = p.run(&["coverage", &spec]);
+        assert!(
+            stdout(&out).contains("REQUIREMENT REQ-W UNVERIFIED"),
+            "{}",
+            stdout(&out)
+        );
+        assert!(!stdout(&out).contains("REQUIREMENT REQ-W PASS"));
+        assert!(!stdout(&out).contains("REQUIREMENT REQ-W INCONCLUSIVE"));
+        assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
+        assert!(!says_complete(&out), "{}", stdout(&out));
+
+        // The release gate never treats a skipped check as passed.
+        let gate = p.run(&["release-gate", &spec, "--profile", "print"]);
+        assert_ne!(gate.status.code(), Some(0), "{}", stdout(&gate));
+        assert!(!says_complete(&gate), "{}", stdout(&gate));
+    }
+
+    #[test]
+    fn fail_keeps_precedence_over_a_skipped_check() {
+        let p = Project::new();
+        let validation = p.run(&["validate", "--all"]);
+        assert!(p.receipt_path().is_file(), "{}", stdout(&validation));
+        let spec = p.spec();
+        p.resign(|receipt| {
+            Project::skip_wear(receipt);
+            receipt["records"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"wear b","check":"check-wear","verdict":"FAIL",
+                    "evidence_class":"MEASURED"}));
+        });
+        let out = p.run(&["coverage", &spec]);
+        assert_eq!(out.status.code(), Some(3), "{}", stdout(&out));
+        assert!(
+            stdout(&out).contains("REQUIREMENT REQ-W FAIL"),
+            "{}",
+            stdout(&out)
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Contract files: the schema's record verdict, the CLI surface and the references.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn result_schema_record_verdict_has_skipped_and_other_verdict_enums_do_not() {
+    let schema: Value =
+        serde_json::from_str(include_str!("../../../../schema/result.schema.json")).unwrap();
+    let values = |enumeration: &Value| -> Vec<String> {
+        enumeration
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    };
+    let record = values(&schema["$defs"]["record"]["properties"]["verdict"]["enum"]);
+    assert!(
+        record.contains(&"SKIPPED".to_owned()),
+        "record verdict enum: {record:?}"
+    );
+    assert!(
+        record.contains(&"NOT_APPLICABLE".to_owned()),
+        "SKIPPED is added next to NOT_APPLICABLE, not instead of it: {record:?}"
+    );
+    let requirement = values(&schema["$defs"]["requirement"]["properties"]["verdict"]["enum"]);
+    assert!(
+        !requirement.contains(&"SKIPPED".to_owned()),
+        "{requirement:?}"
+    );
+    let top = values(&schema["properties"]["verdict"]["enum"]);
+    assert!(!top.contains(&"SKIPPED".to_owned()), "{top:?}");
+}
+
+#[test]
+fn cli_surface_lists_no_cascade_for_variants() {
+    let surface: Value =
+        serde_json::from_str(include_str!("../../../../schema/cli-surface.json")).unwrap();
+    let flags = &surface["commands"]["variants"]["flags"];
+    assert!(
+        flags.get("no-cascade").is_some(),
+        "commands.variants.flags must list no-cascade: {flags}"
+    );
+    let help = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["variants", "--help"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&help.stdout).contains("--no-cascade"),
+        "{}",
+        String::from_utf8_lossy(&help.stdout)
+    );
+}
+
+#[test]
+fn references_document_the_cost_classes_and_no_cascade() {
+    let references = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../references");
+    let text = fs::read_dir(&references)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "md"))
+        .map(|entry| fs::read_to_string(entry.path()).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.contains("--no-cascade"),
+        "a reference must document the cascade and --no-cascade"
+    );
+}

@@ -28,8 +28,9 @@ impl List {
     pub(crate) fn run(self) -> CliOutput {
         let Self { exit_map } = self;
         let mut stdout =
-            String::from("list\nversion\ndoctor\nmaterials\nselftest\nvalidate-schema\n");
+            String::from("list\nversion\ndoctor\nmaterials\nselftest\nvalidate-schema\nmodel\n");
         let commands = [
+            ("model", super::model::EXIT_MAP),
             ("validate", validate::EXIT_MAP),
             (
                 "variants",
@@ -157,6 +158,16 @@ impl List {
                 scad_core::ExitMap {
                     pass: 0,
                     fail: 4,
+                    degraded: None,
+                    usage: 4,
+                    extra: &[("inconclusive", 5)],
+                },
+            ),
+            (
+                "scan-deviation",
+                scad_core::ExitMap {
+                    pass: 0,
+                    fail: 3,
                     degraded: None,
                     usage: 4,
                     extra: &[("inconclusive", 5)],

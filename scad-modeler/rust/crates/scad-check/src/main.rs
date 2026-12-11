@@ -21,8 +21,8 @@ mod output;
 mod stop_gate;
 use cmd::{
     analysis, approvals, assembly, audit, compare, conformance, diff, geometry, list, materials,
-    meta, orient, plan, pmi, project, repair, requirements, scan, step, validate, validation_log,
-    variants, view, wear,
+    meta, model, orient, plan, pmi, project, repair, requirements, scan, step, validate,
+    validation_log, variants, view, wear,
 };
 use output::{CliOutput, emit_with_result};
 use std::ffi::OsString;
@@ -43,6 +43,8 @@ struct Cli {
 enum Command {
     /// Print the CLI version.
     Version,
+    /// List engineering model features and stable IDs.
+    Model(model::Model),
     /// List sourced material profiles and their stiffness validation status.
     Materials(materials::Materials),
     /// Report validation tools, libraries, and printer calibration status.
@@ -149,6 +151,8 @@ enum Command {
     ScanInfo(scan::ScanInfo),
     /// Register a measured point cloud to a nominal STL with point-to-plane ICP.
     ScanRegister(scan::ScanRegister),
+    /// Measure signed scan deviations from a nominal STL after optional registration.
+    ScanDeviation(scan::ScanDeviation),
     /// Convert a supported STEP solid to a binary STL for mesh-based validation.
     ImportStep(step::ImportStep),
     /// Export a closed STL or a dimensioned solid box as STEP.
@@ -202,6 +206,7 @@ enum Command {
 fn run(cli: Cli) -> CliOutput {
     match cli.command {
         Command::Version => meta::version(),
+        Command::Model(args) => args.run(),
         Command::Materials(args) => args.run(),
         Command::Doctor(args) => args.run(),
         Command::Selftest => meta::selftest(),
@@ -254,6 +259,7 @@ fn run(cli: Cli) -> CliOutput {
         Command::Pmi(args) => args.run(),
         Command::ScanInfo(args) => args.run(),
         Command::ScanRegister(args) => args.run(),
+        Command::ScanDeviation(args) => args.run(),
         Command::ImportStep(args) => args.run(),
         Command::ExportStep(args) => args.run(),
         Command::CheckPrintability(args) => args.run(),

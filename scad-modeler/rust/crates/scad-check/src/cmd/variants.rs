@@ -21,6 +21,8 @@ pub(crate) struct Variants {
     budget: Option<usize>,
     #[arg(long)]
     out: Option<PathBuf>,
+    #[arg(long)]
+    no_cascade: bool,
 }
 
 fn grid_values(value: &Value) -> Result<Vec<BTreeMap<String, Value>>, String> {
@@ -251,15 +253,20 @@ impl Variants {
                     format!("{name}={literal}")
                 })
                 .collect();
-            let outcome =
-                match validate::run_with_options(&project, None, &defines, Some(&relative)) {
-                    Ok(o) => o,
-                    Err(error) => {
-                        // This API's errors are setup/state errors; render and validation failures
-                        // are returned as an Outcome and handled by bucket() below.
-                        return usage(&error);
-                    }
-                };
+            let outcome = match validate::run_with_options(
+                &project,
+                None,
+                &defines,
+                Some(&relative),
+                !self.no_cascade,
+            ) {
+                Ok(o) => o,
+                Err(error) => {
+                    // This API's errors are setup/state errors; render and validation failures
+                    // are returned as an Outcome and handled by bucket() below.
+                    return usage(&error);
+                }
+            };
             if let scad_core::Verdict::Usage(message) = &outcome.verdict {
                 return usage(message);
             }
@@ -285,7 +292,12 @@ impl Variants {
                 .filter(|reason| !reason.is_empty())
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
-            let reason = if !record_reasons.is_empty() {
+            let cascade_log = outcome
+                .lines
+                .iter()
+                .find(|line| line.starts_with("VARIANT_REJECTED "))
+                .cloned();
+            let mut reason = if !record_reasons.is_empty() {
                 json!(record_reasons.join("; "))
             } else if !outcome.stderr_lines.is_empty() {
                 json!(outcome.stderr_lines.join("; "))
@@ -297,6 +309,10 @@ impl Variants {
                     .cloned()
                     .unwrap_or_else(|| json!(format!("{:?}", outcome.verdict)))
             };
+            if let Some(log) = cascade_log {
+                let prior = reason.as_str().unwrap_or("");
+                reason = json!(format!("{log}; {prior}"));
+            }
             variants.push(json!({"id":id,"overrides":overrides,"bucket":verdict_bucket,"reason":reason,"first_blocking_check":blocking,"measurement":measurement,"checks":outcome.json.as_ref().and_then(|v|v.get("checks")).cloned().unwrap_or(Value::Null),"records":records}));
         }
         let pass = variants.iter().filter(|v| v["bucket"] == "PASS").count();

@@ -28,6 +28,7 @@ use std::{
 
 static USER_VALIDATE_DEFINES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 static USER_BUILD_OVERRIDE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+static USER_VARIANT_CASCADE: OnceLock<Mutex<bool>> = OnceLock::new();
 fn user_validate_defines() -> Vec<String> {
     USER_VALIDATE_DEFINES
         .get_or_init(|| Mutex::new(Vec::new()))
@@ -54,9 +55,31 @@ const PART_CHECKS: [&str; 7] = [
     "silhouette",
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GateCost {
+    Cheap,
+    Expensive,
+}
+
+// Single source of truth for the variant cascade. Unlisted gates retain their normal ordering.
+const GATE_COST_CLASSES: &[(&str, GateCost)] = &[
+    ("render", GateCost::Cheap),
+    ("dimensions", GateCost::Cheap),
+    ("collisions", GateCost::Cheap),
+    ("connectivity", GateCost::Cheap),
+    ("topology", GateCost::Cheap),
+    ("features", GateCost::Cheap),
+    ("fea", GateCost::Expensive),
+    ("assembly_sequence", GateCost::Expensive),
+    ("wear", GateCost::Expensive),
+    ("mechanics", GateCost::Expensive),
+    ("metal", GateCost::Expensive),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Status {
     Skip,
+    Skipped,
     Pass,
     Advisory,
     Inconclusive,
@@ -67,6 +90,7 @@ impl Status {
     fn label(self) -> &'static str {
         match self {
             Self::Skip => "SKIP",
+            Self::Skipped => "SKIPPED",
             Self::Pass => "PASS",
             Self::Advisory => "ADVISORY",
             Self::Inconclusive => "INCONCLUSIVE",
@@ -83,7 +107,9 @@ struct Validation<'a> {
     backend: String,
     mode: String,
     output: Outcome,
-    coverage: [usize; 5],
+    coverage: [usize; 6],
+    cascade: bool,
+    rejected_by: Option<(String, String)>,
     checks: Map<String, Value>,
     declaration_errors: Vec<String>,
     meshes: MeshAssets,
@@ -308,6 +334,40 @@ impl Validation<'_> {
     fn check(&mut self, name: &str, outcome: Outcome, degraded: Status) {
         let status = self.absorb(outcome, degraded);
         self.announce(name, status, "");
+    }
+
+    fn reject_expensive(&mut self, check: &str, reason: &str) {
+        self.rejected_by = Some((check.to_owned(), reason.to_owned()));
+        let applicable = GATE_COST_CLASSES
+            .iter()
+            .filter(|(_, cost)| *cost == GateCost::Expensive)
+            .map(|(name, _)| *name)
+            .filter(|name| match *name {
+                "fea" => self.project.join("fea.json").is_file(),
+                "wear" => self.project.join("wear.json").is_file(),
+                "metal" => self.project.join("metal_loads.json").is_file(),
+                "mechanics" => fs::read(self.project.join("joints.json"))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                    .is_some_and(|v| !v["motion"].is_null() && v["motion"] != false),
+                "assembly_sequence" => self.project.join("assembly.scad").is_file(),
+                _ => false,
+            })
+            .collect::<Vec<_>>();
+        self.skip_expensive(&applicable);
+        self.output.lines.push(format!(
+            "VARIANT_REJECTED skipped expensive checks: {}; rejected by {check}: {reason}",
+            applicable.join(", ")
+        ));
+    }
+
+    fn skip_expensive(&mut self, checks: &[&str]) {
+        for check in checks {
+            if self.checks.contains_key(*check) {
+                continue;
+            }
+            self.announce(check, Status::Skipped, "skipped after cheap check failed");
+        }
     }
 
     fn declared(&mut self, name: &str, file: &str, check: impl FnOnce(&Path) -> Outcome) {
@@ -962,6 +1022,20 @@ impl Validation<'_> {
             },
         );
         self.check("collisions", collision_outcome, Status::Inconclusive);
+        if self.cascade
+            && self
+                .checks
+                .get("collisions")
+                .and_then(|v| v["status"].as_str())
+                == Some("FAIL")
+        {
+            self.reject_expensive("collisions", "collision check failed");
+            return paths;
+        }
+        if self.cascade && self.rejected_by.is_some() {
+            self.reject_expensive("collisions", "an earlier cheap check failed");
+            return paths;
+        }
         if joints.is_file() || project.join("attachments.json").is_file() {
             let mut contact_inputs = vec![
                 project.join("joints.json"),
@@ -1130,19 +1204,30 @@ impl Validation<'_> {
             check_stackup::run(project, &project.join("stackup.json")),
             Status::Inconclusive,
         );
-        self.declared("wear", "wear.json", |file| crate::wear::run(project, file));
-        self.check(
-            "metal",
-            metal_strength::run(project, &project.join("metal_loads.json")),
-            Status::Inconclusive,
-        );
+        let rejected = self.cascade && self.rejected_by.is_some();
+        if rejected {
+            self.skip_expensive(&["wear"]);
+        } else {
+            self.declared("wear", "wear.json", |file| crate::wear::run(project, file));
+        }
+        if rejected {
+            self.skip_expensive(&["metal"]);
+        } else {
+            self.check(
+                "metal",
+                metal_strength::run(project, &project.join("metal_loads.json")),
+                Status::Inconclusive,
+            );
+        }
         self.check(
             "dfm",
             metal_dfm::run_with_artifacts(&project.join("dfm.json"), &self.build, Some(stls)),
             Status::Inconclusive,
         );
         let fea_manifest = project.join("fea.json");
-        if fea_manifest.is_file() {
+        if rejected && fea_manifest.is_file() {
+            self.skip_expensive(&["fea"]);
+        } else if fea_manifest.is_file() {
             self.check(
                 "fea",
                 crate::fea::run_positioned(project, &self.build, &fea_manifest, Some(stls)),
@@ -1265,6 +1350,7 @@ impl Validation<'_> {
             }
             let (verdict, class) = match *status {
                 Status::Skip => (Judged::NotApplicable, EvidenceClass::Unknown),
+                Status::Skipped => (Judged::Skipped, EvidenceClass::Unknown),
                 Status::Pass => (Judged::Pass, EvidenceClass::Unknown),
                 Status::Advisory => (Judged::Advisory, EvidenceClass::Heuristic),
                 Status::Inconclusive => (Judged::Inconclusive, EvidenceClass::Unknown),
@@ -1307,7 +1393,7 @@ impl Validation<'_> {
         other_failure: bool,
         rendered: Option<&[PathBuf]>,
     ) -> Outcome {
-        let [skip, pass, advisory, inconclusive, fail] = self.coverage;
+        let [skip, skipped, pass, advisory, inconclusive, fail] = self.coverage;
         let suffix = if self.mode == "--all" {
             ""
         } else {
@@ -1346,7 +1432,7 @@ impl Validation<'_> {
             .unwrap_or_else(|| json!({}));
         let mut record = json!({
             "schema": 2, "when": validation_log::utc_timestamp(), "mode": mode, "verdict": verdict,
-            "coverage": {"passed": pass, "failed": fail, "not_applicable": skip, "inconclusive": inconclusive, "advisory": advisory},
+            "coverage": {"passed": pass, "failed": fail, "not_applicable": skip, "skipped": skipped, "inconclusive": inconclusive, "advisory": advisory},
             "sources": sources, "libs": libraries, "checks": self.checks,
         });
         let prior_locked = previous.get("limits_locked").and_then(Value::as_bool) == Some(true);
@@ -1498,8 +1584,8 @@ impl Validation<'_> {
             json["scad_check_version"] = json!(crate::checker_version());
             json["openscad_version"] = json!(self.openscad_version);
         }
-        let [skip, pass, advisory, inconclusive, fail] = self.coverage;
-        self.output.lines.push(format!("COVERAGE: {pass} passed, {fail} failed, {skip} not-applicable, {inconclusive} inconclusive, {advisory} advisory ({} checks reported{suffix}).", pass + fail + skip + inconclusive + advisory));
+        let [skip, skipped, pass, advisory, inconclusive, fail] = self.coverage;
+        self.output.lines.push(format!("COVERAGE: {pass} passed, {fail} failed, {skip} not-applicable, {skipped} skipped, {inconclusive} inconclusive, {advisory} advisory ({} checks reported{suffix}).", pass + fail + skip + skipped + inconclusive + advisory));
         self.output.lines.push(format!(
             "render: {} of {} renders reused from cache (SCAD_NO_CACHE=1 renders all)",
             self.render_reused, self.render_total
@@ -4329,7 +4415,9 @@ mod render_cache_tests {
             backend: "Manifold".into(),
             mode: "--all".into(),
             output: Outcome::new(Verdict::Pass, Vec::new()),
-            coverage: [0; 5],
+            coverage: [0; 6],
+            cascade: false,
+            rejected_by: None,
             checks: serde_json::Map::new(),
             declaration_errors: Vec::new(),
             meshes: crate::mesh_assets::MeshAssets::default(),
@@ -5298,7 +5386,7 @@ pub fn run_with_defines(
     target: Option<&Path>,
     defines: &[String],
 ) -> Result<Outcome, String> {
-    run_with_options(project, target, defines, None)
+    run_with_options(project, target, defines, None, false)
 }
 
 /// Run validation with user defines and an isolated build directory.
@@ -5307,6 +5395,7 @@ pub fn run_with_options(
     target: Option<&Path>,
     defines: &[String],
     build_dir: Option<&Path>,
+    cascade: bool,
 ) -> Result<Outcome, String> {
     let state = USER_VALIDATE_DEFINES.get_or_init(|| Mutex::new(Vec::new()));
     let previous = {
@@ -5318,9 +5407,15 @@ pub fn run_with_options(
         let mut value = build_state.lock().map_err(|e| e.to_string())?;
         std::mem::replace(&mut *value, build_dir.map(Path::to_path_buf))
     };
+    let cascade_state = USER_VARIANT_CASCADE.get_or_init(|| Mutex::new(false));
+    let previous_cascade = {
+        let mut value = cascade_state.lock().map_err(|e| e.to_string())?;
+        std::mem::replace(&mut *value, cascade)
+    };
     let result = run(project, target);
     *state.lock().map_err(|e| e.to_string())? = previous;
     *build_state.lock().map_err(|e| e.to_string())? = previous_build;
+    *cascade_state.lock().map_err(|e| e.to_string())? = previous_cascade;
     Ok(result)
 }
 
@@ -5502,7 +5597,12 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         backend: env_string("BACKEND", "Manifold"),
         mode,
         output: gate,
-        coverage: [0; 5],
+        coverage: [0; 6],
+        cascade: USER_VARIANT_CASCADE
+            .get()
+            .and_then(|v| v.lock().ok().map(|v| *v))
+            .unwrap_or(false),
+        rejected_by: None,
         checks: Map::from_iter([(
             "env".into(),
             json!({
@@ -5850,6 +5950,20 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         }
     }
     run.announce(PART_CHECKS[0], per_part[0], "");
+    if run.cascade
+        && let Some((name, _)) = PART_CHECKS
+            .into_iter()
+            .zip(per_part)
+            .find(|(name, status)| {
+                matches!(*status, Status::Fail)
+                    && matches!(
+                        *name,
+                        "dimensions" | "features" | "topology" | "connectivity"
+                    )
+            })
+    {
+        run.reject_expensive(name, "cheap per-part check failed");
+    }
     if all {
         run.combined(&parts, &stls, printable);
     }

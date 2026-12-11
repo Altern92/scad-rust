@@ -226,6 +226,7 @@ fn coarse_hole_fails_as_inscribed_polygon_and_fine_hole_passes() {
                 status: None,
                 check: "features".into(),
                 record_id: None,
+                feature_id: None,
                 selected_part: None,
                 subjects: vec!["hole-128".into()],
                 min_evidence: None,

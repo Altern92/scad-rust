@@ -543,6 +543,28 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
             verdict,
             class,
         );
+        let mut axis_direction = [0.0; 3];
+        axis_direction[hole.axis] = 1.0;
+        let part_id = scad_core::model::PartId(
+            scad.file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default()
+                .to_owned(),
+        );
+        record.feature_id = Some(
+            scad_core::model::Feature::geometric_id(
+                &part_id,
+                scad_core::model::FeatureKind::Hole,
+                &scad_core::model::FeatureGeometry::Hole {
+                    axis_point: hole.xyz,
+                    axis_direction,
+                    diameter_mm: hole.diameter,
+                    depth_mm: hole.depth.unwrap_or(0.0),
+                    through: false,
+                },
+            )
+            .0,
+        );
         record.formulas = vec![formula::NUM_001, formula::NUM_007];
         if !resolve.is_null() {
             record.formulas.push(formula::NUM_003);
