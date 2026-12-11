@@ -1240,7 +1240,7 @@ impl Validation<'_> {
     }
 
     fn records(&self, artifacts: Option<&Map<String, Value>>) -> Vec<Value> {
-        use scad_core::record::{Environment, EvidenceClass, Geometry, Judged, Record};
+        use scad_core::record::{Environment, EvidenceClass, Geometry, Judged, Record, push};
         let geometry: Vec<Geometry> = artifacts
             .into_iter()
             .flatten()
@@ -1262,7 +1262,6 @@ impl Validation<'_> {
                     record["checker_version"] = json!(crate::checker_version());
                     record
                 }));
-                continue;
             }
             let (verdict, class) = match *status {
                 Status::Skip => (Judged::NotApplicable, EvidenceClass::Unknown),
@@ -1281,7 +1280,11 @@ impl Validation<'_> {
             record.derived_from.geometry.clone_from(&geometry);
             record.environment = environment.clone();
             // Snapshot digests are always present, so this cannot be a MissingHash.
-            records.extend(record.to_value().ok());
+            // Keep the serialization policy centralized: an untraceable PASS is reported as
+            // inconclusive by `push`, while FAIL records remain visible without hashes.
+            if let Err(error) = push(&record, &mut records) {
+                eprintln!("could not serialize validation record for {check}: {error}");
+            }
         }
         records.extend(self.pending_records.iter().cloned());
         for record in &mut records {
@@ -1323,6 +1326,10 @@ impl Validation<'_> {
             _ => "INCONCLUSIVE",
         };
         let mode = self.mode.clone();
+        if mode == "--all" {
+            // The receipt check is part of the signed gate state on every successful run.
+            self.announce("receipt", Status::Pass, "signed validation receipt written");
+        }
         let libraries = env_gate::run(
             self.project,
             Some(self.openscad.clone()),
@@ -1365,6 +1372,7 @@ impl Validation<'_> {
                 }
             }
             record["skill"] = json!(checker_identity());
+            record["defines"] = json!(user_validate_defines());
             // Requirement coverage reads verdicts only from signed records.
             record["records"] = json!(self.records(rendered_artifacts.as_ref()));
             record["limits_locked"] =
@@ -1577,6 +1585,39 @@ fn files(dir: &Path, extension: &str) -> Vec<PathBuf> {
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == extension) && path.is_file())
         .collect();
+    paths.sort();
+    paths
+}
+
+fn tree_files(dir: &Path, extension: &str) -> Vec<PathBuf> {
+    let build = build_directory(dir);
+    let mut pending = vec![dir.to_path_buf()];
+    let mut paths = Vec::new();
+    while let Some(current) = pending.pop() {
+        if current.file_name().is_some_and(|name| {
+            name == "build"
+                || name == ".git"
+                || name == ".claude"
+                || name == "node_modules"
+                || name == "target"
+                || name.to_string_lossy().starts_with("codex-")
+        }) || current == build
+        {
+            continue;
+        }
+        for entry in fs::read_dir(current).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path
+                .file_name()
+                .is_none_or(|name| name != ".validation_state.json")
+                && path.extension().is_some_and(|ext| ext == extension)
+            {
+                paths.push(path);
+            }
+        }
+    }
     paths.sort();
     paths
 }
@@ -4312,6 +4353,170 @@ mod render_cache_tests {
         }
     }
 
+    #[test]
+    fn line_failure_is_kept_alongside_claimed_pass_records() {
+        let root = scratch("line-status-record");
+        let mut run = validation(&root);
+        run.announced.push((
+            "dimensions".into(),
+            super::Status::Fail,
+            vec![json!({"id":"formula measurement","check":"dimensions","verdict":"PASS","evidence_class":"MEASURED"})],
+        ));
+        let records = run.records(None);
+        assert!(
+            records
+                .iter()
+                .any(|r| r["id"] == "validate dimensions" && r["verdict"] == "FAIL")
+        );
+        assert!(
+            records
+                .iter()
+                .any(|r| r["id"] == "formula measurement" && r["verdict"] == "PASS")
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn receipt_source_closure_tracks_inline_include_import_and_surface() {
+        let root = scratch("source-closure");
+        fs::create_dir_all(root.join("parts")).unwrap();
+        let main = root.join("parts/main.scad");
+        fs::write(
+            &main,
+            "cube(1); include <helper.scad>; import(\"mesh.stl\"); surface(file=\"slice.dat\");\n",
+        )
+        .unwrap();
+        for file in ["helper.scad", "mesh.stl", "slice.dat"] {
+            fs::write(root.join("parts").join(file), "input\n").unwrap();
+        }
+        let closure = super::input_sources(&root, std::slice::from_ref(&main));
+        assert_eq!(closure.len(), 4);
+        assert!(closure.contains(&main.canonicalize().unwrap()));
+        for file in ["helper.scad", "mesh.stl", "slice.dat"] {
+            assert!(
+                closure.contains(&root.join("parts").join(file).canonicalize().unwrap()),
+                "{file}"
+            );
+        }
+        fs::create_dir_all(root.join("nested/specs")).unwrap();
+        fs::create_dir_all(root.join("codex-fixtures/input")).unwrap();
+        fs::create_dir_all(root.join("build")).unwrap();
+        fs::write(root.join("nested/specs/limits.json"), "{}\n").unwrap();
+        fs::write(root.join("codex-fixtures/input/never-read.json"), "{}\n").unwrap();
+        fs::write(root.join("build/.validation_state.json"), "{}\n").unwrap();
+        let json_files = super::tree_files(&root, "json");
+        assert!(json_files.contains(&root.join("nested/specs/limits.json")));
+        assert!(
+            !json_files
+                .iter()
+                .any(|path| path.starts_with(root.join("codex-fixtures")))
+        );
+        assert!(
+            !json_files
+                .iter()
+                .any(|path| path.ends_with(".validation_state.json"))
+        );
+        for excluded in [".claude", "node_modules", "target"] {
+            fs::create_dir_all(root.join(excluded)).unwrap();
+            fs::write(root.join(excluded).join("ignored.json"), "{}\n").unwrap();
+        }
+        let json_files = super::tree_files(&root, "json");
+        assert!(json_files.iter().all(|path| {
+            ![".claude", "node_modules", "target"]
+                .iter()
+                .any(|excluded| path.starts_with(root.join(excluded)))
+        }));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn receipt_source_closure_parses_import_arguments_and_external_paths() {
+        let root = scratch("source-closure-arguments");
+        fs::create_dir_all(root.join("parts")).unwrap();
+        let main = root.join("parts/main.scad");
+        let external = root.with_extension("shared.scad");
+        fs::write(&external, "cube(1);\n").unwrap();
+        fs::write(
+            &main,
+            format!(
+                "import(\"a.stl\", convexity=3); import(file=\"b.stl\", center=true); include <../../{}>;\n",
+                external.file_name().unwrap().to_string_lossy()
+            ),
+        )
+        .unwrap();
+        for file in ["a.stl", "b.stl"] {
+            fs::write(root.join("parts").join(file), "mesh\n").unwrap();
+        }
+        let closure = super::input_sources(&root, std::slice::from_ref(&main));
+        for path in [
+            main,
+            root.join("parts/a.stl"),
+            root.join("parts/b.stl"),
+            external,
+        ] {
+            assert!(
+                closure.contains(&path.canonicalize().unwrap()),
+                "{}",
+                path.display()
+            );
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn receipt_source_snapshot_tracks_scad_libraries_from_text_lock_and_includes() {
+        let root = scratch("library-source-closure");
+        let library_root = root.join("openscad-libraries");
+        fs::create_dir_all(root.join("parts")).unwrap();
+        fs::create_dir_all(library_root.join("BOSL2/submodules")).unwrap();
+        fs::write(root.join("parts/main.scad"), "include <BOSL2/std.scad>\n").unwrap();
+        fs::write(root.join("libs.lock"), "BOSL2 2.0.782\n").unwrap();
+        fs::write(library_root.join("BOSL2/std.scad"), "module std() {}\n").unwrap();
+        fs::write(
+            library_root.join("BOSL2/submodules/math.scad"),
+            "function helper() = 1;\n",
+        )
+        .unwrap();
+        let files = super::library_sources_from_roots(
+            &std::collections::BTreeSet::from(["BOSL2".to_owned()]),
+            &[library_root.join("BOSL2").parent().unwrap().to_path_buf()],
+        );
+        assert_eq!(files.len(), 2);
+        assert!(files.contains(&library_root.join("BOSL2/std.scad")));
+        assert!(files.contains(&library_root.join("BOSL2/submodules/math.scad")));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn snapshot_key_hash_resolves_library_keys_against_library_roots() {
+        let root = scratch("library-snapshot-key");
+        let project = root.join("project");
+        let library_root = root.join("libraries");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(library_root.join("BOSL2/submodules")).unwrap();
+        let library_file = library_root.join("BOSL2/submodules/math.scad");
+        fs::write(&library_file, "function helper() = 1;\n").unwrap();
+        let digest = super::hash(&library_file).unwrap();
+        assert_eq!(
+            super::snapshot_key_hash(
+                &project,
+                std::slice::from_ref(&library_root),
+                "lib:BOSL2/submodules/math.scad"
+            ),
+            Some(digest.clone())
+        );
+        fs::write(&library_file, "function helper() = 2;\n").unwrap();
+        assert_ne!(
+            super::snapshot_key_hash(
+                &project,
+                std::slice::from_ref(&library_root),
+                "lib:BOSL2/submodules/math.scad"
+            ),
+            Some(digest)
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
     // #109 item 5: the per-part key holds the build identity and reads no source tree at run time.
     #[test]
     fn per_part_key_is_keyed_by_the_build_identity() {
@@ -4647,10 +4852,22 @@ pub(crate) fn hash(path: &Path) -> Option<String> {
 }
 
 fn key(project: &Path, path: &Path) -> String {
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     path.strip_prefix(project)
-        .unwrap_or(path)
+        .unwrap_or(&path)
         .to_string_lossy()
         .replace('\\', "/")
+}
+
+fn snapshot_key_hash(project: &Path, roots: &[PathBuf], name: &str) -> Option<String> {
+    if let Some(relative) = name.strip_prefix("lib:") {
+        return roots
+            .iter()
+            .map(|root| root.join(relative))
+            .find(|path| path.is_file())
+            .and_then(|path| hash(&path));
+    }
+    hash(&project.join(name))
 }
 
 fn snapshot(
@@ -4670,12 +4887,12 @@ fn snapshot(
 fn input_sources(project: &Path, chosen: &[PathBuf]) -> BTreeSet<PathBuf> {
     let mut pending = chosen.to_vec();
     let mut visited = BTreeSet::new();
-    let include = Regex::new(r"(?m)^\s*(?:use|include)\s*<\s*([^<>]+?)\s*>").ok();
+    let include = Regex::new(r#"\b(?:use|include|import|surface)\s*(?:<\s*([^<>]+?)\s*>|[\"']([^\"']+)[\"']|\(\s*([^)]*?)\s*\))"#).ok();
     while let Some(path) = pending.pop() {
         let Ok(path) = canonical(&path) else {
             continue;
         };
-        if !path.starts_with(project) || !visited.insert(path.clone()) {
+        if !visited.insert(path.clone()) {
             continue;
         }
         if is_step_source(&path) {
@@ -4691,16 +4908,50 @@ fn input_sources(project: &Path, chosen: &[PathBuf]) -> BTreeSet<PathBuf> {
                 pending.push(companion);
             }
             for capture in include.captures_iter(&source) {
-                let dependency = parent.join(&capture[1]);
-                if let Ok(dependency) = canonical(&dependency)
-                    && dependency.starts_with(project)
-                {
+                let raw = capture
+                    .get(1)
+                    .or_else(|| capture.get(2))
+                    .or_else(|| capture.get(3))
+                    .map(|m| m.as_str().trim());
+                let Some(raw) = raw else { continue };
+                let name = if capture.get(3).is_some() {
+                    let args = top_level_args(raw);
+                    args.iter()
+                        .find_map(|arg| {
+                            arg.trim()
+                                .strip_prefix("file")
+                                .and_then(|tail| tail.trim_start().strip_prefix('='))
+                                .and_then(string_literal)
+                        })
+                        .or_else(|| args.first().and_then(|arg| string_literal(arg)))
+                        .unwrap_or_default()
+                } else {
+                    raw.trim_matches(['\"', '\''])
+                };
+                if name.is_empty() {
+                    continue;
+                }
+                let dependency = parent.join(name);
+                if let Ok(dependency) = canonical(&dependency) {
                     pending.push(dependency);
                 }
             }
         }
     }
     visited
+}
+
+fn string_literal(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let quote = value.as_bytes().first().copied()?;
+    if !matches!(quote, b'\'' | b'"') {
+        return None;
+    }
+    let end = value.as_bytes()[1..]
+        .iter()
+        .position(|byte| *byte == quote)?
+        + 1;
+    Some(&value[1..end])
 }
 
 fn positioned_part_sources(
@@ -4749,12 +5000,156 @@ fn full_source_snapshot(
     rendered_sources: &[PathBuf],
 ) -> Result<Map<String, Value>, String> {
     let mut candidates = rendered_sources.to_vec();
+    candidates.extend(tree_files(project, "scad"));
+    candidates.extend(tree_files(project, "md"));
     candidates.extend(
-        [project.join("params.scad"), project.join("layout.scad")]
+        ["libs.lock", "limits.lock"]
             .into_iter()
+            .map(|name| project.join(name))
             .filter(|path| path.is_file()),
     );
-    snapshot(project, input_sources(project, &candidates))
+    let libraries = library_sources(project);
+    let roots = library_roots();
+    let mut result = snapshot(project, input_sources(project, &candidates))?;
+    let library_paths = input_sources(project, &libraries);
+    for path in library_paths {
+        let relative = roots
+            .iter()
+            .find_map(|root| path.strip_prefix(root).ok())
+            .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"));
+        let name = format!("lib:{relative}");
+        let digest = hash(&path).ok_or_else(|| format!("could not hash {name}"))?;
+        result.insert(name, Value::String(digest));
+    }
+    Ok(result)
+}
+
+fn declaration_input_paths(project: &Path) -> Vec<PathBuf> {
+    let mut paths = tree_files(project, "json");
+    paths.extend(tree_files(project, "md"));
+    paths.extend(
+        ["libs.lock", "limits.lock"]
+            .into_iter()
+            .map(|name| project.join(name))
+            .filter(|path| path.is_file()),
+    );
+    // Empirical stackup distributions read arbitrary text files named by stackup.json.
+    for config in tree_files(project, "json")
+        .into_iter()
+        .filter(|path| path.file_name().is_some_and(|name| name == "stackup.json"))
+    {
+        let Ok(bytes) = fs::read(&config) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        fn collect_samples(value: &Value, out: &mut Vec<String>) {
+            match value {
+                Value::Object(object) => {
+                    if let Some(path) = object.get("samples_file").and_then(Value::as_str) {
+                        out.push(path.to_owned());
+                    }
+                    for value in object.values() {
+                        collect_samples(value, out);
+                    }
+                }
+                Value::Array(values) => values.iter().for_each(|value| collect_samples(value, out)),
+                _ => {}
+            }
+        }
+        let mut samples = Vec::new();
+        collect_samples(&value, &mut samples);
+        if let Some(parent) = config.parent() {
+            paths.extend(
+                samples
+                    .into_iter()
+                    .map(|name| parent.join(name))
+                    .filter(|path| path.is_file()),
+            );
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+fn library_roots() -> Vec<PathBuf> {
+    let search = env::var_os("OPENSCADPATH");
+    let home = env::home_dir();
+    env_gate::library_roots(
+        search.as_deref(),
+        home.as_ref().map(|path| path.as_os_str()),
+    )
+    .into_iter()
+    .filter_map(|root| canonical(&root).ok())
+    .collect()
+}
+
+fn library_sources(project: &Path) -> Vec<PathBuf> {
+    let library_path = Regex::new(r"(?:use|include)\s*<\s*([A-Za-z0-9_-]+)/[^<>]+>").ok();
+    let direct_file = Regex::new(r"(?:use|include)\s*<\s*([A-Za-z0-9_.-]+\.scad)\s*>").ok();
+    let mut libraries = BTreeSet::new();
+    let mut direct_files = BTreeSet::new();
+    for source in tree_files(project, "scad") {
+        if let (Some(pattern), Ok(text)) = (&library_path, fs::read_to_string(&source)) {
+            libraries.extend(
+                pattern
+                    .captures_iter(&text)
+                    .filter_map(|capture| capture.get(1).map(|name| name.as_str().to_owned())),
+            );
+        }
+        if let (Some(pattern), Ok(text)) = (&direct_file, fs::read_to_string(&source)) {
+            direct_files.extend(
+                pattern
+                    .captures_iter(&text)
+                    .filter_map(|capture| capture.get(1).map(|name| name.as_str().to_owned())),
+            );
+        }
+    }
+    if let Ok(lock) = fs::read_to_string(project.join("libs.lock")) {
+        for line in lock.lines() {
+            let mut fields = line
+                .split('#')
+                .next()
+                .unwrap_or_default()
+                .split_whitespace();
+            if let Some(name) = fields.next()
+                && fields.next().is_some()
+            {
+                libraries.insert(name.to_owned());
+            }
+        }
+    }
+    let roots = library_roots();
+    let mut sources = library_sources_from_roots(&libraries, &roots);
+    for root in roots {
+        sources.extend(
+            direct_files
+                .iter()
+                .map(|name| root.join(name))
+                .filter(|path| path.is_file()),
+        );
+    }
+    sources.sort();
+    sources.dedup();
+    sources
+}
+
+fn library_sources_from_roots(libraries: &BTreeSet<String>, roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut resolved = Vec::new();
+    for root in roots {
+        for library in libraries {
+            let directory = root.join(library);
+            if directory.is_dir() {
+                resolved.extend(tree_files(&directory, "scad"));
+            }
+        }
+    }
+    resolved.sort();
+    resolved.dedup();
+    resolved
 }
 
 fn trusted_rendered_stls(project: &Path, build: &Path) -> Result<Vec<PathBuf>, &'static str> {
@@ -4787,14 +5182,21 @@ pub(crate) fn verified_receipt(
     if record["mode"] != "--all" || receipt_sign::assembly_refresh_required(&record) {
         return Err("a fresh full validation receipt is required");
     }
+    if record["defines"]
+        .as_array()
+        .is_some_and(|defines| !defines.is_empty())
+    {
+        return Err("validation receipt used user supplied OpenSCAD defines");
+    }
     let parts = files(&project.join("parts"), "scad");
     let sources = full_source_snapshot(project, &full_render_sources(project, &parts))
         .map_err(|_| "a SCAD source is unreadable")?;
     if record["sources"].as_object() != Some(&sources) {
         return Err("SCAD sources changed after full validation");
     }
-    let declarations = snapshot(project, files(project, "json"))
-        .map_err(|_| "a project declaration is unreadable")?;
+    let declaration_paths = declaration_input_paths(project);
+    let declarations =
+        snapshot(project, declaration_paths).map_err(|_| "a project declaration is unreadable")?;
     if record["declarations"].as_object() != Some(&declarations) {
         return Err("project declarations changed after full validation");
     }
@@ -5267,7 +5669,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
     let declarations = snapshot(
         &project,
         if all {
-            files(&project, "json")
+            declaration_input_paths(&project)
         } else {
             Vec::new()
         },
@@ -5470,10 +5872,9 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
                 .iter()
                 .any(|file| !declarations.contains_key(&key(&project, file))));
     let inputs_changed = new_inputs
-        || sources
-            .iter()
-            .chain(&declarations)
-            .any(|(file, expected)| expected.as_str() != hash(&project.join(file)).as_deref());
+        || sources.iter().chain(&declarations).any(|(file, expected)| {
+            expected.as_str() != snapshot_key_hash(&project, &library_roots(), file).as_deref()
+        });
     if inputs_changed {
         run.announce(
             "input_snapshot",

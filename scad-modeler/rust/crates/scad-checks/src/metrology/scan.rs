@@ -1,9 +1,9 @@
 //! Point-cloud ingest for PLY, XYZ and E57 inputs.
 
 use e57::{CartesianCoordinate, E57Reader, Point as E57Point};
-use ply_rs_bw::ply::{DefaultElement, Property};
+use ply_rs_bw::ply::{DefaultElement, Encoding, Property, PropertyType};
 use std::fmt;
-use std::fs::File;
+use std::io::Cursor;
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,13 +53,43 @@ pub fn load(path: &Path) -> Result<PointCloud, ScanError> {
 }
 
 fn load_ply(path: &Path) -> Result<PointCloud, ScanError> {
-    let mut file = File::open(path).map_err(|e| error(format!("cannot open PLY: {e}")))?;
+    let mut bytes = std::fs::read(path).map_err(|e| error(format!("cannot open PLY: {e}")))?;
+    check_unique_ply_names(&bytes)?;
     let parser = ply_rs_bw::parser::Parser::<DefaultElement>::new();
-    let ply = parser.read_ply(&mut file).map_err(|e| {
+    let (payload_start, rejected_ascii_vertices) = {
+        let mut reader = ply_rs_bw::parser::Reader::new(Cursor::new(bytes.as_slice()));
+        let header = parser.read_header(&mut reader).map_err(|e| {
+            error(format!(
+                "invalid PLY header, payload or declared element count: {e}"
+            ))
+        })?;
+        let payload_start = usize::try_from(reader.get_ref().position())
+            .map_err(|_| error("PLY payload offset exceeds addressable size"))?;
+        let rejected = sanitize_ascii_coordinates(&mut bytes, payload_start, &header)?;
+        (payload_start, rejected)
+    };
+    let mut reader = ply_rs_bw::parser::Reader::new(Cursor::new(bytes.as_slice()));
+    let header = parser.read_header(&mut reader).map_err(|e| {
         error(format!(
             "invalid PLY header, payload or declared element count: {e}"
         ))
     })?;
+    let payload = parser.read_payload(&mut reader, &header).map_err(|e| {
+        error(format!(
+            "invalid PLY header, payload or declared element count: {e}"
+        ))
+    })?;
+    validate_ascii_rows(&bytes[payload_start..], &header)?;
+    let consumed = usize::try_from(reader.get_ref().position())
+        .map_err(|_| error("PLY payload offset exceeds addressable size"))?;
+    let trailing = &bytes[consumed..];
+    let trailing_allowed = trailing.iter().all(u8::is_ascii_whitespace);
+    if !trailing.is_empty() && !trailing_allowed {
+        return Err(error(
+            "PLY has trailing data after declared vertex or other elements",
+        ));
+    }
+    let ply = ply_rs_bw::ply::Ply { header, payload };
     let vertex_def = ply
         .header
         .elements
@@ -85,6 +115,10 @@ fn load_ply(path: &Path) -> Result<PointCloud, ScanError> {
         .then(|| Vec::with_capacity(vertices.len()));
     let mut rejected_non_finite = 0;
     for (index, vertex) in vertices.iter().enumerate() {
+        if rejected_ascii_vertices.contains(&index) {
+            rejected_non_finite += 1;
+            continue;
+        }
         let point = [
             property_float(vertex, "x")?,
             property_float(vertex, "y")?,
@@ -126,6 +160,215 @@ fn load_ply(path: &Path) -> Result<PointCloud, ScanError> {
         rejected_non_finite,
         invalid_e57_points: 0,
     })
+}
+
+fn sanitize_ascii_coordinates(
+    bytes: &mut [u8],
+    payload_start: usize,
+    header: &ply_rs_bw::ply::Header,
+) -> Result<std::collections::BTreeSet<usize>, ScanError> {
+    let Some(vertex_def) = header.elements.get("vertex") else {
+        return Ok(std::collections::BTreeSet::new());
+    };
+    if header.encoding != Encoding::Ascii {
+        return Ok(std::collections::BTreeSet::new());
+    }
+    let text = std::str::from_utf8(&bytes[payload_start..])
+        .map_err(|_| error("PLY ASCII payload is not UTF-8"))?
+        .to_owned();
+    let mut offset = payload_start;
+    let mut rejected = std::collections::BTreeSet::new();
+    for element in header.elements.values() {
+        for row_index in 0..element.count {
+            let line = text
+                .get(offset - payload_start..)
+                .and_then(|remaining| remaining.split_inclusive('\n').next())
+                .ok_or_else(|| {
+                    error(format!(
+                        "PLY declared {} count exceeds available payload",
+                        element.name
+                    ))
+                })?
+                .to_owned();
+            if element.name == "vertex" {
+                let mut spans = Vec::new();
+                // Token spans are collected with byte offsets so replacements preserve row layout.
+                let mut in_token = false;
+                let mut token_start = 0;
+                for (index, byte) in line.bytes().enumerate() {
+                    if byte.is_ascii_whitespace() {
+                        if in_token {
+                            spans.push(token_start..index);
+                            in_token = false;
+                        }
+                    } else if !in_token {
+                        token_start = index;
+                        in_token = true;
+                    }
+                }
+                if in_token {
+                    spans.push(token_start..line.len());
+                }
+                let mut token_index = 0;
+                for property in vertex_def.properties.values() {
+                    let coordinate = matches!(property.name.as_str(), "x" | "y" | "z");
+                    match &property.data_type {
+                        PropertyType::Scalar(_) => {
+                            if coordinate && let Some(span) = spans.get(token_index) {
+                                let token = std::str::from_utf8(
+                                    &bytes[offset + span.start..offset + span.end],
+                                )
+                                .unwrap_or_default();
+                                if token.parse::<f64>().is_ok_and(|value| !value.is_finite())
+                                    || matches!(
+                                        token.to_ascii_lowercase().as_str(),
+                                        "nan"
+                                            | "+nan"
+                                            | "-nan"
+                                            | "inf"
+                                            | "+inf"
+                                            | "-inf"
+                                            | "infinity"
+                                            | "+infinity"
+                                            | "-infinity"
+                                    )
+                                {
+                                    rejected.insert(row_index);
+                                    let replacement_len = span.end - span.start;
+                                    let mut replacement = vec![b'0'; replacement_len];
+                                    if replacement_len >= 3 {
+                                        replacement[0] = b'0';
+                                        replacement[1] = b'e';
+                                    }
+                                    bytes[offset + span.start..offset + span.end]
+                                        .copy_from_slice(&replacement);
+                                }
+                            }
+                            token_index += 1;
+                        }
+                        PropertyType::List(_, _) => {
+                            let length = spans
+                                .get(token_index)
+                                .and_then(|span| {
+                                    std::str::from_utf8(
+                                        &bytes[offset + span.start..offset + span.end],
+                                    )
+                                    .ok()
+                                })
+                                .and_then(|value| value.parse::<usize>().ok())
+                                .unwrap_or(0);
+                            token_index = token_index.saturating_add(1 + length);
+                        }
+                    }
+                }
+            }
+            offset += line.len();
+        }
+    }
+    Ok(rejected)
+}
+
+fn check_unique_ply_names(bytes: &[u8]) -> Result<(), ScanError> {
+    let header_end = bytes
+        .windows(b"end_header\n".len())
+        .position(|window| window == b"end_header\n")
+        .map(|index| index + b"end_header\n".len())
+        .or_else(|| {
+            bytes
+                .windows(b"end_header\r\n".len())
+                .position(|window| window == b"end_header\r\n")
+                .map(|index| index + b"end_header\r\n".len())
+        })
+        .ok_or_else(|| error("PLY header is missing end_header"))?;
+    let text = std::str::from_utf8(&bytes[..header_end])
+        .map_err(|_| error("PLY header is not valid UTF-8"))?;
+    let mut elements = std::collections::BTreeSet::new();
+    let mut properties = std::collections::BTreeSet::new();
+    let mut current_element = None;
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        let fields: Vec<_> = line.split_whitespace().collect();
+        match fields.as_slice() {
+            ["element", name, _count] => {
+                if !elements.insert(*name) {
+                    return Err(error(format!("PLY header has duplicate element {name}")));
+                }
+                current_element = Some(*name);
+                properties.clear();
+            }
+            ["property", "list", _count_type, _item_type, name] => {
+                let element = current_element.unwrap_or("unknown");
+                if !properties.insert(*name) {
+                    return Err(error(format!(
+                        "PLY element {element} has duplicate property {name}"
+                    )));
+                }
+            }
+            ["property", _scalar_type, name] => {
+                let element = current_element.unwrap_or("unknown");
+                if !properties.insert(*name) {
+                    return Err(error(format!(
+                        "PLY element {element} has duplicate property {name}"
+                    )));
+                }
+            }
+            ["end_header"] => break,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_ascii_rows(payload: &[u8], header: &ply_rs_bw::ply::Header) -> Result<(), ScanError> {
+    if header.encoding != Encoding::Ascii {
+        return Ok(());
+    }
+    let text = std::str::from_utf8(payload).map_err(|_| error("PLY ASCII payload is not UTF-8"))?;
+    let mut lines = text.lines();
+    for element in header.elements.values() {
+        for row_index in 0..element.count {
+            let line = lines.next().ok_or_else(|| {
+                error(format!(
+                    "PLY element {} is missing row {}",
+                    element.name,
+                    row_index + 1
+                ))
+            })?;
+            let tokens: Vec<_> = line.split_whitespace().collect();
+            let mut cursor = 0;
+            for property in element.properties.values() {
+                match &property.data_type {
+                    PropertyType::Scalar(_) => cursor += 1,
+                    PropertyType::List(_, _) => {
+                        let length = tokens
+                            .get(cursor)
+                            .and_then(|token| token.parse::<usize>().ok())
+                            .ok_or_else(|| {
+                                error(format!(
+                                    "PLY list property {} has invalid length",
+                                    property.name
+                                ))
+                            })?;
+                        cursor = cursor
+                            .checked_add(1 + length)
+                            .ok_or_else(|| error("PLY row token count overflow"))?;
+                    }
+                }
+                if cursor > tokens.len() {
+                    break;
+                }
+            }
+            if cursor != tokens.len() {
+                return Err(error(format!(
+                    "PLY element {} row {} has {} tokens; expected {cursor}",
+                    element.name,
+                    row_index + 1,
+                    tokens.len()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn property_float(element: &DefaultElement, name: &str) -> Result<f64, ScanError> {
