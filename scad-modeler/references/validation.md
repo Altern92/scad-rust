@@ -846,8 +846,9 @@ no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, 
   measurement evidence and cannot satisfy this requirement.
 - `scad-check coverage [file]` reads the records in the **signed** `--all` receipt (`records`). A receipt
   that is unsigned, edited, from a single-part run or another checker version, or older than any
-  project SCAD/include/import/surface/library source, JSON or Markdown declaration, `limits.lock`,
-  `libs.lock`, or rendered STL is `COVERAGE_MATRIX: NOT CHECKED`, exit 2. A receipt created with
+  project SCAD/include/import/surface/library source (including a single `.scad` file resolved directly
+  from an OpenSCAD library root), JSON or Markdown declaration, empirical stackup `samples_file`,
+  `limits.lock`, `libs.lock`, or rendered STL is `COVERAGE_MATRIX: NOT CHECKED`, exit 2. A receipt created with
   user-supplied `--define` values is also rejected. Validation keeps a status record for every
   `CHECK_RESULT` line even when a check emitted its own records, so the row takes the worse verdict.
   Subcheck records (for example `volume_formula`) count under their parent check. Per requirement:
@@ -864,8 +865,8 @@ no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, 
   A measured PASS whose uncertainty interval crosses its limit is treated as INCONCLUSIVE. Evidence is
   the weakest class of the PASS and ADVISORY records.
 - `scad-check test [file]` runs `validate --all` and then `coverage`; a validate that cannot run is NOT CHECKED.
-- `scad-check approval status|approve [file] --quote "<the user's words>"` (P76) writes `requirements.lock`;
-  set `SCAD_REQUIREMENTS_PROFILE=<name>` for a profile-specific approval (default `all`):
+- `scad-check approval status|approve [file] --profile <name> --quote "<the user's words>"` (P76) writes `requirements.lock`;
+  select the same named profile used by `release-gate` (or set `SCAD_REQUIREMENTS_PROFILE=<name>`):
   the test file's sha256, geometry sha256, source/declaration digest, profile name and checker version.
   Existing locks without the source/declaration digest and profile binding are VOID and must be renewed.
   Approval requires a quote of at least eight characters and refuses coverage containing FAIL.

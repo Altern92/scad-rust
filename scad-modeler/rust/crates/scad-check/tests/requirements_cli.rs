@@ -543,6 +543,67 @@ fn library_files_are_hashed_under_lib_keys_and_invalidate_coverage() {
     );
 }
 
+#[test]
+fn direct_library_file_is_hashed_and_invalidates_coverage() {
+    let p = Project::new();
+    let library_root = p.root.join("openscad-libraries");
+    fs::create_dir_all(&library_root).unwrap();
+    let library = library_root.join("threads.scad");
+    fs::write(&library, "module thread() {}\n").unwrap();
+    fs::write(
+        p.dir.join("parts/board.scad"),
+        "use <threads.scad>;\ncube(1);\n",
+    )
+    .unwrap();
+    let spec = p.spec(&tests_file(&[LINT], ""));
+    let validation = p
+        .binary()
+        .env("OPENSCADPATH", &library_root)
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    assert!(p.receipt_path().is_file(), "{}", stdout(&validation));
+    let receipt: Value = serde_json::from_slice(&fs::read(p.receipt_path()).unwrap()).unwrap();
+    assert!(receipt["sources"]["lib:threads.scad"].as_str().is_some());
+    fs::write(&library, "module thread() { sphere(1); }\n").unwrap();
+    let stale = p
+        .binary()
+        .env("OPENSCADPATH", &library_root)
+        .args(["coverage", &spec])
+        .output()
+        .unwrap();
+    assert_eq!(code(&stale), 2, "{}", stdout(&stale));
+    assert!(
+        stdout(&stale).contains("SCAD sources changed"),
+        "{}",
+        stdout(&stale)
+    );
+}
+
+#[test]
+fn stackup_sample_file_is_hashed_and_invalidates_coverage() {
+    let p = Project::new();
+    fs::write(
+        p.dir.join("stackup.json"),
+        r#"{"chains":[{"links":[{"dist":{"samples_file":"samples.txt"}}]}]}"#,
+    )
+    .unwrap();
+    fs::write(p.dir.join("samples.txt"), "0.1\n0.2\n").unwrap();
+    let spec = p.spec(&tests_file(&[LINT], ""));
+    let validation = p.run(&["validate", "--all"]);
+    assert!(p.receipt_path().is_file(), "{}", stdout(&validation));
+    let receipt: Value = serde_json::from_slice(&fs::read(p.receipt_path()).unwrap()).unwrap();
+    assert!(receipt["declarations"]["samples.txt"].as_str().is_some());
+    fs::write(p.dir.join("samples.txt"), "0.1\n0.9\n").unwrap();
+    let stale = p.run(&["coverage", &spec]);
+    assert_eq!(code(&stale), 2, "{}", stdout(&stale));
+    assert!(
+        stdout(&stale).contains("project declarations changed"),
+        "{}",
+        stdout(&stale)
+    );
+}
+
 // The default file name, --result-json rows, and usage errors (exit 4) for a bad file.
 #[test]
 fn coverage_default_file_result_json_and_usage_errors() {

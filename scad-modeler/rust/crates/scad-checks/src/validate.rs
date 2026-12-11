@@ -5025,6 +5025,56 @@ fn full_source_snapshot(
     Ok(result)
 }
 
+fn declaration_input_paths(project: &Path) -> Vec<PathBuf> {
+    let mut paths = tree_files(project, "json");
+    paths.extend(tree_files(project, "md"));
+    paths.extend(
+        ["libs.lock", "limits.lock"]
+            .into_iter()
+            .map(|name| project.join(name))
+            .filter(|path| path.is_file()),
+    );
+    // Empirical stackup distributions read arbitrary text files named by stackup.json.
+    for config in tree_files(project, "json")
+        .into_iter()
+        .filter(|path| path.file_name().is_some_and(|name| name == "stackup.json"))
+    {
+        let Ok(bytes) = fs::read(&config) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        fn collect_samples(value: &Value, out: &mut Vec<String>) {
+            match value {
+                Value::Object(object) => {
+                    if let Some(path) = object.get("samples_file").and_then(Value::as_str) {
+                        out.push(path.to_owned());
+                    }
+                    for value in object.values() {
+                        collect_samples(value, out);
+                    }
+                }
+                Value::Array(values) => values.iter().for_each(|value| collect_samples(value, out)),
+                _ => {}
+            }
+        }
+        let mut samples = Vec::new();
+        collect_samples(&value, &mut samples);
+        if let Some(parent) = config.parent() {
+            paths.extend(
+                samples
+                    .into_iter()
+                    .map(|name| parent.join(name))
+                    .filter(|path| path.is_file()),
+            );
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 fn library_roots() -> Vec<PathBuf> {
     let search = env::var_os("OPENSCADPATH");
     let home = env::home_dir();
@@ -5039,10 +5089,19 @@ fn library_roots() -> Vec<PathBuf> {
 
 fn library_sources(project: &Path) -> Vec<PathBuf> {
     let library_path = Regex::new(r"(?:use|include)\s*<\s*([A-Za-z0-9_-]+)/[^<>]+>").ok();
+    let direct_file = Regex::new(r"(?:use|include)\s*<\s*([A-Za-z0-9_.-]+\.scad)\s*>").ok();
     let mut libraries = BTreeSet::new();
+    let mut direct_files = BTreeSet::new();
     for source in tree_files(project, "scad") {
-        if let (Some(pattern), Ok(text)) = (&library_path, fs::read_to_string(source)) {
+        if let (Some(pattern), Ok(text)) = (&library_path, fs::read_to_string(&source)) {
             libraries.extend(
+                pattern
+                    .captures_iter(&text)
+                    .filter_map(|capture| capture.get(1).map(|name| name.as_str().to_owned())),
+            );
+        }
+        if let (Some(pattern), Ok(text)) = (&direct_file, fs::read_to_string(&source)) {
+            direct_files.extend(
                 pattern
                     .captures_iter(&text)
                     .filter_map(|capture| capture.get(1).map(|name| name.as_str().to_owned())),
@@ -5063,7 +5122,19 @@ fn library_sources(project: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    library_sources_from_roots(&libraries, &library_roots())
+    let roots = library_roots();
+    let mut sources = library_sources_from_roots(&libraries, &roots);
+    for root in roots {
+        sources.extend(
+            direct_files
+                .iter()
+                .map(|name| root.join(name))
+                .filter(|path| path.is_file()),
+        );
+    }
+    sources.sort();
+    sources.dedup();
+    sources
 }
 
 fn library_sources_from_roots(libraries: &BTreeSet<String>, roots: &[PathBuf]) -> Vec<PathBuf> {
@@ -5123,14 +5194,7 @@ pub(crate) fn verified_receipt(
     if record["sources"].as_object() != Some(&sources) {
         return Err("SCAD sources changed after full validation");
     }
-    let mut declaration_paths = tree_files(project, "json");
-    declaration_paths.extend(tree_files(project, "md"));
-    declaration_paths.extend(
-        ["libs.lock", "limits.lock"]
-            .into_iter()
-            .map(|name| project.join(name))
-            .filter(|path| path.is_file()),
-    );
+    let declaration_paths = declaration_input_paths(project);
     let declarations =
         snapshot(project, declaration_paths).map_err(|_| "a project declaration is unreadable")?;
     if record["declarations"].as_object() != Some(&declarations) {
@@ -5605,15 +5669,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
     let declarations = snapshot(
         &project,
         if all {
-            let mut paths = tree_files(&project, "json");
-            paths.extend(tree_files(&project, "md"));
-            paths.extend(
-                ["libs.lock", "limits.lock"]
-                    .into_iter()
-                    .map(|name| project.join(name))
-                    .filter(|path| path.is_file()),
-            );
-            paths
+            declaration_input_paths(&project)
         } else {
             Vec::new()
         },
