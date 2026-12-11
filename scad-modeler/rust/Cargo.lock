@@ -2389,6 +2389,7 @@ dependencies = [
  "libm",
  "opencascade",
  "opencascade-sys",
+ "parry3d-f64",
  "ply-rs-bw",
  "proptest",
  "rayon",
