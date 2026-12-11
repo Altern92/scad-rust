@@ -1,5 +1,8 @@
 //! Signed point-to-surface deviation after scan-to-nominal registration.
-use crate::metrology::{icp::Transform, scan::PointCloud};
+use crate::metrology::{
+    icp::{self, Transform},
+    scan::PointCloud,
+};
 use scad_mesh::{
     Mesh,
     query::{QueryMesh, QueryPose},
@@ -51,10 +54,14 @@ pub fn analyze(
         return Err("max-match and sampling-radius must be positive finite values; tolerance must be nonnegative".into());
     }
     let query = QueryMesh::new(mesh).map_err(|e| e.to_string())?;
+    if is_closed(mesh) && signed_volume(mesh) < 0.0 {
+        return Err("nominal mesh is inward-oriented (negative signed volume)".into());
+    }
     let pose = QueryPose::identity();
+    let corner_normals = icp::corner_normals(mesh);
     let mut pts = Vec::with_capacity(scan.points.len());
     let mut values = Vec::new();
-    let mut covered = vec![false; mesh.faces.len()];
+    let mut matched_positions = Vec::new();
     for raw in &scan.points {
         let p = transform.apply(*raw);
         let hit = query
@@ -77,11 +84,13 @@ pub fn analyze(
                 return Err("nominal mesh contains a degenerate triangle".into());
             }
             let delta = sub(p, hit.point);
-            let signed = dot(delta, n) / nlen;
-            // Coverage is based on actual proximity; only the matched face is covered.
-            if norm(delta) <= sampling_radius {
-                covered[face] = true;
-            }
+            let weights = icp::barycentric(a, b, c, hit.point);
+            let smooth = corner_normals[face];
+            let pseudo = unit(std::array::from_fn(|axis| {
+                (0..3).map(|k| smooth[k][axis] * weights[k]).sum()
+            }));
+            let signed = norm(delta) * if dot(delta, pseudo) < 0.0 { -1.0 } else { 1.0 };
+            matched_positions.push(p);
             values.push(signed);
             pts.push(DeviationPoint {
                 point: p,
@@ -108,23 +117,47 @@ pub fn analyze(
         if values.is_empty() {
             None
         } else {
-            Some(values[((values.len() - 1) as f64 * pct[i]).round() as usize])
+            Some(
+                values[((values.len() as f64 * pct[i]).ceil() as usize)
+                    .saturating_sub(1)
+                    .min(values.len() - 1)],
+            )
         }
     });
     let min = values.first().copied();
     let max = values.last().copied();
-    let mut uncovered = 0.;
+    let mut scan_grid = std::collections::HashMap::<(i64, i64, i64), Vec<[f64; 3]>>::new();
+    for p in &matched_positions {
+        let key = grid_key(*p, sampling_radius);
+        scan_grid.entry(key).or_default().push(*p);
+    }
+    let mut uncovered_samples = 0usize;
+    let mut sample_count = 0usize;
+    let mut uncovered = 0.0;
     let mut total = 0.;
-    for (i, f) in mesh.faces.iter().enumerate() {
+    for f in &mesh.faces {
         let a = mesh.vertices[f[0] as usize];
         let b = mesh.vertices[f[1] as usize];
         let c = mesh.vertices[f[2] as usize];
         let area = norm(cross(sub(b, a), sub(c, a))) * 0.5;
         total += area;
-        if !covered[i] {
-            uncovered += area;
+        let subdivisions = (area.sqrt() / sampling_radius).ceil().max(1.0) as usize;
+        let per_sample = area / (subdivisions * subdivisions) as f64;
+        for i in 0..subdivisions {
+            for j in 0..(subdivisions - i) {
+                let u = (i as f64 + 1.0 / 3.0) / subdivisions as f64;
+                let v = (j as f64 + 1.0 / 3.0) / subdivisions as f64;
+                let q =
+                    std::array::from_fn(|axis| a[axis] * (1.0 - u - v) + b[axis] * u + c[axis] * v);
+                sample_count += 1;
+                if !grid_has_nearby(&scan_grid, q, sampling_radius) {
+                    uncovered_samples += 1;
+                    uncovered += per_sample;
+                }
+            }
         }
     }
+    let _ = (sample_count, uncovered_samples);
     let mut adjacency = vec![Vec::new(); mesh.faces.len()];
     let mut edges = std::collections::HashMap::<(u32, u32), usize>::new();
     for (index, face) in mesh.faces.iter().enumerate() {
@@ -196,6 +229,51 @@ pub fn analyze(
         points: pts,
     })
 }
+fn is_closed(mesh: &Mesh) -> bool {
+    let mut edges = std::collections::HashMap::<(u32, u32), usize>::new();
+    for f in &mesh.faces {
+        for (a, b) in [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])] {
+            *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    !edges.is_empty() && edges.values().all(|count| *count == 2)
+}
+#[allow(clippy::cast_possible_truncation)]
+fn grid_key(p: [f64; 3], cell: f64) -> (i64, i64, i64) {
+    (
+        (p[0] / cell).floor() as i64,
+        (p[1] / cell).floor() as i64,
+        (p[2] / cell).floor() as i64,
+    )
+}
+fn grid_has_nearby(
+    grid: &std::collections::HashMap<(i64, i64, i64), Vec<[f64; 3]>>,
+    q: [f64; 3],
+    radius: f64,
+) -> bool {
+    let (x, y, z) = grid_key(q, radius);
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            for dz in -1..=1 {
+                if let Some(points) = grid.get(&(x + dx, y + dy, z + dz))
+                    && points.iter().any(|p| norm(sub(*p, q)) <= radius)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+fn signed_volume(mesh: &Mesh) -> f64 {
+    mesh.faces
+        .iter()
+        .map(|f| {
+            let [a, b, c] = f.map(|i| mesh.vertices[i as usize]);
+            dot(a, cross(b, c)) / 6.0
+        })
+        .sum()
+}
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|i| a[i] - b[i])
 }
@@ -211,6 +289,10 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 fn norm(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
+}
+fn unit(a: [f64; 3]) -> [f64; 3] {
+    let n = norm(a);
+    if n > 0.0 { a.map(|x| x / n) } else { [0.0; 3] }
 }
 
 #[cfg(test)]
@@ -253,5 +335,88 @@ mod tests {
             invalid_e57_points: 0,
         };
         assert!(analyze(&c, &plane(), Transform::IDENTITY, 0., 0.1, 1.).is_err());
+    }
+
+    #[test]
+    fn signed_magnitude_is_euclidean_at_a_sharp_edge() {
+        let cube = Mesh {
+            vertices: vec![
+                [0., 0., 0.],
+                [10., 0., 0.],
+                [10., 10., 0.],
+                [0., 10., 0.],
+                [0., 0., 10.],
+                [10., 0., 10.],
+                [10., 10., 10.],
+                [0., 10., 10.],
+            ],
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        };
+        let cloud = PointCloud {
+            points: vec![[10.1, 10.1, 5.]],
+            normals: None,
+            source_format: "test",
+            declared_count: None,
+            rejected_non_finite: 0,
+            invalid_e57_points: 0,
+        };
+        let result = analyze(&cloud, &cube, Transform::IDENTITY, 1., 1., 0.1).unwrap();
+        assert!((result.points[0].deviation_mm.unwrap() - 0.141421356).abs() < 1e-6);
+    }
+
+    #[test]
+    fn closed_inward_oriented_nominal_is_rejected() {
+        let mut cube = Mesh {
+            vertices: vec![
+                [0., 0., 0.],
+                [10., 0., 0.],
+                [10., 10., 0.],
+                [0., 10., 0.],
+                [0., 0., 10.],
+                [10., 0., 10.],
+                [10., 10., 10.],
+                [0., 10., 10.],
+            ],
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        };
+        for face in &mut cube.faces {
+            face.swap(1, 2);
+        }
+        let cloud = PointCloud {
+            points: vec![[5., 5., 10.1]],
+            normals: None,
+            source_format: "test",
+            declared_count: None,
+            rejected_non_finite: 0,
+            invalid_e57_points: 0,
+        };
+        let error = analyze(&cloud, &cube, Transform::IDENTITY, 1., 0.1, 1.).unwrap_err();
+        assert!(error.contains("inward-oriented"));
     }
 }

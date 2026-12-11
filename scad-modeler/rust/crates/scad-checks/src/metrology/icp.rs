@@ -352,7 +352,7 @@ fn matches(
 /// Per face corner, the angle-weighted normal of the facets around that vertex that meet the
 /// face within `SMOOTH_ANGLE_DEG`: a tessellated cylinder or sphere gets its true (radial)
 /// normals, so its free rotation is seen as free, while sharp box edges stay sharp.
-fn corner_normals(mesh: &Mesh) -> Vec<[Point; 3]> {
+pub(crate) fn corner_normals(mesh: &Mesh) -> Vec<[Point; 3]> {
     let face_normals: Vec<Point> = mesh
         .faces
         .iter()
@@ -389,7 +389,7 @@ fn corner_normals(mesh: &Mesh) -> Vec<[Point; 3]> {
         .collect()
 }
 
-fn barycentric(a: Point, b: Point, c: Point, q: Point) -> [f64; 3] {
+pub(crate) fn barycentric(a: Point, b: Point, c: Point, q: Point) -> [f64; 3] {
     let (v0, v1, v2) = (sub(b, a), sub(c, a), sub(q, a));
     let (d00, d01, d11) = (dot(v0, v0), dot(v0, v1), dot(v1, v1));
     let (d20, d21) = (dot(v2, v0), dot(v2, v1));

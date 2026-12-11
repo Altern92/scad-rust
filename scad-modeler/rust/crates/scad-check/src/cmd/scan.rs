@@ -128,12 +128,14 @@ pub(crate) struct ScanDeviation {
     scan: PathBuf,
     #[arg(long)]
     transform: Option<PathBuf>,
-    #[arg(long = "max-match", value_parser = super::positive_arg)]
+    #[arg(long = "max-match-mm", value_parser = super::positive_arg)]
     max_match: f64,
-    #[arg(long, default_value_t = 0.1, value_parser = super::finite_arg)]
+    #[arg(long, required = true, value_parser = super::finite_arg)]
     tolerance_band: f64,
     #[arg(long, default_value_t = 1.0, value_parser = super::positive_arg)]
     sampling_radius: f64,
+    #[arg(long, required = true)]
+    out: PathBuf,
     #[arg(long)]
     json: bool,
 }
@@ -187,6 +189,8 @@ impl ScanDeviation {
         };
         let verdict = if r.points.iter().any(|p| p.flagged) {
             Judged::Fail
+        } else if r.matched == 0 || r.matched * 2 < r.points.len() {
+            Judged::Inconclusive
         } else {
             Judged::Pass
         };
@@ -202,21 +206,49 @@ impl ScanDeviation {
             sha256: Some(hash),
             repaired: false,
         });
-        record.derived_from.solver =
-            Some("Parry BVH nearest triangle; signed face-normal distance".into());
+        record.derived_from.solver = Some(
+            "Parry BVH nearest triangle; angle-weighted pseudo-normal signed Euclidean distance"
+                .into(),
+        );
         record.assumptions.push(format!(
             "flag tolerance band: ±{} mm; nominal face coverage sampling radius: {} mm",
             self.tolerance_band, self.sampling_radius
         ));
-        let point_values = r.points.iter().map(|p| {
-            let color_rgb = p.deviation_mm.map_or([0.45, 0.45, 0.45], |d| {
-                let intensity = (d.abs() / self.tolerance_band.max(1e-12)).clamp(0.0, 1.0);
-                if d >= 0.0 { [1.0, 1.0 - intensity, 1.0 - intensity] } else { [1.0 - intensity, 1.0 - intensity, 1.0] }
-            });
-            serde_json::json!({"point":p.point,"deviation_mm":p.deviation_mm,"face_id":p.face_id,"flagged":p.flagged,"color_rgb":color_rgb})
-        }).collect::<Vec<_>>();
+        let colour_range = r
+            .points
+            .iter()
+            .filter_map(|p| p.deviation_mm)
+            .map(f64::abs)
+            .fold(0.0, f64::max)
+            .max(self.tolerance_band);
+        let mut ply = format!(
+            "ply\nformat ascii 1.0\nelement vertex {}\nproperty double x\nproperty double y\nproperty double z\nproperty double deviation_mm\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n",
+            r.points.len()
+        );
+        for p in &r.points {
+            let d = p.deviation_mm.unwrap_or(0.0);
+            let t = (d / colour_range).clamp(-1.0, 1.0);
+            let rgb = if p.deviation_mm.is_none() {
+                [115, 115, 115]
+            } else if t >= 0.0 {
+                [255, channel((1.0 - t) * 255.0), channel((1.0 - t) * 255.0)]
+            } else {
+                [channel((1.0 + t) * 255.0), channel((1.0 + t) * 255.0), 255]
+            };
+            ply.push_str(&format!(
+                "{:.9} {:.9} {:.9} {:.9} {} {} {}\n",
+                p.point[0], p.point[1], p.point[2], d, rgb[0], rgb[1], rgb[2]
+            ));
+        }
+        if let Err(e) = std::fs::write(&self.out, ply.as_bytes()) {
+            return usage(format!("cannot write deviation PLY: {e}"));
+        }
+        let ply_hash = format!("{:x}", Sha256::digest(ply.as_bytes()));
         let clusters = r.clusters.iter().map(|c| serde_json::json!({"point_count":c.point_count,"area_mm2":c.area_mm2,"peak_deviation_mm":c.peak_deviation_mm})).collect::<Vec<_>>();
-        record.resolve = serde_json::json!({"matched":r.matched,"unmatched":r.unmatched,"mean_mm":r.mean_mm,"std_mm":r.std_mm,"min_mm":r.min_mm,"max_mm":r.max_mm,"p1_mm":r.percentiles_mm[0],"p5_mm":r.percentiles_mm[1],"p50_mm":r.percentiles_mm[2],"p95_mm":r.percentiles_mm[3],"p99_mm":r.percentiles_mm[4],"uncovered_area_mm2":r.uncovered_area_mm2,"uncovered_percent":r.uncovered_percent,"clusters":clusters,"points":point_values});
+        record
+            .assumptions
+            .push("population standard deviation; nearest-rank percentiles".into());
+        record.resolve = serde_json::json!({"matched":r.matched,"unmatched":r.unmatched,"mean_mm":r.mean_mm,"std_mm":r.std_mm,"min_mm":r.min_mm,"max_mm":r.max_mm,"p1_mm":r.percentiles_mm[0],"p5_mm":r.percentiles_mm[1],"p50_mm":r.percentiles_mm[2],"p95_mm":r.percentiles_mm[3],"p99_mm":r.percentiles_mm[4],"uncovered_area_mm2":r.uncovered_area_mm2,"uncovered_percent":r.uncovered_percent,"clusters":clusters,"sidecar":{"path":self.out,"sha256":ply_hash},"colour_scale":{"min_mm":-colour_range,"max_mm":colour_range,"tolerance_mm":self.tolerance_band}});
         let mut records = Vec::new();
         if let Err(e) = record::push(&record, &mut records) {
             return usage(e);
@@ -242,7 +274,11 @@ impl ScanDeviation {
         };
         CliOutput {
             stdout,
-            exit_code: if verdict == Judged::Fail { 3 } else { 0 },
+            exit_code: match verdict {
+                Judged::Fail => 3,
+                Judged::Inconclusive => 5,
+                _ => 0,
+            },
             verdict: Some(if verdict == Judged::Fail {
                 "FAIL"
             } else {
@@ -252,6 +288,13 @@ impl ScanDeviation {
             data: Some(data),
             ..Default::default()
         }
+    }
+}
+
+fn channel(value: f64) -> u8 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        value.round().clamp(0.0, 255.0) as u8
     }
 }
 

@@ -695,9 +695,10 @@
         "nominal": true,
         "scan": true,
         "transform": true,
-        "max-match": true,
+        "max-match-mm": true,
         "tolerance-band": true,
         "sampling-radius": true,
+        "out": true,
         "json": false,
         "help": false
       },
