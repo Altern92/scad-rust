@@ -647,7 +647,15 @@ const MAX_DRAIN_SAMPLES: usize = 2_000_000;
 
 fn is_convex(mesh: &Mesh) -> bool {
     let volume = mesh.metrics().volume;
-    if volume == 0.0 || mesh.vertices.len().saturating_mul(mesh.faces.len()) > 20_000_000 {
+    let scale = mesh
+        .metrics()
+        .bounds
+        .map(|[lo, hi]| norm(sub(hi, lo)))
+        .unwrap_or(1.0)
+        .max(1.0);
+    if volume.abs() <= scale.powi(3) * 1e-12
+        || mesh.vertices.len().saturating_mul(mesh.faces.len()) > 20_000_000
+    {
         return false;
     }
     let Some([lo, hi]) = bounds(mesh) else {
