@@ -2397,6 +2397,7 @@ dependencies = [
  "scad-core",
  "scad-geom2d",
  "scad-mesh",
+ "serde",
  "serde_json",
  "serde_norway",
  "sha2",

@@ -1,6 +1,6 @@
 //! Orthogonal-distance least-squares fits for the NIST ATS geometries.
 //!
-//! Lines and planes are closed-form (SVD of the centred covariance). Circles, spheres,
+//! Lines and planes are closed-form (thin SVD of centred points). Circles, spheres,
 //! cylinders and cones use Levenberg-Marquardt on orthogonal distances with analytic
 //! Jacobians in a frame re-aligned with the current axis every iteration (Forbes, NPL
 //! DITC 140/89), in centred unit-scale coordinates. 3D circles follow the NIST ATS
@@ -9,27 +9,38 @@ use faer::{Mat, prelude::SolveLstsq};
 use std::path::Path;
 
 pub type Point = [f64; 3];
+type NonlinearFit = (Vec<f64>, usize, f64, Option<f64>, usize);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Geometry {
+    /// Alias for `Line3d`; fits unrestricted 3D points.
     Line2d,
     Line3d,
     Plane,
+    /// Alias for `Circle3d`; fits unrestricted 3D points.
     Circle2d,
     Circle3d,
     Sphere,
     Cylinder,
+    /// Fits orthogonal distance to the cone equation; it does not classify points by nappe.
+    /// Callers must ensure inputs belong to the intended nappe.
     Cone,
 }
 
 #[derive(Clone, Debug)]
 pub struct FitResult {
     pub geometry: Geometry,
-    /// NIST ordering: point/center, direction/normal where applicable, then size.
+    /// Point/center, direction/normal where applicable, then size. Sizes are radii;
+    /// the cone radius is at the reported axis point, followed by half-angle in radians.
     pub parameters: Vec<f64>,
     pub residual_rms: f64,
     pub iterations: usize,
-    pub converged: bool,
+    /// Jacobian condition number at the solution, or direction-separation ratio for a
+    /// line/plane (sigma1/(sigma1-sigma2) for lines, sigma2/(sigma2-sigma3) for planes). Values are >= 1;
+    /// larger values indicate worse separation and conditioning.
+    pub condition_number: Option<f64>,
+    /// Multi-start axial solutions rejected during refinement.
+    pub rejected_starts: usize,
 }
 
 /// Gauss-Newton step norm (unit-scale coordinates) at which a fit counts as converged.
@@ -42,6 +53,10 @@ const AXIS_CANDIDATES: usize = 400;
 /// Best algebraic starts refined with LM; the lowest converged cost wins.
 const REFINED_STARTS: usize = 8;
 
+/// Fits a geometry using at least 2 points for lines, 3 for planes/circles, 4 for
+/// spheres, and 6 for cylinders/cones. These are algebraic minima, not guarantees of
+/// uniqueness; `condition_number` reports direction separation for lines/planes and
+/// local Jacobian conditioning for nonlinear fits.
 pub fn fit(points: &[Point], geometry: Geometry) -> Result<FitResult, String> {
     let min = match geometry {
         Geometry::Line2d => 2,
@@ -49,7 +64,7 @@ pub fn fit(points: &[Point], geometry: Geometry) -> Result<FitResult, String> {
         Geometry::Plane => 3,
         Geometry::Circle2d | Geometry::Circle3d => 3,
         Geometry::Sphere => 4,
-        Geometry::Cylinder | Geometry::Cone => 5,
+        Geometry::Cylinder | Geometry::Cone => 6,
     };
     if points.len() < min {
         return Err(format!("{:?} needs at least {min} points", geometry));
@@ -57,13 +72,40 @@ pub fn fit(points: &[Point], geometry: Geometry) -> Result<FitResult, String> {
     if points.iter().flatten().any(|v| !v.is_finite()) {
         return Err("points must be finite".into());
     }
-    let mean = centroid(points);
-    let (vectors, values) = svd_vectors(covariance(points, mean))?;
-    let scale = values[0].abs().max(1.0);
-    if geometry == Geometry::Plane && values[1] <= scale * 1e-14 {
-        return Err("collinear points cannot define a plane".into());
+    let distinct_count = points
+        .iter()
+        .map(|p| p.map(|v| if v == 0.0 { 0 } else { v.to_bits() }))
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    if distinct_count < min {
+        return Err(format!("{geometry:?} needs at least {min} distinct points"));
     }
-    let (params, iterations, rms) = match geometry {
+    let mean = centroid(points);
+    let (vectors, values) = point_svd(points, mean)?;
+    let scale = values[0];
+    // values are normalized (unitless); point_svd already applied the relative 1e-12 size test and returns zeros.
+    if scale == 0. {
+        return Err("points are coincident".into());
+    }
+    let closed_condition = match geometry {
+        Geometry::Line2d | Geometry::Line3d => {
+            if scale - values[1] <= scale * 1e-15 {
+                return Err("line direction is not unique".into());
+            }
+            Some(scale / (scale - values[1]))
+        }
+        Geometry::Plane => {
+            if values[1] <= scale * 1e-14 {
+                return Err("collinear points cannot define a plane".into());
+            }
+            if values[1] - values[2] <= scale * 1e-15 {
+                return Err("plane normal is not unique".into());
+            }
+            Some(values[1] / (values[1] - values[2]))
+        }
+        _ => None,
+    };
+    let (params, iterations, rms, condition_number, rejected_starts) = match geometry {
         Geometry::Line2d | Geometry::Line3d | Geometry::Plane => {
             let d = if geometry == Geometry::Plane {
                 vectors[2]
@@ -80,7 +122,7 @@ pub fn fit(points: &[Point], geometry: Geometry) -> Result<FitResult, String> {
                 }
             });
             let rms = (r.map(|e| e * e).sum::<f64>() / points.len() as f64).sqrt();
-            (params, 0, rms)
+            (params, 0, rms, closed_condition, 0)
         }
         _ => fit_nonlinear(points, geometry, mean, vectors[2])?,
     };
@@ -92,7 +134,8 @@ pub fn fit(points: &[Point], geometry: Geometry) -> Result<FitResult, String> {
         parameters: params,
         residual_rms: rms,
         iterations,
-        converged: true,
+        condition_number,
+        rejected_starts,
     })
 }
 
@@ -101,21 +144,28 @@ fn fit_nonlinear(
     geometry: Geometry,
     mean: Point,
     plane_normal: Point,
-) -> Result<(Vec<f64>, usize, f64), String> {
+) -> Result<NonlinearFit, String> {
     // Centred unit-scale coordinates: lengths and angles share one step tolerance.
     let size = points
         .iter()
         .map(|p| norm(sub(*p, mean)))
         .fold(0., f64::max);
-    if size <= 0. {
+    let coordinate_scale = points
+        .iter()
+        .flat_map(|p| p.iter().map(|v| v.abs()))
+        .fold(0.0_f64, f64::max);
+    if !size.is_finite() || size <= 1e-12 * coordinate_scale {
         return Err("coincident points".into());
     }
     let local = points
         .iter()
         .map(|p| mul(sub(*p, mean), 1. / size))
         .collect::<Vec<_>>();
-    let (mut x, iterations) = match geometry {
-        Geometry::Sphere => lm(&local, geometry, sphere_guess(&local)?).map_err(|e| e.0)?,
+    let (mut x, iterations, rejected_starts) = match geometry {
+        Geometry::Sphere => {
+            let (x, it) = lm(&local, geometry, sphere_guess(&local)?).map_err(|e| e.0)?;
+            (x, it, 0)
+        }
         Geometry::Circle2d | Geometry::Circle3d => {
             // NIST ATS 3D circle: least-squares plane first, then the least-squares
             // circle of the points projected into that plane.
@@ -124,20 +174,32 @@ fn fit_nonlinear(
                 .iter()
                 .map(|q| sub(*q, mul(n, dot(*q, n))))
                 .collect::<Vec<_>>();
-            lm(&projected, geometry, circle_guess(&projected, n)?).map_err(|e| e.0)?
+            let (x, it) =
+                lm(&projected, geometry, circle_guess(&projected, n)?).map_err(|e| e.0)?;
+            (x, it, 0)
         }
         _ => best_axial_fit(&local, geometry)?,
     };
-    let (r, _) = eval(&local, geometry, &x);
+    let (r, j) = eval(&local, geometry, &x);
     let rms = size * (dot_slice(&r, &r) / local.len() as f64).sqrt();
+    let (rank, condition) = jacobian_condition(&j)?;
+    if rank < j.ncols() || !condition.is_finite() || condition > 1e12 {
+        return Err(format!(
+            "{geometry:?} fit is underdetermined / degenerate (Jacobian rank {rank}/{}, condition {condition:e})",
+            j.ncols()
+        ));
+    }
+    if matches!(geometry, Geometry::Sphere | Geometry::Cylinder)
+        && (plane_rms(points, mean) <= rms
+            || x[if geometry == Geometry::Sphere { 3 } else { 6 }] * size > 1e6 * size * 2.)
+    {
+        return Err("data is planar within noise".into());
+    }
     if matches!(geometry, Geometry::Cylinder | Geometry::Cone) {
         // Report the centroid (local origin) projected onto the axis.
-        let d = [x[3], x[4], x[5]];
-        let shift = -dot([x[0], x[1], x[2]], d);
-        let p = add([x[0], x[1], x[2]], mul(d, shift));
-        x[..3].copy_from_slice(&p);
+        x = reproject_axial_parameters(&x, geometry)
+            .ok_or_else(|| "rejected (invalid after reprojection)".to_owned())?;
         if geometry == Geometry::Cone {
-            x[6] += shift * x[7].sin();
             // Internal size is the orthogonal distance s; the API reports the radius.
             x[6] /= x[7].cos();
         }
@@ -146,12 +208,43 @@ fn fit_nonlinear(
     x[..3].copy_from_slice(&c);
     let size_index = if geometry == Geometry::Sphere { 3 } else { 6 };
     x[size_index] *= size;
-    Ok((x, iterations, rms))
+    Ok((x, iterations, rms, Some(condition), rejected_starts))
+}
+
+fn jacobian_condition(j: &Mat<f64>) -> Result<(usize, f64), String> {
+    let svd = j
+        .thin_svd()
+        .map_err(|e| format!("Jacobian SVD failed: {e:?}"))?;
+    let s = svd.S();
+    let largest = (0..j.ncols()).map(|i| s[i]).fold(0.0_f64, f64::max);
+    if largest == 0.0 || !largest.is_finite() {
+        return Ok((0, f64::INFINITY));
+    }
+    let threshold = largest * 1e-12;
+    let smallest = (0..j.ncols())
+        .map(|i| s[i])
+        .filter(|v| *v >= threshold)
+        .fold(f64::INFINITY, f64::min);
+    let rank = (0..j.ncols()).filter(|&i| s[i] >= threshold).count();
+    Ok((rank, largest / smallest))
+}
+
+fn plane_rms(points: &[Point], mean: Point) -> f64 {
+    let Ok((vectors, _)) = point_svd(points, mean) else {
+        return f64::INFINITY;
+    };
+    let n = vectors[2];
+    (points
+        .iter()
+        .map(|p| dot(sub(*p, mean), n).powi(2))
+        .sum::<f64>()
+        / points.len() as f64)
+        .sqrt()
 }
 
 /// Multi-start cylinder/cone fit: algebraic starts over a hemisphere of axis directions,
 /// LM refinement of the best few, lowest converged cost kept.
-fn best_axial_fit(points: &[Point], g: Geometry) -> Result<(Vec<f64>, usize), String> {
+fn best_axial_fit(points: &[Point], g: Geometry) -> Result<(Vec<f64>, usize, usize), String> {
     let golden = std::f64::consts::PI * (3. - 5f64.sqrt());
     let mut starts = (0..AXIS_CANDIDATES)
         .filter_map(|i| {
@@ -161,11 +254,46 @@ fn best_axial_fit(points: &[Point], g: Geometry) -> Result<(Vec<f64>, usize), St
             axial_start(points, g, [w * c, w * s, z])
         })
         .collect::<Vec<_>>();
+    // Include the data's principal directions. Symmetric exact surfaces can have
+    // an algebraic optimum that a spherical direction grid approaches too slowly.
+    let mean = centroid(points);
+    if let Ok((directions, _)) = point_svd(points, mean) {
+        for mut direction in directions {
+            if direction[2] < 0.0
+                || (direction[2] == 0.0
+                    && (direction[1] < 0.0 || (direction[1] == 0.0 && direction[0] < 0.0)))
+            {
+                direction = mul(direction, -1.0);
+            }
+            if norm(direction) > 0.0
+                && let Some(start) = axial_start(points, g, unit(direction))
+            {
+                starts.push(start);
+            }
+        }
+    }
     starts.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut best: Option<(f64, Vec<f64>, usize)> = None;
     let mut errors = Vec::new();
     let mut lowest_failed = f64::INFINITY;
     for (_, start) in starts.into_iter().take(REFINED_STARTS) {
+        // Algebraic starts can already solve exact, symmetric data to floating-point
+        // precision. In that case LM has no representable cost improvement to make.
+        let (initial_residual, _) = eval(points, g, &start);
+        let initial_cost = dot_slice(&initial_residual, &initial_residual);
+        if initial_cost <= 1e-24 {
+            if let Some(projected) = reproject_axial_parameters(&start, g) {
+                let (r, _) = eval(points, g, &projected);
+                let cost = dot_slice(&r, &r);
+                if best.as_ref().is_none_or(|b| cost < b.0) {
+                    best = Some((cost, projected, 0));
+                }
+                continue;
+            }
+            lowest_failed = lowest_failed.min(initial_cost);
+            errors.push("rejected (invalid after reprojection) algebraic start".into());
+            continue;
+        }
         match lm(points, g, start) {
             Ok((mut x, iterations)) => {
                 if g == Geometry::Cone && x[7] < 0. {
@@ -175,17 +303,19 @@ fn best_axial_fit(points: &[Point], g: Geometry) -> Result<(Vec<f64>, usize), St
                     }
                     x[7] = -x[7];
                 }
-                let size_ok = x[6] > 0.;
-                let angle_ok =
-                    g != Geometry::Cone || (x[7] > 0. && x[7] < std::f64::consts::FRAC_PI_2);
-                if !(size_ok && angle_ok) {
-                    errors.push(format!("start converged to invalid {g:?} {x:?}"));
+                // Canonicalize the axis point before deciding whether this converged start
+                // is usable; for cones this also changes the surface offset.
+                let projected = reproject_axial_parameters(&x, g);
+                let Some(projected) = projected else {
+                    let (r, _) = eval(points, g, &x);
+                    lowest_failed = lowest_failed.min(dot_slice(&r, &r));
+                    errors.push(format!("rejected (invalid after reprojection): {x:?}"));
                     continue;
-                }
-                let (r, _) = eval(points, g, &x);
+                };
+                let (r, _) = eval(points, g, &projected);
                 let cost = dot_slice(&r, &r);
                 if best.as_ref().is_none_or(|b| cost < b.0) {
-                    best = Some((cost, x, iterations));
+                    best = Some((cost, projected, iterations));
                 }
             }
             Err((e, cost)) => {
@@ -194,16 +324,44 @@ fn best_axial_fit(points: &[Point], g: Geometry) -> Result<(Vec<f64>, usize), St
             }
         }
     }
+    finish_axial_starts(g, best, lowest_failed, errors)
+}
+
+fn finish_axial_starts(
+    g: Geometry,
+    best: Option<(f64, Vec<f64>, usize)>,
+    lowest_failed: f64,
+    errors: Vec<String>,
+) -> Result<(Vec<f64>, usize, usize), String> {
     match best {
         // A stalled start at the same minimum differs only by rounding (con9 on Linux CI: 1 ulp-scale);
         // only a clearly lower non-converged cost means a better minimum was missed.
-        Some((cost, x, it)) if cost <= lowest_failed * (1.0 + 1e-6) => Ok((x, it)),
+        Some((cost, x, it)) if cost <= lowest_failed * (1.0 + 1e-6) => Ok((x, it, errors.len())),
         Some(_) => Err(format!(
-            "a non-converged {g:?} start reached a lower cost than the best converged one: {}",
+            "a rejected {g:?} start reached a lower cost than the best converged one: {}",
             errors.join("; ")
         )),
         None => Err(format!("all {g:?} starts failed: {}", errors.join("; "))),
     }
+}
+
+/// Move an axial fit's point to the centroid projection and return `None` if the
+/// resulting radius/surface offset or cone half-angle is invalid.
+fn reproject_axial_parameters(x: &[f64], g: Geometry) -> Option<Vec<f64>> {
+    let mut projected = x.to_vec();
+    let d = [projected[3], projected[4], projected[5]];
+    let shift = -dot([projected[0], projected[1], projected[2]], d);
+    let p = add([projected[0], projected[1], projected[2]], mul(d, shift));
+    projected[..3].copy_from_slice(&p);
+    if g == Geometry::Cone {
+        projected[6] += shift * projected[7].sin();
+        if projected[6] <= 0. || projected[7] <= 0. || projected[7] >= std::f64::consts::FRAC_PI_2 {
+            return None;
+        }
+    } else if projected[6] <= 0. {
+        return None;
+    }
+    Some(projected)
 }
 
 /// Algebraic start for a given axis direction: in the plane through the centroid,
@@ -225,7 +383,7 @@ fn axial_start(points: &[Point], g: Geometry, axis: Point) -> Option<(f64, Vec<f
         }
         b[(i, 0)] = x * x + y * y;
     }
-    let s = a.svd().ok()?.solve_lstsq(b.as_ref());
+    let s = a.thin_svd().ok()?.solve_lstsq(b.as_ref());
     let (cx, cy) = (s[(0, 0)], s[(1, 0)]);
     let r2 = s[(2, 0)] + cx * cx + cy * cy;
     if r2.is_nan() || r2 <= 0. {
@@ -304,6 +462,26 @@ fn lm(points: &[Point], g: Geometry, mut x: Vec<f64>) -> Result<(Vec<f64>, usize
             }
         }
     }
+    // Keep the main branch's LM iteration and acceptance rules intact. At the hard
+    // iteration limit, accept only a numerically stationary residual under the
+    // scale-free first-order condition; this handles exact, rank-deficient starts
+    // such as a cone apex without introducing an earlier stopping path.
+    let gradient = (0..j.ncols())
+        .map(|k| {
+            (0..j.nrows())
+                .map(|i| j[(i, k)] * r[i])
+                .sum::<f64>()
+                .powi(2)
+        })
+        .sum::<f64>()
+        .sqrt();
+    let jacobian_norm = (0..j.ncols())
+        .map(|k| (0..j.nrows()).map(|i| j[(i, k)].powi(2)).sum::<f64>())
+        .sum::<f64>()
+        .sqrt();
+    if gradient <= 1e-12 * jacobian_norm * cost.sqrt() || cost <= 1e-24 {
+        return Ok((x, MAX_ITERATIONS));
+    }
     Err((
         format!("{g:?} LM exceeded {MAX_ITERATIONS} iterations (cost {cost:e})"),
         cost,
@@ -328,11 +506,12 @@ fn solve_step(j: &Mat<f64>, r: &[f64], lambda: f64) -> Result<Vec<f64>, String> 
             a[(m + k, k)] = (lambda * col.max(1e-300)).sqrt();
         }
     }
-    let x = a
-        .svd()
-        .map_err(|e| format!("LM SVD failed: {e:?}"))?
-        .solve_lstsq(b.as_ref());
-    let d = (0..n).map(|k| x[(k, 0)]).collect::<Vec<_>>();
+    let svd = a.thin_svd().map_err(|e| format!("LM SVD failed: {e:?}"))?;
+    // Keep the SVD thin (the augmented LM system has only n columns). faer 0.24.4's
+    // least-squares solve does not truncate small singular values, so rank is checked
+    // separately on the fitted Jacobian.
+    let solution = svd.solve_lstsq(b.as_ref());
+    let d = (0..n).map(|k| solution[(k, 0)]).collect::<Vec<_>>();
     if d.iter().all(|v| v.is_finite()) {
         Ok(d)
     } else {
@@ -387,8 +566,10 @@ fn eval(points: &[Point], g: Geometry, x: &[f64]) -> (Vec<f64>, Mat<f64>) {
             let w = sub(*q, c);
             let dist = norm(w);
             r.push(dist - x[3]);
-            for k in 0..3 {
-                j[(i, k)] = -w[k] / dist;
+            if dist > 0. {
+                for k in 0..3 {
+                    j[(i, k)] = -w[k] / dist;
+                }
             }
             j[(i, 3)] = -1.;
         }
@@ -400,7 +581,13 @@ fn eval(points: &[Point], g: Geometry, x: &[f64]) -> (Vec<f64>, Mat<f64>) {
         let w = sub(*q, c);
         let (px, py, pz) = (dot(w, u), dot(w, v), dot(w, d));
         let rho = px.hypot(py);
-        let (ex, ey) = (px / rho, py / rho);
+        // The radial direction is undefined on the axis. Choose a finite deterministic
+        // subgradient there; the fit's Jacobian rank check rejects underdetermined results.
+        let (ex, ey) = if rho > 1e-14 {
+            (px / rho, py / rho)
+        } else {
+            (1., 0.)
+        };
         if circle {
             r.push(rho - x[6]);
             r.push(pz);
@@ -586,26 +773,28 @@ fn centroid(p: &[Point]) -> Point {
     }
     m
 }
-fn covariance(p: &[Point], m: Point) -> [[f64; 3]; 3] {
-    let mut c = [[0.; 3]; 3];
-    for q in p {
-        for i in 0..3 {
-            for j in 0..3 {
-                c[i][j] += (q[i] - m[i]) * (q[j] - m[j]) / p.len() as f64;
-            }
-        }
+/// Thin SVD of centred n-by-3 data, scaled before decomposition to avoid covariance
+/// underflow and loss of precision on narrow strips. Singular values are normalized.
+fn point_svd(p: &[Point], mean: Point) -> Result<([Point; 3], [f64; 3]), String> {
+    let scale = p
+        .iter()
+        .flat_map(|q| (0..3).map(move |i| (q[i] - mean[i]).abs()))
+        .fold(0.0_f64, f64::max);
+    let coordinate_scale = p
+        .iter()
+        .flat_map(|q| q.iter().map(|v| v.abs()))
+        .fold(0.0_f64, f64::max);
+    if scale <= 1e-12 * coordinate_scale || !scale.is_finite() {
+        return Ok(([[0.; 3]; 3], [0.; 3]));
     }
-    c
-}
-fn svd_vectors(a: [[f64; 3]; 3]) -> Result<([Point; 3], [f64; 3]), String> {
-    let m = Mat::from_fn(3, 3, |i, j| a[i][j]);
-    let svd = m.svd().map_err(|e| format!("SVD failed: {e:?}"))?;
+    let m = Mat::from_fn(p.len(), 3, |i, j| (p[i][j] - mean[j]) / scale);
+    let svd = m.thin_svd().map_err(|e| format!("SVD failed: {e:?}"))?;
     let v = svd.V();
     let s = svd.S();
     let mut vecs = [[0.; 3]; 3];
     let mut vals = [0.; 3];
-    for k in 0..3 {
-        vals[k] = s[k];
+    for k in 0..p.len().min(3) {
+        vals[k] = s[k] / (p.len() as f64).sqrt();
         for i in 0..3 {
             vecs[k][i] = v[(i, k)];
         }
@@ -626,7 +815,9 @@ fn circle_guess(p: &[Point], n: Point) -> Result<Vec<f64>, String> {
         a[(i, 2)] = 1.;
         b[(i, 0)] = x * x + y * y;
     }
-    let svd = a.svd().map_err(|e| format!("circle SVD failed: {e:?}"))?;
+    let svd = a
+        .thin_svd()
+        .map_err(|e| format!("circle SVD failed: {e:?}"))?;
     let coeff = svd.solve_lstsq(b.as_ref());
     let cu = coeff[(0, 0)];
     let cv = coeff[(1, 0)];
@@ -656,7 +847,9 @@ fn sphere_guess(p: &[Point]) -> Result<Vec<f64>, String> {
         a[(i, 3)] = 1.;
         b[(i, 0)] = dot(*q, *q);
     }
-    let svd = a.svd().map_err(|e| format!("sphere SVD failed: {e:?}"))?;
+    let svd = a
+        .thin_svd()
+        .map_err(|e| format!("sphere SVD failed: {e:?}"))?;
     let x = svd.solve_lstsq(b.as_ref());
     let c = [x[(0, 0)], x[(1, 0)], x[(2, 0)]];
     let r2 = x[(3, 0)] + dot(c, c);
@@ -722,6 +915,7 @@ fn norm_vec(a: &[f64]) -> f64 {
 mod tests {
     use super::*;
     const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/nist_ats");
+
     fn geometry(name: &str) -> Geometry {
         match name {
             "Line2d" => Geometry::Line2d,
@@ -851,6 +1045,284 @@ mod tests {
     }
 
     #[test]
+    fn degenerate_and_duplicate_inputs_fail_closed() {
+        let repeated = [[1., 2., 3.]; 8];
+        for g in [
+            Geometry::Line3d,
+            Geometry::Plane,
+            Geometry::Sphere,
+            Geometry::Cylinder,
+            Geometry::Cone,
+        ] {
+            assert!(fit(&repeated, g).is_err(), "{g:?}");
+        }
+        let five = [
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [-1., 0., 0.],
+            [0., -1., 0.],
+            [0., 0., 1.],
+        ];
+        assert!(fit(&five, Geometry::Cone).is_err());
+        let non_planar = [[1., 0., 0.], [0., 1., 0.], [-1., 0., 1.]];
+        assert!(fit(&non_planar, Geometry::Circle2d).is_ok());
+
+        let collinear = (0..12).map(|i| [i as f64, 0., 0.]).collect::<Vec<_>>();
+        assert!(fit(&collinear, Geometry::Cylinder).is_err());
+        let parallel_lines = (0..8)
+            .flat_map(|i| [[i as f64, 0., 0.], [i as f64, 2., 0.]])
+            .collect::<Vec<_>>();
+        assert!(fit(&parallel_lines, Geometry::Cylinder).is_err());
+        let duplicated = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]
+            .into_iter()
+            .cycle()
+            .take(30)
+            .collect::<Vec<_>>();
+        assert!(fit(&duplicated, Geometry::Cylinder).is_err());
+    }
+
+    #[test]
+    fn closed_form_fits_reject_non_unique_directions_and_normals() {
+        let square = [[-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.]];
+        assert!(fit(&square, Geometry::Line2d).is_err());
+        let cube = [
+            [-1., -1., -1.],
+            [1., -1., -1.],
+            [1., 1., -1.],
+            [-1., 1., -1.],
+            [-1., -1., 1.],
+            [1., -1., 1.],
+            [1., 1., 1.],
+            [-1., 1., 1.],
+        ];
+        assert!(fit(&cube, Geometry::Plane).is_err());
+    }
+
+    #[test]
+    fn closed_form_condition_numbers_measure_direction_separation() {
+        let line = [[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]];
+        let result = fit(&line, Geometry::Line3d).unwrap();
+        assert!((result.condition_number.unwrap() - 1.0).abs() < 1e-12);
+
+        let almost_square = [
+            [-1., -1. + 1e-9, 0.],
+            [1., -1., 0.],
+            [1., 1., 0.],
+            [-1., 1., 0.],
+        ];
+        assert!(
+            fit(&almost_square, Geometry::Line3d)
+                .unwrap()
+                .condition_number
+                .unwrap()
+                > 1e8
+        );
+    }
+
+    #[test]
+    fn sphere_rejects_coordinate_scale_degeneracy_but_accepts_small_origin_cube() {
+        let side = 2.0_f64.powi(-52);
+        let translated = (0..8)
+            .map(|bits| {
+                [0, 1, 2].map(|axis| 1.0 + if bits & (1 << axis) == 0 { 0.0 } else { side })
+            })
+            .collect::<Vec<_>>();
+        assert!(fit(&translated, Geometry::Sphere).is_err());
+
+        let small = (0..8)
+            .map(|bits| [0, 1, 2].map(|axis| if bits & (1 << axis) == 0 { 0.0 } else { 1e-6 }))
+            .collect::<Vec<_>>();
+        assert!(fit(&small, Geometry::Sphere).is_ok());
+
+        // Scale invariance: the size test must not compare normalized values with absolute coordinates.
+        let huge = (0..8)
+            .map(|bits| [0, 1, 2].map(|axis| if bits & (1 << axis) == 0 { 0.0 } else { 2e13 }))
+            .collect::<Vec<_>>();
+        let r = fit(&huge, Geometry::Sphere).unwrap().parameters[3];
+        assert!((r / (3.0_f64.sqrt() * 1e13) - 1.).abs() < 1e-9, "r = {r}");
+        let far = (0..8)
+            .map(|bits| {
+                [0, 1, 2].map(|axis| 1e11 + if bits & (1 << axis) == 0 { 0.0 } else { 1.0 })
+            })
+            .collect::<Vec<_>>();
+        assert!(fit(&far, Geometry::Sphere).is_ok());
+    }
+
+    #[test]
+    fn lower_cost_start_rejected_after_reprojection_fails_closed() {
+        // The centroid projection moves this cone's surface offset below zero.
+        let invalid = [
+            0.0,
+            0.0,
+            10.0,
+            0.0,
+            0.0,
+            1.0,
+            0.1,
+            std::f64::consts::FRAC_PI_4,
+        ];
+        assert!(reproject_axial_parameters(&invalid, Geometry::Cone).is_none());
+
+        let points = [[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 2.0]];
+        let (residual, _) = eval(&points, Geometry::Cone, &invalid);
+        let rejected_cost = dot_slice(&residual, &residual);
+        assert!(rejected_cost.is_finite() && rejected_cost > 0.0);
+        let best_cost = rejected_cost * 2.0;
+        let error = finish_axial_starts(
+            Geometry::Cone,
+            Some((best_cost, vec![0.0; 8], 4)),
+            rejected_cost,
+            vec!["rejected (invalid after reprojection) algebraic start".into()],
+        )
+        .unwrap_err();
+        assert!(error.contains("rejected Cone start reached a lower cost"));
+        assert!(error.contains("rejected (invalid after reprojection)"));
+    }
+
+    #[test]
+    fn successful_axial_fit_reports_rejected_start_count() {
+        let parameters = vec![0.0; 8];
+        let (result, iterations, rejected) = finish_axial_starts(
+            Geometry::Cone,
+            Some((1.0, parameters, 3)),
+            2.0,
+            vec![
+                "one start did not converge".into(),
+                "one start was invalid".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(result.len(), 8);
+        assert_eq!(iterations, 3);
+        assert_eq!(rejected, 2);
+    }
+
+    #[test]
+    #[ignore = "performance bound is meaningful in release builds only"]
+    fn eight_thousand_point_cylinder_fit_finishes_under_two_seconds() {
+        let points = (0..8_000)
+            .map(|i| {
+                let z = i as f64 / 500.0;
+                let a = i as f64 * 0.618_033_988_749_894_8;
+                [3.0 * a.cos(), 3.0 * a.sin(), z]
+            })
+            .collect::<Vec<_>>();
+        let start = std::time::Instant::now();
+        let result = fit(&points, Geometry::Cylinder).unwrap();
+        assert!(result.residual_rms < 1e-8);
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn fit_keeps_the_best_axial_start_after_reprojection() {
+        let mut points = Vec::new();
+        for z in [0.0, 1.0, 2.0] {
+            for i in 0..24 {
+                let a = std::f64::consts::TAU * f64::from(i) / 24.0;
+                points.push([2.0 * a.cos(), 2.0 * a.sin(), z]);
+            }
+        }
+        let result = fit(&points, Geometry::Cone).unwrap();
+        assert!(result.residual_rms < 1e-8);
+        assert!(result.rejected_starts <= REFINED_STARTS);
+    }
+
+    #[test]
+    fn thin_plane_svd_preserves_normal_of_a_long_narrow_strip() {
+        let tilt: f64 = 0.123;
+        let mut points = Vec::new();
+        for i in 0..101 {
+            let x = -500. + 10. * i as f64;
+            for y in [-0.005, 0.005] {
+                points.push([x, y, tilt * y]);
+            }
+        }
+        let result = fit(&points, Geometry::Plane).unwrap();
+        let n = &result.parameters[3..6];
+        let expected = [
+            0.,
+            -tilt / (1. + tilt * tilt).sqrt(),
+            1. / (1. + tilt * tilt).sqrt(),
+        ];
+        let error = norm(cross([n[0], n[1], n[2]], expected));
+        assert!(error < 1e-9);
+    }
+
+    #[test]
+    fn tiny_scaled_line_and_plane_do_not_underflow_their_degeneracy_checks() {
+        let line = [[0., 0., 0.], [1e-170, 0., 0.], [2e-170, 0., 0.]];
+        assert!(fit(&line, Geometry::Line3d).is_ok());
+        let plane = [
+            [0., 0., 0.],
+            [1e-170, 0., 0.],
+            [0., 1e-170, 0.],
+            [1e-170, 1e-170, 0.],
+        ];
+        assert!(fit(&plane, Geometry::Plane).is_ok());
+    }
+
+    #[test]
+    fn axis_points_keep_finite_cone_jacobian_and_double_nappe_fit_is_documented() {
+        let x = [0., 0., 0., 0., 0., 1., 0.5, 0.4];
+        let (r, j) = eval(&[[0., 0., 0.], [0.2, 0., 1.]], Geometry::Cone, &x);
+        assert!(r.iter().all(|v| v.is_finite()));
+        assert!((0..j.nrows()).all(|i| (0..j.ncols()).all(|k| j[(i, k)].is_finite())));
+
+        let mut points = Vec::new();
+        for z in [-2.0_f64, 2.0] {
+            for i in 0..16 {
+                let a = std::f64::consts::TAU * i as f64 / 16.;
+                let radius = z.abs() * 0.5;
+                points.push([radius * a.cos(), radius * a.sin(), z]);
+            }
+        }
+        // Cone's residual equation does not classify nappe membership; callers own that check.
+        let result = fit(&points, Geometry::Cone).unwrap();
+        assert!(result.residual_rms.is_finite());
+    }
+
+    #[test]
+    fn cone_start_is_rejected_when_reprojection_moves_its_surface_behind_the_axis_point() {
+        // The pre-projection surface offset is positive, but moving the axis point
+        // two units back along the axis makes the reported offset non-positive.
+        let converged = [0., 0., 2., 0., 0., 1., 0.1, 0.2];
+        assert!(converged[6] > 0.);
+        assert!(reproject_axial_parameters(&converged, Geometry::Cone).is_none());
+
+        let valid = [0., 0., 0.5, 0., 0., 1., 0.5, 0.2];
+        assert!(reproject_axial_parameters(&valid, Geometry::Cone).is_some());
+    }
+
+    #[test]
+    fn small_point_counts_never_panic() {
+        let points = [
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 1.],
+            [1., 1., 1.],
+            [2., 1., 0.],
+        ];
+        for g in [
+            Geometry::Line2d,
+            Geometry::Line3d,
+            Geometry::Plane,
+            Geometry::Circle2d,
+            Geometry::Circle3d,
+            Geometry::Sphere,
+            Geometry::Cylinder,
+            Geometry::Cone,
+        ] {
+            for n in 0..=points.len() {
+                assert!(
+                    std::panic::catch_unwind(|| fit(&points[..n], g)).is_ok(),
+                    "{g:?} n={n}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn line_comparison_uses_axis_geometry_not_arbitrary_point_coordinates() {
         let points = [[0., 0., 0.], [1., 2., 3.], [2., 4., 6.]];
         let result = fit(&points, Geometry::Line3d).unwrap();
@@ -908,5 +1380,64 @@ mod tests {
         }
         assert!(cone.parameters[5] > 0.);
         assert!((cone.parameters[7].tan() - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn planar_clouds_fail_closed_for_sphere_and_cylinder_at_multiple_noise_levels() {
+        for noise in [0.0, 1e-8, 1e-4] {
+            let mut points = Vec::new();
+            for i in 0..24 {
+                let a = std::f64::consts::TAU * f64::from(i) / 24.;
+                for radius in [1.0, 2.0] {
+                    points.push([
+                        radius * a.cos(),
+                        radius * a.sin(),
+                        noise * (i as f64 % 3.0 - 1.0),
+                    ]);
+                }
+            }
+            assert!(
+                fit(&points, Geometry::Sphere).is_err(),
+                "sphere noise={noise}"
+            );
+            assert!(
+                fit(&points, Geometry::Cylinder).is_err(),
+                "cylinder noise={noise}"
+            );
+        }
+    }
+
+    #[test]
+    fn tiny_exact_circle_arc_converges_and_reports_jacobian_condition() {
+        let points = (0..12)
+            .map(|i| {
+                let a = 0.1_f64.to_radians() * f64::from(i) / 11.0;
+                [10.0 * a.cos(), 10.0 * a.sin(), 0.0]
+            })
+            .collect::<Vec<_>>();
+        let result = fit(&points, Geometry::Circle2d).unwrap();
+        assert!((result.parameters[6] - 10.0).abs() < 1e-6);
+        assert!(
+            result
+                .condition_number
+                .is_some_and(|c| c.is_finite() && c > 1.0)
+        );
+    }
+
+    #[test]
+    fn apex_and_ring_cone_converges_to_expected_half_angle() {
+        let mut points = vec![[0.0, 0.0, 0.0]];
+        for i in 0..24 {
+            let a = std::f64::consts::TAU * f64::from(i) / 24.0;
+            points.push([a.cos(), a.sin(), 2.0]);
+        }
+        let result = fit(&points, Geometry::Cone).unwrap();
+        assert!(
+            (result.parameters[7].to_degrees() - 26.565051177).abs() < 1e-4,
+            "angle {} deg, params {:?}",
+            result.parameters[7].to_degrees(),
+            result.parameters
+        );
+        assert!(result.rejected_starts <= REFINED_STARTS);
     }
 }
