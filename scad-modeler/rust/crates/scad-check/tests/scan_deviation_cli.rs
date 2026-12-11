@@ -75,11 +75,16 @@ fn roadmap_deviation_acceptance_with_transform_and_point_ply() {
         }
     }
     points.extend([[20., 20., 0.]; 5]);
+    // The scan is stored in the inverse registered frame; scan-deviation must apply
+    // the non-identity registration transform to recover the nominal coordinates.
+    for point in &mut points {
+        *point = [point[1] + 3.0, 2.0 - point[0], point[2] - 1.0];
+    }
     let (nominal, scan) = write_inputs(&dir, &mesh, &points);
     let transform = dir.join("transform.json");
     fs::write(
         &transform,
-        r#"{"transform":{"rotation":[[1,0,0],[0,1,0],[0,0,1]],"translation_mm":[0,0,0]}}"#,
+        r#"{"transform":{"rotation":[[0,-1,0],[1,0,0],[0,0,1]],"translation_mm":[2,-3,1]}}"#,
     )
     .unwrap();
     let out = dir.join("deviation.ply");
@@ -155,6 +160,10 @@ fn roadmap_deviation_acceptance_with_transform_and_point_ply() {
     let records: serde_json::Value =
         serde_json::from_slice(&fs::read(result_file).unwrap()).unwrap();
     assert_eq!(records["records"][0]["evidence_class"], "MEASURED");
+    assert_eq!(
+        records["records"][0]["resolve"]["minimum_match_fraction"],
+        0.5
+    );
     assert!(records["records"][0]["resolve"].get("points").is_none());
     assert!(
         records["records"][0]["derived_from"]["geometry"][0]["sha256"]

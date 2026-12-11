@@ -7,6 +7,8 @@ use scad_core::record::{
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
+
+const MINIMUM_MATCH_FRACTION: f64 = 0.5;
 use std::path::PathBuf;
 
 #[derive(Debug, clap::Args)]
@@ -189,7 +191,9 @@ impl ScanDeviation {
         };
         let verdict = if r.points.iter().any(|p| p.flagged) {
             Judged::Fail
-        } else if r.matched == 0 || r.matched * 2 < r.points.len() {
+        } else if r.matched == 0
+            || r.matched as f64 / (r.points.len() as f64) < MINIMUM_MATCH_FRACTION
+        {
             Judged::Inconclusive
         } else {
             Judged::Pass
@@ -214,6 +218,9 @@ impl ScanDeviation {
             "flag tolerance band: ±{} mm; nominal face coverage sampling radius: {} mm",
             self.tolerance_band, self.sampling_radius
         ));
+        if let Some(warning) = &r.orientation_warning {
+            record.assumptions.push(warning.clone());
+        }
         let colour_range = r
             .points
             .iter()
@@ -255,7 +262,7 @@ impl ScanDeviation {
         record
             .assumptions
             .push("population standard deviation; nearest-rank percentiles".into());
-        record.resolve = serde_json::json!({"matched":r.matched,"unmatched":r.unmatched,"mean_mm":r.mean_mm,"std_mm":r.std_mm,"min_mm":r.min_mm,"max_mm":r.max_mm,"p1_mm":r.percentiles_mm[0],"p5_mm":r.percentiles_mm[1],"p50_mm":r.percentiles_mm[2],"p95_mm":r.percentiles_mm[3],"p99_mm":r.percentiles_mm[4],"uncovered_area_mm2":r.uncovered_area_mm2,"uncovered_percent":r.uncovered_percent,"clusters":clusters,"sidecar":{"path":self.out,"sha256":ply_hash},"colour_scale":{"min_mm":-colour_range,"max_mm":colour_range,"tolerance_mm":self.tolerance_band}});
+        record.resolve = serde_json::json!({"matched":r.matched,"unmatched":r.unmatched,"minimum_match_fraction":MINIMUM_MATCH_FRACTION,"mean_mm":r.mean_mm,"std_mm":r.std_mm,"min_mm":r.min_mm,"max_mm":r.max_mm,"p1_mm":r.percentiles_mm[0],"p5_mm":r.percentiles_mm[1],"p50_mm":r.percentiles_mm[2],"p95_mm":r.percentiles_mm[3],"p99_mm":r.percentiles_mm[4],"uncovered_area_mm2":r.uncovered_area_mm2,"uncovered_percent":r.uncovered_percent,"warnings":r.orientation_warning,"clusters":clusters,"sidecar":{"path":self.out,"sha256":ply_hash},"colour_scale":{"min_mm":-colour_range,"max_mm":colour_range,"tolerance_mm":self.tolerance_band}});
         let mut records = Vec::new();
         if let Err(e) = record::push(&record, &mut records) {
             return usage(e);
@@ -265,7 +272,7 @@ impl ScanDeviation {
             format!("{data:#}\n")
         } else {
             format!(
-                "matched: {}\nunmatched: {}\nmean/std: {:?} / {:?} mm\nmin/max: {:?} / {:?} mm\nP1/P5/P50/P95/P99: {:?}\nuncovered nominal area: {:.6} mm² ({:.3}%)\nflagged points: {}\nflagged clusters: {:?}\n",
+                "matched: {}\nunmatched: {}\nminimum match fraction: 0.500\nmean/std: {:?} / {:?} mm\nmin/max: {:?} / {:?} mm\nP1/P5/P50/P95/P99: {:?}\nuncovered nominal area: {:.6} mm² ({:.3}%)\nflagged points: {}\nflagged clusters: {:?}\nwarning: {:?}\n",
                 r.matched,
                 r.unmatched,
                 r.mean_mm,
@@ -276,7 +283,8 @@ impl ScanDeviation {
                 r.uncovered_area_mm2,
                 r.uncovered_percent,
                 r.points.iter().filter(|p| p.flagged).count(),
-                r.clusters
+                r.clusters,
+                r.orientation_warning
             )
         };
         CliOutput {

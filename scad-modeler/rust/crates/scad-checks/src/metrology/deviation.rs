@@ -26,6 +26,7 @@ pub struct DeviationStats {
     pub percentiles_mm: [Option<f64>; 5],
     pub uncovered_area_mm2: f64,
     pub uncovered_percent: f64,
+    pub orientation_warning: Option<String>,
     pub clusters: Vec<FlaggedCluster>,
     pub points: Vec<DeviationPoint>,
 }
@@ -35,6 +36,48 @@ pub struct FlaggedCluster {
     pub area_mm2: f64,
     /// Signed extreme deviation; positive means material outside nominal.
     pub peak_deviation_mm: f64,
+}
+
+struct PseudoNormalIndex {
+    face_normals: Vec<[f64; 3]>,
+    edge_faces: std::collections::HashMap<(u32, u32), Vec<usize>>,
+    vertex_corners: Vec<Vec<(usize, f64)>>,
+}
+
+impl PseudoNormalIndex {
+    fn new(mesh: &Mesh) -> Self {
+        let face_normals: Vec<_> = mesh
+            .faces
+            .iter()
+            .map(|f| {
+                let [a, b, c] = f.map(|i| mesh.vertices[i as usize]);
+                unit(cross(sub(b, a), sub(c, a)))
+            })
+            .collect();
+        let mut edge_faces = std::collections::HashMap::<(u32, u32), Vec<usize>>::new();
+        let mut vertex_corners = vec![Vec::new(); mesh.vertices.len()];
+        for (face_index, f) in mesh.faces.iter().enumerate() {
+            for corner in 0..3 {
+                let (oi, pi, qi) = (f[corner], f[(corner + 1) % 3], f[(corner + 2) % 3]);
+                let [o, p, q] = [oi, pi, qi].map(|v| mesh.vertices[v as usize]);
+                let angle = dot(unit(sub(p, o)), unit(sub(q, o)))
+                    .clamp(-1.0, 1.0)
+                    .acos();
+                vertex_corners[f[corner] as usize].push((face_index, angle));
+                let a = f[corner];
+                let b = f[(corner + 1) % 3];
+                edge_faces
+                    .entry((a.min(b), a.max(b)))
+                    .or_default()
+                    .push(face_index);
+            }
+        }
+        Self {
+            face_normals,
+            edge_faces,
+            vertex_corners,
+        }
+    }
 }
 #[allow(clippy::cast_possible_truncation)]
 pub fn analyze(
@@ -59,10 +102,14 @@ pub fn analyze(
         return Err("nominal mesh is inward-oriented (negative signed volume)".into());
     }
     let pose = QueryPose::identity();
-    let corner_normals = icp::corner_normals(mesh);
+    let pseudo_normals = PseudoNormalIndex::new(mesh);
+    let orientation_warning = (!is_closed(mesh)).then(|| {
+        "nominal mesh is open; outward orientation cannot be checked, so signed deviations depend on face winding".to_owned()
+    });
     let mut pts = Vec::with_capacity(scan.points.len());
     let mut values = Vec::new();
     let mut matched_positions = Vec::new();
+    let mut matched_scan_points = Vec::new();
     for raw in &scan.points {
         let p = transform.apply(*raw);
         let hit = query
@@ -86,14 +133,12 @@ pub fn analyze(
             }
             let delta = sub(p, hit.point);
             let weights = icp::barycentric(a, b, c, hit.point);
-            let smooth = corner_normals[face];
-            let pseudo = unit(std::array::from_fn(|axis| {
-                (0..3).map(|k| smooth[k][axis] * weights[k]).sum()
-            }));
+            let pseudo = feature_pseudo_normal(mesh, face, weights, &pseudo_normals);
             let signed = norm(delta) * if dot(delta, pseudo) < 0.0 { -1.0 } else { 1.0 };
             // Coverage asks whether nominal surface locations were sampled; project each
             // matched scan point to its nominal foot so a normal deviation is not a coverage hole.
             matched_positions.push(hit.point);
+            matched_scan_points.push(p);
             values.push(signed);
             pts.push(DeviationPoint {
                 point: p,
@@ -170,13 +215,34 @@ pub fn analyze(
         .enumerate()
         .filter_map(|(i, p)| p.flagged.then_some(i))
         .collect();
-    let cluster_radius = 2.0 * sampling_radius;
+    let mesh_area = mesh_area(mesh);
+    // For a surface scan, area/count estimates the area represented by one sample. This
+    // makes both cluster connectivity and reported cluster area follow scan density.
+    let fallback_area = if matched > 0 {
+        mesh_area / matched as f64
+    } else {
+        0.0
+    };
+    let spacing_hint = fallback_area.sqrt();
+    let sample_areas = represented_sample_areas(&matched_scan_points, spacing_hint, fallback_area);
+    let mut matched_area_index = 0;
+    let mut represented_areas = vec![0.0; pts.len()];
+    for (i, point) in pts.iter().enumerate() {
+        if point.deviation_mm.is_some() {
+            represented_areas[i] = sample_areas[matched_area_index];
+            matched_area_index += 1;
+        }
+    }
+    let cluster_cell = 1.5 * spacing_hint;
     let mut parent: Vec<usize> = (0..flagged.len()).collect();
     let mut rank = vec![0u8; flagged.len()];
     let mut grid = std::collections::HashMap::<(i64, i64, i64), Vec<usize>>::new();
     for (local, &point_index) in flagged.iter().enumerate() {
         let p = pts[point_index].point;
-        let key = grid_key(p, cluster_radius);
+        if cluster_cell <= 0.0 {
+            continue;
+        }
+        let key = grid_key(p, cluster_cell);
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for dz in -1..=1 {
@@ -188,8 +254,12 @@ pub fn analyze(
                             ) else {
                                 continue;
                             };
+                            let pair_radius = 1.5
+                                * (represented_areas[point_index]
+                                    .max(represented_areas[flagged[other]])
+                                    .sqrt());
                             if a.is_sign_positive() == b.is_sign_positive()
-                                && norm(sub(p, pts[flagged[other]].point)) <= cluster_radius
+                                && norm(sub(p, pts[flagged[other]].point)) <= pair_radius
                             {
                                 union(&mut parent, &mut rank, local, other);
                             }
@@ -212,7 +282,7 @@ pub fn analyze(
             peak_deviation_mm: deviation,
         });
         cluster.point_count += 1;
-        cluster.area_mm2 += sampling_radius * sampling_radius;
+        cluster.area_mm2 += represented_areas[point_index];
         if deviation.abs() > cluster.peak_deviation_mm.abs() {
             cluster.peak_deviation_mm = deviation;
         }
@@ -233,9 +303,92 @@ pub fn analyze(
         } else {
             0.
         },
+        orientation_warning,
         clusters,
         points: pts,
     })
+}
+
+fn mesh_area(mesh: &Mesh) -> f64 {
+    mesh.faces
+        .iter()
+        .map(|f| {
+            let [a, b, c] = f.map(|i| mesh.vertices[i as usize]);
+            norm(cross(sub(b, a), sub(c, a))) * 0.5
+        })
+        .sum()
+}
+
+fn feature_pseudo_normal(
+    mesh: &Mesh,
+    face_index: usize,
+    weights: [f64; 3],
+    index: &PseudoNormalIndex,
+) -> [f64; 3] {
+    let face = mesh.faces[face_index];
+    let near_zero: Vec<usize> = weights
+        .iter()
+        .enumerate()
+        .filter_map(|(i, weight)| (*weight <= 1e-8).then_some(i))
+        .collect();
+    if near_zero.is_empty() {
+        return index.face_normals[face_index];
+    }
+    if near_zero.len() == 1 {
+        // The zero-weight corner is opposite the edge containing the closest point.
+        let edge = [face[(near_zero[0] + 1) % 3], face[(near_zero[0] + 2) % 3]];
+        let edge_key = (edge[0].min(edge[1]), edge[0].max(edge[1]));
+        let sum = index
+            .edge_faces
+            .get(&edge_key)
+            .into_iter()
+            .flatten()
+            .map(|face| index.face_normals[*face])
+            .fold([0.0; 3], |a, b| std::array::from_fn(|i| a[i] + b[i]));
+        return unit(sum);
+    }
+    let vertex_corner = weights
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map_or(0, |(i, _)| i);
+    let vertex = face[vertex_corner];
+    let mut sum = [0.0; 3];
+    for (face, angle) in &index.vertex_corners[vertex as usize] {
+        let n = index.face_normals[*face];
+        for axis in 0..3 {
+            sum[axis] += n[axis] * angle;
+        }
+    }
+    unit(sum)
+}
+
+fn represented_sample_areas(points: &[[f64; 3]], spacing_hint: f64, fallback: f64) -> Vec<f64> {
+    if points.len() < 2 || spacing_hint <= 0.0 {
+        return vec![fallback; points.len()];
+    }
+    let mut grid = std::collections::HashMap::<(i64, i64, i64), Vec<usize>>::new();
+    for (i, point) in points.iter().enumerate() {
+        grid.entry(grid_key(*point, spacing_hint))
+            .or_default()
+            .push(i);
+    }
+    points
+        .iter()
+        .enumerate()
+        .map(|(i, point)| {
+            let key = grid_key(*point, spacing_hint);
+            let nearest = (-1..=1)
+                .flat_map(|dx| (-1..=1).flat_map(move |dy| (-1..=1).map(move |dz| (dx, dy, dz))))
+                .filter_map(|(dx, dy, dz)| grid.get(&(key.0 + dx, key.1 + dy, key.2 + dz)))
+                .flat_map(|indices| indices.iter().copied())
+                .filter(|other| *other != i)
+                .map(|other| norm(sub(*point, points[other])))
+                .filter(|distance| *distance > 0.0)
+                .min_by(f64::total_cmp);
+            nearest.map_or(fallback, |distance| distance * distance)
+        })
+        .collect()
 }
 fn find(parent: &mut [usize], x: usize) -> usize {
     if parent[x] != x {
@@ -343,13 +496,22 @@ mod tests {
         };
         let r = analyze(&cloud, &plane(), Transform::IDENTITY, 1., 0.05, 0.2).unwrap();
         assert_eq!((r.matched, r.unmatched), (2, 1));
+        assert!(
+            r.orientation_warning
+                .as_deref()
+                .is_some_and(|warning| warning.contains("open"))
+        );
         assert!((r.points[0].deviation_mm.unwrap() - 0.1).abs() < 1e-8);
         assert!((r.points[1].deviation_mm.unwrap() + 0.1).abs() < 1e-8);
         assert!(r.points[0].flagged);
         assert!(r.points[2].deviation_mm.is_none());
         assert_eq!(r.clusters.len(), 2, "opposite signs form separate clusters");
         assert!(r.clusters.iter().all(|c| c.point_count == 1));
-        assert!(r.clusters.iter().all(|c| (c.area_mm2 - 0.04).abs() < 1e-8));
+        assert!(
+            r.clusters.iter().all(|c| (c.area_mm2 - 0.04).abs() < 1e-8),
+            "cluster areas: {:?}",
+            r.clusters.iter().map(|c| c.area_mm2).collect::<Vec<_>>()
+        );
         assert!(r.clusters.iter().any(|c| c.peak_deviation_mm > 0.0));
         assert!(r.clusters.iter().any(|c| c.peak_deviation_mm < 0.0));
     }
@@ -367,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn signed_magnitude_is_euclidean_at_a_sharp_edge() {
+    fn signed_magnitude_uses_face_edge_and_vertex_pseudo_normals() {
         let cube = Mesh {
             vertices: vec![
                 [0., 0., 0.],
@@ -395,7 +557,7 @@ mod tests {
             ],
         };
         let cloud = PointCloud {
-            points: vec![[10.1, 10.1, 5.]],
+            points: vec![[10.1, 10.1, 5.], [10.1, 10.1, 10.1]],
             normals: None,
             source_format: "test",
             declared_count: None,
@@ -404,6 +566,46 @@ mod tests {
         };
         let result = analyze(&cloud, &cube, Transform::IDENTITY, 1., 1., 0.1).unwrap();
         assert!((result.points[0].deviation_mm.unwrap() - 0.141421356).abs() < 1e-6);
+        assert!((result.points[1].deviation_mm.unwrap() - 0.173205081).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sharp_edge_sign_uses_shared_edge_pseudo_normal() {
+        let wedge = Mesh {
+            vertices: vec![
+                [0.0, -1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.259, 0.0, -0.966],
+                [-0.259, 0.0, -0.966],
+            ],
+            faces: vec![[1, 0, 2], [0, 1, 3]],
+        };
+        let direction = unit([-0.9, 0.0, 0.44]);
+        let cloud = PointCloud {
+            points: vec![
+                direction.map(|v| v * 0.1),
+                [-direction[0] * 0.1, 0.0, direction[2] * 0.1],
+            ],
+            normals: None,
+            source_format: "test",
+            declared_count: None,
+            rejected_non_finite: 0,
+            invalid_e57_points: 0,
+        };
+        let result = analyze(&cloud, &wedge, Transform::IDENTITY, 1.0, 0.01, 0.1).unwrap();
+        assert!(
+            result
+                .points
+                .iter()
+                .all(|p| { p.deviation_mm.is_some_and(|deviation| deviation > 0.0) }),
+            "deviations: {:?}; faces: {:?}",
+            result
+                .points
+                .iter()
+                .map(|p| p.deviation_mm)
+                .collect::<Vec<_>>(),
+            result.points.iter().map(|p| p.face_id).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -505,7 +707,7 @@ mod tests {
             rejected_non_finite: 0,
             invalid_e57_points: 0,
         };
-        let result = analyze(&scan, &plate_mesh(1), Transform::IDENTITY, 1., 0.05, 0.5).unwrap();
+        let result = analyze(&scan, &plate_mesh(1), Transform::IDENTITY, 1., 0.05, 0.1).unwrap();
         assert_eq!(result.clusters.len(), 1);
         assert_eq!(result.clusters[0].point_count, 4);
         assert!((result.clusters[0].area_mm2 - 1.).abs() < 1e-9);
@@ -528,6 +730,25 @@ mod tests {
         assert_eq!(result.clusters[0].point_count, 100);
         assert!((result.clusters[0].area_mm2 - 1.).abs() < 1e-9);
         assert!((result.clusters[0].peak_deviation_mm - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cluster_area_and_connectivity_follow_scan_spacing_not_sampling_radius() {
+        for divisions in [20, 40] {
+            let width = divisions / 10;
+            let scan = PointCloud {
+                points: flagged_plate_points(divisions, (divisions / 2)..(divisions / 2 + width)),
+                normals: None,
+                source_format: "test",
+                declared_count: None,
+                rejected_non_finite: 0,
+                invalid_e57_points: 0,
+            };
+            let result =
+                analyze(&scan, &plate_mesh(1), Transform::IDENTITY, 1.0, 0.05, 0.1).unwrap();
+            assert_eq!(result.clusters.len(), 1);
+            assert!((result.clusters[0].area_mm2 - 1.0).abs() < 0.1);
+        }
     }
 
     #[test]
@@ -583,7 +804,7 @@ mod tests {
         let mesh = plate_mesh(158);
         let points = (0..1000)
             .flat_map(|y| {
-                (0..1000).map(move |x| [(x as f64 + 0.5) * 0.01, (y as f64 + 0.5) * 0.01, 0.01])
+                (0..1000).map(move |x| [(x as f64 + 0.5) * 0.01, (y as f64 + 0.5) * 0.01, 0.2])
             })
             .collect();
         let scan = PointCloud {
@@ -596,7 +817,9 @@ mod tests {
         };
         assert_eq!(mesh.faces.len(), 49_928);
         let started = std::time::Instant::now();
-        let result = analyze(&scan, &mesh, Transform::IDENTITY, 0.1, 0.1, 0.01).unwrap();
+        let result = analyze(&scan, &mesh, Transform::IDENTITY, 0.3, 0.1, 0.01).unwrap();
+        assert_eq!(result.clusters.len(), 1);
+        assert_eq!(result.clusters[0].point_count, 1_000_000);
         let elapsed = started.elapsed();
         eprintln!(
             "1,000,000 points / {} triangles: {:.3}s",
