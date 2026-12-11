@@ -8,7 +8,6 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-const MIN_QUOTE: usize = 8;
 const EDIT_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit"];
 
 pub fn run() -> String {
@@ -107,7 +106,8 @@ fn run_inner() -> Result<Option<String>, Box<dyn std::error::Error>> {
     let bad_locks = unquoted_approvals(&records, &cwd, &edited);
     if !bad_locks.is_empty() {
         return Ok(Some(format!(
-            "SCAD stop gate: acceptance.lock / limits.lock was approved with words that are in no user message of this session:\n{}\nOnly the user approves acceptance numbers and limits. Show them the numbers, wait for their answer, and run approve --quote with one whole message (or one whole line) they typed, at least {MIN_QUOTE} characters.",
+            "SCAD stop gate: acceptance.lock / limits.lock was approved with words that are in no user message of this session:\n{}\nOnly the user approves acceptance numbers and limits. Show them the numbers, wait for their answer, and run approve --quote with one whole message (or one whole line) they typed, at least {} characters.",
+            scad_core::MIN_QUOTE,
             bad_locks
                 .iter()
                 .map(|p| format!("- {}", display_path(p)))
@@ -805,7 +805,7 @@ fn unquoted_approvals(records: &[Value], cwd: &Path, edited: &[PathBuf]) -> Vec<
                 }
             };
             let quote = norm(field(&lock, "quote"));
-            if quote.chars().count() < MIN_QUOTE || !said.contains(&quote) {
+            if quote.chars().count() < scad_core::MIN_QUOTE || !said.contains(&quote) {
                 bad.insert(canonical(p));
             }
         }

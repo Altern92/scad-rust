@@ -128,6 +128,118 @@ fn ply_declared_vertex_count_mismatch_is_an_error() {
     );
 }
 
+fn assert_bad_ply(name: &str, bytes: Vec<u8>) {
+    let scratch = Scratch::new();
+    let path = scratch.file(name);
+    fs::write(&path, bytes).unwrap();
+    let error = scan::load(&path).expect_err("corrupted PLY must be rejected");
+    assert!(!error.to_string().is_empty());
+}
+
+fn simple_header(format: &str, count: usize) -> Vec<u8> {
+    ply_header(format, count).into_bytes()
+}
+
+#[test]
+fn ply_rejects_all_data_after_declared_elements() {
+    let mut float_over_double = simple_header("binary_little_endian", 1);
+    float_over_double = String::from_utf8(float_over_double)
+        .unwrap()
+        .replace("property double", "property float")
+        .into_bytes();
+    for value in [1.0_f64, 2.0, 3.0] {
+        float_over_double.extend_from_slice(&value.to_le_bytes());
+    }
+    assert_bad_ply("float-over-double.ply", float_over_double);
+
+    let mut binary_over_ascii = simple_header("ascii", 1);
+    binary_over_ascii.extend_from_slice(b"1 2 3\n");
+    // Rewrite only the declared format; the payload remains ASCII and is malformed binary.
+    let binary_over_ascii = String::from_utf8(binary_over_ascii)
+        .unwrap()
+        .replace("format ascii", "format binary_little_endian")
+        .into_bytes();
+    assert_bad_ply("binary-over-ascii.ply", binary_over_ascii);
+
+    let mut small_binary = simple_header("binary_little_endian", 1);
+    for value in [1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0] {
+        small_binary.extend_from_slice(&value.to_le_bytes());
+    }
+    assert_bad_ply("small-binary-count.ply", small_binary);
+
+    let mut small_ascii = simple_header("ascii", 1);
+    small_ascii.extend_from_slice(b"1 2 3\n4 5 6\n");
+    assert_bad_ply("small-ascii-count.ply", small_ascii);
+
+    let mut garbage = simple_header("ascii", 1);
+    garbage.extend_from_slice(b"1 2 3\nnot whitespace\n");
+    assert_bad_ply("trailing-garbage.ply", garbage);
+}
+
+#[test]
+fn ply_rejects_duplicate_header_names_and_extra_ascii_columns() {
+    let duplicate_property = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty double x\nproperty double x\nproperty double z\nend_header\n1 2 3\n".to_vec();
+    assert_bad_ply("duplicate-property.ply", duplicate_property);
+
+    let duplicate_element = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty double x\nproperty double y\nproperty double z\nelement vertex 0\nend_header\n1 2 3\n".to_vec();
+    assert_bad_ply("duplicate-element.ply", duplicate_element);
+
+    let extra_columns = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty double x\nproperty double y\nproperty double z\nend_header\n1 2 3 4\n".to_vec();
+    assert_bad_ply("extra-columns.ply", extra_columns);
+}
+
+#[test]
+fn ply_ascii_nan_and_infinity_are_counted_as_rejected_points() {
+    let mut bytes = simple_header("ascii", 3);
+    bytes.extend_from_slice(b"nan 2 3\n1 inf 3\n4 5 6\n");
+    let scratch = Scratch::new();
+    let path = scratch.file("non-finite-ascii.ply");
+    fs::write(&path, bytes).unwrap();
+    let cloud = scan::load(&path).expect("non-finite coordinates should be counted");
+    assert_eq!(cloud.points, vec![[4.0, 5.0, 6.0]]);
+    assert_eq!(cloud.rejected_non_finite, 2);
+}
+
+#[test]
+fn ply_ascii_whitespace_after_payload_is_allowed() {
+    let mut bytes = simple_header("ascii", 1);
+    bytes.extend_from_slice(b"1 2 3\n \t\r\n");
+    let scratch = Scratch::new();
+    let path = scratch.file("trailing-whitespace.ply");
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(scan::load(&path).unwrap().points, vec![[1.0, 2.0, 3.0]]);
+}
+
+#[test]
+fn ply_keeps_face_before_vertex_lists_and_extra_properties() {
+    let bytes = b"ply\nformat ascii 1.0\ncomment ordered face before vertices\nelement face 1\nproperty list uchar int vertex_indices\nelement vertex 1\nproperty double x\nproperty double y\nproperty double z\nproperty float confidence\nend_header\n3 0 1 2\n1 2 3 0.75\n";
+    let scratch = Scratch::new();
+    let path = scratch.file("face-first.ply");
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(scan::load(&path).unwrap().points, vec![[1.0, 2.0, 3.0]]);
+}
+
+#[test]
+fn ply_keeps_crlf_comments_and_rejects_zero_or_huge_vertex_counts() {
+    let scratch = Scratch::new();
+    let crlf = scratch.file("crlf.ply");
+    fs::write(
+        &crlf,
+        b"ply\r\nformat ascii 1.0\r\ncomment CRLF header\r\nelement vertex 1\r\nproperty double x\r\nproperty double y\r\nproperty double z\r\nend_header\r\n1 2 3\r\n",
+    )
+    .unwrap();
+    assert_eq!(scan::load(&crlf).unwrap().points, vec![[1.0, 2.0, 3.0]]);
+
+    let empty = scratch.file("empty.ply");
+    fs::write(&empty, simple_header("ascii", 0)).unwrap();
+    assert!(scan::load(&empty).is_err());
+
+    let huge = scratch.file("huge-count.ply");
+    let mut huge_header = simple_header("ascii", usize::MAX);
+    fs::write(&huge, &mut huge_header).unwrap();
+    assert!(scan::load(&huge).is_err());
+}
+
 #[test]
 fn xyz_accepts_three_or_six_columns_and_names_bad_line() {
     let scratch = Scratch::new();
