@@ -32,9 +32,25 @@ pub struct FlatnessValues {
 /// Return the width and contact planes of the minimum-zone flatness.
 pub fn min_zone_flatness(points: &[Point]) -> Result<Flatness, String> {
     validate_points(points)?;
-    let fit = fit(points, Geometry::Plane)?;
-    let mean = [fit.parameters[0], fit.parameters[1], fit.parameters[2]];
-    let normal = normalize([fit.parameters[3], fit.parameters[4], fit.parameters[5]])?;
+    // The LSQ plane only picks the frame for rescaling. An isotropic cloud (e.g. a regular
+    // tetrahedron) has no unique LSQ normal but is not thin either, so any frame works there.
+    let (mean, normal) = match fit(points, Geometry::Plane) {
+        Ok(fit) => (
+            [fit.parameters[0], fit.parameters[1], fit.parameters[2]],
+            normalize([fit.parameters[3], fit.parameters[4], fit.parameters[5]])?,
+        ),
+        Err(e) if e == "plane normal is not unique" => {
+            let n = points.len() as f64;
+            let mut mean = [0.0; 3];
+            for p in points {
+                for i in 0..3 {
+                    mean[i] += p[i] / n;
+                }
+            }
+            (mean, [0.0, 0.0, 1.0])
+        }
+        Err(e) => return Err(e),
+    };
     let residuals = points
         .iter()
         .map(|&p| dot(sub(p, mean), normal))
