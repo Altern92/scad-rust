@@ -34,13 +34,17 @@ jobs:
       - name: Mutate
         run: |
           set -u
+          mkdir -p "$RUNNER_TEMP/out"
+          bad=0
           for c in $CHECKERS; do
             case "$c" in *[!a-z0-9_/]*|/*|*..*) echo "::error::bad checker name $c"; exit 4;; esac
             out="$RUNNER_TEMP/out/${c//\//_}"
             rc=0  # default shell is bash -e; exit 2 (survivors) must not stop the other checkers
             H4_OUT="$out" H4_SHARD="${{ matrix.shard }}/8" bash bench/h4_mutants.sh "$c" || rc=$?
             echo "$c shard ${{ matrix.shard }}/8: cargo-mutants exit $rc (2 = survivors, see missed.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
+            case $rc in 0|2) ;; *) bad=1 ;; esac  # 1 = usage/setup error, 4 = baseline failed: the shard is not a result
           done
+          exit $bad
       - uses: actions/upload-artifact@v4
         if: always()
         with:
