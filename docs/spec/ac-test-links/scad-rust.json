@@ -68,6 +68,9 @@
  "AC-R16.3": [
   "scad-modeler/rust/crates/scad-checks/src/metrology/conformance.rs::combined_uncertainty_and_decisions"
  ],
+ "AC-R16.5": [
+  "scad-modeler/rust/crates/scad-checks/src/metrology/conformance.rs::expanded_uncertainty_provenance_is_preserved_in_record"
+ ],
  "AC-R17.2": [
   "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes",
   "scad-modeler/rust/crates/scad-checks/src/requirements.rs::method_inspection_requires_inspection_evidence_and_tbr_never_passes"
@@ -338,6 +341,9 @@
  "AC-R88.2": [
   "scad-modeler/rust/crates/scad-check/tests/pmi_cli.rs::table12_negative_edits_fail_with_instance_ids",
   "scad-modeler/rust/crates/scad-checks/src/pmi.rs::table12_fails_form_with_datum_and_position_without_datum_warns"
+ ],
+ "AC-R89.1": [
+  "scad-modeler/rust/crates/scad-checks/src/fea/calculix.rs::gmsh_free_cube_validates_isotropic_and_orthotropic_thermal_growth_on_all_axes"
  ],
  "AC-R89.2": [
   "scad-modeler/rust/crates/scad-checks/src/fea.rs::thermal_gap_bounds_fail_only_with_displacement_convergence_evidence"

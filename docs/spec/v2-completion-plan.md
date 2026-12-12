@@ -83,3 +83,20 @@ network; the data is fetched once into `$SCAD_X4_DIR` outside the repository, an
 - every v2.0 release criterion R1–R7 has a passing linked test in Full CI;
 - every AC is verified in the Hub, or carries an owner-approved waiver with a reason;
 - `release-gate` for the release commit and Full CI on that commit are green.
+
+## 7. Decisions taken 2026-12-12 (owner delegated: "leidžiu tau daryti pagal tavo rekomendacijas")
+
+- §3.1: AC-R16.5, AC-R20.3 and AC-R89.1 reworded in `docs/VIZIJA-AC.md` to match the code and linked to tests
+  (R20.3 partial until job 128). AC-R95.2 kept, job 137. The ISO 14253-1 text is not bought.
+- §3.2: 32 ACs waived, listed with reasons in `docs/spec/ac-waivers.md` (review 2027-03-01). AC-R70.2 and AC-R76.3
+  stay scheduled (job 131).
+- §3.3: audited against the repo and CI history:
+  - AC-R65.1 met: tag v1.7.0 release run 48316001415, `verify / windows` green (Clippy, tests, zip install).
+  - AC-R6.1, R6.2, R10.1, R10.2, R38.1 not met (printability mutant pass 35/171, unrun timeouts, no v1.8–v2.0
+    checker passes, no recorded reproduction): Codex job 138. R6 is a v2.0 release criterion.
+  - AC-R31.2 not met (no clippy / release tests / shell tests on merge to main) and AC-R62.1 partly met (ci-fast
+    ~15–20 min, target ~2 min): job 139.
+  - AC-R30.1 not met (no provenance list for all reference values): job 140.
+  - AC-R31.3 waived: "process rule, checked in review"; there is no enforcing mechanism.
+- Hub: approving ACs and recording waivers are human-only in the Hub (`REFUSED HUMAN_ONLY`; no waiver API). The owner
+  approves in the Hub UI (bulk approve) and copies the waivers; Claude does not.
