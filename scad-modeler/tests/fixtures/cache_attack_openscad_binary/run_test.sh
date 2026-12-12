@@ -27,5 +27,11 @@ for version in "OpenSCAD version 2099.01.01" ""; do
     out=$(run)
     grep -q '^CACHED: build/plate.stl' <<< "$out" && die "replaced OpenSCAD (version '${version:-unchanged}') served from the render cache"
     grep -q 'dimensions=FAIL' <<< "$out" || die "replaced OpenSCAD (version '${version:-unchanged}') did not give the fresh FAIL"
+    warm="$out"
+    rm -rf "$P/build"
+    cold=$(run)
+    grep '^CHECK_RESULT ' <<< "$warm" > "$t/warm.verdicts"
+    grep '^CHECK_RESULT ' <<< "$cold" > "$t/cold.verdicts"
+    cmp -s "$t/warm.verdicts" "$t/cold.verdicts" || die "changed-tool warm verdicts differ from cold (version '${version:-unchanged}')"
 done
 echo "cache_attack_openscad_binary: new version string and same-version different binary both miss"

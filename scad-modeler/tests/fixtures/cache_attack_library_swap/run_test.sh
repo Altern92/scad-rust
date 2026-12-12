@@ -18,6 +18,12 @@ swapped() {
     out=$(run)
     grep -q '^CACHED: build/plate.stl' <<< "$out" && die "$1: swapped library served from the render cache"
     grep -q 'dimensions=FAIL' <<< "$out" || die "$1: swapped library did not give the fresh FAIL"
+    warm="$out"
+    rm -rf "$P/build"
+    cold=$(run)
+    grep '^CHECK_RESULT ' <<< "$warm" > "$t/warm.verdicts"
+    grep '^CHECK_RESULT ' <<< "$cold" > "$t/cold.verdicts"
+    cmp -s "$t/warm.verdicts" "$t/cold.verdicts" || die "$1: changed-library warm verdicts differ from cold"
 }
 part() { printf '// EXPECTED_BBOX: [20, 10, 5]\n// EXPECTED_THROUGH_HOLES: 0\ninclude <%s>\ncube([lib_w(), 10, 5]);\n' "$1" > "$P/parts/plate.scad"; }
 
