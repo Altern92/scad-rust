@@ -2,7 +2,7 @@
 //! validate check and, optionally, one joint or scenario of the model. Nothing is computed here:
 //! verdicts come from the Validation Records of `validate --all`. The file holds no limits, so it
 //! cannot change or loosen what limits.lock protects (schema `additionalProperties: false`).
-use scad_core::model::{Joint, Model, resolve_name};
+use scad_core::model::{Feature, FeatureGeometry, FeatureKind, Joint, Model, resolve_name};
 use scad_core::record::{Bound, EvidenceClass, Interval, Judged, Sense, judge};
 use scad_core::{ExitMap, Outcome, Verdict};
 use serde_json::Value;
@@ -241,7 +241,13 @@ fn joint_record_id(check: &str, joint: &Joint, model: &Model) -> String {
     }
 }
 
-fn select(id: &str, check: &str, select: &Value, model: &Model) -> Result<Option<String>, String> {
+fn select(
+    id: &str,
+    check: &str,
+    select: &Value,
+    model: &Model,
+    historical_features: &BTreeSet<String>,
+) -> Result<Option<String>, String> {
     if let Some(feature) = select.get("feature").and_then(Value::as_str) {
         if select.get("id").is_some() || select.get("parts").is_some() {
             return Err(format!(
@@ -253,7 +259,9 @@ fn select(id: &str, check: &str, select: &Value, model: &Model) -> Result<Option
                 "{id}: select.feature is supported only by the features check"
             ));
         }
-        if !model.features.iter().any(|f| f.id.0 == feature) {
+        if !model.features.iter().any(|f| f.id.0 == feature)
+            && !historical_features.contains(feature)
+        {
             return Err(format!("{id}: no feature with id '{feature}'"));
         }
         return Ok(None);
@@ -325,6 +333,14 @@ pub fn load(project: &Path, file: &Path) -> Result<Spec, String> {
     traceability_errors(&doc).map_err(|e| format!("{}: {e}", file.display()))?;
     schema_errors(&doc).map_err(|e| format!("{}: {e}", file.display()))?;
     let model = crate::model::import(project, None)?;
+    let historical_features: BTreeSet<String> = fs::read(project.join(LOCK))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|lock| lock["feature_fingerprints"].as_object().cloned())
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, value)| value["feature_id"].as_str().map(str::to_owned))
+        .collect();
     let mut seen = BTreeSet::new();
     let mut requirements = Vec::new();
     for entry in doc["requirements"].as_array().into_iter().flatten() {
@@ -382,7 +398,7 @@ pub fn load(project: &Path, file: &Path) -> Result<Spec, String> {
             rationale: entry["rationale"].as_str().map(str::to_owned),
             method: entry["method"].as_str().map(str::to_owned),
             status: entry["status"].as_str().map(str::to_owned),
-            record_id: select(&id, check, &entry["select"], &model)?,
+            record_id: select(&id, check, &entry["select"], &model, &historical_features)?,
             feature_id: entry["select"]["feature"].as_str().map(str::to_owned),
             selected_part,
             subjects,
@@ -896,7 +912,8 @@ pub fn coverage(project: &Path, file: &Path) -> Outcome {
         Ok((_, records)) => records,
         Err(reason) => return not_checked(&reason),
     };
-    let rows = matrix(&spec.requirements.iter().collect::<Vec<_>>(), &records);
+    let mut rows = matrix(&spec.requirements.iter().collect::<Vec<_>>(), &records);
+    apply_feature_evolution(&mut rows, &spec, project);
     let (verdict, mut lines, json) = report(&rows);
     lines.push(if verdict == Verdict::Pass {
         "STATUS: PROPOSED_COMPLETE (a human release needs scad-check release-gate)".into()
@@ -926,6 +943,199 @@ pub fn test(project: &Path, file: &Path) -> Outcome {
 }
 
 const LOCK: &str = "requirements.lock";
+
+fn feature_kind_name(kind: FeatureKind) -> &'static str {
+    match kind {
+        FeatureKind::Hole => "Hole",
+        FeatureKind::PlanarFace => "PlanarFace",
+        FeatureKind::CylindricalFace => "CylindricalFace",
+        FeatureKind::Datum => "Datum",
+    }
+}
+
+fn quantized(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+fn feature_fingerprint(feature: &Feature) -> Value {
+    let geometry = match &feature.geometry {
+        FeatureGeometry::Hole {
+            axis_point,
+            axis_direction,
+            diameter_mm,
+            depth_mm,
+            through,
+        } => serde_json::json!({
+            "axis_point_mm": axis_point.map(quantized), "axis_direction": axis_direction.map(quantized),
+            "diameter_mm": quantized(*diameter_mm), "depth_mm": quantized(*depth_mm), "through": through,
+        }),
+        FeatureGeometry::Plane { point, normal } => {
+            serde_json::json!({"point_mm": point.map(quantized), "normal": normal.map(quantized)})
+        }
+        FeatureGeometry::Axis {
+            point,
+            direction,
+            radius_mm,
+        } => {
+            serde_json::json!({"point_mm": point.map(quantized), "direction": direction.map(quantized), "radius_mm": quantized(*radius_mm)})
+        }
+        FeatureGeometry::Datum { name, reference } => {
+            serde_json::json!({"name": name, "reference": reference})
+        }
+    };
+    serde_json::json!({"feature_id": feature.id.0, "kind": feature_kind_name(feature.kind), "part": feature.part.0, "geometry": geometry, "quantum_mm": 0.001})
+}
+
+fn fingerprint_numbers(value: &Value) -> Vec<f64> {
+    fn add(value: &Value, out: &mut Vec<f64>) {
+        match value {
+            Value::Number(number) => {
+                if let Some(number) = number.as_f64() {
+                    out.push(number);
+                }
+            }
+            Value::Array(values) => values.iter().for_each(|value| add(value, out)),
+            Value::Object(values) => values.values().for_each(|value| add(value, out)),
+            _ => {}
+        }
+    }
+    let mut values = Vec::new();
+    add(&value["geometry"], &mut values);
+    values
+}
+
+fn feature_evolution_reasons(project: &Path, spec: &Spec) -> BTreeMap<String, String> {
+    if spec.requirements.iter().all(|r| r.feature_id.is_none()) {
+        return BTreeMap::new();
+    }
+    let path = project.join(LOCK);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return BTreeMap::new(),
+        Err(_) => return missing_feature_fingerprints(spec, "requirements.lock cannot be read"),
+    };
+    let Ok(lock) = serde_json::from_slice::<Value>(&bytes) else {
+        return missing_feature_fingerprints(spec, "requirements.lock is invalid JSON");
+    };
+    let Some(locked) = lock["feature_fingerprints"].as_object() else {
+        return missing_feature_fingerprints(spec, "requirements.lock has no feature fingerprints");
+    };
+    let Ok(model) = crate::model::import(project, None) else {
+        return missing_feature_fingerprints(
+            spec,
+            "current feature geometry cannot be uniquely imported",
+        );
+    };
+    let current: Vec<Value> = model.features.iter().map(feature_fingerprint).collect();
+    let mut reasons = BTreeMap::new();
+    for requirement in spec.requirements.iter().filter(|r| r.feature_id.is_some()) {
+        let Some(old) = locked.get(&requirement.id) else {
+            reasons.insert(
+                requirement.id.clone(),
+                "ambiguous: no locked geometry fingerprint exists for this named feature".into(),
+            );
+            continue;
+        };
+        let old_id = old["feature_id"].as_str().unwrap_or_default();
+        let exact: Vec<&Value> = current
+            .iter()
+            .filter(|now| now["feature_id"] == old_id)
+            .collect();
+        if exact.len() == 1 {
+            if exact[0] != old {
+                reasons.insert(
+                    requirement.id.clone(),
+                    "moved: feature geometry differs from its locked fingerprint".into(),
+                );
+            }
+            continue;
+        }
+        if exact.len() > 1 {
+            reasons.insert(
+                requirement.id.clone(),
+                "ambiguous: feature id matches more than one current feature".into(),
+            );
+            continue;
+        }
+        let same_owner: Vec<&Value> = current
+            .iter()
+            .filter(|now| now["part"] == old["part"] && now["kind"] == old["kind"])
+            .collect();
+        let locked_owner_count = locked
+            .values()
+            .filter(|fingerprint| {
+                fingerprint["part"] == old["part"] && fingerprint["kind"] == old["kind"]
+            })
+            .filter_map(|fingerprint| fingerprint["feature_id"].as_str())
+            .collect::<BTreeSet<_>>()
+            .len();
+        let reason = match same_owner.len() {
+            0 => "deleted: no current feature has the locked kind and owning part",
+            1 if locked_owner_count > 1 => {
+                "merged: multiple locked features now resolve to one current feature"
+            }
+            1 => "moved: feature moved beyond the 0.001 mm identity quantum",
+            _ => "split: multiple current features match the locked kind and owning part",
+        };
+        reasons.insert(requirement.id.clone(), reason.into());
+    }
+    // Two distinct geometric keys within one identity quantum cannot be assigned safely.
+    for (index, left) in current.iter().enumerate() {
+        for right in current.iter().skip(index + 1) {
+            if left["part"] != right["part"] || left["kind"] != right["kind"] {
+                continue;
+            }
+            let a = fingerprint_numbers(left);
+            let b = fingerprint_numbers(right);
+            if a.len() == b.len()
+                && !a.is_empty()
+                && a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= 0.001)
+                && a.iter().zip(&b).any(|(a, b)| (a - b).abs() > 0.0)
+            {
+                for requirement in spec.requirements.iter().filter(|r| {
+                    r.feature_id.as_deref() == Some(left["feature_id"].as_str().unwrap_or_default())
+                        || r.feature_id.as_deref()
+                            == Some(right["feature_id"].as_str().unwrap_or_default())
+                }) {
+                    reasons.insert(
+                        requirement.id.clone(),
+                        "ambiguous: a neighboring feature key lies within the 0.001 mm quantum"
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
+    reasons
+}
+
+fn missing_feature_fingerprints(spec: &Spec, message: &str) -> BTreeMap<String, String> {
+    spec.requirements
+        .iter()
+        .filter(|requirement| requirement.feature_id.is_some())
+        .map(|requirement| (requirement.id.clone(), format!("ambiguous: {message}")))
+        .collect()
+}
+
+fn apply_feature_evolution(rows: &mut [Row], spec: &Spec, project: &Path) {
+    let reasons = feature_evolution_reasons(project, spec);
+    for row in rows {
+        if matches!(row.verdict, Covered::Fail | Covered::Inconclusive) {
+            continue;
+        }
+        if let Some(reason) = reasons.get(&row.id) {
+            let feature = spec
+                .requirements
+                .iter()
+                .find(|r| r.id == row.id)
+                .and_then(|r| r.feature_id.as_deref())
+                .unwrap_or("?");
+            row.verdict = Covered::Unverified;
+            row.evidence = None;
+            row.detail = Some(format!("{reason} (feature {feature})"));
+        }
+    }
+}
 
 /// sha256 over the sorted `path\tdigest\n` lines of the receipt's rendered STLs.
 fn geometry_sha256(receipt: &Value) -> Option<String> {
@@ -1108,11 +1318,39 @@ pub fn approval(
             "approve needs a current signed validate --all receipt: run scad-check validate --all",
         );
     };
-    let coverage_rows = matrix(&spec.requirements.iter().collect::<Vec<_>>(), &records);
+    let mut coverage_rows = matrix(&spec.requirements.iter().collect::<Vec<_>>(), &records);
+    apply_feature_evolution(&mut coverage_rows, &spec, project);
     if coverage_rows.iter().any(|row| row.verdict == Covered::Fail) {
         return Outcome::new(
             Verdict::Fail,
             vec!["approval refused: coverage contains FAIL".into()],
+        );
+    }
+    let feature_requirement_ids: BTreeSet<&str> = spec
+        .requirements
+        .iter()
+        .filter(|requirement| requirement.feature_id.is_some())
+        .map(|requirement| requirement.id.as_str())
+        .collect();
+    if coverage_rows.iter().any(|row| {
+        row.verdict == Covered::Unverified && feature_requirement_ids.contains(row.id.as_str())
+    }) {
+        return Outcome::new(
+            Verdict::NotApplicable("unverified".into()),
+            coverage_rows
+                .iter()
+                .filter(|row| {
+                    row.verdict == Covered::Unverified
+                        && feature_requirement_ids.contains(row.id.as_str())
+                })
+                .map(|row| {
+                    format!(
+                        "approval refused: requirement {} UNVERIFIED ({})",
+                        row.id,
+                        row.detail.as_deref().unwrap_or("feature evolution")
+                    )
+                })
+                .collect(),
         );
     }
     let Some(geometry) = geometry_sha256(&receipt) else {
@@ -1123,9 +1361,33 @@ pub fn approval(
     let Some(inputs) = input_sha256(&receipt) else {
         return usage("receipt source/declaration digest is missing");
     };
+    let model = match crate::model::import(project, None) {
+        Ok(model) => model,
+        Err(error) => return usage(&error),
+    };
+    let feature_fingerprints: BTreeMap<String, Value> = spec
+        .requirements
+        .iter()
+        .filter_map(|requirement| {
+            let id = requirement.feature_id.as_deref()?;
+            let feature = model.features.iter().find(|feature| feature.id.0 == id)?;
+            Some((requirement.id.clone(), feature_fingerprint(feature)))
+        })
+        .collect();
+    if spec.requirements.iter().any(|requirement| {
+        requirement.feature_id.is_some() && !feature_fingerprints.contains_key(&requirement.id)
+    }) {
+        return Outcome::new(
+            Verdict::NotApplicable("unverified".into()),
+            vec![
+                "approval refused: a named feature has no unique current geometry fingerprint"
+                    .into(),
+            ],
+        );
+    }
     let body = serde_json::json!({
         "spec_sha256": spec.sha256, "geometry_sha256": geometry, "inputs_sha256": inputs, "checker_version": crate::validate::checker_identity(),
-        "profile": profile, "quote": quote, "when": crate::validation_log::utc_timestamp(),
+        "profile": profile, "quote": quote, "when": crate::validation_log::utc_timestamp(), "feature_fingerprints": feature_fingerprints,
     });
     let tmp = project.join(format!("{LOCK}.tmp"));
     if let Err(error) = fs::write(&tmp, format!("{body:#}\n")) {
@@ -1286,7 +1548,8 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
         .collect();
     if !tbr.is_empty() {
         // Check all records for FAIL first; a TBR must not mask known failure evidence.
-        let all_rows = matrix(&spec.requirements.iter().collect::<Vec<_>>(), &records);
+        let mut all_rows = matrix(&spec.requirements.iter().collect::<Vec<_>>(), &records);
+        apply_feature_evolution(&mut all_rows, &spec, project);
         let (all_verdict, mut lines, _) = report(&all_rows);
         if matches!(all_verdict, Verdict::Fail | Verdict::Inconclusive(_)) {
             return blocked(all_verdict, lines, "coverage", None);
@@ -1308,7 +1571,8 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
             .filter_map(|id| spec.requirements.iter().find(|r| &r.id == id))
             .collect(),
     };
-    let rows = matrix(&selected, &records);
+    let mut rows = matrix(&selected, &records);
+    apply_feature_evolution(&mut rows, &spec, project);
     let (verdict, mut lines, json) = report(&rows);
     if verdict != Verdict::Pass {
         return blocked(verdict, lines, "coverage", Some(json));
@@ -1358,6 +1622,170 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
 pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    fn hole_declarations(xs: &[f64]) -> String {
+        let declarations = xs
+            .iter()
+            .map(|x| format!("// EXPECTED_HOLE: [{x}, 0, 0, Z, 4, 8]\n"))
+            .collect::<String>();
+        format!("{declarations}cube(1);\n")
+    }
+
+    fn feature_project(initial: &[f64], requirements: &[(&str, usize)]) -> (Temp, Spec) {
+        let source = hole_declarations(initial);
+        let temp = project(&[("parts/plate.scad", &source)]);
+        let model = crate::model::import(&temp.0, None).unwrap();
+        let locked: BTreeMap<String, Value> = requirements
+            .iter()
+            .map(|(id, index)| {
+                (
+                    (*id).to_owned(),
+                    feature_fingerprint(&model.features[*index]),
+                )
+            })
+            .collect();
+        let selectors = requirements.iter().map(|(id, index)| serde_json::json!({"id":id,"require":"feature remains safe","select":{"check":"features","feature":model.features[*index].id.0}})).collect::<Vec<_>>();
+        fs::write(
+            temp.0.join("scad_tests.json"),
+            serde_json::to_vec(&serde_json::json!({"schema":2,"requirements":selectors})).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            temp.0.join(LOCK),
+            serde_json::to_vec(&serde_json::json!({"feature_fingerprints":locked})).unwrap(),
+        )
+        .unwrap();
+        let spec = load(&temp.0, &temp.0.join("scad_tests.json")).unwrap();
+        (temp, spec)
+    }
+
+    fn feature_record(feature_id: &str, verdict: Judged) -> Value {
+        let mut record = scad_core::record::Record::new(
+            "feature check",
+            "features",
+            crate::validate::checker_identity(),
+            verdict,
+            EvidenceClass::Measured,
+        );
+        record.feature_id = Some(feature_id.to_owned());
+        let mut records = Vec::new();
+        scad_core::record::push(&record, &mut records).unwrap();
+        records.pop().unwrap()
+    }
+
+    fn assert_feature_unverified(project: &Temp, spec: &Spec, id: &str) {
+        let requirement = spec
+            .requirements
+            .iter()
+            .find(|requirement| requirement.id == id)
+            .unwrap();
+        // Start from a PASS record so the assertion proves the evolution check demotes it.
+        let pass = feature_record(requirement.feature_id.as_deref().unwrap(), Judged::Pass);
+        let mut rows = matrix(&[requirement], &[pass]);
+        assert_eq!(rows[0].verdict, Covered::Pass);
+        apply_feature_evolution(&mut rows, spec, &project.0);
+        assert_eq!(
+            rows[0].verdict,
+            Covered::Unverified,
+            "{}",
+            rows[0].detail.as_deref().unwrap_or("no reason")
+        );
+    }
+
+    #[test]
+    fn feature_evolution_fixtures_cover_identity_changes_and_verdict_order() {
+        let (preserved, preserved_spec) = feature_project(&[0.0], &[("R1", 0)]);
+        let before = feature_evolution_reasons(&preserved.0, &preserved_spec);
+        let after_rerender = feature_evolution_reasons(&preserved.0, &preserved_spec);
+        assert!(before.is_empty());
+        assert_eq!(
+            before, after_rerender,
+            "unchanged re-render must preserve the feature verdict"
+        );
+        let pass = feature_record(
+            preserved_spec.requirements[0]
+                .feature_id
+                .as_deref()
+                .unwrap(),
+            Judged::Pass,
+        );
+        let mut rows = matrix(&[&preserved_spec.requirements[0]], &[pass]);
+        apply_feature_evolution(&mut rows, &preserved_spec, &preserved.0);
+        assert_eq!(rows[0].verdict, Covered::Pass);
+
+        let (moved, moved_spec) = feature_project(&[0.0], &[("R1", 0)]);
+        fs::write(
+            moved.0.join("parts/plate.scad"),
+            hole_declarations(&[0.002]),
+        )
+        .unwrap();
+        assert!(load(&moved.0, &moved.0.join("scad_tests.json")).is_ok());
+        assert!(feature_evolution_reasons(&moved.0, &moved_spec)["R1"].starts_with("moved:"));
+        assert_feature_unverified(&moved, &moved_spec, "R1");
+
+        let (deleted, deleted_spec) = feature_project(&[0.0], &[("R1", 0)]);
+        fs::write(deleted.0.join("parts/plate.scad"), "cube(1);\n").unwrap();
+        assert!(feature_evolution_reasons(&deleted.0, &deleted_spec)["R1"].starts_with("deleted:"));
+        let mut deleted_rows = matrix(
+            &[&deleted_spec.requirements[0]],
+            &[feature_record(
+                deleted_spec.requirements[0].feature_id.as_deref().unwrap(),
+                Judged::Pass,
+            )],
+        );
+        apply_feature_evolution(&mut deleted_rows, &deleted_spec, &deleted.0);
+        let detail = deleted_rows[0].detail.as_deref().unwrap();
+        assert!(
+            detail.contains(deleted_spec.requirements[0].feature_id.as_deref().unwrap()),
+            "{detail}"
+        );
+        assert_feature_unverified(&deleted, &deleted_spec, "R1");
+
+        let (split, split_spec) = feature_project(&[0.0], &[("R1", 0)]);
+        fs::write(
+            split.0.join("parts/plate.scad"),
+            hole_declarations(&[2.0, 4.0]),
+        )
+        .unwrap();
+        assert!(feature_evolution_reasons(&split.0, &split_spec)["R1"].starts_with("split:"));
+        assert_feature_unverified(&split, &split_spec, "R1");
+
+        let (merged, merged_spec) = feature_project(&[0.0, 4.0], &[("R1", 0), ("R2", 1)]);
+        fs::write(merged.0.join("parts/plate.scad"), hole_declarations(&[2.0])).unwrap();
+        let merge_reasons = feature_evolution_reasons(&merged.0, &merged_spec);
+        assert!(merge_reasons["R1"].starts_with("merged:"));
+        assert!(merge_reasons["R2"].starts_with("merged:"));
+        assert_feature_unverified(&merged, &merged_spec, "R1");
+        assert_feature_unverified(&merged, &merged_spec, "R2");
+
+        let (ambiguous, ambiguous_spec) = feature_project(&[0.0], &[("R1", 0)]);
+        fs::write(
+            ambiguous.0.join("parts/plate.scad"),
+            hole_declarations(&[0.0, 0.0006]),
+        )
+        .unwrap();
+        assert!(
+            feature_evolution_reasons(&ambiguous.0, &ambiguous_spec)["R1"]
+                .starts_with("ambiguous:")
+        );
+        assert_feature_unverified(&ambiguous, &ambiguous_spec, "R1");
+
+        let failed = feature_record(
+            split_spec.requirements[0].feature_id.as_deref().unwrap(),
+            Judged::Fail,
+        );
+        let mut failed_rows = matrix(&[&split_spec.requirements[0]], &[failed]);
+        apply_feature_evolution(&mut failed_rows, &split_spec, &split.0);
+        assert_eq!(failed_rows[0].verdict, Covered::Fail);
+
+        let inconclusive = feature_record(
+            split_spec.requirements[0].feature_id.as_deref().unwrap(),
+            Judged::Inconclusive,
+        );
+        let mut inconclusive_rows = matrix(&[&split_spec.requirements[0]], &[inconclusive]);
+        apply_feature_evolution(&mut inconclusive_rows, &split_spec, &split.0);
+        assert_eq!(inconclusive_rows[0].verdict, Covered::Inconclusive);
+    }
 
     pub(crate) struct Temp(pub PathBuf);
     impl Drop for Temp {
@@ -1576,7 +2004,7 @@ pub(crate) mod tests {
             ..Model::default()
         };
         let parts: Value = serde_json::json!({"check": "fits", "parts": ["Lid", "board"]});
-        let err = select("REQ-001", "fits", &parts, &model).unwrap_err();
+        let err = select("REQ-001", "fits", &parts, &model, &BTreeSet::new()).unwrap_err();
         assert!(err.contains("ambiguous"), "{err}");
         let err = load_with(
             &one(r#"{"check":"fits","parts":["board","lid"]}"#),

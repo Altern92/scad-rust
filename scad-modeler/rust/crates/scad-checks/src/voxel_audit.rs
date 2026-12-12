@@ -169,6 +169,7 @@ mod tests {
             (0.0, 100.0, Bound::Proven)
         );
         assert_eq!(record.resolve["min_detectable_mm"], 3.0_f64.sqrt() * 0.4);
+        assert_eq!(record.to_value().unwrap()["uncertainty_kind"], "enclosure");
         assert!(
             record.resolve["volume_claim"]
                 .as_str()

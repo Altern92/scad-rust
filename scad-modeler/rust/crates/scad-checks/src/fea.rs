@@ -4,7 +4,9 @@ mod mesh;
 pub(crate) mod modal;
 mod solve;
 
-use scad_core::record::{self, Environment, EvidenceClass, Geometry, Judged, Record};
+use scad_core::record::{
+    self, Environment, EvidenceClass, Geometry, Judged, Record, UncertaintyKind,
+};
 use scad_core::{ExitMap, Outcome, Verdict, convergence, num};
 use scad_mesh::Point;
 use serde_json::Value;
@@ -1075,6 +1077,7 @@ fn record_for(case: &Case<'_>, verdict: &Verdict, project: &Path, declaration: &
         judged,
         EvidenceClass::Simulated,
     );
+    record.uncertainty_kind = Some(UncertaintyKind::ModelFormUnquantified);
     let geometry_path = case.stl.strip_prefix(project).unwrap_or(&case.stl);
     record.derived_from.geometry = vec![Geometry {
         path: geometry_path.display().to_string(),
@@ -1542,6 +1545,7 @@ mod verdict_tests {
         let mut values = Vec::new();
         record::push(&pass, &mut values).unwrap();
         assert_eq!(values[0]["checker_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(values[0]["uncertainty_kind"], "model_form_unquantified");
         assert_eq!(
             values[0]["derived_from"]["geometry"][0]["sha256"]
                 .as_str()
