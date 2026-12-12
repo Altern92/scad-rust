@@ -149,6 +149,8 @@ The release-by-release plan with acceptance criteria and the v2.0 release criter
 - CFD, topology optimisation, parameter optimiser — separate products, only for a concrete project with analytic
   benchmarks.
 - **P57** drawing parity rest; **P31** creep/relaxation once a cited data source exists.
+- After v2.0: the living catalogue of directions, the GPU computing and simulation plan with its entry gates, and
+  proposed corrections to the v1.9–v2.0 plan are in [`docs/vision-post-v2.md`](docs/vision-post-v2.md) (2026-12-12).
 - After v2.0, ideas from the 2026-12-10 review (none started):
   - stale-evidence detection: link the verdict-cache sha256 keys to `approved.json` and flag an approval whose inputs
     have changed;
