@@ -205,5 +205,8 @@
  "AC-R93.1": [
   "scad-modeler/rust/crates/scad-check/src/cmd/view.rs::view_writes_one_html_with_record_and_mesh_and_returns_zero",
   "scad-modeler/rust/crates/scad-check/tests/view_cli.rs::view_cli_exit_codes_cover_written_stale_traversal_and_usage"
+ ],
+ "AC-R29.3": [
+  "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_records_sharing_materials_json_are_not_independent"
  ]
 }

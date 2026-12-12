@@ -180,6 +180,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    #[ignore = "AC-R28.2: voxel-audit is advisory and does not apply resolution to a verdict limit"]
+    fn value_within_sampling_resolution_of_limit_is_inconclusive() {
+        let stl = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/metamorphic/hole_fn8.stl");
+        let outcome = run(&[stl], 0.4, 0.4);
+        assert!(matches!(outcome.verdict, Verdict::Degraded(_)));
+    }
+
     fn append_cube(mesh: &mut scad_mesh::Mesh, low: f64, size: f64, reverse: bool) {
         let high = low + size;
         let points = [

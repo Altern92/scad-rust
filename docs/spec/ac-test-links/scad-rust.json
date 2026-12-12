@@ -126,6 +126,9 @@
   "scad-modeler/rust/crates/scad-checks/src/requirements.rs::pass_with_uncertainty_crossing_its_limit_is_inconclusive",
   "scad-modeler/rust/crates/scad-core/src/record.rs::formula_num_007_negative_straddle_or_nan_is_never_pass"
  ],
+ "AC-R26.3": [
+  "scad-modeler/rust/crates/scad-checks/src/audit.rs::report_keeps_findings_unverified_and_exposes_audit_json"
+ ],
  "AC-R27.2": [
   "scad-modeler/rust/crates/scad-check/tests/cli_surface.rs::cli_surface_matches_semver_snapshot",
   "scad-modeler/rust/crates/scad-check/tests/cli_surface.rs::snapshot_comparison_identifies_breaking_and_additive_changes"
@@ -145,6 +148,9 @@
   "scad-modeler/rust/crates/scad-checks/tests/prop_inputs.rs::motion_sweep_fields",
   "scad-modeler/rust/crates/scad-mesh/tests/prop_stl.rs::binary_with_lying_count_or_non_finite_coords"
  ],
+ "AC-R37.2": [
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::rust_drives_clock_skew_and_corrupt_cache_attack_fixtures"
+ ],
  "AC-R39.1": [
   "scad-modeler/rust/crates/scad-checks/tests/metamorphic.rs::rigid_motion_of_the_whole_assembly_keeps_collisions_and_pair_distances",
   "scad-modeler/rust/crates/scad-checks/tests/metamorphic.rs::swapping_bodies_keeps_the_collision_verdict",
@@ -157,6 +163,9 @@
  "AC-R39.3": [
   "scad-modeler/rust/crates/scad-checks/src/fea/solve.rs::linear_load_scaling_and_reversal",
   "scad-modeler/rust/crates/scad-check/tests/fea_gmsh.rs::check_fea_load_scaling_and_reversal_on_the_real_cantilever"
+ ],
+ "AC-R39.4": [
+  "scad-modeler/rust/crates/scad-checks/tests/metamorphic.rs::metamorphic_relation_rejects_a_mutated_expected_value"
  ],
  "AC-R44.2": [
   "scad-modeler/rust/crates/scad-mesh/src/boolean_cpp.rs::symmetric_difference_of_cubes_notched_at_different_corners_is_16_mm3",
@@ -316,6 +325,9 @@
   "scad-modeler/rust/crates/scad-checks/src/fea.rs::one_mesh_is_inconclusive_for_an_analytic_target",
   "scad-modeler/rust/crates/scad-checks/src/fea.rs::two_grids_and_identical_stresses_map_to_inconclusive_exit_five"
  ],
+ "AC-R80.3": [
+  "scad-modeler/rust/crates/scad-checks/src/fea.rs::fea_verification_and_convergence_are_reported_as_separate_fields"
+ ],
  "AC-R81.1": [
   "scad-modeler/rust/crates/scad-check/tests/fea_gmsh.rs::cantilever_calculix_matches_toml_targets_and_internal_deflection"
  ],
@@ -333,6 +345,9 @@
  "AC-R84.1": [
   "scad-modeler/rust/crates/scad-checks/src/audit.rs::fmea_check_verdict_requires_all_pass_and_keeps_fail_precedence",
   "scad-modeler/rust/crates/scad-checks/src/audit.rs::fmea_requires_fresh_signed_receipt_for_pass_and_rejects_edited_sources"
+ ],
+ "AC-R84.2": [
+  "scad-modeler/rust/crates/scad-checks/src/audit.rs::fmea_reports_unexecuted_check_and_keeps_fail_over_missing_data"
  ],
  "AC-R86.2": [
   "scad-modeler/rust/crates/scad-check/tests/step_cli.rs::export_step_requires_deviation_only_for_stl",
@@ -392,6 +407,9 @@
   "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::fail_takes_precedence_over_missing_or_inconclusive_data",
   "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::colliding_variant_runs_no_expensive_check_and_the_record_and_log_say_why",
   "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_lists_solver_crash_as_provisional_with_reason_not_pass"
+ ],
+ "AC-R96.2": [
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::grid_with_no_passing_variant_exits_three"
  ],
  "AC-R97.1": [
   "scad-modeler/rust/crates/scad-checks/src/service_access.rs::segment_clearance_uses_half_step_and_epsilon",
