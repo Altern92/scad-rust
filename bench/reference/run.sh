@@ -19,6 +19,17 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 if [ "$BIN" != scad-check ] && [ -x "$BIN" ]; then BIN=$(CDPATH= cd -- "$(dirname -- "$BIN")" && pwd)/$(basename -- "$BIN"); fi
+OPENSCAD_BIN=${OPENSCAD:-$(command -v openscad 2>/dev/null || true)}
+if [ -z "$OPENSCAD_BIN" ] || [ ! -x "$OPENSCAD_BIN" ]; then
+    echo 'SKIP reference benchmark: OpenSCAD not found'
+    [ "${SCAD_TEST_REQUIRE_TOOLS:-0}" != 1 ] && exit 0 || exit 1
+fi
+version_banner=$("$OPENSCAD_BIN" --version 2>&1 || true)
+case $version_banner in *'OpenSCAD version'*) ;; *)
+    echo 'SKIP reference benchmark: OpenSCAD version banner unavailable'
+    [ "${SCAD_TEST_REQUIRE_TOOLS:-0}" != 1 ] && exit 0 || exit 1
+    ;;
+esac
 
 # Checks that must PASS unless a case lists them; any other check may only PASS, SKIP or be ADVISORY.
 watched() {
@@ -26,12 +37,21 @@ watched() {
         plate) echo 'render connectivity dimensions features topology sensitivity' ;;
         enclosure) echo 'render connectivity plan joints behavior attachment collisions relations dimensions features topology sensitivity' ;;
         gear) echo 'render connectivity behavior collisions mechanics dimensions features topology sensitivity' ;;
+        fit_small|fit_large) echo 'render connectivity behavior collisions fits' ;;
     esac
 }
 source_dir() {
     case $1 in
         gear) echo "$REPO/scad-modeler/examples/gear_reduction" ;;
         *) echo "$HERE/$1" ;;
+    esac
+}
+gate_param() {
+    case $1 in
+        plate) echo 'plate_t|4|3' ;;
+        enclosure) echo 'lip_gap|0.2|-0.3' ;;
+        gear) echo 'center_distance|38.8453|38.5' ;;
+        fit_small|fit_large) echo 'fit_gap|0.25|-0.1' ;;
     esac
 }
 
@@ -51,6 +71,11 @@ gear/ok||||-|centre=38.845:0.002 bore_af=4.991:0.002
 gear/centre_distance_textbook|params.scad|center_distance = gear_dist(mod=gear_module, teeth1=pinion_teeth, teeth2=spur_teeth, pressure_angle=20);|center_distance = gear_module * (pinion_teeth + spur_teeth) / 2;|mechanics=FAIL collisions=FAIL behavior=FAIL assembly_sequence=INCONCLUSIVE|centre=38.5:0.002
 gear/phase_wrong|params.scad|spur_spin = -90 + 180 / spur_teeth;|spur_spin = -90;|collisions=FAIL behavior=FAIL mechanics=FAIL dimensions=FAIL assembly_sequence=INCONCLUSIVE|centre=38.845:0.002
 gear/ratio_wrong|joints.json|"ratio": -0.16667|"ratio": -0.2|mechanics=FAIL|centre=38.845:0.002
+fit_small/ok||||-|-
+fit_small/clearance_below_zero|params.scad|fit_gap = 0.25|fit_gap = -0.1|collisions=FAIL behavior=FAIL fits=FAIL assembly_sequence=INCONCLUSIVE|-
+fit_large/ok||||-|-
+fit_large/clearance_below_zero|params.scad|fit_gap = 0.25|fit_gap = -0.1|collisions=FAIL behavior=FAIL fits=FAIL assembly_sequence=INCONCLUSIVE|-
+plate/empty_part_false_pass_control|parts/plate.scad|plate();|// plate();|render=FAIL connectivity=FAIL dimensions=SKIP features=SKIP topology=SKIP sensitivity=SKIP|-
 '
 
 # Last number a key's pattern finds in the validate log.
@@ -78,7 +103,7 @@ replace() { # file old new: replace the first literal occurrence, fail when abse
 root=${KEEP:-${TMPDIR:-/tmp}/scad-reference.$$}
 mkdir -p "$root" || exit 4
 start=$(date +%s)
-cases=0; bad=0
+cases=0; bad=0; approvals=0; trials=0; timings="$root/timings.txt"; : >"$timings"
 while IFS='|' read -r id file old new verdicts values; do
     [ -n "$id" ] || continue
     [ -z "$ONLY" ] || [ "$ONLY" = "$id" ] || continue
@@ -123,6 +148,57 @@ done <<EOF
 $CASES
 EOF
 
-printf '\n%s/%s reference cases match; %s s\n' "$((cases - bad))" "$cases" "$(( $(date +%s) - start ))"
+# These failing-first P27 fixtures plant the confirmed false-PASS classes from
+# INCIDENTS.json and include clean controls. Keep them inside the loop benchmark
+# so the incident regression set runs with every Full CI reference sweep.
+if [ -z "$ONLY" ]; then
+    for fixture in p27_behavior p27_fasteners p27_features_dims p27_limits p27_motion p27_strength; do
+        t0=$(date +%s)
+        if (cd "$REPO" && SCAD_CHECK_BIN="$BIN" bash "scad-modeler/tests/fixtures/$fixture/run_test.sh"); then
+            elapsed=$(( $(date +%s) - t0 ))
+            printf 'incident %-33s PASS (%s s)\n' "$fixture" "$elapsed"
+        else
+            bad=$((bad + 1)); printf 'DIFF  incident %s failed\n' "$fixture"
+        fi
+    done
+fi
+
+# Run the same 2-point variant gate for every design: the nominal geometry must
+# be approved, and an independently seeded violation must be rejected.
+for project in plate enclosure gear fit_small fit_large; do
+    [ -z "$ONLY" ] || [ "${ONLY%%/*}" = "$project" ] || continue
+    d="$root/gate-$project"; rm -rf "$d"; cp -R "$(source_dir "$project")" "$d" || exit 4
+    rm -rf "$d/build"
+    spec=$(gate_param "$project"); param=${spec%%|*}; spec=${spec#*|}; good=${spec%%|*}; bad_value=${spec#*|}
+    # Mutation hook for the Rust negative test: remove the seeded violation by
+    # making it identical to the clean control. The gate must catch acceptance.
+    if [ "${SCAD_REFERENCE_WEAKENED_LIMIT:-0}" = 1 ] && [ "$project" = fit_small ]; then bad_value=$good; fi
+    grid="$d/reference-grid.json"; report="$d/reference-variants.json"; log="$d/variants.log"
+    printf '{"params":{"%s":[%s,%s]},"max_variants":2}\n' "$param" "$good" "$bad_value" >"$grid"
+    t0=$(date +%s)
+    (cd "$d" && "$BIN" variants --project "$d" --grid "$grid" --out "$report" >"$log" 2>&1)
+    rc=$?
+    elapsed=$(( $(date +%s) - t0 )); echo "$elapsed" >>"$timings"
+    pass=$(sed -n 's/.*"pass": *\([0-9][0-9]*\).*/\1/p' "$report" | head -n 1)
+    rejected=$(sed -n 's/.*"rejected": *\([0-9][0-9]*\).*/\1/p' "$report" | head -n 1)
+    total=$(sed -n 's/.*"total": *\([0-9][0-9]*\).*/\1/p' "$report" | head -n 1)
+    trials=$((trials + ${total:-0})); approvals=$((approvals + ${pass:-0}))
+    if [ "$rc" -eq 0 ] && [ "${pass:-}" = 1 ] && [ "${rejected:-}" = 1 ] && [ "${total:-}" = 2 ]; then
+        printf 'gate  %-38s clean=PASS seeded=REJECTED (%s s)\n' "$project" "$elapsed"
+    else
+        bad=$((bad + 1)); printf 'DIFF  gate %-33s exit=%s pass=%s rejected=%s total=%s\n' "$project" "$rc" "${pass:-MISSING}" "${rejected:-MISSING}" "${total:-MISSING}"
+        sed -n '1,12p' "$log" >&2
+    fi
+done
+
+if [ "$trials" -gt 0 ]; then
+    approval=$(awk -v a="$approvals" -v n="$trials" 'BEGIN { printf "%.1f", 100*a/n }')
+else approval=0.0; fi
+median=$(sort -n "$timings" | awk 'NR==1 { a[NR]=$1 } NR>1 { a[NR]=$1 } END { if (NR==0) print 0; else if (NR%2) print a[(NR+1)/2]; else printf "%.1f\n", (a[NR/2]+a[NR/2+1])/2 }')
+
+printf '\n%s/%s reference cases match; approval rate %s%%; median variant wall time %s s; total %s s\n' "$((cases - bad))" "$cases" "$approval" "$median" "$(( $(date +%s) - start ))"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    printf '\n### Reference loop benchmark\n\n- Approval rate: %s%% (%s/%s variants)\n- Median variant wall time: %s s\n- Reference cases: %s/%s matched\n' "$approval" "$approvals" "$trials" "$median" "$((cases - bad))" "$cases" >>"$GITHUB_STEP_SUMMARY"
+fi
 [ -n "$KEEP" ] || rm -rf "$root"
 [ "$cases" -gt 0 ] && [ "$bad" -eq 0 ]

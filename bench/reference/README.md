@@ -31,11 +31,12 @@ SCAD_CHECK_BIN="$PWD/scad-modeler/rust/target/release/scad-check" bash scad-mode
 
 ## Reference projects
 
-Three small projects, each with a correct version and deliberately broken variants. Every
+Five reference projects, each with a correct version and deliberately broken variants. Every
 variant changes one line of the correct project (`run.sh` holds the text it replaces), aims at
 one named check, and states the expected verdict of every watched check plus the key measured
-values. The expected values come from the dimensions alone, by the formulas below;
-`python3 -I reference_values.py` recomputes them without scad-check or OpenSCAD.
+values. Expected values are computed independently from the stated dimensions; their formulas
+are recorded below and the fit arithmetic is checked in Rust by
+`reference_value_port_matches_hand_calculated_geometry`.
 
 ```sh
 SCAD_CHECK_BIN="$CARGO_TARGET_DIR/release/scad-check" bench/reference/run.sh   # all cases
@@ -43,11 +44,18 @@ bench/reference/run.sh --only enclosure/lid_lip_interferes --keep /tmp/ref     #
 ```
 
 `run.sh` copies each project to a temporary folder, applies the variant's replacement, runs
-`scad-check validate --all` and compares: every `CHECK_RESULT` of the project's watched checks must
+`scad-check validate --all`, and compares: every `CHECK_RESULT` of the project's watched checks must
 equal the expected status (PASS unless the case lists another), any other check may only PASS, SKIP
 or be ADVISORY, the exit code must be 0 (all pass), 1 (a FAIL) or 2 (only INCONCLUSIVE) as the
 listed verdicts imply, and each listed value must be within its tolerance. It exits 1 on any
 mismatch and 4 on a setup error. It needs OpenSCAD and BOSL2 like `bench/pipeline_bench.sh`.
+
+It also runs `scad-check variants` on a two-point grid for every design. Each grid contains one
+clean control and one seeded violation. The control must be bucketed `PASS`, the violation must
+be `REJECTED`, and a mismatch fails the script. It prints the approval rate and median wall time
+and appends both to `GITHUB_STEP_SUMMARY` when CI provides it. The Rust integration test runs the
+small fit design and deliberately replaces the violating grid value with its clean value; that
+mutant must make the benchmark fail.
 
 Tolerances: lengths ±0.005 mm where the value is exact in the model (bbox, centre distance),
 ±0.002 mm for across-flats (OpenSCAD polygon, printed to 3 decimals), ±0.01 mm for distances
@@ -93,8 +101,7 @@ dimensions, features, topology, sensitivity.
 Ring count: the attachment check samples 6 points at r = `min_material_mm`/2 = 0.75 mm round the
 point in each of the XY, XZ and YZ planes; a sample is solid when its distance from the standoff
 axis lies between the pilot radius 1.25 and the standoff radius. For the point 1.6 mm from the
-axis that gives 5 + 3 + 6 = 14 with radius 3 and 2 + 0 + 4 = 6 with radius 1.75 (`ring()` in
-`reference_values.py`); fewer than 9 is FAIL.
+axis that gives 5 + 3 + 6 = 14 with radius 3 and 2 + 0 + 4 = 6 with radius 1.75; fewer than 9 is FAIL.
 
 ### gear_reduction (`scad-modeler/examples/gear_reduction`, used in place)
 
@@ -112,6 +119,30 @@ sensitivity.
 Centre distance with the pinion's profile shift: x1 = 1 − z1·sin²20°/2 = 0.3566 (BOSL2 shifts
 pinions under 17.1 teeth), x2 = 0; inv αw = inv 20° + 2·tan 20°·(x1 + x2)/(z1 + z2), solved by
 Newton; a = m(z1 + z2)/2 · cos 20° / cos αw = 38.8453 mm.
+
+### fit_small (`fit_small/`, copied from `scad-modeler/examples/minimal_fit`)
+
+Ø10 × 10 mm peg and a Ø10.5 through-hole in a Ø14 × 10 mm body. The stated diametral clearance
+is `(10 + 2·0.25) − 10 = 0.5 mm`; the `clearance_below_zero` seed changes `fit_gap` to −0.1 mm,
+so the hole is Ø9.8 and the overlap is 0.2 mm. The mesh gate must reject it through collisions,
+behavior, and fits. The existing minimal-fit behavior declaration supplies the clean control.
+
+### fit_large (`fit_large/`, scaled minimal-fit reference)
+
+Ø20 × 20 mm peg and a Ø20.5 through-hole in a Ø24 × 20 mm body. Its independent diametral
+clearance is `(20 + 2·0.25) − 20 = 0.5 mm`. The same −0.1 mm seed produces a Ø19.8 bore and
+0.2 mm interference. This changes model scale while retaining the same analytically derived
+fit requirement.
+
+### Confirmed false-PASS control
+
+`plate/empty_part_false_pass_control` removes the top-level `plate()` call, reproducing the
+non-rendering-part incident recorded in `INCIDENTS.json` (INC-2026-09-12-10). `render` and
+`connectivity` must both FAIL. `plate/ok` is its clean control. The runner also executes all six
+failing-first `p27_*` fixture suites with their clean controls. These cover the other confirmed
+false-PASS incident classes: motion and tooth symmetry, strength, behavior and cache identity,
+fastener geometry and instances, feature/dimension limits, and locked limits. They are sourced
+from `INCIDENTS.json` entries `INC-2026-11-19-10` and `INC-2026-11-19-11`.
 
 ### Known failures
 
