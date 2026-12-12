@@ -616,6 +616,41 @@ fn voxel_pass_is_identical_sequentially_and_in_parallel() {
 }
 
 #[test]
+fn thick_section_half_cell_alignment_is_inconclusive_but_clear_cases_are_decided() {
+    let limit = 2.3;
+    let pitch = limit / 20.0;
+    // The cube's centre falls between voxel centres (extent/pitch is just over
+    // 20). Its true inscribed-ball diameter exceeds the limit, while the
+    // sampled value falls below it, so the former check returned PASS.
+    let aligned = cube([0.0; 3], [limit + 0.001; 3], false);
+    let (sampled, _, actual_pitch) = super::thickest_section_with_mode(&aligned, limit, false)
+        .expect("closed cube has a sampled thick section");
+    assert!((actual_pitch - pitch).abs() < 1e-12);
+    assert!(
+        sampled <= limit,
+        "old result was supposed to pass: {sampled}"
+    );
+    assert_eq!(
+        super::thick_section_verdict(sampled, pitch, limit),
+        scad_core::record::Judged::Inconclusive
+    );
+    assert_eq!(
+        super::EXIT_MAP.code_for(&scad_core::Verdict::Inconclusive(
+            "printability-thick-section-resolution".into()
+        )),
+        5
+    );
+    assert_eq!(
+        super::thick_section_verdict(2.0, pitch, 4.0),
+        scad_core::record::Judged::Pass
+    );
+    assert_eq!(
+        super::thick_section_verdict(2.4, pitch, limit),
+        scad_core::record::Judged::Fail
+    );
+}
+
+#[test]
 fn zero_net_volume_mesh_is_not_convex() {
     let mut mesh = cube([0.0; 3], [20.0; 3], false);
     for part in [

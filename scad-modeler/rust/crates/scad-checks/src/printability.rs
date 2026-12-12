@@ -88,7 +88,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[],
+    extra: &[("printability-thick-section-resolution", 5)],
 };
 
 fn usage(message: String) -> Outcome {
@@ -582,6 +582,17 @@ fn inplace_gaps(solids: &[Mesh], near: f64) -> Vec<(f64, usize, usize, Point)> {
 
 fn thickest_section(mesh: &Mesh, max_thick: f64) -> Option<(f64, Point, f64)> {
     thickest_section_with_mode(mesh, max_thick, true)
+}
+
+fn thick_section_verdict(sampled_max: f64, pitch: f64, limit: f64) -> Judged {
+    let upper_bound = sampled_max + 3.0_f64.sqrt() * pitch;
+    if sampled_max > limit {
+        Judged::Fail
+    } else if upper_bound > limit {
+        Judged::Inconclusive
+    } else {
+        Judged::Pass
+    }
 }
 
 // Numeric values are bounded by the validated geometry and sampling limits in this routine.
@@ -1233,6 +1244,7 @@ pub(crate) fn run_measured(
     let min_wall = min_wall.unwrap_or(profile.min_wall_mm);
     let mut lines = Vec::new();
     let mut failures = Vec::new();
+    let mut inconclusive = false;
     let mut degraded = false;
     let mut records = Vec::new();
     let mut untraceable = Vec::new();
@@ -1605,9 +1617,48 @@ pub(crate) fn run_measured(
         if let Some(max_thick) = options.max_thick {
             match thickest_section(mesh, max_thick) {
                 Some((thick, point, pitch)) => {
-                    lines.push(format!("Thick section: max {thick:.2} mm (inscribed ball, voxel {pitch:.2} mm) vs limit {} mm.", max_thick));
-                    if thick > max_thick {
-                        failures.push(format!("THICK SECTION: solid {thick:.1} mm thick near ({:.1}, {:.1}, {:.1}) > --max-thick {} mm (largest inscribed ball, +-{pitch:.2} mm). Hint: hollow or core it out, or split the section.", point[0], point[1], point[2], max_thick));
+                    let verdict = thick_section_verdict(thick, pitch, max_thick);
+                    let error = 3.0_f64.sqrt() * pitch;
+                    let mut thick_record = record(
+                        "printability thick section",
+                        verdict,
+                        EvidenceClass::Bounded,
+                        stl,
+                        Some(measured(
+                            thick,
+                            error,
+                            "mm",
+                            max_thick,
+                            Sense::AtMost,
+                            &format!(
+                                "voxel-centre maximum; proven Lipschitz bound sqrt(3)*pitch = {error:.6} mm"
+                            ),
+                        )),
+                        vec![format!(
+                            "voxel pitch {pitch:.6} mm; sampled maximum is a lower bound"
+                        )],
+                        Some(profile),
+                    );
+                    if let Some(measurement) = thick_record.measured.as_mut()
+                        && let Some(interval) = measurement.uncertainty.as_mut()
+                    {
+                        interval.lo = thick;
+                        interval.hi = thick + error;
+                        interval.bound = Bound::Proven;
+                    }
+                    thick_record.resolve = json!({
+                        "pitch_mm": pitch,
+                        "max_thickness_error_mm": error,
+                        "min_detectable_mm": error,
+                        "sample_point_covering_radius_mm": 3.0_f64.sqrt() * pitch / 2.0,
+                    });
+                    append_record(&mut records, &mut untraceable, &thick_record);
+                    lines.push(format!("Thick section: sampled max {thick:.2} mm (inscribed ball, voxel {pitch:.2} mm; maximum can be up to {error:.2} mm higher) vs limit {} mm.", max_thick));
+                    if verdict == Judged::Fail {
+                        failures.push(format!("THICK SECTION: solid {thick:.1} mm thick near ({:.1}, {:.1}, {:.1}) > --max-thick {} mm. Hint: hollow or core it out, or split the section.", point[0], point[1], point[2], max_thick));
+                    } else if verdict == Judged::Inconclusive {
+                        inconclusive = true;
+                        lines.push(format!("INCONCLUSIVE THICK SECTION: sampled max {thick:.2} mm plus the proven sampling bound {error:.2} mm crosses --max-thick {max_thick} mm; refine the voxel pitch to decide."));
                     }
                 }
                 None => {
@@ -1639,6 +1690,15 @@ pub(crate) fn run_measured(
             json: Some(json!({"records":records})),
             ..Outcome::new(
                 Verdict::Inconclusive("printability-untraceable".into()),
+                lines,
+            )
+        };
+    }
+    if inconclusive {
+        return Outcome {
+            json: Some(json!({"records":records})),
+            ..Outcome::new(
+                Verdict::Inconclusive("printability-thick-section-resolution".into()),
                 lines,
             )
         };
