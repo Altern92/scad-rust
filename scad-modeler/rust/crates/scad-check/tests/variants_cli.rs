@@ -365,3 +365,32 @@ fn cli_lists_solver_crash_as_provisional_with_reason_not_pass() {
     );
     assert_ne!(variant["bucket"], "PASS");
 }
+
+#[test]
+fn variant_approval_refuses_provisional_crash_without_writing_approval_files() {
+    let fixture = Fixture::new();
+    let report = json!({"sampler":"lhs","seed":5,"budget":1,"summary":{"pass":0,"provisional":1,"rejected":0,"total":1},"variants":[{"id":"001","overrides":{"x":3.0},"bucket":"PROVISIONAL","reason":"injected solver crash"}]});
+    fs::create_dir_all(fixture.0.join("build/variants")).unwrap();
+    fs::write(
+        fixture.0.join("build/variants/report.json"),
+        report.to_string(),
+    )
+    .unwrap();
+    let output = fixture
+        .command()
+        .args([
+            "approval",
+            "approve",
+            "--variant",
+            "001",
+            "--quote",
+            "reviewed variant carefully",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(5));
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(message.contains("injected solver crash"), "{message}");
+    assert!(!fixture.0.join("requirements.lock").exists());
+    assert!(!fixture.0.join("approved.json").exists());
+}

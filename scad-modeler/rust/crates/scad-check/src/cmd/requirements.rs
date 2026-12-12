@@ -44,12 +44,14 @@ impl Test {
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Approval {
-    #[arg(value_parser = ["approve", "status"])]
+    #[arg(value_parser = ["approve", "status", "verify"])]
     action: String,
     /// Project test file (default <project-dir>/scad_tests.json).
     file: Option<PathBuf>,
     #[arg(long)]
     quote: Option<String>,
+    #[arg(long, requires = "quote")]
+    variant: Option<String>,
     /// Requirement profile (falls back to SCAD_REQUIREMENTS_PROFILE, then all).
     #[arg(long)]
     profile: Option<String>,
@@ -63,9 +65,57 @@ impl Approval {
             action,
             file,
             quote,
+            variant,
             profile,
             project_dir,
         } = self;
+        if action == "verify" {
+            let approved = file.unwrap_or_else(|| PathBuf::from("approved.json"));
+            return match super::variants::verify_approved(&project_dir, &approved) {
+                Ok(()) => CliOutput {
+                    stdout: "APPROVED_VARIANT: VERIFIED\n".into(),
+                    exit_code: 0,
+                    data: Some(
+                        serde_json::json!({"variant_approval":{"status":"VERIFIED","file":approved.display().to_string()}}),
+                    ),
+                    ..CliOutput::default()
+                },
+                Err((exit_code, message)) => CliOutput {
+                    stderr: format!("ERROR: {message}\n"),
+                    exit_code,
+                    data: Some(
+                        serde_json::json!({"variant_approval":{"status":"REFUSED","reason":message}}),
+                    ),
+                    ..CliOutput::default()
+                },
+            };
+        }
+        if action == "approve"
+            && let Some(variant) = variant
+        {
+            return match super::variants::approve_variant(
+                &project_dir,
+                &variant,
+                quote.as_deref().unwrap_or(""),
+            ) {
+                Ok(()) => CliOutput {
+                    stdout: format!("APPROVED_VARIANT: {variant}\n"),
+                    exit_code: 0,
+                    data: Some(
+                        serde_json::json!({"variant_approval":{"status":"APPROVED","variant":variant}}),
+                    ),
+                    ..CliOutput::default()
+                },
+                Err((exit_code, message)) => CliOutput {
+                    stderr: format!("ERROR: {message}\n"),
+                    exit_code,
+                    data: Some(
+                        serde_json::json!({"variant_approval":{"status":"REFUSED","variant":variant,"reason":message}}),
+                    ),
+                    ..CliOutput::default()
+                },
+            };
+        }
         let file = file.unwrap_or_else(|| project_dir.join(requirements::DEFAULT_FILE));
         let env_profile =
             std::env::var("SCAD_REQUIREMENTS_PROFILE").unwrap_or_else(|_| "all".into());

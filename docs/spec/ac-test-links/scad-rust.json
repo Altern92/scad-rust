@@ -430,5 +430,12 @@
  "AC-R54.1": [
   "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::bevel_undercut_uses_plus_cosine_in_cone_angle",
   "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::scalar_helpers_preserve_exact_arithmetic_and_float_spelling"
+ ],
+ "AC-R2.2": [
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_lists_solver_crash_as_provisional_with_reason_not_pass",
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::variant_approval_refuses_provisional_crash_without_writing_approval_files"
+ ],
+ "AC-R22.3": [
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::variant_approval_refuses_provisional_crash_without_writing_approval_files"
  ]
 }
