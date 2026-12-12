@@ -1227,11 +1227,7 @@ pub(crate) fn run_positioned(
             lines.push(message);
             unverified += 1;
         } else if let Some(value) = records.last_mut() {
-            value["code_verification"] = serde_json::json!("not done");
-            value["solution_verification"] =
-                serde_json::json!("mesh convergence checked on the last two refinements");
-            value["validation"] = serde_json::json!("not done");
-            value["uncertainty"] = serde_json::json!("not done");
+            add_verification_status(value);
         }
         match case_verdict {
             Verdict::Pass => {}
@@ -1261,6 +1257,14 @@ pub(crate) fn run_positioned(
         json: Some(serde_json::json!({"records": records})),
         ..Outcome::new(verdict, lines)
     }
+}
+
+fn add_verification_status(record: &mut Value) {
+    record["code_verification"] = serde_json::json!("not done");
+    record["solution_verification"] =
+        serde_json::json!("mesh convergence checked on the last two refinements");
+    record["validation"] = serde_json::json!("not done");
+    record["uncertainty"] = serde_json::json!("not done");
 }
 
 #[cfg(test)]
@@ -1573,6 +1577,21 @@ mod verdict_tests {
                 .starts_with("INCONCLUSIVE: fea:")
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn fea_verification_and_convergence_are_reported_as_separate_fields() {
+        let mut record = serde_json::json!({"check":"fea"});
+        add_verification_status(&mut record);
+        assert_eq!(record["code_verification"], "not done");
+        assert_eq!(
+            record["solution_verification"],
+            "mesh convergence checked on the last two refinements"
+        );
+        assert_eq!(record["validation"], "not done");
+        assert_eq!(record["uncertainty"], "not done");
+        assert_ne!(record["code_verification"], record["solution_verification"]);
+        assert_ne!(record["validation"], record["solution_verification"]);
     }
     fn levels(vm: [f64; 3], u: [f64; 3], dofs: [usize; 3]) -> Vec<Level> {
         (0..3)

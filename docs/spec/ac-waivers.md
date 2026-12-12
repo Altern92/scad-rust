@@ -25,10 +25,12 @@ the record; whoever has Hub access copies each line into the Hub as a waiver on 
 | AC-R30.3 | Hidden benchmark kept outside the repository; owner keeps and runs it. |
 | AC-R91.3 | Needs real output from a pinned slicer. |
 | AC-R61.1, AC-R61.3 | External benchmark subset: deferred. |
+| AC-R70.2 | Thread/gear candidates in `discover-features`: later feature; job 131 found no code (ignored gap test). |
 | AC-R72.2 | Ray-cast wall thickness: later feature. |
+| AC-R76.3 | Motor table with reliability tags: later feature; job 131 found no code (ignored gap test). |
 | AC-R75.3 | Repair success rate on the reference projects: later feature. |
 | AC-R62.2 | Manifold compile-time profile: later. |
 | AC-R31.3 | Process rule, checked in review; no enforcing mechanism. |
 
-Not waived, still scheduled: AC-R70.2 and AC-R76.3 (Codex job 131 adds tests), AC-R95.2 (job 137), AC-R65.1 (met by the Windows
-release job, see §7 of the plan).
+Not waived, still scheduled: AC-R95.2 (job 137), AC-R31.1 (job 137 ports the 2 Python files), AC-R28.2 and AC-R35.3
+(job 141), AC-R65.1 (met by the Windows release job, see §7 of the plan).

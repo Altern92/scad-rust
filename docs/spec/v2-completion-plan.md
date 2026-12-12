@@ -88,7 +88,7 @@ network; the data is fetched once into `$SCAD_X4_DIR` outside the repository, an
 
 - §3.1: AC-R16.5, AC-R20.3 and AC-R89.1 reworded in `docs/VIZIJA-AC.md` to match the code and linked to tests
   (R20.3 partial until job 128). AC-R95.2 kept, job 137. The ISO 14253-1 text is not bought.
-- §3.2: 32 ACs waived, listed with reasons in `docs/spec/ac-waivers.md` (review 2027-03-01). AC-R70.2 and AC-R76.3
+- §3.2: 34 ACs waived (32 on 2026-12-12, AC-R70.2 and AC-R76.3 added after job 131 found no code), listed with reasons in `docs/spec/ac-waivers.md` (review 2027-03-01). AC-R70.2 and AC-R76.3
   stay scheduled (job 131).
 - §3.3: audited against the repo and CI history:
   - AC-R65.1 met: tag v1.7.0 release run 48316001415, `verify / windows` green (Clippy, tests, zip install).

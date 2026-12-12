@@ -85,6 +85,14 @@ mod tests {
     use super::{bearings, matches_bearing_seat, nuts, socket_head_cap_screws};
 
     #[test]
+    #[ignore = "AC-R76.3: the sourced component catalog has no motor table or reliability tags"]
+    fn motor_lookup_returns_a_sourced_row_with_reliability() {
+        let catalog = include_str!(concat!(env!("OUT_DIR"), "/components.rs"));
+        assert!(catalog.contains("MOTORS"));
+        assert!(catalog.contains("source_status"));
+    }
+
+    #[test]
     fn sourced_catalog_has_nine_bearings_and_the_608_dimensions() {
         assert_eq!(bearings().len(), 9);
         let dimensions = bearings()

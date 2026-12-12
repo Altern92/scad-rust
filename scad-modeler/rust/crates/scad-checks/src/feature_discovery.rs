@@ -240,4 +240,17 @@ mod tests {
             .count();
         assert_eq!(five_mm_through_holes, 2, "{features:#?}");
     }
+
+    #[test]
+    #[ignore = "AC-R70.2: discover-features does not identify threads or gears as candidates"]
+    fn discover_features_lists_thread_and_gear_candidates() {
+        let project =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/gear_reduction");
+        let outcome = run(&project);
+        let report = outcome.json.expect("discover-features JSON");
+        let features = report["data"]["features"].as_array().expect("feature list");
+        assert!(features.iter().any(|feature| {
+            feature["kind"] == "gear_candidate" || feature["kind"] == "thread_candidate"
+        }));
+    }
 }
