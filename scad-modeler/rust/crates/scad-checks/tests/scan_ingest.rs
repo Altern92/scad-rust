@@ -5,6 +5,7 @@ use e57::{
 };
 use scad_checks::metrology::scan;
 use std::fs;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -265,6 +266,74 @@ fn xyz_accepts_three_or_six_columns_and_names_bad_line() {
     fs::write(&bad, "1 2 3\nnot a point\n").unwrap();
     let error = scan::load(&bad).unwrap_err().to_string();
     assert!(error.contains("line 2"), "{error}");
+}
+
+#[test]
+fn xyz_rejects_mixed_decimal_commas_and_whitespace_with_line_number() {
+    let scratch = Scratch::new();
+    let path = scratch.file("ambiguous.xyz");
+    fs::write(&path, "1,2,3\n1,5 2,5 3,5\n").unwrap();
+    let error = scan::load(&path).unwrap_err().to_string();
+    assert!(error.contains("line 2"), "{error}");
+}
+
+#[test]
+fn xyz_accepts_comma_separated_columns_with_spaces() {
+    let scratch = Scratch::new();
+    let path = scratch.file("csv_spaces.xyz");
+    fs::write(&path, "1, 2, 3\n4,\t5, 6\n").unwrap();
+    let cloud = scan::load(&path).unwrap();
+    assert_eq!(cloud.points, vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]);
+}
+
+#[test]
+fn xyz_drops_six_columns_when_any_normal_is_not_unit_length() {
+    let scratch = Scratch::new();
+    let path = scratch.file("rgb.xyz");
+    fs::write(&path, "1 2 3 255 0 0\n4 5 6 0 255 0\n").unwrap();
+    let cloud = scan::load(&path).unwrap();
+    assert_eq!(cloud.points.len(), 2);
+    assert_eq!(cloud.normals, None);
+    assert!(cloud.warnings.contains(&"extra columns, not normals"));
+}
+
+#[test]
+fn ply_drops_zero_length_normals_as_extra_properties() {
+    let scratch = Scratch::new();
+    let path = scratch.file("zero-normals.ply");
+    fs::write(
+        &path,
+        b"ply\nformat ascii 1.0\nelement vertex 2\nproperty double x\nproperty double y\nproperty double z\nproperty double nx\nproperty double ny\nproperty double nz\nend_header\n1 2 3 0 0 0\n4 5 6 0 0 0\n",
+    )
+    .unwrap();
+    let cloud = scan::load(&path).unwrap();
+    assert_eq!(cloud.normals, None);
+    assert!(cloud.warnings.contains(&"extra columns, not normals"));
+}
+
+#[test]
+#[ignore = "large memory regression test; measure with /usr/bin/time -l"]
+fn large_binary_ply_loads_two_million_vertices() {
+    let scratch = Scratch::new();
+    let path = scratch.file("two-million.ply");
+    let file = fs::File::create(&path).unwrap();
+    let mut writer = BufWriter::new(file);
+    writer
+        .write_all(ply_header("binary_little_endian", 2_000_000).as_bytes())
+        .unwrap();
+    for index in 0..2_000_000_u32 {
+        let value = f64::from(index);
+        for coordinate in [value, value + 1.0, value + 2.0] {
+            writer.write_all(&coordinate.to_le_bytes()).unwrap();
+        }
+    }
+    writer.flush().unwrap();
+    let cloud = scan::load(&path).unwrap();
+    assert_eq!(cloud.points.len(), 2_000_000);
+    assert_eq!(
+        cloud.points[1_999_999],
+        [1_999_999.0, 2_000_000.0, 2_000_001.0]
+    );
 }
 
 fn e57_record(name: RecordName, ty: RecordDataType) -> Record {

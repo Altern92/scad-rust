@@ -98,6 +98,16 @@ fn malformed_ply_header_is_not_success() {
 }
 
 #[test]
+fn scan_info_names_rejected_xyz_normals_as_extra_columns() {
+    let scratch = Scratch::new();
+    let path = scratch.file("rgb.xyz");
+    fs::write(&path, "1 2 3 255 0 0\n").unwrap();
+    let output = run(&path);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("extra columns, not normals"));
+}
+
+#[test]
 fn truncated_e57_is_not_success() {
     let scratch = Scratch::new();
     let full_path = scratch.file("full.e57");

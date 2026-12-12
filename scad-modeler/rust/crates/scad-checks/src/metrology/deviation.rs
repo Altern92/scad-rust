@@ -476,6 +476,7 @@ mod tests {
             declared_count: None,
             rejected_non_finite: 0,
             invalid_e57_points: 0,
+            warnings: Vec::new(),
         };
         let r = analyze(&cloud, &plane(), Transform::IDENTITY, 1., 0.05, 0.2).unwrap();
         assert_eq!((r.matched, r.unmatched), (2, 1));
@@ -503,6 +504,7 @@ mod tests {
             declared_count: None,
             rejected_non_finite: 0,
             invalid_e57_points: 0,
+            warnings: Vec::new(),
         };
         assert!(analyze(&c, &plane(), Transform::IDENTITY, 0., 0.1, 1.).is_err());
         assert!(analyze(&c, &plane(), Transform::IDENTITY, 1., 0., 1.).is_err());
@@ -575,6 +577,7 @@ mod tests {
             declared_count: None,
             rejected_non_finite: 0,
             invalid_e57_points: 0,
+            warnings: Vec::new(),
         };
         let result = analyze(&cloud, &cube, Transform::IDENTITY, 1., 1., 0.1).unwrap();
         assert!((result.points[0].deviation_mm.unwrap() - 0.141421356).abs() < 1e-6);
@@ -603,6 +606,7 @@ mod tests {
             declared_count: None,
             rejected_non_finite: 0,
             invalid_e57_points: 0,
+            warnings: Vec::new(),
         };
         let result = analyze(&cloud, &wedge, Transform::IDENTITY, 1.0, 0.01, 0.1).unwrap();
         assert!(
@@ -658,6 +662,7 @@ mod tests {
             declared_count: None,
             rejected_non_finite: 0,
             invalid_e57_points: 0,
+            warnings: Vec::new(),
         };
         let error = analyze(&cloud, &cube, Transform::IDENTITY, 1., 0.1, 1.).unwrap_err();
         assert!(error.contains("inward-oriented"));
@@ -718,6 +723,7 @@ mod tests {
             declared_count: None,
             rejected_non_finite: 0,
             invalid_e57_points: 0,
+            warnings: Vec::new(),
         };
         let result = analyze(&scan, &plate_mesh(1), Transform::IDENTITY, 1., 0.05, 0.5).unwrap();
         assert_eq!(result.clusters.len(), 1);
@@ -736,6 +742,7 @@ mod tests {
             declared_count: None,
             rejected_non_finite: 0,
             invalid_e57_points: 0,
+            warnings: Vec::new(),
         };
         let result = analyze(&scan, &plate_mesh(100), Transform::IDENTITY, 1., 0.05, 0.1).unwrap();
         assert_eq!(result.clusters.len(), 1);
@@ -759,6 +766,7 @@ mod tests {
                 declared_count: None,
                 rejected_non_finite: 0,
                 invalid_e57_points: 0,
+                warnings: Vec::new(),
             };
             let result =
                 analyze(&scan, &plate_mesh(1), Transform::IDENTITY, 1.0, 0.05, 0.5).unwrap();
@@ -791,6 +799,7 @@ mod tests {
                 declared_count: None,
                 rejected_non_finite: 0,
                 invalid_e57_points: 0,
+                warnings: Vec::new(),
             };
             let result =
                 analyze(&scan, &plate_mesh(1), Transform::IDENTITY, 1.0, 0.05, 0.1).unwrap();
@@ -836,6 +845,7 @@ mod tests {
                 declared_count: None,
                 rejected_non_finite: 0,
                 invalid_e57_points: 0,
+                warnings: Vec::new(),
             };
             let result =
                 analyze(&scan, &plate_mesh(1), Transform::IDENTITY, 1.0, 0.05, 0.1).unwrap();
@@ -870,6 +880,7 @@ mod tests {
             declared_count: None,
             rejected_non_finite: 0,
             invalid_e57_points: 0,
+            warnings: Vec::new(),
         };
         let result = analyze(&scan, &plate_mesh(1), Transform::IDENTITY, 1.0, 0.05, 0.1).unwrap();
         assert_eq!(result.clusters.len(), 2);
@@ -899,6 +910,7 @@ mod tests {
             declared_count: None,
             rejected_non_finite: 0,
             invalid_e57_points: 0,
+            warnings: Vec::new(),
         };
         let result = analyze(&scan, &plate_mesh(1), Transform::IDENTITY, 1.0, 0.05, 0.1).unwrap();
         assert_eq!(result.clusters.len(), 1, "clusters: {:?}", result.clusters);
@@ -925,6 +937,7 @@ mod tests {
             declared_count: None,
             rejected_non_finite: 0,
             invalid_e57_points: 0,
+            warnings: Vec::new(),
         };
         let result = analyze(&scan, &plate_mesh(1), Transform::IDENTITY, 1., 0.05, 0.1).unwrap();
         assert!(
@@ -943,6 +956,7 @@ mod tests {
             declared_count: None,
             rejected_non_finite: 0,
             invalid_e57_points: 0,
+            warnings: Vec::new(),
         };
         let result = analyze(&scan, &plate_mesh(100), Transform::IDENTITY, 1., 0.05, 0.1).unwrap();
         assert!(
@@ -968,6 +982,7 @@ mod tests {
             declared_count: None,
             rejected_non_finite: 0,
             invalid_e57_points: 0,
+            warnings: Vec::new(),
         };
         assert_eq!(mesh.faces.len(), 49_928);
         let started = std::time::Instant::now();
@@ -1008,6 +1023,7 @@ mod tests {
             declared_count: None,
             rejected_non_finite: 0,
             invalid_e57_points: 0,
+            warnings: Vec::new(),
         };
         let started = std::time::Instant::now();
         let result = analyze(&scan, &mesh, Transform::IDENTITY, 0.3, 1.0, 1.0).unwrap();
