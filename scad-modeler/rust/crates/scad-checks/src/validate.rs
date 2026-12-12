@@ -5323,6 +5323,18 @@ pub fn current_receipt(project: &Path) -> Result<Value, String> {
         .map_err(str::to_owned)
 }
 
+/// Serialize validation and approval operations that read or replace project receipts.
+pub(crate) fn lock_project(project: &Path) -> io::Result<File> {
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(project.join(".scad-check.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 pub(crate) fn verified_receipt(
     project: &Path,
     build: &Path,
@@ -5493,6 +5505,15 @@ fn build_directory(project: &Path) -> PathBuf {
 }
 
 fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
+    let _project_lock = match lock_project(project) {
+        Ok(lock) => lock,
+        Err(error) => {
+            return Outcome::new(
+                Verdict::NotApplicable("not-checked".into()),
+                vec![format!("cannot lock project: {error}")],
+            );
+        }
+    };
     let project = match canonical(project) {
         Ok(project) if project.is_dir() => project,
         _ => {

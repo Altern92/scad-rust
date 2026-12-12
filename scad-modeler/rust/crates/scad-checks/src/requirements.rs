@@ -957,9 +957,15 @@ fn input_sha256(receipt: &Value) -> Option<String> {
 }
 
 pub fn approval_state(project: &Path, spec: &Spec, profile: &str) -> Approval {
-    let geometry = receipt_records(project)
+    let receipt_result = receipt_records(project);
+    let stale = receipt_result.as_ref().err().is_some_and(|reason| {
+        reason.contains("changed after full validation")
+            || reason.contains("changed or disappeared after full validation")
+    });
+    let geometry = receipt_result
+        .as_ref()
         .ok()
-        .and_then(|(receipt, _)| geometry_sha256(&receipt));
+        .and_then(|(receipt, _)| geometry_sha256(receipt));
     let report = |states: [&str; 4], approval: &str| {
         vec![
             format!("SPEC_CHECKSUM {}", states[0]),
@@ -990,24 +996,41 @@ pub fn approval_state(project: &Path, spec: &Spec, profile: &str) -> Approval {
         };
     };
     let state = |matches: bool| if matches { "MATCH" } else { "CHANGED" };
-    let receipt_inputs = receipt_records(project)
+    let receipt_inputs = receipt_result
+        .as_ref()
         .ok()
-        .and_then(|(receipt, _)| input_sha256(&receipt));
+        .and_then(|(receipt, _)| input_sha256(receipt));
+    let geometry_state = geometry.as_deref().map_or("UNVERIFIED", |g| {
+        if lock["geometry_sha256"] == g {
+            "MATCH"
+        } else {
+            "STALE"
+        }
+    });
+    let inputs_state = if stale {
+        "STALE"
+    } else {
+        receipt_inputs.as_deref().map_or("UNVERIFIED", |digest| {
+            if lock["inputs_sha256"] == digest {
+                "MATCH"
+            } else {
+                "STALE"
+            }
+        })
+    };
     let states = [
         state(lock["spec_sha256"] == spec.sha256.as_str()),
-        geometry
-            .as_deref()
-            .map_or("UNVERIFIED", |g| state(lock["geometry_sha256"] == g)),
-        receipt_inputs.as_deref().map_or("UNVERIFIED", |digest| {
-            state(lock["inputs_sha256"] == digest)
-        }),
+        geometry_state,
+        inputs_state,
         state(lock["checker_version"] == crate::validate::checker_identity()),
     ];
     let quoted = lock["quote"]
         .as_str()
         .is_some_and(|quote| !quote.trim().is_empty());
     let profile_matches = lock["profile"] == profile;
-    let approval = if states.iter().any(|s| *s != "MATCH") || !profile_matches {
+    let approval = if stale || states[1] == "STALE" || states[2] == "STALE" {
+        "STALE"
+    } else if states.iter().any(|s| *s != "MATCH") || !profile_matches {
         "VOID"
     } else if quoted {
         "APPROVED"
@@ -1041,6 +1064,19 @@ pub fn approval(
     profile: &str,
     quote: Option<&str>,
 ) -> Outcome {
+    let _project_lock = if action == "approve" {
+        match crate::validate::lock_project(project) {
+            Ok(lock) => Some(lock),
+            Err(error) => {
+                return Outcome::new(
+                    Verdict::NotApplicable("not-checked".into()),
+                    vec![format!("cannot lock project: {error}")],
+                );
+            }
+        }
+    } else {
+        None
+    };
     let spec = match load(project, file) {
         Ok(spec) => spec,
         Err(e) => return usage(&e),
@@ -1092,9 +1128,53 @@ pub fn approval(
         "profile": profile, "quote": quote, "when": crate::validation_log::utc_timestamp(),
     });
     let tmp = project.join(format!("{LOCK}.tmp"));
-    let written =
-        fs::write(&tmp, format!("{body:#}\n")).and_then(|()| fs::rename(&tmp, project.join(LOCK)));
-    if let Err(e) = written {
+    if let Err(error) = fs::write(&tmp, format!("{body:#}\n")) {
+        let _ = fs::remove_file(&tmp);
+        return usage(&format!("{LOCK}: {error}"));
+    }
+    // Test seam: widens the window between the first check and the recheck so a test can edit inputs in it.
+    if let Some(ms) = std::env::var("SCAD_CHECK_TEST_APPROVAL_PAUSE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms.min(10_000)));
+    }
+    let current = match crate::validate::current_receipt(project) {
+        Ok(receipt) => receipt,
+        Err(reason) => {
+            let _ = fs::remove_file(&tmp);
+            let which = if reason.contains("SCAD sources changed") {
+                "sources"
+            } else if reason.contains("project declarations changed") {
+                "declarations"
+            } else if reason.contains("STL changed") {
+                "rendered geometry"
+            } else {
+                "inputs"
+            };
+            return Outcome::new(
+                Verdict::NotApplicable("not-checked".into()),
+                vec![format!("inputs changed since the checking run: {which}")],
+            );
+        }
+    };
+    let which = if load(project, file).map(|now| now.sha256) != Ok(spec.sha256.clone()) {
+        Some("spec")
+    } else if input_sha256(&current).as_deref() != Some(&inputs)
+        || geometry_sha256(&current).as_deref() != Some(&geometry)
+    {
+        Some("inputs")
+    } else {
+        None
+    };
+    if let Some(which) = which {
+        let _ = fs::remove_file(&tmp);
+        return Outcome::new(
+            Verdict::NotApplicable("not-checked".into()),
+            vec![format!("inputs changed since the checking run: {which}")],
+        );
+    }
+    if let Err(e) = fs::rename(&tmp, project.join(LOCK)) {
         let _ = fs::remove_file(&tmp);
         return usage(&format!("{LOCK}: {e}"));
     }
@@ -1141,6 +1221,17 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
     let (receipt, records) = match receipt_records(project) {
         Ok((receipt, records)) => (receipt, records),
         Err(reason) => {
+            if reason.contains("SCAD sources changed")
+                || reason.contains("project declarations changed")
+                || reason.contains("STL changed")
+            {
+                return blocked(
+                    Verdict::NotApplicable("not-checked".into()),
+                    vec!["APPROVAL_STATUS: STALE (inputs changed since the checking run)".into()],
+                    "not checked",
+                    None,
+                );
+            }
             return blocked(
                 Verdict::NotApplicable("not-checked".into()),
                 vec![format!(

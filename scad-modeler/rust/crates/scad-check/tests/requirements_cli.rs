@@ -811,7 +811,7 @@ fn approval_is_voided_by_a_changed_spec_geometry_or_checker() {
     p.resign(|r| r["rendered_stls"]["build/lid.stl"] = digest.into());
     assert_eq!(
         approval_status(&p, &spec),
-        (2, expect(["MATCH", "CHANGED", "MATCH", "MATCH", "VOID"]))
+        (2, expect(["MATCH", "STALE", "MATCH", "MATCH", "STALE"]))
     );
     // Changed on disk but not re-validated: geometry unverified, still void.
     fs::write(&stl, &original).unwrap();
@@ -819,7 +819,7 @@ fn approval_is_voided_by_a_changed_spec_geometry_or_checker() {
         approval_status(&p, &spec),
         (
             2,
-            expect(["MATCH", "UNVERIFIED", "UNVERIFIED", "MATCH", "VOID"])
+            expect(["MATCH", "UNVERIFIED", "STALE", "MATCH", "STALE"])
         )
     );
     p.validate();
@@ -862,6 +862,7 @@ fn approval_is_voided_by_a_changed_spec_geometry_or_checker() {
 #[test]
 fn approval_is_refused_when_coverage_has_a_fail() {
     let p = Project::new();
+    fs::write(p.dir.join("attachments.json"), "{}\n").unwrap();
     let spec = p.spec(&tests_file(&[LINT], ""));
     p.validate();
     p.resign(|receipt| {
@@ -874,16 +875,161 @@ fn approval_is_refused_when_coverage_has_a_fail() {
             .unwrap();
         line["verdict"] = "FAIL".into();
     });
-    let approval = p.run(&[
-        "approval",
-        "approve",
-        &spec,
-        "--quote",
-        "reviewed after failure",
-    ]);
+    let approval = p
+        .binary()
+        .env(
+            "SCAD_CHECK_TEST_APPROVAL_EDIT_DECLARATION",
+            "attachments.json",
+        )
+        .args([
+            "approval",
+            "approve",
+            &spec,
+            "--quote",
+            "reviewed after failure",
+        ])
+        .output()
+        .unwrap();
     assert_eq!(code(&approval), 3, "{}", stdout(&approval));
     assert!(stdout(&approval).contains("approval refused: coverage contains FAIL"));
     assert!(!p.dir.join("requirements.lock").exists());
+    assert_eq!(fs::read(p.dir.join("attachments.json")).unwrap(), b"{}\n");
+}
+
+#[test]
+fn approval_rechecks_declarations_before_publishing_and_status_reports_stale() {
+    let p = Project::new();
+    fs::write(p.dir.join("attachments.json"), "{}\n").unwrap();
+    let profiles = r#", "profiles":{"print":{"requirements":["REQ-001","REQ-003"]}}"#;
+    let spec = p.spec(&tests_file(&[LINT, RENDER], profiles));
+    p.validate();
+    let child = p
+        .binary()
+        .env("SCAD_REQUIREMENTS_PROFILE", "print")
+        .env("SCAD_CHECK_TEST_APPROVAL_PAUSE_MS", "3000")
+        .args(["approval", "approve", &spec, "--quote", "reviewed inputs"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Edit a declaration after approve wrote its temporary lock and before it rechecks the inputs.
+    let tmp = p.dir.join("requirements.lock.tmp");
+    let start = std::time::Instant::now();
+    while !tmp.exists() {
+        assert!(
+            start.elapsed().as_secs() < 30,
+            "approve never wrote {}",
+            tmp.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    fs::write(p.dir.join("attachments.json"), "{\"edited\": true}\n").unwrap();
+    let changed = child.wait_with_output().unwrap();
+    assert_eq!(
+        code(&changed),
+        2,
+        "{} {}",
+        stdout(&changed),
+        String::from_utf8_lossy(&changed.stderr)
+    );
+    assert!(stdout(&changed).contains("inputs changed since the checking run: declarations"));
+    assert!(!p.dir.join("requirements.lock").exists());
+
+    p.validate();
+    assert_eq!(
+        code(
+            &p.binary()
+                .env("SCAD_REQUIREMENTS_PROFILE", "print")
+                .args(["approval", "approve", &spec, "--quote", "reviewed inputs"])
+                .output()
+                .unwrap()
+        ),
+        0
+    );
+    fs::write(p.dir.join("attachments.json"), "{ }\n").unwrap();
+    let status = p
+        .binary()
+        .env("SCAD_REQUIREMENTS_PROFILE", "print")
+        .args(["approval", "status", &spec])
+        .output()
+        .unwrap();
+    assert_eq!(code(&status), 2);
+    assert!(
+        stdout(&status).contains("INPUTS STALE"),
+        "{}",
+        stdout(&status)
+    );
+    let gate = p.run(&["release-gate", &spec, "--profile", "print"]);
+    assert_eq!(code(&gate), 2, "{}", stdout(&gate));
+    assert!(
+        stdout(&gate).contains("APPROVAL_STATUS: STALE"),
+        "{}",
+        stdout(&gate)
+    );
+}
+
+#[test]
+fn approval_refuses_when_the_spec_changes_before_publishing() {
+    let p = Project::new();
+    let profiles = r#", "profiles":{"print":{"requirements":["REQ-001","REQ-003"]}}"#;
+    let spec = p.spec(&tests_file(&[LINT, RENDER], profiles));
+    p.validate();
+    let child = p
+        .binary()
+        .env("SCAD_REQUIREMENTS_PROFILE", "print")
+        .env("SCAD_CHECK_TEST_APPROVAL_PAUSE_MS", "3000")
+        .args(["approval", "approve", &spec, "--quote", "reviewed inputs"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let tmp = p.dir.join("requirements.lock.tmp");
+    let start = std::time::Instant::now();
+    while !tmp.exists() {
+        assert!(
+            start.elapsed().as_secs() < 30,
+            "approve never wrote {}",
+            tmp.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let spec_path = p.dir.join(&spec);
+    let mut text = fs::read_to_string(&spec_path).unwrap();
+    text.push('\n');
+    fs::write(&spec_path, text).unwrap();
+    let changed = child.wait_with_output().unwrap();
+    assert_eq!(code(&changed), 2, "{}", stdout(&changed));
+    assert!(stdout(&changed).contains("inputs changed since the checking run: spec"));
+    assert!(!p.dir.join("requirements.lock").exists());
+    assert!(!tmp.exists());
+}
+
+#[test]
+fn concurrent_approvals_leave_a_complete_lock() {
+    let p = Project::new();
+    let profiles = r#", "profiles":{"print":{"requirements":["REQ-001","REQ-003"]}}"#;
+    let spec = p.spec(&tests_file(&[LINT, RENDER], profiles));
+    p.validate();
+    let mut first = p.binary();
+    first.env("SCAD_REQUIREMENTS_PROFILE", "print");
+    first.args(["approval", "approve", &spec, "--quote", "first approval"]);
+    let mut second = p.binary();
+    second.env("SCAD_REQUIREMENTS_PROFILE", "print");
+    second.args(["approval", "approve", &spec, "--quote", "second approval"]);
+    let a = first.spawn().unwrap();
+    let b = second.spawn().unwrap();
+    assert!(a.wait_with_output().unwrap().status.success());
+    assert!(b.wait_with_output().unwrap().status.success());
+    let lock: Value =
+        serde_json::from_slice(&fs::read(p.dir.join("requirements.lock")).unwrap()).unwrap();
+    assert!(lock["quote"] == "first approval" || lock["quote"] == "second approval");
+    let status = p
+        .binary()
+        .env("SCAD_REQUIREMENTS_PROFILE", "print")
+        .args(["approval", "status", &spec])
+        .output()
+        .unwrap();
+    assert_eq!(code(&status), 0);
 }
 
 const STRICT: &str = r#"{"id":"REQ-005","require":"renders, proven","select":{"check":"render"},"min_evidence":"BOUNDED"}"#;
