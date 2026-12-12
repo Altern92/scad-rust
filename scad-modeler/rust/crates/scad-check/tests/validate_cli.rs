@@ -46,6 +46,26 @@ impl Drop for Project {
     }
 }
 
+fn openscad_available() -> bool {
+    let exe = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    let banner = Command::new(exe)
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| {
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .contains("OpenSCAD")
+        });
+    assert!(
+        banner || std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+        "SCAD_TEST_REQUIRE_TOOLS=1 but OpenSCAD version banner was not found"
+    );
+    banner
+}
+
 #[test]
 fn validate_output_is_identical_for_one_and_four_render_workers() {
     let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
@@ -101,6 +121,9 @@ fn validate_output_is_identical_for_one_and_four_render_workers() {
 
 #[test]
 fn validate_keeps_wear_fail_when_a_sibling_item_is_malformed() {
+    if !openscad_available() {
+        return;
+    }
     let project = Project::new();
     fs::write(project.0.join("parts/part.scad"), "cube(1);\n").unwrap();
     fs::write(
