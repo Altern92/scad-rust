@@ -1,5 +1,5 @@
 //! Normal-distribution conformance decisions from combined standard uncertainty.
-use scad_core::record::{EvidenceClass, Judged, Measured, Record, Sense};
+use scad_core::record::{EvidenceClass, Judged, Measured, Record, Sense, UncertaintyKind};
 use scad_core::{Outcome, Verdict};
 use serde_json::{Value, json};
 
@@ -213,6 +213,10 @@ pub fn record(r: &ResultValue, measured: bool) -> Result<Value, String> {
         },
     );
     rec.formulas = vec!["JCGM 106:2012 (11)"];
+    if let Some((_, _, k)) = r.expanded_inputs.first() {
+        rec.uncertainty_kind = Some(UncertaintyKind::CoverageInterval);
+        rec.coverage_factor = Some(*k);
+    }
     rec.assumptions = vec![
         format!("rule_id={RULE_ID}"),
         "distribution=normal".into(),
@@ -371,6 +375,8 @@ mod tests {
         let value = record(&result, false).unwrap();
         assert_eq!(value["resolve"]["expanded_uncertainty_inputs"][0][1], 0.04);
         assert_eq!(value["resolve"]["expanded_uncertainty_inputs"][0][2], 2.0);
+        assert_eq!(value["uncertainty_kind"], "coverage_interval");
+        assert_eq!(value["coverage_factor"], 2.0);
         assert_eq!(value["resolve"]["iso_clause_text_verified"], false);
     }
 
