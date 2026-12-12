@@ -5324,7 +5324,7 @@ pub fn current_receipt(project: &Path) -> Result<Value, String> {
 }
 
 /// Serialize validation and approval operations that read or replace project receipts.
-pub(crate) fn lock_project(project: &Path) -> io::Result<File> {
+pub fn lock_project(project: &Path) -> io::Result<File> {
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
