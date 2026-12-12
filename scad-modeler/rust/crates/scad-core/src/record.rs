@@ -56,6 +56,28 @@ pub enum Bound {
     Empirical,
 }
 
+/// Kind of uncertainty attached to a validation record's measured quantity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UncertaintyKind {
+    Enclosure,
+    ConfidenceInterval,
+    CoverageInterval,
+    ModelFormUnquantified,
+    ApplicabilityLimit,
+}
+
+impl UncertaintyKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Enclosure => "enclosure",
+            Self::ConfidenceInterval => "confidence_interval",
+            Self::CoverageInterval => "coverage_interval",
+            Self::ModelFormUnquantified => "model_form_unquantified",
+            Self::ApplicabilityLimit => "applicability_limit",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Interval {
     pub lo: f64,
@@ -286,6 +308,12 @@ pub struct Record {
     pub assumptions: Vec<String>,
     pub formulas: Vec<&'static str>,
     pub measured: Option<Measured>,
+    /// Optional classification of uncertainty in `measured`.
+    pub uncertainty_kind: Option<UncertaintyKind>,
+    /// Statistical confidence associated with `confidence_interval`.
+    pub confidence: Option<f64>,
+    /// Metrology coverage factor associated with `coverage_interval`.
+    pub coverage_factor: Option<f64>,
     pub resolve: Value,
     pub derived_from: DerivedFrom,
     pub environment: Environment,
@@ -324,6 +352,9 @@ impl Record {
             assumptions: Vec::new(),
             formulas: Vec::new(),
             measured: None,
+            uncertainty_kind: None,
+            confidence: None,
+            coverage_factor: None,
             resolve: Value::Null,
             derived_from: DerivedFrom::default(),
             environment: Environment::default(),
@@ -362,8 +393,18 @@ impl Record {
             let uncertainty = m.uncertainty.as_ref()?;
             Some(judge(uncertainty, m.limit, m.sense))
         });
+        let unresolved_kind_near_limit = matches!(
+            self.uncertainty_kind,
+            Some(UncertaintyKind::ModelFormUnquantified | UncertaintyKind::ApplicabilityLimit)
+        ) && self.measured.as_ref().is_some_and(|m| {
+            m.uncertainty
+                .as_ref()
+                .is_none_or(|u| judge(u, m.limit, m.sense) != Judged::Pass)
+        });
         let verdict = if self.verdict == Judged::Pass
-            && (repaired || interval_verdict.is_some_and(|judged| judged != Judged::Pass))
+            && (repaired
+                || interval_verdict.is_some_and(|judged| judged != Judged::Pass)
+                || unresolved_kind_near_limit)
         {
             Judged::Inconclusive
         } else {
@@ -408,6 +449,27 @@ impl Record {
         }
         if let (Some(p), Some(object)) = (&self.parametric, value.as_object_mut()) {
             object.insert("parametric".into(), p.to_value());
+        }
+        if let (Some(kind), Some(object)) = (self.uncertainty_kind, value.as_object_mut()) {
+            object.insert("uncertainty_kind".into(), json!(kind.as_str()));
+        } else if self.uncertainty_kind.is_none()
+            && self
+                .measured
+                .as_ref()
+                .and_then(|m| m.uncertainty.as_ref())
+                .is_some_and(|u| u.bound == Bound::Proven)
+            && let Some(object) = value.as_object_mut()
+        {
+            object.insert(
+                "uncertainty_kind".into(),
+                json!(UncertaintyKind::Enclosure.as_str()),
+            );
+        }
+        if let (Some(confidence), Some(object)) = (self.confidence, value.as_object_mut()) {
+            object.insert("confidence".into(), json!(confidence));
+        }
+        if let (Some(k), Some(object)) = (self.coverage_factor, value.as_object_mut()) {
+            object.insert("coverage_factor".into(), json!(k));
         }
         // An invalid location is dropped, never written; it must not cost the record (a FAIL would vanish).
         if let (Some(location), Some(object)) = (&self.location, value.as_object_mut())
@@ -693,6 +755,36 @@ mod tests {
         assert_eq!(r.to_value().unwrap()["verdict"], "INCONCLUSIVE");
         r.verdict = Judged::Fail;
         assert_eq!(r.to_value().unwrap()["verdict"], "FAIL");
+    }
+
+    #[test]
+    fn unresolved_uncertainty_near_limit_cannot_pass_and_fail_precedes_missing_data() {
+        for kind in [
+            UncertaintyKind::ModelFormUnquantified,
+            UncertaintyKind::ApplicabilityLimit,
+        ] {
+            let mut r = Record::new(
+                "measurement",
+                "fea",
+                "1",
+                Judged::Pass,
+                EvidenceClass::Simulated,
+            );
+            r.uncertainty_kind = Some(kind);
+            r.measured = Some(Measured {
+                value: 0.9,
+                unit: "mm".into(),
+                uncertainty: Some(interval(0.9, 1.1, Bound::Empirical)),
+                limit: 1.0,
+                sense: Sense::AtMost,
+            });
+            assert_eq!(r.to_value().unwrap()["verdict"], "INCONCLUSIVE");
+            r.verdict = Judged::Fail;
+            r.derived_from.geometry = vec![geometry(None, false)];
+            let value = r.to_value().unwrap();
+            assert_eq!(value["verdict"], "FAIL");
+            assert!(value["derived_from"]["geometry"][0]["sha256"].is_null());
+        }
     }
 
     #[test]

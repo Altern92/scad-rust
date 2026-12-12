@@ -375,6 +375,8 @@ fn evaluate_monte_carlo(
         limit: max_scrap,
         sense: Sense::AtMost,
     });
+    r.uncertainty_kind = Some(scad_core::record::UncertaintyKind::ConfidenceInterval);
+    r.confidence = Some(0.95);
     scad_core::record::push(&r, records).inspect_err(|e| {
         lines.push(e.clone());
     })?;
@@ -721,6 +723,8 @@ mod tests {
             a.lines
         );
         assert_eq!(records(&a)[0]["evidence_class"], "ESTIMATED");
+        assert_eq!(records(&a)[0]["uncertainty_kind"], "confidence_interval");
+        assert_eq!(records(&a)[0]["confidence"], 0.95);
     }
 
     #[test]

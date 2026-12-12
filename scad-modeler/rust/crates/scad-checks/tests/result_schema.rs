@@ -1,5 +1,5 @@
 //! Result schema compatibility: v0.1 receipts remain readable; current output uses 1.x.
-use scad_core::record::{EvidenceClass, Geometry, Judged, Record};
+use scad_core::record::{EvidenceClass, Geometry, Judged, Record, UncertaintyKind};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -88,6 +88,79 @@ fn a_built_record_validates_against_the_schema() {
     record.derived_from.geometry[0].sha256 = Some("ABC".into());
     let bad = json!({"schema_version": "1.0", "command": "check-fits", "exit_code": 0, "verdict": "PASS", "records": [record.to_value().unwrap_or_default()]});
     assert!(!valid(&bad));
+}
+
+#[test]
+fn uncertainty_kinds_round_trip_and_old_records_remain_valid() {
+    let cases = [
+        (UncertaintyKind::Enclosure, None, None, "enclosure"),
+        (
+            UncertaintyKind::ConfidenceInterval,
+            Some(0.95),
+            None,
+            "confidence_interval",
+        ),
+        (
+            UncertaintyKind::CoverageInterval,
+            None,
+            Some(2.0),
+            "coverage_interval",
+        ),
+        (
+            UncertaintyKind::ModelFormUnquantified,
+            None,
+            None,
+            "model_form_unquantified",
+        ),
+        (
+            UncertaintyKind::ApplicabilityLimit,
+            None,
+            None,
+            "applicability_limit",
+        ),
+    ];
+    for (kind, confidence, coverage_factor, label) in cases {
+        let mut record = Record::new(
+            "k",
+            "fits",
+            "1.0.0",
+            Judged::Inconclusive,
+            EvidenceClass::Estimated,
+        );
+        record.uncertainty_kind = Some(kind);
+        record.confidence = confidence;
+        record.coverage_factor = coverage_factor;
+        let value = record.to_value().unwrap_or_default();
+        assert_eq!(value["uncertainty_kind"], label);
+        assert_eq!(value["confidence"].as_f64(), confidence);
+        assert_eq!(value["coverage_factor"].as_f64(), coverage_factor);
+        let doc = json!({"schema_version":"1.0", "command":"check-fits", "exit_code":5, "verdict":"INCONCLUSIVE", "records":[value]});
+        assert!(valid(&doc), "{label}: {doc:#}");
+    }
+
+    let old_record = Record::new(
+        "old",
+        "fits",
+        "1.0.0",
+        Judged::Inconclusive,
+        EvidenceClass::Unknown,
+    )
+    .to_value()
+    .unwrap_or_default();
+    assert!(old_record.get("uncertainty_kind").is_none());
+    let old_doc = json!({"schema_version":"1.0", "command":"check-fits", "exit_code":5, "verdict":"INCONCLUSIVE", "records":[old_record]});
+    assert!(valid(&old_doc), "{old_doc:#}");
+
+    let mut invalid = json!({"schema_version":"1.0", "command":"check-fits", "exit_code":5, "verdict":"INCONCLUSIVE", "records":[{"id":"k", "check":"fits", "checker_version":"1.0.0", "verdict":"INCONCLUSIVE", "evidence_class":"ESTIMATED", "derived_from":{"geometry":[]}, "uncertainty_kind":"confidence_interval"}]});
+    assert!(
+        !valid(&invalid),
+        "confidence interval without confidence must fail"
+    );
+    invalid["records"][0]["confidence"] = json!(1.5);
+    assert!(
+        !valid(&invalid),
+        "confidence outside (0, 1) must fail schema"
+    );
 }
 
 #[test]
