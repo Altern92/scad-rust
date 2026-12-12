@@ -439,5 +439,17 @@
  ],
  "AC-R97.2": [
   "scad-modeler/rust/crates/scad-checks/src/service_access.rs::removed_part_without_its_own_path_is_inconclusive"
+ ],
+ "AC-R8.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts",
+  "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::per_gate_timing_requires_wall_and_render_seconds",
+  "scad-modeler/rust/crates/scad-check/tests/validate_timings_cli.rs::render_total_matches_an_independent_openscad_wrapper"
+ ],
+ "AC-R52.2": [
+  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes"
+ ],
+ "AC-R54.1": [
+  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::bevel_undercut_uses_plus_cosine_in_cone_angle",
+  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::scalar_helpers_preserve_exact_arithmetic_and_float_spelling"
  ]
 }
