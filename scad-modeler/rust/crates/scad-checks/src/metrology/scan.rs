@@ -465,6 +465,17 @@ fn load_e57(path: &Path) -> Result<PointCloud, ScanError> {
         .iter()
         .try_fold(0_u64, |sum, cloud| sum.checked_add(cloud.records))
         .ok_or_else(|| error("E57 declared point count exceeds u64"))?;
+    for cloud in &clouds {
+        if let Some(pose) = &cloud.transform {
+            let q = &pose.rotation;
+            let norm_squared = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z;
+            if !norm_squared.is_finite() || (norm_squared - 1.0).abs() > 1e-6 {
+                return Err(error(format!(
+                    "E57 pose quaternion is not unit length (squared norm {norm_squared})"
+                )));
+            }
+        }
+    }
     let mut points = Vec::new();
     let mut invalid_e57_points = 0_u64;
     let mut rejected_non_finite = 0_u64;
@@ -475,10 +486,14 @@ fn load_e57(path: &Path) -> Result<PointCloud, ScanError> {
         for item in &mut iter {
             let point = item.map_err(|e| error(format!("invalid E57 point record: {e}")))?;
             match e57_position(point) {
-                Some([x, y, z]) if [x, y, z].iter().all(|v| v.is_finite()) => {
-                    points.push([x * 1000.0, y * 1000.0, z * 1000.0]);
+                Some([x, y, z]) => {
+                    let scaled = [x * 1000.0, y * 1000.0, z * 1000.0];
+                    if scaled.iter().all(|v| v.is_finite()) {
+                        points.push(scaled);
+                    } else {
+                        rejected_non_finite += 1;
+                    }
                 }
-                Some(_) => rejected_non_finite += 1,
                 None => invalid_e57_points += 1,
             }
         }

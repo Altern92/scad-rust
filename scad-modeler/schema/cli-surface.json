@@ -713,6 +713,7 @@
         "nominal": true,
         "max-match-mm": true,
         "overlap-fraction": true,
+        "units-mm-per-unit": true,
         "json": false,
         "help": false
       },

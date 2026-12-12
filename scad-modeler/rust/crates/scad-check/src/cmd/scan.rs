@@ -100,6 +100,22 @@ fn bounds(points: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
     (min, max)
 }
 
+fn diagonal(min: [f64; 3], max: [f64; 3]) -> f64 {
+    (max[0] - min[0])
+        .hypot(max[1] - min[1])
+        .hypot(max[2] - min[2])
+}
+
+fn registration_verdict(failed: bool, weak_direction: bool, rejected_fraction: f64) -> Judged {
+    if failed {
+        Judged::Fail
+    } else if weak_direction || rejected_fraction > 0.5 {
+        Judged::Inconclusive
+    } else {
+        Judged::Pass
+    }
+}
+
 fn usage(message: String) -> CliOutput {
     CliOutput {
         stderr: format!("{message}\n"),
@@ -118,6 +134,8 @@ pub(crate) struct ScanRegister {
     max_match_mm: f64,
     #[arg(long, default_value_t = 0.8, value_parser = super::finite_arg)]
     overlap_fraction: f64,
+    #[arg(long, value_parser = super::finite_arg)]
+    units_mm_per_unit: Option<f64>,
     #[arg(long)]
     json: bool,
 }
@@ -315,33 +333,87 @@ fn channel(value: f64) -> u8 {
 
 impl ScanRegister {
     pub(crate) fn run(self) -> CliOutput {
-        let run = || -> Result<(icp::IcpResult, String), String> {
-            let cloud = scan::load(&self.scan).map_err(|e| e.to_string())?;
-            let mesh =
-                scad_mesh::load(&self.nominal).map_err(|e| format!("invalid nominal STL: {e}"))?;
-            let bytes = std::fs::read(&self.nominal)
-                .map_err(|e| format!("cannot read nominal STL: {e}"))?;
-            let hash = format!("{:x}", Sha256::digest(&bytes));
-            let result = icp::register(
-                &cloud,
-                &mesh,
-                &IcpOptions {
-                    max_match_mm: self.max_match_mm,
-                    overlap_fraction: self.overlap_fraction,
-                    ..Default::default()
-                },
-            )?;
-            Ok((result, hash))
-        };
-        let (result, hash) = match run() {
+        let run =
+            || -> Result<(icp::IcpResult, String, scan::PointCloud, f64, f64, f64), String> {
+                let mut cloud = scan::load(&self.scan).map_err(|e| e.to_string())?;
+                if self.units_mm_per_unit.is_some() && cloud.source_format == "E57" {
+                    return Err("--units-mm-per-unit does not apply to E57: E57 coordinates are metres by the standard".into());
+                }
+                let unit_scale = if cloud.source_format == "E57" {
+                    1000.0
+                } else {
+                    self.units_mm_per_unit.unwrap_or(1.0)
+                };
+                if unit_scale <= 0.0 {
+                    return Err("--units-mm-per-unit must be greater than zero".into());
+                }
+                if cloud.source_format != "E57" {
+                    let original_len = cloud.points.len();
+                    cloud.points.retain_mut(|point| {
+                        for coordinate in point.iter_mut() {
+                            *coordinate *= unit_scale;
+                        }
+                        point.iter().all(|coordinate| coordinate.is_finite())
+                    });
+                    cloud.rejected_non_finite += (original_len - cloud.points.len()) as u64;
+                }
+                let mesh = scad_mesh::load(&self.nominal)
+                    .map_err(|e| format!("invalid nominal STL: {e}"))?;
+                let (scan_min, scan_max) = bounds(&cloud.points);
+                let scan_diagonal = diagonal(scan_min, scan_max);
+                let (nominal_min, nominal_max) = bounds(&mesh.vertices);
+                let nominal_diagonal = diagonal(nominal_min, nominal_max);
+                if !scan_diagonal.is_finite()
+                    || !nominal_diagonal.is_finite()
+                    || nominal_diagonal <= 0.0
+                {
+                    return Err(
+                        "scan or nominal bounding-box diagonal is not finite and positive".into(),
+                    );
+                }
+                let ratio = scan_diagonal / nominal_diagonal;
+                if !(0.5..=2.0).contains(&ratio) {
+                    return Err(format!(
+                        "scan bounding-box diagonal is {scan_diagonal:.6} mm; nominal bounding-box diagonal is {nominal_diagonal:.6} mm (ratio {ratio:.6}). Check units and set --units-mm-per-unit if needed"
+                    ));
+                }
+                let bytes = std::fs::read(&self.nominal)
+                    .map_err(|e| format!("cannot read nominal STL: {e}"))?;
+                let hash = format!("{:x}", Sha256::digest(&bytes));
+                let result = icp::register(
+                    &cloud,
+                    &mesh,
+                    &IcpOptions {
+                        max_match_mm: self.max_match_mm,
+                        overlap_fraction: self.overlap_fraction,
+                        ..Default::default()
+                    },
+                )?;
+                Ok((
+                    result,
+                    hash,
+                    cloud,
+                    unit_scale,
+                    scan_diagonal,
+                    nominal_diagonal,
+                ))
+            };
+        let (result, hash, cloud, unit_scale, scan_diagonal, nominal_diagonal) = match run() {
             Ok(v) => v,
             Err(e) => return usage(format!("scan-register: {e}")),
         };
-        let verdict = if result.weak_direction.is_some() {
-            Judged::Inconclusive
+        let declared_count = cloud.declared_count;
+        let loaded_count = cloud.points.len() as u64;
+        let rejected_count = cloud.rejected_non_finite + cloud.invalid_e57_points;
+        let denominator = declared_count.unwrap_or(loaded_count + rejected_count);
+        let reported_declared_count = denominator;
+        let rejected_fraction = if denominator == 0 {
+            1.0
         } else {
-            Judged::Pass
+            rejected_count as f64 / denominator as f64
         };
+        let verdict =
+            registration_verdict(false, result.weak_direction.is_some(), rejected_fraction);
         let mut record = Record::new(
             "metrology.icp",
             "point-to-plane ICP registration",
@@ -366,10 +438,14 @@ impl ScanRegister {
             ..Default::default()
         };
         record.assumptions.push(format!(
-            "trimmed overlap fraction: {}",
+            "trimmed overlap fraction: {}; units: {unit_scale} mm per input unit",
             self.overlap_fraction
         ));
+        record.assumptions.push(format!(
+            "scan bounding-box diagonal: {scan_diagonal:.6} mm; nominal: {nominal_diagonal:.6} mm"
+        ));
         record.resolve = json!({
+            "verdict": verdict.as_str(),
             "rms_mm": result.rms_mm,
             "overlap_fraction": result.overlap_fraction,
             "matched_points": result.matched_points,
@@ -379,6 +455,14 @@ impl ScanRegister {
             "condition_number": result.condition_number,
             "condition_limit": icp::DEGENERACY_CONDITION_LIMIT,
             "degenerate_direction": result.weak_direction,
+            "units_mm_per_unit": unit_scale,
+            "scan_bbox_diagonal_mm": scan_diagonal,
+            "nominal_bbox_diagonal_mm": nominal_diagonal,
+            "declared_count": reported_declared_count,
+            "loaded_count": loaded_count,
+            "rejected_non_finite": cloud.rejected_non_finite,
+            "invalid_e57_points": cloud.invalid_e57_points,
+            "rejected_fraction": rejected_fraction,
             "transform": {
                 "rotation": result.transform.rotation,
                 "translation_mm": result.transform.translation_mm,
@@ -394,9 +478,15 @@ impl ScanRegister {
         } else {
             let r = result.transform.rotation;
             format!(
-                "converged: {} after {} iterations\nRMS: {:.6} mm\noverlap: {:.1}% ({} matched, {} unmatched)\n\
+                "declared points: {}\nloaded points: {}\nrejected non-finite: {}\ninvalid E57 points: {}\nunits mm per unit: {}\nscan bounding-box diagonal: {:.6} mm\nconverged: {} after {} iterations\nRMS: {:.6} mm\noverlap: {:.1}% ({} matched, {} unmatched)\n\
                  condition number: {:.3e} (limit {:.0e})\n\
                  transform (scan -> nominal, mm):\n  [{:.9} {:.9} {:.9} | {:.6}]\n  [{:.9} {:.9} {:.9} | {:.6}]\n  [{:.9} {:.9} {:.9} | {:.6}]\n{}",
+                reported_declared_count,
+                loaded_count,
+                cloud.rejected_non_finite,
+                cloud.invalid_e57_points,
+                unit_scale,
+                scan_diagonal,
                 result.converged,
                 result.iterations,
                 result.rms_mm,
@@ -417,22 +507,30 @@ impl ScanRegister {
                 r[2][1],
                 r[2][2],
                 result.transform.translation_mm[2],
-                match result.weak_direction {
-                    Some(v) => format!(
+                match (result.weak_direction, verdict) {
+                    (_, Judged::Fail) => "FAIL: registration failed\n".to_owned(),
+                    (_, Judged::Inconclusive) if rejected_fraction > 0.5 => format!(
+                        "INCONCLUSIVE: rejected point fraction {:.1}% exceeds 50%\n",
+                        rejected_fraction * 100.0
+                    ),
+                    (Some(v), Judged::Inconclusive) => format!(
                         "INCONCLUSIVE: unobservable direction (rot x/y/z rad, trans x/y/z mm) {v:?}\n"
                     ),
-                    None => "PASS: registration converged and is well conditioned\n".into(),
+                    (_, Judged::Pass) =>
+                        "PASS: registration converged and is well conditioned\n".into(),
+                    (None, Judged::Inconclusive) => "INCONCLUSIVE\n".into(),
+                    (_, other) => format!("{}\n", other.as_str()),
                 }
             )
         };
         CliOutput {
             stdout,
-            exit_code: if result.weak_direction.is_some() {
+            exit_code: if verdict == Judged::Inconclusive {
                 5
             } else {
                 0
             },
-            verdict: Some(if result.weak_direction.is_some() {
+            verdict: Some(if verdict == Judged::Inconclusive {
                 "INCONCLUSIVE"
             } else {
                 "PASS"
@@ -441,5 +539,15 @@ impl ScanRegister {
             data: Some(data),
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod scan_register_tests {
+    use super::{Judged, registration_verdict};
+
+    #[test]
+    fn registration_failure_takes_precedence_over_dropped_point_inconclusive() {
+        assert_eq!(registration_verdict(true, false, 0.9), Judged::Fail);
     }
 }
