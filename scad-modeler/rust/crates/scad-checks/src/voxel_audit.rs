@@ -14,7 +14,7 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     extra: &[],
 };
 
-fn record(path: &Path, pitch: f64, enclosed_volume: f64) -> Record {
+fn record(path: &Path, pitch: f64, enclosed_volume: f64, volume_upper_bound: f64) -> Record {
     let mut record = Record::new(
         "voxel_audit",
         "voxel-audit",
@@ -29,35 +29,35 @@ fn record(path: &Path, pitch: f64, enclosed_volume: f64) -> Record {
     });
     record.derived_from.solver =
         Some("scad-mesh scanline winding classification and axis-run gap sampling".into());
-    let uncertainty = pitch.powi(3);
     record.measured = Some(Measured {
         value: enclosed_volume.max(0.0),
         unit: "mm^3".into(),
         uncertainty: Some(Interval {
-            lo: (enclosed_volume - uncertainty).max(0.0),
-            hi: enclosed_volume + uncertainty,
-            bound: Bound::Empirical,
-            basis: format!("voxel sampling pitch {pitch} mm; one voxel volume used as uncertainty"),
+            lo: 0.0,
+            hi: volume_upper_bound.max(enclosed_volume),
+            bound: Bound::Proven,
+            basis: "proven enclosure: cavity volume is between zero and the mesh bounding-box volume; interval also contains the sampled estimate".into(),
         }),
         limit: 0.0,
         sense: Sense::AtLeast,
     });
-    record
-        .assumptions
-        .push("voxel findings are advisory and approximate at the stated pitch".into());
+    record.resolve = json!({
+        "min_detectable_mm": 3.0_f64.sqrt() * pitch,
+        "min_detectable_basis": "grid-centre covering radius: features smaller than this may contain no classified sample",
+        "volume_claim": "sampled estimate enclosed by [0, mesh bounding-box volume]; pitch does not bound volume error",
+    });
+    record.assumptions.push(format!(
+        "voxel findings are advisory; pitch {pitch} mm does not bound volume error"
+    ));
     record
 }
 
 fn component_json(component: &scad_mesh::VoxelComponent) -> Value {
     json!({
         "volume_mm3": component.volume,
-        "volume_interval_mm3": [
-            (component.volume - component.pitch_uncertainty.powi(3)).max(0.0),
-            component.volume + component.pitch_uncertainty.powi(3)
-        ],
-        "bounds_uncertainty_mm": component.pitch_uncertainty,
+        "sampling_pitch_mm": component.pitch_uncertainty,
         "bounds_mm": component.bounds,
-        "width_interval_mm": component.width,
+        "width_sampled_mm": component.width,
         "voxel_count": component.voxels
     })
 }
@@ -83,9 +83,15 @@ pub fn run(stls: &[PathBuf], pitch: f64, min_gap: f64) -> Outcome {
     for path in stls {
         let result = scad_mesh::load(path)
             .map_err(|error| error.to_string())
-            .and_then(|mesh| scad_mesh::voxel_audit_with_min_gap(&mesh, pitch, min_gap));
+            .and_then(|mesh| {
+                let volume_upper_bound = mesh.metrics().bounds.map_or(0.0, |[lo, hi]| {
+                    (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])
+                });
+                scad_mesh::voxel_audit_with_min_gap(&mesh, pitch, min_gap)
+                    .map(|audit| (audit, volume_upper_bound))
+            });
         match result {
-            Ok(audit) => {
+            Ok((audit, volume_upper_bound)) => {
                 lines.push(format!(
                     "ADVISORY: {}: {} enclosed cavities, {} narrow gaps at pitch {pitch} mm.",
                     path.display(),
@@ -110,7 +116,7 @@ pub fn run(stls: &[PathBuf], pitch: f64, min_gap: f64) -> Outcome {
                     ));
                 }
                 let enclosed_volume = audit.cavities.iter().map(|cavity| cavity.volume).sum();
-                let record = record(path, pitch, enclosed_volume);
+                let record = record(path, pitch, enclosed_volume, volume_upper_bound);
                 let mut value = Vec::new();
                 if let Err(message) = scad_core::record::push(&record, &mut value) {
                     errors.push(message);
@@ -141,6 +147,37 @@ pub fn run(stls: &[PathBuf], pitch: f64, min_gap: f64) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampled_volume_does_not_claim_pitch_cubed_as_uncertainty() {
+        let root =
+            std::env::temp_dir().join(format!("scad-voxel-record-{}", scad_core::unique_suffix()));
+        std::fs::create_dir_all(&root).expect("create temp dir");
+        let stl = root.join("part.stl");
+        std::fs::write(&stl, b"mesh").expect("write temp STL");
+
+        let record = record(&stl, 0.4, 12.0, 100.0);
+        let interval = record
+            .measured
+            .as_ref()
+            .unwrap()
+            .uncertainty
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (interval.lo, interval.hi, interval.bound),
+            (0.0, 100.0, Bound::Proven)
+        );
+        assert_eq!(record.resolve["min_detectable_mm"], 3.0_f64.sqrt() * 0.4);
+        assert!(
+            record.resolve["volume_claim"]
+                .as_str()
+                .unwrap()
+                .contains("mesh bounding-box volume")
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     fn append_cube(mesh: &mut scad_mesh::Mesh, low: f64, size: f64, reverse: bool) {
         let high = low + size;
