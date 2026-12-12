@@ -33,3 +33,24 @@ fn check_wear_cli_maps_fail_inconclusive_and_pass() {
     assert_eq!(run(&dir).status.code(), Some(0));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn malformed_item_reports_index_and_does_not_hide_fail_line() {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-wear-mixed-cli-{}",
+        scad_core::unique_suffix()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = r#"{"items":[{"id":"bad-pv","material":"igus_iglidur_g_v0_steel_dry_20c","counterface":"steel shaft","lubrication":"dry","motion":"rotating","process":"moulded","projected_area_mm2":100,"speed_m_s":1,"ambient_C":20,"load_N":60},{"id":"bad-item","material":"igus_iglidur_g_v0_steel_dry_20c","counterface":"steel shaft","lubrication":"dry","motion":"diagonal","process":"moulded","projected_area_mm2":100,"speed_m_s":1,"ambient_C":20,"load_N":1}]}"#;
+    std::fs::write(dir.join("wear.json"), input).unwrap();
+    let out = run(&dir);
+    let _ = std::fs::remove_dir_all(dir);
+    assert_eq!(out.status.code(), Some(3));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stdout.contains("FAIL wear bad-pv"), "{stdout}");
+    assert!(
+        stderr.contains("item 1") && stderr.contains("motion"),
+        "{stderr}"
+    );
+}

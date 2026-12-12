@@ -45,10 +45,7 @@ impl Conformance {
             })
             .collect::<Option<Vec<_>>>();
         let Some(mut components) = components.take() else {
-            return CliOutput::from_outcome(
-                scad_core::Outcome::new(Verdict::Usage("--u must be NAME=VALUE".into()), vec![]),
-                EXIT,
-            );
+            return usage("--u must be NAME=VALUE");
         };
         let expanded = self
             .expanded_components
@@ -93,16 +90,15 @@ impl Conformance {
                 }
                 output
             }
-            Err(e) => {
-                CliOutput::from_outcome(scad_core::Outcome::new(Verdict::Usage(e), vec![]), EXIT)
-            }
+            Err(e) => usage(&e),
         }
     }
 }
 
 fn usage(message: &str) -> CliOutput {
     CliOutput::from_outcome(
-        scad_core::Outcome::new(Verdict::Usage(message.into()), vec![]),
+        scad_core::Outcome::new(Verdict::Usage(message.into()), vec![])
+            .with_stderr(vec![format!("ERROR: {message}")]),
         EXIT,
     )
 }
@@ -128,7 +124,9 @@ mod tests {
             components: vec!["bad".into()],
             ..c
         };
-        assert_eq!(c.run().exit_code, 4);
+        let output = c.run();
+        assert_eq!(output.exit_code, 4);
+        assert!(output.stderr.contains("--u must be NAME=VALUE"));
     }
 
     #[test]

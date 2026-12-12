@@ -16,8 +16,8 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     extra: &[("wear-data-insufficient", 5)],
 };
 
-// shortcut: a source that states no test temperature (RTP) is taken as ASTM D618 laboratory 23 C,
-// so a hotter declaration is INCONCLUSIVE; replace with the source's own value when one is published.
+// RTP sources state no test temperature; 23 C is the repository's ASTM D618 laboratory-condition
+// assumption. Ambient differences beyond 10 C in either direction are INCONCLUSIVE.
 const UNSTATED_TEST_AMBIENT_C: f64 = 23.0;
 
 const MATERIALS: &str = include_str!("../../../../materials/wear.toml");
@@ -189,6 +189,18 @@ fn finite_nonnegative(item: &Value, key: &str, required: bool) -> Result<Option<
     }
 }
 
+fn ambient_temperature(item: &Value) -> Result<f64, String> {
+    let ambient = item
+        .get("ambient_C")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| "ambient_C must be a finite temperature above absolute zero".to_owned())?;
+    if ambient <= -273.15 {
+        return Err("ambient_C must be above absolute zero (-273.15 C)".into());
+    }
+    Ok(ambient)
+}
+
 fn text<'a>(item: &'a Value, key: &str) -> Result<&'a str, String> {
     item.get(key)
         .and_then(Value::as_str)
@@ -241,7 +253,7 @@ fn validate_item(
         return Err("projected_area_mm2 must be greater than zero".into());
     }
     let spd = speed(item)?;
-    let ambient = required("ambient_C")?;
+    let ambient = ambient_temperature(item)?;
     let life = finite_nonnegative(item, "life_h", budget_required)?;
     let wear = finite_nonnegative(item, "max_wear_mm", budget_required)?;
     if life.is_some() != wear.is_some() {
@@ -354,6 +366,24 @@ fn judge_item(
         })
         .unwrap_or_default();
     let row = matched.iter().copied().find(|r| r.id == material_id);
+    let temperature_reason = row.and_then(|r| {
+        if r.kind == "pv_limit" {
+            if !(-40.0..=130.0).contains(&ambient) {
+                Some(format!(
+                    "ambient temperature {ambient} C outside the cited igus range [-40, 130] C"
+                ))
+            } else {
+                None
+            }
+        } else {
+            let test_ambient = r.ambient_c.unwrap_or(UNSTATED_TEST_AMBIENT_C);
+            ((ambient - test_ambient).abs() > 10.0).then(|| {
+                format!(
+                    "ambient temperature {ambient} C differs by more than 10 C from the row's test temperature {test_ambient} C"
+                )
+            })
+        }
+    });
     let reason = if let Some(r) = row.filter(|r| r.process.is_some())
         && (fields.process.is_none() || matches!(fields.process.as_deref(), Some("fdm" | "sla")))
     {
@@ -380,18 +410,24 @@ fn judge_item(
             "lubrication {lubrication} does not match row lubrication {}",
             row.map_or("unknown", |r| r.lubrication.as_str())
         ))
-    } else if let Some(limit) = row.map(|r| r.ambient_c.unwrap_or(UNSTATED_TEST_AMBIENT_C))
-        && ambient > limit
-    {
-        Some(format!(
-            "ambient temperature {ambient} C exceeds the row's test temperature {limit} C"
-        ))
     } else {
-        None
+        temperature_reason
     };
 
     let mut records = Vec::new();
-    let mut add_record = |r: Record| {
+    let mut add_record = |mut r: Record| {
+        if row.is_some_and(|row| row.kind == "pv_limit" && row.id.starts_with("igus_"))
+            && (ambient - 20.0).abs() > f64::EPSILON
+        {
+            r.assumptions.push(format!(
+                "Caveat: igus PV limit is stated at +20 C; declared ambient is {ambient} C"
+            ));
+        }
+        if row.is_some_and(|row| row.kind == "wear_factor" && row.ambient_c.is_none()) {
+            r.assumptions.push(format!(
+                "RTP test temperature assumed to be {UNSTATED_TEST_AMBIENT_C} C (repository assumption; source row does not state a temperature)"
+            ));
+        }
         let _ = scad_core::record::push(&r, &mut records);
     };
     // Verdict order is fail-closed: a known PV limit breach remains FAIL even when another
@@ -755,10 +791,29 @@ pub fn run(project: &Path, declaration: &Path) -> Outcome {
             };
         }
     };
+    // Validate the whole declaration before judging any item. A malformed sibling is a
+    // USAGE error, but must not erase a FAIL already established by another item.
+    let mut item_errors = Vec::new();
+    let mut valid = vec![true; items.len()];
+    for (index, item) in items.iter().enumerate() {
+        let material = text(item, "material").ok();
+        let budget_required = !material.is_some_and(|id| {
+            rows.iter()
+                .any(|row| row.id == id && row.kind == "pv_limit")
+        });
+        if let Err(error) = validate_item(item, budget_required) {
+            valid[index] = false;
+            item_errors.push(format!("wear.json item {index}: {error}"));
+        }
+    }
+
     let mut lines = Vec::new();
     let mut records = Vec::new();
     let mut verdict = Judged::Pass;
-    for item in items {
+    for (index, item) in items.iter().enumerate() {
+        if !valid[index] {
+            continue;
+        }
         match judge_item(item, &rows, &path) {
             Ok((result, line, generated)) => {
                 lines.push(line);
@@ -770,15 +825,22 @@ pub fn run(project: &Path, declaration: &Path) -> Outcome {
                 };
             }
             Err(e) => {
-                let message = format!("wear.json item: {e}");
-                return Outcome {
-                    verdict: Verdict::Usage(message.clone()),
-                    lines: vec![],
-                    stderr_lines: vec![message],
-                    json: None,
-                };
+                item_errors.push(format!("wear.json item {index}: {e}"));
             }
         }
+    }
+    if !item_errors.is_empty() {
+        let has_fail = verdict == Judged::Fail;
+        return Outcome {
+            verdict: if has_fail {
+                Verdict::Fail
+            } else {
+                Verdict::Usage(item_errors.join("; "))
+            },
+            lines,
+            stderr_lines: item_errors,
+            json: Some(json!({"records": records})),
+        };
     }
     let result = match verdict {
         Judged::Pass => Verdict::Pass,
@@ -919,6 +981,87 @@ mod tests {
     }
 
     #[test]
+    fn malformed_sibling_keeps_fail_lines_and_reports_index_and_field() {
+        let dir =
+            std::env::temp_dir().join(format!("scad-wear-mixed-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let fail = base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 60.0, 1.0);
+        fs::write(
+            dir.join("wear.json"),
+            json!({"items": [fail, {"id":"bad", "motion":"sideways"}]}).to_string(),
+        )
+        .unwrap();
+
+        let outcome = run(&dir, Path::new("wear.json"));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(outcome.verdict, Verdict::Fail);
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.starts_with("FAIL wear case:"))
+        );
+        assert!(
+            outcome
+                .stderr_lines
+                .iter()
+                .any(|line| line.contains("item 1") && line.contains("motion"))
+        );
+    }
+
+    #[test]
+    fn ambient_temperature_uses_material_specific_ranges_and_caveats() {
+        let rows = materials().unwrap().row;
+        let file = Path::new("wear.json");
+        let mut igus = base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 50.0, 0.5);
+        igus.as_object_mut().unwrap().remove("life_h");
+        igus.as_object_mut().unwrap().remove("max_wear_mm");
+        igus["ambient_C"] = json!(-5.0);
+        let (verdict, _, records) = judge_item(&igus, &rows, file).unwrap();
+        assert_eq!(verdict, Judged::Pass);
+        assert!(
+            records[0]["assumptions"]
+                .to_string()
+                .contains("limit is stated at +20 C")
+        );
+
+        igus["ambient_C"] = json!(-41.0);
+        assert_eq!(
+            judge_item(&igus, &rows, file).unwrap().0,
+            Judged::Inconclusive
+        );
+        igus["ambient_C"] = json!(130.0);
+        assert_eq!(judge_item(&igus, &rows, file).unwrap().0, Judged::Pass);
+        igus["ambient_C"] = json!(130.0001);
+        assert_eq!(
+            judge_item(&igus, &rows, file).unwrap().0,
+            Judged::Inconclusive
+        );
+        igus["ambient_C"] = json!(-273.15);
+        assert!(judge_item(&igus, &rows, file).is_err());
+
+        let mut rtp = base("rtp_800_pom_1018_steel_pv175", "1018 C steel", 49.0, 0.25);
+        rtp["ambient_C"] = json!(33.0);
+        let (verdict, _, records) = judge_item(&rtp, &rows, file).unwrap();
+        assert_eq!(verdict, Judged::Pass);
+        assert!(
+            records[0]["assumptions"]
+                .to_string()
+                .contains("RTP test temperature assumed to be 23 C")
+        );
+        rtp["ambient_C"] = json!(33.0001);
+        assert_eq!(
+            judge_item(&rtp, &rows, file).unwrap().0,
+            Judged::Inconclusive
+        );
+        rtp["ambient_C"] = json!(-5.0);
+        assert_eq!(
+            judge_item(&rtp, &rows, file).unwrap().0,
+            Judged::Inconclusive
+        );
+    }
+
+    #[test]
     fn motion_selects_the_matching_igus_speed_limit() {
         let rows = materials().unwrap().row;
         let mut item = base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 1.0, 0.8);
@@ -1047,11 +1190,13 @@ mod tests {
         );
         let mut unsupported_temperature = igus;
         unsupported_temperature["ambient_C"] = json!(21.0);
-        assert_eq!(
-            judge_item(&unsupported_temperature, &rows, Path::new("wear.json"))
-                .unwrap()
-                .0,
-            Judged::Inconclusive
+        let (verdict, _, records) =
+            judge_item(&unsupported_temperature, &rows, Path::new("wear.json")).unwrap();
+        assert_eq!(verdict, Judged::Pass);
+        assert!(
+            records[0]["assumptions"]
+                .to_string()
+                .contains("limit is stated at +20 C")
         );
     }
 
