@@ -91,6 +91,7 @@
       }
     },
     "variants": {
+      "report_schema": "variants.schema.json",
       "flags": {
         "project": true,
         "grid": true,

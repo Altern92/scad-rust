@@ -120,6 +120,67 @@ fn cli_seed_repeats_variant_list_and_verdicts_and_changes_with_seed() {
 }
 
 #[test]
+fn cli_requirement_coverage_and_evidence_gate_prevent_false_pass() {
+    let openscad = std::env::var_os("OPENSCAD")
+        .filter(|exe| !exe.is_empty())
+        .is_some()
+        || std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| dir.join("openscad").is_file())
+        });
+    if !openscad {
+        assert_ne!(
+            std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(),
+            Ok("1"),
+            "OpenSCAD required"
+        );
+        return;
+    }
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("scad_tests.json"), json!({
+        "schema": 1,
+        "requirements": [{"id":"REQ-DIM","require":"part is rendered","select":{"check":"render"},"min_evidence":"PROVEN"}]
+    }).to_string()).unwrap();
+    let grid = fixture.0.join("grid.json");
+    let report_path = fixture.0.join("report.json");
+    fs::write(
+        &grid,
+        json!({"params":{"x":[2.0,3.0]},"max_variants":2}).to_string(),
+    )
+    .unwrap();
+    let output = fixture
+        .command()
+        .args([
+            "variants",
+            "--project",
+            fixture.0.to_str().unwrap(),
+            "--grid",
+            grid.to_str().unwrap(),
+            "--out",
+            report_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&fs::read(report_path).unwrap()).unwrap();
+    assert_eq!(report["variants"].as_array().unwrap().len(), 2);
+    for variant in report["variants"].as_array().unwrap() {
+        assert_eq!(variant["coverage"][0]["id"], "REQ-DIM");
+        assert_eq!(
+            variant["coverage"][0]["verdict"], "PASS",
+            "records: {}",
+            variant["records"]
+        );
+        assert!(
+            !variant["coverage"][0]["records"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_ne!(variant["bucket"], "PASS");
+    }
+    assert_ne!(output.status.code(), Some(0));
+}
+
+#[test]
 fn cli_rejects_bad_sampler_arguments_with_usage_exit() {
     let fixture = Fixture::new();
     let run = |args: &[&str]| fixture.command().args(args).output().unwrap();

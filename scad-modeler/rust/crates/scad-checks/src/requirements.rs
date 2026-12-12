@@ -723,6 +723,48 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
         .collect()
 }
 
+/// Evaluate requirement coverage and evidence minima for one variant, without human approval.
+/// The returned rows are the same rows consumed by release-gate and can be serialized directly.
+pub fn variant_gate(spec: &Spec, records: &[Value]) -> (Verdict, Vec<Row>) {
+    let selected: Vec<&Requirement> = spec.requirements.iter().collect();
+    let rows = matrix(&selected, records);
+    let profile_min = spec
+        .profiles
+        .get("all")
+        .and_then(|profile| profile.min_evidence.as_deref());
+    let verdict = gate_status(&rows, &selected, profile_min);
+    (verdict, rows)
+}
+
+fn gate_status(rows: &[Row], selected: &[&Requirement], profile_min: Option<&str>) -> Verdict {
+    if rows.iter().any(|row| row.verdict == Covered::Fail) {
+        return Verdict::Fail;
+    }
+    if rows.iter().any(|row| row.verdict == Covered::Inconclusive) {
+        return Verdict::Inconclusive("inconclusive".into());
+    }
+    if rows.iter().any(|row| row.verdict != Covered::Pass) {
+        return Verdict::NotApplicable("unverified".into());
+    }
+    for (row, requirement) in rows.iter().zip(selected) {
+        let have = row.evidence.as_deref().unwrap_or("UNKNOWN");
+        if [profile_min, requirement.min_evidence.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|minimum| evidence_rank(have) > evidence_rank(minimum))
+        {
+            return Verdict::NotApplicable("evidence".into());
+        }
+    }
+    if selected
+        .iter()
+        .any(|requirement| requirement.status.as_deref() == Some("tbr"))
+    {
+        return Verdict::NotApplicable("unverified".into());
+    }
+    Verdict::Pass
+}
+
 fn record_subject(record: &Value, subject: &str) -> bool {
     let subject = subject.strip_suffix(".scad").unwrap_or(subject);
     record["location"]["part"].as_str() == Some(subject)
@@ -1573,9 +1615,10 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
     };
     let mut rows = matrix(&selected, &records);
     apply_feature_evolution(&mut rows, &spec, project);
-    let (verdict, mut lines, json) = report(&rows);
-    if verdict != Verdict::Pass {
-        return blocked(verdict, lines, "coverage", Some(json));
+    let (_, mut lines, json) = report(&rows);
+    let gate_verdict = gate_status(&rows, &selected, chosen.min_evidence.as_deref());
+    if gate_verdict != Verdict::Pass && gate_verdict != Verdict::NotApplicable("evidence".into()) {
+        return blocked(gate_verdict, lines, "coverage", Some(json));
     }
     let mut weak = false;
     for (row, req) in rows.iter().zip(&selected) {
@@ -1590,7 +1633,7 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
             }
         }
     }
-    if weak {
+    if gate_verdict == Verdict::NotApplicable("evidence".into()) || weak {
         return blocked(
             Verdict::NotApplicable("evidence".into()),
             lines,

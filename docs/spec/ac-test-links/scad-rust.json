@@ -1,4 +1,25 @@
 {
+ "AC-R1.1": [
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_requirement_coverage_and_evidence_gate_prevent_false_pass",
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::two_variant_grid_coverage_passes_only_when_every_record_is_present"
+ ],
+ "AC-R1.2": [
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::variant_gate_reports_missing_requirement_as_unverified",
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::gate_failure_precedes_a_different_missing_requirement",
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::two_variant_grid_coverage_passes_only_when_every_record_is_present"
+ ],
+ "AC-R1.3": [
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_requirement_coverage_and_evidence_gate_prevent_false_pass",
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::variant_gate_blocks_declared_weak_evidence_and_preserves_fail_precedence"
+ ],
+ "AC-R18.1": [
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_requirement_coverage_and_evidence_gate_prevent_false_pass",
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::two_variant_grid_coverage_passes_only_when_every_record_is_present"
+ ],
+ "AC-R18.2": [
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_requirement_coverage_and_evidence_gate_prevent_false_pass",
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::variant_gate_blocks_declared_weak_evidence_and_preserves_fail_precedence"
+ ],
  "AC-R5.2": [
   "scad-modeler/rust/crates/scad-checks/src/metrology/conformance.rs::combined_uncertainty_and_decisions",
   "scad-modeler/rust/crates/scad-checks/src/metrology/conformance.rs::too_wide_tolerance_never_passes"
