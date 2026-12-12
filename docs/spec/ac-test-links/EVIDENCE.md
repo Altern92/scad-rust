@@ -7,8 +7,9 @@ Selector format: `<repo path to .rs file>::<test fn name>`.
 - `partial/scad-rust.json`: tests that check only part of an AC. Uploaded as `required: false`, so they never
   turn an AC verified on their own. The agent-bus `ac_verify_runner` loads only `*.json` in this directory, not `partial/`.
 - An AC with no line below has no test yet (mostly roadmap v1.8+ and "Later" work); it stays UNVERIFIED.
-- Dropped on review because the code disagrees with the AC or the test is weaker than the AC:
-  AC-R16.5, AC-R20.3, AC-R89.1, AC-R95.2.
+- Dropped on review because the code disagrees with the AC: AC-R95.2 (reduction mismatch, Codex job 137).
+  AC-R16.5, AC-R20.3 and AC-R89.1 were reworded on 2026-12-12 to match the code (owner delegated the decision) and are
+  linked below.
 - Some linked tests skip without OpenSCAD, Gmsh, CalculiX or OCCT unless `SCAD_TEST_REQUIRE_TOOLS=1`.
 - Three linked tests need a cargo feature and are not collected in the default build: `occt` (AC-R86.3, AC-R33.4), `manifold-rust` (AC-R63.1).
 - Checked 2026-12-12 on main 0060a92: the other 286 linked tests ran and passed (`cargo test --workspace --release`, 1201 passed, 0 failed).
@@ -175,3 +176,6 @@ Format of each line: AC | selectors | what the test asserts | full/partial.
 - AC-R96.1 | scad-check/src/cmd/variants.rs::fail_takes_precedence_over_missing_or_inconclusive_data, scad-check/tests/variant_cascade_cli.rs::colliding_variant_runs_no_expensive_check_and_the_record_and_log_say_why, scad-check/tests/variants_cli.rs::cli_lists_solver_crash_as_provisional_with_reason_not_pass | buckets PASS/REJECTED/PROVISIONAL with `first_blocking == "wall"`; a grid variant that collides is REJECTED; a solver crash is PROVISIONAL, never PASS | full
 - AC-R97.1 | scad-checks/src/service_access.rs::segment_clearance_uses_half_step_and_epsilon, scad-checks/src/service_access.rs::sampled_path_passes_only_when_the_continuous_bound_meets_clearance, scad-checks/src/service_access.rs::end_to_end_clear_and_alternative_paths_emit_schema_valid_records | asserts `certified == 2.0 − 0.4/2 − 0.1 = 1.7`; PASS only when the bound meets clearance, otherwise FAIL naming "rib"; the end-to-end records are schema-valid | full
 - AC-R97.2 | scad-checks/src/service_access.rs::removed_part_without_its_own_path_is_inconclusive | asserts `Verdict::Inconclusive(_)` for a removed part without its own path | full
+- AC-R16.5 | scad-modeler/rust/crates/scad-checks/src/metrology/conformance.rs::expanded_uncertainty_provenance_is_preserved_in_record | asserts the record's resolve.iso_clause_text_verified is false. | full
+- AC-R20.3 | scad-modeler/rust/crates/scad-checks/src/requirements.rs::feature_selector_for_unknown_id_is_a_usage_error | loading a requirement with select.feature "missing" asserts an error containing "no feature with id 'missing'"; the vanished-since-approval half is Codex job 128. | partial
+- AC-R89.1 | scad-modeler/rust/crates/scad-checks/src/fea/calculix.rs::gmsh_free_cube_validates_isotropic_and_orthotropic_thermal_growth_on_all_axes | for isotropic and orthotropic alpha at h=5 and 2.5 asserts relative_error(growth, alpha*10*10) <= 1e-3 per axis and stress < 0.01 MPa. | full

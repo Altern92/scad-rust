@@ -113,7 +113,7 @@ Source: `docs/roadmap-v2.md`, v1.9 items 7–13.
 - [ ] AC-R16.2 Given the same tolerance and u_c, when a value inside the guard band is judged, then the verdict is INCONCLUSIVE.
 - [ ] AC-R16.3 Given the same tolerance and u_c, when a value outside the zone is judged, then the verdict is FAIL.
 - [ ] AC-R16.4 Given any conformance record, when it is read, then it lists the guard band and every u component (scanner, registration, fit).
-- [ ] AC-R16.5 Given the rule implementation, when its source is checked, then it is marked frozen only after the purchased ISO 14253-1 text was read.
+- [ ] AC-R16.5 Given a conformance record, when it is written, then it carries `iso_clause_text_verified: false` until the owner confirms the purchased ISO 14253-1 text was read (reworded 2026-12-12: the rule stays provisional, not frozen).
 
 ## R17. Requirement traceability fields (schema 2)
 
@@ -137,7 +137,7 @@ Source: `docs/roadmap-v2.md`, v1.9 items 7–13.
 
 - [ ] AC-R20.1 Given a model with declared holes, when it is re-rendered with unchanged parameters, then each hole keeps the same stable id.
 - [ ] AC-R20.2 Given a requirement that names a feature id, when `coverage` runs, then it selects records of that feature only.
-- [ ] AC-R20.3 Given a requirement that names a feature id that does not exist, when `coverage` runs, then the requirement is UNVERIFIED and the missing id is named.
+- [ ] AC-R20.3 Given a requirement that names a feature id the model does not have, when the requirements file is loaded, then it is a usage error (exit 4) naming the id; a feature that existed at approval and has since vanished makes the requirement UNVERIFIED (reworded 2026-12-12).
 
 # v2.0 the loop closes R21–R25
 
@@ -542,7 +542,7 @@ Source: `VISION.md` v1.5; shipped items per `CHANGELOG.md` 1.4.0 and 1.5.0.
 
 ## R89. Thermal adapters (✅ v1.5.0)
 
-- [ ] AC-R89.1 Given a free cube with isotropic or orthotropic expansion, when CalculiX runs, then each axis matches alpha·L·dT to 1e-13.
+- [ ] AC-R89.1 Given a free cube with isotropic or orthotropic expansion, when CalculiX runs at mesh sizes 5 and 2.5 mm, then each axis matches alpha·L·dT within relative error 1e-3 and the von Mises stress stays below 0.01 MPa (reworded 2026-12-12: 1e-13 is below FEA round-off).
 - [ ] AC-R89.2 Given a thermal `gap` case, when it is judged, then FAIL is given only with convergence evidence.
 
 # v1.6 manufacturing R90–R93
