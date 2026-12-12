@@ -85,6 +85,21 @@ fn variant_projection(report: &Value) -> Vec<Value> {
 
 #[test]
 fn cli_seed_repeats_variant_list_and_verdicts_and_changes_with_seed() {
+    // Every sampled variant is rendered: without OpenSCAD, variants stops with a usage error and writes no --out.
+    let openscad = std::env::var_os("OPENSCAD")
+        .filter(|exe| !exe.is_empty())
+        .is_some()
+        || std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| dir.join("openscad").is_file())
+        });
+    if !openscad {
+        assert_ne!(
+            std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(),
+            Ok("1"),
+            "OpenSCAD required"
+        );
+        return;
+    }
     let fixture = Fixture::new();
     let a_path = fixture.0.join("a.json");
     let b_path = fixture.0.join("b.json");

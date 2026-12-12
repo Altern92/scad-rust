@@ -3945,6 +3945,7 @@ mod render_cache_tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
     fn symlinked_source_resolves_relative_include_from_link_directory()
     -> Result<(), Box<dyn std::error::Error>> {
