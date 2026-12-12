@@ -21,4 +21,10 @@ printf 'function d_w() = 30;\n' > "$P/lib/sub/deep/d.scad"
 out=$(run)
 grep -q '^CACHED: build/plate.stl' <<< "$out" && die "edit four includes deep was served from the render cache"
 grep -q 'dimensions=FAIL' <<< "$out" || die "edit four includes deep did not give the fresh FAIL"
+warm="$out"
+rm -rf "$P/build"
+cold=$(run)
+grep '^CHECK_RESULT ' <<< "$warm" > "$t/warm.verdicts"
+grep '^CHECK_RESULT ' <<< "$cold" > "$t/cold.verdicts"
+cmp -s "$t/warm.verdicts" "$t/cold.verdicts" || die "changed-project warm verdicts differ from cold"
 echo "cache_attack_include_chain: deep include/use edit is a cache miss and FAILs"
