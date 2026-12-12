@@ -64,9 +64,8 @@ proposal: the owner decides whether it becomes an AC in `docs/roadmap-v2.md` / `
    advertised as "zero probability of accepting a bad part".
 6. **"Data needs a source" means an applicable source.** A cited value can be inapplicable because of temperature,
    orientation, process, surface or loading history. Example: the igus PV limit is stated at +20 °C, while
-   `check-wear` (after #242) gives PASS with a caveat anywhere in −40…130 °C. Decide whether that should stay
-   PASS-with-caveat or become INCONCLUSIVE outside a temperature window the source supports. Definitional constants
-   and analytic identities do not need experimental uncertainty.
+   `check-wear` gives INCONCLUSIVE when ambient differs by more than 10 °C from +20 °C or is outside the additional
+   −40…130 °C operating range. Definitional constants and analytic identities do not need experimental uncertainty.
 
 Also from C: R4 (five designs, all seeded violations rejected) is a regression result, not a reliability estimate.
 R6 must name its mutation operators and tested domain. Passing the 18 NIST AP242 files is fixture coverage, not
