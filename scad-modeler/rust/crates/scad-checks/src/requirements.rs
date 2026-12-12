@@ -1005,6 +1005,9 @@ fn fingerprint_numbers(value: &Value) -> Vec<f64> {
 }
 
 fn feature_evolution_reasons(project: &Path, spec: &Spec) -> BTreeMap<String, String> {
+    if spec.requirements.iter().all(|r| r.feature_id.is_none()) {
+        return BTreeMap::new();
+    }
     let path = project.join(LOCK);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
@@ -1121,9 +1124,15 @@ fn apply_feature_evolution(rows: &mut [Row], spec: &Spec, project: &Path) {
             continue;
         }
         if let Some(reason) = reasons.get(&row.id) {
+            let feature = spec
+                .requirements
+                .iter()
+                .find(|r| r.id == row.id)
+                .and_then(|r| r.feature_id.as_deref())
+                .unwrap_or("?");
             row.verdict = Covered::Unverified;
             row.evidence = None;
-            row.detail = Some(reason.clone());
+            row.detail = Some(format!("{reason} (feature {feature})"));
         }
     }
 }
@@ -1670,7 +1679,10 @@ pub(crate) mod tests {
             .iter()
             .find(|requirement| requirement.id == id)
             .unwrap();
-        let mut rows = matrix(&[requirement], &[]);
+        // Start from a PASS record so the assertion proves the evolution check demotes it.
+        let pass = feature_record(requirement.feature_id.as_deref().unwrap(), Judged::Pass);
+        let mut rows = matrix(&[requirement], &[pass]);
+        assert_eq!(rows[0].verdict, Covered::Pass);
         apply_feature_evolution(&mut rows, spec, &project.0);
         assert_eq!(
             rows[0].verdict,
@@ -1714,6 +1726,19 @@ pub(crate) mod tests {
         let (deleted, deleted_spec) = feature_project(&[0.0], &[("R1", 0)]);
         fs::write(deleted.0.join("parts/plate.scad"), "cube(1);\n").unwrap();
         assert!(feature_evolution_reasons(&deleted.0, &deleted_spec)["R1"].starts_with("deleted:"));
+        let mut deleted_rows = matrix(
+            &[&deleted_spec.requirements[0]],
+            &[feature_record(
+                deleted_spec.requirements[0].feature_id.as_deref().unwrap(),
+                Judged::Pass,
+            )],
+        );
+        apply_feature_evolution(&mut deleted_rows, &deleted_spec, &deleted.0);
+        let detail = deleted_rows[0].detail.as_deref().unwrap();
+        assert!(
+            detail.contains(deleted_spec.requirements[0].feature_id.as_deref().unwrap()),
+            "{detail}"
+        );
         assert_feature_unverified(&deleted, &deleted_spec, "R1");
 
         let (split, split_spec) = feature_project(&[0.0], &[("R1", 0)]);

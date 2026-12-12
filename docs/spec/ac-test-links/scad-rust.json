@@ -92,6 +92,10 @@
  "AC-R20.2": [
   "scad-modeler/rust/crates/scad-checks/src/requirements.rs::feature_selection_resolves_schema_two_and_coverage_is_unverified_without_its_record"
  ],
+ "AC-R20.3": [
+  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::feature_selector_for_unknown_id_is_a_usage_error",
+  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::feature_evolution_fixtures_cover_identity_changes_and_verdict_order"
+ ],
  "AC-R21.1": [
   "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::colliding_variant_runs_no_expensive_check_and_the_record_and_log_say_why"
  ],
