@@ -1,0 +1,219 @@
+{
+ "AC-R5.1": [
+  "scad-modeler/rust/crates/scad-checks/src/metrology/icp.rs::recovers_skew_five_degree_two_mm_pose_with_seeded_noise_and_rejects_outliers",
+  "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::roadmap_deviation_acceptance_with_transform_and_point_ply"
+ ],
+ "AC-R7.2": [
+  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::validate_reuses_render_and_per_checker_verdict_caches",
+  "scad-modeler/rust/crates/scad-check/src/cmd/validate.rs::missing_or_different_openscad_version_prevents_reuse"
+ ],
+ "AC-R8.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts",
+  "scad-modeler/rust/crates/scad-check/tests/validate_timings_cli.rs::render_total_matches_an_independent_openscad_wrapper"
+ ],
+ "AC-R8.3": [
+  "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts"
+ ],
+ "AC-R9.1": [
+  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::warm_gear_reduction_reuses_assembly_verdicts_and_preserves_records"
+ ],
+ "AC-R9.2": [
+  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::since_plan_never_misses_changed_gear_reduction_checks",
+  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::validate_reuses_render_and_per_checker_verdict_caches"
+ ],
+ "AC-R9.3": [
+  "scad-modeler/rust/crates/scad-check/src/cmd/validate.rs::missing_or_different_openscad_version_prevents_reuse",
+  "scad-modeler/rust/crates/scad-check/src/cmd/validate.rs::unchanged_check_inputs_are_reusable_but_dropping_an_input_forces_rerun"
+ ],
+ "AC-R11.2": [
+  "scad-modeler/rust/crates/scad-checks/src/wear.rs::rtp_depth_uses_conservative_bracket_and_hand_calculated_units"
+ ],
+ "AC-R11.4": [
+  "scad-modeler/rust/crates/scad-checks/src/wear.rs::record_schema_valid_and_invalid_numbers_are_usage_errors"
+ ],
+ "AC-R14.2": [
+  "scad-modeler/rust/crates/scad-check/tests/scan_register_cli.rs::scan_register_cli_emits_measured_record_with_nominal_hash",
+  "scad-modeler/rust/crates/scad-check/tests/scan_register_cli.rs::scan_register_cylinder_is_inconclusive_exit_five_with_axis_named"
+ ],
+ "AC-R15.4": [
+  "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::fail_precedes_low_coverage_inconclusive",
+  "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::roadmap_deviation_acceptance_with_transform_and_point_ply"
+ ],
+ "AC-R16.4": [
+  "scad-modeler/rust/crates/scad-checks/src/metrology/conformance.rs::acceptance_boundary_and_one_sided_limits"
+ ],
+ "AC-R17.1": [
+  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes"
+ ],
+ "AC-R17.4": [
+  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::the_file_cannot_carry_limits_or_malformed_requirements",
+  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_rejects_limit_keys_and_leaves_limits_lock_alone"
+ ],
+ "AC-R19.3": [
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::fail_takes_precedence_over_missing_or_inconclusive_data",
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::cheap_inconclusive_still_runs_the_expensive_checks_and_is_never_pass"
+ ],
+ "AC-R27.1": [
+  "scad-modeler/rust/crates/scad-check/tests/cli_surface.rs::cli_surface_matches_semver_snapshot",
+  "scad-modeler/rust/crates/scad-check/tests/usage_exit_codes.rs::clap_usage_exit_codes_match_contract",
+  "scad-modeler/rust/crates/scad-check/tests/panic_hook_cli.rs::panic_exits_one_with_crash_location"
+ ],
+ "AC-R28.1": [
+  "scad-modeler/rust/crates/scad-check/tests/voxel_audit_cli.rs::voxel_audit_cli_emits_sampled_record_and_optional_data"
+ ],
+ "AC-R29.1": [
+  "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_record_contains_measurement_limit_source_and_hash",
+  "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_records_sharing_materials_json_are_not_independent"
+ ],
+ "AC-R29.2": [
+  "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_without_requirement_source_is_inconclusive",
+  "scad-modeler/rust/crates/scad-checks/src/wear.rs::fdm_unknown_counterface_and_out_of_window_are_inconclusive"
+ ],
+ "AC-R30.2": [
+  "scad-modeler/rust/crates/scad-core/src/record.rs::records_sharing_any_source_are_not_independent",
+  "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_records_sharing_materials_json_are_not_independent"
+ ],
+ "AC-R33.3": [
+  "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control"
+ ],
+ "AC-R33.4": [
+  "scad-modeler/rust/crates/scad-check/tests/occt_step_cli.rs::occt_timeout_is_inconclusive_and_reaps_child",
+  "scad-modeler/rust/crates/scad-checks/src/process.rs::timeout_kills_and_reaps_slow_process"
+ ],
+ "AC-R35.1": [
+  "scad-modeler/rust/crates/scad-core/src/num.rs::finite_accepts_only_finite_json_numbers",
+  "scad-modeler/rust/crates/scad-core/src/num.rs::parse_finite_rejects_nan_inf_and_garbage",
+  "scad-modeler/rust/crates/scad-checks/src/wear.rs::record_schema_valid_and_invalid_numbers_are_usage_errors"
+ ],
+ "AC-R35.2": [
+  "scad-modeler/rust/crates/scad-core/src/num.rs::finite_accepts_only_finite_json_numbers",
+  "scad-modeler/rust/crates/scad-core/src/num.rs::parse_finite_rejects_nan_inf_and_garbage",
+  "scad-modeler/rust/crates/scad-core/src/units.rs::constructors_reject_non_finite_values"
+ ],
+ "AC-R37.1": [
+  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::validate_reuses_render_and_per_checker_verdict_caches",
+  "scad-modeler/rust/crates/scad-checks/src/validate.rs::changed_define_is_a_render_cache_miss",
+  "scad-modeler/rust/crates/scad-checks/src/validate.rs::library_cache_tracks_closure_and_reachable_dynamic_module_use",
+  "scad-modeler/rust/crates/scad-check/src/cmd/validate.rs::missing_or_different_openscad_version_prevents_reuse"
+ ],
+ "AC-R44.1": [
+  "scad-modeler/rust/crates/scad-checks/src/model.rs::one_model_build_is_shared_without_checker_rebuilds"
+ ],
+ "AC-R46.1": [
+  "scad-modeler/rust/crates/scad-core/src/units.rs::same_type_arithmetic_and_radians"
+ ],
+ "AC-R47.1": [
+  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::test_command_validates_then_reports_coverage",
+  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::motion_sweep_requirement_checks_measured_range_and_missing_motion_is_unverified",
+  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::parameter_effect_uses_measured_delta_and_uncertainty_and_fail_precedes_missing_data"
+ ],
+ "AC-R47.2": [
+  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::the_file_cannot_carry_limits_or_malformed_requirements"
+ ],
+ "AC-R48.1": [
+  "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::registry_gate_names_the_id_of_a_missing_file_or_a_missing_source"
+ ],
+ "AC-R48.2": [
+  "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::every_registered_formula_has_a_complete_entry_and_existing_tests"
+ ],
+ "AC-R48.3": [
+  "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::every_registered_formula_has_a_complete_entry_and_existing_tests",
+  "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::registry_gate_rejects_a_verified_source_without_url_or_an_unknown_status"
+ ],
+ "AC-R50.1": [
+  "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_record_contains_measurement_limit_source_and_hash",
+  "scad-modeler/rust/crates/scad-checks/tests/result_schema.rs::a_built_record_validates_against_the_schema"
+ ],
+ "AC-R50.3": [
+  "scad-modeler/rust/crates/scad-core/src/record.rs::repaired_geometry_turns_pass_into_inconclusive_only"
+ ],
+ "AC-R52.2": [
+  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes"
+ ],
+ "AC-R54.1": [
+  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::bevel_undercut_uses_plus_cosine_in_cone_angle"
+ ],
+ "AC-R54.2": [
+  "scad-modeler/rust/crates/scad-checks/src/behavior.rs::derived_joint_overlap_must_be_nonnegative_number_and_justified_above_default"
+ ],
+ "AC-R54.3": [
+  "scad-modeler/rust/crates/scad-check/tests/fail_hint_wording_cli.rs::representative_fail_lines_name_part_measured_required_and_fix",
+  "scad-modeler/rust/crates/scad-check/tests/fail_hint_wording_cli.rs::rule_rejects_lines_without_part_measurement_requirement_or_hint"
+ ],
+ "AC-R55.1": [
+  "scad-modeler/rust/crates/scad-check/tests/all_subcommands_result_schema.rs::every_subcommand_in_help_writes_a_schema_valid_envelope"
+ ],
+ "AC-R55.2": [
+  "scad-modeler/rust/crates/scad-checks/tests/result_schema.rs::frozen_schema_accepts_only_minor_versions_of_major_one",
+  "scad-modeler/rust/crates/scad-checks/tests/result_schema.rs::requirement_rows_are_optional_and_checked_when_present",
+  "scad-modeler/rust/crates/scad-checks/tests/result_schema.rs::parametric_data_and_untrusted_fields_validate_and_are_optional"
+ ],
+ "AC-R56.1": [
+  "scad-modeler/rust/crates/scad-check/tests/mcp_stdio.rs::measure_and_validate_return_schema_valid_envelopes",
+  "scad-modeler/rust/crates/scad-check/tests/mcp_stdio.rs::coverage_returns_a_schema_valid_envelope"
+ ],
+ "AC-R57.2": [
+  "scad-modeler/rust/crates/scad-checks/src/check_fits.rs::failing_fit_measures_gain_from_a_positioned_rerender_when_openscad_is_available"
+ ],
+ "AC-R59.1": [
+  "scad-modeler/rust/crates/scad-checks/src/diff.rs::added_boss_volume_is_measured_within_mesh_error_bound",
+  "scad-modeler/rust/crates/scad-checks/src/diff.rs::changed_hole_diameter_is_reported",
+  "scad-modeler/rust/crates/scad-checks/src/diff.rs::translated_part_changes_position_without_material_change"
+ ],
+ "AC-R61.2": [
+  "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::inconsistent_winding_is_degraded_not_pass"
+ ],
+ "AC-R63.1": [
+  "scad-modeler/rust/crates/scad-mesh/src/boolean_rust.rs::every_non_success_engine_status_is_an_error"
+ ],
+ "AC-R65.3": [
+  "scad-modeler/rust/crates/scad-core/src/record.rs::geometry_paths_use_forward_slashes_and_project_relative_components"
+ ],
+ "AC-R66.2": [
+  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::close_linear_pass_is_certified_without_inventing_contact",
+  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::coupled_revolute_pair_with_half_millimetre_margin_is_certified",
+  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::composed_slide_spin_certifies_half_millimetre_clearance"
+ ],
+ "AC-R67.2": [
+  "scad-modeler/rust/crates/scad-checks/src/check_joint_graph.rs::undriven_slider_is_under_constrained_and_unknown_never_passes",
+  "scad-modeler/rust/crates/scad-checks/src/check_joint_graph.rs::four_bar_spatial_mismatch_is_inconclusive_with_caveat"
+ ],
+ "AC-R70.1": [
+  "scad-modeler/rust/crates/scad-mesh/src/feature_discovery.rs::mesh_only_box_discovers_both_through_and_blind_holes",
+  "scad-modeler/rust/crates/scad-mesh/src/feature_discovery.rs::counterbore_is_reported_with_both_hole_candidates",
+  "scad-modeler/rust/crates/scad-mesh/src/feature_discovery.rs::rectangular_pocket_reports_measured_floor_and_depth"
+ ],
+ "AC-R72.1": [
+  "scad-modeler/rust/crates/scad-mesh/src/voxel.rs::cube_cavity_is_found_with_volume_and_single_component",
+  "scad-modeler/rust/crates/scad-mesh/src/voxel.rs::narrow_bridge_gap_is_reported_and_two_mm_gap_is_not",
+  "scad-modeler/rust/crates/scad-check/tests/voxel_audit_cli.rs::voxel_audit_cli_emits_sampled_record_and_optional_data"
+ ],
+ "AC-R72.3": [
+  "scad-modeler/rust/crates/scad-checks/src/check_topology.rs::formula_top_003_negative_open_cube_boundary_edge",
+  "scad-modeler/rust/crates/scad-check/tests/voxel_audit_cli.rs::voxel_audit_cli_reports_open_mesh_as_not_checked_exit_two"
+ ],
+ "AC-R78.1": [
+  "scad-modeler/rust/crates/scad-core/src/materials.rs::missing_doi_is_rejected_at_load_boundary",
+  "scad-modeler/rust/crates/scad-core/src/materials.rs::unknown_evidence_is_rejected_at_load_boundary"
+ ],
+ "AC-R83.2": [
+  "scad-modeler/rust/crates/scad-checks/src/check_stackup.rs::formula_tol_009_reference_worst_case_chain",
+  "scad-modeler/rust/crates/scad-checks/src/check_stackup.rs::formula_tol_010_reference_rss_chain"
+ ],
+ "AC-R86.1": [
+  "scad-modeler/rust/crates/scad-check/tests/step_cli.rs::l1_l2_fixtures_have_explicit_truck_exit_codes",
+  "scad-modeler/rust/crates/scad-check/tests/step_cli.rs::import_step_json_reports_parts_in_assembly_coordinates_and_rejects_missing_product",
+  "scad-modeler/rust/crates/scad-check/tests/step_cli.rs::import_step_json_includes_density_and_resolves_only_known_material_ids"
+ ],
+ "AC-R88.1": [
+  "scad-modeler/rust/crates/scad-checks/src/pmi.rs::nist_oracle_counts_when_directory_is_configured",
+  "scad-modeler/rust/crates/scad-checks/src/pmi.rs::nist_ctc01_counts_and_semantic_rules_match_published_oracle"
+ ],
+ "AC-R90.1": [
+  "scad-modeler/rust/crates/scad-check/tests/upstream_diagnostics_cli.rs::printability_manufacturing_profile_matches_process_and_custom_wall_limit_fails"
+ ],
+ "AC-R93.1": [
+  "scad-modeler/rust/crates/scad-check/src/cmd/view.rs::view_writes_one_html_with_record_and_mesh_and_returns_zero",
+  "scad-modeler/rust/crates/scad-check/tests/view_cli.rs::view_cli_exit_codes_cover_written_stale_traversal_and_usage"
+ ]
+}
