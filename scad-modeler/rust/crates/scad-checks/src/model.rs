@@ -871,8 +871,30 @@ mod tests {
         );
     }
 
+    fn openscad_available() -> bool {
+        let banner = std::process::Command::new(crate::process::openscad())
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| {
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+                .contains("OpenSCAD")
+            });
+        assert!(
+            banner || std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+            "SCAD_TEST_REQUIRE_TOOLS=1 but OpenSCAD version banner was not found"
+        );
+        banner
+    }
+
     #[test]
     fn mesh_import_populates_discovered_planar_face_features() {
+        if !openscad_available() {
+            return;
+        }
         let p = project(&[("parts/plate.scad", "cube(10);\n")]);
         let stl = p.0.join("build/positioned/plate.stl");
         fs::create_dir_all(stl.parent().unwrap()).unwrap();
@@ -899,6 +921,9 @@ mod tests {
 
     #[test]
     fn mesh_discovered_ids_are_stable_across_two_real_openscad_renders() {
+        if !openscad_available() {
+            return;
+        }
         use std::process::Command;
         let p = project(&[(
             "parts/plate.scad",
@@ -982,6 +1007,9 @@ mod tests {
 
     #[test]
     fn discovered_features_use_local_frame_for_rotated_assembly_instance() {
+        if !openscad_available() {
+            return;
+        }
         use std::process::Command;
         let p = project(&[
             (
@@ -1091,6 +1119,9 @@ mod tests {
 
     #[test]
     fn discovered_hole_axis_uses_part_coordinates_with_negative_geometry() {
+        if !openscad_available() {
+            return;
+        }
         use std::process::Command;
         let p = project(&[(
             "parts/plate.scad",

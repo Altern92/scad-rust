@@ -49,7 +49,7 @@ jobs:
           workspaces: scad-modeler/rust
           save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
       - name: Run OpenCASCADE feature tests
-        run: cargo test --release --locked --features occt -p scad-checks -p scad-check --manifest-path scad-modeler/rust/Cargo.toml
+        run: cargo test --release --locked --no-fail-fast --features occt -p scad-checks -p scad-check --manifest-path scad-modeler/rust/Cargo.toml
 
   rust:
     runs-on: ubuntu-latest

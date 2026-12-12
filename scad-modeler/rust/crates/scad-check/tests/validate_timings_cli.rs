@@ -1,4 +1,5 @@
 #![allow(clippy::unwrap_used)]
+#![cfg(unix)] // the only test wraps OpenSCAD in a shell script
 //! `timings.render_total_s` must account for every OpenSCAD process, including parallel pre-renders,
 //! the CSG budget export and behavior renders. An independent wrapper logs each call's duration.
 use serde_json::Value;
@@ -29,7 +30,6 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn render_total_matches_an_independent_openscad_wrapper() {
     let Some(openscad) = real_openscad() else {
