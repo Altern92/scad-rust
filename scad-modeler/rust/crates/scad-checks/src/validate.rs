@@ -37,6 +37,21 @@ fn user_validate_defines() -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn motion_declared(project: &Path) -> bool {
+    fs::read(project.join("joints.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|value| value.get("motion").cloned())
+        .is_some_and(|motion| match motion {
+            Value::Null | Value::Bool(false) => false,
+            Value::Array(values) => !values.is_empty(),
+            Value::Object(values) => !values.is_empty(),
+            Value::String(value) => !value.is_empty(),
+            Value::Number(value) => value.as_f64() != Some(0.0),
+            Value::Bool(true) => true,
+        })
+}
+
 pub const EXIT_MAP: ExitMap = ExitMap {
     pass: 0,
     fail: 1,
@@ -337,6 +352,9 @@ impl Validation<'_> {
     }
 
     fn reject_expensive(&mut self, check: &str, reason: &str) {
+        if self.rejected_by.is_some() {
+            return;
+        }
         self.rejected_by = Some((check.to_owned(), reason.to_owned()));
         let applicable = GATE_COST_CLASSES
             .iter()
@@ -346,10 +364,7 @@ impl Validation<'_> {
                 "fea" => self.project.join("fea.json").is_file(),
                 "wear" => self.project.join("wear.json").is_file(),
                 "metal" => self.project.join("metal_loads.json").is_file(),
-                "mechanics" => fs::read(self.project.join("joints.json"))
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                    .is_some_and(|v| !v["motion"].is_null() && v["motion"] != false),
+                "mechanics" => motion_declared(self.project),
                 "assembly_sequence" => self.project.join("assembly.scad").is_file(),
                 _ => false,
             })
@@ -814,34 +829,25 @@ impl Validation<'_> {
     fn assembly(&mut self, parts: &[PathBuf], printable: usize) -> Vec<PathBuf> {
         let project = self.project;
         let joints = project.join("joints.json");
-        let motion = fs::read(&joints)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .and_then(|value| value.get("motion").cloned())
-            .is_some_and(|motion| match motion {
-                Value::Null | Value::Bool(false) => false,
-                Value::Array(values) => !values.is_empty(),
-                Value::Object(values) => !values.is_empty(),
-                Value::String(value) => !value.is_empty(),
-                Value::Number(value) => value.as_f64() != Some(0.0),
-                Value::Bool(true) => true,
-            });
+        let motion = motion_declared(project);
         let directory = self.build.join("positioned");
         let assembly = project.join("assembly.scad");
         if !assembly.is_file() {
-            self.announce(
-                "mechanics",
-                if motion {
-                    Status::Inconclusive
-                } else {
-                    Status::Skip
-                },
-                if motion {
-                    "motion is declared, but assembly.scad is missing"
-                } else {
-                    "no motion declared"
-                },
-            );
+            if !self.checks.contains_key("mechanics") {
+                self.announce(
+                    "mechanics",
+                    if motion {
+                        Status::Inconclusive
+                    } else {
+                        Status::Skip
+                    },
+                    if motion {
+                        "motion is declared, but assembly.scad is missing"
+                    } else {
+                        "no motion declared"
+                    },
+                );
+            }
             // Parts exported straight to build/positioned (no assembly.scad) are the fastener input,
             // as in Python; meshes an earlier validate run rendered from a now-removed assembly are not.
             let rendered =
@@ -1028,13 +1034,9 @@ impl Validation<'_> {
                 .get("collisions")
                 .and_then(|v| v["status"].as_str())
                 == Some("FAIL")
+            && self.rejected_by.is_none()
         {
             self.reject_expensive("collisions", "collision check failed");
-            return paths;
-        }
-        if self.cascade && self.rejected_by.is_some() {
-            self.reject_expensive("collisions", "an earlier cheap check failed");
-            return paths;
         }
         if joints.is_file() || project.join("attachments.json").is_file() {
             let mut contact_inputs = vec![
@@ -1064,29 +1066,31 @@ impl Validation<'_> {
         } else {
             self.announce("contact_geometry", Status::Skip, "");
         }
-        let sequence_inputs = [project.join("assembly.json")];
-        let sequence_stls = assembly_cache_mesh_inputs(&self.build, &paths);
-        let sequence_seconds = self.assembly_sequence_seconds;
-        let sequence_outcome = self.cached_assembly_checker(
-            "assembly_sequence",
-            &sequence_stls,
-            &sequence_inputs,
-            &[
-                ("clearance", "0.05".into()),
-                ("time_budget_seconds", sequence_seconds.to_string()),
-            ],
-            |assets| {
-                assembly_sequence::run_with_assets(
-                    project,
-                    Some(&directory),
-                    None,
-                    0.05,
-                    sequence_seconds as f64,
-                    Some(assets),
-                )
-            },
-        );
-        self.check("assembly_sequence", sequence_outcome, Status::Inconclusive);
+        if !self.checks.contains_key("assembly_sequence") {
+            let sequence_inputs = [project.join("assembly.json")];
+            let sequence_stls = assembly_cache_mesh_inputs(&self.build, &paths);
+            let sequence_seconds = self.assembly_sequence_seconds;
+            let sequence_outcome = self.cached_assembly_checker(
+                "assembly_sequence",
+                &sequence_stls,
+                &sequence_inputs,
+                &[
+                    ("clearance", "0.05".into()),
+                    ("time_budget_seconds", sequence_seconds.to_string()),
+                ],
+                |assets| {
+                    assembly_sequence::run_with_assets(
+                        project,
+                        Some(&directory),
+                        None,
+                        0.05,
+                        sequence_seconds as f64,
+                        Some(assets),
+                    )
+                },
+            );
+            self.check("assembly_sequence", sequence_outcome, Status::Inconclusive);
+        }
         let fits_outcome = check_fits::run_with_assets(
             project,
             Some(&directory),
@@ -1101,32 +1105,35 @@ impl Validation<'_> {
             Some(&mut self.meshes),
         );
         self.check("fits", fits_outcome, Status::Inconclusive);
-        if motion {
-            // The sweep renders BOSL2 for gear centre distances and its records carry the
-            // OpenSCAD version and the libs.lock hash, so both are part of the key.
-            let motion_inputs = [joints.clone(), project.join("libs.lock")];
-            let openscad = openscad_identity().map(|id| format!("{:x}", Sha256::digest(id)));
-            let sweep = |_: &mut MeshAssets| crate::motion_sweep::run(&joints, &paths, None, None);
-            // It also resolves BOSL2 itself, so the resolved BOSL2 files are in the key too.
-            let motion_outcome = if let Some(bosl2) = bosl2_identity() {
-                self.cached_assembly_checker(
-                    "motion_sweep",
-                    &paths,
-                    &motion_inputs,
-                    &[
-                        ("step_override", "none".into()),
-                        ("openscad", openscad.unwrap_or_else(|| "unavailable".into())),
-                        ("bosl2", bosl2),
-                    ],
-                    sweep,
-                )
+        if !self.checks.contains_key("mechanics") {
+            if motion {
+                // The sweep renders BOSL2 for gear centre distances and its records carry the
+                // OpenSCAD version and the libs.lock hash, so both are part of the key.
+                let motion_inputs = [joints.clone(), project.join("libs.lock")];
+                let openscad = openscad_identity().map(|id| format!("{:x}", Sha256::digest(id)));
+                let sweep =
+                    |_: &mut MeshAssets| crate::motion_sweep::run(&joints, &paths, None, None);
+                // It also resolves BOSL2 itself, so the resolved BOSL2 files are in the key too.
+                let motion_outcome = if let Some(bosl2) = bosl2_identity() {
+                    self.cached_assembly_checker(
+                        "motion_sweep",
+                        &paths,
+                        &motion_inputs,
+                        &[
+                            ("step_override", "none".into()),
+                            ("openscad", openscad.unwrap_or_else(|| "unavailable".into())),
+                            ("bosl2", bosl2),
+                        ],
+                        sweep,
+                    )
+                } else {
+                    self.checker_total += 1;
+                    sweep(&mut self.meshes)
+                };
+                self.check("mechanics", motion_outcome, Status::Inconclusive);
             } else {
-                self.checker_total += 1;
-                sweep(&mut self.meshes)
-            };
-            self.check("mechanics", motion_outcome, Status::Inconclusive);
-        } else {
-            self.announce("mechanics", Status::Skip, "no motion declared");
+                self.announce("mechanics", Status::Skip, "no motion declared");
+            }
         }
         paths
     }
@@ -4461,6 +4468,63 @@ mod render_cache_tests {
                 .iter()
                 .any(|r| r["id"] == "formula measurement" && r["verdict"] == "PASS")
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn missing_assembly_announces_mechanics_once_after_cascade_skip() {
+        let root = scratch("missing-assembly-mechanics");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("joints.json"), r#"{"motion":[{"id":"slide"}]}"#).unwrap();
+        let mut run = validation(&root);
+        run.cascade = true;
+        run.reject_expensive("dimensions", "cheap check failed");
+        run.assembly(&[], 0);
+        let mechanics = run
+            .announced
+            .iter()
+            .filter(|(check, _, _)| check == "mechanics")
+            .collect::<Vec<_>>();
+        assert_eq!(mechanics.len(), 1);
+        assert!(mechanics[0].1 == super::Status::Skipped);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn empty_motion_values_are_not_declared_motion() {
+        let root = scratch("empty-motion-values");
+        fs::create_dir_all(&root).unwrap();
+        for motion in ["null", "false", "[]", "{}", "\"\"", "0"] {
+            fs::write(root.join("joints.json"), format!("{{\"motion\":{motion}}}")).unwrap();
+            assert!(!super::motion_declared(&root), "motion={motion}");
+        }
+        for motion in ["true", "[0]", "{\"id\":\"slide\"}", "\"slide\"", "1"] {
+            fs::write(root.join("joints.json"), format!("{{\"motion\":{motion}}}")).unwrap();
+            assert!(super::motion_declared(&root), "motion={motion}");
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cascade_rejection_keeps_the_first_cheap_failure_and_logs_it_once() {
+        let root = scratch("first-cascade-rejection");
+        let mut run = validation(&root);
+        run.cascade = true;
+        run.reject_expensive("dimensions", "cheap part check failed");
+        run.reject_expensive("collisions", "collision check failed");
+        assert_eq!(
+            run.rejected_by.as_ref().map(|(check, _)| check.as_str()),
+            Some("dimensions")
+        );
+        assert_eq!(
+            run.output
+                .lines
+                .iter()
+                .filter(|line| line.starts_with("VARIANT_REJECTED "))
+                .count(),
+            1
+        );
+        assert!(run.output.lines[0].contains("rejected by dimensions:"));
         let _ = fs::remove_dir_all(root);
     }
 

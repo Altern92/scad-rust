@@ -653,6 +653,10 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                 {
                     Covered::Inconclusive
                 } else if range_unverified
+                    || candidates.iter().any(|r| {
+                        r["id"] == format!("validate {}", req.check)
+                            && effective_verdict(r) == "SKIPPED"
+                    })
                     || effect == Some(Covered::Unverified)
                     || req.status.as_deref() == Some("tbr")
                     || (subjects_total > 0 && subjects_passed < subjects_total)
@@ -1763,6 +1767,25 @@ pub(crate) mod tests {
         assert_eq!(verdict(&records), Verdict::Fail);
         // No requirements at all is not a PASS.
         assert_eq!(report(&[]).0, Verdict::NotApplicable("unverified".into()));
+    }
+
+    #[test]
+    fn skipped_validate_line_keeps_mixed_pass_requirement_unverified() {
+        let requirement = req("R1", "fits", Some("joints.json contact[board|lid]"));
+        let records = [
+            rec("joints.json contact[board|lid]", "fits", "PASS", "MEASURED"),
+            rec("validate fits", "fits", "SKIPPED", "UNKNOWN"),
+        ];
+        assert_eq!(
+            matrix(&[&requirement], &records)[0].verdict,
+            Covered::Unverified,
+            "a skipped check-line record must not be hidden by a hand-mixed PASS"
+        );
+        let failing = [
+            rec("joints.json contact[board|lid]", "fits", "FAIL", "MEASURED"),
+            records[1].clone(),
+        ];
+        assert_eq!(matrix(&[&requirement], &failing)[0].verdict, Covered::Fail);
     }
 
     #[test]
