@@ -373,7 +373,12 @@ fn judge_item(
                     "ambient temperature {ambient} C outside the cited igus range [-40, 130] C"
                 ))
             } else {
-                None
+                let test_ambient = r.ambient_c.unwrap_or(UNSTATED_TEST_AMBIENT_C);
+                ((ambient - test_ambient).abs() > 10.0).then(|| {
+                    format!(
+                        "ambient temperature {ambient} C differs by more than 10 C from the cited PV limit test temperature +{test_ambient:.0} C"
+                    )
+                })
             }
         } else {
             let test_ambient = r.ambient_c.unwrap_or(UNSTATED_TEST_AMBIENT_C);
@@ -416,13 +421,6 @@ fn judge_item(
 
     let mut records = Vec::new();
     let mut add_record = |mut r: Record| {
-        if row.is_some_and(|row| row.kind == "pv_limit" && row.id.starts_with("igus_"))
-            && (ambient - 20.0).abs() > f64::EPSILON
-        {
-            r.assumptions.push(format!(
-                "Caveat: igus PV limit is stated at +20 C; declared ambient is {ambient} C"
-            ));
-        }
         if row.is_some_and(|row| row.kind == "wear_factor" && row.ambient_c.is_none()) {
             r.assumptions.push(format!(
                 "RTP test temperature assumed to be {UNSTATED_TEST_AMBIENT_C} C (repository assumption; source row does not state a temperature)"
@@ -1010,38 +1008,33 @@ mod tests {
     }
 
     #[test]
-    fn ambient_temperature_uses_material_specific_ranges_and_caveats() {
+    fn ambient_temperature_must_match_source_test_window() {
         let rows = materials().unwrap().row;
         let file = Path::new("wear.json");
         let mut igus = base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 50.0, 0.5);
         igus.as_object_mut().unwrap().remove("life_h");
         igus.as_object_mut().unwrap().remove("max_wear_mm");
-        igus["ambient_C"] = json!(-5.0);
-        let (verdict, _, records) = judge_item(&igus, &rows, file).unwrap();
+        igus["ambient_C"] = json!(20.0);
+        let (verdict, _, _) = judge_item(&igus, &rows, file).unwrap();
         assert_eq!(verdict, Judged::Pass);
-        assert!(
-            records[0]["assumptions"]
-                .to_string()
-                .contains("limit is stated at +20 C")
-        );
 
-        igus["ambient_C"] = json!(-41.0);
-        assert_eq!(
-            judge_item(&igus, &rows, file).unwrap().0,
-            Judged::Inconclusive
-        );
-        igus["ambient_C"] = json!(130.0);
-        assert_eq!(judge_item(&igus, &rows, file).unwrap().0, Judged::Pass);
-        igus["ambient_C"] = json!(130.0001);
-        assert_eq!(
-            judge_item(&igus, &rows, file).unwrap().0,
-            Judged::Inconclusive
+        igus["ambient_C"] = json!(60.0);
+        let (verdict, line, _) = judge_item(&igus, &rows, file).unwrap();
+        assert_eq!(verdict, Judged::Inconclusive);
+        assert!(line.contains("test temperature +20 C"), "{line}");
+
+        igus["ambient_C"] = json!(150.0);
+        let (verdict, line, _) = judge_item(&igus, &rows, file).unwrap();
+        assert_eq!(verdict, Judged::Inconclusive);
+        assert!(
+            line.contains("outside the cited igus range [-40, 130] C"),
+            "{line}"
         );
         igus["ambient_C"] = json!(-273.15);
         assert!(judge_item(&igus, &rows, file).is_err());
 
         let mut rtp = base("rtp_800_pom_1018_steel_pv175", "1018 C steel", 49.0, 0.25);
-        rtp["ambient_C"] = json!(33.0);
+        rtp["ambient_C"] = json!(28.0);
         let (verdict, _, records) = judge_item(&rtp, &rows, file).unwrap();
         assert_eq!(verdict, Judged::Pass);
         assert!(
@@ -1049,16 +1042,30 @@ mod tests {
                 .to_string()
                 .contains("RTP test temperature assumed to be 23 C")
         );
-        rtp["ambient_C"] = json!(33.0001);
-        assert_eq!(
-            judge_item(&rtp, &rows, file).unwrap().0,
-            Judged::Inconclusive
-        );
+        rtp["ambient_C"] = json!(38.0);
+        let (verdict, line, _) = judge_item(&rtp, &rows, file).unwrap();
+        assert_eq!(verdict, Judged::Inconclusive);
+        assert!(line.contains("test temperature 23 C"), "{line}");
         rtp["ambient_C"] = json!(-5.0);
         assert_eq!(
             judge_item(&rtp, &rows, file).unwrap().0,
             Judged::Inconclusive
         );
+    }
+
+    #[test]
+    fn pv_failure_precedes_missing_temperature_applicability() {
+        let rows = materials().unwrap().row;
+        let mut item = base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 60.0, 1.0);
+        item.as_object_mut().unwrap().remove("life_h");
+        item.as_object_mut().unwrap().remove("max_wear_mm");
+        item["ambient_C"] = json!(60.0);
+
+        let (verdict, line, records) = judge_item(&item, &rows, Path::new("wear.json")).unwrap();
+
+        assert_eq!(verdict, Judged::Fail, "{line}");
+        assert!(line.starts_with("FAIL wear "), "{line}");
+        assert_eq!(records[0]["verdict"], "FAIL");
     }
 
     #[test]
@@ -1189,15 +1196,11 @@ mod tests {
             Judged::Pass
         );
         let mut unsupported_temperature = igus;
-        unsupported_temperature["ambient_C"] = json!(21.0);
-        let (verdict, _, records) =
+        unsupported_temperature["ambient_C"] = json!(31.0);
+        let (verdict, line, _) =
             judge_item(&unsupported_temperature, &rows, Path::new("wear.json")).unwrap();
-        assert_eq!(verdict, Judged::Pass);
-        assert!(
-            records[0]["assumptions"]
-                .to_string()
-                .contains("limit is stated at +20 C")
-        );
+        assert_eq!(verdict, Judged::Inconclusive);
+        assert!(line.contains("test temperature +20 C"), "{line}");
     }
 
     #[test]

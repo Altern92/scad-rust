@@ -1110,8 +1110,8 @@ K per unit pressure, which is not interchangeable. The result is an ESTIMATED Ar
 load, projected area, speed, and life, not a measured part-life guarantee. FDM/printed materials without a matching
 cited row, unknown counterfaces, unsupported lubrication, and unsupported temperatures remain INCONCLUSIVE.
 A row's test temperature is used when checking ambient compatibility. The igus PV limit is stated at +20 °C;
-the cited igus operating range is −40 to +130 °C. An igus ambient outside that range is INCONCLUSIVE, and a
-different ambient adds a caveat to the record because the PV limit remains tied to +20 °C. RTP wear-factor
+its verdict is INCONCLUSIVE when ambient differs by more than 10 °C from +20 °C, or falls outside the additional
+cited igus operating range of −40 to +130 °C. RTP wear-factor
 rows do not state a test temperature, so this repository assumes 23 °C from ASTM D618 laboratory conditions;
 this is an assumption, not a temperature reported by RTP. For these rows, an ambient more than 10 °C from
 23 °C in either direction is INCONCLUSIVE. Absolute-zero and colder ambient values are accepted when above
