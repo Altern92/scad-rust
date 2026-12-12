@@ -106,6 +106,8 @@ jobs:
         env:
           SCAD_TEST_REQUIRE_TOOLS: "1"
         run: xvfb-run -a bash scad-modeler/tests/run_all.sh
+      - name: Report R7 cold and warm validation timings
+        run: xvfb-run -a sh scad-modeler/tests/r7_validate_cache.sh | tee -a "$GITHUB_STEP_SUMMARY"
       # planted defects + clean controls (bench/README.md) and reference projects (bench/reference/README.md)
       - name: Run seeded-defect benchmark
         run: xvfb-run -a bash bench/pipeline_bench.sh
