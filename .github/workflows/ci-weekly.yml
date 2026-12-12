@@ -45,7 +45,9 @@ jobs:
         working-directory: scad-modeler/rust
         run: |
           if [ ! -s "$RUNNER_TEMP/changes.diff" ]; then echo "no Rust changes"; exit 0; fi
-          cargo mutants --in-diff "$RUNNER_TEMP/changes.diff" --jobs 2
+          # --in-place: build.rs and include_str! read ../../../formulas, materials, profiles, outside this workspace,
+          # which a cargo-mutants copy of scad-modeler/rust lacks. In-place mode cannot run parallel jobs.
+          cargo mutants --in-place --in-diff "$RUNNER_TEMP/changes.diff"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
