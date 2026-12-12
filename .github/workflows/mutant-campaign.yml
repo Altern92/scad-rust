@@ -1,0 +1,49 @@
+name: Mutant campaign
+
+# H4 mutant passes (bench/H4_MUTANTS.md, AC-R6, R10, R38) split over 8 runners. Manual only; results are
+# artifacts that a reviewer copies into H4_MUTANTS.md. Each shard runs bench/h4_mutants.sh per checker.
+on:
+  workflow_dispatch:
+    inputs:
+      checkers:
+        description: "Checker file stems under scad-checks/src, space separated (e.g. printability metrology/icp)"
+        required: true
+
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      MANIFOLD_CSG_NO_SCCACHE: "1"
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+      CHECKERS: ${{ inputs.checkers }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scad-modeler/rust
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+      - name: Mutate
+        run: |
+          set -u
+          for c in $CHECKERS; do
+            case "$c" in *[!a-z0-9_/]*|/*|*..*) echo "::error::bad checker name $c"; exit 4;; esac
+            out="$RUNNER_TEMP/out/${c//\//_}"
+            rc=0  # default shell is bash -e; exit 2 (survivors) must not stop the other checkers
+            H4_OUT="$out" H4_SHARD="${{ matrix.shard }}/8" bash bench/h4_mutants.sh "$c" || rc=$?
+            echo "$c shard ${{ matrix.shard }}/8: cargo-mutants exit $rc (2 = survivors, see missed.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
