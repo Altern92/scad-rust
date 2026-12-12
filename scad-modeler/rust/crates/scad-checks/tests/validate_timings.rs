@@ -3,6 +3,22 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf, process::Command};
 
+fn gate_has_valid_timing(gate: &Value) -> bool {
+    ["wall_s", "render_s"].iter().all(|field| {
+        gate.get(field)
+            .and_then(Value::as_f64)
+            .is_some_and(|seconds| seconds.is_finite() && seconds >= 0.0)
+    })
+}
+
+#[test]
+fn per_gate_timing_requires_wall_and_render_seconds() {
+    assert!(gate_has_valid_timing(
+        &serde_json::json!({"wall_s": 1.0, "render_s": 0.25})
+    ));
+    assert!(!gate_has_valid_timing(&serde_json::json!({"wall_s": 1.0})));
+}
+
 fn openscad_available() -> bool {
     let exe = PathBuf::from(std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into()));
     let output = Command::new(exe).arg("--version").output();
@@ -88,9 +104,12 @@ fn gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts() {
         .collect();
     let gates = timings["gates"].as_object().expect("timings.gates object");
     for gate in announced {
+        let timing = gates
+            .get(gate)
+            .unwrap_or_else(|| panic!("announced gate {gate} has no timing"));
         assert!(
-            gates.contains_key(gate),
-            "announced gate {gate} has no timing"
+            gate_has_valid_timing(timing),
+            "gate {gate} lacks valid wall_s/render_s timing: {timing}"
         );
     }
     let sum: f64 = gates

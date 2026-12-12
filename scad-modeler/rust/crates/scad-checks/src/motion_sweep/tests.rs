@@ -194,6 +194,9 @@ fn bevel_undercut_uses_plus_cosine_in_cone_angle() {
     let warnings = bevel_undercut_warnings(["p", "w"], 8.0, 40.0, 60.0, 20.0);
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].starts_with("bevel gear 'p' (8T) has 8.1 virtual teeth"));
+    let twelve_tooth_warnings = bevel_undercut_warnings(["p", "w"], 12.0, 40.0, 60.0, 20.0);
+    assert_eq!(twelve_tooth_warnings.len(), 1);
+    assert!(twelve_tooth_warnings[0].starts_with("bevel gear 'p' (12T) has 12.3 virtual teeth"));
 }
 
 #[test]

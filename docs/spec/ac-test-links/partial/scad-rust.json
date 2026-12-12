@@ -7,10 +7,6 @@
   "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::validate_reuses_render_and_per_checker_verdict_caches",
   "scad-modeler/rust/crates/scad-check/src/cmd/validate.rs::missing_or_different_openscad_version_prevents_reuse"
  ],
- "AC-R8.1": [
-  "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts",
-  "scad-modeler/rust/crates/scad-check/tests/validate_timings_cli.rs::render_total_matches_an_independent_openscad_wrapper"
- ],
  "AC-R8.3": [
   "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts"
  ],
@@ -126,12 +122,6 @@
  ],
  "AC-R50.3": [
   "scad-modeler/rust/crates/scad-core/src/record.rs::repaired_geometry_turns_pass_into_inconclusive_only"
- ],
- "AC-R52.2": [
-  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes"
- ],
- "AC-R54.1": [
-  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::bevel_undercut_uses_plus_cosine_in_cone_angle"
  ],
  "AC-R54.2": [
   "scad-modeler/rust/crates/scad-checks/src/behavior.rs::derived_joint_overlap_must_be_nonnegative_number_and_justified_above_default"
