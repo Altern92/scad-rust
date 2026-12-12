@@ -779,6 +779,9 @@ mod tests {
                 sense: Sense::AtMost,
             });
             assert_eq!(r.to_value().unwrap()["verdict"], "INCONCLUSIVE");
+            // Only the kind rule catches this: a value under the limit with no interval at all.
+            r.measured.as_mut().unwrap().uncertainty = None;
+            assert_eq!(r.to_value().unwrap()["verdict"], "INCONCLUSIVE");
             r.verdict = Judged::Fail;
             r.derived_from.geometry = vec![geometry(None, false)];
             let value = r.to_value().unwrap();
