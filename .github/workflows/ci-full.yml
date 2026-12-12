@@ -113,6 +113,8 @@ jobs:
       - name: Run seeded-defect benchmark
         run: xvfb-run -a bash bench/pipeline_bench.sh
       - name: Run reference projects
+        env:
+          SCAD_TEST_REQUIRE_TOOLS: "1"
         run: xvfb-run -a bash bench/reference/run.sh
       - name: Run seeded fit repair benchmark
         run: xvfb-run -a sh bench/repair/run.sh
