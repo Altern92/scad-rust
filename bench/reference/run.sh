@@ -56,7 +56,8 @@ gate_param() {
 }
 
 # project/variant | file | literal text | replacement | non-PASS verdicts | values key=expected:tol
-# Expected values come from reference_values.py (independent of scad-check); see README.md.
+# Expected values are hand-derived (README.md) and re-computed independently of scad-check in
+# scad-check/tests/reference_bench.rs::reference_value_port_matches_hand_calculated_geometry.
 CASES='
 plate/ok||||-|bbox_z=4:0.005 holes=11:0 bore_af=11.986:0.002
 plate/corner_hole_breaks_edge|parts/plate.scad|x = [corner_inset, plate_l - corner_inset]|x = [corner_inset, 79]|topology=FAIL|holes=9:0
