@@ -1,28 +1,27 @@
 {
  "AC-R1.1": [
   "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_requirement_coverage_and_evidence_gate_prevent_false_pass",
-  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::two_variant_grid_coverage_passes_only_when_every_record_is_present"
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::two_variant_grid_coverage_passes_only_when_every_record_is_present",
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::passing_variant_is_not_pass_when_the_requirements_gate_blocks_it"
  ],
  "AC-R1.2": [
   "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::variant_gate_reports_missing_requirement_as_unverified",
   "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::gate_failure_precedes_a_different_missing_requirement",
-  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::two_variant_grid_coverage_passes_only_when_every_record_is_present"
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::two_variant_grid_coverage_passes_only_when_every_record_is_present",
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::passing_variant_is_not_pass_when_the_requirements_gate_blocks_it"
  ],
  "AC-R1.3": [
-  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_requirement_coverage_and_evidence_gate_prevent_false_pass",
-  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::variant_gate_blocks_declared_weak_evidence_and_preserves_fail_precedence"
- ],
- "AC-R18.1": [
-  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_requirement_coverage_and_evidence_gate_prevent_false_pass",
-  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::two_variant_grid_coverage_passes_only_when_every_record_is_present"
- ],
- "AC-R18.2": [
-  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_requirement_coverage_and_evidence_gate_prevent_false_pass",
-  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::variant_gate_blocks_declared_weak_evidence_and_preserves_fail_precedence"
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::variant_gate_blocks_declared_weak_evidence_and_preserves_fail_precedence",
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::passing_variant_is_not_pass_when_the_requirements_gate_blocks_it"
  ],
  "AC-R5.2": [
   "scad-modeler/rust/crates/scad-checks/src/metrology/conformance.rs::combined_uncertainty_and_decisions",
   "scad-modeler/rust/crates/scad-checks/src/metrology/conformance.rs::too_wide_tolerance_never_passes"
+ ],
+ "AC-R8.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts",
+  "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::per_gate_timing_requires_wall_and_render_seconds",
+  "scad-modeler/rust/crates/scad-check/tests/validate_timings_cli.rs::render_total_matches_an_independent_openscad_wrapper"
  ],
  "AC-R8.2": [
   "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts"
@@ -98,6 +97,15 @@
  ],
  "AC-R17.3": [
   "scad-modeler/rust/crates/scad-checks/src/requirements.rs::method_inspection_requires_inspection_evidence_and_tbr_never_passes"
+ ],
+ "AC-R18.1": [
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_requirement_coverage_and_evidence_gate_prevent_false_pass",
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::two_variant_grid_coverage_passes_only_when_every_record_is_present",
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::passing_variant_is_not_pass_when_the_requirements_gate_blocks_it"
+ ],
+ "AC-R18.2": [
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::variant_gate_blocks_declared_weak_evidence_and_preserves_fail_precedence",
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::passing_variant_is_not_pass_when_the_requirements_gate_blocks_it"
  ],
  "AC-R19.1": [
   "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_seed_repeats_variant_list_and_verdicts_and_changes_with_seed",
@@ -225,12 +233,19 @@
  "AC-R52.1": [
   "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::approval_is_voided_by_a_changed_spec_geometry_or_checker"
  ],
+ "AC-R52.2": [
+  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes"
+ ],
  "AC-R53.1": [
   "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes"
  ],
  "AC-R53.2": [
   "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes",
   "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::coverage_matrix_exits_by_the_worst_requirement"
+ ],
+ "AC-R54.1": [
+  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::bevel_undercut_uses_plus_cosine_in_cone_angle",
+  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::scalar_helpers_preserve_exact_arithmetic_and_float_spelling"
  ],
  "AC-R56.2": [
   "scad-modeler/rust/crates/scad-check/tests/mcp_stdio.rs::injected_arguments_are_invalid_and_spawn_nothing",
@@ -439,17 +454,5 @@
  ],
  "AC-R97.2": [
   "scad-modeler/rust/crates/scad-checks/src/service_access.rs::removed_part_without_its_own_path_is_inconclusive"
- ],
- "AC-R8.1": [
-  "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts",
-  "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::per_gate_timing_requires_wall_and_render_seconds",
-  "scad-modeler/rust/crates/scad-check/tests/validate_timings_cli.rs::render_total_matches_an_independent_openscad_wrapper"
- ],
- "AC-R52.2": [
-  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes"
- ],
- "AC-R54.1": [
-  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::bevel_undercut_uses_plus_cosine_in_cone_angle",
-  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::scalar_helpers_preserve_exact_arithmetic_and_float_spelling"
  ]
 }
