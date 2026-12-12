@@ -53,9 +53,6 @@
   "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::fail_takes_precedence_over_missing_or_inconclusive_data",
   "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::cheap_inconclusive_still_runs_the_expensive_checks_and_is_never_pass"
  ],
- "AC-R20.3": [
-  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::feature_selector_for_unknown_id_is_a_usage_error"
- ],
  "AC-R27.1": [
   "scad-modeler/rust/crates/scad-check/tests/cli_surface.rs::cli_surface_matches_semver_snapshot",
   "scad-modeler/rust/crates/scad-check/tests/usage_exit_codes.rs::clap_usage_exit_codes_match_contract",
