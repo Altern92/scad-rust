@@ -879,3 +879,70 @@ fn references_document_the_cost_classes_and_no_cascade() {
         "a reference must document the cascade and --no-cascade"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// R1/R18: a variant that validates PASS is still not PASS when the requirements gate blocks it.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn passing_variant_is_not_pass_when_the_requirements_gate_blocks_it() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    let baseline = fixture.variants(json!({"peg_shift": [0]}), &[]);
+    let base = baseline.variant("peg_shift", &json!(0));
+    assert_eq!(
+        base["bucket"],
+        "PASS",
+        "precondition\n{}",
+        baseline.context()
+    );
+    assert!(
+        base.get("coverage").is_none(),
+        "no requirements file, no coverage"
+    );
+
+    // Covered by a real fits record, but the evidence minimum is above what it provides.
+    fs::write(
+        fixture.project.join("scad_tests.json"),
+        json!({"schema":1,"requirements":[
+            {"id":"REQ-FIT","require":"the peg fits the hole","select":{"check":"fits"},"min_evidence":"PROVEN"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let strict = fixture.variants(json!({"peg_shift": [0]}), &[]);
+    let variant = strict.variant("peg_shift", &json!(0));
+    assert_eq!(
+        variant["coverage"][0]["verdict"],
+        "PASS",
+        "{}",
+        strict.context()
+    );
+    assert_ne!(variant["bucket"], "PASS", "{}", strict.context());
+
+    // A requirement no record of this variant matches stays UNVERIFIED and blocks PASS.
+    fs::write(
+        fixture.project.join("scad_tests.json"),
+        json!({"schema":1,"requirements":[
+            {"id":"REQ-FEA","require":"stress is checked","select":{"check":"fea"}}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let missing = fixture.variants(json!({"peg_shift": [0]}), &[]);
+    let variant = missing.variant("peg_shift", &json!(0));
+    assert_eq!(
+        variant["coverage"][0]["verdict"],
+        "UNVERIFIED",
+        "{}",
+        missing.context()
+    );
+    assert!(
+        variant["coverage"][0]["records"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_ne!(variant["bucket"], "PASS", "{}", missing.context());
+}

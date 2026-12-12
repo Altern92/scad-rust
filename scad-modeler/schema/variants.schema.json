@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scad-rust.local/variants.schema.json",
+  "title": "scad-check variants report",
+  "type": "object",
+  "required": ["sampler", "summary", "variants"],
+  "properties": {
+    "sampler": {"enum": ["grid", "lhs"]},
+    "seed": {"type": ["integer", "null"]},
+    "budget": {"type": ["integer", "null"]},
+    "summary": {"type": "object"},
+    "rejections_by_check": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+    "variants": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "overrides", "bucket", "reason", "records"],
+        "properties": {
+          "id": {"type": "string"},
+          "overrides": {"type": "object"},
+          "bucket": {"enum": ["PASS", "REJECTED", "PROVISIONAL"]},
+          "reason": {},
+          "records": {"type": "array"},
+          "coverage": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "verdict", "records"],
+              "properties": {
+                "id": {"type": "string", "minLength": 1},
+                "verdict": {"enum": ["PASS", "FAIL", "INCONCLUSIVE", "UNVERIFIED"]},
+                "records": {"type": "array", "items": {"type": "string"}}
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}
