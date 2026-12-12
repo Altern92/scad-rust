@@ -155,6 +155,17 @@ fn assert_same_report(context: &str, left: &[String], right: &[String], tol: f64
     }
 }
 
+#[test]
+fn metamorphic_relation_rejects_a_mutated_expected_value() {
+    let expected = vec!["clearance 0.200 mm".to_owned()];
+    let mut mutant = expected.clone();
+    mutant[0] = "clearance 0.250 mm".to_owned();
+    let result = std::panic::catch_unwind(|| {
+        assert_same_report("mutant relation", &expected, &mutant, 1.0e-9)
+    });
+    assert!(result.is_err(), "a broken metamorphic relation must fail");
+}
+
 struct Case {
     names: &'static [&'static str],
     dir: &'static str,

@@ -232,6 +232,93 @@ fn cli_keeps_invalid_define_and_project_spec_errors_as_usage() {
     assert_eq!(output.status.code(), Some(4));
 }
 
+#[test]
+fn rust_drives_clock_skew_and_corrupt_cache_attack_fixtures() {
+    let openscad = std::env::var_os("OPENSCAD").or_else(|| {
+        std::env::var_os("PATH").and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("openscad"))
+                .find(|path| path.is_file())
+                .map(Into::into)
+        })
+    });
+    let Some(openscad) = openscad else {
+        assert_ne!(std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(), Ok("1"));
+        return;
+    };
+    let version = Command::new(&openscad).arg("--version").output().unwrap();
+    let banner = String::from_utf8_lossy(&version.stdout).to_string()
+        + &String::from_utf8_lossy(&version.stderr);
+    if !banner.contains("OpenSCAD") {
+        assert_ne!(std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(), Ok("1"));
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures");
+    for fixture in ["cache_attack_clock_skew", "cache_attack_corrupt_entry"] {
+        let output = Command::new("bash")
+            .arg(root.join(fixture).join("run_test.sh"))
+            .current_dir(&root)
+            .env("SCAD_CHECK_BIN", env!("CARGO_BIN_EXE_scad-check"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{fixture} failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains(fixture));
+    }
+}
+
+#[test]
+fn grid_with_no_passing_variant_exits_three() {
+    let openscad = std::env::var_os("OPENSCAD").is_some()
+        || std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| dir.join("openscad").is_file())
+        });
+    if !openscad {
+        assert_ne!(std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(), Ok("1"));
+        return;
+    }
+    let fixture = Fixture::new();
+    let grid = fixture.0.join("grid.json");
+    fs::write(
+        &grid,
+        json!({"params":{"x":[-1.0,-2.0]},"max_variants":2}).to_string(),
+    )
+    .unwrap();
+    let report_path = fixture.0.join("grid-report.json");
+    let output = fixture
+        .command()
+        .args([
+            "variants",
+            "--project",
+            fixture.0.to_str().unwrap(),
+            "--grid",
+            grid.to_str().unwrap(),
+            "--out",
+            report_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let report: Value = serde_json::from_slice(&fs::read(report_path).unwrap()).unwrap();
+    assert_eq!(report["summary"]["pass"], 0);
+    assert!(
+        report["variants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|variant| variant["bucket"] != "PASS")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn cli_lists_solver_crash_as_provisional_with_reason_not_pass() {

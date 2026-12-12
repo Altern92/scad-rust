@@ -400,5 +400,39 @@
  ],
  "AC-R97.2": [
   "scad-modeler/rust/crates/scad-checks/src/service_access.rs::removed_part_without_its_own_path_is_inconclusive"
+ ],
+ "AC-R26.3": [
+  "scad-modeler/rust/crates/scad-checks/src/audit.rs::report_keeps_findings_unverified_and_exposes_audit_json"
+ ],
+ "AC-R28.2": [
+  "scad-modeler/rust/crates/scad-checks/src/voxel_audit.rs::value_within_sampling_resolution_of_limit_is_inconclusive"
+ ],
+ "AC-R31.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::tracked_repository_contains_no_python_files"
+ ],
+ "AC-R35.3": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::no_raw_float_reads_outside_the_validated_number_module",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::raw_float_reader_scanner_detects_a_mutant"
+ ],
+ "AC-R37.2": [
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::rust_drives_clock_skew_and_corrupt_cache_attack_fixtures"
+ ],
+ "AC-R39.4": [
+  "scad-modeler/rust/crates/scad-checks/tests/metamorphic.rs::metamorphic_relation_rejects_a_mutated_expected_value"
+ ],
+ "AC-R70.2": [
+  "scad-modeler/rust/crates/scad-checks/src/feature_discovery.rs::discover_features_lists_thread_and_gear_candidates"
+ ],
+ "AC-R76.3": [
+  "scad-modeler/rust/crates/scad-core/src/components.rs::motor_lookup_returns_a_sourced_row_with_reliability"
+ ],
+ "AC-R80.3": [
+  "scad-modeler/rust/crates/scad-checks/src/fea.rs::fea_verification_and_convergence_are_reported_as_separate_fields"
+ ],
+ "AC-R84.2": [
+  "scad-modeler/rust/crates/scad-checks/src/audit.rs::fmea_reports_unexecuted_check_and_keeps_fail_over_missing_data"
+ ],
+ "AC-R96.2": [
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::grid_with_no_passing_variant_exits_three"
  ]
 }
