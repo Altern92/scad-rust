@@ -1,7 +1,9 @@
 //! Point-cloud ingest for PLY, XYZ and E57 inputs.
 
 use e57::{CartesianCoordinate, E57Reader, Point as E57Point};
-use ply_rs_bw::ply::{DefaultElement, Encoding, Property, PropertyType};
+use ply_rs_bw::ply::{
+    DefaultElement, Encoding, Property, PropertyAccess, PropertyAccessResult, PropertyType,
+};
 use std::fmt;
 use std::io::Cursor;
 use std::path::Path;
@@ -15,6 +17,7 @@ pub struct PointCloud {
     pub rejected_non_finite: u64,
     /// E57 records without a usable Cartesian location; always zero for PLY/XYZ.
     pub invalid_e57_points: u64,
+    pub warnings: Vec<&'static str>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -30,6 +33,48 @@ impl std::error::Error for ScanError {}
 
 fn error(message: impl Into<String>) -> ScanError {
     ScanError(message.into())
+}
+
+#[derive(Default)]
+struct Vertex {
+    values: [f64; 6],
+    present: u8,
+    invalid_type: u8,
+}
+
+impl PropertyAccess for Vertex {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn set_property(&mut self, name: &str, property: Property) -> PropertyAccessResult {
+        let Some(index) = vertex_property_index(name) else {
+            return PropertyAccessResult::Ignored;
+        };
+        let value = match property {
+            Property::Float(value) => f64::from(value),
+            Property::Double(value) => value,
+            _ => {
+                self.invalid_type |= 1 << index;
+                return PropertyAccessResult::Set;
+            }
+        };
+        self.values[index] = value;
+        self.present |= 1 << index;
+        PropertyAccessResult::Set
+    }
+}
+
+fn vertex_property_index(name: &str) -> Option<usize> {
+    match name {
+        "x" => Some(0),
+        "y" => Some(1),
+        "z" => Some(2),
+        "nx" => Some(3),
+        "ny" => Some(4),
+        "nz" => Some(5),
+        _ => None,
+    }
 }
 
 /// Load a point cloud based on its file extension. E57 poses and spherical-to-Cartesian
@@ -74,12 +119,20 @@ fn load_ply(path: &Path) -> Result<PointCloud, ScanError> {
             "invalid PLY header, payload or declared element count: {e}"
         ))
     })?;
-    let payload = parser.read_payload(&mut reader, &header).map_err(|e| {
-        error(format!(
-            "invalid PLY header, payload or declared element count: {e}"
-        ))
-    })?;
     validate_ascii_rows(&bytes[payload_start..], &header)?;
+    let vertex_parser = ply_rs_bw::parser::Parser::<Vertex>::new();
+    let mut vertices = Vec::new();
+    for element in header.elements.values() {
+        if element.name == "vertex" {
+            vertices = vertex_parser
+                .read_payload_for_element(&mut reader, element, &header)
+                .map_err(|e| error(format!("invalid PLY vertex payload: {e}")))?;
+        } else {
+            parser
+                .read_payload_for_element(&mut reader, element, &header)
+                .map_err(|e| error(format!("invalid PLY element payload: {e}")))?;
+        }
+    }
     let consumed = usize::try_from(reader.get_ref().position())
         .map_err(|_| error("PLY payload offset exceeds addressable size"))?;
     let trailing = &bytes[consumed..];
@@ -89,18 +142,12 @@ fn load_ply(path: &Path) -> Result<PointCloud, ScanError> {
             "PLY has trailing data after declared vertex or other elements",
         ));
     }
-    let ply = ply_rs_bw::ply::Ply { header, payload };
-    let vertex_def = ply
-        .header
+    let vertex_def = header
         .elements
         .get("vertex")
         .ok_or_else(|| error("PLY header has no vertex element"))?;
     let declared_count =
         u64::try_from(vertex_def.count).map_err(|_| error("PLY vertex count exceeds u64"))?;
-    let vertices = ply
-        .payload
-        .get("vertex")
-        .ok_or_else(|| error("PLY payload has no vertex element"))?;
     check_vertex_count(vertex_def.count, vertices.len())?;
     let has_normals = ["nx", "ny", "nz"]
         .iter()
@@ -110,7 +157,7 @@ fn load_ply(path: &Path) -> Result<PointCloud, ScanError> {
         return Err(error("PLY normals must include nx, ny and nz"));
     }
     let mut points = Vec::with_capacity(vertices.len());
-    let mut normals = has_normals
+    let mut candidate_normals = has_normals
         .eq(&3)
         .then(|| Vec::with_capacity(vertices.len()));
     let mut rejected_non_finite = 0;
@@ -120,31 +167,25 @@ fn load_ply(path: &Path) -> Result<PointCloud, ScanError> {
             continue;
         }
         let point = [
-            property_float(vertex, "x")?,
-            property_float(vertex, "y")?,
-            property_float(vertex, "z")?,
+            property_float(vertex, 0, "x")?,
+            property_float(vertex, 1, "y")?,
+            property_float(vertex, 2, "z")?,
         ];
         if !point.iter().all(|v| v.is_finite()) {
             rejected_non_finite += 1;
             continue;
         }
-        if let Some(normals) = &mut normals {
+        if let Some(normals) = &mut candidate_normals {
             let normal = [
-                property_float(vertex, "nx")?,
-                property_float(vertex, "ny")?,
-                property_float(vertex, "nz")?,
+                property_float(vertex, 3, "nx")?,
+                property_float(vertex, 4, "ny")?,
+                property_float(vertex, 5, "nz")?,
             ];
-            if !normal.iter().all(|v| v.is_finite()) {
-                return Err(error(format!(
-                    "PLY vertex {} has non-finite normal",
-                    index + 1
-                )));
-            }
             normals.push(normal);
         }
         points.push(point);
     }
-    if normals
+    if candidate_normals
         .as_ref()
         .is_some_and(|values| values.len() != points.len())
     {
@@ -152,6 +193,11 @@ fn load_ply(path: &Path) -> Result<PointCloud, ScanError> {
             "PLY normals could not be aligned with finite vertices",
         ));
     }
+    let normals = candidate_normals.filter(|values| values.iter().all(is_unit_normal));
+    let warnings = (has_normals == 3 && normals.is_none())
+        .then_some("extra columns, not normals")
+        .into_iter()
+        .collect();
     Ok(PointCloud {
         points,
         normals,
@@ -159,6 +205,7 @@ fn load_ply(path: &Path) -> Result<PointCloud, ScanError> {
         declared_count: Some(declared_count),
         rejected_non_finite,
         invalid_e57_points: 0,
+        warnings,
     })
 }
 
@@ -371,15 +418,22 @@ fn validate_ascii_rows(payload: &[u8], header: &ply_rs_bw::ply::Header) -> Resul
     Ok(())
 }
 
-fn property_float(element: &DefaultElement, name: &str) -> Result<f64, ScanError> {
-    match element.get(name) {
-        Some(Property::Float(value)) => Ok(f64::from(*value)),
-        Some(Property::Double(value)) => Ok(*value),
-        Some(_) => Err(error(format!(
+fn property_float(vertex: &Vertex, index: usize, name: &str) -> Result<f64, ScanError> {
+    let bit = 1 << index;
+    if vertex.invalid_type & bit != 0 {
+        return Err(error(format!(
             "PLY property {name} must be float or double"
-        ))),
-        None => Err(error(format!("PLY vertex is missing {name}"))),
+        )));
     }
+    if vertex.present & bit == 0 {
+        return Err(error(format!("PLY vertex is missing {name}")));
+    }
+    Ok(vertex.values[index])
+}
+
+fn is_unit_normal(normal: &[f64; 3]) -> bool {
+    let length = normal.iter().map(|value| value * value).sum::<f64>().sqrt();
+    length.is_finite() && (0.9..=1.1).contains(&length)
 }
 
 fn check_vertex_count(declared: usize, read: usize) -> Result<(), ScanError> {
@@ -402,6 +456,12 @@ fn load_xyz(path: &Path) -> Result<PointCloud, ScanError> {
         let line = raw_line.split('#').next().unwrap_or_default().trim();
         if line.is_empty() {
             continue;
+        }
+        if line.contains(',') && line.chars().any(char::is_whitespace) {
+            return Err(error(format!(
+                "XYZ line {} mixes comma and whitespace separators",
+                line_index + 1
+            )));
         }
         let columns: Vec<&str> = line
             .split(|c: char| c.is_whitespace() || c == ',')
@@ -448,13 +508,20 @@ fn load_xyz(path: &Path) -> Result<PointCloud, ScanError> {
         }
         points.push(point);
     }
+    let normals = has_normals.unwrap_or(false).then_some(normals);
+    let normals = normals.filter(|values| values.iter().all(is_unit_normal));
+    let warnings = (has_normals.unwrap_or(false) && normals.is_none())
+        .then_some("extra columns, not normals")
+        .into_iter()
+        .collect();
     Ok(PointCloud {
         points,
-        normals: has_normals.unwrap_or(false).then_some(normals),
+        normals,
         source_format: "XYZ",
         declared_count: None,
         rejected_non_finite,
         invalid_e57_points: 0,
+        warnings,
     })
 }
 
@@ -505,6 +572,7 @@ fn load_e57(path: &Path) -> Result<PointCloud, ScanError> {
         declared_count: Some(declared_count),
         rejected_non_finite,
         invalid_e57_points,
+        warnings: Vec::new(),
     })
 }
 

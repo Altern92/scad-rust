@@ -56,13 +56,14 @@ impl ScanInfo {
                     "invalid_e57_points": cloud.invalid_e57_points,
                     "bounding_box_mm": {"min": min, "max": max},
                     "normals_present": cloud.normals.is_some(),
+                    "warnings": &cloud.warnings,
                     "units_mm_per_unit": unit_scale,
                 });
                 let stdout = if self.json {
                     format!("{data:#}\n")
                 } else {
                     format!(
-                        "format: {}\ndeclared count: {}\nloaded count: {}\nrejected non-finite: {}\ninvalid (E57): {}\nbounding box (mm): min {:?}, max {:?}\nnormals present: {}\nunits mm per unit: {}\n",
+                        "format: {}\ndeclared count: {}\nloaded count: {}\nrejected non-finite: {}\ninvalid (E57): {}\nbounding box (mm): min {:?}, max {:?}\nnormals present: {}\n{}units mm per unit: {}\n",
                         cloud.source_format,
                         cloud
                             .declared_count
@@ -73,6 +74,7 @@ impl ScanInfo {
                         min,
                         max,
                         if cloud.normals.is_some() { "yes" } else { "no" },
+                        cloud.warnings.iter().map(|warning| format!("warning: {warning}\n")).collect::<String>(),
                         unit_scale,
                     )
                 };

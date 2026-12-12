@@ -553,6 +553,7 @@ mod tests {
             declared_count: None,
             rejected_non_finite: 0,
             invalid_e57_points: 0,
+            warnings: Vec::new(),
         }
     }
     fn box_surface() -> Vec<Point> {
