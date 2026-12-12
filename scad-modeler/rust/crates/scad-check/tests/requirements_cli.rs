@@ -1097,6 +1097,10 @@ fn release_gate_completes_only_when_every_step_passes() {
     assert!(stdout(&complete).contains("APPROVAL_QUOTE taip, tinka"));
     assert_eq!(stdout(&complete).matches("APPROVAL_QUOTE").count(), 1);
     assert!(stdout(&complete).contains("APPROVAL_DATE "));
+    let lock: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.dir.join("requirements.lock")).unwrap()).unwrap();
+    assert_eq!(lock["quote"], "taip, tinka");
+    assert_ne!(lock["quote"], "not the approved quote");
     // Schema 2 TBR blocks the gate, even with current approval.
     let baseline_spec = fs::read_to_string(&spec).unwrap();
     fs::write(
