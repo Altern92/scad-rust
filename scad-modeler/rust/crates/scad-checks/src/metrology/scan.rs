@@ -457,7 +457,12 @@ fn load_xyz(path: &Path) -> Result<PointCloud, ScanError> {
         if line.is_empty() {
             continue;
         }
-        if line.contains(',') && line.chars().any(char::is_whitespace) {
+        // `1, 2, 3` is plain CSV; `1,5 2,5 3,5` (decimal commas) has whitespace inside a comma field.
+        if line.contains(',')
+            && line
+                .split(',')
+                .any(|field| field.trim().contains(char::is_whitespace))
+        {
             return Err(error(format!(
                 "XYZ line {} mixes comma and whitespace separators",
                 line_index + 1

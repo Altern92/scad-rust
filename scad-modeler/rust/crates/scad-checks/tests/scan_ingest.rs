@@ -278,6 +278,15 @@ fn xyz_rejects_mixed_decimal_commas_and_whitespace_with_line_number() {
 }
 
 #[test]
+fn xyz_accepts_comma_separated_columns_with_spaces() {
+    let scratch = Scratch::new();
+    let path = scratch.file("csv_spaces.xyz");
+    fs::write(&path, "1, 2, 3\n4,\t5, 6\n").unwrap();
+    let cloud = scan::load(&path).unwrap();
+    assert_eq!(cloud.points, vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]);
+}
+
+#[test]
 fn xyz_drops_six_columns_when_any_normal_is_not_unit_length() {
     let scratch = Scratch::new();
     let path = scratch.file("rgb.xyz");
