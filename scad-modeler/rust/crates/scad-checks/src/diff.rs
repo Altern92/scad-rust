@@ -543,7 +543,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("compare: {e}"));
         let mass = |side: f64, height: f64| 1000.0 * side * side * height * 1e-9;
         let close = |got: &Value, want: f64| {
-            let got = got.as_f64().unwrap_or(f64::NAN);
+            let got = scad_core::num::produced(&got).unwrap_or(f64::NAN);
             assert!(
                 (got - want).abs() <= 1e-9 * want.abs().max(1e-12),
                 "{got} vs {want}"
@@ -557,7 +557,7 @@ mod tests {
         close(&inertia[1], ixx(8.0) - ixx(4.0));
         close(&inertia[2], izz(8.0) - izz(4.0));
         for i in 3..6 {
-            assert!(inertia[i].as_f64().unwrap_or(1.0).abs() < 1e-15);
+            assert!(scad_core::num::produced(&inertia[i]).unwrap_or(1.0).abs() < 1e-15);
         }
         assert!(lines.iter().any(|l| l.contains("mass change")));
         assert!(lines.iter().any(|l| l.contains("inertia change")));

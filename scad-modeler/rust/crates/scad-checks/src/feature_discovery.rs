@@ -295,10 +295,16 @@ mod tests {
             "no bearing seat candidate: {features:#?}"
         );
         for f in features {
-            let c = f["confidence"].as_f64().expect("confidence");
+            let c = scad_core::num::produced(&f["confidence"]).expect("confidence");
             assert!(c > 0.0 && c <= 1.0, "{f:#}");
-            assert!(f["depth_mm"].as_f64().is_some_and(|d| d > 0.0), "{f:#}");
-            assert!(f["diameter_mm"].as_f64().is_some() || f["size_x_mm"].as_f64().is_some());
+            assert!(
+                scad_core::num::produced(&f["depth_mm"]).is_some_and(|d| d > 0.0),
+                "{f:#}"
+            );
+            assert!(
+                scad_core::num::produced(&f["diameter_mm"]).is_some()
+                    || scad_core::num::produced(&f["size_x_mm"]).is_some()
+            );
             for key in ["verdict", "judged", "pass", "status"] {
                 assert!(f.get(key).is_none(), "{key} in {f:#}");
             }
