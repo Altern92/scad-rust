@@ -45,7 +45,7 @@ uses, so a solid is expected.
 
 ## mesh_facts.rs
 
-A standalone Rust stdlib reader (`rustc -O mesh_facts.rs -o mesh_facts && ./mesh_facts FILE.stl [--weld EPS]`) that shares no code with
+A standalone Rust stdlib reader (`rustc -O --edition 2024 mesh_facts.rs -o mesh_facts && ./mesh_facts FILE.stl [--weld EPS]`) that shares no code with
 `scad-check`. It welds vertices (exactly, or on an EPS grid), then counts edges used once (boundary),
 more than twice (non-manifold), twice in the same direction (misoriented), and zero-area faces. Every
 Thingi10K case's `why` column holds both the dataset label and this output.

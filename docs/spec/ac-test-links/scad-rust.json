@@ -26,13 +26,6 @@
   "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::deviation_sample_limit_is_reported_as_sampled_evidence",
   "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::zero_deviation_sample_limit_is_a_usage_error"
  ],
- "AC-R25.1": [
-  "scad-modeler/rust/crates/scad-check/tests/x4_ct_end_to_end.rs::nist_ammt_x4_surface_registers_and_compares_to_cad"
- ],
- "AC-R25.2": [
-  "scad-modeler/rust/crates/scad-check/tests/x4_ct_end_to_end.rs::missing_x4_data_is_an_error_when_tools_are_required",
-  "scad-modeler/rust/crates/scad-check/tests/x4_ct_end_to_end.rs::nist_ammt_x4_surface_registers_and_compares_to_cad"
- ],
  "AC-R8.1": [
   "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts",
   "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::per_gate_timing_requires_wall_and_render_seconds",
@@ -160,6 +153,13 @@
  "AC-R24.3": [
   "scad-modeler/rust/crates/scad-checks/src/metrology/flatness.rs::tetrahedron_minimum_is_between_opposite_edges"
  ],
+ "AC-R25.1": [
+  "scad-modeler/rust/crates/scad-check/tests/x4_ct_end_to_end.rs::nist_ammt_x4_surface_registers_and_compares_to_cad"
+ ],
+ "AC-R25.2": [
+  "scad-modeler/rust/crates/scad-check/tests/x4_ct_end_to_end.rs::missing_x4_data_is_an_error_when_tools_are_required",
+  "scad-modeler/rust/crates/scad-check/tests/x4_ct_end_to_end.rs::nist_ammt_x4_surface_registers_and_compares_to_cad"
+ ],
  "AC-R26.1": [
   "scad-modeler/rust/crates/scad-checks/src/requirements.rs::matrix_ranks_fail_over_inconclusive_over_unverified_and_passes_only_with_a_pass_record",
   "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes",
@@ -177,6 +177,12 @@
   "scad-modeler/rust/crates/scad-check/tests/cli_surface.rs::cli_surface_matches_semver_snapshot",
   "scad-modeler/rust/crates/scad-check/tests/cli_surface.rs::snapshot_comparison_identifies_breaking_and_additive_changes"
  ],
+ "AC-R31.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::tracked_repository_contains_no_python_files",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::ascii_open_triangle_reports_the_independent_facts",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::binary_open_triangle_reports_the_same_facts",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::bad_weld_key_changes_topology"
+ ],
  "AC-R33.1": [
   "scad-modeler/rust/crates/scad-checks/tests/metamorphic.rs::rigid_motion_of_the_whole_assembly_keeps_collisions_and_pair_distances",
   "scad-modeler/rust/crates/scad-checks/src/collisions.rs::static_check_reports_contained_cube_as_eight_cubic_mm_overlap",
@@ -186,24 +192,11 @@
   "scad-modeler/rust/crates/scad-check/tests/measurement_parity_cli.rs::committed_seat_obstruction_stl_fails_and_clean_seat_passes",
   "scad-modeler/rust/crates/scad-check/tests/measurement_parity_cli.rs::committed_rotated_slab_stl_fails_attachment_feature_check"
  ],
- "AC-R31.1": [
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::tracked_repository_contains_no_python_files",
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::ascii_open_triangle_reports_the_independent_facts",
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::binary_open_triangle_reports_the_same_facts",
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::bad_weld_key_changes_topology"
- ],
  "AC-R34.1": [
   "scad-modeler/rust/crates/scad-check/tests/process_contracts.rs::ab_compare_covers_equal_different_unrunnable_and_bad_arguments"
  ],
  "AC-R34.2": [
   "scad-modeler/rust/crates/scad-check/tests/process_contracts.rs::ab_compare_covers_equal_different_unrunnable_and_bad_arguments"
- ],
- "AC-R40.2": [
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::licence_audit_lists_manifest_native_dependencies_and_external_programs",
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::licence_audit_rejects_an_extra_unlicensed_name"
- ],
- "AC-R95.2": [
-  "scad-modeler/rust/crates/scad-check/tests/compare_cli.rs::compare_cli_reads_real_calculix_dat_only_with_declared_units"
  ],
  "AC-R36.1": [
   "scad-modeler/rust/crates/scad-checks/tests/prop_inputs.rs::limits_lock_entries",
@@ -472,6 +465,9 @@
  "AC-R95.1": [
   "scad-modeler/rust/crates/scad-checks/src/compare.rs::uncertainty_interval_branches_and_signed_error_are_recorded",
   "scad-modeler/rust/crates/scad-check/tests/compare_cli.rs::compare_cli_emits_a_validation_record_and_keeps_usage_errors_at_four"
+ ],
+ "AC-R95.2": [
+  "scad-modeler/rust/crates/scad-check/tests/compare_cli.rs::compare_cli_reads_real_calculix_dat_only_with_declared_units"
  ],
  "AC-R96.1": [
   "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::fail_takes_precedence_over_missing_or_inconclusive_data",

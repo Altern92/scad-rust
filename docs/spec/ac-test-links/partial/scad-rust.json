@@ -1,4 +1,13 @@
 {
+ "AC-R4.1": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
+ ],
+ "AC-R4.2": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
+ ],
+ "AC-R4.3": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
+ ],
  "AC-R5.1": [
   "scad-modeler/rust/crates/scad-checks/src/metrology/icp.rs::recovers_skew_five_degree_two_mm_pose_with_seeded_noise_and_rejects_outliers",
   "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::roadmap_deviation_acceptance_with_transform_and_point_ply"
@@ -49,6 +58,12 @@
   "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::fail_takes_precedence_over_missing_or_inconclusive_data",
   "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::cheap_inconclusive_still_runs_the_expensive_checks_and_is_never_pass"
  ],
+ "AC-R23.1": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
+ ],
+ "AC-R23.2": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
+ ],
  "AC-R27.1": [
   "scad-modeler/rust/crates/scad-check/tests/cli_surface.rs::cli_surface_matches_semver_snapshot",
   "scad-modeler/rust/crates/scad-check/tests/usage_exit_codes.rs::clap_usage_exit_codes_match_contract",
@@ -64,6 +79,9 @@
  "AC-R29.2": [
   "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_without_requirement_source_is_inconclusive",
   "scad-modeler/rust/crates/scad-checks/src/wear.rs::fdm_unknown_counterface_and_out_of_window_are_inconclusive"
+ ],
+ "AC-R29.3": [
+  "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_records_sharing_materials_json_are_not_independent"
  ],
  "AC-R30.2": [
   "scad-modeler/rust/crates/scad-core/src/record.rs::records_sharing_any_source_are_not_independent",
@@ -92,8 +110,24 @@
   "scad-modeler/rust/crates/scad-checks/src/validate.rs::library_cache_tracks_closure_and_reachable_dynamic_module_use",
   "scad-modeler/rust/crates/scad-check/src/cmd/validate.rs::missing_or_different_openscad_version_prevents_reuse"
  ],
+ "AC-R40.2": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::licence_audit_lists_manifest_native_dependencies_and_external_programs",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::licence_audit_rejects_an_extra_unlicensed_name"
+ ],
+ "AC-R41.1": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
+ ],
+ "AC-R41.2": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
+ ],
  "AC-R44.1": [
   "scad-modeler/rust/crates/scad-checks/src/model.rs::one_model_build_is_shared_without_checker_rebuilds"
+ ],
+ "AC-R45.1": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
+ ],
+ "AC-R45.2": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
  ],
  "AC-R46.1": [
   "scad-modeler/rust/crates/scad-core/src/units.rs::same_type_arithmetic_and_radians"
@@ -205,35 +239,5 @@
  "AC-R93.1": [
   "scad-modeler/rust/crates/scad-check/src/cmd/view.rs::view_writes_one_html_with_record_and_mesh_and_returns_zero",
   "scad-modeler/rust/crates/scad-check/tests/view_cli.rs::view_cli_exit_codes_cover_written_stale_traversal_and_usage"
- ],
- "AC-R29.3": [
-  "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_records_sharing_materials_json_are_not_independent"
- ],
- "AC-R4.1": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
- "AC-R4.2": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
- "AC-R4.3": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
- "AC-R23.1": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
- "AC-R23.2": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
- "AC-R41.1": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
- "AC-R41.2": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
- "AC-R45.1": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
- "AC-R45.2": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
  ]
 }
