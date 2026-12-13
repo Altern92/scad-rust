@@ -543,7 +543,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("compare: {e}"));
         let mass = |side: f64, height: f64| 1000.0 * side * side * height * 1e-9;
         let close = |got: &Value, want: f64| {
-            let got = scad_core::num::produced(&got).unwrap_or(f64::NAN);
+            let got = scad_core::num::produced(got).unwrap_or(f64::NAN);
             assert!(
                 (got - want).abs() <= 1e-9 * want.abs().max(1e-12),
                 "{got} vs {want}"
