@@ -1,4 +1,10 @@
 {
+ "AC-R2.1": [
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::variant_approval_round_trip_waivers_tamper_and_refusals"
+ ],
+ "AC-R2.3": [
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::variant_approval_round_trip_waivers_tamper_and_refusals"
+ ],
  "AC-R4.1": [
   "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
  ],

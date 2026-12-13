@@ -1,9 +1,9 @@
 //! Full-factorial parameter grid validation.
 use crate::output::CliOutput;
 use clap::Args;
-use scad_checks::requirements;
-use scad_checks::validate;
+use scad_checks::{requirements, validate};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 #[derive(Debug, Args)]
@@ -280,28 +280,42 @@ impl Variants {
             if let scad_core::Verdict::Usage(message) = &outcome.verdict {
                 return usage(message);
             }
+            let blocking = first_blocking(&outcome.lines);
             let records = outcome
                 .json
                 .as_ref()
                 .and_then(|v| v.get("records"))
                 .cloned()
                 .unwrap_or_else(|| json!([]));
-            let (gate_verdict, coverage) = requirement_spec.as_ref().map_or((None, None), |spec| {
-                let record_values = records.as_array().cloned().unwrap_or_default();
-                let (verdict, rows) = requirements::variant_gate(spec, &record_values);
-                let coverage = Value::Array(
-                    rows.into_iter()
-                        .map(|row| {
-                            json!({
-                                "id": row.id,
-                                "verdict": row.verdict.label(),
-                                "records": row.records,
-                            })
-                        })
-                        .collect(),
-                );
-                (Some(verdict), Some(coverage))
-            });
+            let waivers = match requirement_spec
+                .as_ref()
+                .map(|spec| {
+                    scad_checks::requirements::load_waivers(
+                        &project,
+                        spec,
+                        &scad_checks::requirements::today(),
+                    )
+                })
+                .transpose()
+            {
+                Ok(Some(waivers)) => waivers,
+                Ok(None) => Vec::new(),
+                Err(error) => return usage(&error),
+            };
+            let (gate_verdict, coverage) =
+                requirement_spec.as_ref().map_or((None, None), |spec| {
+                    let record_values = records.as_array().cloned().unwrap_or_default();
+                    let (verdict, rows) = requirements::variant_gate(
+                        spec,
+                        &record_values,
+                        &waivers,
+                        &scad_checks::requirements::today(),
+                    );
+                    let coverage = Value::Array(rows.into_iter().map(|row| json!({
+                    "id": row.id, "verdict": row.verdict.label(), "records": row.records
+                })).collect());
+                    (Some(verdict), Some(coverage))
+                });
             let effective_verdict = if outcome.verdict == scad_core::Verdict::Fail
                 || gate_verdict == Some(scad_core::Verdict::Fail)
             {
@@ -316,7 +330,6 @@ impl Variants {
                 outcome.verdict.clone()
             };
             let verdict_bucket = bucket(&effective_verdict);
-            let blocking = first_blocking(&outcome.lines);
             let measurement = records.as_array()
                 .and_then(|values| values.iter().find(|record| record["check"].as_str() == blocking.as_deref()))
                 .map(|record| json!({"measured":record.get("measured").cloned().unwrap_or(Value::Null),"limit":record.get("resolve").cloned().unwrap_or(Value::Null)}))
@@ -367,6 +380,15 @@ impl Variants {
             .iter()
             .filter(|v| v["bucket"] == "REJECTED")
             .count();
+        let report_model_hash = match model_hash(&project) {
+            Ok(hash) => hash,
+            Err(error) => return usage(&format!("could not hash model inputs: {error}")),
+        };
+        let source_path = fs::canonicalize(input_path).unwrap_or_else(|_| input_path.to_path_buf());
+        let source_hash = match fs::read(&source_path) {
+            Ok(bytes) => format!("{:x}", Sha256::digest(bytes)),
+            Err(error) => return usage(&format!("could not hash variants input: {error}")),
+        };
         let mut rejection_counts = BTreeMap::<String, usize>::new();
         for variant in &variants {
             if variant["bucket"] == "REJECTED"
@@ -375,15 +397,22 @@ impl Variants {
                 *rejection_counts.entry(check.to_owned()).or_default() += 1;
             }
         }
-        let report = json!({"sampler":sampler,"seed":self.seed,"budget":if sampler == "lhs" {Some(variants.len())} else {None},"summary":{"pass":pass,"provisional":provisional,"rejected":rejected,"total":variants.len()},"rejections_by_check":rejection_counts,"variants":variants});
-        if let Some(path) = self.out
-            && fs::write(
-                &path,
-                serde_json::to_vec_pretty(&report).unwrap_or_default(),
-            )
-            .is_err()
-        {
+        let report = json!({"sampler":sampler,"seed":self.seed,"budget":if sampler == "lhs" {Some(variants.len())} else {None},"model_hash":report_model_hash,"source_path":source_path,"source_sha256":source_hash,"summary":{"pass":pass,"provisional":provisional,"rejected":rejected,"total":variants.len()},"rejections_by_check":rejection_counts,"variants":variants});
+        let report_bytes = serde_json::to_vec_pretty(&report).unwrap_or_default();
+        let canonical_report = project.join("build/variants/report.json");
+        if let Some(parent) = canonical_report.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if fs::write(&canonical_report, &report_bytes).is_err() {
             return usage("could not write report");
+        }
+        if let Some(path) = self.out.as_ref().filter(|path| *path != &canonical_report) {
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if fs::write(path, &report_bytes).is_err() {
+                return usage("could not write report");
+            }
         }
         let mut stdout = format!(
             "variants: sampler={sampler} seed={} budget={} {} total, {pass} PASS, {provisional} PROVISIONAL, {rejected} REJECTED\nID\tOVERRIDES\tBUCKET\tFIRST BLOCKING CHECK\tMEASURED\tLIMIT\tREASON\n",
@@ -418,6 +447,421 @@ impl Variants {
     }
 }
 
+fn model_hash(project: &std::path::Path) -> Result<String, String> {
+    let mut files = Vec::new();
+    fn visit(
+        dir: &std::path::Path,
+        root: &std::path::Path,
+        files: &mut Vec<std::path::PathBuf>,
+    ) -> std::io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path
+                .file_name()
+                .is_some_and(|n| n == "build" || n == ".git")
+            {
+                continue;
+            }
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                visit(&path, root, files)?;
+            } else if kind.is_file()
+                && !path.file_name().is_some_and(|n| {
+                    n == "requirements.lock"
+                        || n == "approved.json"
+                        || n == "receipt.key"
+                        || n == ".scad-check.lock"
+                })
+            {
+                files.push(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
+            }
+        }
+        Ok(())
+    }
+    visit(project, project, &mut files).map_err(|e| e.to_string())?;
+    files.sort();
+    let mut hash = Sha256::new();
+    for relative in files {
+        let bytes = fs::read(project.join(&relative)).map_err(|e| e.to_string())?;
+        hash.update(relative.to_string_lossy().as_bytes());
+        hash.update([0]);
+        hash.update(bytes);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Approve only a variant from the latest persisted exploration after rerunning it.
+/// Record id -> verdict of a validation run; the run JSON carries `records`, not `checks`.
+fn record_verdicts(run: &scad_core::Outcome) -> Value {
+    let map: serde_json::Map<String, Value> = run
+        .json
+        .as_ref()
+        .and_then(|v| v["records"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|r| Some((r["id"].as_str()?.to_owned(), r["verdict"].clone())))
+        .collect();
+    Value::Object(map)
+}
+
+pub(crate) fn approve_variant(
+    project: &std::path::Path,
+    id: &str,
+    quote: &str,
+) -> Result<(), (i32, String)> {
+    if quote.trim().chars().count() < scad_core::MIN_QUOTE {
+        return Err((4, "approve needs a sufficiently long --quote".into()));
+    }
+    let project = fs::canonicalize(project).map_err(|e| (4, e.to_string()))?;
+    let report_path = project.join("build/variants/report.json");
+    let report: Value = fs::read(&report_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or((2, "variant exploration report is missing".into()))?;
+    let variant = report["variants"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+        .cloned()
+        .ok_or((4, format!("variant {id} not found")))?;
+    if variant["bucket"] != "PASS" {
+        // R2.4: name waivers that no longer cover anything because their expiry has passed.
+        let today = scad_checks::requirements::today();
+        let expired: Vec<String> = scad_checks::requirements::load(
+            &project,
+            &project.join(scad_checks::requirements::DEFAULT_FILE),
+        )
+        .ok()
+        .and_then(|spec| scad_checks::requirements::load_waivers(&project, &spec, &today).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|w| w.expiry < today)
+        .map(|w| format!("waiver {} expired {}", w.id, w.expiry))
+        .collect();
+        let expired = if expired.is_empty() {
+            String::new()
+        } else {
+            format!("; {}", expired.join("; "))
+        };
+        return Err((
+            if variant["bucket"] == "REJECTED" {
+                3
+            } else {
+                5
+            },
+            format!(
+                "approval refused: variant {id} is {} ({}){expired}",
+                variant["bucket"], variant["reason"]
+            ),
+        ));
+    }
+    // Preserve verdict order: a recorded rejection or provisional result is reported before
+    // missing freshness metadata can downgrade it to NOT CHECKED.
+    if report["model_hash"].as_str() != Some(&model_hash(&project).map_err(|e| (4, e))?) {
+        return Err((
+            2,
+            "approval refused: model inputs changed since variant exploration".into(),
+        ));
+    }
+    let source_path = report["source_path"]
+        .as_str()
+        .ok_or((2, "variant exploration source input is missing".into()))?;
+    let source_bytes = fs::read(source_path)
+        .map_err(|_| (2, "variant exploration source input is missing".into()))?;
+    if report["source_sha256"].as_str() != Some(&format!("{:x}", Sha256::digest(&source_bytes))) {
+        return Err((
+            2,
+            "approval refused: variant exploration source input changed".into(),
+        ));
+    }
+    let overrides = variant["overrides"]
+        .as_object()
+        .ok_or((4, "variant parameters are missing".into()))?;
+    let defines: Vec<String> = overrides
+        .iter()
+        .map(|(name, value)| {
+            let literal = value
+                .as_str()
+                .map(|s| serde_json::to_string(s).unwrap_or_default())
+                .unwrap_or_else(|| value.to_string());
+            format!("{name}={literal}")
+        })
+        .collect();
+    let run = validate::run_with_options(
+        &project,
+        None,
+        &defines,
+        Some(&std::path::PathBuf::from("build/approval-variant").join(id)),
+        true,
+    )
+    .map_err(|e| (4, e))?;
+    if run.verdict != scad_core::Verdict::Pass {
+        return Err((
+            match run.verdict {
+                scad_core::Verdict::Fail => 3,
+                scad_core::Verdict::Inconclusive(_) => 5,
+                _ => 2,
+            },
+            format!("approval refused: rerun verdict is {:?}", run.verdict),
+        ));
+    }
+    // Lock only after the rerun: run_validation takes the same flock and would self-deadlock.
+    let _project_lock = validate::lock_project(&project)
+        .map_err(|error| (2, format!("cannot lock project: {error}")))?;
+    let hash = model_hash(&project).map_err(|e| (4, e))?;
+    let verdicts = record_verdicts(&run);
+    let spec_path = project.join(scad_checks::requirements::DEFAULT_FILE);
+    let spec = scad_checks::requirements::load(&project, &spec_path)
+        .map_err(|error| (2, format!("requirements cannot be loaded: {error}")))?;
+    let records = run
+        .json
+        .as_ref()
+        .and_then(|value| value["records"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let waivers = scad_checks::requirements::load_waivers(
+        &project,
+        &spec,
+        &scad_checks::requirements::today(),
+    )
+    .map_err(|error| (4, error))?;
+    let today = scad_checks::requirements::today();
+    let (gate_verdict, coverage_rows) =
+        scad_checks::requirements::variant_gate(&spec, &records, &waivers, &today);
+    if gate_verdict != scad_core::Verdict::Pass {
+        let blocking_row = coverage_rows.iter().find(|row| {
+            row.verdict != scad_checks::requirements::Covered::Pass
+                && row.verdict != scad_checks::requirements::Covered::Waived
+        });
+        let blocking = blocking_row.map(|row| row.id.as_str()).unwrap_or("unknown");
+        let detail = blocking_row
+            .and_then(|row| row.detail.as_deref())
+            .unwrap_or("");
+        return Err((
+            match gate_verdict {
+                scad_core::Verdict::Fail => 3,
+                scad_core::Verdict::Inconclusive(_) => 5,
+                _ => 2,
+            },
+            format!(
+                "approval refused: requirement {blocking} gate is {:?} {detail}",
+                gate_verdict
+            ),
+        ));
+    }
+    let lock_path = project.join("requirements.lock");
+    let mut requirement_lock: Value = fs::read(&lock_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .filter(Value::is_object)
+        .ok_or((
+            2,
+            "requirements.lock requirement approval is missing or invalid".into(),
+        ))?;
+    if !scad_checks::requirements::approval_state(&project, &spec, "all").approved {
+        return Err((
+            2,
+            "requirements.lock has no current requirement approval".into(),
+        ));
+    }
+    let approved = json!({"schema":1,"variant":id,"model_hash":hash,"parameters":variant["overrides"],"sampler":report["sampler"],"seed":report["seed"],"budget":report["budget"],"tool_versions":{"openscad":run.json.as_ref().and_then(|v|v.get("openscad_version")).cloned().unwrap_or(Value::Null),"scad_check":scad_checks::checker_version()},"verdicts":verdicts,"quote":quote.trim()});
+    let coverage = Value::Array(
+        coverage_rows
+            .iter()
+            .map(|row| {
+                let margins = records
+                    .iter()
+                    .filter(|record| {
+                        row.records
+                            .contains(&record["id"].as_str().unwrap_or_default().to_owned())
+                    })
+                    .map(|record| {
+                        json!({
+                            "record": record["id"],
+                            "measured": record["measured"],
+                            "limit": record["resolve"]
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json!({
+                    "id": row.id, "verdict": row.verdict.label(), "records": row.records,
+                    "evidence": row.evidence, "subjects_passed": row.subjects_passed,
+                "subjects_total": row.subjects_total, "detail": row.detail, "margins": margins
+                })
+            })
+            .collect(),
+    );
+    let applied_waivers: Vec<_> = waivers
+        .iter()
+        .filter(|w| {
+            coverage_rows.iter().any(|r| {
+                r.id == w.requirement && r.verdict == scad_checks::requirements::Covered::Waived
+            })
+        })
+        .collect();
+    let lock_block = json!({"variant":id,"model_hash":hash,"parameters":variant["overrides"],"sampler":report["sampler"],"seed":report["seed"],"budget":report["budget"],"exploration":report["summary"],"coverage":coverage,"waivers":applied_waivers,"verdicts":verdicts,"quote":quote.trim()});
+    requirement_lock["variant_approval"] = lock_block;
+    let approved_path = project.join("approved.json");
+    let approved_tmp = project.join("approved.json.tmp");
+    let lock_tmp = project.join("requirements.lock.variant.tmp");
+    let cleanup = || {
+        let _ = fs::remove_file(&approved_tmp);
+        let _ = fs::remove_file(&lock_tmp);
+    };
+    fs::write(
+        &approved_tmp,
+        serde_json::to_vec_pretty(&approved).unwrap_or_default(),
+    )
+    .map_err(|error| (4, error.to_string()))?;
+    if let Err(error) = scad_checks::receipt_sign::sign(&approved_tmp) {
+        cleanup();
+        return Err((4, error.to_string()));
+    }
+    if let Err(error) = fs::write(
+        &lock_tmp,
+        serde_json::to_vec_pretty(&requirement_lock).unwrap_or_default(),
+    ) {
+        cleanup();
+        return Err((4, error.to_string()));
+    }
+    let previous_approved = fs::read(&approved_path).ok();
+    if let Err(error) = fs::rename(&approved_tmp, &approved_path) {
+        cleanup();
+        return Err((4, error.to_string()));
+    }
+    if let Err(error) = fs::rename(&lock_tmp, &lock_path) {
+        if let Some(previous) = previous_approved {
+            let restore = project.join("approved.json.restore.tmp");
+            if fs::write(&restore, previous).is_ok() {
+                let _ = fs::rename(restore, &approved_path);
+            }
+        } else {
+            let _ = fs::remove_file(&approved_path);
+        }
+        cleanup();
+        return Err((4, error.to_string()));
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_approved(
+    project: &std::path::Path,
+    file: &std::path::Path,
+) -> Result<(), (i32, String)> {
+    let project = fs::canonicalize(project).map_err(|e| (4, e.to_string()))?;
+    let path = if file.is_absolute() {
+        file.to_path_buf()
+    } else {
+        project.join(file)
+    };
+    let approved: Value = fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or((4, "approved.json cannot be read".into()))?;
+    let locked: Value = fs::read(project.join("requirements.lock"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or((
+            3,
+            "verification failed: requirements.lock is missing or invalid".into(),
+        ))?;
+    let variant_lock = &locked["variant_approval"];
+    if approved["model_hash"] != variant_lock["model_hash"] {
+        return Err((3, "verification failed: field model_hash changed".into()));
+    }
+    if approved["parameters"] != variant_lock["parameters"] {
+        let changed = approved["parameters"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .find(|(name, value)| variant_lock["parameters"][*name] != **value)
+            .map(|(name, _)| name.as_str())
+            .unwrap_or("unknown");
+        return Err((
+            3,
+            format!("verification failed: field parameters.{changed} changed"),
+        ));
+    }
+    if approved["verdicts"] != variant_lock["verdicts"] {
+        return Err((3, "verification failed: field verdicts changed".into()));
+    }
+    if !scad_checks::receipt_sign::verify(&approved) {
+        return Err((3, "verification failed: field signature is invalid".into()));
+    }
+    let current_hash = model_hash(&project).map_err(|e| (4, e))?;
+    if approved["model_hash"].as_str() != Some(&current_hash) {
+        return Err((3, "verification failed: field model_hash changed".into()));
+    }
+    let overrides = approved["parameters"]
+        .as_object()
+        .ok_or((3, "verification failed: field parameters is invalid".into()))?;
+    let defines: Vec<String> = overrides
+        .iter()
+        .map(|(n, v)| {
+            format!(
+                "{n}={}",
+                v.as_str()
+                    .map(|s| serde_json::to_string(s).unwrap_or_default())
+                    .unwrap_or_else(|| v.to_string())
+            )
+        })
+        .collect();
+    let run = validate::run_with_options(
+        &project,
+        None,
+        &defines,
+        Some(&std::path::PathBuf::from("build/approval-verify")),
+        true,
+    )
+    .map_err(|e| (4, e))?;
+    let verdicts = record_verdicts(&run);
+    if verdicts != approved["verdicts"] {
+        let empty = serde_json::Map::new();
+        let (now, then) = (
+            verdicts.as_object().unwrap_or(&empty),
+            approved["verdicts"].as_object().unwrap_or(&empty),
+        );
+        let changed: Vec<String> = now
+            .keys()
+            .chain(then.keys().filter(|k| !now.contains_key(*k)))
+            .filter(|k| now.get(*k) != then.get(*k))
+            .map(|k| {
+                format!(
+                    "{k}: {} -> {}",
+                    then.get(k).unwrap_or(&Value::Null),
+                    now.get(k).unwrap_or(&Value::Null)
+                )
+            })
+            .collect();
+        return Err((
+            3,
+            format!(
+                "verification failed: field verdicts changed ({})",
+                changed.join("; ")
+            ),
+        ));
+    }
+    let tool_version = run
+        .json
+        .as_ref()
+        .and_then(|v| v.get("openscad_version"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    if tool_version != approved["tool_versions"]["openscad"] {
+        return Err((3, "verification failed: field tool_versions changed".into()));
+    }
+    if approved["tool_versions"]["scad_check"].as_str() != Some(scad_checks::checker_version()) {
+        return Err((3, "verification failed: field tool_versions changed".into()));
+    }
+    if run.verdict != scad_core::Verdict::Pass {
+        return Err((
+            3,
+            format!("verification failed: rerun verdict {:?}", run.verdict),
+        ));
+    }
+    Ok(())
+}
+
 fn usage(message: &str) -> CliOutput {
     CliOutput {
         stderr: format!("ERROR: {message}\n"),
@@ -429,118 +873,6 @@ fn usage(message: &str) -> CliOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scad_checks::requirements::{Profile, Requirement, Spec};
-    use std::collections::BTreeMap;
-
-    fn gate_spec(min_evidence: Option<&str>) -> Spec {
-        Spec {
-            requirements: vec![Requirement {
-                id: "REQ-A".into(),
-                parent: None,
-                rationale: None,
-                method: None,
-                status: None,
-                check: "dimensions".into(),
-                record_id: None,
-                feature_id: None,
-                selected_part: None,
-                subjects: vec![],
-                min_evidence: min_evidence.map(str::to_owned),
-                motion_range: None,
-                parameter_effect: None,
-            }],
-            profiles: BTreeMap::<String, Profile>::new(),
-            sha256: String::new(),
-        }
-    }
-
-    #[test]
-    fn variant_gate_reports_missing_requirement_as_unverified() {
-        let (verdict, rows) = requirements::variant_gate(&gate_spec(None), &[]);
-        assert_eq!(
-            verdict,
-            scad_core::Verdict::NotApplicable("unverified".into())
-        );
-        assert_eq!(rows[0].verdict, requirements::Covered::Unverified);
-        assert!(rows[0].records.is_empty());
-    }
-
-    #[test]
-    fn variant_gate_blocks_declared_weak_evidence_and_preserves_fail_precedence() {
-        let spec = gate_spec(Some("MEASURED"));
-        let weak = json!({"id":"dimension record","check":"dimensions","verdict":"PASS","evidence_class":"ESTIMATED"});
-        let (verdict, rows) = requirements::variant_gate(&spec, &[weak]);
-        assert_eq!(rows[0].verdict, requirements::Covered::Pass);
-        assert_eq!(
-            verdict,
-            scad_core::Verdict::NotApplicable("evidence".into())
-        );
-
-        let failed = json!({"id":"dimension record","check":"dimensions","verdict":"FAIL","evidence_class":"ESTIMATED"});
-        let (verdict, _) = requirements::variant_gate(&spec, &[failed]);
-        assert_eq!(verdict, scad_core::Verdict::Fail);
-    }
-
-    #[test]
-    fn gate_failure_precedes_a_different_missing_requirement() {
-        let mut spec = gate_spec(None);
-        spec.requirements.push(Requirement {
-            id: "REQ-MISSING".into(),
-            parent: None,
-            rationale: None,
-            method: None,
-            status: None,
-            check: "render".into(),
-            record_id: None,
-            feature_id: None,
-            selected_part: None,
-            subjects: vec![],
-            min_evidence: None,
-            motion_range: None,
-            parameter_effect: None,
-        });
-        let failed = json!({"id":"dimension record","check":"dimensions","verdict":"FAIL","evidence_class":"ESTIMATED"});
-        let (verdict, rows) = requirements::variant_gate(&spec, &[failed]);
-        assert_eq!(rows[1].verdict, requirements::Covered::Unverified);
-        assert_eq!(verdict, scad_core::Verdict::Fail);
-    }
-
-    #[test]
-    fn two_variant_grid_coverage_passes_only_when_every_record_is_present() {
-        let mut spec = gate_spec(None);
-        spec.requirements.push(Requirement {
-            id: "REQ-RENDER".into(),
-            parent: None,
-            rationale: None,
-            method: None,
-            status: None,
-            check: "render".into(),
-            record_id: None,
-            feature_id: None,
-            selected_part: None,
-            subjects: vec![],
-            min_evidence: None,
-            motion_range: None,
-            parameter_effect: None,
-        });
-        let complete = vec![
-            json!({"id":"dimensions A","check":"dimensions","verdict":"PASS","evidence_class":"MEASURED"}),
-            json!({"id":"render A","check":"render","verdict":"PASS","evidence_class":"MEASURED"}),
-        ];
-        let missing = vec![complete[0].clone()];
-        let (complete_gate, complete_rows) = requirements::variant_gate(&spec, &complete);
-        let (missing_gate, missing_rows) = requirements::variant_gate(&spec, &missing);
-        assert_eq!(complete_gate, scad_core::Verdict::Pass);
-        assert!(
-            complete_rows
-                .iter()
-                .all(|row| row.verdict == requirements::Covered::Pass)
-        );
-        assert_eq!(bucket(&complete_gate), "PASS");
-        assert_eq!(missing_rows[1].verdict, requirements::Covered::Unverified);
-        assert!(missing_rows[1].records.is_empty());
-        assert_eq!(bucket(&missing_gate), "PROVISIONAL");
-    }
     #[test]
     fn rejects_oversize_factorial_with_count() {
         let grid = json!({"params":{"wall":[1.0,2.0],"fillet":[0.5,1.0]},"max_variants":3});

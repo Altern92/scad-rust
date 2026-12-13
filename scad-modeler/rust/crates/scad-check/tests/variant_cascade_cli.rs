@@ -143,6 +143,7 @@ impl Fixture {
             .env("SCAD_MODELER_LOG_DIR", self.root.join("log"))
             .env("SCAD_PYTHON", self.root.join("missing-python"))
             .env("SCAD_NO_CACHE", "1")
+            .env("SCAD_CHECK_TODAY", "2026-12-13") // waiver expiry is compared with this date
             .env_remove("BUILD_DIR")
             .env_remove("SCAD_GEOMETRY_STATS")
             .env_remove("BACKEND");
@@ -945,4 +946,235 @@ fn passing_variant_is_not_pass_when_the_requirements_gate_blocks_it() {
             .is_empty()
     );
     assert_ne!(variant["bucket"], "PASS", "{}", missing.context());
+}
+
+/// Runs `scad-check approval <args>` in the project with today's date injected.
+fn approval(fixture: &Fixture, today: &str, args: &[&str]) -> Output {
+    fixture
+        .command()
+        .env("SCAD_CHECK_TODAY", today)
+        .arg("approval")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "exit={:?}\nstdout:\n{}\nstderr:\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// AC-R2.1-R2.4, R3.1, R3.2, R22.1-R22.3: the real approve -> verify cycle on a rendered project.
+#[test]
+fn variant_approval_round_trip_waivers_tamper_and_refusals() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    const TODAY: &str = "2026-12-13";
+    const QUOTE: &str = "reviewed the fit requirement and the waived stress check";
+    let lock = fixture.project.join("requirements.lock");
+    let approved = fixture.project.join("approved.json");
+    fs::write(
+        fixture.project.join("scad_tests.json"),
+        json!({"schema":1,"requirements":[
+            {"id":"REQ-FIT","require":"the peg fits the hole","select":{"check":"fits"}},
+            {"id":"REQ-FEA","require":"stress is checked","select":{"check":"fea"}}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    // waivers.json is a validation input: every waiver edit needs a fresh receipt and a renewed
+    // requirement approval before a variant can be approved.
+    let waiver = |expiry: &str| {
+        fs::write(
+            fixture.project.join("waivers.json"),
+            json!([{"id":"W-FEA","requirement":"REQ-FEA","reason":"no FEA mesh for this fixture",
+                    "approver":"owner","expiry":expiry}])
+            .to_string(),
+        )
+        .unwrap();
+        let receipt = fixture
+            .command()
+            .args(["validate", "--all"])
+            .output()
+            .unwrap();
+        assert!(
+            matches!(receipt.status.code(), Some(0 | 2 | 5)),
+            "{}",
+            text(&receipt)
+        );
+        let requirement_approval = approval(&fixture, TODAY, &["approve", "--quote", QUOTE]);
+        assert_eq!(
+            requirement_approval.status.code(),
+            Some(0),
+            "{}",
+            text(&requirement_approval)
+        );
+    };
+    let explore = |extra: &[&str]| fixture.variants(json!({"peg_shift": [0]}), extra);
+
+    // Expired-only waiver: the variant is not PASS, approval is refused and nothing is written.
+    waiver("2026-01-01");
+    let expired = explore(&[]);
+    let variant = expired.variant("peg_shift", &json!(0)).clone();
+    assert_ne!(variant["bucket"], "PASS", "{}", expired.context());
+    let lock_before = fs::read(&lock).unwrap();
+    let refused = approval(
+        &fixture,
+        TODAY,
+        &[
+            "approve",
+            "--variant",
+            variant["id"].as_str().unwrap(),
+            "--quote",
+            QUOTE,
+        ],
+    );
+    assert_ne!(refused.status.code(), Some(0), "{}", text(&refused));
+    assert!(
+        text(&refused).contains("W-FEA"),
+        "expired waiver not named: {}",
+        text(&refused)
+    );
+    assert_eq!(
+        fs::read(&lock).unwrap(),
+        lock_before,
+        "refusal changed requirements.lock"
+    );
+    assert!(!approved.exists(), "refusal wrote approved.json");
+
+    // Unexpired waiver: PASS, approval records the waiver and keeps the requirement approval.
+    waiver("2027-06-30");
+    let run = explore(&[]);
+    let variant = run.variant("peg_shift", &json!(0)).clone();
+    assert_eq!(variant["bucket"], "PASS", "{}", run.context());
+    let id = variant["id"].as_str().unwrap().to_owned();
+    let before: Value = read_json(&lock);
+    let ok = approval(
+        &fixture,
+        TODAY,
+        &["approve", "--variant", &id, "--quote", QUOTE],
+    );
+    assert_eq!(ok.status.code(), Some(0), "{}", text(&ok));
+    let after = read_json(&lock);
+    for (key, value) in before.as_object().unwrap() {
+        if key != "variant_approval" {
+            assert_eq!(
+                &after[key], value,
+                "requirement approval field {key} changed"
+            );
+        }
+    }
+    let status = approval(&fixture, TODAY, &["status"]);
+    assert_eq!(status.status.code(), Some(0), "{}", text(&status));
+    let block = &after["variant_approval"];
+    assert_eq!(block["variant"], id.as_str());
+    assert_eq!(block["parameters"]["peg_shift"], json!(0));
+    for key in ["sampler", "exploration", "model_hash"] {
+        assert!(!block[key].is_null(), "lock lacks {key}: {block}");
+    }
+    // The grid sampler has no seed or budget: the keys are recorded, as null.
+    for key in ["seed", "budget"] {
+        assert!(block.get(key).is_some(), "lock lacks {key}: {block}");
+    }
+    assert!(
+        block["verdicts"]
+            .as_object()
+            .is_some_and(|v| !v.is_empty() && v.values().all(|x| x.is_string())),
+        "lock lacks per-record verdicts: {block}"
+    );
+    let coverage = block["coverage"].as_array().unwrap();
+    let row = |rid: &str| {
+        coverage
+            .iter()
+            .find(|row| row["id"] == rid)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(row("REQ-FIT")["verdict"], "PASS", "{block}");
+    assert!(
+        !row("REQ-FIT")["margins"].as_array().unwrap().is_empty(),
+        "{block}"
+    );
+    assert_eq!(row("REQ-FEA")["verdict"], "WAIVED", "{block}");
+    assert_eq!(
+        block["waivers"],
+        json!([{"id":"W-FEA","requirement":"REQ-FEA","reason":"no FEA mesh for this fixture",
+                "approver":"owner","expiry":"2027-06-30"}]),
+        "{block}"
+    );
+    for key in ["pass", "rejected", "provisional", "total"] {
+        assert!(
+            block["exploration"][key].is_u64(),
+            "exploration lacks {key}: {block}"
+        );
+    }
+    assert_eq!(block["waivers"][0]["expiry"], "2027-06-30", "{block}");
+
+    // Round trip: verify needs no build output.
+    fs::remove_dir_all(fixture.project.join("build")).unwrap();
+    let verified = approval(&fixture, TODAY, &["verify"]);
+    assert_eq!(verified.status.code(), Some(0), "{}", text(&verified));
+
+    // Tampered parameter: verify fails and names the field.
+    let original = fs::read(&approved).unwrap();
+    let mut tampered: Value = serde_json::from_slice(&original).unwrap();
+    tampered["parameters"]["peg_shift"] = json!(1);
+    fs::write(&approved, tampered.to_string()).unwrap();
+    let bad = approval(&fixture, TODAY, &["verify"]);
+    assert_eq!(bad.status.code(), Some(3), "{}", text(&bad));
+    assert!(
+        text(&bad).contains("parameters.peg_shift"),
+        "{}",
+        text(&bad)
+    );
+    fs::write(&approved, &original).unwrap();
+
+    // Missing tool at approval time: the rerun cannot pass, nothing is rewritten.
+    let explored = explore(&[]);
+    assert_eq!(explored.variant("peg_shift", &json!(0))["bucket"], "PASS");
+    let lock_before = fs::read(&lock).unwrap();
+    let no_tool = fixture
+        .command()
+        .env("SCAD_CHECK_TODAY", TODAY)
+        .env("OPENSCAD", fixture.root.join("missing-openscad"))
+        .args(["approval", "approve", "--variant", &id, "--quote", QUOTE])
+        .output()
+        .unwrap();
+    assert_ne!(no_tool.status.code(), Some(0), "{}", text(&no_tool));
+    assert_eq!(fs::read(&lock).unwrap(), lock_before);
+    assert_eq!(fs::read(&approved).unwrap(), original);
+
+    // FAIL is never waived: a rejected variant stays refused even with a waiver for its requirement.
+    fs::write(
+        fixture.project.join("waivers.json"),
+        json!([{"id":"W-FIT","requirement":"REQ-FIT","reason":"try to waive a real failure",
+                "approver":"owner","expiry":"2027-06-30"}])
+        .to_string(),
+    )
+    .unwrap();
+    let failing = fixture.variants(json!({"peg_shift": [1]}), &[]);
+    let rejected = failing.variant("peg_shift", &json!(1)).clone();
+    assert_eq!(rejected["bucket"], "REJECTED", "{}", failing.context());
+    let fail = approval(
+        &fixture,
+        TODAY,
+        &[
+            "approve",
+            "--variant",
+            rejected["id"].as_str().unwrap(),
+            "--quote",
+            QUOTE,
+        ],
+    );
+    assert_eq!(fail.status.code(), Some(3), "{}", text(&fail));
+    assert_eq!(fs::read(&approved).unwrap(), original);
 }

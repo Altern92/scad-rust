@@ -33,6 +33,7 @@
       "type": "object",
       "description": "Command-specific measurements (optional).",
       "properties": {
+        "variant_approval": {"type": "object", "description": "Variant approval or re-verification outcome.", "required": ["status"], "properties": {"status": {"enum": ["APPROVED", "REFUSED", "VERIFIED"]}, "variant": {"type": "string", "x-untrusted": true}, "file": {"type": "string", "x-untrusted": true}, "reason": {"type": "string", "x-untrusted": true}}},
         "fmea": {
           "type": "object",
           "required": ["entries", "coverage"],
@@ -150,7 +151,7 @@
       "required": ["id", "verdict", "evidence_class", "records"],
       "properties": {
         "id": {"type": "string", "minLength": 1, "x-untrusted": true},
-        "verdict": {"enum": ["PASS", "FAIL", "INCONCLUSIVE", "UNVERIFIED"]},
+        "verdict": {"enum": ["PASS", "FAIL", "INCONCLUSIVE", "UNVERIFIED", "WAIVED"]},
         "evidence_class": {"enum": ["PROVEN", "BOUNDED", "MEASURED", "SIMULATED", "SAMPLED", "ESTIMATED", "HEURISTIC", "UNKNOWN", "INSPECTION", null]},
         "records": {"type": "array", "items": {"type": "string", "x-untrusted": true}}
       }

@@ -135,6 +135,117 @@ pub struct Spec {
     pub sha256: String,
 }
 
+pub const WAIVERS_FILE: &str = "waivers.json";
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Waiver {
+    pub id: String,
+    pub requirement: String,
+    pub reason: String,
+    pub approver: String,
+    pub expiry: String,
+}
+
+fn valid_date(value: &str) -> bool {
+    let b = value.as_bytes();
+    if b.len() != 10
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !b
+            .iter()
+            .enumerate()
+            .all(|(i, c)| matches!(i, 4 | 7) || c.is_ascii_digit())
+    {
+        return false;
+    }
+    let (Ok(y), Ok(m), Ok(d)) = (
+        value[0..4].parse::<u32>(),
+        value[5..7].parse::<u32>(),
+        value[8..10].parse::<u32>(),
+    ) else {
+        return false;
+    };
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    y > 0 && d > 0 && d <= days
+}
+
+pub fn load_waivers(project: &Path, spec: &Spec, today: &str) -> Result<Vec<Waiver>, String> {
+    if !valid_date(today) {
+        return Err(format!("SCAD_CHECK_TODAY: invalid date '{today}'"));
+    }
+    let path = project.join(WAIVERS_FILE);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("waivers.json: {e}"))?;
+    let waivers: Vec<Waiver> =
+        serde_json::from_slice(&bytes).map_err(|e| format!("waivers.json: {e}"))?;
+    let ids: BTreeSet<&str> = spec.requirements.iter().map(|r| r.id.as_str()).collect();
+    let mut seen = BTreeSet::new();
+    for w in &waivers {
+        if w.id.trim().is_empty() {
+            return Err("waivers.json: field id must not be empty".into());
+        }
+        if !ids.contains(w.requirement.as_str()) {
+            return Err(format!(
+                "waivers.json: field requirement has unknown id '{}'",
+                w.requirement
+            ));
+        }
+        if w.reason.trim().is_empty() {
+            return Err(format!(
+                "waivers.json: field reason is empty (waiver {})",
+                w.id
+            ));
+        }
+        if w.approver.trim().is_empty() {
+            return Err(format!(
+                "waivers.json: field approver is empty (waiver {})",
+                w.id
+            ));
+        }
+        if !valid_date(&w.expiry) {
+            return Err(format!(
+                "waivers.json: field expiry has bad date '{}' (waiver {})",
+                w.expiry, w.id
+            ));
+        }
+        if !seen.insert(w.id.as_str()) {
+            return Err(format!("waivers.json: duplicate field id '{}'", w.id));
+        }
+    }
+    Ok(waivers)
+}
+
+pub fn today() -> String {
+    std::env::var("SCAD_CHECK_TODAY").unwrap_or_else(|_| {
+        let days = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            / 86_400;
+        let z = days as i64 + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let mut y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = mp + if mp < 10 { 3 } else { -9 };
+        y += i64::from(m <= 2);
+        format!("{y:04}-{m:02}-{d:02}")
+    })
+}
+
 fn schema_errors(doc: &Value) -> Result<(), String> {
     let schema: Value = serde_json::from_str(SCHEMA).map_err(|e| e.to_string())?;
     let validator = jsonschema::validator_for(&schema).map_err(|e| e.to_string())?;
@@ -477,6 +588,7 @@ pub(crate) fn usage(message: &str) -> Outcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Covered {
     Pass,
+    Waived,
     Unverified,
     Inconclusive,
     Fail,
@@ -486,6 +598,7 @@ impl Covered {
     pub fn label(self) -> &'static str {
         match self {
             Self::Pass => "PASS",
+            Self::Waived => "WAIVED",
             Self::Unverified => "UNVERIFIED",
             Self::Inconclusive => "INCONCLUSIVE",
             Self::Fail => "FAIL",
@@ -731,15 +844,42 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
 
 /// Evaluate requirement coverage and evidence minima for one variant, without human approval.
 /// The returned rows are the same rows consumed by release-gate and can be serialized directly.
-pub fn variant_gate(spec: &Spec, records: &[Value]) -> (Verdict, Vec<Row>) {
+pub fn variant_gate(
+    spec: &Spec,
+    records: &[Value],
+    waivers: &[Waiver],
+    today: &str,
+) -> (Verdict, Vec<Row>) {
     let selected: Vec<&Requirement> = spec.requirements.iter().collect();
-    let rows = matrix(&selected, records);
+    let mut rows = matrix(&selected, records);
+    apply_waivers(&mut rows, waivers, today);
     let profile_min = spec
         .profiles
         .get("all")
         .and_then(|profile| profile.min_evidence.as_deref());
     let verdict = gate_status(&rows, &selected, profile_min);
     (verdict, rows)
+}
+
+fn apply_waivers(rows: &mut [Row], waivers: &[Waiver], today: &str) {
+    for row in rows {
+        if row.verdict == Covered::Fail {
+            continue;
+        }
+        if let Some(w) = waivers
+            .iter()
+            .find(|w| w.requirement == row.id && w.expiry.as_str() >= today)
+        {
+            if row.verdict != Covered::Pass {
+                row.verdict = Covered::Waived;
+                row.detail = Some(format!("waived by {} through {}", w.id, w.expiry));
+            }
+        } else if let Some(w) = waivers.iter().find(|w| w.requirement == row.id)
+            && row.verdict != Covered::Pass
+        {
+            row.detail = Some(format!("waiver {} expired {}", w.id, w.expiry));
+        }
+    }
 }
 
 fn gate_status(rows: &[Row], selected: &[&Requirement], profile_min: Option<&str>) -> Verdict {
@@ -749,10 +889,16 @@ fn gate_status(rows: &[Row], selected: &[&Requirement], profile_min: Option<&str
     if rows.iter().any(|row| row.verdict == Covered::Inconclusive) {
         return Verdict::Inconclusive("inconclusive".into());
     }
-    if rows.iter().any(|row| row.verdict != Covered::Pass) {
+    if rows
+        .iter()
+        .any(|row| row.verdict != Covered::Pass && row.verdict != Covered::Waived)
+    {
         return Verdict::NotApplicable("unverified".into());
     }
     for (row, requirement) in rows.iter().zip(selected) {
+        if row.verdict == Covered::Waived {
+            continue;
+        }
         let have = row.evidence.as_deref().unwrap_or("UNKNOWN");
         if [profile_min, requirement.min_evidence.as_deref()]
             .into_iter()
@@ -925,7 +1071,7 @@ fn report(rows: &[Row]) -> (Verdict, Vec<String>, Value) {
         Some(Covered::Fail) => Verdict::Fail,
         Some(Covered::Inconclusive) => Verdict::Inconclusive("inconclusive".into()),
         Some(Covered::Unverified) | None => Verdict::NotApplicable("unverified".into()),
-        Some(Covered::Pass) => Verdict::Pass,
+        Some(Covered::Pass | Covered::Waived) => Verdict::Pass,
     };
     let json = Value::Array(
         rows.iter()
@@ -1589,6 +1735,10 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
             }
         }
     }
+    let waivers = match load_waivers(project, &spec, &today()) {
+        Ok(waivers) => waivers,
+        Err(error) => return usage(&error),
+    };
     let tbr: Vec<&Requirement> = spec
         .requirements
         .iter()
@@ -1597,6 +1747,7 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
     if !tbr.is_empty() {
         // Check all records for FAIL first; a TBR must not mask known failure evidence.
         let mut all_rows = matrix(&spec.requirements.iter().collect::<Vec<_>>(), &records);
+        apply_waivers(&mut all_rows, &waivers, &today());
         apply_feature_evolution(&mut all_rows, &spec, project);
         let (all_verdict, mut lines, _) = report(&all_rows);
         if matches!(all_verdict, Verdict::Fail | Verdict::Inconclusive(_)) {
@@ -1620,6 +1771,7 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
             .collect(),
     };
     let mut rows = matrix(&selected, &records);
+    apply_waivers(&mut rows, &waivers, &today());
     apply_feature_evolution(&mut rows, &spec, project);
     let (_, mut lines, json) = report(&rows);
     let gate_verdict = gate_status(&rows, &selected, chosen.min_evidence.as_deref());
@@ -2287,6 +2439,107 @@ pub(crate) mod tests {
         assert_eq!(
             matrix(&[&requirement], &[failing])[0].verdict,
             Covered::Fail
+        );
+    }
+
+    #[test]
+    fn waiver_applies_only_to_nonpass_nonfail_and_expiry_is_injected() {
+        let requirement = req("R1", "fits", None);
+        let waiver = Waiver {
+            id: "W1".into(),
+            requirement: "R1".into(),
+            reason: "accepted risk".into(),
+            approver: "reviewer".into(),
+            expiry: "2027-01-01".into(),
+        };
+        let (verdict, rows) = variant_gate(
+            &Spec {
+                requirements: vec![requirement.clone()],
+                profiles: BTreeMap::new(),
+                sha256: String::new(),
+            },
+            &[],
+            std::slice::from_ref(&waiver),
+            "2026-12-31",
+        );
+        assert_eq!(verdict, Verdict::Pass);
+        assert_eq!(rows[0].verdict, Covered::Waived);
+        let (expired, rows) = variant_gate(
+            &Spec {
+                requirements: vec![requirement.clone()],
+                profiles: BTreeMap::new(),
+                sha256: String::new(),
+            },
+            &[],
+            &[Waiver {
+                expiry: "2026-12-30".into(),
+                ..waiver.clone()
+            }],
+            "2026-12-31",
+        );
+        assert_eq!(expired, Verdict::NotApplicable("unverified".into()));
+        assert_eq!(
+            rows[0].detail.as_deref(),
+            Some("waiver W1 expired 2026-12-30")
+        );
+        let failed = rec("bad", "fits", "FAIL", "MEASURED");
+        let (failed_gate, rows) = variant_gate(
+            &Spec {
+                requirements: vec![requirement],
+                profiles: BTreeMap::new(),
+                sha256: String::new(),
+            },
+            &[failed],
+            &[waiver],
+            "2026-12-31",
+        );
+        assert_eq!(failed_gate, Verdict::Fail);
+        assert_eq!(rows[0].verdict, Covered::Fail);
+    }
+
+    #[test]
+    fn waiver_loader_rejects_unknown_requirement_bad_date_and_empty_fields() {
+        let temp = project(&[(WAIVERS_FILE, "[]")]);
+        let spec = Spec {
+            requirements: vec![req("R1", "fits", None)],
+            profiles: BTreeMap::new(),
+            sha256: String::new(),
+        };
+        fs::write(temp.0.join(WAIVERS_FILE), r#"[{"id":"W","requirement":"OTHER","reason":"r","approver":"a","expiry":"2027-01-01"}]"#).unwrap();
+        assert!(
+            load_waivers(&temp.0, &spec, "2026-12-31")
+                .unwrap_err()
+                .contains("requirement")
+        );
+        fs::write(
+            temp.0.join(WAIVERS_FILE),
+            r#"[{"id":"W","requirement":"R1","reason":"r","approver":"a","expiry":"2027-02-29"}]"#,
+        )
+        .unwrap();
+        assert!(
+            load_waivers(&temp.0, &spec, "2026-12-31")
+                .unwrap_err()
+                .contains("expiry")
+        );
+        fs::write(
+            temp.0.join(WAIVERS_FILE),
+            r#"[{"id":"W","requirement":"R1","reason":" ","approver":"a","expiry":"2027-01-01"}]"#,
+        )
+        .unwrap();
+        assert!(
+            load_waivers(&temp.0, &spec, "2026-12-31")
+                .unwrap_err()
+                .contains("reason")
+        );
+        fs::write(
+            temp.0.join(WAIVERS_FILE),
+            r#"[{"id":"W","requirement":"R1","reason":"r","approver":" ","expiry":"2027-01-01"}]"#,
+        )
+        .unwrap();
+        assert!(
+            load_waivers(&temp.0, &spec, "2026-12-31")
+                .unwrap_err()
+                .contains("approver")
         );
     }
 
