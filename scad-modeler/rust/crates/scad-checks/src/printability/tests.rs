@@ -347,6 +347,7 @@ fn printability_degraded_and_usage_paths_are_covered() {
     let removed = std::fs::remove_file(&path);
     assert!(removed.is_ok());
     assert!(matches!(degraded.verdict, Verdict::Degraded(_)));
+    assert!(degraded.json.is_some(), "a DEGRADED run keeps its records");
 }
 
 // Thingi10K 103081 (closed, 6 misoriented edges) PASSed: flipped faces invert the
@@ -710,4 +711,49 @@ fn zero_net_volume_mesh_is_not_convex() {
     assert_eq!(mesh.metrics().volume, 0.0);
     assert!(!super::is_convex(&mesh));
     assert!(super::restricted_drain(&mesh, 3.5, None).trapped.is_some());
+}
+
+fn hollow_cube(scale: f64) -> (Mesh, Mesh) {
+    let outer = cube([0.0; 3], [20.0 * scale; 3], false);
+    let mut hollow = outer.clone();
+    let inner = cube([5.0 * scale; 3], [15.0 * scale; 3], true);
+    let offset = u32::try_from(hollow.vertices.len()).unwrap();
+    hollow.vertices.extend(inner.vertices);
+    hollow
+        .faces
+        .extend(inner.faces.into_iter().map(|face| face.map(|i| i + offset)));
+    (outer, hollow)
+}
+
+#[test]
+fn h4_tiny_hollow_is_still_not_convex() {
+    // A 2 um hollow cube: the face-plane distance must be divided by the normal's length,
+    // whose cross product is only 1e-6 mm^2 here; scaled by it instead, the cavity hides
+    // under the 3.5e-11 mm tolerance.
+    let (outer, hollow) = hollow_cube(1e-4);
+    assert!(super::is_convex(&outer));
+    assert!(!super::is_convex(&hollow));
+}
+
+#[test]
+fn h4_drain_grid_too_coarse_for_the_drain_is_unresolved_not_clear() {
+    // A 1000 mm hollow cube needs a voxel pitch near 8 mm for 2e6 samples, coarser than
+    // 3.5 mm / 8: the drain check cannot decide and must not report "no trapped core".
+    let (_, hollow) = hollow_cube(50.0);
+    let drain = super::restricted_drain(&hollow, 3.5, None);
+    assert!(drain.unresolved);
+    assert!(drain.trapped.is_none() && drain.undecided.is_none());
+}
+
+#[test]
+fn h4_thick_section_bound_uses_root_three_times_the_pitch() {
+    // pitch 3: bound 9 + sqrt(3) * 3 = 14.196 > 14, so undecided; sqrt(3) + 3 would give 13.73.
+    assert_eq!(
+        super::thick_section_verdict(9.0, 3.0, 14.0),
+        scad_core::record::Judged::Inconclusive
+    );
+    assert_eq!(
+        super::thick_section_verdict(9.0, 3.0, 14.2),
+        scad_core::record::Judged::Pass
+    );
 }

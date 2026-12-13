@@ -31,6 +31,9 @@ are those of that tree; later commits move the lines.
 | motion_sweep.rs | 47 / 152 / 4 / 0 | 51 of 71 re-run | 5 | 15 | 81 not re-run / not triaged |
 | motion_sweep.rs, evaluate + run_one + run (2026-12-10, main 1eae890) | 108 / 126 / 8 / 1 | 28 | 31 | 67 | 0 |
 | printability.rs | run stopped at 35 / 171 (6 / 21 / 0 / 0 at the last full read) | 0 | 3 | 18 | rest not run |
+| requirements.rs, campaign 2026-12-13 (a412d45; triaged on main e4cfae7) | 16 / 46 / 6 / 0 | 31 (scad-check requirements_cli) | 12 | 2 | 1 |
+| wear.rs, campaign 2026-12-13 (a412d45; triaged on main e4cfae7) | 95 / 37 / 11 / 0 | 0 | 20 | 17 | 0 |
+| printability.rs, campaign 2026-12-13 (a412d45; triaged on main e4cfae7) | 42 / 69 / 1 / 0 | 0 | 4 | 65 | 0 |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
 (mutant outputs and kill logs) was wiped by a restart before the last results were read. What is
@@ -285,3 +288,124 @@ an inside-out (negative volume) hollow is not convex, an inside-out cube is.
 | 603:24 `>`→`>=`, 603:66 `<`→`<=` | equivalent: volume exactly 0 already returned false |
 | 603:84 `<`→`<=` | boundary: vertex exactly -tolerance behind a face |
 | 627:44, 627:90 (4) in is_cardinal_extrusion | equivalent: the vertex scan is only an early exit; the face loop alone proves a constant section |
+
+## requirements.rs (campaign 2026-12-13, triaged 2026-12-13)
+
+Run: Mac mini, commit a412d45, cargo-mutants 27.1.0,
+`H4_OUT=<dir> bench/h4_mutants.sh requirements 'release_gate|gate_status|effective_verdict|approval_state|evidence_rank|traceability_errors'`.
+16 caught / 46 missed / 6 unviable / 0 timeout. requirements.rs changed a lot since a412d45
+(waivers, PR 268): `gate_status` gained the WAIVED row state and `release_gate` the waiver step, so lines moved by
+about 150. Each survivor was mapped to main e4cfae7 by function and code. Where the cargo-mutants diff still applied
+(patch with offset) it was applied as is; where it did not (gate_status, the proven/empirical arms, release_gate after
+the waiver step) the same operator was changed by hand on the current code. No mutated code had disappeared, so none
+is "code changed, not re-measured"; the one new operator (`!= Covered::Waived` in gate_status) was not in the run.
+
+cargo-mutants runs only the scad-checks tests; approval_state and release_gate are tested end to end by
+`crates/scad-check/tests/requirements_cli.rs`. Those mutants were re-run single-mutant against
+`binary(requirements_cli) & test(/approv|release|define_receipt/)`, gate_status and effective_verdict against
+`requirements::` lib tests. variant_cascade_cli (205 s for one test on the loaded mini) and the shell fixtures were not run.
+
+New tests: `h4_gate_status_keeps_verdict_order_evidence_minimum_and_tbr`,
+`h4_pass_record_inside_its_limit_stays_pass_for_each_bound_and_sense` (requirements.rs), and an INCONCLUSIVE global
+check step in `release_gate_completes_only_when_every_step_passes` (requirements_cli.rs).
+
+| Mutant (a412d45 line:col) | Status |
+|---|---|
+| 740:42 `==`→`!=` (gate_status FAIL row) | killed by new test (hand edit): a FAIL row gave NOT CHECKED; also by `waiver_applies_only_to_nonpass_nonfail_and_expiry_is_injected` (added after a412d45) |
+| 743:42 `==`→`!=` (INCONCLUSIVE row) | killed by new test (hand edit) and the waiver test |
+| 746:42 `!=`→`==` (now `!= Pass && != Waived`) | killed by new test (hand edit): an UNVERIFIED row passed |
+| 754:48 `>`→`==`, `<`, `>=` (evidence minimum) | killed by new test (hand edit): MEASURED passed a PROVEN minimum (`==`, `<`), failed a MEASURED one (`>=`) |
+| 761:58 `==`→`!=` (tbr) | killed by new test and the waiver test (diff applied) |
+| 824:9, 825:9 delete arm proven / empirical | killed by new test (hand edit): a PASS record inside its limit became INCONCLUSIVE |
+| 829:9, 830:9 delete arm at_most / at_least | killed by new test (diff applied) |
+| 1215:13 `\|\|`→`&&` (stale receipt) | killed by existing CLI tests `approval_rechecks_declarations_before_publishing_and_status_reports_stale`, `approval_is_voided_by_a_changed_spec_geometry_or_checker` |
+| 1231:19 guard → false, 1231:28 `==`→`!=` | killed by existing CLI test `approval_is_voided_by_a_changed_spec_geometry_or_checker` |
+| 1256:36, 1266:38, 1274:35, 1277:39, 1281:30, 1282:43, 1283 (4), 1285 (3), 1305:28 in approval_state | killed by existing CLI test `approval_is_voided_by_a_changed_spec_geometry_or_checker` (1305 also by the stale test) |
+| 1231:19 guard → true | report-only: an unreadable (not missing) lock reports WAITING instead of VOID; `approved` is false both ways and status exits 2 |
+| 1529:17, 1530:17 `\|\|`→`&&` in release_gate | killed by existing CLI test `approval_rechecks_declarations_before_publishing_and_status_reports_stale` |
+| 1551:13 delete arm FAIL | killed by existing CLI test `release_gate_completes_only_when_every_step_passes` |
+| 1559:13 delete arm INCONCLUSIVE | killed by the new INCONCLUSIVE step in `release_gate_completes_only_when_every_step_passes` (hand edit): an INCONCLUSIVE global check exited 2 (not checked) instead of 5 |
+| 1567:13 delete arm PASS/SKIP/ADVISORY | killed by existing CLI test `release_gate_completes_only_when_every_step_passes` |
+| 1568:13 delete arm None | equivalent: the `_` arm below returns the same UNVERIFIED block |
+| 1589:61 `==`→`!=` (tbr filter) | killed by existing CLI tests `release_gate_completes_only_when_every_step_passes`, `validate_approval_release_gate_uses_unmodified_real_receipt` (hand edit) |
+| 1591:8 delete `!` (tbr) | killed by existing CLI tests `release_gate_completes_only_when_every_step_passes`, `validate_approval_release_gate_uses_unmodified_real_receipt` (hand edit) |
+| 1613:70 `==`→`!=` (profile requirement ids) | killed by existing CLI test `release_gate_completes_only_when_every_step_passes` (hand edit) |
+| 1620:21, 1620:38, 1620:54 (coverage block) | killed by existing CLI tests `release_gate_completes_only_when_every_step_passes` (all three) and `validate_approval_release_gate_uses_unmodified_real_receipt` (`\|\|` and first `==`) (hand edits) |
+| 1630:36 `>`→`==`, `<`, `>=` (evidence lines) | killed by existing CLI test `release_gate_completes_only_when_every_step_passes` |
+| 1636:21 `==`→`!=` | killed by existing CLI tests `release_gate_completes_only_when_every_step_passes`, `validate_approval_release_gate_uses_unmodified_real_receipt` |
+| 1636:66 `\|\|`→`&&` | **open (rule undecided)**: differs only for a WAIVED row under an evidence minimum. gate_status skips waived rows, but release_gate's own loop still reads the waived row's evidence as UNKNOWN and blocks; with `&&` the gate goes on to the approval step. Which rule is wanted was not decided here, so no test pins it |
+
+## wear.rs (campaign 2026-12-13, triaged 2026-12-13)
+
+Run: Mac mini, commit a412d45, cargo-mutants 27.1.0,
+`H4_OUT=<dir> bench/h4_mutants.sh wear 'judge_item|run'`. Scope: `judge_item`, `run`.
+95 caught / 37 missed / 11 unviable / 0 timeout. wear.rs changed since a412d45 only in
+`finite_nonnegative`/`ambient_temperature` (JSON number reading) and its tests; lines after 176 moved up by one, the
+two functions under test are unchanged. Every survivor was re-applied from its cargo-mutants diff to main e4cfae7 and
+run against all `wear::` tests (single-mutant runs): 20 killed, 17 survive, all of them listed below with a reason.
+The wear shell fixtures were not re-run.
+
+New tests: `h4_igus_values_exactly_at_their_limits_pass_and_just_over_fail`,
+`h4_igus_row_against_another_counterface_is_inconclusive`,
+`h4_rtp_speed_or_pressure_outside_the_tested_conditions_is_inconclusive_unless_it_fails`,
+`h4_run_maps_item_verdicts_and_igus_items_need_no_budget`.
+
+| Mutant (a412d45 line:col) | Status |
+|---|---|
+| 364:57 `&&`→`\|\|` (row matched without its counterface) | killed by new test (counterface): an igus row tested on a steel shaft PASSed an aluminium shaft |
+| 437:15 `>`→`>=` (PV limit) | killed by new test (limits): PV exactly 0.5 = pv_max must pass |
+| 460:25 `>`→`==` (pressure limit) | killed by new test (limits): 80 MPa > 75 MPa p_max PASSed |
+| 460:25 `>`→`>=` | killed by new test (limits): exactly 75 MPa must pass |
+| 479:13 delete arm `"rotating"` | killed by new test (limits): 1.2 m/s rotating > 1.0 m/s PASSed |
+| 481:13 delete arm `"linear"` | killed by new test (limits): 4.5 m/s linear > 4.0 m/s PASSed |
+| 485:22 `>`→`>=` (speed limit) | killed by new test (limits): exactly 1.0 m/s rotating must pass |
+| 558:26, 558:43, 558:63 `\|\|`→`&&` (tested-condition window) | killed by new test (RTP conditions): 0.2 m/s below the tested 0.25 m/s PASSed instead of INCONCLUSIVE |
+| 558:55 `<`→`==` | killed by new test (RTP conditions): 0.2 MPa below the tested 0.28 MPa PASSed |
+| 602:33 `>`→`==`, `>`→`>=` (final PV verdict) | killed by new test (limits) |
+| 666:24 `!=`→`==` | killed by new test (RTP conditions): a mismatched condition hid a depth FAIL as INCONCLUSIVE and PASSed the in-budget case |
+| 798:31 delete `!`, 800:35 `==`→`!=`, 800:53 `==`→`!=` in run | killed by new test (run): an igus item without life_h/max_wear_mm became USAGE |
+| 821:21 delete arm `Inconclusive` in run | killed by new test (run): PASS + INCONCLUSIVE items folded to PASS |
+| 844:9 delete arm `Pass`, 845:9 delete arm `Fail` in run | killed by new test (run) |
+| 351:38 `&&`→`\|\|` | equivalent (usage-only): the budget fields stop being required in validate_item for an RTP item, but `run` validates them first (line 798) and judge_item still returns Err "wear_factor row requires life_h" |
+| 800:41 `&&`→`\|\|` in run | equivalent (usage-only): run stops requiring the budget, judge_item's own validate_item then rejects the item; USAGE either way |
+| 377:49, 385:45 `>`→`>=` | boundary, stricter: ambient exactly 10 C from the test temperature becomes INCONCLUSIVE |
+| 424:60 `&&`→`\|\|` | report-only: adds the "RTP test temperature assumed" assumption line to more records |
+| 435:39, 457:39 `&&`→`\|\|` | stricter: the first pv_limit row (igus) is also applied to RTP items, which can only add a FAIL |
+| 513:21, 514:21 `&&`→`\|\|` | equivalent for the verdict: the sample set may include rows of another counterface, but such an item has no matched row and ends INCONCLUSIVE ("no cited row") before any PASS |
+| 538:15 `<`→`<=`, 538:37 `>`→`>=` | boundary, stricter: PV exactly at the tested window's edge becomes INCONCLUSIVE |
+| 558:55 `<`→`<=` | boundary, stricter: pressure exactly 0.28 MPa |
+| 558:75 `>`→`==`, `>`→`>=` | equivalent with the shipped catalogue: inside the tested PV window [0.07, 0.35], pressure above 1.4 MPa forces speed below 0.35/1.4 = 0.25 m/s = min speed, so the speed clause already flags it (`>=` is the boundary case) |
+| 635:77 `*`→`/` | equivalent: the exact-row test runs only for PV inside the window (at most 0.35), so `pv.abs().max(1.0)` is 1 and `* 1` = `/ 1` |
+| 641:49 `>`→`>=` | equivalent: a PV equal to a row's PV is taken by the exact-row branch above, so the bracket search never sees equality |
+| 661:36 `>`→`>=` | boundary, stricter: depth exactly at max_wear_mm |
+
+## printability.rs (campaign 2026-12-13, triaged 2026-12-13)
+
+Run: Mac mini, commit a412d45, cargo-mutants 27.1.0,
+`H4_OUT=<dir> bench/h4_mutants.sh printability 'thick_section_verdict|report_overhang|report_bed_contact|report_build_volume|report_knife_edges|is_convex'`.
+42 caught / 69 missed / 1 unviable / 0 timeout. printability.rs is unchanged since a412d45 (only tests.rs grew), so the
+line numbers are current. The regex also matched four field-deletion mutants in `restricted_drain` and `run_measured`.
+The five candidate kills were re-applied from their diffs and run against the new tests (single-mutant runs): 4 killed,
+1 (1699) survives as listed. The printability shell fixtures were not re-run.
+
+New tests: `h4_tiny_hollow_is_still_not_convex`, `h4_drain_grid_too_coarse_for_the_drain_is_unresolved_not_clear`,
+`h4_thick_section_bound_uses_root_three_times_the_pitch`, and a `json.is_some()` assertion in
+`printability_degraded_and_usage_paths_are_covered`.
+
+| Mutant | Status |
+|---|---|
+| 588:52 `*`→`+` in thick_section_verdict | killed by new test: with pitch 3 mm the bound 9 + sqrt(3) + 3 = 13.73 PASSed a 14 mm limit that 9 + 3 sqrt(3) = 14.2 leaves undecided |
+| 684:56 `/`→`*` in is_convex | killed by new test: on a 2 um hollow cube the scaled distance falls under the tolerance and the hollow became convex (the convex shortcut skips the drain grid) |
+| 781:9 delete field `unresolved` in restricted_drain | killed by new test: an undecidable drain grid (1000 mm part, 3.5 mm drain) returned "no trapped core" |
+| 1712:13 delete field `json` in run_measured (DEGRADED) | killed by the new assertion |
+| 1699:13 delete field `json` in run_measured (thick-section INCONCLUSIVE) | never PASS: the verdict stays INCONCLUSIVE; the dropped records leave coverage UNVERIFIED |
+| 266:85 `+`→`-` in report_build_volume | boundary, stricter: extent within 1e-6 mm of the bed |
+| 323 (4), 324 (2), 334 (3) in report_overhang | report-only: the percentage, worst-face angle and "small regions ignored" text |
+| 359:26 (3) in report_overhang | report-only: whether the arc/teardrop hint is appended to an UNSUPPORTED OVERHANG failure that is pushed anyway |
+| report_knife_edges, all 11 (370–388) | report-only: the function only writes a WARN line; it has no failures argument |
+| report_bed_contact, all 31 (411–452) | report-only: the function only writes a WARN line; it has no failures argument |
+| 589:20, 591:27 `>`→`>=` in thick_section_verdict | boundary, stricter: sampled max or bound exactly at the limit |
+| 668:65 `>`→`==`, `>=` in is_convex | speed only: the size cap only skips the exact convexity test; without it the test runs in full |
+| 685:24 `>`→`>=`, 685:66 `<`→`<=` | equivalent: volume exactly 0 already returned false |
+| 685:42 `>`→`>=`, 685:84 `<`→`<=` | boundary: vertex exactly at the tolerance |
+| 1182:9 delete field `profile` in run_measured | equivalent: `options.profile` is not read after this line (the resolved `profile` binding is used) |

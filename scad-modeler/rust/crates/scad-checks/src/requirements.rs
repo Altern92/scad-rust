@@ -2895,4 +2895,62 @@ pub(crate) mod tests {
         assert_eq!(rows[0].evidence.as_deref(), Some("ESTIMATED"));
         assert_eq!(rows[0].records.len(), 3);
     }
+
+    fn gate(requirement: &Requirement, records: &[Value], profile_min: Option<&str>) -> Verdict {
+        let rows = matrix(&[requirement], records);
+        gate_status(&rows, &[requirement], profile_min)
+    }
+
+    #[test]
+    fn h4_gate_status_keeps_verdict_order_evidence_minimum_and_tbr() {
+        let r = req("R", "fits", None);
+        let pass = rec("fit", "fits", "PASS", "MEASURED");
+        assert_eq!(
+            gate(&r, &[rec("fit", "fits", "FAIL", "MEASURED")], None),
+            Verdict::Fail
+        );
+        assert_eq!(
+            gate(&r, &[rec("fit", "fits", "INCONCLUSIVE", "MEASURED")], None),
+            Verdict::Inconclusive("inconclusive".into())
+        );
+        assert_eq!(
+            gate(&r, &[], None),
+            Verdict::NotApplicable("unverified".into())
+        );
+        assert_eq!(gate(&r, std::slice::from_ref(&pass), None), Verdict::Pass);
+        // MEASURED meets a MEASURED minimum and is below a PROVEN one.
+        assert_eq!(
+            gate(&r, std::slice::from_ref(&pass), Some("MEASURED")),
+            Verdict::Pass
+        );
+        assert_eq!(
+            gate(&r, std::slice::from_ref(&pass), Some("PROVEN")),
+            Verdict::NotApplicable("evidence".into())
+        );
+        let mut own_minimum = req("R", "fits", None);
+        own_minimum.min_evidence = Some("PROVEN".into());
+        assert_eq!(
+            gate(&own_minimum, std::slice::from_ref(&pass), None),
+            Verdict::NotApplicable("evidence".into())
+        );
+    }
+
+    #[test]
+    fn h4_pass_record_inside_its_limit_stays_pass_for_each_bound_and_sense() {
+        let requirement = req("LIMIT", "dimensions", None);
+        // at_most: hi 0.95 <= 1.0; at_least: lo 1.05 >= 1.0. Both intervals clear the limit.
+        for (bound, sense, lo, hi) in [
+            ("proven", "at_most", 0.9, 0.95),
+            ("empirical", "at_least", 1.05, 1.1),
+        ] {
+            let mut record = rec("measurement", "dimensions", "PASS", "MEASURED");
+            record["measured"] = serde_json::json!({"value": lo, "limit": 1.0, "sense": sense,
+                "uncertainty": {"lo": lo, "hi": hi, "bound": bound, "basis": "sample"}});
+            assert_eq!(
+                matrix(&[&requirement], &[record])[0].verdict,
+                Covered::Pass,
+                "{bound} {sense}"
+            );
+        }
+    }
 }
