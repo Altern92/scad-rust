@@ -17,6 +17,10 @@ mv "$t/plate.scad" "$P/parts/plate.scad"
 warm=$(run)
 grep -q 'dimensions=FAIL' <<< "$warm" || die "edited declaration did not fail dimensions"
 grep -q '^VERDICT CACHED: check_dimensions' <<< "$warm" && die "edited declaration reused stale verdict"
+# Every check that reads the edited file recomputes: no cached verdict and no cached render at all.
+grep -q '^VERDICT CACHED' <<< "$warm" && die "edited declaration reused a cached verdict"
+grep -Eq '^checks: 0 of [1-9][0-9]* verdicts reused' <<< "$warm" || die "edited declaration did not recompute every cached check"
+grep -q '^render: 0 of 1 renders reused' <<< "$warm" || die "edited declaration reused the cached render"
 rm -rf "$P/build"
 cold=$(run)
 grep -q 'dimensions=FAIL' <<< "$cold" || die "cold changed project did not fail dimensions"

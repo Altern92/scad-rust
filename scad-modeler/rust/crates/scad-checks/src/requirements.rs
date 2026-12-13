@@ -2109,6 +2109,29 @@ pub(crate) mod tests {
                 r#"{"schema":1,"requirements":[{"id":"R1","require":"x","select":{"check":"fits"},"min_evidence":"GOOD"}]}"#.into(),
                 "schema",
             ),
+            // AC-R47.2: a shell command, a file write or a locked-limit change is rejected.
+            (
+                r#"{"schema":1,"requirements":[{"id":"R1","require":"x","select":{"check":"fits"}}],"run":"touch pwned"}"#.into(),
+                "schema",
+            ),
+            (
+                r#"{"schema":1,"requirements":[{"id":"R1","require":"x","select":{"check":"fits"},"command":["sh","-c","touch pwned"]}]}"#.into(),
+                "schema",
+            ),
+            (one(r#"{"check":"fits","exec":"rm -rf build"}"#), "schema"),
+            (
+                r#"{"schema":1,"requirements":[{"id":"R1","require":"x","select":{"check":"fits"}}],"write":{"path":"limits.lock","content":"{}"}}"#.into(),
+                "schema",
+            ),
+            (
+                r#"{"schema":1,"requirements":[{"id":"R1","require":"x","select":{"check":"fits"},"output":"../limits.lock"}]}"#.into(),
+                "schema",
+            ),
+            (
+                r#"{"schema":1,"requirements":[{"id":"R1","require":"x","select":{"check":"fits"}}],"limits.lock":{"min_clearance_mm":0.0}}"#.into(),
+                "'limits.lock' was unexpected",
+            ),
+            (one(r#"{"check":"strength","id":"loads.json cases[c1]","min_safety_factor":1.0}"#), "min_safety_factor"),
         ] {
             let err = load_with(&tests, &[]).unwrap_err();
             assert!(err.contains(want), "{tests}: {err}");
