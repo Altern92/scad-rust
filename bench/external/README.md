@@ -3,7 +3,7 @@
 98 cases on 59 files from three public sets. Each case names its source URL (pinned to a commit
 or dataset revision), licence, file SHA-256, the `scad-check` command, the allowed exit codes and,
 where known, the expected bounding box. Every expected result comes from the dataset itself or from
-`mesh_facts.py`, never from `scad-check`.
+the standalone Rust `mesh_facts.rs` helper, never from `scad-check`.
 
 ```sh
 bench/external/fetch.sh                        # ~3 MB into ../datasets, checked by SHA-256
@@ -21,7 +21,7 @@ expected values are used. It runs in `ci-full.yml` (scheduled), not in the merge
 
 | Set | Files | Cases | Commands | Expected result from |
 |---|---|---|---|---|
-| [Thingi10K](https://huggingface.co/datasets/Thingi10K/Thingi10K) (per-thing Thingiverse licences: CC-BY, CC-BY-SA, CC-BY-NC, CC-BY-NC-SA) | 29 | 58 | `export-step`, `check-printability` | Thingi10K `geometry_data.csv` defect labels, confirmed by `mesh_facts.py` |
+| [Thingi10K](https://huggingface.co/datasets/Thingi10K/Thingi10K) (per-thing Thingiverse licences: CC-BY, CC-BY-SA, CC-BY-NC, CC-BY-NC-SA) | 29 | 58 | `export-step`, `check-printability` | Thingi10K `geometry_data.csv` defect labels, confirmed by `mesh_facts.rs` |
 | [CADPrompt](https://github.com/Kamel773/CAD_Code_Generation) ground-truth STL (no licence file) with [CADTestBench](https://huggingface.co/datasets/dimitrismallis/CADTestBench) tests (MIT) | 10 | 20 | `stl-extent`, `export-step` | CADTestBench `detailed` bounding-box tests (value and relative tolerance as written) |
 | [CADEngBench](https://github.com/coderjs-lab/cadengbench) P sample (BenchCAD-derived CC-BY-4.0; Fusion 360 Gallery licence, non-commercial) | 20 | 20 | `import-step` | OCC bounding box in `facts/v2/fact_packet.json` and `replay/*/execution.json` |
 
@@ -40,12 +40,12 @@ non-manifold, 4 misoriented, 4 self-intersecting, 4 with degenerate faces.
   `export-step`: only no crash. Neither command claims to detect self-intersection.
 
 "Near-closed" (Thingi10K 69171, 1153645): Thingi10K labels them open because it welds vertices by
-exact coordinates; `mesh_facts.py --weld 1e-8` closes them, as does the trimesh-style weld `scad-check`
+exact coordinates; `mesh_facts.rs --weld 1e-8` closes them, as does the trimesh-style weld `scad-check`
 uses, so a solid is expected.
 
-## mesh_facts.py
+## mesh_facts.rs
 
-A standalone stdlib reader (`python3 -I mesh_facts.py FILE.stl [--weld EPS]`) that shares no code with
+A standalone Rust stdlib reader (`rustc -O mesh_facts.rs -o mesh_facts && ./mesh_facts FILE.stl [--weld EPS]`) that shares no code with
 `scad-check`. It welds vertices (exactly, or on an EPS grid), then counts edges used once (boundary),
 more than twice (non-manifold), twice in the same direction (misoriented), and zero-area faces. Every
 Thingi10K case's `why` column holds both the dataset label and this output.

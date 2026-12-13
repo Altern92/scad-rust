@@ -1062,6 +1062,14 @@ mod tests {
         let out = compare(&result, &[entry()], &refs(10.), "ref", Some("hash".into())).unwrap();
         assert_eq!(out.exit_code, 5);
         assert_eq!(out.records[0]["verdict"], "INCONCLUSIVE");
+        let mut failing = source();
+        failing["records"][0]["derived_from"]["geometry"][0]["sha256"] = Value::Null;
+        let mut narrow = entry();
+        narrow.tol_abs = 0.01;
+        narrow.tol_rel = 0.0;
+        let out = compare(&failing, &[narrow], &refs(12.), "ref", Some("hash".into())).unwrap();
+        assert_eq!(out.exit_code, 3, "a missing geometry hash cannot hide FAIL");
+        assert_eq!(out.records[0]["verdict"], "FAIL");
         let failed = json!({"records":[{"id":"r","verdict":"FAIL","evidence_class":"MEASURED","derived_from":{"geometry":[{"path":"part.stl"}]}}]});
         // A failed source record is compared like any other; here the reference key is missing.
         let out = compare(&failed, &[entry()], &HashMap::new(), "ref", None).unwrap();

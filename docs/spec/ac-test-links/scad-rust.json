@@ -186,6 +186,25 @@
   "scad-modeler/rust/crates/scad-check/tests/measurement_parity_cli.rs::committed_seat_obstruction_stl_fails_and_clean_seat_passes",
   "scad-modeler/rust/crates/scad-check/tests/measurement_parity_cli.rs::committed_rotated_slab_stl_fails_attachment_feature_check"
  ],
+ "AC-R31.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::tracked_repository_contains_no_python_files",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::ascii_open_triangle_reports_the_independent_facts",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::binary_open_triangle_reports_the_same_facts",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::bad_weld_key_changes_topology"
+ ],
+ "AC-R34.1": [
+  "scad-modeler/rust/crates/scad-check/tests/process_contracts.rs::ab_compare_covers_equal_different_unrunnable_and_bad_arguments"
+ ],
+ "AC-R34.2": [
+  "scad-modeler/rust/crates/scad-check/tests/process_contracts.rs::ab_compare_covers_equal_different_unrunnable_and_bad_arguments"
+ ],
+ "AC-R40.2": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::licence_audit_lists_manifest_native_dependencies_and_external_programs",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::licence_audit_rejects_an_extra_unlicensed_name"
+ ],
+ "AC-R95.2": [
+  "scad-modeler/rust/crates/scad-check/tests/compare_cli.rs::compare_cli_reads_real_calculix_dat_only_with_declared_units"
+ ],
  "AC-R36.1": [
   "scad-modeler/rust/crates/scad-checks/tests/prop_inputs.rs::limits_lock_entries",
   "scad-modeler/rust/crates/scad-checks/tests/prop_inputs.rs::joints_json_readers_never_panic",

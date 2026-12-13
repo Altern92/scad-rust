@@ -2,7 +2,7 @@
 set -uo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)
 bench="$repo/bench/ab_compare.sh"
-project="$repo/scad-modeler/examples/gear_reduction"
+project="$repo/scad-modeler/examples/minimal_fit"
 bin=${SCAD_CHECK_BIN:-"${CARGO_TARGET_DIR:-$repo/scad-modeler/rust/target}/debug/scad-check"}
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
@@ -29,4 +29,9 @@ out=$(REAL_SCAD_CHECK_BIN="$bin" bash "$bench" --a "$bin" --b "$tmp/wrapper" "$p
 grep -q <<< "$out" "$project: [0-9][0-9]* lines differ" || die "mutant comparison did not report differing lines"
 grep -q <<< "$out" 'CHECK_RESULT .*PASS' || die "diff lacks A CHECK_RESULT PASS line"
 grep -q <<< "$out" 'CHECK_RESULT .*FAIL' || die "diff lacks rewritten CHECK_RESULT FAIL line"
+
+out=$(bash "$bench" --a "$bin" --b "$bin" "$tmp/no-such-project" 2>&1); rc=$?
+[ "$rc" -eq 2 ] || die "unrunnable project: expected exit 2, got $rc"
+out=$(bash "$bench" --a "$bin" --b "$bin" 2>&1); rc=$?
+[ "$rc" -eq 4 ] || die "bad arguments: expected exit 4, got $rc"
 exit 0

@@ -50,6 +50,44 @@ impl Compare {
             } else {
                 scad_checks::compare::parse_csv(&ref_text)?
             };
+            // A reduction tag identifies the quantity being compared. Treat a disagreement as
+            // invalid input (exit 4), rather than producing a misleading INCONCLUSIVE result.
+            for entry in &entries {
+                if let Some(expected) = entry.reduction.as_deref() {
+                    if let Some(reference) = refs.get(&entry.reference_key)
+                        && reference
+                            .reduction
+                            .as_deref()
+                            .is_some_and(|got| got != expected)
+                    {
+                        return Err(format!(
+                            "reduction mismatch for {}: reference is {}, spec requires {expected}",
+                            entry.reference_key,
+                            reference.reduction.as_deref().unwrap_or("unspecified")
+                        ));
+                    }
+                    if let Some(source) = result
+                        .get("records")
+                        .and_then(serde_json::Value::as_array)
+                        .and_then(|records| {
+                            records
+                                .iter()
+                                .find(|r| r["id"].as_str() == Some(&entry.record_id))
+                        })
+                        && source["resolve"]["reduction"]
+                            .as_str()
+                            .is_some_and(|got| got != expected)
+                    {
+                        return Err(format!(
+                            "reduction mismatch for {}: result is {}, spec requires {expected}",
+                            entry.record_id,
+                            source["resolve"]["reduction"]
+                                .as_str()
+                                .unwrap_or("unspecified")
+                        ));
+                    }
+                }
+            }
             let out = scad_checks::compare::compare(
                 &result,
                 &entries,

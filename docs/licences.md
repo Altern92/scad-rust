@@ -98,12 +98,13 @@ on `PATH` or through an environment variable; none is bundled.
 |---|---|---|---|
 | OpenSCAD | `process::openscad()`, used by render, validate, behaviour, motion sweep, fasteners, `doctor` | `$OPENSCAD`, else `openscad` on `PATH` | GPL-2.0 with a CGAL linking exception ✓ (`https://github.com/openscad/openscad/blob/master/COPYING`) |
 | Gmsh | `fea/mesh.rs`, `doctor` | `$GMSH`, else `gmsh` | GPL-2.0-or-later with a linking exception ✓ (`https://gitlab.onelab.info/gmsh/gmsh/-/raw/master/LICENSE.txt`) |
+| CalculiX (`ccx`) | `fea/calculix.rs` | `$CCX`, else `ccx` | GPL-2.0 ✓ ([upstream licence](https://github.com/GeneralElectric/CalculiX/blob/master/LICENSE)) |
 | Bambu Studio (slicer oracle) | `slicer_oracle.rs` | `$SLICER_BIN`, else the macOS app bundle | AGPL-3.0 ✓ (GitHub licence API, `bambulab/BambuStudio` `LICENSE`) |
 | `/bin/bash` | `check_rules.rs`, project-defined shell gates | fixed path | OS component ◇ |
 | `date` | `scad-check` `main.rs` | `PATH` | OS component ◇ |
 | BOSL2 (OpenSCAD library, not a program) | fixtures and examples use it through OpenSCAD | `OPENSCADPATH` | BSD-2-Clause ✓ (`https://github.com/BelfrySCAD/BOSL2/blob/master/LICENSE`) |
 
-No CalculiX or other FEA solver: the FEA solve runs in Rust (`faer`).
+The internal FEA solve runs in Rust (`faer`); optional comparisons and benchmarks can invoke CalculiX.
 
 ## (d) What the release archives contain
 
