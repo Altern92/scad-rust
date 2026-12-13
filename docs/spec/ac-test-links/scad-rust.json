@@ -224,6 +224,12 @@
   "scad-modeler/rust/crates/scad-core/src/record.rs::records_sharing_any_source_are_not_independent",
   "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_records_sharing_materials_json_are_not_independent"
  ],
+ "AC-R31.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::tracked_repository_contains_no_python_files",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::ascii_open_triangle_reports_the_independent_facts",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::binary_open_triangle_reports_the_same_facts",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::bad_weld_key_changes_topology"
+ ],
  "AC-R33.1": [
   "scad-modeler/rust/crates/scad-checks/tests/metamorphic.rs::rigid_motion_of_the_whole_assembly_keeps_collisions_and_pair_distances",
   "scad-modeler/rust/crates/scad-checks/src/collisions.rs::static_check_reports_contained_cube_as_eight_cubic_mm_overlap",
@@ -236,6 +242,12 @@
  "AC-R33.3": [
   "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control",
   "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::small_vent_warns_for_fdm_and_fails_for_sla_and_sls"
+ ],
+ "AC-R34.1": [
+  "scad-modeler/rust/crates/scad-check/tests/process_contracts.rs::ab_compare_covers_equal_different_unrunnable_and_bad_arguments"
+ ],
+ "AC-R34.2": [
+  "scad-modeler/rust/crates/scad-check/tests/process_contracts.rs::ab_compare_covers_equal_different_unrunnable_and_bad_arguments"
  ],
  "AC-R35.2": [
   "scad-modeler/rust/crates/scad-core/src/num.rs::finite_accepts_only_finite_json_numbers",
@@ -582,6 +594,9 @@
  "AC-R95.1": [
   "scad-modeler/rust/crates/scad-checks/src/compare.rs::uncertainty_interval_branches_and_signed_error_are_recorded",
   "scad-modeler/rust/crates/scad-check/tests/compare_cli.rs::compare_cli_emits_a_validation_record_and_keeps_usage_errors_at_four"
+ ],
+ "AC-R95.2": [
+  "scad-modeler/rust/crates/scad-check/tests/compare_cli.rs::compare_cli_reads_real_calculix_dat_only_with_declared_units"
  ],
  "AC-R96.1": [
   "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::fail_takes_precedence_over_missing_or_inconclusive_data",

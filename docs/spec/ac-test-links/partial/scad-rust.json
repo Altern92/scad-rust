@@ -60,6 +60,10 @@
   "scad-modeler/rust/crates/scad-core/src/num.rs::parse_finite_rejects_nan_inf_and_garbage",
   "scad-modeler/rust/crates/scad-checks/src/wear.rs::record_schema_valid_and_invalid_numbers_are_usage_errors"
  ],
+ "AC-R40.2": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::licence_audit_lists_manifest_native_dependencies_and_external_programs",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::licence_audit_rejects_an_extra_unlicensed_name"
+ ],
  "AC-R41.1": [
   "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
  ],
