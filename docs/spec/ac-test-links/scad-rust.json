@@ -523,5 +523,38 @@
  ],
  "AC-R97.2": [
   "scad-modeler/rust/crates/scad-checks/src/service_access.rs::removed_part_without_its_own_path_is_inconclusive"
+ ],
+ "AC-R5.1": [
+  "scad-modeler/rust/crates/scad-check/tests/scan_register_cli.rs::synthetic_scan_with_known_pose_and_bump_registers_then_finds_the_defect",
+  "scad-modeler/rust/crates/scad-checks/src/metrology/icp.rs::recovers_skew_five_degree_two_mm_pose_with_seeded_noise_and_rejects_outliers"
+ ],
+ "AC-R17.4": [
+  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::schema_two_file_with_a_numeric_limit_is_rejected",
+  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::the_file_cannot_carry_limits_or_malformed_requirements",
+  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_rejects_limit_keys_and_leaves_limits_lock_alone"
+ ],
+ "AC-R29.3": [
+  "scad-modeler/rust/crates/scad-core/src/record.rs::a_shared_ai_written_declaration_is_never_independent_evidence",
+  "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_records_sharing_materials_json_are_not_independent"
+ ],
+ "AC-R37.1": [
+  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::validate_reuses_render_and_per_checker_verdict_caches",
+  "scad-modeler/rust/crates/scad-checks/src/validate.rs::changed_define_is_a_render_cache_miss",
+  "scad-modeler/rust/crates/scad-checks/src/validate.rs::library_cache_tracks_closure_and_reachable_dynamic_module_use"
+ ],
+ "AC-R48.2": [
+  "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::every_registered_formula_has_a_complete_entry_and_existing_tests",
+  "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::registry_gate_rejects_reference_or_negative_tests_that_ci_would_not_run"
+ ],
+ "AC-R57.2": [
+  "scad-modeler/rust/crates/scad-checks/src/check_fits.rs::failing_fit_measures_gain_from_a_positioned_rerender_when_openscad_is_available"
+ ],
+ "AC-R67.2": [
+  "scad-modeler/rust/crates/scad-checks/src/check_joint_graph.rs::over_constrained_loop_and_redundant_drivers_are_flagged",
+  "scad-modeler/rust/crates/scad-checks/src/check_joint_graph.rs::undriven_slider_is_under_constrained_and_unknown_never_passes"
+ ],
+ "AC-R72.3": [
+  "scad-modeler/rust/crates/scad-checks/src/check_topology.rs::open_or_non_manifold_mesh_fails_topology_although_winding_numbers_call_it_solid",
+  "scad-modeler/rust/crates/scad-checks/src/check_topology.rs::formula_top_003_negative_open_cube_boundary_edge"
  ]
 }

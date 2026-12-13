@@ -140,6 +140,77 @@ mod tests {
             ["ERROR: file not found: unavailable/topology.stl"]
         );
     }
+
+    #[test]
+    fn open_or_non_manifold_mesh_fails_topology_although_winding_numbers_call_it_solid() {
+        use scad_core::Verdict;
+        use scad_mesh::{Containment, Mesh};
+        let dir =
+            std::env::temp_dir().join(format!("scad-topo-gwn-{}", scad_core::unique_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (stl, scad) = (dir.join("part.stl"), dir.join("part.scad"));
+        std::fs::write(&stl, "solid x\nendsolid x\n").unwrap();
+        std::fs::write(&scad, "// EXPECTED_THROUGH_HOLES: 0\ncube(1);\n").unwrap();
+        let vertices = vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+            [0., 1., 0.],
+            [0., 0., 1.],
+            [1., 0., 1.],
+            [1., 1., 1.],
+            [0., 1., 1.],
+        ];
+        let closed = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let solid = Mesh {
+            vertices: vertices.clone(),
+            faces: closed.clone(),
+        };
+        // Top face removed: an open box.
+        let open = Mesh {
+            vertices: vertices.clone(),
+            faces: [&closed[..2], &closed[4..]].concat(),
+        };
+        // A fin sharing the cube's edge 0-1: three faces on one edge.
+        let mut fin_vertices = vertices;
+        fin_vertices.push([0.5, -1., 0.]);
+        let non_manifold = Mesh {
+            vertices: fin_vertices,
+            faces: [closed, vec![[0, 1, 8]]].concat(),
+        };
+        let centre = [0.5, 0.5, 0.5];
+        assert_eq!(
+            super::run_with_mesh(&stl, &scad, &solid).verdict,
+            Verdict::Pass
+        );
+        for mesh in [&open, &non_manifold] {
+            // Generalized winding numbers still classify the centre as inside ...
+            assert!(Containment::new(mesh).unwrap().contains(centre));
+            assert!(!mesh.topology().is_watertight);
+            // ... but that robustness never lets the mesh pass the topology check.
+            let outcome = super::run_with_mesh(&stl, &scad, mesh);
+            assert_eq!(outcome.verdict, Verdict::Fail, "{:?}", outcome.lines);
+            assert!(
+                outcome.lines[0].contains("not watertight"),
+                "{:?}",
+                outcome.lines
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[cfg(test)]

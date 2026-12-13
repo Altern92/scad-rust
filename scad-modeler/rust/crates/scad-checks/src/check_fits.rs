@@ -1838,6 +1838,23 @@ mod tests {
                 }),
             "the record must retain the re-rendered mesh that was measured"
         );
+        // Both ends of the gain are fresh renders made the same way (base value and value +
+        // delta), not the existing build STL against one re-render.
+        let rerendered = |name: &str| {
+            record(&outcome)["derived_from"]["geometry"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|g| g["path"].as_str().is_some_and(|p| p.ends_with(name)))
+                .map(|g| g["sha256"].as_str().unwrap().to_owned())
+        };
+        let base = rerendered("/hole-base.stl").expect("base-value re-render");
+        let delta = rerendered("/hole-delta.stl").expect("delta-value re-render");
+        assert_ne!(base, delta);
+        assert!(
+            rerendered("/peg-base.stl").is_none(),
+            "peg does not depend on gap"
+        );
         fs::write(
             root.join("parts/hole.scad"),
             "include <../params.scad>\nmodule part_hole() { difference() { cylinder(d=12,h=10,$fn=128); translate([0,0,-1]) cylinder(d=10,h=12,$fn=128); } }\n",
