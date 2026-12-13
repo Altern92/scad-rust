@@ -361,6 +361,42 @@ mod tests {
     }
 
     #[test]
+    fn record_lists_guard_band_and_every_named_u_component() {
+        // AC-R16.4: scanner, registration and fit all reach the record with the guard band.
+        let r = assess(0.0, Some(-0.1), Some(0.1), &parts(), 0.95, 0.95).unwrap();
+        let value = record(&r, true).unwrap();
+        let listed = &value["resolve"]["u_components"];
+        for (i, (name, u)) in parts().iter().enumerate() {
+            assert_eq!(listed[i][0], name.as_str());
+            assert_eq!(listed[i][1], *u);
+            let line = format!("standard uncertainty {name}={u}");
+            assert!(value["assumptions"].to_string().contains(&line), "{line}");
+        }
+        assert_eq!(listed.as_array().unwrap().len(), 3);
+        let u_c = (0.012f64.powi(2) * 2. + 0.008f64.powi(2)).sqrt();
+        assert!((scad_core::num::produced(&value["resolve"]["u_c"]).unwrap() - u_c).abs() < 1e-15);
+        let (acc, rej) = (
+            &value["resolve"]["acceptance_limits"],
+            &value["resolve"]["rejection_limits"],
+        );
+        let band = inv_cdf(0.95) * u_c;
+        assert!(
+            scad_core::num::produced(&acc[0]).unwrap() > -0.1
+                && scad_core::num::produced(&acc[1]).unwrap() < 0.1
+        );
+        assert!(
+            scad_core::num::produced(&rej[0]).unwrap() < -0.1
+                && scad_core::num::produced(&rej[1]).unwrap() > 0.1
+        );
+        assert!((scad_core::num::produced(&rej[1]).unwrap() - (0.1 + band)).abs() < 1e-4);
+        assert_eq!(value["resolve"]["lower"], -0.1);
+        assert_eq!(value["resolve"]["upper"], 0.1);
+        let mut unnamed = parts();
+        unnamed[1].0 = " ".into();
+        assert!(assess(0.0, Some(-0.1), Some(0.1), &unnamed, 0.95, 0.95).is_err());
+    }
+
+    #[test]
     fn expanded_uncertainty_provenance_is_preserved_in_record() {
         let mut result = assess(
             0.0,

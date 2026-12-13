@@ -74,10 +74,13 @@ fn support_seconds(result: &Value) -> Option<f64> {
         .first()?
         .get("feature_type_times")?;
     Some(
-        times.get("Support").and_then(Value::as_f64).unwrap_or(0.0)
+        times
+            .get("Support")
+            .and_then(|v| scad_core::num::finite(v, "feature_type_times").ok())
+            .unwrap_or(0.0)
             + times
                 .get("Support interface")
-                .and_then(Value::as_f64)
+                .and_then(|v| scad_core::num::finite(v, "feature_type_times").ok())
                 .unwrap_or(0.0),
     )
 }

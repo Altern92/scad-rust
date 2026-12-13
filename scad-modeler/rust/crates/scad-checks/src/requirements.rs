@@ -4,7 +4,7 @@
 //! cannot change or loosen what limits.lock protects (schema `additionalProperties: false`).
 use scad_core::model::{Feature, FeatureGeometry, FeatureKind, Joint, Model, resolve_name};
 use scad_core::record::{Bound, EvidenceClass, Interval, Judged, Sense, judge};
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict, num};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -414,7 +414,12 @@ pub fn load(project: &Path, file: &Path) -> Result<Spec, String> {
                         })
                     })
                     .and_then(|scenario| scenario.raw["range_deg"].as_array())
-                    .and_then(|range| Some([range.first()?.as_f64()?, range.get(1)?.as_f64()?]))
+                    .and_then(|range| {
+                        Some([
+                            num::finite(range.first()?, "range_deg").ok()?,
+                            num::finite(range.get(1)?, "range_deg").ok()?,
+                        ])
+                    })
             } else {
                 None
             },
@@ -579,14 +584,15 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                         .collect();
                     let effect_record = (effects.len() == 1).then(|| effects[0]);
                     let delta = effect_record.and_then(|r| {
-                        r["resolve"]["measured"]["quantities"][quantity]["change"].as_f64()
+                        num::produced(&r["resolve"]["measured"]["quantities"][quantity]["change"])
                     });
                     let uncertainty = effect_record.and_then(|r| {
-                        r["resolve"]["measured"]["quantities"][quantity]["uncertainty"]
-                            .as_f64()
+                        num::produced(&r["resolve"]["measured"]["quantities"][quantity]["uncertainty"])
                             .or_else(|| {
-                                r["resolve"]["measured"]["quantities"][quantity]["render_tolerance"]
-                                    .as_f64()
+                                num::produced(
+                                    &r["resolve"]["measured"]["quantities"][quantity]
+                                        ["render_tolerance"],
+                                )
                             })
                     });
                     match (effect_record, delta, uncertainty) {
@@ -615,7 +621,7 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                             && r["resolve"]["swept_deg"]
                                 .as_array()
                                 .and_then(|swept| {
-                                    Some([swept.first()?.as_f64()?, swept.get(1)?.as_f64()?])
+                                    Some([num::produced(swept.first()?)?, num::produced(swept.get(1)?)?])
                                 })
                                 .is_some_and(|[lo, hi]| lo > required[0] || hi < required[1])
                     })
@@ -628,7 +634,7 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                                 && r["resolve"]["swept_deg"]
                                     .as_array()
                                     .and_then(|swept| {
-                                        Some([swept.first()?.as_f64()?, swept.get(1)?.as_f64()?])
+                                        Some([num::produced(swept.first()?)?, num::produced(swept.get(1)?)?])
                                     })
                                     .is_none()
                         })));
@@ -637,8 +643,8 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                     matched.iter().find_map(|r| {
                         let required = req.motion_range?;
                         let swept = r["resolve"]["swept_deg"].as_array()?;
-                        let lo = swept.first()?.as_f64()?;
-                        let hi = swept.get(1)?.as_f64()?;
+                        let lo = num::produced(swept.first()?)?;
+                        let hi = num::produced(swept.get(1)?)?;
                         Some(format!(
                             "motion {} reached [{lo}, {hi}] deg; required [{}, {}] deg",
                             r["resolve"]["motion_id"].as_str().unwrap_or("unknown"),
@@ -811,13 +817,13 @@ fn effective_verdict(record: &Value) -> &str {
         return record["verdict"].as_str().unwrap_or("INCONCLUSIVE");
     }
     let measured = &record["measured"];
-    let Some(lo) = measured["uncertainty"]["lo"].as_f64() else {
+    let Some(lo) = num::produced(&measured["uncertainty"]["lo"]) else {
         return "PASS";
     };
-    let Some(hi) = measured["uncertainty"]["hi"].as_f64() else {
+    let Some(hi) = num::produced(&measured["uncertainty"]["hi"]) else {
         return "INCONCLUSIVE";
     };
-    let Some(limit) = measured["limit"].as_f64() else {
+    let Some(limit) = num::produced(&measured["limit"]) else {
         return "INCONCLUSIVE";
     };
     let bound = match measured["uncertainty"]["bound"].as_str() {
@@ -1031,8 +1037,8 @@ fn feature_fingerprint(feature: &Feature) -> Value {
 fn fingerprint_numbers(value: &Value) -> Vec<f64> {
     fn add(value: &Value, out: &mut Vec<f64>) {
         match value {
-            Value::Number(number) => {
-                if let Some(number) = number.as_f64() {
+            Value::Number(_) => {
+                if let Some(number) = num::produced(value) {
                     out.push(number);
                 }
             }
@@ -2109,9 +2115,118 @@ pub(crate) mod tests {
                 r#"{"schema":1,"requirements":[{"id":"R1","require":"x","select":{"check":"fits"},"min_evidence":"GOOD"}]}"#.into(),
                 "schema",
             ),
+            // AC-R47.2: a shell command, a file write or a locked-limit change is rejected.
+            (
+                r#"{"schema":1,"requirements":[{"id":"R1","require":"x","select":{"check":"fits"}}],"run":"touch pwned"}"#.into(),
+                "schema",
+            ),
+            (
+                r#"{"schema":1,"requirements":[{"id":"R1","require":"x","select":{"check":"fits"},"command":["sh","-c","touch pwned"]}]}"#.into(),
+                "schema",
+            ),
+            (one(r#"{"check":"fits","exec":"rm -rf build"}"#), "schema"),
+            (
+                r#"{"schema":1,"requirements":[{"id":"R1","require":"x","select":{"check":"fits"}}],"write":{"path":"limits.lock","content":"{}"}}"#.into(),
+                "schema",
+            ),
+            (
+                r#"{"schema":1,"requirements":[{"id":"R1","require":"x","select":{"check":"fits"},"output":"../limits.lock"}]}"#.into(),
+                "schema",
+            ),
+            (
+                r#"{"schema":1,"requirements":[{"id":"R1","require":"x","select":{"check":"fits"}}],"limits.lock":{"min_clearance_mm":0.0}}"#.into(),
+                "'limits.lock' was unexpected",
+            ),
+            (one(r#"{"check":"strength","id":"loads.json cases[c1]","min_safety_factor":1.0}"#), "min_safety_factor"),
         ] {
             let err = load_with(&tests, &[]).unwrap_err();
             assert!(err.contains(want), "{tests}: {err}");
+        }
+    }
+
+    // AC-R17.1: a schema-1 file using every schema-1 field still validates as written: no
+    // migration, no rewrite, the recorded hash is the hash of the unchanged bytes.
+    #[test]
+    fn schema_one_file_still_validates_unchanged() {
+        let schema1 = r#"{"schema":1,"requirements":[
+            {"id":"REQ-DIM","require":"box is the declared size","select":{"check":"dimensions"}},
+            {"id":"REQ-FIT","require":"lid fits","applies":"assembled","exception":"none","min_evidence":"BOUNDED","select":{"check":"fits"}}
+        ]}"#;
+        let mut files = BOX.to_vec();
+        files.push(("scad_tests.json", schema1));
+        let p = project(&files);
+        let file = p.0.join("scad_tests.json");
+        let spec = load(&p.0, &file).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), schema1);
+        assert_eq!(spec.sha256, format!("{:x}", Sha256::digest(schema1)));
+        let ids: Vec<_> = spec.requirements.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["REQ-DIM", "REQ-FIT"]);
+        assert_eq!(spec.requirements[1].check, "fits");
+        assert_eq!(
+            spec.requirements[1].min_evidence.as_deref(),
+            Some("BOUNDED")
+        );
+        assert!(
+            spec.requirements
+                .iter()
+                .all(|r| r.parent.is_none() && r.method.is_none())
+        );
+        // Negative: an unknown schema number and a schema-2-only field are still refused.
+        for bad in [
+            schema1.replace(r#""schema":1"#, r#""schema":3"#),
+            schema1.replace(r#""min_evidence":"BOUNDED""#, r#""method":"test""#),
+        ] {
+            assert!(load_with(&bad, &[]).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn schema_two_file_with_a_numeric_limit_is_rejected() {
+        let two = |requirement: &str, top: &str| {
+            format!(
+                r#"{{"schema":2,"requirements":[{{"id":"R1","require":"x","method":"test",{requirement}}}]{top}}}"#
+            )
+        };
+        let select = r#""select":{"check":"fits","parts":["board","lid"]}"#;
+        // The same file without a limit loads, so each rejection below is the limit's.
+        assert!(load_with(&two(select, ""), &[]).is_ok());
+        for (tests, key) in [
+            (
+                two(&format!(r#"{select},"min_clearance_mm":0.2"#), ""),
+                "min_clearance_mm",
+            ),
+            (two(&format!(r#"{select},"limit":0.2"#), ""), "limit"),
+            (
+                two(
+                    r#""select":{"check":"fits","parts":["board","lid"],"max_mm":0.2}"#,
+                    "",
+                ),
+                "max_mm",
+            ),
+            (
+                two(
+                    r#""select":{"check":"sensitivity","effect":{"quantity":"x","direction":"increase","parameter":"gap","part":"lid","min_delta":0.1}}"#,
+                    "",
+                ),
+                "min_delta",
+            ),
+            (
+                two(select, r#","limits":{"min_clearance_mm":0.2}"#),
+                "limits",
+            ),
+            (
+                two(
+                    select,
+                    r#","profiles":{"print":{"requirements":"all","max_mm":0.2}}"#,
+                ),
+                "max_mm",
+            ),
+        ] {
+            let err = load_with(&tests, &[]).unwrap_err();
+            assert!(
+                err.contains("schema") && err.contains(key),
+                "{tests}: {err}"
+            );
         }
     }
 

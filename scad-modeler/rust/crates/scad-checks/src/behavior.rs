@@ -164,7 +164,7 @@ fn truth(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
+        Value::Number(_) => scad_core::num::produced(v).is_some_and(|x| x != 0.0),
         Value::String(x) => !x.is_empty(),
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),
@@ -177,7 +177,8 @@ fn fmt(v: &Value) -> String {
     }
 }
 fn num(v: Option<&Value>, default: f64) -> f64 {
-    v.and_then(Value::as_f64).unwrap_or(default)
+    v.and_then(|v| scad_core::num::finite(v, "").ok())
+        .unwrap_or(default)
 }
 fn name(v: &Value) -> String {
     match v {
@@ -1002,7 +1003,13 @@ fn dof_matrix(joints: &[Value], moving: &[String], scale: f64) -> Vec<Vec<f64>> 
         let pt: Point = j
             .get("at")
             .and_then(Value::as_array)
-            .map(|a| std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0)))
+            .map(|a| {
+                std::array::from_fn(|i| {
+                    a.get(i)
+                        .and_then(|v| scad_core::num::finite(v, "at").ok())
+                        .unwrap_or(0.0)
+                })
+            })
             .unwrap_or([0.0; 3]);
         let sk = skew(pt);
         let bv: Vec<Vec<f64>> = (0..3)
@@ -1035,7 +1042,11 @@ fn dof_matrix(joints: &[Value], moving: &[String], scale: f64) -> Vec<Vec<f64>> 
                     .get("axis")
                     .and_then(Value::as_array)
                     .map(|a| {
-                        std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0))
+                        std::array::from_fn(|i| {
+                            a.get(i)
+                                .and_then(|v| scad_core::num::finite(v, "axis").ok())
+                                .unwrap_or(0.0)
+                        })
                     })
                     .unwrap_or([0.0, 0.0, 1.0]);
                 for direction in perp(axis) {
@@ -1053,7 +1064,11 @@ fn dof_matrix(joints: &[Value], moving: &[String], scale: f64) -> Vec<Vec<f64>> 
                     .get("axis")
                     .and_then(Value::as_array)
                     .map(|a| {
-                        std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0))
+                        std::array::from_fn(|i| {
+                            a.get(i)
+                                .and_then(|v| scad_core::num::finite(v, "axis").ok())
+                                .unwrap_or(0.0)
+                        })
                     })
                     .unwrap_or([0.0, 0.0, 1.0]);
                 for direction in perp(axis) {
@@ -1525,7 +1540,7 @@ fn run_inner(
     } else {
         poses
             .iter()
-            .find(|p| p.values().all(|v| v.as_f64() == Some(0.0)))
+            .find(|p| p.values().all(|v| scad_core::num::produced(v) == Some(0.0)))
             .cloned()
             .unwrap_or_else(|| poses[0].clone())
     };
@@ -1858,7 +1873,11 @@ fn run_inner(
             .filter_map(|j| j.get("at").and_then(Value::as_array))
             .map(|a| {
                 point_dist(
-                    std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0)),
+                    std::array::from_fn(|i| {
+                        a.get(i)
+                            .and_then(|v| scad_core::num::finite(v, "at").ok())
+                            .unwrap_or(0.0)
+                    }),
                     [0.0; 3],
                 )
             })
@@ -1945,7 +1964,13 @@ fn run_inner(
             let at: Point = j
                 .get("at")
                 .and_then(Value::as_array)
-                .map(|a| std::array::from_fn(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0)))
+                .map(|a| {
+                    std::array::from_fn(|i| {
+                        a.get(i)
+                            .and_then(|v| scad_core::num::finite(v, "at").ok())
+                            .unwrap_or(0.0)
+                    })
+                })
                 .unwrap_or([0.0; 3]);
             let (a, b) = (s(j, "a"), s(j, "b"));
             let da = checked_measurement(point_mesh_distance(&dof_meshes[a], at), || {
@@ -2070,8 +2095,11 @@ fn run_inner(
             if let (Some(ra), Some(rb)) = (ra, rb) {
                 let an = j.get("angle").unwrap_or(&Value::Null);
                 let g = if let Some(axis) = an.get("axis").and_then(Value::as_array) {
-                    let v: Point =
-                        std::array::from_fn(|i| axis.get(i).and_then(Value::as_f64).unwrap_or(0.0));
+                    let v: Point = std::array::from_fn(|i| {
+                        axis.get(i)
+                            .and_then(|v| scad_core::num::finite(v, "angle.axis").ok())
+                            .unwrap_or(0.0)
+                    });
                     let len = point_dist(v, [0.0; 3]).max(1e-12);
                     let v = v.map(|x| x / len);
                     let a = rotate(ra, v);

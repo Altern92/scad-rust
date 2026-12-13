@@ -317,3 +317,78 @@ fn parametric_data_and_untrusted_fields_validate_and_are_optional() {
         "an allowed range from a declared gain is never more than ESTIMATED"
     );
 }
+
+/// Breaking changes from `old` to `new` at the same JSON path: a removed property, a newly required
+/// field or a changed type. New subtrees are free (they hang under optional properties).
+fn breaking_changes(old: &Value, new: &Value, path: &str, out: &mut Vec<String>) {
+    match (old, new) {
+        (Value::Object(o), Value::Object(n)) => {
+            if let Some(props) = o.get("properties").and_then(Value::as_object) {
+                for key in props.keys() {
+                    if n.get("properties").and_then(|p| p.get(key)).is_none() {
+                        out.push(format!("{path}: removed property {key}"));
+                    }
+                }
+            }
+            let required = |v: &serde_json::Map<String, Value>| -> Vec<String> {
+                v.get("required")
+                    .and_then(Value::as_array)
+                    .map(|r| {
+                        r.iter()
+                            .filter_map(|x| x.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let before = required(o);
+            for field in required(n) {
+                if !before.contains(&field) {
+                    out.push(format!("{path}: newly required {field}"));
+                }
+            }
+            if o.get("type") != n.get("type") {
+                out.push(format!(
+                    "{path}: type {:?} -> {:?}",
+                    o.get("type"),
+                    n.get("type")
+                ));
+            }
+            for (key, child) in o {
+                if let Some(next) = n.get(key) {
+                    breaking_changes(child, next, &format!("{path}/{key}"), out);
+                }
+            }
+        }
+        (Value::Array(o), Value::Array(n)) => {
+            for (i, (a, b)) in o.iter().zip(n).enumerate() {
+                breaking_changes(a, b, &format!("{path}/{i}"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn current_minor_schema_only_adds_optional_fields_to_frozen_1_0() {
+    // AC-R55.2: tests/data/result/result.schema.1.0.json is the schema as frozen in a58e70a.
+    let old = data("result.schema.1.0.json");
+    let new: Value = serde_json::from_str(SCHEMA).unwrap_or_default();
+    assert!(old.is_object() && new.is_object());
+    let mut found = Vec::new();
+    breaking_changes(&old, &new, "", &mut found);
+    assert!(found.is_empty(), "{found:#?}");
+    // The gate can fail: a new required field, a dropped property and a changed type are breaking.
+    let mut broken = new.clone();
+    broken["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("receipt"));
+    broken["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("command");
+    broken["properties"]["exit_code"]["type"] = json!("string");
+    let mut found = Vec::new();
+    breaking_changes(&old, &broken, "", &mut found);
+    assert_eq!(found.len(), 3, "{found:#?}");
+}

@@ -128,9 +128,7 @@ fn transform(matrix: &Value) -> Result<Matrix, String> {
     let mut result = [[0.0; 4]; 4];
     for (row, values) in result.iter_mut().enumerate() {
         for (column, value) in values.iter_mut().enumerate() {
-            *value = matrix[row][column]
-                .as_f64()
-                .ok_or("invalid multmatrix value in CSG")?;
+            *value = scad_core::num::finite(&matrix[row][column], "multmatrix value in CSG")?;
         }
     }
     Ok(result)
@@ -150,8 +148,8 @@ fn numeric(args: &BTreeMap<&str, Value>, name: &str) -> Result<f64, String> {
     let Some(value) = args.get(name) else {
         return Ok(1.0);
     };
-    value
-        .as_f64()
+    scad_core::num::finite(value, name)
+        .ok()
         .or_else(|| value.as_str().and_then(|value| value.parse().ok()))
         .ok_or_else(|| format!("invalid cylinder value for {name}: {value}"))
 }
@@ -193,7 +191,11 @@ fn walk(
                 if (radius - numeric(&node.args, "r2")?).abs() > 1e-9 {
                     continue;
                 }
-                let centered = node.args.get("center").and_then(Value::as_f64) == Some(1.0);
+                let centered = node
+                    .args
+                    .get("center")
+                    .and_then(|v| scad_core::num::finite(v, "center").ok())
+                    == Some(1.0);
                 let origin = if centered { -height / 2.0 } else { 0.0 };
                 let inset = 0.05_f64.min(height / 4.0);
                 found.push(Segment {

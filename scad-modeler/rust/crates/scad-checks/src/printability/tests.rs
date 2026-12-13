@@ -529,6 +529,51 @@ fn restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control() {
     );
 }
 
+// AC-R33.3: the 2 mm vent WARNs for fdm (exit 0) and FAILs for sla and sls (the 4 mm control is
+// restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control). Same arguments as the
+// fixture's run_test.sh. Slow: in the nextest `heavy` profile, not the merge gate.
+#[test]
+fn small_vent_warns_for_fdm_and_fails_for_sla_and_sls() {
+    use super::{PrintProcess, PrintabilityOptions};
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/fixtures/printability_small_vent");
+    let check = |stl: &str, process| {
+        let options = PrintabilityOptions {
+            process,
+            ..Default::default()
+        };
+        let path = fixture.join(stl);
+        super::run_with_options(
+            &path,
+            [0.0, 0.0, 1.0],
+            90.0,
+            0.4,
+            Some(0.0),
+            1,
+            0.05,
+            options,
+        )
+    };
+    for process in [PrintProcess::Fdm, PrintProcess::Sla, PrintProcess::Sls] {
+        let narrow = check("vent_2mm.stl", process);
+        let text = narrow.lines.join("\n");
+        let trapped: Vec<_> = narrow
+            .lines
+            .iter()
+            .filter(|line| line.contains("TRAPPED VOLUME") && line.contains("3.5 mm drain"))
+            .collect();
+        assert_eq!(trapped.len(), 1, "{process:?}: {text}");
+        if process == PrintProcess::Fdm {
+            assert_eq!(narrow.verdict, Verdict::Pass, "{text}");
+            assert!(trapped[0].starts_with("WARN: "), "{text}");
+        } else {
+            assert_eq!(narrow.verdict, Verdict::Fail, "{process:?}: {text}");
+            assert!(!trapped[0].starts_with("WARN"), "{text}");
+            assert!(trapped[0].contains("trapped resin or powder"), "{text}");
+        }
+    }
+}
+
 fn drain_fixture(name: &str) -> super::Drain {
     let path = format!(
         "{}/../../../tests/fixtures/printability_drain_resolution/{name}.stl",

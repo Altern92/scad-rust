@@ -51,7 +51,7 @@ fn spec_numbers(parts: &Map<String, Value>) -> Result<(), String> {
 }
 
 fn fmt(value: &Value) -> String {
-    if let Some(n) = value.as_f64() {
+    if let Some(n) = num::produced(value) {
         let mut s = n.to_string();
         if s.ends_with(".0") {
             s.truncate(s.len() - 2);
@@ -226,9 +226,9 @@ fn check(dir: &Path) -> Outcome {
                 && expected.is_some_and(|e| {
                     e.len() == 3
                         && got.as_ref().is_some_and(|g| {
-                            g.iter()
-                                .zip(e)
-                                .all(|(a, b)| b.as_f64().is_some_and(|x| (a - x).abs() <= 1e-9))
+                            g.iter().zip(e).all(|(a, b)| {
+                                num::finite(b, "bbox").is_ok_and(|x| (a - x).abs() <= 1e-9)
+                            })
                         })
                 });
             if !equal {

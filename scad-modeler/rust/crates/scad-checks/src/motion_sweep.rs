@@ -188,7 +188,8 @@ fn add_motion_record_scope(
     }
 }
 fn number(v: Option<&Value>, default: f64) -> f64 {
-    v.and_then(Value::as_f64).unwrap_or(default)
+    v.and_then(|v| scad_core::num::finite(v, "").ok())
+        .unwrap_or(default)
 }
 fn motion_angle(v: Option<&Value>, default: f64) -> f64 {
     Angle::new(number(v, default)).map_or(default, Angle::get)
@@ -602,7 +603,7 @@ fn allowed_depth(c: Option<&Value>) -> f64 {
     c.and_then(|v| v.get("expected_interference_mm"))
         .and_then(Value::as_array)
         .and_then(|v| v.get(1))
-        .and_then(Value::as_f64)
+        .and_then(|v| scad_core::num::finite(v, "expected_interference_mm").ok())
         .map(|x| x + 0.01)
         .unwrap_or(0.05)
 }
@@ -1627,8 +1628,10 @@ fn gear_axes(
                     fail.push(format!("worm axes {n1}<->{n2}: not perpendicular, {angle:.2} deg ({src}); worm and worm gear need 90 deg +-0.1 -- Hint: rotate the worm or worm gear so their axes are perpendicular"))
                 } else {
                     let (Some(modulus), Some(worm_diam)) = (
-                        c.get("module").and_then(Value::as_f64),
-                        c.get("worm_diam").and_then(Value::as_f64),
+                        c.get("module")
+                            .and_then(|v| scad_core::num::finite(v, "module").ok()),
+                        c.get("worm_diam")
+                            .and_then(|v| scad_core::num::finite(v, "worm_diam").ok()),
                     ) else {
                         usage.push(format!("gear_mesh {n1}<->{n2} kind worm: needs numeric \"module\" and \"worm_diam\" (worm pitch diameter, mm); \"pressure_angle\" and a numeric \"profile_shift\" are optional"));
                         continue;
@@ -1892,11 +1895,15 @@ fn run_one(
                     (
                         values
                             .and_then(|values| values.first())
-                            .and_then(Value::as_f64)
+                            .and_then(|v| {
+                                scad_core::num::finite(v, "expected_interference_mm").ok()
+                            })
                             .unwrap_or(0.0),
                         values
                             .and_then(|values| values.get(1))
-                            .and_then(Value::as_f64)
+                            .and_then(|v| {
+                                scad_core::num::finite(v, "expected_interference_mm").ok()
+                            })
                             .unwrap_or(0.0),
                     )
                 }),
@@ -2483,12 +2490,10 @@ pub fn run(
                     &string(m.get("id"), "motion"),
                     judged,
                     usize::try_from(out["samples"].as_u64().unwrap_or(0)).unwrap_or(0),
-                    out["step_deg"].as_f64(),
-                    out["swept_deg"].as_array().and_then(|range| {
-                        Some([range.first()?.as_f64()?, range.get(1)?.as_f64()?])
-                    }),
+                    num::produced(&out["step_deg"]),
+                    num::finite_array::<2>(&out["swept_deg"], "swept_deg").ok(),
                     Some(clearance),
-                    out["min_clearance_required_mm"].as_f64().unwrap_or(0.0),
+                    num::produced(&out["min_clearance_required_mm"]).unwrap_or(0.0),
                     joints,
                     stls,
                 );

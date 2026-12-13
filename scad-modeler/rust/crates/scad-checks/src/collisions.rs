@@ -204,11 +204,11 @@ fn range(decl: &Value) -> (f64, f64) {
         .and_then(Value::as_array);
     let lo = values
         .and_then(|values| values.first())
-        .and_then(Value::as_f64)
+        .and_then(|v| scad_core::num::finite(v, "expected_interference_mm").ok())
         .unwrap_or(0.0);
     let hi = values
         .and_then(|values| values.get(1))
-        .and_then(Value::as_f64)
+        .and_then(|v| scad_core::num::finite(v, "expected_interference_mm").ok())
         .unwrap_or(0.0);
     (lo, hi)
 }
@@ -1219,7 +1219,11 @@ mod containment_tests {
         assert_eq!(records[0]["verdict"], "PASS");
         assert_eq!(records[0]["checker_version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(records[0]["evidence_class"], "BOUNDED");
-        assert!((records[0]["measured"]["value"].as_f64().unwrap() - 27.0_f64.sqrt()).abs() < 1e-9);
+        assert!(
+            (scad_core::num::produced(&records[0]["measured"]["value"]).unwrap() - 27.0_f64.sqrt())
+                .abs()
+                < 1e-9
+        );
         assert_eq!(records[0]["measured"]["limit"], 1.0);
         assert_eq!(
             records[0]["measured"]["uncertainty"]["lo"],
@@ -1255,8 +1259,8 @@ mod containment_tests {
         assert!(records[0]["location"].is_object(), "{records:?}");
         let overlap = &records[0]["location"]["bbox_mm"];
         for axis in 0..3 {
-            let lo = overlap[0][axis].as_f64().unwrap();
-            let hi = overlap[1][axis].as_f64().unwrap();
+            let lo = scad_core::num::produced(&overlap[0][axis]).unwrap();
+            let hi = scad_core::num::produced(&overlap[1][axis]).unwrap();
             assert!((0.0..=3.0).contains(&lo) && (0.0..=3.0).contains(&hi));
         }
         assert!(
