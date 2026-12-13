@@ -334,11 +334,11 @@
   "scad-modeler/rust/crates/scad-check/tests/case_sensitive_model_resolution.rs::validate_name_resolution_handles_case_only_part_names_for_all_three_checks",
   "scad-modeler/rust/crates/scad-core/src/model.rs::case_only_duplicates_are_ambiguous_and_unknown_is_missing"
  ],
- "AC-R47.2": [
-  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::the_file_cannot_carry_limits_or_malformed_requirements"
- ],
  "AC-R46.2": [
   "scad-modeler/rust/crates/scad-core/src/frame.rs::source_keeps_compile_fail_example_for_cross_frame_comparison"
+ ],
+ "AC-R47.2": [
+  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::the_file_cannot_carry_limits_or_malformed_requirements"
  ],
  "AC-R48.2": [
   "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::every_registered_formula_has_a_complete_entry_and_existing_tests",
@@ -412,9 +412,6 @@
  ],
  "AC-R57.2": [
   "scad-modeler/rust/crates/scad-checks/src/check_fits.rs::failing_fit_measures_gain_from_a_positioned_rerender_when_openscad_is_available"
- ],
- "AC-R58.1": [
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::validator_image_contract_has_runtime_isolation_and_no_compilers"
  ],
  "AC-R58.2": [
   "scad-modeler/rust/crates/scad-check/tests/stop_gate_cli.rs::stale_scad_blocks_and_matching_receipt_allows_with_zero_exit",

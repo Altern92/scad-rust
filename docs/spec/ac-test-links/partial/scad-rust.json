@@ -121,6 +121,9 @@
  "AC-R55.1": [
   "scad-modeler/rust/crates/scad-check/tests/all_subcommands_result_schema.rs::every_subcommand_in_help_writes_a_schema_valid_envelope"
  ],
+ "AC-R58.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::validator_image_contract_has_runtime_isolation_and_no_compilers"
+ ],
  "AC-R61.2": [
   "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::inconsistent_winding_is_degraded_not_pass"
  ],
