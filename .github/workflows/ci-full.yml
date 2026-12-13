@@ -123,6 +123,20 @@ jobs:
         env:
           SCAD_BENCH_DATA: ${{ runner.temp }}/datasets
         run: sh bench/external/fetch.sh && sh bench/external/run.sh
+      - name: Cache NIST AMMT X4 meshes
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/nist-x4
+          key: nist-ammt-x4-d9fc086ca8c0bc3722709e5c03a39c5c1cf60553845ff62f5699780e1d3c1734-d31dd4b72101cde9ec7422a74b4e1b2c87c21c0e92e1ee9ba71a54e18904f583
+      - name: Fetch and verify NIST AMMT X4 meshes
+        env:
+          SCAD_X4_DIR: ${{ runner.temp }}/nist-x4
+        run: sh bench/x4/fetch.sh
+      - name: Run NIST AMMT X4 CT to CAD pipeline
+        env:
+          SCAD_X4_DIR: ${{ runner.temp }}/nist-x4
+          SCAD_TEST_REQUIRE_TOOLS: "1"
+        run: cargo nextest run --manifest-path scad-modeler/rust/Cargo.toml -p scad-check --test x4_ct_end_to_end
 
   macos:
     # macOS clocks tick in microseconds; CalculiX is unavailable from Homebrew, so its tests skip without REQUIRE_TOOLS.

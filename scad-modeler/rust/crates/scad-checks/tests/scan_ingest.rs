@@ -88,6 +88,38 @@ fn write_ply(path: &Path, encoding: &str) {
 }
 
 #[test]
+fn binary_stl_vertices_are_streamed_and_exact_duplicates_are_removed() {
+    let scratch = Scratch::new();
+    let path = scratch.file("triangles.stl");
+    let mut bytes = vec![0_u8; 80];
+    bytes.extend_from_slice(&2_u32.to_le_bytes());
+    for triangle in [
+        [[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        [[0.0_f32, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    ] {
+        bytes.extend_from_slice(&[0_u8; 12]); // facet normal
+        for vertex in triangle {
+            for coordinate in vertex {
+                bytes.extend_from_slice(&coordinate.to_le_bytes());
+            }
+        }
+        bytes.extend_from_slice(&0_u16.to_le_bytes());
+    }
+    fs::write(&path, bytes).unwrap();
+    let cloud = scan::load(&path).unwrap();
+    assert_eq!(cloud.source_format, "STL");
+    assert_eq!(cloud.declared_count, Some(6));
+    assert_eq!(cloud.points.len(), 4);
+    assert_eq!(cloud.points.capacity(), cloud.points.len());
+    assert_eq!(cloud.rejected_non_finite, 0);
+    assert!(cloud.points.contains(&[0.0, 0.0, 0.0]));
+    assert!(cloud.points.contains(&[0.0, 0.0, 1.0]));
+
+    fs::write(scratch.file("truncated.stl"), b"not an STL").unwrap();
+    assert!(scan::load(&scratch.file("truncated.stl")).is_err());
+}
+
+#[test]
 fn ascii_and_both_binary_ply_encodings_load_same_finite_points() {
     let scratch = Scratch::new();
     for format in ["ascii", "binary_little_endian", "binary_big_endian"] {
