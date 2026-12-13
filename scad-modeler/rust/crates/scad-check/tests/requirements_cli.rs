@@ -1170,6 +1170,11 @@ fn release_gate_completes_only_when_every_step_passes() {
     let env_failure = gate(&p, &spec, "print");
     assert_eq!(code(&env_failure), 3, "{}", stdout(&env_failure));
     assert!(stdout(&env_failure).contains("CHECK_RESULT env=FAIL"));
+    // An INCONCLUSIVE global check stays INCONCLUSIVE (5), not "not checked" (2).
+    p.resign(|receipt| receipt["checks"]["env"]["status"] = "INCONCLUSIVE".into());
+    let env_unsure = gate(&p, &spec, "print");
+    assert_eq!(code(&env_unsure), 5, "{}", stdout(&env_unsure));
+    assert!(stdout(&env_unsure).contains("CHECK_RESULT env=INCONCLUSIVE"));
     // Unknown profiles are usage errors before receipt checks run.
     assert_eq!(gate_code(&p, &spec, "ghost"), 4);
 }

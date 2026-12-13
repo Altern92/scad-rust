@@ -1278,4 +1278,83 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(dir);
     }
+
+    fn igus(load: f64, speed: f64) -> Value {
+        let mut item = base(
+            "igus_iglidur_g_v0_steel_dry_20c",
+            "steel shaft",
+            load,
+            speed,
+        );
+        item.as_object_mut().unwrap().remove("life_h");
+        item.as_object_mut().unwrap().remove("max_wear_mm");
+        item
+    }
+
+    fn judged(item: &Value) -> Judged {
+        judge_item(item, &materials().unwrap().row, Path::new("wear.json"))
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn h4_igus_values_exactly_at_their_limits_pass_and_just_over_fail() {
+        // 50 N / 100 mm^2 = 0.5 MPa at 1.0 m/s: PV 0.5 = pv_max and speed 1.0 = v_max_rotating.
+        assert_eq!(judged(&igus(50.0, 1.0)), Judged::Pass);
+        // 7500 N / 100 mm^2 = 75 MPa = p_max at 0.005 m/s (PV 0.375): passes; 80 MPa fails.
+        assert_eq!(judged(&igus(7500.0, 0.005)), Judged::Pass);
+        assert_eq!(judged(&igus(8000.0, 0.005)), Judged::Fail);
+        // 0.4 MPa * 1.2 m/s = PV 0.48 < 0.5, but 1.2 m/s > 1.0 m/s rotating limit.
+        assert_eq!(judged(&igus(40.0, 1.2)), Judged::Fail);
+        // 0.1 MPa * 4.5 m/s = PV 0.45 < 0.5, but 4.5 m/s > 4.0 m/s linear limit.
+        let mut linear = igus(10.0, 4.5);
+        linear["motion"] = json!("linear");
+        assert_eq!(judged(&linear), Judged::Fail);
+    }
+
+    #[test]
+    fn h4_igus_row_against_another_counterface_is_inconclusive() {
+        // PV 0.2 is under the limit, but the row was tested against a steel shaft only.
+        let mut item = igus(40.0, 0.5);
+        item["counterface"] = json!("aluminium shaft");
+        assert_eq!(judged(&item), Judged::Inconclusive);
+    }
+
+    #[test]
+    fn h4_rtp_speed_or_pressure_outside_the_tested_conditions_is_inconclusive_unless_it_fails() {
+        // Tested RTP rows: speed [0.25, 0.5] m/s, pressure [0.28, 1.4] MPa, PV [0.07, 0.35].
+        // 1.0 MPa at 0.2 m/s: PV 0.2 inside the window, speed below 0.25. Depth with K 302e-8
+        // is 302e-8 * 100 N * 0.2 m/s * 3600 s / 100 mm^2 = 2.17e-3 mm, under 1 mm.
+        let slow = base("rtp_800_pom_1018_steel_pv175", "1018 C steel", 100.0, 0.2);
+        assert_eq!(judged(&slow), Judged::Inconclusive);
+        // The same depth over a 0.001 mm budget is a FAIL, not hidden by the condition mismatch.
+        let mut slow_fail = slow.clone();
+        slow_fail["max_wear_mm"] = json!(0.001);
+        assert_eq!(judged(&slow_fail), Judged::Fail);
+        // 0.2 MPa at 0.5 m/s: PV 0.1 inside the window, pressure below 0.28 MPa.
+        let light = base("rtp_800_pom_1018_steel_pv175", "1018 C steel", 20.0, 0.5);
+        assert_eq!(judged(&light), Judged::Inconclusive);
+    }
+
+    #[test]
+    fn h4_run_maps_item_verdicts_and_igus_items_need_no_budget() {
+        let dir =
+            std::env::temp_dir().join(format!("scad-wear-run-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let verdict = |items: Vec<Value>| {
+            fs::write(dir.join("wear.json"), json!({ "items": items }).to_string()).unwrap();
+            run(&dir, Path::new("wear.json")).verdict
+        };
+        let pass = igus(40.0, 0.5);
+        let fail = igus(60.0, 1.0);
+        let mut unsure = igus(40.0, 0.5);
+        unsure["counterface"] = json!("aluminium shaft");
+        assert_eq!(verdict(vec![pass.clone()]), Verdict::Pass);
+        assert_eq!(verdict(vec![fail]), Verdict::Fail);
+        assert!(matches!(
+            verdict(vec![pass, unsure]),
+            Verdict::Inconclusive(_)
+        ));
+        let _ = fs::remove_dir_all(dir);
+    }
 }
