@@ -1144,8 +1144,7 @@ mod formula_registry_tests {
                         && entry["direction"].as_array().is_some_and(|actual| {
                             actual.len() == vector.len()
                                 && actual.iter().zip(&vector).all(|(value, expected)| {
-                                    value
-                                        .as_f64()
+                                    scad_core::num::produced(value)
                                         .is_some_and(|value| (value - expected).abs() < 1e-3)
                                 })
                         })
@@ -1184,8 +1183,7 @@ mod formula_registry_tests {
             assert!(entries.iter().any(|entry| {
                 entry["direction"].as_array().is_some_and(|actual| {
                     actual.iter().zip(expected).all(|(value, expected)| {
-                        value
-                            .as_f64()
+                        scad_core::num::produced(value)
                             .is_some_and(|value| (value - expected).abs() < 1.0e-12)
                     })
                 })

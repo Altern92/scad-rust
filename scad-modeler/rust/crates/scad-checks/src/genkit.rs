@@ -146,7 +146,9 @@ fn ok(message: String) -> Outcome {
     Outcome::new(Verdict::Pass, vec![message])
 }
 fn num(p: &Value, k: &str) -> f64 {
-    p.get(k).and_then(Value::as_f64).unwrap_or(0.0)
+    p.get(k)
+        .and_then(|v| scad_core::num::finite(v, k).ok())
+        .unwrap_or(0.0)
 }
 // Compare to truncation to choose the integer formatting branch after rounding.
 #[allow(clippy::float_cmp)]
@@ -164,7 +166,7 @@ fn fmt(n: f64) -> String {
 fn param(v: &Value) -> String {
     if let Some(s) = v.as_str() {
         format!("\"{s}\"")
-    } else if let Some(n) = v.as_f64() {
+    } else if let Some(n) = scad_core::num::produced(v) {
         fmt(n)
     } else {
         v.to_string()
@@ -218,8 +220,8 @@ fn hole_table(kit: Option<&Path>) -> Result<BTreeMap<String, f64>, String> {
         .collect())
 }
 fn hole_d(v: &Value, holes: &BTreeMap<String, f64>) -> Result<f64, String> {
-    if let Some(n) = v.as_f64() {
-        return Ok(n);
+    if v.is_number() {
+        return scad_core::num::finite(v, "hole");
     }
     let s = v.as_str().ok_or("invalid hole designation")?;
     holes
@@ -448,7 +450,11 @@ fn composite_files(
     include: &str,
 ) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
     let p = defaults("box_with_lid", doc)?;
-    let number = |name| p.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+    let number = |name| {
+        p.get(name)
+            .and_then(|v| scad_core::num::finite(v, name).ok())
+            .unwrap_or(0.0)
+    };
     let text = |name| p.get(name).and_then(Value::as_str).unwrap_or("");
     let box_p = json!({
         "w": p["w"], "d": p["d"], "h": p["h"], "wall": p["wall"], "floor": p["floor"],

@@ -150,7 +150,9 @@ fn write_input(
     for load in loads {
         let region = Selector::parse(load)?;
         let force = load.get("force_N").and_then(super::point);
-        let pressure = load.get("pressure_mpa").and_then(Value::as_f64);
+        let pressure = load
+            .get("pressure_mpa")
+            .and_then(|v| scad_core::num::finite(v, "pressure_mpa").ok());
         let selected = mesh
             .boundary
             .iter()

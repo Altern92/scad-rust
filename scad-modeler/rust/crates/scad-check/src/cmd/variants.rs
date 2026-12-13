@@ -117,11 +117,11 @@ fn lhs_values(
         } else {
             let min = spec
                 .get("min")
-                .and_then(Value::as_f64)
+                .and_then(|v| scad_core::num::finite(v, "min").ok())
                 .ok_or_else(|| format!("parameter {name} requires numeric min"))?;
             let max = spec
                 .get("max")
-                .and_then(Value::as_f64)
+                .and_then(|v| scad_core::num::finite(v, "max").ok())
                 .ok_or_else(|| format!("parameter {name} requires numeric max"))?;
             if !min.is_finite() || !max.is_finite() || min >= max {
                 return Err(format!("parameter {name} requires finite min < max"));
@@ -592,7 +592,7 @@ mod tests {
             assert_eq!(
                 a.iter()
                     .filter(|r| {
-                        let x = r["x"].as_f64().unwrap();
+                        let x = scad_core::num::produced(&r["x"]).unwrap();
                         x >= lower && x < upper
                     })
                     .count(),

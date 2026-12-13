@@ -716,7 +716,9 @@ pub(super) fn level(
     for selector in loads {
         let region = Selector::parse(selector)?;
         let force_n = selector.get("force_N").and_then(point);
-        let pressure_mpa = selector.get("pressure_mpa").and_then(Value::as_f64);
+        let pressure_mpa = selector
+            .get("pressure_mpa")
+            .and_then(|v| scad_core::num::finite(v, "pressure_mpa").ok());
         if force_n.is_none() && !pressure_mpa.is_some_and(|p| p.is_finite() && p != 0.0) {
             return Err("load needs finite force_N [Fx, Fy, Fz] or nonzero pressure_mpa".into());
         }

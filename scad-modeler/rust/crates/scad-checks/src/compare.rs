@@ -52,11 +52,7 @@ pub struct ResultSet {
 fn number(obj: &Value, key: &str, required: bool) -> Result<Option<f64>, String> {
     match obj.get(key) {
         None | Some(Value::Null) if !required => Ok(None),
-        Some(v) => v
-            .as_f64()
-            .filter(|n| n.is_finite())
-            .map(Some)
-            .ok_or_else(|| format!("{key} must be a finite number")),
+        Some(v) => scad_core::num::finite(v, key).map(Some),
         None => Err(format!("missing {key}")),
     }
 }
@@ -592,7 +588,7 @@ pub fn compare(
                     if r["evidence_class"] != "MEASURED" {
                         return Err(format!("record {} is not MEASURED", e.record_id));
                     }
-                    let Some(s) = r["measured"]["value"].as_f64().filter(|x| x.is_finite()) else {
+                    let Some(s) = scad_core::num::produced(&r["measured"]["value"]) else {
                         return Err(format!(
                             "record {} has no finite measured value",
                             e.record_id

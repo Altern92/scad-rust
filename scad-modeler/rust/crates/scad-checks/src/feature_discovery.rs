@@ -233,12 +233,76 @@ mod tests {
             .filter(|feature| {
                 feature["kind"] == "hole"
                     && feature["through"] == true
-                    && feature["diameter_mm"]
-                        .as_f64()
+                    && scad_core::num::produced(&feature["diameter_mm"])
                         .is_some_and(|diameter| (diameter - 5.0).abs() <= 0.05)
             })
             .count();
         assert_eq!(five_mm_through_holes, 2, "{features:#?}");
+    }
+
+    fn openscad_available() -> bool {
+        let banner = std::process::Command::new(crate::process::openscad())
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| {
+                String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).contains("OpenSCAD")
+            });
+        assert!(
+            banner || std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+            "SCAD_TEST_REQUIRE_TOOLS=1 but OpenSCAD version banner was not found"
+        );
+        banner
+    }
+
+    #[test]
+    fn undeclared_features_are_candidates_with_measurements_and_confidence_never_verdicts() {
+        // AC-R70.1: no declarations exist, so every feature below is undeclared.
+        if !openscad_available() {
+            eprintln!("skipping: OpenSCAD unavailable");
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("scad-discover-{}", scad_core::unique_suffix()));
+        std::fs::create_dir_all(dir.join("parts")).unwrap();
+        std::fs::write(
+            dir.join("parts/block.scad"),
+            "$fn=64; difference(){ cube([60,40,10]);\n\
+             translate([10,10,-1]) cylinder(d=5,h=12);\n\
+             translate([25,10,-1]) cylinder(d=4,h=12); translate([25,10,6]) cylinder(d=8,h=5);\n\
+             translate([45,20,3]) cylinder(d=22,h=8); translate([45,20,-1]) cylinder(d=12,h=12);\n\
+             translate([5,25,7]) cube([20,10,4]); }\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("parts/pin.scad"), "cylinder(d=8,h=12,$fn=64);\n").unwrap();
+        let outcome = run(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(outcome.verdict, Verdict::Pass, "{:?}", outcome.lines);
+        assert!(outcome.lines[0].starts_with("Informational feature candidates"));
+        let report = outcome.json.expect("discover-features JSON");
+        assert!(report.get("records").is_none() && report.get("verdict").is_none());
+        let features = report["data"]["features"].as_array().expect("feature list");
+        for kind in ["hole", "shaft", "counterbore", "pocket"] {
+            assert!(
+                features.iter().any(|f| f["kind"] == kind),
+                "no {kind}: {features:#?}"
+            );
+        }
+        assert!(
+            features.iter().any(|f| matches!(
+                f["kind"].as_str(),
+                Some("bearing_seat_candidate" | "stepped_bore")
+            ) || f["matches"].is_array()),
+            "no bearing seat candidate: {features:#?}"
+        );
+        for f in features {
+            let c = f["confidence"].as_f64().expect("confidence");
+            assert!(c > 0.0 && c <= 1.0, "{f:#}");
+            assert!(f["depth_mm"].as_f64().is_some_and(|d| d > 0.0), "{f:#}");
+            assert!(f["diameter_mm"].as_f64().is_some() || f["size_x_mm"].as_f64().is_some());
+            for key in ["verdict", "judged", "pass", "status"] {
+                assert!(f.get(key).is_none(), "{key} in {f:#}");
+            }
+        }
     }
 
     #[test]

@@ -90,7 +90,7 @@ fn parametric(
         .and_then(|(first, rest)| crate::check_sensitivity::value_of(name, first, rest));
     let gain = fit
         .get("gain")
-        .and_then(Value::as_f64)
+        .and_then(|v| scad_core::num::finite(v, "gain").ok())
         .filter(|gain| gain.is_finite() && *gain != 0.0);
     // |C + gain * (p - value) - want| <= tol, solved for p.
     let measured_attempted = measured_gain.is_some();
@@ -1653,13 +1653,13 @@ mod tests {
         );
         let p = record(&with_gain)["parametric"].clone();
         assert_eq!(p["parameter"], "lid_gap");
-        assert_eq!(p["value"].as_f64(), Some(0.2));
+        assert_eq!(scad_core::num::produced(&p["value"]), Some(0.2));
         assert_eq!(p["dependent_parts"], json!(["hole"]), "{p:#}");
         assert_eq!(p["declared_by"], "joints.json");
         let allowed = &p["allowed"];
         let (lo, hi) = (
-            allowed["lo"].as_f64().unwrap(),
-            allowed["hi"].as_f64().unwrap(),
+            scad_core::num::produced(&allowed["lo"]).unwrap(),
+            scad_core::num::produced(&allowed["hi"]).unwrap(),
         );
         // clearance ~0.2 at lid_gap 0.2; 0.5 +- 0.05 needs lid_gap ~0.45..0.55.
         assert!(
@@ -1694,7 +1694,10 @@ mod tests {
         // slope must report the next boundary to render instead of extrapolating.
         if no_gain_record["gain_source"] == "measured" {
             assert_eq!(no_gain_record["allowed"], Value::Null, "{no_gain_record:#}");
-            assert!((no_gain_record["next_render"].as_f64().unwrap() - 0.4).abs() < 1e-6);
+            assert!(
+                (scad_core::num::produced(&no_gain_record["next_render"]).unwrap() - 0.4).abs()
+                    < 1e-6
+            );
         } else {
             assert_eq!(no_gain_record["allowed"], Value::Null);
         }
@@ -1709,7 +1712,7 @@ mod tests {
         );
         let allowed = &record(&negative)["parametric"]["allowed"];
         assert!(
-            allowed["lo"].as_f64() <= allowed["hi"].as_f64(),
+            scad_core::num::produced(&allowed["lo"]) <= scad_core::num::produced(&allowed["hi"]),
             "{allowed:#}"
         );
     }
@@ -1809,13 +1812,17 @@ mod tests {
         assert_eq!(measured["allowed"]["evidence_class"], "MEASURED");
         assert_eq!(measured["allowed"]["bound"], "empirical");
         assert!(
-            (measured["gain"].as_f64().unwrap_or(0.0) - 1.0).abs() < 0.03,
+            (scad_core::num::produced(&measured["gain"]).unwrap_or(0.0) - 1.0).abs() < 0.03,
             "{measured:#}"
         );
-        assert!((measured["allowed"]["lo"].as_f64().unwrap() - 0.45).abs() < 0.02);
-        assert!((measured["allowed"]["hi"].as_f64().unwrap() - 0.55).abs() < 0.02);
-        assert!(measured["allowed"]["lo"].as_f64().unwrap() >= 0.3);
-        assert!(measured["allowed"]["hi"].as_f64().unwrap() <= 0.6);
+        assert!(
+            (scad_core::num::produced(&measured["allowed"]["lo"]).unwrap() - 0.45).abs() < 0.02
+        );
+        assert!(
+            (scad_core::num::produced(&measured["allowed"]["hi"]).unwrap() - 0.55).abs() < 0.02
+        );
+        assert!(scad_core::num::produced(&measured["allowed"]["lo"]).unwrap() >= 0.3);
+        assert!(scad_core::num::produced(&measured["allowed"]["hi"]).unwrap() <= 0.6);
         assert!(
             record(&outcome)["derived_from"]["geometry"]
                 .as_array()
@@ -1830,6 +1837,23 @@ mod tests {
                             .is_some_and(|hash| hash.len() == 64)
                 }),
             "the record must retain the re-rendered mesh that was measured"
+        );
+        // Both ends of the gain are fresh renders made the same way (base value and value +
+        // delta), not the existing build STL against one re-render.
+        let rerendered = |name: &str| {
+            record(&outcome)["derived_from"]["geometry"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|g| g["path"].as_str().is_some_and(|p| p.ends_with(name)))
+                .map(|g| g["sha256"].as_str().unwrap().to_owned())
+        };
+        let base = rerendered("/hole-base.stl").expect("base-value re-render");
+        let delta = rerendered("/hole-delta.stl").expect("delta-value re-render");
+        assert_ne!(base, delta);
+        assert!(
+            rerendered("/peg-base.stl").is_none(),
+            "peg does not depend on gap"
         );
         fs::write(
             root.join("parts/hole.scad"),

@@ -12,6 +12,13 @@ pub fn finite(value: &Value, field: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("{field} must be a finite number (got {value})"))
 }
 
+/// A number this program wrote itself (check records, reports, test assertions) or a value only
+/// formatted or type-dispatched: `None` when absent, not a number or not finite. Not for declared
+/// input: it names no field, so a bad declaration would vanish silently; use [`finite`] there.
+pub fn produced(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|x| x.is_finite())
+}
+
 /// Absent is `None`; anything present, null included, must pass [`finite`] (null is not a default).
 pub fn optional(value: Option<&Value>, field: &str) -> Result<Option<f64>, String> {
     value.map(|value| finite(value, field)).transpose()
@@ -89,6 +96,16 @@ mod tests {
         }
         let huge: Value = serde_json::from_str("1e999").unwrap();
         assert!(finite(&huge, "x").is_err());
+    }
+
+    #[test]
+    fn produced_reads_only_finite_numbers() {
+        assert_eq!(produced(&json!(0.25)), Some(0.25));
+        assert_eq!(produced(&json!(3)), Some(3.0));
+        let huge: Value = serde_json::from_str("1e999").unwrap();
+        for bad in [json!("1"), json!(null), json!(true), json!([1]), huge] {
+            assert_eq!(produced(&bad), None, "{bad}");
+        }
     }
 
     #[test]

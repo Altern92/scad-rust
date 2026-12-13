@@ -70,11 +70,11 @@ fn expected_interference(declaration: &Value) -> (f64, f64) {
     (
         values
             .and_then(|values| values.first())
-            .and_then(Value::as_f64)
+            .and_then(|v| scad_core::num::finite(v, "expected_interference_mm").ok())
             .unwrap_or(0.0),
         values
             .and_then(|values| values.get(1))
-            .and_then(Value::as_f64)
+            .and_then(|v| scad_core::num::finite(v, "expected_interference_mm").ok())
             .unwrap_or(0.0),
     )
 }
@@ -83,7 +83,7 @@ fn truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
+        Value::Number(_) => scad_core::num::produced(v).is_some_and(|x| x != 0.0),
         Value::String(s) => !s.is_empty(),
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),
@@ -949,6 +949,32 @@ mod tests {
         );
     }
     #[test]
+    fn over_constrained_loop_and_redundant_drivers_are_flagged() {
+        let parts: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
+        let four_bar = serde_json::json!({"static":["a"],"contacts":[{"pair":["a","b"],"joint_type":"revolute"},{"pair":["b","c"],"joint_type":"revolute"},{"pair":["c","d"],"joint_type":"revolute"},{"pair":["d","a"],"joint_type":"revolute"}]});
+        let (_, findings, _) = kinematics(&four_bar, &parts);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.contains("statically indeterminate (over-constrained)")),
+            "{findings:?}"
+        );
+        let two_drivers = serde_json::json!({"static":["box"],"contacts":[{"pair":["box","lid"],"joint_type":"hinge"}],"motion":[{"drivers":[{"part":"lid"},{"part":"lid"}]}]});
+        let (data, findings, _) = kinematics(&two_drivers, &["box".into(), "lid".into()]);
+        assert_eq!(data["components"][0]["mobility"], 1);
+        assert_eq!(data["components"][0]["drivers"], 2);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.contains("over-constrained or redundant drivers")),
+            "{findings:?}"
+        );
+        // Exactly constrained: one driver for one DOF is not flagged.
+        let one_driver = serde_json::json!({"static":["box"],"contacts":[{"pair":["box","lid"],"joint_type":"hinge"}],"motion":[{"drivers":[{"part":"lid"}]}]});
+        let (_, findings, _) = kinematics(&one_driver, &["box".into(), "lid".into()]);
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+    #[test]
     fn undriven_slider_is_under_constrained_and_unknown_never_passes() {
         let slider = serde_json::json!({"static":["base"],"contacts":[{"pair":["base","slider"],"joint_type":"prismatic"}]});
         let (_, findings, _) = kinematics(&slider, &["base".into(), "slider".into()]);
@@ -1094,11 +1120,11 @@ mod tests {
         assert_eq!(outcome.verdict, Verdict::Pass);
         let measured = &outcome.json.as_ref().unwrap()["records"][0]["measured"];
         assert!(
-            (measured["value"].as_f64().unwrap() + 0.1).abs() < 1e-5,
+            (scad_core::num::produced(&measured["value"]).unwrap() + 0.1).abs() < 1e-5,
             "{measured}"
         );
-        assert!(measured["uncertainty"]["lo"].as_f64().unwrap() <= -0.1);
-        assert!(measured["uncertainty"]["hi"].as_f64().unwrap() >= -0.1);
+        assert!(scad_core::num::produced(&measured["uncertainty"]["lo"]).unwrap() <= -0.1);
+        assert!(scad_core::num::produced(&measured["uncertainty"]["hi"]).unwrap() >= -0.1);
     }
 
     #[test]
@@ -1113,8 +1139,8 @@ mod tests {
         let outcome = run(p.path(), Some(&p.path().join("build/positioned")));
         let record = &outcome.json.as_ref().unwrap()["records"][0];
         assert_eq!(record["verdict"], "PASS", "{record}");
-        let value = record["measured"]["value"].as_f64().unwrap();
-        let limit = record["measured"]["limit"].as_f64().unwrap();
+        let value = scad_core::num::produced(&record["measured"]["value"]).unwrap();
+        let limit = scad_core::num::produced(&record["measured"]["limit"]).unwrap();
         assert!(
             value <= limit,
             "PASS record violates its own limit: {value} > {limit}"

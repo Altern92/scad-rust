@@ -427,3 +427,140 @@ fn scan_register_reports_invalid_e57_points_and_refuses_unit_override() {
     assert!(String::from_utf8_lossy(&override_output.stderr).contains("does not apply to E57"));
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Registers a synthetic scan of `box_nominal` moved by a known pose and compares it with the
+/// recovered transform; returns (register JSON, deviation exit code, deviation JSON).
+fn register_then_compare(
+    name: &str,
+    bump: bool,
+) -> (serde_json::Value, Option<i32>, serde_json::Value) {
+    let dir = std::env::temp_dir().join(format!("scan-chain-{name}-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let (mesh, mut points) = box_nominal();
+    if bump {
+        // A known +0.10 mm defect: a 4 mm x 4 mm patch raised off the top face (z = 30).
+        for i in 0..9 {
+            for j in 0..9 {
+                points.push([18. + 0.5 * f64::from(i), 8. + 0.5 * f64::from(j), 30.1]);
+            }
+        }
+    }
+    let (rotation, translation) = known_pose();
+    let moved: Vec<String> = points
+        .iter()
+        .map(|p| {
+            let q: Vec<f64> = (0..3)
+                .map(|r| (0..3).map(|c| rotation[r][c] * p[c]).sum::<f64>() + translation[r])
+                .collect();
+            format!("{} {} {}", q[0], q[1], q[2])
+        })
+        .collect();
+    let nominal = dir.join("nominal.stl");
+    let scan = dir.join("scan.xyz");
+    let mut stl = Vec::new();
+    write_stl(&mut stl, &mesh).unwrap();
+    fs::write(&nominal, stl).unwrap();
+    fs::write(&scan, moved.join("\n")).unwrap();
+    let register = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["scan-register", "--scan"])
+        .arg(&scan)
+        .arg("--nominal")
+        .arg(&nominal)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(
+        register.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&register.stderr)
+    );
+    let registered: serde_json::Value = serde_json::from_slice(&register.stdout).unwrap();
+    let transform = dir.join("transform.json");
+    fs::write(&transform, registered["transform"].to_string()).unwrap();
+    let deviation = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["scan-deviation", "--nominal"])
+        .arg(&nominal)
+        .arg("--scan")
+        .arg(&scan)
+        .arg("--transform")
+        .arg(&transform)
+        .args([
+            "--max-match-mm",
+            "0.5",
+            "--tolerance-band",
+            "0.05",
+            "--sampling-radius",
+            "1.0",
+            "--json",
+            "--out",
+        ])
+        .arg(dir.join("deviation.ply"))
+        .output()
+        .unwrap();
+    let compared: serde_json::Value = serde_json::from_slice(&deviation.stdout).unwrap_or_else(
+        |_| serde_json::json!({"stderr": String::from_utf8_lossy(&deviation.stderr)}),
+    );
+    let _ = fs::remove_dir_all(dir);
+    (registered, deviation.status.code(), compared)
+}
+
+/// Scan pose: 3 degrees about z, then 2 degrees about x, then (1.5, -2.0, 0.7) mm.
+fn known_pose() -> ([[f64; 3]; 3], [f64; 3]) {
+    let (cz, sz) = (3_f64.to_radians().cos(), 3_f64.to_radians().sin());
+    let (cx, sx) = (2_f64.to_radians().cos(), 2_f64.to_radians().sin());
+    let rz = [[cz, -sz, 0.], [sz, cz, 0.], [0., 0., 1.]];
+    let rx = [[1., 0., 0.], [0., cx, -sx], [0., sx, cx]];
+    let mut r = [[0.; 3]; 3];
+    for (i, row) in r.iter_mut().enumerate() {
+        for (j, value) in row.iter_mut().enumerate() {
+            *value = (0..3).map(|k| rx[i][k] * rz[k][j]).sum();
+        }
+    }
+    (r, [1.5, -2.0, 0.7])
+}
+
+#[test]
+fn synthetic_scan_with_known_pose_and_bump_registers_then_finds_the_defect() {
+    let (registered, code, compared) = register_then_compare("bump", true);
+    // Recovered transform (scan -> nominal) undoes the known pose: map the scan-frame image of
+    // each nominal corner back and compare (0.005 mm at 78 mm radius is ~0.004 degrees).
+    let (rotation, translation) = known_pose();
+    let rec_r = &registered["transform"]["rotation"];
+    let rec_t = &registered["transform"]["translation_mm"];
+    for corner in [
+        [-50., -40., -30.],
+        [50., 40., 30.],
+        [50., -40., 30.],
+        [-50., 40., -30.],
+    ] {
+        let scan: Vec<f64> = (0..3)
+            .map(|r| (0..3).map(|c| rotation[r][c] * corner[c]).sum::<f64>() + translation[r])
+            .collect();
+        for r in 0..3 {
+            let back = (0..3)
+                .map(|c| rec_r[r][c].as_f64().unwrap() * scan[c])
+                .sum::<f64>()
+                + rec_t[r].as_f64().unwrap();
+            assert!(
+                (back - corner[r]).abs() < 0.005,
+                "{corner:?}[{r}] -> {back}: {registered:#}"
+            );
+        }
+    }
+    // The comparison through that transform finds exactly the +0.10 mm defect.
+    assert_eq!(code, Some(3), "{compared:#}");
+    let clusters = compared["clusters"].as_array().unwrap();
+    assert_eq!(clusters.len(), 1, "{compared:#}");
+    assert_eq!(clusters[0]["point_count"], 81);
+    let peak = clusters[0]["peak_deviation_mm"].as_f64().unwrap();
+    assert!((peak - 0.1).abs() < 0.01, "{peak}");
+
+    // Without the defect the same chain finds nothing and passes.
+    let (_, code, compared) = register_then_compare("clean", false);
+    assert_eq!(code, Some(0), "{compared:#}");
+    assert!(
+        compared["clusters"].as_array().unwrap().is_empty(),
+        "{compared:#}"
+    );
+}

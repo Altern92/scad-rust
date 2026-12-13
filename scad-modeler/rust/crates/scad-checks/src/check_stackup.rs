@@ -149,8 +149,7 @@ fn evaluate_monte_carlo(
     let mut nominal = 0.;
     let mut dist = Vec::new();
     for l in links {
-        let sign = l["sign"]
-            .as_f64()
+        let sign = number(&l["sign"])
             .filter(|v| *v == 1. || *v == -1.)
             .ok_or_else(|| format!("chain {cn}: link {} sign must be 1 or -1", name(l)))?;
         let (mid, span) = band(l).map_err(|e| format!("chain {cn}: link {}: {e}", name(l)))?;
@@ -282,7 +281,7 @@ fn evaluate_monte_carlo(
             + links
                 .iter()
                 .enumerate()
-                .map(|(i, l)| l["sign"].as_f64().unwrap_or(1.0) * vals[i])
+                .map(|(i, l)| number(&l["sign"]).unwrap_or(1.0) * vals[i])
                 .sum::<f64>();
         if gap < min || max.is_some_and(|m| gap > m) {
             scraps += 1;
@@ -419,7 +418,7 @@ fn evaluate(
     let mut widest = ("", -1.0);
     for link in links {
         let context = format!("chain {chain_name}: link {}", name(link));
-        let sign = link["sign"].as_f64();
+        let sign = number(&link["sign"]);
         let Some(sign @ (1.0 | -1.0)) = sign else {
             return Err(format!("{context}: sign must be 1 or -1"));
         };
