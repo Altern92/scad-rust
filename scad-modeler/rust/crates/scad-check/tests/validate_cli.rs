@@ -2233,3 +2233,120 @@ fn example_minimal_fit_is_clean_and_each_agents_md_rule_is_load_bearing() {
         );
     }
 }
+
+#[test]
+fn h3_cache_attacks_recompute_after_a_changed_declaration_mesh_or_tool() {
+    // AC-R7.2 / AC-R9.2: each H3 script edits one input after a warm, cached run and requires a
+    // fresh verdict (declaration, include chain, -D value, cached mesh swap, OpenSCAD binary).
+    if !openscad_available() {
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures");
+    for fixture in [
+        "cache_attack_declaration",
+        "cache_attack_include_chain",
+        "cache_attack_define",
+        "cache_attack_corrupt_entry",
+        "cache_attack_openscad_binary",
+    ] {
+        let output = Command::new("bash")
+            .arg(root.join(fixture).join("run_test.sh"))
+            .current_dir(&root)
+            .env("SCAD_CHECK_BIN", env!("CARGO_BIN_EXE_scad-check"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{fixture} failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains(fixture));
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn every_example_passes_the_joint_overlap_rule_with_default_or_derived_limits() {
+    // AC-R54.2: each examples/* project with behavior.json passes check-behavior's joint-overlap
+    // rule; a declared max_overlap_mm3 above the 0.01 mm3 default must carry a derivation.
+    if !openscad_available() {
+        return;
+    }
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples");
+    let behavior = |dir: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .current_dir(dir)
+            .arg("check-behavior")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.code(), text)
+    };
+    let mut checked = 0;
+    for entry in fs::read_dir(&examples).unwrap().flatten() {
+        let file = entry.path().join("behavior.json");
+        let Ok(text) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        for joint in doc["joints"].as_array().unwrap() {
+            if let Some(limit) = joint.get("max_overlap_mm3") {
+                let limit = limit.as_f64().unwrap();
+                assert!(limit >= 0.0, "{}: {joint}", file.display());
+                assert!(
+                    limit <= 0.01
+                        || joint["derivation"]
+                            .as_str()
+                            .is_some_and(|d| !d.trim().is_empty()),
+                    "{}: underived {joint}",
+                    file.display()
+                );
+            }
+        }
+        let project = Project::named("example-overlap");
+        copy_tree(&entry.path(), &project.0);
+        let (code, out) = behavior(&project.0);
+        assert_eq!(code, Some(0), "{}: {out}", entry.path().display());
+        assert!(
+            out.contains("MOVES: PASS") && !out.contains("interpenetrate"),
+            "{out}"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 2, "only {checked} examples have behavior.json");
+    // Failure paths on minimal_fit: an oversize peg interpenetrates; an underived limit is a usage error.
+    let project = Project::named("example-overlap-neg");
+    copy_tree(&examples.join("minimal_fit"), &project.0);
+    fs::write(project.0.join("params.scad"), "fit_gap = -0.5;\n").unwrap();
+    let (code, out) = behavior(&project.0);
+    assert_ne!(code, Some(0), "{out}");
+    assert!(out.contains("interpenetrate"), "{out}");
+    fs::write(project.0.join("params.scad"), "fit_gap = 0.25;\n").unwrap();
+    let path = project.0.join("behavior.json");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        text.replacen(
+            "\"max_gap\":0.3",
+            "\"max_gap\":0.3,\"max_overlap_mm3\":5",
+            1,
+        ),
+    )
+    .unwrap();
+    let (code, out) = behavior(&project.0);
+    assert_eq!(code, Some(4), "{out}");
+    assert!(out.contains("derivation"), "{out}");
+}

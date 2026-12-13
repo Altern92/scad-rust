@@ -810,5 +810,29 @@ mod tests {
         a.derived_from.solver = Some("analytic".into());
         b.derived_from.solver = Some("analytic".into());
         assert!(!independent(&a, &b));
+        // AC-R30.2: a shared geometry hash (under different paths) or requirement source.
+        let geometry = |path: &str, sha: String| Geometry {
+            path: path.into(),
+            sha256: Some(sha),
+            repaired: false,
+        };
+        b.derived_from.solver = Some("fem".into());
+        a.derived_from.geometry = vec![geometry("a.stl", "1".repeat(64))];
+        b.derived_from.geometry = vec![geometry("b.stl", "2".repeat(64))];
+        assert!(independent(&a, &b));
+        b.derived_from.geometry = vec![geometry("b.stl", "1".repeat(64))];
+        assert!(!independent(&a, &b));
+        b.derived_from.geometry = vec![geometry("b.stl", "2".repeat(64))];
+        a.derived_from.requirement_source = Some(Source {
+            name: "behavior.json".into(),
+            sha256: Some("3".repeat(64)),
+        });
+        b.derived_from.requirement_source = Some(Source {
+            name: "joints.json".into(),
+            sha256: Some("4".repeat(64)),
+        });
+        assert!(independent(&a, &b));
+        b.derived_from.requirement_source = a.derived_from.requirement_source.clone();
+        assert!(!independent(&a, &b));
     }
 }
