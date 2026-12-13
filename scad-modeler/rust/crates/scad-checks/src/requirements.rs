@@ -2115,6 +2115,42 @@ pub(crate) mod tests {
         }
     }
 
+    // AC-R17.1: a schema-1 file using every schema-1 field still validates as written: no
+    // migration, no rewrite, the recorded hash is the hash of the unchanged bytes.
+    #[test]
+    fn schema_one_file_still_validates_unchanged() {
+        let schema1 = r#"{"schema":1,"requirements":[
+            {"id":"REQ-DIM","require":"box is the declared size","select":{"check":"dimensions"}},
+            {"id":"REQ-FIT","require":"lid fits","applies":"assembled","exception":"none","min_evidence":"BOUNDED","select":{"check":"fits"}}
+        ]}"#;
+        let mut files = BOX.to_vec();
+        files.push(("scad_tests.json", schema1));
+        let p = project(&files);
+        let file = p.0.join("scad_tests.json");
+        let spec = load(&p.0, &file).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), schema1);
+        assert_eq!(spec.sha256, format!("{:x}", Sha256::digest(schema1)));
+        let ids: Vec<_> = spec.requirements.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["REQ-DIM", "REQ-FIT"]);
+        assert_eq!(spec.requirements[1].check, "fits");
+        assert_eq!(
+            spec.requirements[1].min_evidence.as_deref(),
+            Some("BOUNDED")
+        );
+        assert!(
+            spec.requirements
+                .iter()
+                .all(|r| r.parent.is_none() && r.method.is_none())
+        );
+        // Negative: an unknown schema number and a schema-2-only field are still refused.
+        for bad in [
+            schema1.replace(r#""schema":1"#, r#""schema":3"#),
+            schema1.replace(r#""min_evidence":"BOUNDED""#, r#""method":"test""#),
+        ] {
+            assert!(load_with(&bad, &[]).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn schema_two_traceability_is_validated_with_requirement_ids() {
         let schema2 = |items: &str| format!(r#"{{"schema":2,"requirements":[{items}]}}"#);

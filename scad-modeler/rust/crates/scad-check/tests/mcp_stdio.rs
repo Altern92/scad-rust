@@ -364,6 +364,71 @@ fn coverage_returns_a_schema_valid_envelope() {
     assert!(s.stderr.contains("spawn coverage"), "{}", s.stderr);
 }
 
+// AC-R56.1: check_rules and emit_part return schema-valid envelopes for PASS, FAIL and usage.
+#[test]
+fn check_rules_and_emit_part_return_schema_valid_envelopes() {
+    let root = Root::new();
+    let write = |name: &str, body: &str| std::fs::write(root.0.join(name), body).unwrap();
+    write(
+        "manual.yaml",
+        "rules:\n  - {id: M-1, rule: reviewed by hand, applies: always, kind: manual}\n",
+    );
+    write(
+        "failing.yaml",
+        "rules:\n  - {id: F-1, rule: gate exits 1, applies: always, kind: auto, gate: \"false\"}\n",
+    );
+    write(
+        "plate.json",
+        r#"{"version":1,"kind":"plate","params":{"w":24,"d":16,"t":4},"source":{"brief":"Test plate","date":"2026-12-03"}}"#,
+    );
+    write("bad.json", "[1, 2]");
+    let s = session(
+        &root.0,
+        &[
+            call(1, "check_rules", json!({"manifest": "manual.yaml"})),
+            call(2, "check_rules", json!({"manifest": "failing.yaml"})),
+            call(3, "emit_part", json!({"requirements": "plate.json"})),
+            call(
+                4,
+                "emit_part",
+                json!({"requirements": "plate.json", "check": true}),
+            ),
+            call(5, "emit_part", json!({"requirements": "bad.json"})),
+        ],
+        &[],
+    );
+    assert_eq!(s.responses.len(), 5, "{}", s.stderr);
+    let expected = [
+        ("check-rules", "PASS", 0),
+        ("check-rules", "FAIL", 3),
+        ("emit-part", "PASS", 0),
+        ("emit-part", "PASS", 0),
+    ];
+    for (response, (command, verdict, code)) in s.responses.iter().zip(expected) {
+        let result = envelope(response);
+        assert_eq!(
+            (
+                result["command"].as_str(),
+                result["verdict"].as_str(),
+                result["exit_code"].as_i64()
+            ),
+            (Some(command), Some(verdict), Some(code)),
+            "{result:#}"
+        );
+        assert_eq!(response["result"]["isError"], false, "{response:#}");
+    }
+    let usage = envelope(&s.responses[4]);
+    assert_eq!(usage["command"], "emit-part");
+    assert_eq!(usage["exit_code"], 4, "{usage:#}");
+    assert!(
+        root.0.join("build/mcp-proposals/plate.scad").is_file(),
+        "{}",
+        s.stderr
+    );
+    assert!(!root.0.join("build/mcp-proposals/bad.scad").exists());
+    assert!(s.stderr.contains("spawn check-rules") && s.stderr.contains("spawn emit-part"));
+}
+
 // AC-4: names of approving/signing/limit commands are unknown tools (-32602, name not echoed),
 // nothing is spawned and the locks keep their bytes.
 #[test]

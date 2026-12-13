@@ -513,6 +513,10 @@ fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
         "// EXPECTED_BBOX: [1, 1, 1]\n// EXPECTED_THROUGH_HOLES: 0\ncube(1);\n",
     )
     .unwrap();
+    // AC-R50.1: every record names the libs.lock hash; a comment-only lock pins no library.
+    let lock = b"# no pinned libraries\n";
+    fs::write(project.0.join("libs.lock"), lock).unwrap();
+    let lock_sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(lock));
     let out = project.0.join("result.json");
     let run = |extra: &[&std::ffi::OsStr]| {
         project
@@ -574,6 +578,13 @@ fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
             record["environment"]["openscad"],
             "OpenSCAD version records-test"
         );
+        assert_eq!(
+            record["environment"]["libs_lock_sha256"], lock_sha,
+            "{record:#}"
+        );
+        assert_eq!(record["environment"]["os"], std::env::consts::OS);
+        assert_eq!(record["environment"]["arch"], std::env::consts::ARCH);
+        assert!(record["verdict"].is_string() && record["evidence_class"].is_string());
         // #109 item 1: the binary version plus this build's identity, not the bare version.
         let version = record["checker_version"].as_str().unwrap();
         assert!(
@@ -593,6 +604,17 @@ fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
     assert_eq!(dimensions.len(), 3, "{doc:#}");
     for r in dimensions {
         assert_eq!(r["evidence_class"], "BOUNDED", "{r:#}");
+        // AC-R50.1: value with uncertainty, limit and the input geometry hash.
+        assert!(r["measured"]["value"].is_f64(), "{r:#}");
+        assert!(r["measured"]["limit"].is_f64(), "{r:#}");
+        assert!(r["measured"]["uncertainty"].is_object(), "{r:#}");
+        assert_eq!(
+            r["derived_from"]["geometry"][0]["sha256"]
+                .as_str()
+                .map(str::len),
+            Some(64),
+            "{r:#}"
+        );
         assert_eq!(
             r["derived_from"]["geometry"][0]["path"],
             "build/rec_part.stl"
@@ -722,6 +744,114 @@ fn validate_reuses_render_and_per_checker_verdict_caches() {
     assert!(
         !restored_out.contains("CACHED: build/cache_part.stl"),
         "a render whose inputs changed mid-run was stored: {restored_out}"
+    );
+}
+
+/// ASCII STL of an axis-aligned cube with edge `size`, outward winding.
+fn cube_stl(size: f64) -> String {
+    let v = |i: usize| {
+        let bits = [
+            [0, 0, 0],
+            [1, 0, 0],
+            [1, 1, 0],
+            [0, 1, 0],
+            [0, 0, 1],
+            [1, 0, 1],
+            [1, 1, 1],
+            [0, 1, 1],
+        ][i];
+        bits.map(|b| f64::from(b) * size)
+    };
+    let faces = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let mut stl = String::from("solid cube\n");
+    for face in faces {
+        stl.push_str("facet normal 0 0 1\nouter loop\n");
+        for index in face {
+            let [x, y, z] = v(index);
+            stl.push_str(&format!("vertex {x} {y} {z}\n"));
+        }
+        stl.push_str("endloop\nendfacet\n");
+    }
+    stl + "endsolid cube\n"
+}
+
+// AC-R9.3: after a warm run that reuses verdicts, a changed input mesh or a changed OpenSCAD
+// version makes the affected checks recompute: no render and no checker verdict is reused.
+#[test]
+#[cfg(unix)]
+fn changed_input_mesh_or_openscad_version_reuses_no_cached_verdict() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = Project::new();
+    let mesh = project.0.join("mesh.stl");
+    fs::write(&mesh, cube_stl(1.0)).unwrap();
+    let fake = project.0.join("openscad-stub");
+    fs::write(&fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"OpenSCAD version $FAKE_VERSION\"; exit 0; fi\nout=\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=$2; shift 2; else shift; fi; done\ncase \"$out\" in *.csg) echo 'cube(1);' > \"$out\" ;; *) cp \"$FAKE_MESH\" \"$out\" ;; esac\nexit 0\n").unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        project.0.join("parts/cache_part.scad"),
+        "// EXPECTED_BBOX: [1, 1, 1]\n// EXPECTED_THROUGH_HOLES: 0\ncube(1);\n",
+    )
+    .unwrap();
+    let run = |version: &str| {
+        let output = project
+            .binary()
+            .env("OPENSCAD", &fake)
+            .env("FAKE_MESH", &mesh)
+            .env("FAKE_VERSION", version)
+            .args(["validate", "--all"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let check_result = |out: &str, check: &str| {
+        out.lines()
+            .find_map(|line| line.strip_prefix(&format!("CHECK_RESULT {check}=")))
+            .map(str::to_owned)
+    };
+    run("v1");
+    let warm = run("v1");
+    assert!(
+        warm.contains("CACHED: build/cache_part.stl")
+            && warm.contains("VERDICT CACHED: check_connectivity.py on build/cache_part.stl"),
+        "control: an unchanged project must reuse: {warm}"
+    );
+    assert_eq!(
+        check_result(&warm, "dimensions").as_deref(),
+        Some("PASS"),
+        "{warm}"
+    );
+
+    // Changed OpenSCAD version: the render is redone and no verdict comes from the cache.
+    let new_tool = run("v2");
+    assert!(!new_tool.contains("CACHED:"), "{new_tool}");
+    assert!(
+        new_tool.contains("render: 0 of 1 renders reused from cache"),
+        "{new_tool}"
+    );
+
+    // Changed input mesh: the built STL is replaced by a 2 mm cube (and OpenSCAD now yields one).
+    // The declared 1 mm bbox fails, so a reused dimensions PASS would be visible here.
+    fs::write(&mesh, cube_stl(2.0)).unwrap();
+    fs::write(project.0.join("build/cache_part.stl"), cube_stl(2.0)).unwrap();
+    let new_mesh = run("v2");
+    assert!(!new_mesh.contains("VERDICT CACHED"), "{new_mesh}");
+    assert_eq!(
+        check_result(&new_mesh, "dimensions").as_deref(),
+        Some("FAIL"),
+        "{new_mesh}"
     );
 }
 

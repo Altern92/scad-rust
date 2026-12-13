@@ -13,6 +13,7 @@ not (package(scad-checks) & (
     test(=printability::tests::restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control)
   | test(=printability::tests::restricted_drain_never_passes_vents_under_three_and_a_half_mm)
   | test(=printability::tests::restricted_drain_finds_thin_cavity_behind_pinhole_but_not_open_groove)
+  | test(=printability::tests::small_vent_warns_for_fdm_and_fails_for_sla_and_sls)
 ))
 """
 
@@ -25,5 +26,6 @@ package(scad-checks) & (
     test(=printability::tests::restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control)
   | test(=printability::tests::restricted_drain_never_passes_vents_under_three_and_a_half_mm)
   | test(=printability::tests::restricted_drain_finds_thin_cavity_behind_pinhole_but_not_open_groove)
+  | test(=printability::tests::small_vent_warns_for_fdm_and_fails_for_sla_and_sls)
 )
 """
