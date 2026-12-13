@@ -1,17 +1,9 @@
 {
- "AC-R7.2": [
-  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::validate_reuses_render_and_per_checker_verdict_caches",
-  "scad-modeler/rust/crates/scad-check/src/cmd/validate.rs::missing_or_different_openscad_version_prevents_reuse"
- ],
  "AC-R8.3": [
   "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts"
  ],
  "AC-R9.1": [
   "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::warm_gear_reduction_reuses_assembly_verdicts_and_preserves_records"
- ],
- "AC-R9.2": [
-  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::since_plan_never_misses_changed_gear_reduction_checks",
-  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::validate_reuses_render_and_per_checker_verdict_caches"
  ],
  "AC-R9.3": [
   "scad-modeler/rust/crates/scad-check/src/cmd/validate.rs::missing_or_different_openscad_version_prevents_reuse",
@@ -20,9 +12,6 @@
  "AC-R11.2": [
   "scad-modeler/rust/crates/scad-checks/src/wear.rs::rtp_depth_uses_conservative_bracket_and_hand_calculated_units"
  ],
- "AC-R11.4": [
-  "scad-modeler/rust/crates/scad-checks/src/wear.rs::record_schema_valid_and_invalid_numbers_are_usage_errors"
- ],
  "AC-R14.2": [
   "scad-modeler/rust/crates/scad-check/tests/scan_register_cli.rs::scan_register_cli_emits_measured_record_with_nominal_hash",
   "scad-modeler/rust/crates/scad-check/tests/scan_register_cli.rs::scan_register_cylinder_is_inconclusive_exit_five_with_axis_named"
@@ -30,9 +19,6 @@
  "AC-R15.4": [
   "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::fail_precedes_low_coverage_inconclusive",
   "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::roadmap_deviation_acceptance_with_transform_and_point_ply"
- ],
- "AC-R16.4": [
-  "scad-modeler/rust/crates/scad-checks/src/metrology/conformance.rs::acceptance_boundary_and_one_sided_limits"
  ],
  "AC-R17.1": [
   "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes"
@@ -57,9 +43,9 @@
   "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_without_requirement_source_is_inconclusive",
   "scad-modeler/rust/crates/scad-checks/src/wear.rs::fdm_unknown_counterface_and_out_of_window_are_inconclusive"
  ],
- "AC-R30.2": [
-  "scad-modeler/rust/crates/scad-core/src/record.rs::records_sharing_any_source_are_not_independent",
-  "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_records_sharing_materials_json_are_not_independent"
+ "AC-R30.1": [
+  "scad-modeler/rust/crates/scad-core/tests/reference_provenance.rs::every_golden_and_bench_expected_file_is_in_the_provenance_document",
+  "scad-modeler/rust/crates/scad-core/tests/reference_provenance.rs::provenance_gate_names_an_unlisted_file"
  ],
  "AC-R33.3": [
   "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control"
@@ -89,9 +75,6 @@
   "scad-modeler/rust/crates/scad-checks/src/requirements.rs::motion_sweep_requirement_checks_measured_range_and_missing_motion_is_unverified",
   "scad-modeler/rust/crates/scad-checks/src/requirements.rs::parameter_effect_uses_measured_delta_and_uncertainty_and_fail_precedes_missing_data"
  ],
- "AC-R47.2": [
-  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::the_file_cannot_carry_limits_or_malformed_requirements"
- ],
  "AC-R48.1": [
   "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::registry_gate_names_the_id_of_a_missing_file_or_a_missing_source"
  ],
@@ -106,9 +89,6 @@
  "AC-R50.3": [
   "scad-modeler/rust/crates/scad-core/src/record.rs::repaired_geometry_turns_pass_into_inconclusive_only"
  ],
- "AC-R54.2": [
-  "scad-modeler/rust/crates/scad-checks/src/behavior.rs::derived_joint_overlap_must_be_nonnegative_number_and_justified_above_default"
- ],
  "AC-R54.3": [
   "scad-modeler/rust/crates/scad-check/tests/fail_hint_wording_cli.rs::representative_fail_lines_name_part_measured_required_and_fix",
   "scad-modeler/rust/crates/scad-check/tests/fail_hint_wording_cli.rs::rule_rejects_lines_without_part_measurement_requirement_or_hint"
@@ -116,19 +96,9 @@
  "AC-R55.1": [
   "scad-modeler/rust/crates/scad-check/tests/all_subcommands_result_schema.rs::every_subcommand_in_help_writes_a_schema_valid_envelope"
  ],
- "AC-R55.2": [
-  "scad-modeler/rust/crates/scad-checks/tests/result_schema.rs::frozen_schema_accepts_only_minor_versions_of_major_one",
-  "scad-modeler/rust/crates/scad-checks/tests/result_schema.rs::requirement_rows_are_optional_and_checked_when_present",
-  "scad-modeler/rust/crates/scad-checks/tests/result_schema.rs::parametric_data_and_untrusted_fields_validate_and_are_optional"
- ],
  "AC-R56.1": [
   "scad-modeler/rust/crates/scad-check/tests/mcp_stdio.rs::measure_and_validate_return_schema_valid_envelopes",
   "scad-modeler/rust/crates/scad-check/tests/mcp_stdio.rs::coverage_returns_a_schema_valid_envelope"
- ],
- "AC-R59.1": [
-  "scad-modeler/rust/crates/scad-checks/src/diff.rs::added_boss_volume_is_measured_within_mesh_error_bound",
-  "scad-modeler/rust/crates/scad-checks/src/diff.rs::changed_hole_diameter_is_reported",
-  "scad-modeler/rust/crates/scad-checks/src/diff.rs::translated_part_changes_position_without_material_change"
  ],
  "AC-R61.2": [
   "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::inconsistent_winding_is_degraded_not_pass"
@@ -136,18 +106,10 @@
  "AC-R63.1": [
   "scad-modeler/rust/crates/scad-mesh/src/boolean_rust.rs::every_non_success_engine_status_is_an_error"
  ],
- "AC-R65.3": [
-  "scad-modeler/rust/crates/scad-core/src/record.rs::geometry_paths_use_forward_slashes_and_project_relative_components"
- ],
  "AC-R66.2": [
   "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::close_linear_pass_is_certified_without_inventing_contact",
   "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::coupled_revolute_pair_with_half_millimetre_margin_is_certified",
   "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::composed_slide_spin_certifies_half_millimetre_clearance"
- ],
- "AC-R70.1": [
-  "scad-modeler/rust/crates/scad-mesh/src/feature_discovery.rs::mesh_only_box_discovers_both_through_and_blind_holes",
-  "scad-modeler/rust/crates/scad-mesh/src/feature_discovery.rs::counterbore_is_reported_with_both_hole_candidates",
-  "scad-modeler/rust/crates/scad-mesh/src/feature_discovery.rs::rectangular_pocket_reports_measured_floor_and_depth"
  ],
  "AC-R72.1": [
   "scad-modeler/rust/crates/scad-mesh/src/voxel.rs::cube_cavity_is_found_with_volume_and_single_component",
