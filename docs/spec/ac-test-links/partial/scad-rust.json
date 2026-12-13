@@ -54,6 +54,12 @@
   "scad-modeler/rust/crates/scad-core/tests/reference_provenance.rs::every_golden_and_bench_expected_file_is_in_the_provenance_document",
   "scad-modeler/rust/crates/scad-core/tests/reference_provenance.rs::provenance_gate_names_an_unlisted_file"
  ],
+ "AC-R31.2": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::ci_full_configures_required_checks_on_linux_and_macos"
+ ],
+ "AC-R32.2": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::cpu_precision_contract_rejects_gpu_crates_and_new_f32_sources"
+ ],
  "AC-R33.4": [
   "scad-modeler/rust/crates/scad-check/tests/occt_step_cli.rs::occt_timeout_is_inconclusive_and_reaps_child",
   "scad-modeler/rust/crates/scad-checks/src/process.rs::timeout_kills_and_reaps_slow_process"
@@ -62,6 +68,9 @@
   "scad-modeler/rust/crates/scad-core/src/num.rs::finite_accepts_only_finite_json_numbers",
   "scad-modeler/rust/crates/scad-core/src/num.rs::parse_finite_rejects_nan_inf_and_garbage",
   "scad-modeler/rust/crates/scad-checks/src/wear.rs::record_schema_valid_and_invalid_numbers_are_usage_errors"
+ ],
+ "AC-R40.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::cargo_deny_config_and_ci_cover_all_three_checks"
  ],
  "AC-R40.2": [
   "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::licence_audit_lists_manifest_native_dependencies_and_external_programs",
@@ -114,6 +123,9 @@
  ],
  "AC-R61.2": [
   "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::inconsistent_winding_is_degraded_not_pass"
+ ],
+ "AC-R62.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::ci_fast_excludes_slow_drain_tests_and_full_ci_runs_them"
  ],
  "AC-R63.1": [
   "scad-modeler/rust/crates/scad-mesh/src/boolean_rust.rs::every_non_success_engine_status_is_an_error"

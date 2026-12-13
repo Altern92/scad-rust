@@ -337,6 +337,9 @@
  "AC-R47.2": [
   "scad-modeler/rust/crates/scad-checks/src/requirements.rs::the_file_cannot_carry_limits_or_malformed_requirements"
  ],
+ "AC-R46.2": [
+  "scad-modeler/rust/crates/scad-core/src/frame.rs::source_keeps_compile_fail_example_for_cross_frame_comparison"
+ ],
  "AC-R48.2": [
   "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::every_registered_formula_has_a_complete_entry_and_existing_tests",
   "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::registry_gate_rejects_reference_or_negative_tests_that_ci_would_not_run"
@@ -409,6 +412,9 @@
  ],
  "AC-R57.2": [
   "scad-modeler/rust/crates/scad-checks/src/check_fits.rs::failing_fit_measures_gain_from_a_positioned_rerender_when_openscad_is_available"
+ ],
+ "AC-R58.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::validator_image_contract_has_runtime_isolation_and_no_compilers"
  ],
  "AC-R58.2": [
   "scad-modeler/rust/crates/scad-check/tests/stop_gate_cli.rs::stale_scad_blocks_and_matching_receipt_allows_with_zero_exit",

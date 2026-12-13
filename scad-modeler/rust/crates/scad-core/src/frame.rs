@@ -76,6 +76,25 @@ impl Pose {
 mod tests {
     use super::*;
 
+    fn has_cross_frame_compile_fail_doctest(source: &str) -> bool {
+        source.split("```compile_fail").skip(1).any(|example| {
+            let body = example.split("```").next().unwrap_or_default();
+            body.contains("Point::<PartLocal>")
+                && body.contains("Point::<World>")
+                && body.contains("local == world")
+                && !body.contains("to_world")
+        })
+    }
+
+    #[test]
+    fn source_keeps_compile_fail_example_for_cross_frame_comparison() {
+        let source = include_str!("frame.rs");
+        assert!(has_cross_frame_compile_fail_doctest(source));
+        assert!(!has_cross_frame_compile_fail_doctest(
+            &source.replace("let _ = local == world;", "// comparison removed")
+        ));
+    }
+
     #[test]
     fn to_world_applies_rotation_then_translation() {
         // 90 deg about z, then +10 mm along x.
