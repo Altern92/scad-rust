@@ -374,15 +374,21 @@ mod tests {
         }
         assert_eq!(listed.as_array().unwrap().len(), 3);
         let u_c = (0.012f64.powi(2) * 2. + 0.008f64.powi(2)).sqrt();
-        assert!((value["resolve"]["u_c"].as_f64().unwrap() - u_c).abs() < 1e-15);
+        assert!((scad_core::num::produced(&value["resolve"]["u_c"]).unwrap() - u_c).abs() < 1e-15);
         let (acc, rej) = (
             &value["resolve"]["acceptance_limits"],
             &value["resolve"]["rejection_limits"],
         );
         let band = inv_cdf(0.95) * u_c;
-        assert!(acc[0].as_f64().unwrap() > -0.1 && acc[1].as_f64().unwrap() < 0.1);
-        assert!(rej[0].as_f64().unwrap() < -0.1 && rej[1].as_f64().unwrap() > 0.1);
-        assert!((rej[1].as_f64().unwrap() - (0.1 + band)).abs() < 1e-4);
+        assert!(
+            scad_core::num::produced(&acc[0]).unwrap() > -0.1
+                && scad_core::num::produced(&acc[1]).unwrap() < 0.1
+        );
+        assert!(
+            scad_core::num::produced(&rej[0]).unwrap() < -0.1
+                && scad_core::num::produced(&rej[1]).unwrap() > 0.1
+        );
+        assert!((scad_core::num::produced(&rej[1]).unwrap() - (0.1 + band)).abs() < 1e-4);
         assert_eq!(value["resolve"]["lower"], -0.1);
         assert_eq!(value["resolve"]["upper"], 0.1);
         let mut unnamed = parts();
