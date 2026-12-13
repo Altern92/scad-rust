@@ -17,9 +17,6 @@
  "AC-R8.3": [
   "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts"
  ],
- "AC-R9.1": [
-  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::warm_gear_reduction_reuses_assembly_verdicts_and_preserves_records"
- ],
  "AC-R11.2": [
   "scad-modeler/rust/crates/scad-checks/src/wear.rs::rtp_depth_uses_conservative_bracket_and_hand_calculated_units"
  ],

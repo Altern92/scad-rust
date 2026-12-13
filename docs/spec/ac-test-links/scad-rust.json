@@ -46,6 +46,9 @@
   "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::deviation_sample_limit_is_reported_as_sampled_evidence",
   "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::zero_deviation_sample_limit_is_a_usage_error"
  ],
+ "AC-R7.1": [
+  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::warm_gear_reduction_reuses_assembly_verdicts_and_preserves_records"
+ ],
  "AC-R7.2": [
   "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::validate_reuses_render_and_per_checker_verdict_caches",
   "scad-modeler/rust/crates/scad-check/src/cmd/validate.rs::missing_or_different_openscad_version_prevents_reuse",
@@ -58,6 +61,9 @@
  ],
  "AC-R8.2": [
   "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts"
+ ],
+ "AC-R9.1": [
+  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::warm_gear_reduction_reuses_assembly_verdicts_and_preserves_records"
  ],
  "AC-R9.2": [
   "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::since_plan_never_misses_changed_gear_reduction_checks",
