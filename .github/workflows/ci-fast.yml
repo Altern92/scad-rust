@@ -65,12 +65,16 @@ jobs:
           ACTUAL=$(sha256sum openscad.AppImage | awk '{print $1}')
           test -n "$EXPECTED" && test "$EXPECTED" = "$ACTUAL"
           chmod +x openscad.AppImage
-          sudo apt-get update
-          sudo apt-get install -y libfuse2t64 libegl1 libgl1 libglx-mesa0 \
-            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
-            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
-            libxcb-xfixes0 libxcb-xinerama0 libopengl0 libglvnd0 \
-            libgl1-mesa-dri xvfb gmsh calculix-ccx
+          # Ubuntu mirrors sometimes fail mid-sync (apt exit 100): retry the whole install.
+          for attempt in 1 2 3; do
+            if sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 libfuse2t64 libegl1 libgl1 libglx-mesa0 \
+              libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+              libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+              libxcb-xfixes0 libxcb-xinerama0 libopengl0 libglvnd0 \
+              libgl1-mesa-dri xvfb gmsh calculix-ccx; then break; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 20
+          done
           ./openscad.AppImage --appimage-extract
           chmod +x scripts/openscad-ci.sh
           xvfb-run -a scripts/openscad-ci.sh --version
@@ -126,12 +130,16 @@ jobs:
           ACTUAL=$(sha256sum openscad.AppImage | awk '{print $1}')
           test -n "$EXPECTED" && test "$EXPECTED" = "$ACTUAL"
           chmod +x openscad.AppImage
-          sudo apt-get update
-          sudo apt-get install -y libfuse2t64 libegl1 libgl1 libglx-mesa0 \
-            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
-            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
-            libxcb-xfixes0 libxcb-xinerama0 libopengl0 libglvnd0 \
-            libgl1-mesa-dri xvfb gmsh calculix-ccx
+          # Ubuntu mirrors sometimes fail mid-sync (apt exit 100): retry the whole install.
+          for attempt in 1 2 3; do
+            if sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 libfuse2t64 libegl1 libgl1 libglx-mesa0 \
+              libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+              libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+              libxcb-xfixes0 libxcb-xinerama0 libopengl0 libglvnd0 \
+              libgl1-mesa-dri xvfb gmsh calculix-ccx; then break; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 20
+          done
           ./openscad.AppImage --appimage-extract
           chmod +x scripts/openscad-ci.sh
           xvfb-run -a scripts/openscad-ci.sh --version
