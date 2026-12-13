@@ -98,14 +98,20 @@ saved by pull-request runs, so `main`'s caches were evicted and PRs started cold
 no fail-fast, no retries, so a flaky test fails instead of being hidden) and the doc tests with `cargo test --doc`, which
 nextest does not run (the `compile_fail` guard in `scad-core/src/frame.rs` is one). The profile's `default-filter` leaves
 out the tests below; they run in `ci-nightly.yml` (profile `heavy`, same list) and in `ci-full.yml` (`cargo test
---workspace`, which ignores nextest filters). To run them locally: `cargo nextest run --release --profile heavy`.
+--workspace`, which ignores nextest filters), which also runs on every push to `main`. To run them locally: `cargo nextest run --release --profile heavy`.
 
-| Test (`scad-checks`) | Time on a GitHub runner (PR #38) | Fast FAIL-path test kept in the gate |
+| Test (`scad-checks` unless named) | Time on a GitHub runner (PR #38) | Fast FAIL-path test kept in the gate |
 | --- | --- | --- |
 | `printability::tests::restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control` | 225 s | `printability::tests::restricted_drain_detects_unreachable_core_and_accepts_open_convex_volume` (sealed cavity is trapped), `upstream_diagnostics_cli::printability_narrow_drain_process_controls_match_upstream_p80` |
 | `printability::tests::restricted_drain_finds_thin_cavity_behind_pinhole_but_not_open_groove` | 31 s | same |
 | `printability::tests::restricted_drain_never_passes_vents_under_three_and_a_half_mm` | 29 s | same |
 | fixture `printability_small_vent` (`SLOW` file; ci-fast sets `SCAD_FIXTURE_SKIP_SLOW=1`) | 627 s (PR #53; drain inside/outside classification) | fixture `printability_drain_resolution` |
+| `fasteners::tests::submillimetre_hole_samples_remain_distinct_under_large_plate` | 126 s (run 49109731184) | `fasteners::tests::small_holes_under_large_plate_are_found` |
+| `scad-check` `validate_cli::since_plan_never_misses_changed_gear_reduction_checks` | 323 s (run 49109731184) | none: no fast test of `validate --since`. Exception: it gates every push to `main` (`ci-full.yml`) instead of each PR. Run it locally before merging a change to the `--since` planner |
+| `scad-check` `validate_cli::warm_gear_reduction_reuses_assembly_verdicts_and_preserves_records` | 152 s (run 49109731184) | `validate_cli::validate_reuses_render_and_per_checker_verdict_caches`, `validate::render_cache_tests::assembly_verdict_key_changes_for_declarations_mesh_bytes_and_version` |
+| `scad-check` `validate_cli::motion_sweep_cache_misses_when_the_resolved_bosl2_changes` | 107 s (run 49109731184) | `validate::render_cache_tests::bosl2_identity_tracks_resolved_library_files_and_openscadpath` |
+| `scad-check` `fea_gmsh::plate_hole_tension_benchmark_passes_and_wrong_reference_fails` | 266 s (run 49109731184) | `fea_gmsh::cantilever_analytic_benchmark_gates_measured_mesh_series`, `fea_gmsh::nafems_le1_load_resultant_and_stress_benchmark` |
+| `scad-check` `fea_gmsh::thick_cylinder_pressure_benchmark_probes_inner_and_outer_surfaces` | 124 s (run 49109731184) | same |
 
 A change to the restricted-drain voxel route (`printability.rs`) can turn a FAIL into a PASS, so rule 5 of §3 applies:
 run `cargo nextest run --release --profile heavy` locally before merging it. Add a test here only with its measured
