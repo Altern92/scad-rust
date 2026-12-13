@@ -9,7 +9,11 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 const MINIMUM_MATCH_FRACTION: f64 = 0.5;
-use std::path::PathBuf;
+const STL_COARSE_START_POINTS: usize = 5_000;
+use std::{
+    io::{BufWriter, Read, Write},
+    path::PathBuf,
+};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct ScanInfo {
@@ -59,6 +63,27 @@ impl ScanInfo {
                     "warnings": &cloud.warnings,
                     "units_mm_per_unit": unit_scale,
                 });
+                let source_hash = match hash_file(&self.file) {
+                    Ok(hash) => hash,
+                    Err(error) => return usage(format!("scan-info: cannot hash input: {error}")),
+                };
+                let mut record = Record::new(
+                    "metrology.scan_ingest",
+                    "scan point-cloud ingest",
+                    env!("CARGO_PKG_VERSION"),
+                    Judged::Pass,
+                    EvidenceClass::Measured,
+                );
+                record.derived_from.geometry.push(Geometry {
+                    path: self.file.display().to_string(),
+                    sha256: Some(source_hash),
+                    repaired: false,
+                });
+                record.resolve = data.clone();
+                let mut records = Vec::new();
+                if let Err(error) = record::push(&record, &mut records) {
+                    return usage(error);
+                }
                 let stdout = if self.json {
                     format!("{data:#}\n")
                 } else {
@@ -81,6 +106,8 @@ impl ScanInfo {
                 CliOutput {
                     stdout,
                     exit_code: 0,
+                    verdict: Some("PASS"),
+                    records,
                     data: Some(data),
                     ..Default::default()
                 }
@@ -108,6 +135,32 @@ fn diagonal(min: [f64; 3], max: [f64; 3]) -> f64 {
         .hypot(max[2] - min[2])
 }
 
+fn stl_registration_sample(cloud: &scan::PointCloud) -> scan::PointCloud {
+    let stride = cloud.points.len().div_ceil(STL_COARSE_START_POINTS);
+    scan::PointCloud {
+        points: cloud.points.iter().step_by(stride).copied().collect(),
+        normals: None,
+        source_format: cloud.source_format,
+        declared_count: cloud.declared_count,
+        rejected_non_finite: cloud.rejected_non_finite,
+        invalid_e57_points: cloud.invalid_e57_points,
+        warnings: cloud.warnings.clone(),
+    }
+}
+
+fn sample_cloud_points(cloud: &mut scan::PointCloud, maximum: usize) {
+    if cloud.points.len() <= maximum {
+        return;
+    }
+    let stride = cloud.points.len().div_ceil(maximum);
+    let mut index = 0;
+    cloud.points.retain(|_| {
+        let keep = index % stride == 0;
+        index += 1;
+        keep
+    });
+}
+
 fn registration_verdict(failed: bool, weak_direction: bool, rejected_fraction: f64) -> Judged {
     if failed {
         Judged::Fail
@@ -126,6 +179,20 @@ fn usage(message: String) -> CliOutput {
     }
 }
 
+fn hash_file(path: &std::path::Path) -> Result<String, String> {
+    let mut file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(|error| error.to_string())?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 #[derive(Debug, clap::Args)]
 pub(crate) struct ScanRegister {
     #[arg(long)]
@@ -142,6 +209,16 @@ pub(crate) struct ScanRegister {
     json: bool,
 }
 
+type ScanRegistration = (
+    icp::IcpResult,
+    String,
+    String,
+    scan::PointCloud,
+    f64,
+    f64,
+    f64,
+);
+
 #[derive(Debug, clap::Args)]
 pub(crate) struct ScanDeviation {
     #[arg(long)]
@@ -156,6 +233,9 @@ pub(crate) struct ScanDeviation {
     tolerance_band: f64,
     #[arg(long, default_value_t = 1.0, value_parser = super::positive_arg)]
     sampling_radius: f64,
+    /// Deterministically sample at most this many scan points for deviation analysis.
+    #[arg(long)]
+    sample_points: Option<usize>,
     #[arg(long, required = true)]
     out: PathBuf,
     #[arg(long)]
@@ -163,13 +243,21 @@ pub(crate) struct ScanDeviation {
 }
 impl ScanDeviation {
     pub(crate) fn run(self) -> CliOutput {
-        let run = || -> Result<(deviation::DeviationStats, String), String> {
-            let cloud = scan::load(&self.scan).map_err(|e| e.to_string())?;
+        if self.sample_points == Some(0) {
+            return usage("--sample-points must be greater than zero".into());
+        }
+        let run = || -> Result<(deviation::DeviationStats, String, String, usize), String> {
+            let mut cloud = scan::load(&self.scan).map_err(|e| e.to_string())?;
+            let loaded_points = cloud.points.len();
+            if let Some(max_points) = self.sample_points {
+                sample_cloud_points(&mut cloud, max_points);
+            }
             let mesh =
                 scad_mesh::load(&self.nominal).map_err(|e| format!("invalid nominal STL: {e}"))?;
-            let bytes = std::fs::read(&self.nominal)
-                .map_err(|e| format!("cannot read nominal STL: {e}"))?;
-            let hash = format!("{:x}", Sha256::digest(&bytes));
+            let hash =
+                hash_file(&self.nominal).map_err(|e| format!("cannot hash nominal STL: {e}"))?;
+            let scan_hash =
+                hash_file(&self.scan).map_err(|e| format!("cannot hash scan input: {e}"))?;
             let transform = if let Some(path) = &self.transform {
                 let v: serde_json::Value = serde_json::from_slice(
                     &std::fs::read(path).map_err(|e| format!("cannot read transform: {e}"))?,
@@ -203,9 +291,11 @@ impl ScanDeviation {
                     self.sampling_radius,
                 )?,
                 hash,
+                scan_hash,
+                loaded_points,
             ))
         };
-        let (r, hash) = match run() {
+        let (r, hash, scan_hash, loaded_points) = match run() {
             Ok(x) => x,
             Err(e) => return usage(format!("scan-deviation: {e}")),
         };
@@ -223,13 +313,24 @@ impl ScanDeviation {
             "signed scan deviation map",
             env!("CARGO_PKG_VERSION"),
             verdict,
-            EvidenceClass::Measured,
+            if r.points.len() < loaded_points {
+                EvidenceClass::Sampled
+            } else {
+                EvidenceClass::Measured
+            },
         );
-        record.derived_from.geometry.push(Geometry {
-            path: self.nominal.display().to_string(),
-            sha256: Some(hash),
-            repaired: false,
-        });
+        record.derived_from.geometry.extend([
+            Geometry {
+                path: self.nominal.display().to_string(),
+                sha256: Some(hash),
+                repaired: false,
+            },
+            Geometry {
+                path: self.scan.display().to_string(),
+                sha256: Some(scan_hash),
+                repaired: false,
+            },
+        ]);
         record.derived_from.solver = Some(
             "Parry BVH nearest triangle; angle-weighted pseudo-normal signed Euclidean distance"
                 .into(),
@@ -238,6 +339,13 @@ impl ScanDeviation {
             "flag tolerance band: ±{} mm; nominal face coverage sampling radius: {} mm",
             self.tolerance_band, self.sampling_radius
         ));
+        if r.points.len() < loaded_points {
+            record.assumptions.push(format!(
+                "deterministic scan point sample: {} of {} unique input vertices",
+                r.points.len(),
+                loaded_points
+            ));
+        }
         if let Some(warning) = &r.orientation_warning {
             record.assumptions.push(warning.clone());
         }
@@ -248,10 +356,18 @@ impl ScanDeviation {
             .map(f64::abs)
             .fold(0.0, f64::max)
             .max(self.tolerance_band);
-        let mut ply = format!(
-            "ply\nformat ascii 1.0\nelement vertex {}\nproperty double x\nproperty double y\nproperty double z\nproperty int face_id\nproperty double deviation_mm\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n",
+        let file = match std::fs::File::create(&self.out) {
+            Ok(file) => file,
+            Err(error) => return usage(format!("cannot write deviation PLY: {error}")),
+        };
+        let mut ply = BufWriter::new(file);
+        if let Err(error) = writeln!(
+            ply,
+            "ply\nformat ascii 1.0\nelement vertex {}\nproperty double x\nproperty double y\nproperty double z\nproperty int face_id\nproperty double deviation_mm\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header",
             r.points.len()
-        );
+        ) {
+            return usage(format!("cannot write deviation PLY: {error}"));
+        }
         for p in &r.points {
             let d = p.deviation_mm.unwrap_or(0.0);
             let t = (d / colour_range).clamp(-1.0, 1.0);
@@ -269,20 +385,27 @@ impl ScanDeviation {
                 },
                 None => -1,
             };
-            ply.push_str(&format!(
-                "{:.9} {:.9} {:.9} {} {:.9} {} {} {}\n",
+            if let Err(error) = writeln!(
+                ply,
+                "{:.9} {:.9} {:.9} {} {:.9} {} {} {}",
                 p.point[0], p.point[1], p.point[2], face_id, d, rgb[0], rgb[1], rgb[2]
-            ));
+            ) {
+                return usage(format!("cannot write deviation PLY: {error}"));
+            }
         }
-        if let Err(e) = std::fs::write(&self.out, ply.as_bytes()) {
-            return usage(format!("cannot write deviation PLY: {e}"));
+        if let Err(error) = ply.flush() {
+            return usage(format!("cannot flush deviation PLY: {error}"));
         }
-        let ply_hash = format!("{:x}", Sha256::digest(ply.as_bytes()));
+        drop(ply);
+        let ply_hash = match hash_file(&self.out) {
+            Ok(hash) => hash,
+            Err(error) => return usage(format!("cannot hash deviation PLY: {error}")),
+        };
         let clusters = r.clusters.iter().map(|c| serde_json::json!({"point_count":c.point_count,"area_mm2":c.area_mm2,"peak_deviation_mm":c.peak_deviation_mm})).collect::<Vec<_>>();
         record
             .assumptions
             .push("population standard deviation; nearest-rank percentiles".into());
-        record.resolve = serde_json::json!({"matched":r.matched,"unmatched":r.unmatched,"minimum_match_fraction":MINIMUM_MATCH_FRACTION,"mean_mm":r.mean_mm,"std_mm":r.std_mm,"min_mm":r.min_mm,"max_mm":r.max_mm,"p1_mm":r.percentiles_mm[0],"p5_mm":r.percentiles_mm[1],"p50_mm":r.percentiles_mm[2],"p95_mm":r.percentiles_mm[3],"p99_mm":r.percentiles_mm[4],"uncovered_area_mm2":r.uncovered_area_mm2,"uncovered_percent":r.uncovered_percent,"warnings":r.orientation_warning,"clusters":clusters,"sidecar":{"path":self.out,"sha256":ply_hash},"colour_scale":{"min_mm":-colour_range,"max_mm":colour_range,"tolerance_mm":self.tolerance_band}});
+        record.resolve = serde_json::json!({"matched":r.matched,"unmatched":r.unmatched,"loaded_points":loaded_points,"analyzed_points":r.points.len(),"minimum_match_fraction":MINIMUM_MATCH_FRACTION,"mean_mm":r.mean_mm,"std_mm":r.std_mm,"min_mm":r.min_mm,"max_mm":r.max_mm,"p1_mm":r.percentiles_mm[0],"p5_mm":r.percentiles_mm[1],"p50_mm":r.percentiles_mm[2],"p95_mm":r.percentiles_mm[3],"p99_mm":r.percentiles_mm[4],"uncovered_area_mm2":r.uncovered_area_mm2,"uncovered_percent":r.uncovered_percent,"warnings":r.orientation_warning,"clusters":clusters,"sidecar":{"path":self.out,"sha256":ply_hash},"colour_scale":{"min_mm":-colour_range,"max_mm":colour_range,"tolerance_mm":self.tolerance_band}});
         let mut records = Vec::new();
         if let Err(e) = record::push(&record, &mut records) {
             return usage(e);
@@ -335,75 +458,145 @@ fn channel(value: f64) -> u8 {
 
 impl ScanRegister {
     pub(crate) fn run(self) -> CliOutput {
-        let run =
-            || -> Result<(icp::IcpResult, String, scan::PointCloud, f64, f64, f64), String> {
-                let mut cloud = scan::load(&self.scan).map_err(|e| e.to_string())?;
-                if self.units_mm_per_unit.is_some() && cloud.source_format == "E57" {
-                    return Err("--units-mm-per-unit does not apply to E57: E57 coordinates are metres by the standard".into());
-                }
-                let unit_scale = if cloud.source_format == "E57" {
-                    1000.0
-                } else {
-                    self.units_mm_per_unit.unwrap_or(1.0)
-                };
-                if unit_scale <= 0.0 {
-                    return Err("--units-mm-per-unit must be greater than zero".into());
-                }
-                if cloud.source_format != "E57" {
-                    let original_len = cloud.points.len();
-                    cloud.points.retain_mut(|point| {
-                        for coordinate in point.iter_mut() {
-                            *coordinate *= unit_scale;
-                        }
-                        point.iter().all(|coordinate| coordinate.is_finite())
-                    });
-                    cloud.rejected_non_finite += (original_len - cloud.points.len()) as u64;
-                }
-                let mesh = scad_mesh::load(&self.nominal)
-                    .map_err(|e| format!("invalid nominal STL: {e}"))?;
-                let (scan_min, scan_max) = bounds(&cloud.points);
-                let scan_diagonal = diagonal(scan_min, scan_max);
-                let (nominal_min, nominal_max) = bounds(&mesh.vertices);
-                let nominal_diagonal = diagonal(nominal_min, nominal_max);
-                if !scan_diagonal.is_finite()
-                    || !nominal_diagonal.is_finite()
-                    || nominal_diagonal <= 0.0
-                {
-                    return Err(
-                        "scan or nominal bounding-box diagonal is not finite and positive".into(),
-                    );
-                }
-                let ratio = scan_diagonal / nominal_diagonal;
-                if !(0.5..=2.0).contains(&ratio) {
-                    return Err(format!(
-                        "scan bounding-box diagonal is {scan_diagonal:.6} mm; nominal bounding-box diagonal is {nominal_diagonal:.6} mm (ratio {ratio:.6}). Check units and set --units-mm-per-unit if needed"
-                    ));
-                }
-                let bytes = std::fs::read(&self.nominal)
-                    .map_err(|e| format!("cannot read nominal STL: {e}"))?;
-                let hash = format!("{:x}", Sha256::digest(&bytes));
-                let result = icp::register(
-                    &cloud,
+        let run = || -> Result<ScanRegistration, String> {
+            let mut cloud = scan::load(&self.scan).map_err(|e| e.to_string())?;
+            let scan_hash =
+                hash_file(&self.scan).map_err(|e| format!("cannot hash scan input: {e}"))?;
+            if self.units_mm_per_unit.is_some() && cloud.source_format == "E57" {
+                return Err("--units-mm-per-unit does not apply to E57: E57 coordinates are metres by the standard".into());
+            }
+            let unit_scale = if cloud.source_format == "E57" {
+                1000.0
+            } else {
+                self.units_mm_per_unit.unwrap_or(1.0)
+            };
+            if unit_scale <= 0.0 {
+                return Err("--units-mm-per-unit must be greater than zero".into());
+            }
+            if cloud.source_format != "E57" {
+                let original_len = cloud.points.len();
+                cloud.points.retain_mut(|point| {
+                    for coordinate in point.iter_mut() {
+                        *coordinate *= unit_scale;
+                    }
+                    point.iter().all(|coordinate| coordinate.is_finite())
+                });
+                cloud.rejected_non_finite += (original_len - cloud.points.len()) as u64;
+            }
+            let mesh =
+                scad_mesh::load(&self.nominal).map_err(|e| format!("invalid nominal STL: {e}"))?;
+            let (scan_min, scan_max) = bounds(&cloud.points);
+            let scan_diagonal = diagonal(scan_min, scan_max);
+            let (nominal_min, nominal_max) = bounds(&mesh.vertices);
+            let nominal_diagonal = diagonal(nominal_min, nominal_max);
+            if !scan_diagonal.is_finite()
+                || !nominal_diagonal.is_finite()
+                || nominal_diagonal <= 0.0
+            {
+                return Err(
+                    "scan or nominal bounding-box diagonal is not finite and positive".into(),
+                );
+            }
+            let ratio = scan_diagonal / nominal_diagonal;
+            if !(0.5..=2.0).contains(&ratio) {
+                return Err(format!(
+                    "scan bounding-box diagonal is {scan_diagonal:.6} mm; nominal bounding-box diagonal is {nominal_diagonal:.6} mm (ratio {ratio:.6}). Check units and set --units-mm-per-unit if needed"
+                ));
+            }
+            let hash =
+                hash_file(&self.nominal).map_err(|e| format!("cannot hash nominal STL: {e}"))?;
+            let base_options = IcpOptions {
+                max_match_mm: self.max_match_mm,
+                overlap_fraction: self.overlap_fraction,
+                ..Default::default()
+            };
+            let result = if cloud.source_format == "STL" {
+                let coarse_cloud = stl_registration_sample(&cloud);
+                icp::register(
+                    &coarse_cloud,
                     &mesh,
                     &IcpOptions {
-                        max_match_mm: self.max_match_mm,
-                        overlap_fraction: self.overlap_fraction,
-                        ..Default::default()
+                        multi_start: true,
+                        ..base_options.clone()
                     },
-                )?;
-                Ok((
-                    result,
-                    hash,
-                    cloud,
-                    unit_scale,
-                    scan_diagonal,
-                    nominal_diagonal,
-                ))
+                )?
+            } else {
+                icp::register(&cloud, &mesh, &base_options)?
             };
-        let (result, hash, cloud, unit_scale, scan_diagonal, nominal_diagonal) = match run() {
-            Ok(v) => v,
-            Err(e) => return usage(format!("scan-register: {e}")),
+            Ok((
+                result,
+                hash,
+                scan_hash,
+                cloud,
+                unit_scale,
+                scan_diagonal,
+                nominal_diagonal,
+            ))
         };
+        let (result, hash, scan_hash, cloud, unit_scale, scan_diagonal, nominal_diagonal) =
+            match run() {
+                Ok(v) => v,
+                Err(e)
+                    if self
+                        .scan
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("stl"))
+                        && e.starts_with("ICP did not converge:") =>
+                {
+                    let nominal_hash = match hash_file(&self.nominal) {
+                        Ok(hash) => hash,
+                        Err(error) => {
+                            return usage(format!(
+                                "scan-register: cannot hash nominal STL: {error}"
+                            ));
+                        }
+                    };
+                    let scan_hash = match hash_file(&self.scan) {
+                        Ok(hash) => hash,
+                        Err(error) => {
+                            return usage(format!(
+                                "scan-register: cannot hash scan input: {error}"
+                            ));
+                        }
+                    };
+                    let mut record = Record::new(
+                        "metrology.icp",
+                        "point-to-plane ICP registration",
+                        env!("CARGO_PKG_VERSION"),
+                        Judged::Inconclusive,
+                        EvidenceClass::Measured,
+                    );
+                    record.derived_from.geometry.extend([
+                        Geometry {
+                            path: self.nominal.display().to_string(),
+                            sha256: Some(nominal_hash),
+                            repaired: false,
+                        },
+                        Geometry {
+                            path: self.scan.display().to_string(),
+                            sha256: Some(scan_hash),
+                            repaired: false,
+                        },
+                    ]);
+                    record.derived_from.solver =
+                        Some("point-to-plane ICP; bounding-box/principal-axis multi-start".into());
+                    record.assumptions.push(e.clone());
+                    record.resolve = json!({"verdict":"INCONCLUSIVE", "converged":false, "diagnostic":e, "coarse_start":true});
+                    let mut records = Vec::new();
+                    if let Err(error) = record::push(&record, &mut records) {
+                        return usage(error);
+                    }
+                    return CliOutput {
+                        stdout: format!("INCONCLUSIVE: {e}\n"),
+                        exit_code: 5,
+                        verdict: Some("INCONCLUSIVE"),
+                        records,
+                        data: Some(record.resolve),
+                        ..Default::default()
+                    };
+                }
+                Err(e) => return usage(format!("scan-register: {e}")),
+            };
         let declared_count = cloud.declared_count;
         let loaded_count = cloud.points.len() as u64;
         let rejected_count = cloud.rejected_non_finite + cloud.invalid_e57_points;
@@ -431,12 +624,21 @@ impl ScanRegister {
             sense: Sense::AtMost,
         });
         record.derived_from = DerivedFrom {
-            geometry: vec![Geometry {
-                path: self.nominal.display().to_string(),
-                sha256: Some(hash),
-                repaired: false,
-            }],
-            solver: Some("point-to-plane ICP; faer SVD".into()),
+            geometry: vec![
+                Geometry {
+                    path: self.nominal.display().to_string(),
+                    sha256: Some(hash),
+                    repaired: false,
+                },
+                Geometry {
+                    path: self.scan.display().to_string(),
+                    sha256: Some(scan_hash),
+                    repaired: false,
+                },
+            ],
+            solver: Some(
+                "point-to-plane ICP; faer SVD; STL bounding-box/principal-axis multi-start".into(),
+            ),
             ..Default::default()
         };
         record.assumptions.push(format!(
@@ -456,6 +658,7 @@ impl ScanRegister {
             "converged": result.converged,
             "condition_number": result.condition_number,
             "condition_limit": icp::DEGENERACY_CONDITION_LIMIT,
+            "coarse_start": cloud.source_format == "STL",
             "degenerate_direction": result.weak_direction,
             "units_mm_per_unit": unit_scale,
             "scan_bbox_diagonal_mm": scan_diagonal,
@@ -546,10 +749,50 @@ impl ScanRegister {
 
 #[cfg(test)]
 mod scan_register_tests {
-    use super::{Judged, registration_verdict};
+    use super::{Judged, registration_verdict, sample_cloud_points, scan, stl_registration_sample};
 
     #[test]
     fn registration_failure_takes_precedence_over_dropped_point_inconclusive() {
         assert_eq!(registration_verdict(true, false, 0.9), Judged::Fail);
+    }
+
+    #[test]
+    fn stl_registration_uses_bounded_deterministic_sample() {
+        let cloud = scan::PointCloud {
+            points: (0..10_000)
+                .map(|index| [f64::from(index), 0.0, 0.0])
+                .collect(),
+            normals: None,
+            source_format: "STL",
+            declared_count: Some(30_000),
+            rejected_non_finite: 0,
+            invalid_e57_points: 0,
+            warnings: Vec::new(),
+        };
+        let sample = stl_registration_sample(&cloud);
+        assert_eq!(sample.points.len(), 5_000);
+        assert_eq!(sample.points.first(), Some(&[0.0, 0.0, 0.0]));
+        assert_eq!(sample.points.last(), Some(&[9_998.0, 0.0, 0.0]));
+        assert_eq!(sample.declared_count, cloud.declared_count);
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)] // These test coordinates are integral f64 values by construction.
+    fn deviation_sampling_obeys_requested_limit_and_preserves_a_bad_point() {
+        let mut cloud = scan::PointCloud {
+            points: (0..10_001)
+                .map(|index| [f64::from(index), 0.0, 0.0])
+                .collect(),
+            normals: None,
+            source_format: "STL",
+            declared_count: Some(30_003),
+            rejected_non_finite: 0,
+            invalid_e57_points: 0,
+            warnings: Vec::new(),
+        };
+        sample_cloud_points(&mut cloud, 5_000);
+        assert_eq!(cloud.points.len(), 3_334);
+        assert!(cloud.points.iter().any(|point| point[0] == 6_000.0));
+        assert!(!cloud.points.iter().any(|point| point[0] == 6_001.0));
     }
 }

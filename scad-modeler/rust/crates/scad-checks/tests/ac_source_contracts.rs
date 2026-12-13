@@ -22,7 +22,7 @@ fn git_files(pattern: &str) -> Vec<String> {
 }
 
 fn raw_float_reads_outside_num(path: &str, source: &str) -> bool {
-    path.ends_with(".rs") && !path.ends_with("scad-core/src/num.rs") && source.contains("as_f64(")
+    path.ends_with(".rs") && !path.ends_with("scad-core/src/num.rs") && source.contains("as_f64")
 }
 
 fn is_python_path(path: &str) -> bool {
@@ -43,7 +43,6 @@ fn python_file_scanner_detects_a_mutant() {
 }
 
 #[test]
-#[ignore = "AC-R35.3: production readers still call raw as_f64() outside scad_core::num"]
 fn no_raw_float_reads_outside_the_validated_number_module() {
     let offenders: Vec<_> = git_files("*.rs")
         .into_iter()
@@ -63,6 +62,10 @@ fn raw_float_reader_scanner_detects_a_mutant() {
     assert!(raw_float_reads_outside_num(
         "scad-modeler/rust/crates/example.rs",
         "let value = input.as_f64();"
+    ));
+    assert!(raw_float_reads_outside_num(
+        "scad-modeler/rust/crates/example.rs",
+        "let value = input.get(\"d\").and_then(Value::as_f64);"
     ));
     assert!(!raw_float_reads_outside_num(
         "scad-modeler/rust/crates/scad-core/src/num.rs",

@@ -513,6 +513,10 @@ fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
         "// EXPECTED_BBOX: [1, 1, 1]\n// EXPECTED_THROUGH_HOLES: 0\ncube(1);\n",
     )
     .unwrap();
+    // AC-R50.1: every record names the libs.lock hash; a comment-only lock pins no library.
+    let lock = b"# no pinned libraries\n";
+    fs::write(project.0.join("libs.lock"), lock).unwrap();
+    let lock_sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(lock));
     let out = project.0.join("result.json");
     let run = |extra: &[&std::ffi::OsStr]| {
         project
@@ -574,6 +578,13 @@ fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
             record["environment"]["openscad"],
             "OpenSCAD version records-test"
         );
+        assert_eq!(
+            record["environment"]["libs_lock_sha256"], lock_sha,
+            "{record:#}"
+        );
+        assert_eq!(record["environment"]["os"], std::env::consts::OS);
+        assert_eq!(record["environment"]["arch"], std::env::consts::ARCH);
+        assert!(record["verdict"].is_string() && record["evidence_class"].is_string());
         // #109 item 1: the binary version plus this build's identity, not the bare version.
         let version = record["checker_version"].as_str().unwrap();
         assert!(
@@ -593,6 +604,17 @@ fn validate_result_json_has_one_record_per_check_result_line_and_same_stdout() {
     assert_eq!(dimensions.len(), 3, "{doc:#}");
     for r in dimensions {
         assert_eq!(r["evidence_class"], "BOUNDED", "{r:#}");
+        // AC-R50.1: value with uncertainty, limit and the input geometry hash.
+        assert!(r["measured"]["value"].is_f64(), "{r:#}");
+        assert!(r["measured"]["limit"].is_f64(), "{r:#}");
+        assert!(r["measured"]["uncertainty"].is_object(), "{r:#}");
+        assert_eq!(
+            r["derived_from"]["geometry"][0]["sha256"]
+                .as_str()
+                .map(str::len),
+            Some(64),
+            "{r:#}"
+        );
         assert_eq!(
             r["derived_from"]["geometry"][0]["path"],
             "build/rec_part.stl"
@@ -722,6 +744,169 @@ fn validate_reuses_render_and_per_checker_verdict_caches() {
     assert!(
         !restored_out.contains("CACHED: build/cache_part.stl"),
         "a render whose inputs changed mid-run was stored: {restored_out}"
+    );
+    let warm = run();
+    let warm_out = String::from_utf8_lossy(&warm.stdout);
+    assert!(
+        warm_out.contains("VERDICT CACHED: check_connectivity.py on build/cache_part.stl"),
+        "{warm_out}"
+    );
+    // A different OpenSCAD binary (new version banner, or same banner but other bytes) on a warm
+    // cache must miss both the render and the verdict caches.
+    for (name, banner) in [
+        ("openscad-other-version", "OpenSCAD version cache-test-2"),
+        ("openscad-same-banner", "OpenSCAD version cache-test"),
+    ] {
+        let other = project.0.join(name);
+        let script = fs::read_to_string(&fake)
+            .unwrap()
+            .replace("OpenSCAD version cache-test", banner)
+            + "# other build\n";
+        fs::write(&other, script).unwrap();
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).unwrap();
+        let swapped = project
+            .binary()
+            .env("OPENSCAD", &other)
+            .env("FAKE_MESH", &mesh)
+            .args(["validate", "--all"])
+            .output()
+            .unwrap();
+        let swapped_out = String::from_utf8_lossy(&swapped.stdout);
+        assert!(!swapped_out.contains("CACHED:"), "{name}: {swapped_out}");
+        assert!(
+            swapped_out.contains("render: 0 of 1 renders reused from cache"),
+            "{name}: {swapped_out}"
+        );
+    }
+    // An edited `use<>` library reached through a called module is a miss end to end.
+    fs::write(project.0.join("lib.scad"), "module body() { cube(1); }\n").unwrap();
+    fs::write(
+        project.0.join("parts/cache_part.scad"),
+        "// EXPECTED_BBOX: [1, 1, 1]\n// EXPECTED_THROUGH_HOLES: 0\ninclude <../dims.scad>\nuse <../lib.scad>\nbody();\n",
+    )
+    .unwrap();
+    run();
+    let warm_use = run();
+    let warm_use_out = String::from_utf8_lossy(&warm_use.stdout);
+    assert!(
+        warm_use_out.contains("render: 1 of 1 renders reused from cache"),
+        "{warm_use_out}"
+    );
+    fs::write(project.0.join("lib.scad"), "module body() { cube(2); }\n").unwrap();
+    let use_edit = run();
+    let use_out = String::from_utf8_lossy(&use_edit.stdout);
+    assert!(!use_out.contains("CACHED:"), "{use_out}");
+    assert!(
+        use_out.contains("render: 0 of 1 renders reused from cache"),
+        "{use_out}"
+    );
+}
+
+/// ASCII STL of an axis-aligned cube with edge `size`, outward winding.
+fn cube_stl(size: f64) -> String {
+    let v = |i: usize| {
+        let bits = [
+            [0, 0, 0],
+            [1, 0, 0],
+            [1, 1, 0],
+            [0, 1, 0],
+            [0, 0, 1],
+            [1, 0, 1],
+            [1, 1, 1],
+            [0, 1, 1],
+        ][i];
+        bits.map(|b| f64::from(b) * size)
+    };
+    let faces = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let mut stl = String::from("solid cube\n");
+    for face in faces {
+        stl.push_str("facet normal 0 0 1\nouter loop\n");
+        for index in face {
+            let [x, y, z] = v(index);
+            stl.push_str(&format!("vertex {x} {y} {z}\n"));
+        }
+        stl.push_str("endloop\nendfacet\n");
+    }
+    stl + "endsolid cube\n"
+}
+
+// AC-R9.3: after a warm run that reuses verdicts, a changed input mesh or a changed OpenSCAD
+// version makes the affected checks recompute: no render and no checker verdict is reused.
+#[test]
+#[cfg(unix)]
+fn changed_input_mesh_or_openscad_version_reuses_no_cached_verdict() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = Project::new();
+    let mesh = project.0.join("mesh.stl");
+    fs::write(&mesh, cube_stl(1.0)).unwrap();
+    let fake = project.0.join("openscad-stub");
+    fs::write(&fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"OpenSCAD version $FAKE_VERSION\"; exit 0; fi\nout=\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=$2; shift 2; else shift; fi; done\ncase \"$out\" in *.csg) echo 'cube(1);' > \"$out\" ;; *) cp \"$FAKE_MESH\" \"$out\" ;; esac\nexit 0\n").unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        project.0.join("parts/cache_part.scad"),
+        "// EXPECTED_BBOX: [1, 1, 1]\n// EXPECTED_THROUGH_HOLES: 0\ncube(1);\n",
+    )
+    .unwrap();
+    let run = |version: &str| {
+        let output = project
+            .binary()
+            .env("OPENSCAD", &fake)
+            .env("FAKE_MESH", &mesh)
+            .env("FAKE_VERSION", version)
+            .args(["validate", "--all"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let check_result = |out: &str, check: &str| {
+        out.lines()
+            .find_map(|line| line.strip_prefix(&format!("CHECK_RESULT {check}=")))
+            .map(str::to_owned)
+    };
+    run("v1");
+    let warm = run("v1");
+    assert!(
+        warm.contains("CACHED: build/cache_part.stl")
+            && warm.contains("VERDICT CACHED: check_connectivity.py on build/cache_part.stl"),
+        "control: an unchanged project must reuse: {warm}"
+    );
+    assert_eq!(
+        check_result(&warm, "dimensions").as_deref(),
+        Some("PASS"),
+        "{warm}"
+    );
+
+    // Changed OpenSCAD version: the render is redone and no verdict comes from the cache.
+    let new_tool = run("v2");
+    assert!(!new_tool.contains("CACHED:"), "{new_tool}");
+    assert!(
+        new_tool.contains("render: 0 of 1 renders reused from cache"),
+        "{new_tool}"
+    );
+
+    // Changed input mesh: the built STL is replaced by a 2 mm cube (and OpenSCAD now yields one).
+    // The declared 1 mm bbox fails, so a reused dimensions PASS would be visible here.
+    fs::write(&mesh, cube_stl(2.0)).unwrap();
+    fs::write(project.0.join("build/cache_part.stl"), cube_stl(2.0)).unwrap();
+    let new_mesh = run("v2");
+    assert!(!new_mesh.contains("VERDICT CACHED"), "{new_mesh}");
+    assert_eq!(
+        check_result(&new_mesh, "dimensions").as_deref(),
+        Some("FAIL"),
+        "{new_mesh}"
     );
 }
 
@@ -1028,6 +1213,13 @@ fn warm_gear_reduction_reuses_assembly_verdicts_and_preserves_records() {
     }
     let warm_result: Value = serde_json::from_slice(&fs::read(warm_json).unwrap()).unwrap();
     assert_eq!(cold_result["records"], warm_result["records"]);
+    // R7: the warm wall time from the result JSON timings is at most 40 % of the cold run.
+    let total = |result: &Value| result["timings"]["total_s"].as_f64().unwrap();
+    let (cold_s, warm_s) = (total(&cold_result), total(&warm_result));
+    assert!(
+        warm_s <= 0.4 * cold_s,
+        "warm {warm_s:.3} s is over 40 % of cold {cold_s:.3} s"
+    );
 
     // Writing a library pin reruns the sweep (it renders BOSL2 gears) but not the collision check.
     assert!(!project.0.join("libs.lock").exists());
@@ -2232,4 +2424,121 @@ fn example_minimal_fit_is_clean_and_each_agents_md_rule_is_load_bearing() {
             "{rule}: {stdout}"
         );
     }
+}
+
+#[test]
+fn h3_cache_attacks_recompute_after_a_changed_declaration_mesh_or_tool() {
+    // AC-R7.2 / AC-R9.2: each H3 script edits one input after a warm, cached run and requires a
+    // fresh verdict (declaration, include chain, -D value, cached mesh swap, OpenSCAD binary).
+    if !openscad_available() {
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures");
+    for fixture in [
+        "cache_attack_declaration",
+        "cache_attack_include_chain",
+        "cache_attack_define",
+        "cache_attack_corrupt_entry",
+        "cache_attack_openscad_binary",
+    ] {
+        let output = Command::new("bash")
+            .arg(root.join(fixture).join("run_test.sh"))
+            .current_dir(&root)
+            .env("SCAD_CHECK_BIN", env!("CARGO_BIN_EXE_scad-check"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{fixture} failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains(fixture));
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn every_example_passes_the_joint_overlap_rule_with_default_or_derived_limits() {
+    // AC-R54.2: each examples/* project with behavior.json passes check-behavior's joint-overlap
+    // rule; a declared max_overlap_mm3 above the 0.01 mm3 default must carry a derivation.
+    if !openscad_available() {
+        return;
+    }
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples");
+    let behavior = |dir: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .current_dir(dir)
+            .arg("check-behavior")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.code(), text)
+    };
+    let mut checked = 0;
+    for entry in fs::read_dir(&examples).unwrap().flatten() {
+        let file = entry.path().join("behavior.json");
+        let Ok(text) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        for joint in doc["joints"].as_array().unwrap() {
+            if let Some(limit) = joint.get("max_overlap_mm3") {
+                let limit = limit.as_f64().unwrap();
+                assert!(limit >= 0.0, "{}: {joint}", file.display());
+                assert!(
+                    limit <= 0.01
+                        || joint["derivation"]
+                            .as_str()
+                            .is_some_and(|d| !d.trim().is_empty()),
+                    "{}: underived {joint}",
+                    file.display()
+                );
+            }
+        }
+        let project = Project::named("example-overlap");
+        copy_tree(&entry.path(), &project.0);
+        let (code, out) = behavior(&project.0);
+        assert_eq!(code, Some(0), "{}: {out}", entry.path().display());
+        assert!(
+            out.contains("MOVES: PASS") && !out.contains("interpenetrate"),
+            "{out}"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 2, "only {checked} examples have behavior.json");
+    // Failure paths on minimal_fit: an oversize peg interpenetrates; an underived limit is a usage error.
+    let project = Project::named("example-overlap-neg");
+    copy_tree(&examples.join("minimal_fit"), &project.0);
+    fs::write(project.0.join("params.scad"), "fit_gap = -0.5;\n").unwrap();
+    let (code, out) = behavior(&project.0);
+    assert_ne!(code, Some(0), "{out}");
+    assert!(out.contains("interpenetrate"), "{out}");
+    fs::write(project.0.join("params.scad"), "fit_gap = 0.25;\n").unwrap();
+    let path = project.0.join("behavior.json");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        text.replacen(
+            "\"max_gap\":0.3",
+            "\"max_gap\":0.3,\"max_overlap_mm3\":5",
+            1,
+        ),
+    )
+    .unwrap();
+    let (code, out) = behavior(&project.0);
+    assert_eq!(code, Some(4), "{out}");
+    assert!(out.contains("derivation"), "{out}");
 }

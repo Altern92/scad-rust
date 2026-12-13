@@ -1167,8 +1167,14 @@ mod tests {
             let record = case_record("shaft", &entry, &report, &loads, &materials);
             let mut values = Vec::new();
             scad_core::record::push(&record, &mut values).unwrap();
-            assert_eq!(values[0]["measured"]["value"].as_f64(), Some(stress));
-            assert_eq!(values[0]["measured"]["limit"].as_f64(), Some(allow));
+            assert_eq!(
+                scad_core::num::produced(&values[0]["measured"]["value"]),
+                Some(stress)
+            );
+            assert_eq!(
+                scad_core::num::produced(&values[0]["measured"]["limit"]),
+                Some(allow)
+            );
             assert_eq!(values[0]["evidence_class"], "ESTIMATED");
             assert_eq!(values[0]["verdict"], if failed { "FAIL" } else { "PASS" });
             assert_eq!(stress > allow, failed);

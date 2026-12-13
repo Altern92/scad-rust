@@ -176,9 +176,8 @@ fn finite_nonnegative(item: &Value, key: &str, required: bool) -> Result<Option<
     match item.get(key) {
         None if !required => Ok(None),
         Some(value) => {
-            let n = value
-                .as_f64()
-                .ok_or_else(|| format!("{key} must be a finite nonnegative number"))?;
+            let n = scad_core::num::finite(value, key)
+                .map_err(|_| format!("{key} must be a finite nonnegative number"))?;
             if !n.is_finite() || n < 0.0 {
                 Err(format!("{key} must be a finite nonnegative number"))
             } else {
@@ -192,7 +191,7 @@ fn finite_nonnegative(item: &Value, key: &str, required: bool) -> Result<Option<
 fn ambient_temperature(item: &Value) -> Result<f64, String> {
     let ambient = item
         .get("ambient_C")
-        .and_then(Value::as_f64)
+        .and_then(|v| scad_core::num::finite(v, "ambient_C").ok())
         .filter(|value| value.is_finite())
         .ok_or_else(|| "ambient_C must be a finite temperature above absolute zero".to_owned())?;
     if ambient <= -273.15 {
@@ -919,7 +918,11 @@ mod tests {
         let (v, line, records) = judge_item(&item, &rows, Path::new("wear.json")).unwrap();
         assert_eq!(v, Judged::Pass, "{line}");
         assert!(line.contains("rtp_800_pom_1018_steel_pv175"));
-        assert!((records[0]["measured"]["value"].as_f64().unwrap() - 0.00090405).abs() < 1e-12);
+        assert!(
+            (scad_core::num::produced(&records[0]["measured"]["value"]).unwrap() - 0.00090405)
+                .abs()
+                < 1e-12
+        );
         assert_eq!(records[0]["evidence_class"], "ESTIMATED");
         assert!(
             records[0]["derived_from"]["material_source"]["name"]
@@ -1238,6 +1241,36 @@ mod tests {
             records[0]["derived_from"]["material_source"]["sha256"],
             expected.as_str()
         );
+        // AC-R11.4: every record states its K convention; a PV-limit row has no K.
+        assert!(
+            records[0]
+                .to_string()
+                .contains("K convention not applicable")
+        );
+        let rtp = base("rtp_800_pom_1018_steel_pv175", "1018 C steel", 49.0, 0.25);
+        fs::write(&file, json!({ "items": [rtp] }).to_string()).unwrap();
+        let out = run(&dir, Path::new("wear.json"));
+        let records = out.json.unwrap()["records"].as_array().unwrap().clone();
+        assert!(!records.is_empty());
+        for r in &records {
+            assert!(r.to_string().contains("K convention per_force"), "{r:#}");
+            assert_eq!(
+                r["derived_from"]["material_source"]["sha256"],
+                expected.as_str()
+            );
+        }
+        for row in materials().unwrap().row {
+            if row.kind == "wear_factor" {
+                assert!(
+                    matches!(
+                        row.k_convention.as_deref(),
+                        Some("per_force" | "per_pressure")
+                    ),
+                    "{} lacks a K convention",
+                    row.id
+                );
+            }
+        }
         fs::write(&file, r#"{"items":[{"id":"bad","material":"x","counterface":"x","lubrication":"dry","load_N":-1,"projected_area_mm2":1,"speed_m_s":1,"ambient_C":20,"life_h":1,"max_wear_mm":1}]}"#).unwrap();
         assert!(matches!(
             run(&dir, Path::new("wear.json")).verdict,

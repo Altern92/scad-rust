@@ -59,7 +59,7 @@ fn num(v: &Value) -> Option<f64> {
 }
 fn py_float(v: &Value) -> Option<f64> {
     match v {
-        Value::Number(n) => n.as_f64(),
+        Value::Number(_) => num(v),
         Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
         Value::String(s) => s.trim().parse().ok(),
         _ => None,

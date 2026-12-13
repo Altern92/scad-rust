@@ -47,7 +47,7 @@ fn motion_declared(project: &Path) -> bool {
             Value::Array(values) => !values.is_empty(),
             Value::Object(values) => !values.is_empty(),
             Value::String(value) => !value.is_empty(),
-            Value::Number(value) => value.as_f64() != Some(0.0),
+            ref value @ Value::Number(_) => scad_core::num::produced(value) != Some(0.0),
             Value::Bool(true) => true,
         })
 }

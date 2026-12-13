@@ -183,7 +183,7 @@ fn hole_diff(a: &[HoleReading], b: &[HoleReading], bound: f64) -> Vec<String> {
 fn density(project: Option<&Path>, name: &str) -> Option<f64> {
     let value: Value =
         serde_json::from_slice(&fs::read(project?.join("dynamics.json")).ok()?).ok()?;
-    value
+    let density = value
         .get("bodies")?
         .as_array()?
         .iter()
@@ -192,8 +192,8 @@ fn density(project: Option<&Path>, name: &str) -> Option<f64> {
                 .and_then(Value::as_str)
                 .is_some_and(|part| part == name || part == format!("{name}.stl"))
         })?
-        .get("density_kg_m3")?
-        .as_f64()
+        .get("density_kg_m3")?;
+    scad_core::num::finite(density, "density_kg_m3").ok()
 }
 
 fn compare_part(
@@ -331,12 +331,13 @@ pub fn run(a: &Path, b: &Path) -> Outcome {
         }
     }
     let changed = rows.iter().any(|row| {
-        row["added_volume_mm3"].as_f64().unwrap_or(0.0)
-            + row["removed_volume_mm3"].as_f64().unwrap_or(0.0)
+        scad_core::num::produced(&row["added_volume_mm3"]).unwrap_or(0.0)
+            + scad_core::num::produced(&row["removed_volume_mm3"]).unwrap_or(0.0)
             > 1e-8
-            || row["bbox_centre_change_mm"]
-                .as_array()
-                .is_some_and(|v| v.iter().any(|x| x.as_f64().unwrap_or(0.0).abs() > 1e-6))
+            || row["bbox_centre_change_mm"].as_array().is_some_and(|v| {
+                v.iter()
+                    .any(|x| scad_core::num::produced(x).unwrap_or(0.0).abs() > 1e-6)
+            })
             || row["holes"]["changes"]
                 .as_array()
                 .is_some_and(|v| !v.is_empty())
@@ -458,8 +459,18 @@ mod tests {
     fn identical_meshes_have_zero_diff() {
         let mesh = box_mesh(4);
         let (row, _) = compare(&mesh, &mesh, ["", ""]);
-        assert!(row["added_volume_mm3"].as_f64().unwrap_or(1.0).abs() < 1e-6);
-        assert!(row["removed_volume_mm3"].as_f64().unwrap_or(1.0).abs() < 1e-6);
+        assert!(
+            scad_core::num::produced(&row["added_volume_mm3"])
+                .unwrap_or(1.0)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            scad_core::num::produced(&row["removed_volume_mm3"])
+                .unwrap_or(1.0)
+                .abs()
+                < 1e-6
+        );
     }
 
     #[test]
@@ -474,8 +485,18 @@ mod tests {
             faces: original.faces.clone(),
         };
         let (row, _) = compare(&original, &moved, ["", ""]);
-        assert!(row["added_volume_mm3"].as_f64().unwrap_or(1.0).abs() < 1e-5);
-        assert!(row["removed_volume_mm3"].as_f64().unwrap_or(1.0).abs() < 1e-5);
+        assert!(
+            scad_core::num::produced(&row["added_volume_mm3"])
+                .unwrap_or(1.0)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            scad_core::num::produced(&row["removed_volume_mm3"])
+                .unwrap_or(1.0)
+                .abs()
+                < 1e-5
+        );
         assert_eq!(row["bbox_centre_change_mm"][0], 12.0);
     }
 
@@ -484,8 +505,8 @@ mod tests {
         let base = voxel_mesh([20, 20, 40], |p| p[2] < 20);
         let boss = voxel_mesh([20, 20, 40], |p| p[2] < 20 || (p[2] >= 20 && p[0] < 10));
         let (row, _) = compare(&base, &boss, ["", ""]);
-        let added = row["added_volume_mm3"].as_f64().unwrap_or_default();
-        let bound = row["mesh_error_bound_mm3"].as_f64().unwrap_or_default();
+        let added = scad_core::num::produced(&row["added_volume_mm3"]).unwrap_or_default();
+        let bound = scad_core::num::produced(&row["mesh_error_bound_mm3"]).unwrap_or_default();
         assert!(
             added > bound,
             "added {added} should exceed mesh bound {bound}"
@@ -494,7 +515,52 @@ mod tests {
             (added - 4000.0).abs() <= bound,
             "added {added}, expected 4000 within bound {bound}"
         );
-        assert!(row["removed_volume_mm3"].as_f64().unwrap_or_default() <= bound);
+        assert!(scad_core::num::produced(&row["removed_volume_mm3"]).unwrap_or_default() <= bound);
+    }
+
+    #[test]
+    fn mass_and_inertia_changes_use_declared_density_and_are_absent_without_it() {
+        // AC-R59.1: a 4x4x4 mm cube grown to 4x4x8 mm at 1000 kg/m^3.
+        let (short, tall) = (box_mesh(4), box_mesh(8));
+        let (row, _) = compare(&short, &tall, ["", ""]);
+        assert!(row["mass_change_kg"].is_null() && row["inertia_change_kg_m2"].is_null());
+        let dir = temp();
+        let paths = [dir.0.join("a.stl"), dir.0.join("b.stl")];
+        write(&paths[0], &short);
+        write(&paths[1], &tall);
+        fs::write(
+            dir.0.join("dynamics.json"),
+            r#"{"bodies":[{"part":"part","density_kg_m3":1000}]}"#,
+        )
+        .unwrap_or_else(|e| panic!("write dynamics.json: {e}"));
+        let input = |stl: &Path| PartInput {
+            name: "part".into(),
+            stl: stl.to_path_buf(),
+            scad: None,
+        };
+        let project = Some(dir.0.as_path());
+        let (row, lines, _) = compare_part(&input(&paths[0]), &input(&paths[1]), [project; 2])
+            .unwrap_or_else(|e| panic!("compare: {e}"));
+        let mass = |side: f64, height: f64| 1000.0 * side * side * height * 1e-9;
+        let close = |got: &Value, want: f64| {
+            let got = scad_core::num::produced(&got).unwrap_or(f64::NAN);
+            assert!(
+                (got - want).abs() <= 1e-9 * want.abs().max(1e-12),
+                "{got} vs {want}"
+            );
+        };
+        close(&row["mass_change_kg"], mass(4.0, 8.0) - mass(4.0, 4.0));
+        let ixx = |h: f64| mass(4.0, h) * (16.0 + h * h) * 1e-6 / 12.0;
+        let izz = |h: f64| mass(4.0, h) * 32.0 * 1e-6 / 12.0;
+        let inertia = &row["inertia_change_kg_m2"];
+        close(&inertia[0], ixx(8.0) - ixx(4.0));
+        close(&inertia[1], ixx(8.0) - ixx(4.0));
+        close(&inertia[2], izz(8.0) - izz(4.0));
+        for i in 3..6 {
+            assert!(scad_core::num::produced(&inertia[i]).unwrap_or(1.0).abs() < 1e-15);
+        }
+        assert!(lines.iter().any(|l| l.contains("mass change")));
+        assert!(lines.iter().any(|l| l.contains("inertia change")));
     }
 
     #[test]

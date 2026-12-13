@@ -1356,7 +1356,10 @@ mod tests {
             assert_eq!(r["verdict"], "INCONCLUSIVE");
             assert_eq!(r["evidence_class"], "MEASURED");
             assert_eq!(r["measured"]["uncertainty"]["bound"], "empirical");
-            assert_eq!(r["resolve"]["declare_mm"].as_f64(), Some(x));
+            assert_eq!(
+                scad_core::num::produced(&r["resolve"]["declare_mm"]),
+                Some(x)
+            );
             assert_eq!(records[1]["verdict"], "PASS");
         }
         write_box(&stl, 40.000_000_000_001, 20.0, 10.0)?;

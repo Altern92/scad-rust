@@ -245,11 +245,11 @@ fn fit_failures(records: &[Value]) -> Vec<&Value> {
 fn candidate(p: &Value) -> Option<(String, f64, f64, f64, f64)> {
     let para = p.get("parametric")?;
     let name = para.get("parameter")?.as_str()?.to_owned();
-    let from = para.get("value")?.as_f64()?;
+    let from = scad_core::num::produced(para.get("value")?)?;
     let a = para.get("allowed")?;
-    let lo = a.get("lo")?.as_f64()?;
-    let hi = a.get("hi")?.as_f64()?;
-    if ![from, lo, hi].iter().all(|x| x.is_finite()) || hi <= lo {
+    let lo = scad_core::num::produced(a.get("lo")?)?;
+    let hi = scad_core::num::produced(a.get("hi")?)?;
+    if hi <= lo {
         return None;
     }
     Some((name, from, inward(from, lo, hi), lo, hi))
@@ -396,7 +396,7 @@ fn repair_with<F: Fn(&Path) -> Run>(project: &Path, max: usize, run: F) -> CliOu
     let mut lines = Vec::new();
     for item in &repair_data {
         if item["accepted"] == true {
-            lines.push(format!("PROPOSED: {} {:.2} -> {:.2} (allowed {:.2}..{:.2}); validate after: all checks same or better",item["param"].as_str().unwrap_or("?"),item["from"].as_f64().unwrap_or(0.),item["to"].as_f64().unwrap_or(0.),item["allowed"]["lo"].as_f64().unwrap_or(0.),item["allowed"]["hi"].as_f64().unwrap_or(0.)));
+            lines.push(format!("PROPOSED: {} {:.2} -> {:.2} (allowed {:.2}..{:.2}); validate after: all checks same or better",item["param"].as_str().unwrap_or("?"),scad_core::num::produced(&item["from"]).unwrap_or(0.),scad_core::num::produced(&item["to"]).unwrap_or(0.),scad_core::num::produced(&item["allowed"]["lo"]).unwrap_or(0.),scad_core::num::produced(&item["allowed"]["hi"]).unwrap_or(0.)));
         } else {
             lines.push(format!(
                 "{}: {}",
@@ -549,7 +549,7 @@ mod tests {
         let repair = &output.data.unwrap()["repair"][0];
         assert_eq!(repair["accepted"], true, "{}", output.stdout);
         assert_eq!(repair["tries"], 2);
-        let to = repair["to"].as_f64().unwrap();
+        let to = scad_core::num::produced(&repair["to"]).unwrap();
         assert!((0.075..=0.125).contains(&to), "{to}");
         assert_eq!(output.exit_code, 0);
     }

@@ -733,6 +733,7 @@
         "max-match-mm": true,
         "tolerance-band": true,
         "sampling-radius": true,
+        "sample-points": true,
         "out": true,
         "json": false,
         "help": false

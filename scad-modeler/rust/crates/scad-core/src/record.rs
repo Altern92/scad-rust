@@ -810,5 +810,81 @@ mod tests {
         a.derived_from.solver = Some("analytic".into());
         b.derived_from.solver = Some("analytic".into());
         assert!(!independent(&a, &b));
+        // AC-R30.2: a shared geometry hash (under different paths) or requirement source.
+        let geometry = |path: &str, sha: String| Geometry {
+            path: path.into(),
+            sha256: Some(sha),
+            repaired: false,
+        };
+        b.derived_from.solver = Some("fem".into());
+        a.derived_from.geometry = vec![geometry("a.stl", "1".repeat(64))];
+        b.derived_from.geometry = vec![geometry("b.stl", "2".repeat(64))];
+        assert!(independent(&a, &b));
+        b.derived_from.geometry = vec![geometry("b.stl", "1".repeat(64))];
+        assert!(!independent(&a, &b));
+        b.derived_from.geometry = vec![geometry("b.stl", "2".repeat(64))];
+        a.derived_from.requirement_source = Some(Source {
+            name: "behavior.json".into(),
+            sha256: Some("3".repeat(64)),
+        });
+        b.derived_from.requirement_source = Some(Source {
+            name: "joints.json".into(),
+            sha256: Some("4".repeat(64)),
+        });
+        assert!(independent(&a, &b));
+        b.derived_from.requirement_source = a.derived_from.requirement_source.clone();
+        assert!(!independent(&a, &b));
+    }
+
+    #[test]
+    fn a_shared_ai_written_declaration_is_never_independent_evidence() {
+        let record = |id: &str, mesh: &str| {
+            let mut r = Record::new(id, "check", "1", Judged::Pass, EvidenceClass::Estimated);
+            r.derived_from.geometry = vec![Geometry {
+                path: mesh.into(),
+                sha256: Some(mesh.repeat(64)),
+                repaired: false,
+            }];
+            r.derived_from.solver = Some(format!("solver-{id}"));
+            r
+        };
+        let source = |name: &str, digest: &str| Source {
+            name: name.into(),
+            sha256: Some(digest.repeat(64)),
+        };
+        for name in ["joints.json", "limits.lock", "loads.json", "materials.json"] {
+            let is_material = name == "materials.json";
+            let set = |r: &mut Record, s: Source| {
+                if is_material {
+                    r.derived_from.material_source = Some(s);
+                } else {
+                    r.derived_from.requirement_source = Some(s);
+                }
+            };
+            let (mut a, mut b) = (record("a", "a"), record("b", "b"));
+            // Different geometry, solver and declaration contents: independent.
+            set(&mut a, source(name, "1"));
+            set(&mut b, source(name, "2"));
+            assert!(independent(&a, &b), "{name}");
+            // The same declaration as the only shared support: not independent.
+            set(&mut b, source(name, "1"));
+            assert!(!independent(&a, &b), "{name}");
+            // A named declaration without a digest is matched by name.
+            set(
+                &mut a,
+                Source {
+                    name: name.into(),
+                    sha256: None,
+                },
+            );
+            set(
+                &mut b,
+                Source {
+                    name: name.into(),
+                    sha256: None,
+                },
+            );
+            assert!(!independent(&a, &b), "{name}");
+        }
     }
 }

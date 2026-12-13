@@ -1,11 +1,11 @@
-//! Point-cloud ingest for PLY, XYZ and E57 inputs.
+//! Point-cloud ingest for STL, PLY, XYZ and E57 inputs.
 
 use e57::{CartesianCoordinate, E57Reader, Point as E57Point};
 use ply_rs_bw::ply::{
     DefaultElement, Encoding, Property, PropertyAccess, PropertyAccessResult, PropertyType,
 };
 use std::fmt;
-use std::io::Cursor;
+use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,12 +89,85 @@ pub fn load(path: &Path) -> Result<PointCloud, ScanError> {
         "ply" => load_ply(path)?,
         "xyz" | "txt" => load_xyz(path)?,
         "e57" => load_e57(path)?,
+        "stl" => load_stl_vertices(path)?,
         _ => return Err(error(format!("unsupported scan extension: .{ext}"))),
     };
     if cloud.points.is_empty() {
         return Err(error("scan contains zero finite points"));
     }
     Ok(cloud)
+}
+
+/// Stream binary STL triangle vertices into one point buffer, then sort and deduplicate exact
+/// coordinates. Sorting in place bounds working memory to one 24-byte point per triangle corner.
+fn load_stl_vertices(path: &Path) -> Result<PointCloud, ScanError> {
+    let file = std::fs::File::open(path).map_err(|e| error(format!("cannot open STL: {e}")))?;
+    let mut reader = BufReader::new(file);
+    let mut header = [0_u8; 84];
+    reader
+        .read_exact(&mut header)
+        .map_err(|e| error(format!("invalid binary STL header: {e}")))?;
+    let triangle_count = u32::from_le_bytes([header[80], header[81], header[82], header[83]]);
+    let expected_len = 84_u64 + u64::from(triangle_count) * 50;
+    let actual_len = reader
+        .get_ref()
+        .metadata()
+        .map_err(|e| error(format!("cannot stat STL: {e}")))?
+        .len();
+    if actual_len != expected_len {
+        return Err(error(format!(
+            "binary STL length {actual_len} does not match declared triangle count {triangle_count} (expected {expected_len})"
+        )));
+    }
+    let point_capacity = usize::try_from(u64::from(triangle_count) * 3)
+        .map_err(|_| error("STL point count exceeds addressable size"))?;
+    let mut points = Vec::new();
+    points
+        .try_reserve_exact(point_capacity)
+        .map_err(|e| error(format!("cannot allocate STL point buffer: {e}")))?;
+    let mut triangle = [0_u8; 50];
+    let mut rejected_non_finite = 0_u64;
+    for _ in 0..triangle_count {
+        reader
+            .read_exact(&mut triangle)
+            .map_err(|e| error(format!("truncated binary STL triangle: {e}")))?;
+        for vertex in 0..3 {
+            let offset = 12 + vertex * 12;
+            let mut point = [0.0; 3];
+            for (axis, coordinate) in point.iter_mut().enumerate() {
+                let start = offset + axis * 4;
+                *coordinate = f64::from(f32::from_le_bytes([
+                    triangle[start],
+                    triangle[start + 1],
+                    triangle[start + 2],
+                    triangle[start + 3],
+                ]));
+            }
+            if point.iter().all(|coordinate| coordinate.is_finite()) {
+                points.push(point);
+            } else {
+                rejected_non_finite += 1;
+            }
+        }
+    }
+    points.sort_unstable_by(|a, b| {
+        a[0].total_cmp(&b[0])
+            .then_with(|| a[1].total_cmp(&b[1]))
+            .then_with(|| a[2].total_cmp(&b[2]))
+    });
+    // Exact equality is the stated STL deduplication rule; no geometric tolerance is applied.
+    #[allow(clippy::float_cmp)]
+    points.dedup_by(|a, b| a[0] == b[0] && a[1] == b[1] && a[2] == b[2]);
+    points.shrink_to_fit();
+    Ok(PointCloud {
+        points,
+        normals: None,
+        source_format: "STL",
+        declared_count: Some(u64::from(triangle_count) * 3),
+        rejected_non_finite,
+        invalid_e57_points: 0,
+        warnings: vec!["binary STL triangle vertices were sorted and exactly deduplicated"],
+    })
 }
 
 fn load_ply(path: &Path) -> Result<PointCloud, ScanError> {
