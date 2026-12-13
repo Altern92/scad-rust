@@ -88,5 +88,19 @@ fn compare_cli_reads_real_calculix_dat_only_with_declared_units() {
         String::from_utf8_lossy(&ok.stdout),
         String::from_utf8_lossy(&ok.stderr)
     );
+    fs::write(
+        &spec,
+        r#"[{"record_id":"stress","reference_key":"S:EALL:1:ip_vm_max","unit":"MPa","tol_abs":0,"tol_rel":0.05,"mode":"code_to_code","reduction":"nodal_u_norm_max"}]"#,
+    )
+    .unwrap();
+    let reduction_mismatch = run(Some("N-mm-s"));
+    assert_eq!(
+        reduction_mismatch.status.code(),
+        Some(4),
+        "{}{}",
+        String::from_utf8_lossy(&reduction_mismatch.stdout),
+        String::from_utf8_lossy(&reduction_mismatch.stderr)
+    );
+    assert!(String::from_utf8_lossy(&reduction_mismatch.stderr).contains("reduction mismatch"));
     let _ = fs::remove_dir_all(dir);
 }

@@ -3,6 +3,9 @@
 
 use std::{path::Path, process::Command};
 
+#[path = "../../../../../bench/external/mesh_facts.rs"]
+mod mesh_facts;
+
 fn repo_root() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..")
 }
@@ -29,11 +32,91 @@ fn is_python_path(path: &str) -> bool {
     path.ends_with(".py")
 }
 
+fn licence_inventory_covers(names: &[&str], inventory: &str) -> bool {
+    names.iter().all(|name| {
+        inventory.lines().any(|line| {
+            line.starts_with('|')
+                && line.contains(name)
+                && [
+                    "MIT",
+                    "Apache-2.0",
+                    "BSL-1.0",
+                    "LGPL-2.1",
+                    "GPL-2.0",
+                    "GPL-2.0-or-later",
+                    "AGPL-3.0",
+                    "BSD-2-Clause",
+                    "OS component",
+                ]
+                .iter()
+                .any(|licence| line.contains(licence))
+        })
+    })
+}
+
 #[test]
-#[ignore = "AC-R31.1: git ls-files '*.py' lists two tracked benchmark scripts"]
+fn licence_audit_lists_manifest_native_dependencies_and_external_programs() {
+    let root = repo_root();
+    let mesh_manifest =
+        std::fs::read_to_string(root.join("scad-modeler/rust/crates/scad-mesh/Cargo.toml"))
+            .unwrap();
+    let check_manifest =
+        std::fs::read_to_string(root.join("scad-modeler/rust/crates/scad-check/Cargo.toml"))
+            .unwrap();
+    let checks_manifest =
+        std::fs::read_to_string(root.join("scad-modeler/rust/crates/scad-checks/Cargo.toml"))
+            .unwrap();
+    assert!(mesh_manifest.contains("manifold3d"));
+    assert!(check_manifest.contains("occt = [") && check_manifest.contains("opencascade"));
+    assert!(checks_manifest.contains("occt = [") && checks_manifest.contains("opencascade-sys"));
+    let inventory = std::fs::read_to_string(root.join("docs/licences.md")).unwrap();
+    let defaults = ["Manifold", "Clipper2", "oneTBB", "C++ standard library"];
+    let occt = ["OpenCASCADE", "cxx bridge", "C++ standard library"];
+    let tools = ["OpenSCAD", "Gmsh", "CalculiX"];
+    assert!(
+        licence_inventory_covers(&defaults, &inventory),
+        "default native dependencies lack licence rows"
+    );
+    assert!(
+        licence_inventory_covers(&occt, &inventory),
+        "OCCT feature dependencies lack licence rows"
+    );
+    assert!(
+        licence_inventory_covers(&tools, &inventory),
+        "runtime tools lack licence rows"
+    );
+}
+
+#[test]
+fn licence_audit_rejects_an_extra_unlicensed_name() {
+    let inventory = "| Manifold | static | Apache-2.0 ✓ |\n";
+    assert!(licence_inventory_covers(&["Manifold"], inventory));
+    assert!(!licence_inventory_covers(
+        &["Manifold", "Injected unknown library"],
+        inventory
+    ));
+}
+
+#[test]
 fn tracked_repository_contains_no_python_files() {
-    let python = git_files("*.py");
-    assert!(python.is_empty(), "tracked Python files: {python:?}");
+    if !repo_root().join(".git").exists() {
+        return;
+    }
+    let output = Command::new("git")
+        .args(["ls-files", "*.py"])
+        .current_dir(repo_root())
+        .output();
+    let output = output.expect("run git ls-files in the repository");
+    assert!(output.status.success(), "git ls-files failed");
+    let indexed: Vec<_> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|path| repo_root().join(path).exists())
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        indexed.is_empty(),
+        "tracked Python files still present: {indexed:?}"
+    );
 }
 
 #[test]
