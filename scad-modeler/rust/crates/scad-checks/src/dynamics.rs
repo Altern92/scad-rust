@@ -407,10 +407,11 @@ fn judge_excitations(
     let mut unverified = false;
     for excitation in excitations {
         let scenario = excitation["scenario"].as_str().unwrap_or("?");
-        let source = if let Some(rpm) = excitation["rpm"].as_f64() {
+        // Fields were checked by `modal_validate`; these reads only pick rpm or hz.
+        let source = if let Ok(rpm) = num::finite(&excitation["rpm"], "rpm") {
             rpm / 60.0
         } else {
-            excitation["hz"].as_f64().unwrap_or_default()
+            num::finite(&excitation["hz"], "hz").unwrap_or_default()
         };
         let orders: Vec<u64> = excitation
             .get("orders")
@@ -418,7 +419,7 @@ fn judge_excitations(
             .map(|a| a.iter().filter_map(Value::as_u64).collect::<Vec<u64>>())
             .filter(|a| !a.is_empty())
             .unwrap_or_else(|| vec![1]);
-        let separation = excitation["separation"].as_f64().unwrap_or_default();
+        let separation = num::finite(&excitation["separation"], "separation").unwrap_or_default();
         for order in orders {
             let fe = source * order as f64;
             if natural.is_empty() || fe > natural.iter().copied().fold(0.0_f64, f64::max) {
@@ -461,10 +462,10 @@ fn judge_modal_benchmark(
             .iter()
             .rev()
             .zip(values.iter().rev())
-            .map(|(h, value)| (h.as_f64().unwrap_or(f64::NAN), *value))
+            .map(|(h, value)| (num::finite(h, "h_mm").unwrap_or(f64::NAN), *value))
             .collect::<Vec<_>>();
-        let target = target.as_f64().unwrap_or(f64::NAN);
-        let tolerance = tolerance.as_f64().unwrap_or(f64::NAN);
+        let target = num::finite(target, "target_frequencies_hz").unwrap_or(f64::NAN);
+        let tolerance = num::finite(tolerance, "tolerances").unwrap_or(f64::NAN);
         match scad_core::convergence::analyze(&grids) {
             Ok(result) if result.status == scad_core::convergence::Status::Monotone => {
                 if let Some(extrapolated) = result.extrapolated {
@@ -963,8 +964,8 @@ pub(crate) fn run_with_artifacts(
             .and_then(|v| usize::try_from(v).ok())
             .unwrap_or(150_000);
         let refine = case.get("refine").filter(|v| !v.is_null());
-        let material =
-            ["E_mpa", "nu", "density_kg_m3"].map(|field| case[field].as_f64().unwrap_or(f64::NAN));
+        let material = ["E_mpa", "nu", "density_kg_m3"]
+            .map(|field| num::finite(&case[field], field).unwrap_or(f64::NAN));
         let fixed = case["fixed"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let fixed_key = case["fixed"].to_string();
         let refine_key = refine.map(Value::to_string);
@@ -976,7 +977,7 @@ pub(crate) fn run_with_artifacts(
         let mut dofs = Vec::new();
         let mut incomplete = None;
         for (level, h) in hs.iter().enumerate() {
-            let step = h.as_f64().unwrap_or(f64::NAN);
+            let step = num::finite(h, "h_mm").unwrap_or(f64::NAN);
             let key = stl_version.map(|version| {
                 (
                     path,
@@ -1043,7 +1044,7 @@ pub(crate) fn run_with_artifacts(
                 }
             }
         }
-        let min_freq = case["min_freq_hz"].as_f64().unwrap_or_default();
+        let min_freq = num::finite(&case["min_freq_hz"], "min_freq_hz").unwrap_or_default();
         let mut r = record(
             &source,
             "modal",

@@ -176,9 +176,8 @@ fn finite_nonnegative(item: &Value, key: &str, required: bool) -> Result<Option<
     match item.get(key) {
         None if !required => Ok(None),
         Some(value) => {
-            let n = value
-                .as_f64()
-                .ok_or_else(|| format!("{key} must be a finite nonnegative number"))?;
+            let n = scad_core::num::finite(value, key)
+                .map_err(|_| format!("{key} must be a finite nonnegative number"))?;
             if !n.is_finite() || n < 0.0 {
                 Err(format!("{key} must be a finite nonnegative number"))
             } else {
@@ -192,7 +191,7 @@ fn finite_nonnegative(item: &Value, key: &str, required: bool) -> Result<Option<
 fn ambient_temperature(item: &Value) -> Result<f64, String> {
     let ambient = item
         .get("ambient_C")
-        .and_then(Value::as_f64)
+        .and_then(|v| scad_core::num::finite(v, "ambient_C").ok())
         .filter(|value| value.is_finite())
         .ok_or_else(|| "ambient_C must be a finite temperature above absolute zero".to_owned())?;
     if ambient <= -273.15 {
@@ -919,7 +918,11 @@ mod tests {
         let (v, line, records) = judge_item(&item, &rows, Path::new("wear.json")).unwrap();
         assert_eq!(v, Judged::Pass, "{line}");
         assert!(line.contains("rtp_800_pom_1018_steel_pv175"));
-        assert!((records[0]["measured"]["value"].as_f64().unwrap() - 0.00090405).abs() < 1e-12);
+        assert!(
+            (scad_core::num::produced(&records[0]["measured"]["value"]).unwrap() - 0.00090405)
+                .abs()
+                < 1e-12
+        );
         assert_eq!(records[0]["evidence_class"], "ESTIMATED");
         assert!(
             records[0]["derived_from"]["material_source"]["name"]

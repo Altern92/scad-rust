@@ -908,7 +908,10 @@ mod tests {
                 .unwrap()
                 .contains("Miner-Haibach (k2 = 2k-1) below Se")
         }));
-        assert!((record["measured"]["value"].as_f64().unwrap() - 0.7026).abs() < 0.001);
+        assert!(
+            (scad_core::num::produced(&record["measured"]["value"]).unwrap() - 0.7026).abs()
+                < 0.001
+        );
         assert_eq!(
             record["formulas"],
             json!(["FAT-004", "FAT-008", "FAT-009", "FAT-010", "FAT-011"])
@@ -1169,7 +1172,10 @@ mod tests {
         assert_eq!(r["evidence_class"], "ESTIMATED");
         assert_eq!(r["measured"]["sense"], "at_least");
         assert_eq!(r["measured"]["limit"], 2.0);
-        assert!((r["measured"]["value"].as_f64().unwrap_or_default() - 2.05).abs() < 0.01);
+        assert!(
+            (scad_core::num::produced(&r["measured"]["value"]).unwrap_or_default() - 2.05).abs()
+                < 0.01
+        );
         assert!(r["measured"]["uncertainty"].is_null());
         // Analytic: no geometry, so a missing geometry hash cannot occur.
         assert_eq!(r["derived_from"]["geometry"], json!([]));

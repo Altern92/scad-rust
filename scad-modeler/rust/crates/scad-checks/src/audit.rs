@@ -54,12 +54,7 @@ fn read_json(path: &Path) -> Value {
 }
 
 fn vec3(value: &Value) -> Option<Point> {
-    let values = value.as_array().filter(|values| values.len() == 3)?;
-    Some([
-        values[0].as_f64()?,
-        values[1].as_f64()?,
-        values[2].as_f64()?,
-    ])
+    scad_core::num::finite_array::<3>(value, "vector").ok()
 }
 
 fn dot(a: Point, b: Point) -> f64 {
@@ -115,7 +110,7 @@ fn fastener_axes(value: &Value) -> Vec<FastenerAxis> {
             Some(FastenerAxis {
                 point: vec3(&fastener["start"])?,
                 axis: vec3(&fastener["axis"])?,
-                diameter: fastener["d"].as_f64()?,
+                diameter: scad_core::num::finite(&fastener["d"], "d").ok()?,
             })
         })
         .collect()
@@ -641,7 +636,10 @@ fn scenarios(project: &Path) -> Result<(Vec<Value>, Vec<String>, usize), String>
                         let Some((stress, allow)) = record["measured"]
                             .as_object()
                             .and_then(|m| {
-                                Some((m.get("value")?.as_f64()?, m.get("limit")?.as_f64()?))
+                                Some((
+                                    scad_core::num::produced(m.get("value")?)?,
+                                    scad_core::num::produced(m.get("limit")?)?,
+                                ))
                             })
                             .filter(|(_, allow)| *allow > 0.0)
                         else {
@@ -1183,7 +1181,7 @@ mod tests {
             item["message"]
                 .as_str()
                 .is_some_and(|message| message.contains(" at ["))
-                && item["measured"]["diameter_mm"].as_f64().is_some()
+                && scad_core::num::produced(&item["measured"]["diameter_mm"]).is_some()
                 && item["measured"]["axis_point_mm"].as_array().is_some()
         }));
         assert!(
@@ -1295,7 +1293,9 @@ mod tests {
             outcome
                 .json
                 .as_ref()
-                .and_then(|value| value["data"]["audit"][0]["measured"]["diameter_mm"].as_f64()),
+                .and_then(|value| scad_core::num::produced(
+                    &value["data"]["audit"][0]["measured"]["diameter_mm"]
+                )),
             Some(3.4)
         );
     }

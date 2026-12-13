@@ -70,11 +70,11 @@ fn expected_interference(declaration: &Value) -> (f64, f64) {
     (
         values
             .and_then(|values| values.first())
-            .and_then(Value::as_f64)
+            .and_then(|v| scad_core::num::finite(v, "expected_interference_mm").ok())
             .unwrap_or(0.0),
         values
             .and_then(|values| values.get(1))
-            .and_then(Value::as_f64)
+            .and_then(|v| scad_core::num::finite(v, "expected_interference_mm").ok())
             .unwrap_or(0.0),
     )
 }
@@ -83,7 +83,7 @@ fn truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
+        Value::Number(_) => scad_core::num::produced(v).is_some_and(|x| x != 0.0),
         Value::String(s) => !s.is_empty(),
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),
@@ -1094,11 +1094,11 @@ mod tests {
         assert_eq!(outcome.verdict, Verdict::Pass);
         let measured = &outcome.json.as_ref().unwrap()["records"][0]["measured"];
         assert!(
-            (measured["value"].as_f64().unwrap() + 0.1).abs() < 1e-5,
+            (scad_core::num::produced(&measured["value"]).unwrap() + 0.1).abs() < 1e-5,
             "{measured}"
         );
-        assert!(measured["uncertainty"]["lo"].as_f64().unwrap() <= -0.1);
-        assert!(measured["uncertainty"]["hi"].as_f64().unwrap() >= -0.1);
+        assert!(scad_core::num::produced(&measured["uncertainty"]["lo"]).unwrap() <= -0.1);
+        assert!(scad_core::num::produced(&measured["uncertainty"]["hi"]).unwrap() >= -0.1);
     }
 
     #[test]
@@ -1113,8 +1113,8 @@ mod tests {
         let outcome = run(p.path(), Some(&p.path().join("build/positioned")));
         let record = &outcome.json.as_ref().unwrap()["records"][0];
         assert_eq!(record["verdict"], "PASS", "{record}");
-        let value = record["measured"]["value"].as_f64().unwrap();
-        let limit = record["measured"]["limit"].as_f64().unwrap();
+        let value = scad_core::num::produced(&record["measured"]["value"]).unwrap();
+        let limit = scad_core::num::produced(&record["measured"]["limit"]).unwrap();
         assert!(
             value <= limit,
             "PASS record violates its own limit: {value} > {limit}"

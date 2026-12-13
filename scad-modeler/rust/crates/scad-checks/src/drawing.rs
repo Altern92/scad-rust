@@ -823,9 +823,11 @@ fn check_drawing_stackup(
                 .and_then(|t| t.get(key));
             let got = if let Some(t) = declared {
                 if let Some(pair) = t.as_array().filter(|a| a.len() == 2) {
+                    let lower = format!("tolerance {key} lower deviation");
+                    let upper = format!("tolerance {key} upper deviation");
                     Some((
-                        pair[0].as_f64().unwrap_or(f64::NAN),
-                        pair[1].as_f64().unwrap_or(f64::NAN),
+                        num::finite(&pair[0], &lower)?,
+                        num::finite(&pair[1], &upper)?,
                     ))
                 } else if let Some(class) = t.as_str() {
                     Some(fit_limits::deviations(class, *nominal)?)

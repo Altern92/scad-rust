@@ -43,7 +43,11 @@ fn bounds_valid(location: &Value) -> bool {
         .map(|side| {
             side.as_array().and_then(|a| {
                 (a.len() == 3)
-                    .then(|| a.iter().map(Value::as_f64).collect::<Option<Vec<_>>>())
+                    .then(|| {
+                        a.iter()
+                            .map(scad_core::num::produced)
+                            .collect::<Option<Vec<_>>>()
+                    })
                     .flatten()
             })
         })
