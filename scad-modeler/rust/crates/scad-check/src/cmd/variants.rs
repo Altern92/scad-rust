@@ -873,6 +873,122 @@ fn usage(message: &str) -> CliOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scad_checks::requirements::{Profile, Requirement, Spec};
+    use std::collections::BTreeMap;
+
+    // Restored from 6405eec (PR 260); PR 268 dropped them. No waivers, fixed date.
+    const TODAY: &str = "2026-12-13";
+
+    fn gate_spec(min_evidence: Option<&str>) -> Spec {
+        Spec {
+            requirements: vec![Requirement {
+                id: "REQ-A".into(),
+                parent: None,
+                rationale: None,
+                method: None,
+                status: None,
+                check: "dimensions".into(),
+                record_id: None,
+                feature_id: None,
+                selected_part: None,
+                subjects: vec![],
+                min_evidence: min_evidence.map(str::to_owned),
+                motion_range: None,
+                parameter_effect: None,
+            }],
+            profiles: BTreeMap::<String, Profile>::new(),
+            sha256: String::new(),
+        }
+    }
+
+    #[test]
+    fn variant_gate_reports_missing_requirement_as_unverified() {
+        let (verdict, rows) = requirements::variant_gate(&gate_spec(None), &[], &[], TODAY);
+        assert_eq!(
+            verdict,
+            scad_core::Verdict::NotApplicable("unverified".into())
+        );
+        assert_eq!(rows[0].verdict, requirements::Covered::Unverified);
+        assert!(rows[0].records.is_empty());
+    }
+
+    #[test]
+    fn variant_gate_blocks_declared_weak_evidence_and_preserves_fail_precedence() {
+        let spec = gate_spec(Some("MEASURED"));
+        let weak = json!({"id":"dimension record","check":"dimensions","verdict":"PASS","evidence_class":"ESTIMATED"});
+        let (verdict, rows) = requirements::variant_gate(&spec, &[weak], &[], TODAY);
+        assert_eq!(rows[0].verdict, requirements::Covered::Pass);
+        assert_eq!(
+            verdict,
+            scad_core::Verdict::NotApplicable("evidence".into())
+        );
+
+        let failed = json!({"id":"dimension record","check":"dimensions","verdict":"FAIL","evidence_class":"ESTIMATED"});
+        let (verdict, _) = requirements::variant_gate(&spec, &[failed], &[], TODAY);
+        assert_eq!(verdict, scad_core::Verdict::Fail);
+    }
+
+    #[test]
+    fn gate_failure_precedes_a_different_missing_requirement() {
+        let mut spec = gate_spec(None);
+        spec.requirements.push(Requirement {
+            id: "REQ-MISSING".into(),
+            parent: None,
+            rationale: None,
+            method: None,
+            status: None,
+            check: "render".into(),
+            record_id: None,
+            feature_id: None,
+            selected_part: None,
+            subjects: vec![],
+            min_evidence: None,
+            motion_range: None,
+            parameter_effect: None,
+        });
+        let failed = json!({"id":"dimension record","check":"dimensions","verdict":"FAIL","evidence_class":"ESTIMATED"});
+        let (verdict, rows) = requirements::variant_gate(&spec, &[failed], &[], TODAY);
+        assert_eq!(rows[1].verdict, requirements::Covered::Unverified);
+        assert_eq!(verdict, scad_core::Verdict::Fail);
+    }
+
+    #[test]
+    fn two_variant_grid_coverage_passes_only_when_every_record_is_present() {
+        let mut spec = gate_spec(None);
+        spec.requirements.push(Requirement {
+            id: "REQ-RENDER".into(),
+            parent: None,
+            rationale: None,
+            method: None,
+            status: None,
+            check: "render".into(),
+            record_id: None,
+            feature_id: None,
+            selected_part: None,
+            subjects: vec![],
+            min_evidence: None,
+            motion_range: None,
+            parameter_effect: None,
+        });
+        let complete = vec![
+            json!({"id":"dimensions A","check":"dimensions","verdict":"PASS","evidence_class":"MEASURED"}),
+            json!({"id":"render A","check":"render","verdict":"PASS","evidence_class":"MEASURED"}),
+        ];
+        let missing = vec![complete[0].clone()];
+        let (complete_gate, complete_rows) =
+            requirements::variant_gate(&spec, &complete, &[], TODAY);
+        let (missing_gate, missing_rows) = requirements::variant_gate(&spec, &missing, &[], TODAY);
+        assert_eq!(complete_gate, scad_core::Verdict::Pass);
+        assert!(
+            complete_rows
+                .iter()
+                .all(|row| row.verdict == requirements::Covered::Pass)
+        );
+        assert_eq!(bucket(&complete_gate), "PASS");
+        assert_eq!(missing_rows[1].verdict, requirements::Covered::Unverified);
+        assert!(missing_rows[1].records.is_empty());
+        assert_eq!(bucket(&missing_gate), "PROVISIONAL");
+    }
     #[test]
     fn rejects_oversize_factorial_with_count() {
         let grid = json!({"params":{"wall":[1.0,2.0],"fillet":[0.5,1.0]},"max_variants":3});
