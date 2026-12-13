@@ -8,12 +8,23 @@ retries = 0
 # The voxel drain regressions below take 30-225 s each on a GitHub runner (PR #38). They run in ci-nightly.yml
 # (profile `heavy`) and in ci-full.yml (`cargo test --workspace`). Keep this list identical to `heavy` below.
 # restricted_drain_detects_unreachable_core_and_accepts_open_convex_volume stays here as the fast FAIL-path test.
+# The six tests over 100 s each on a runner (fast job profile, run 49109731184: 323, 266, 152, 126, 124, 107 s) also
+# moved out of the merge gate; ci-full now runs on every push to main, so they still gate main.
 default-filter = """
-not (package(scad-checks) & (
+not ((package(scad-checks) & (
     test(=printability::tests::restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control)
   | test(=printability::tests::restricted_drain_never_passes_vents_under_three_and_a_half_mm)
   | test(=printability::tests::restricted_drain_finds_thin_cavity_behind_pinhole_but_not_open_groove)
 ))
+  | (package(scad-check) & (
+        test(=since_plan_never_misses_changed_gear_reduction_checks)
+      | test(=plate_hole_tension_benchmark_passes_and_wrong_reference_fails)
+      | test(=warm_gear_reduction_reuses_assembly_verdicts_and_preserves_records)
+      | test(=thick_cylinder_pressure_benchmark_probes_inner_and_outer_surfaces)
+      | test(=motion_sweep_cache_misses_when_the_resolved_bosl2_changes)
+    ))
+  | (package(scad-checks) & test(=fasteners::tests::submillimetre_hole_samples_remain_distinct_under_large_plate))
+)
 """
 
 [profile.heavy]
@@ -21,9 +32,17 @@ not (package(scad-checks) & (
 fail-fast = false
 retries = 0
 default-filter = """
-package(scad-checks) & (
+(package(scad-checks) & (
     test(=printability::tests::restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control)
   | test(=printability::tests::restricted_drain_never_passes_vents_under_three_and_a_half_mm)
   | test(=printability::tests::restricted_drain_finds_thin_cavity_behind_pinhole_but_not_open_groove)
-)
+))
+  | (package(scad-check) & (
+        test(=since_plan_never_misses_changed_gear_reduction_checks)
+      | test(=plate_hole_tension_benchmark_passes_and_wrong_reference_fails)
+      | test(=warm_gear_reduction_reuses_assembly_verdicts_and_preserves_records)
+      | test(=thick_cylinder_pressure_benchmark_probes_inner_and_outer_surfaces)
+      | test(=motion_sweep_cache_misses_when_the_resolved_bosl2_changes)
+    ))
+  | (package(scad-checks) & test(=fasteners::tests::submillimetre_hole_samples_remain_distinct_under_large_plate))
 """
