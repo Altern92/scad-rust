@@ -207,6 +207,10 @@
   "scad-modeler/rust/crates/scad-check/tests/measurement_parity_cli.rs::committed_seat_obstruction_stl_fails_and_clean_seat_passes",
   "scad-modeler/rust/crates/scad-check/tests/measurement_parity_cli.rs::committed_rotated_slab_stl_fails_attachment_feature_check"
  ],
+ "AC-R35.3": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::no_raw_float_reads_outside_the_validated_number_module",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::raw_float_reader_scanner_detects_a_mutant"
+ ],
  "AC-R36.1": [
   "scad-modeler/rust/crates/scad-checks/tests/prop_inputs.rs::limits_lock_entries",
   "scad-modeler/rust/crates/scad-checks/tests/prop_inputs.rs::joints_json_readers_never_panic",

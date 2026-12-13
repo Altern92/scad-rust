@@ -4,7 +4,7 @@
 //! cannot change or loosen what limits.lock protects (schema `additionalProperties: false`).
 use scad_core::model::{Feature, FeatureGeometry, FeatureKind, Joint, Model, resolve_name};
 use scad_core::record::{Bound, EvidenceClass, Interval, Judged, Sense, judge};
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{ExitMap, Outcome, Verdict, num};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -414,7 +414,12 @@ pub fn load(project: &Path, file: &Path) -> Result<Spec, String> {
                         })
                     })
                     .and_then(|scenario| scenario.raw["range_deg"].as_array())
-                    .and_then(|range| Some([range.first()?.as_f64()?, range.get(1)?.as_f64()?]))
+                    .and_then(|range| {
+                        Some([
+                            num::finite(range.first()?, "range_deg").ok()?,
+                            num::finite(range.get(1)?, "range_deg").ok()?,
+                        ])
+                    })
             } else {
                 None
             },
@@ -579,14 +584,15 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                         .collect();
                     let effect_record = (effects.len() == 1).then(|| effects[0]);
                     let delta = effect_record.and_then(|r| {
-                        r["resolve"]["measured"]["quantities"][quantity]["change"].as_f64()
+                        num::produced(&r["resolve"]["measured"]["quantities"][quantity]["change"])
                     });
                     let uncertainty = effect_record.and_then(|r| {
-                        r["resolve"]["measured"]["quantities"][quantity]["uncertainty"]
-                            .as_f64()
+                        num::produced(&r["resolve"]["measured"]["quantities"][quantity]["uncertainty"])
                             .or_else(|| {
-                                r["resolve"]["measured"]["quantities"][quantity]["render_tolerance"]
-                                    .as_f64()
+                                num::produced(
+                                    &r["resolve"]["measured"]["quantities"][quantity]
+                                        ["render_tolerance"],
+                                )
                             })
                     });
                     match (effect_record, delta, uncertainty) {
@@ -615,7 +621,7 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                             && r["resolve"]["swept_deg"]
                                 .as_array()
                                 .and_then(|swept| {
-                                    Some([swept.first()?.as_f64()?, swept.get(1)?.as_f64()?])
+                                    Some([num::produced(swept.first()?)?, num::produced(swept.get(1)?)?])
                                 })
                                 .is_some_and(|[lo, hi]| lo > required[0] || hi < required[1])
                     })
@@ -628,7 +634,7 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                                 && r["resolve"]["swept_deg"]
                                     .as_array()
                                     .and_then(|swept| {
-                                        Some([swept.first()?.as_f64()?, swept.get(1)?.as_f64()?])
+                                        Some([num::produced(swept.first()?)?, num::produced(swept.get(1)?)?])
                                     })
                                     .is_none()
                         })));
@@ -637,8 +643,8 @@ pub fn matrix(requirements: &[&Requirement], records: &[Value]) -> Vec<Row> {
                     matched.iter().find_map(|r| {
                         let required = req.motion_range?;
                         let swept = r["resolve"]["swept_deg"].as_array()?;
-                        let lo = swept.first()?.as_f64()?;
-                        let hi = swept.get(1)?.as_f64()?;
+                        let lo = num::produced(swept.first()?)?;
+                        let hi = num::produced(swept.get(1)?)?;
                         Some(format!(
                             "motion {} reached [{lo}, {hi}] deg; required [{}, {}] deg",
                             r["resolve"]["motion_id"].as_str().unwrap_or("unknown"),
@@ -811,13 +817,13 @@ fn effective_verdict(record: &Value) -> &str {
         return record["verdict"].as_str().unwrap_or("INCONCLUSIVE");
     }
     let measured = &record["measured"];
-    let Some(lo) = measured["uncertainty"]["lo"].as_f64() else {
+    let Some(lo) = num::produced(&measured["uncertainty"]["lo"]) else {
         return "PASS";
     };
-    let Some(hi) = measured["uncertainty"]["hi"].as_f64() else {
+    let Some(hi) = num::produced(&measured["uncertainty"]["hi"]) else {
         return "INCONCLUSIVE";
     };
-    let Some(limit) = measured["limit"].as_f64() else {
+    let Some(limit) = num::produced(&measured["limit"]) else {
         return "INCONCLUSIVE";
     };
     let bound = match measured["uncertainty"]["bound"].as_str() {
@@ -1031,8 +1037,8 @@ fn feature_fingerprint(feature: &Feature) -> Value {
 fn fingerprint_numbers(value: &Value) -> Vec<f64> {
     fn add(value: &Value, out: &mut Vec<f64>) {
         match value {
-            Value::Number(number) => {
-                if let Some(number) = number.as_f64() {
+            Value::Number(_) => {
+                if let Some(number) = num::produced(value) {
                     out.push(number);
                 }
             }

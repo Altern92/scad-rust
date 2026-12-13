@@ -172,11 +172,11 @@ pub fn motion_samples(value: &serde_json::Value) -> usize {
             .get("range_deg")
             .and_then(serde_json::Value::as_array)
             .and_then(|r| {
-                let lo = r.first()?.as_f64()?;
-                let hi = r.get(1)?.as_f64()?;
+                let lo = scad_core::num::finite(r.first()?, "range_deg").ok()?;
+                let hi = scad_core::num::finite(r.get(1)?, "range_deg").ok()?;
                 let step = v
                     .get("step_deg")
-                    .and_then(serde_json::Value::as_f64)
+                    .and_then(|v| scad_core::num::finite(v, "step_deg").ok())
                     .unwrap_or(2.0);
                 (step > 0.0 && hi >= lo)
                     .then(|| ((hi - lo) / step).ceil() as usize + 1)

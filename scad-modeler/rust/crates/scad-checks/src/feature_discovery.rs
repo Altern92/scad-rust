@@ -233,8 +233,7 @@ mod tests {
             .filter(|feature| {
                 feature["kind"] == "hole"
                     && feature["through"] == true
-                    && feature["diameter_mm"]
-                        .as_f64()
+                    && scad_core::num::produced(&feature["diameter_mm"])
                         .is_some_and(|diameter| (diameter - 5.0).abs() <= 0.05)
             })
             .count();

@@ -66,10 +66,7 @@ fn vec3(v: &Value, label: &str) -> Result<[f64; 3], String> {
         .ok_or_else(|| format!("{label} must have three numbers"))?;
     let mut out = [0.0; 3];
     for (i, x) in a.iter().enumerate() {
-        out[i] = x
-            .as_f64()
-            .filter(|x| x.is_finite())
-            .ok_or_else(|| format!("{label} must be finite"))?;
+        out[i] = scad_core::num::finite(x, label)?;
     }
     let norm = out.iter().map(|x| x * x).sum::<f64>().sqrt();
     if norm <= 0.0 || !norm.is_finite() {
@@ -145,7 +142,7 @@ fn parse(path: &Path, root: &Path) -> Result<Vec<Item>, String> {
         )?);
         let clearance = entry
             .get("min_clearance_mm")
-            .and_then(Value::as_f64)
+            .and_then(|v| scad_core::num::finite(v, "min_clearance_mm").ok())
             .filter(|x| x.is_finite() && *x >= 0.0)
             .ok_or("min_clearance_mm must be finite and nonnegative")?;
         let paths_json = entry
@@ -164,7 +161,7 @@ fn parse(path: &Path, root: &Path) -> Result<Vec<Item>, String> {
             )?;
             let length = approach
                 .get("length_mm")
-                .and_then(Value::as_f64)
+                .and_then(|v| scad_core::num::finite(v, "approach.length_mm").ok())
                 .filter(|x| x.is_finite() && *x >= 0.0)
                 .ok_or("approach.length_mm must be finite and nonnegative")?;
             let reverse = p
@@ -1025,8 +1022,8 @@ mod tests {
         let outcome = run(&root, None, None, 0.4, 0.01, 2.0);
         assert_eq!(outcome.verdict, Verdict::Pass, "{:?}", outcome.lines);
         let record = &outcome.json.as_ref().unwrap()["records"][0];
-        let value = record["measured"]["value"].as_f64().unwrap();
-        let sampled = record["measured"]["uncertainty"]["hi"].as_f64().unwrap();
+        let value = scad_core::num::produced(&record["measured"]["value"]).unwrap();
+        let sampled = scad_core::num::produced(&record["measured"]["uncertainty"]["hi"]).unwrap();
         // Handle (x 0..0.75) sits 0.25 mm from the target at engagement.
         assert!((0.1..=sampled).contains(&value), "{value} {sampled}");
         assert!((sampled - 0.25).abs() < 1e-9, "{sampled}");

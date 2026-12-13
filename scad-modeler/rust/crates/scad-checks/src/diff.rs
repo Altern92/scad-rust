@@ -183,7 +183,7 @@ fn hole_diff(a: &[HoleReading], b: &[HoleReading], bound: f64) -> Vec<String> {
 fn density(project: Option<&Path>, name: &str) -> Option<f64> {
     let value: Value =
         serde_json::from_slice(&fs::read(project?.join("dynamics.json")).ok()?).ok()?;
-    value
+    let density = value
         .get("bodies")?
         .as_array()?
         .iter()
@@ -192,8 +192,8 @@ fn density(project: Option<&Path>, name: &str) -> Option<f64> {
                 .and_then(Value::as_str)
                 .is_some_and(|part| part == name || part == format!("{name}.stl"))
         })?
-        .get("density_kg_m3")?
-        .as_f64()
+        .get("density_kg_m3")?;
+    scad_core::num::finite(density, "density_kg_m3").ok()
 }
 
 fn compare_part(
@@ -331,12 +331,13 @@ pub fn run(a: &Path, b: &Path) -> Outcome {
         }
     }
     let changed = rows.iter().any(|row| {
-        row["added_volume_mm3"].as_f64().unwrap_or(0.0)
-            + row["removed_volume_mm3"].as_f64().unwrap_or(0.0)
+        scad_core::num::produced(&row["added_volume_mm3"]).unwrap_or(0.0)
+            + scad_core::num::produced(&row["removed_volume_mm3"]).unwrap_or(0.0)
             > 1e-8
-            || row["bbox_centre_change_mm"]
-                .as_array()
-                .is_some_and(|v| v.iter().any(|x| x.as_f64().unwrap_or(0.0).abs() > 1e-6))
+            || row["bbox_centre_change_mm"].as_array().is_some_and(|v| {
+                v.iter()
+                    .any(|x| scad_core::num::produced(x).unwrap_or(0.0).abs() > 1e-6)
+            })
             || row["holes"]["changes"]
                 .as_array()
                 .is_some_and(|v| !v.is_empty())
@@ -458,8 +459,18 @@ mod tests {
     fn identical_meshes_have_zero_diff() {
         let mesh = box_mesh(4);
         let (row, _) = compare(&mesh, &mesh, ["", ""]);
-        assert!(row["added_volume_mm3"].as_f64().unwrap_or(1.0).abs() < 1e-6);
-        assert!(row["removed_volume_mm3"].as_f64().unwrap_or(1.0).abs() < 1e-6);
+        assert!(
+            scad_core::num::produced(&row["added_volume_mm3"])
+                .unwrap_or(1.0)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            scad_core::num::produced(&row["removed_volume_mm3"])
+                .unwrap_or(1.0)
+                .abs()
+                < 1e-6
+        );
     }
 
     #[test]
@@ -474,8 +485,18 @@ mod tests {
             faces: original.faces.clone(),
         };
         let (row, _) = compare(&original, &moved, ["", ""]);
-        assert!(row["added_volume_mm3"].as_f64().unwrap_or(1.0).abs() < 1e-5);
-        assert!(row["removed_volume_mm3"].as_f64().unwrap_or(1.0).abs() < 1e-5);
+        assert!(
+            scad_core::num::produced(&row["added_volume_mm3"])
+                .unwrap_or(1.0)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            scad_core::num::produced(&row["removed_volume_mm3"])
+                .unwrap_or(1.0)
+                .abs()
+                < 1e-5
+        );
         assert_eq!(row["bbox_centre_change_mm"][0], 12.0);
     }
 
@@ -484,8 +505,8 @@ mod tests {
         let base = voxel_mesh([20, 20, 40], |p| p[2] < 20);
         let boss = voxel_mesh([20, 20, 40], |p| p[2] < 20 || (p[2] >= 20 && p[0] < 10));
         let (row, _) = compare(&base, &boss, ["", ""]);
-        let added = row["added_volume_mm3"].as_f64().unwrap_or_default();
-        let bound = row["mesh_error_bound_mm3"].as_f64().unwrap_or_default();
+        let added = scad_core::num::produced(&row["added_volume_mm3"]).unwrap_or_default();
+        let bound = scad_core::num::produced(&row["mesh_error_bound_mm3"]).unwrap_or_default();
         assert!(
             added > bound,
             "added {added} should exceed mesh bound {bound}"
@@ -494,7 +515,7 @@ mod tests {
             (added - 4000.0).abs() <= bound,
             "added {added}, expected 4000 within bound {bound}"
         );
-        assert!(row["removed_volume_mm3"].as_f64().unwrap_or_default() <= bound);
+        assert!(scad_core::num::produced(&row["removed_volume_mm3"]).unwrap_or_default() <= bound);
     }
 
     #[test]
