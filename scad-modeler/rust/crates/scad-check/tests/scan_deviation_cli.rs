@@ -193,6 +193,68 @@ fn roadmap_deviation_acceptance_with_transform_and_point_ply() {
 }
 
 #[test]
+fn deviation_sample_limit_is_reported_as_sampled_evidence() {
+    let dir = std::env::temp_dir().join(format!("scan-deviation-sample-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let (nominal, scan) = write_inputs(&dir, &plate(1), &[[2.5, 2.5, 0.0], [7.5, 7.5, 0.0]]);
+    let result_file = dir.join("result.json");
+    let result = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["scan-deviation", "--nominal"])
+        .arg(&nominal)
+        .args(["--scan"])
+        .arg(&scan)
+        .args([
+            "--max-match-mm",
+            "0.2",
+            "--tolerance-band",
+            "0.1",
+            "--sampling-radius",
+            "0.1",
+            "--sample-points",
+            "1",
+            "--out",
+        ])
+        .arg(dir.join("deviation.ply"))
+        .args(["--json", "--result-json"])
+        .arg(&result_file)
+        .output()
+        .unwrap();
+    assert!(matches!(result.status.code(), Some(0 | 3 | 5)));
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(result_file).unwrap()).unwrap();
+    assert_eq!(record["records"][0]["evidence_class"], "SAMPLED");
+    assert_eq!(record["records"][0]["resolve"]["loaded_points"], 2);
+    assert_eq!(record["records"][0]["resolve"]["analyzed_points"], 1);
+}
+
+#[test]
+fn zero_deviation_sample_limit_is_a_usage_error() {
+    let result = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args([
+            "scan-deviation",
+            "--nominal",
+            "missing.stl",
+            "--scan",
+            "missing.xyz",
+            "--max-match-mm",
+            "1",
+            "--tolerance-band",
+            "0.1",
+            "--sample-points",
+            "0",
+            "--out",
+            "missing.ply",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(4));
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("--sample-points must be greater than zero")
+    );
+}
+
+#[test]
 fn fail_precedes_low_coverage_inconclusive() {
     let dir = std::env::temp_dir().join(format!("scan-deviation-fail-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

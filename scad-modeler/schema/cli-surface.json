@@ -91,7 +91,6 @@
       }
     },
     "variants": {
-      "report_schema": "variants.schema.json",
       "flags": {
         "project": true,
         "grid": true,
@@ -734,6 +733,7 @@
         "max-match-mm": true,
         "tolerance-band": true,
         "sampling-radius": true,
+        "sample-points": true,
         "out": true,
         "json": false,
         "help": false

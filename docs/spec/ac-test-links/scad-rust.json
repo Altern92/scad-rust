@@ -18,6 +18,21 @@
   "scad-modeler/rust/crates/scad-checks/src/metrology/conformance.rs::combined_uncertainty_and_decisions",
   "scad-modeler/rust/crates/scad-checks/src/metrology/conformance.rs::too_wide_tolerance_never_passes"
  ],
+ "AC-R5.3": [
+  "scad-modeler/rust/crates/scad-check/tests/x4_ct_end_to_end.rs::nist_ammt_x4_surface_registers_and_compares_to_cad",
+  "scad-modeler/rust/crates/scad-checks/tests/scan_ingest.rs::binary_stl_vertices_are_streamed_and_exact_duplicates_are_removed",
+  "scad-modeler/rust/crates/scad-check/src/cmd/scan.rs::scan_register_tests::stl_registration_uses_bounded_deterministic_sample",
+  "scad-modeler/rust/crates/scad-check/src/cmd/scan.rs::scan_register_tests::deviation_sampling_obeys_requested_limit_and_preserves_a_bad_point",
+  "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::deviation_sample_limit_is_reported_as_sampled_evidence",
+  "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::zero_deviation_sample_limit_is_a_usage_error"
+ ],
+ "AC-R25.1": [
+  "scad-modeler/rust/crates/scad-check/tests/x4_ct_end_to_end.rs::nist_ammt_x4_surface_registers_and_compares_to_cad"
+ ],
+ "AC-R25.2": [
+  "scad-modeler/rust/crates/scad-check/tests/x4_ct_end_to_end.rs::missing_x4_data_is_an_error_when_tools_are_required",
+  "scad-modeler/rust/crates/scad-check/tests/x4_ct_end_to_end.rs::nist_ammt_x4_surface_registers_and_compares_to_cad"
+ ],
  "AC-R8.1": [
   "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts",
   "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::per_gate_timing_requires_wall_and_render_seconds",

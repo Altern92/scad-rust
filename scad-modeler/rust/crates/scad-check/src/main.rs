@@ -147,7 +147,7 @@ enum Command {
     CheckStep(step::CheckStep),
     /// Read semantic PMI and check CAx-IF datum reference counts.
     Pmi(pmi::Pmi),
-    /// Read a PLY, XYZ or E57 point cloud and report its measured extent.
+    /// Read STL, PLY, XYZ or E57 scan points and report their measured extent.
     ScanInfo(scan::ScanInfo),
     /// Register a measured point cloud to a nominal STL with point-to-plane ICP.
     ScanRegister(scan::ScanRegister),
