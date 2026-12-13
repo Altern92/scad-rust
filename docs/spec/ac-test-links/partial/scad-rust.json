@@ -65,6 +65,10 @@
   "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_without_requirement_source_is_inconclusive",
   "scad-modeler/rust/crates/scad-checks/src/wear.rs::fdm_unknown_counterface_and_out_of_window_are_inconclusive"
  ],
+ "AC-R30.1": [
+  "scad-modeler/rust/crates/scad-core/tests/reference_provenance.rs::every_golden_and_bench_expected_file_is_in_the_provenance_document",
+  "scad-modeler/rust/crates/scad-core/tests/reference_provenance.rs::provenance_gate_names_an_unlisted_file"
+ ],
  "AC-R30.2": [
   "scad-modeler/rust/crates/scad-core/src/record.rs::records_sharing_any_source_are_not_independent",
   "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_records_sharing_materials_json_are_not_independent"
