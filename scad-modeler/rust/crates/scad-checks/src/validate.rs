@@ -1682,6 +1682,11 @@ fn files(dir: &Path, extension: &str) -> Vec<PathBuf> {
     paths
 }
 
+/// Files scad-check writes into the project; as inputs they would stale their own receipt.
+fn is_scad_check_output(name: &std::ffi::OsStr) -> bool {
+    name == ".validation_state.json" || name == "approved.json"
+}
+
 fn tree_files(dir: &Path, extension: &str) -> Vec<PathBuf> {
     let build = build_directory(dir);
     let mut pending = vec![dir.to_path_buf()];
@@ -1704,7 +1709,7 @@ fn tree_files(dir: &Path, extension: &str) -> Vec<PathBuf> {
                 pending.push(path);
             } else if path
                 .file_name()
-                .is_none_or(|name| name != ".validation_state.json")
+                .is_none_or(|name| !is_scad_check_output(name))
                 && path.extension().is_some_and(|ext| ext == extension)
             {
                 paths.push(path);
@@ -6070,6 +6075,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         && (files(&project.join("parts"), "scad") != parts
             || files(&project, "json")
                 .iter()
+                .filter(|file| !file.file_name().is_some_and(is_scad_check_output))
                 .any(|file| !declarations.contains_key(&key(&project, file))));
     let inputs_changed = new_inputs
         || sources.iter().chain(&declarations).any(|(file, expected)| {

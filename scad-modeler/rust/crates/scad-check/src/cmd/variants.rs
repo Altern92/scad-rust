@@ -492,6 +492,19 @@ fn model_hash(project: &std::path::Path) -> Result<String, String> {
 }
 
 /// Approve only a variant from the latest persisted exploration after rerunning it.
+/// Record id -> verdict of a validation run; the run JSON carries `records`, not `checks`.
+fn record_verdicts(run: &scad_core::Outcome) -> Value {
+    let map: serde_json::Map<String, Value> = run
+        .json
+        .as_ref()
+        .and_then(|v| v["records"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|r| Some((r["id"].as_str()?.to_owned(), r["verdict"].clone())))
+        .collect();
+    Value::Object(map)
+}
+
 pub(crate) fn approve_variant(
     project: &std::path::Path,
     id: &str,
@@ -501,8 +514,6 @@ pub(crate) fn approve_variant(
         return Err((4, "approve needs a sufficiently long --quote".into()));
     }
     let project = fs::canonicalize(project).map_err(|e| (4, e.to_string()))?;
-    let _project_lock = validate::lock_project(&project)
-        .map_err(|error| (2, format!("cannot lock project: {error}")))?;
     let report_path = project.join("build/variants/report.json");
     let report: Value = fs::read(&report_path)
         .ok()
@@ -514,6 +525,24 @@ pub(crate) fn approve_variant(
         .cloned()
         .ok_or((4, format!("variant {id} not found")))?;
     if variant["bucket"] != "PASS" {
+        // R2.4: name waivers that no longer cover anything because their expiry has passed.
+        let today = scad_checks::requirements::today();
+        let expired: Vec<String> = scad_checks::requirements::load(
+            &project,
+            &project.join(scad_checks::requirements::DEFAULT_FILE),
+        )
+        .ok()
+        .and_then(|spec| scad_checks::requirements::load_waivers(&project, &spec, &today).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|w| w.expiry < today)
+        .map(|w| format!("waiver {} expired {}", w.id, w.expiry))
+        .collect();
+        let expired = if expired.is_empty() {
+            String::new()
+        } else {
+            format!("; {}", expired.join("; "))
+        };
         return Err((
             if variant["bucket"] == "REJECTED" {
                 3
@@ -521,7 +550,7 @@ pub(crate) fn approve_variant(
                 5
             },
             format!(
-                "approval refused: variant {id} is {} ({})",
+                "approval refused: variant {id} is {} ({}){expired}",
                 variant["bucket"], variant["reason"]
             ),
         ));
@@ -576,13 +605,11 @@ pub(crate) fn approve_variant(
             format!("approval refused: rerun verdict is {:?}", run.verdict),
         ));
     }
+    // Lock only after the rerun: run_validation takes the same flock and would self-deadlock.
+    let _project_lock = validate::lock_project(&project)
+        .map_err(|error| (2, format!("cannot lock project: {error}")))?;
     let hash = model_hash(&project).map_err(|e| (4, e))?;
-    let verdicts = run
-        .json
-        .as_ref()
-        .and_then(|v| v.get("checks"))
-        .cloned()
-        .unwrap_or(Value::Null);
+    let verdicts = record_verdicts(&run);
     let spec_path = project.join(scad_checks::requirements::DEFAULT_FILE);
     let spec = scad_checks::requirements::load(&project, &spec_path)
         .map_err(|error| (2, format!("requirements cannot be loaded: {error}")))?;
@@ -787,14 +814,32 @@ pub(crate) fn verify_approved(
         true,
     )
     .map_err(|e| (4, e))?;
-    let verdicts = run
-        .json
-        .as_ref()
-        .and_then(|v| v.get("checks"))
-        .cloned()
-        .unwrap_or(Value::Null);
+    let verdicts = record_verdicts(&run);
     if verdicts != approved["verdicts"] {
-        return Err((3, "verification failed: field verdicts changed".into()));
+        let empty = serde_json::Map::new();
+        let (now, then) = (
+            verdicts.as_object().unwrap_or(&empty),
+            approved["verdicts"].as_object().unwrap_or(&empty),
+        );
+        let changed: Vec<String> = now
+            .keys()
+            .chain(then.keys().filter(|k| !now.contains_key(*k)))
+            .filter(|k| now.get(*k) != then.get(*k))
+            .map(|k| {
+                format!(
+                    "{k}: {} -> {}",
+                    then.get(k).unwrap_or(&Value::Null),
+                    now.get(k).unwrap_or(&Value::Null)
+                )
+            })
+            .collect();
+        return Err((
+            3,
+            format!(
+                "verification failed: field verdicts changed ({})",
+                changed.join("; ")
+            ),
+        ));
     }
     let tool_version = run
         .json
