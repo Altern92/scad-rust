@@ -37,6 +37,23 @@ fn rust_sources(dir: &Path, out: &mut Vec<String>) {
     }
 }
 
+/// CI runs every `#[test]` in the workspace and fails on a failing one, so a named test passes in
+/// CI only if it carries `#[test]` and no `#[ignore]` among the attributes right above it.
+fn runs_as_test(source: &str, signature: &str) -> bool {
+    let lines: Vec<&str> = source.lines().map(str::trim).collect();
+    lines.iter().enumerate().any(|(i, line)| {
+        line.contains(signature) && {
+            let attributes: Vec<&str> = lines[..i]
+                .iter()
+                .rev()
+                .take_while(|l| l.starts_with("#["))
+                .copied()
+                .collect();
+            attributes.contains(&"#[test]") && !attributes.iter().any(|a| a.starts_with("#[ignore"))
+        }
+    })
+}
+
 fn problems(ids: &[String], formulas: &Path, sources: &[String]) -> Vec<String> {
     let mut found = Vec::new();
     for id in ids {
@@ -52,6 +69,8 @@ fn problems(ids: &[String], formulas: &Path, sources: &[String]) -> Vec<String> 
                     let signature = format!("fn {name}()");
                     if !sources.iter().any(|s| s.contains(&signature)) {
                         found.push(format!("{id}: {key} {name} is not a test in the workspace"));
+                    } else if !sources.iter().any(|s| runs_as_test(s, &signature)) {
+                        found.push(format!("{id}: {key} {name} is not a #[test] that CI runs"));
                     }
                 }
                 Some(_) => {}
@@ -100,6 +119,33 @@ fn registry_gate_names_the_id_of_a_missing_file_or_a_missing_source() {
     assert_eq!(
         found,
         ["X-001: no formulas/X-001.toml", "X-002: missing source"]
+    );
+}
+
+#[test]
+fn registry_gate_rejects_reference_or_negative_tests_that_ci_would_not_run() {
+    let dir = std::env::temp_dir().join(format!("formula-run-{}", scad_core::unique_suffix()));
+    std::fs::create_dir_all(&dir).unwrap_or_default();
+    let entry = |id: &str| {
+        format!(
+            "id = \"{id}\"\nequation = \"a\"\nsource = \"s\"\nsource_status = \"not found\"\nassumptions = [\"b\"]\nvalidity = \"c\"\nunits = \"d\"\nreference_test = \"ref_{id}\"\nnegative_test = \"neg_{id}\"\n"
+        )
+    };
+    for id in ["Z1", "Z2"] {
+        std::fs::write(dir.join(format!("{id}.toml")), entry(id)).unwrap_or_default();
+    }
+    // Z1: a plain helper and an ignored test; Z2: both run (extra attributes are fine).
+    let sources = vec![
+        "fn ref_Z1() {}\n#[test]\n#[ignore = \"slow\"]\nfn neg_Z1() {}\n#[test]\nfn ref_Z2() {}\n#[test]\n#[allow(clippy::unwrap_used)]\nfn neg_Z2() {}".to_owned(),
+    ];
+    let found = problems(&["Z1".into(), "Z2".into()], &dir, &sources);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        found,
+        [
+            "Z1: reference_test ref_Z1 is not a #[test] that CI runs",
+            "Z1: negative_test neg_Z1 is not a #[test] that CI runs",
+        ]
     );
 }
 

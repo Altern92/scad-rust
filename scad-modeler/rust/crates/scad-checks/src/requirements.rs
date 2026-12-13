@@ -2116,6 +2116,56 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn schema_two_file_with_a_numeric_limit_is_rejected() {
+        let two = |requirement: &str, top: &str| {
+            format!(
+                r#"{{"schema":2,"requirements":[{{"id":"R1","require":"x","method":"test",{requirement}}}]{top}}}"#
+            )
+        };
+        let select = r#""select":{"check":"fits","parts":["board","lid"]}"#;
+        // The same file without a limit loads, so each rejection below is the limit's.
+        assert!(load_with(&two(select, ""), &[]).is_ok());
+        for (tests, key) in [
+            (
+                two(&format!(r#"{select},"min_clearance_mm":0.2"#), ""),
+                "min_clearance_mm",
+            ),
+            (two(&format!(r#"{select},"limit":0.2"#), ""), "limit"),
+            (
+                two(
+                    r#""select":{"check":"fits","parts":["board","lid"],"max_mm":0.2}"#,
+                    "",
+                ),
+                "max_mm",
+            ),
+            (
+                two(
+                    r#""select":{"check":"sensitivity","effect":{"quantity":"x","direction":"increase","parameter":"gap","part":"lid","min_delta":0.1}}"#,
+                    "",
+                ),
+                "min_delta",
+            ),
+            (
+                two(select, r#","limits":{"min_clearance_mm":0.2}"#),
+                "limits",
+            ),
+            (
+                two(
+                    select,
+                    r#","profiles":{"print":{"requirements":"all","max_mm":0.2}}"#,
+                ),
+                "max_mm",
+            ),
+        ] {
+            let err = load_with(&tests, &[]).unwrap_err();
+            assert!(
+                err.contains("schema") && err.contains(key),
+                "{tests}: {err}"
+            );
+        }
+    }
+
+    #[test]
     fn schema_two_traceability_is_validated_with_requirement_ids() {
         let schema2 = |items: &str| format!(r#"{{"schema":2,"requirements":[{items}]}}"#);
         for (contents, expected) in [

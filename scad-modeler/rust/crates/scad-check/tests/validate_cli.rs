@@ -723,6 +723,61 @@ fn validate_reuses_render_and_per_checker_verdict_caches() {
         !restored_out.contains("CACHED: build/cache_part.stl"),
         "a render whose inputs changed mid-run was stored: {restored_out}"
     );
+    let warm = run();
+    let warm_out = String::from_utf8_lossy(&warm.stdout);
+    assert!(
+        warm_out.contains("VERDICT CACHED: check_connectivity.py on build/cache_part.stl"),
+        "{warm_out}"
+    );
+    // A different OpenSCAD binary (new version banner, or same banner but other bytes) on a warm
+    // cache must miss both the render and the verdict caches.
+    for (name, banner) in [
+        ("openscad-other-version", "OpenSCAD version cache-test-2"),
+        ("openscad-same-banner", "OpenSCAD version cache-test"),
+    ] {
+        let other = project.0.join(name);
+        let script = fs::read_to_string(&fake)
+            .unwrap()
+            .replace("OpenSCAD version cache-test", banner)
+            + "# other build\n";
+        fs::write(&other, script).unwrap();
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).unwrap();
+        let swapped = project
+            .binary()
+            .env("OPENSCAD", &other)
+            .env("FAKE_MESH", &mesh)
+            .args(["validate", "--all"])
+            .output()
+            .unwrap();
+        let swapped_out = String::from_utf8_lossy(&swapped.stdout);
+        assert!(!swapped_out.contains("CACHED:"), "{name}: {swapped_out}");
+        assert!(
+            swapped_out.contains("render: 0 of 1 renders reused from cache"),
+            "{name}: {swapped_out}"
+        );
+    }
+    // An edited `use<>` library reached through a called module is a miss end to end.
+    fs::write(project.0.join("lib.scad"), "module body() { cube(1); }\n").unwrap();
+    fs::write(
+        project.0.join("parts/cache_part.scad"),
+        "// EXPECTED_BBOX: [1, 1, 1]\n// EXPECTED_THROUGH_HOLES: 0\ninclude <../dims.scad>\nuse <../lib.scad>\nbody();\n",
+    )
+    .unwrap();
+    run();
+    let warm_use = run();
+    let warm_use_out = String::from_utf8_lossy(&warm_use.stdout);
+    assert!(
+        warm_use_out.contains("render: 1 of 1 renders reused from cache"),
+        "{warm_use_out}"
+    );
+    fs::write(project.0.join("lib.scad"), "module body() { cube(2); }\n").unwrap();
+    let use_edit = run();
+    let use_out = String::from_utf8_lossy(&use_edit.stdout);
+    assert!(!use_out.contains("CACHED:"), "{use_out}");
+    assert!(
+        use_out.contains("render: 0 of 1 renders reused from cache"),
+        "{use_out}"
+    );
 }
 
 #[test]
@@ -1028,6 +1083,13 @@ fn warm_gear_reduction_reuses_assembly_verdicts_and_preserves_records() {
     }
     let warm_result: Value = serde_json::from_slice(&fs::read(warm_json).unwrap()).unwrap();
     assert_eq!(cold_result["records"], warm_result["records"]);
+    // R7: the warm wall time from the result JSON timings is at most 40 % of the cold run.
+    let total = |result: &Value| result["timings"]["total_s"].as_f64().unwrap();
+    let (cold_s, warm_s) = (total(&cold_result), total(&warm_result));
+    assert!(
+        warm_s <= 0.4 * cold_s,
+        "warm {warm_s:.3} s is over 40 % of cold {cold_s:.3} s"
+    );
 
     // Writing a library pin reruns the sweep (it renders BOSL2 gears) but not the collision check.
     assert!(!project.0.join("libs.lock").exists());
