@@ -1,4 +1,19 @@
 {
+ "AC-R1.1": [
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_requirement_coverage_and_evidence_gate_prevent_false_pass",
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::two_variant_grid_coverage_passes_only_when_every_record_is_present",
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::passing_variant_is_not_pass_when_the_requirements_gate_blocks_it"
+ ],
+ "AC-R1.2": [
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::variant_gate_reports_missing_requirement_as_unverified",
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::gate_failure_precedes_a_different_missing_requirement",
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::two_variant_grid_coverage_passes_only_when_every_record_is_present",
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::passing_variant_is_not_pass_when_the_requirements_gate_blocks_it"
+ ],
+ "AC-R1.3": [
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::variant_gate_blocks_declared_weak_evidence_and_preserves_fail_precedence",
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::passing_variant_is_not_pass_when_the_requirements_gate_blocks_it"
+ ],
  "AC-R2.2": [
   "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_lists_solver_crash_as_provisional_with_reason_not_pass",
   "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::variant_approval_refuses_provisional_crash_without_writing_approval_files"
@@ -31,6 +46,9 @@
   "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::deviation_sample_limit_is_reported_as_sampled_evidence",
   "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::zero_deviation_sample_limit_is_a_usage_error"
  ],
+ "AC-R7.1": [
+  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::warm_gear_reduction_reuses_assembly_verdicts_and_preserves_records"
+ ],
  "AC-R7.2": [
   "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::validate_reuses_render_and_per_checker_verdict_caches",
   "scad-modeler/rust/crates/scad-check/src/cmd/validate.rs::missing_or_different_openscad_version_prevents_reuse",
@@ -43,6 +61,9 @@
  ],
  "AC-R8.2": [
   "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts"
+ ],
+ "AC-R9.1": [
+  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::warm_gear_reduction_reuses_assembly_verdicts_and_preserves_records"
  ],
  "AC-R9.2": [
   "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::since_plan_never_misses_changed_gear_reduction_checks",
@@ -145,6 +166,15 @@
   "scad-modeler/rust/crates/scad-checks/src/requirements.rs::schema_two_file_with_a_numeric_limit_is_rejected",
   "scad-modeler/rust/crates/scad-checks/src/requirements.rs::the_file_cannot_carry_limits_or_malformed_requirements",
   "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_rejects_limit_keys_and_leaves_limits_lock_alone"
+ ],
+ "AC-R18.1": [
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_requirement_coverage_and_evidence_gate_prevent_false_pass",
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::two_variant_grid_coverage_passes_only_when_every_record_is_present",
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::passing_variant_is_not_pass_when_the_requirements_gate_blocks_it"
+ ],
+ "AC-R18.2": [
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::variant_gate_blocks_declared_weak_evidence_and_preserves_fail_precedence",
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::passing_variant_is_not_pass_when_the_requirements_gate_blocks_it"
  ],
  "AC-R19.1": [
   "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::cli_seed_repeats_variant_list_and_verdicts_and_changes_with_seed",
