@@ -5,10 +5,15 @@
  ],
  "AC-R2.4": [
   "scad-modeler/rust/crates/scad-checks/src/requirements.rs::tests::waiver_applies_only_to_nonpass_nonfail_and_expiry_is_injected",
-  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::tests::waiver_loader_rejects_unknown_requirement_bad_date_and_empty_fields"
+  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::tests::waiver_loader_rejects_unknown_requirement_bad_date_and_empty_fields",
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::variant_approval_round_trip_waivers_tamper_and_refusals"
+ ],
+ "AC-R3.1": [
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::variant_approval_round_trip_waivers_tamper_and_refusals"
  ],
  "AC-R3.2": [
-  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::variant_approval_verify_names_tampered_locked_fields"
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::variant_approval_verify_names_tampered_locked_fields",
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::variant_approval_round_trip_waivers_tamper_and_refusals"
  ],
  "AC-R5.1": [
   "scad-modeler/rust/crates/scad-check/tests/scan_register_cli.rs::synthetic_scan_with_known_pose_and_bump_registers_then_finds_the_defect",
@@ -168,9 +173,16 @@
  "AC-R21.3": [
   "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::passing_variant_runs_every_check_exactly_as_with_no_cascade"
  ],
+ "AC-R22.1": [
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::variant_approval_round_trip_waivers_tamper_and_refusals"
+ ],
+ "AC-R22.2": [
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::variant_approval_round_trip_waivers_tamper_and_refusals"
+ ],
  "AC-R22.3": [
   "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::variant_approval_refuses_provisional_crash_without_writing_approval_files",
-  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::variant_approval_refusal_preserves_existing_approval_bytes"
+  "scad-modeler/rust/crates/scad-check/tests/variants_cli.rs::variant_approval_refusal_preserves_existing_approval_bytes",
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::variant_approval_round_trip_waivers_tamper_and_refusals"
  ],
  "AC-R24.1": [
   "scad-modeler/rust/crates/scad-checks/src/metrology/flatness.rs::seeded_tilted_grids_recover_minimum_zone_pv",
