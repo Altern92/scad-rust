@@ -56,6 +56,30 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()>
     Ok(())
 }
 
+/// Every cache key under `build/.cache`: a render record's first line, a verdict record's `key`.
+fn cache_keys(dir: &std::path::Path, out: &mut std::collections::BTreeMap<String, String>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            cache_keys(&path, out);
+            continue;
+        }
+        // Render records are `.cache/<name>.stl`, verdict records `.cache/verdict/*.json`.
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        if ext != "stl" && ext != "json" {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        let key = serde_json::from_str::<Value>(&text).map_or_else(
+            |_| text.lines().next().unwrap_or_default().to_owned(),
+            |record| record["key"].as_str().unwrap_or_default().to_owned(),
+        );
+        out.insert(path.display().to_string(), key);
+    }
+}
+
 fn normalized_receipt_digest(path: &std::path::Path) -> String {
     let bytes = fs::read(path).unwrap_or_default();
     let mut receipt: Value = serde_json::from_slice(&bytes).unwrap_or_default();
@@ -124,6 +148,13 @@ fn gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts() {
     let first_records = first_json["records"].clone();
     let first_digest = normalized_receipt_digest(&build.join(".validation_state.json"));
     let first_timings = timings.clone();
+    let mut first_keys = std::collections::BTreeMap::new();
+    cache_keys(&build.join(".cache"), &mut first_keys);
+    assert!(
+        first_keys.keys().any(|path| path.contains("verdict"))
+            && first_keys.values().all(|key| !key.is_empty()),
+        "render and verdict cache keys expected: {first_keys:#?}"
+    );
 
     let second = run();
     let second_json = second.json.unwrap_or_default();
@@ -135,6 +166,21 @@ fn gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts() {
     assert_eq!(
         first_digest, second_digest,
         "timings must not change the normalized signed receipt digest"
+    );
+    // AC-R8.3: timing never enters a cache key; a timing-dependent key would be rewritten here.
+    // Known exception (AC-R8.3 stays partial): the params.scad preflight renders a wrapper from a
+    // fresh scratch directory, so `.analytic_check.stl`'s key changes on every run.
+    let mut second_keys = std::collections::BTreeMap::new();
+    cache_keys(&build.join(".cache"), &mut second_keys);
+    let preflight = |keys: &mut std::collections::BTreeMap<String, String>| {
+        keys.retain(|path, _| !path.ends_with(".analytic_check.stl"));
+    };
+    preflight(&mut first_keys);
+    preflight(&mut second_keys);
+    assert!(first_keys.len() > 1, "{first_keys:#?}");
+    assert_eq!(
+        first_keys, second_keys,
+        "cache keys must not depend on timing"
     );
     assert_ne!(
         first_timings, second_json["timings"],

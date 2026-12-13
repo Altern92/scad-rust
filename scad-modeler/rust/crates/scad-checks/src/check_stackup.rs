@@ -726,6 +726,24 @@ mod tests {
         assert_eq!(records(&a)[0]["confidence"], 0.95);
     }
 
+    // AC-R35.2: a negative signed `mean_offset_mm` is read as is: -0.25 centres the gap at 0.75
+    // inside [0.7, 0.8] (PASS); +0.25 centres it at 1.25 (FAIL); a non-number is a usage error.
+    #[test]
+    fn negative_mean_offset_is_accepted_and_shifts_the_gap() {
+        let chain = |offset: Value| json!({"name":"off","method":"monte_carlo","seed":5,"samples":20000,"max_scrap_rate":0.01,"min_gap_mm":0.7,"max_gap_mm":0.8,"links":[{"name":"a","nominal_mm":1,"sign":1,"tol_mm":0.5,"dist":{"dist":"normal","mean_offset_mm":offset,"sd_mm":0.005,"source":"analytic test distribution"}}]});
+        let negative = run_chains(&[chain(json!(-0.25))]);
+        assert_eq!(negative.verdict, Verdict::Pass, "{:?}", negative.lines);
+        assert_eq!(records(&negative)[0]["verdict"], "PASS");
+        let positive = run_chains(&[chain(json!(0.25))]);
+        assert_eq!(positive.verdict, Verdict::Fail, "{:?}", positive.lines);
+        let garbage = run_chains(&[chain(json!("-0.25 mm"))]);
+        assert!(
+            matches!(garbage.verdict, Verdict::Usage(_)),
+            "{:?}",
+            garbage.lines
+        );
+    }
+
     #[test]
     fn monte_carlo_ac1_three_sigma_scrap_rate_and_wilson_interval() {
         // sd_total = sqrt(0.1^2 + 0.2^2); the two-sided requirement is +/-3*sd_total,
@@ -927,6 +945,39 @@ mod tests {
         assert_eq!(r["measured"]["uncertainty"]["lo"], 0.1);
         assert_eq!(r["measured"]["uncertainty"]["hi"], 0.2);
         assert_eq!(r["measured"]["uncertainty"]["bound"], "empirical");
+    }
+
+    // AC-R83.2: a chain with no `method` and no link `dist` is judged worst case, exactly as
+    // `method: worst`. At +-0.10 the worst case (-0.10) fails where RSS would not, so a different
+    // default (rss or monte_carlo) changes the verdict or errors on the missing distribution.
+    #[test]
+    fn chain_without_method_or_distribution_defaults_to_worst_case() {
+        for (tol, verdict) in [(0.10, Verdict::Fail), (0.05, Verdict::Pass)] {
+            let mut chain = axial("worst", tol, Some(0.8));
+            chain.as_object_mut().unwrap().remove("method");
+            assert!(
+                chain["links"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|l| l.get("dist").is_none())
+            );
+            let default = run_chains(&[chain]);
+            let worst = run_chains(&[axial("worst", tol, Some(0.8))]);
+            assert_eq!(default.verdict, verdict, "{:?}", default.lines);
+            assert_eq!(default.lines, worst.lines);
+            // The two stackup.json files differ in bytes, so drop only their hash.
+            let unhashed = |outcome: &Outcome| {
+                let mut r = records(outcome);
+                r[0]["derived_from"]["requirement_source"]["sha256"] = Value::Null;
+                r
+            };
+            assert_eq!(unhashed(&default), unhashed(&worst));
+            assert_eq!(
+                records(&default)[0]["formulas"],
+                json!(["TOL-009", "NUM-007"])
+            );
+        }
     }
 
     // TOL-010 negative and P64 tightening (E9): RSS 0.100 .. 0.500 passes min 0, the worst case

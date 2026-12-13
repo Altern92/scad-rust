@@ -119,6 +119,17 @@ fn scan_register_cli_emits_measured_record_with_nominal_hash() {
             .len()
             == 64
     );
+    // AC-R14.2: the result-json record itself reports RMS, overlap and the condition number.
+    let icp = &record["records"][0];
+    assert_eq!(icp["id"], "metrology.icp");
+    assert_eq!(icp["measured"]["value"], data["rms_mm"]);
+    for key in ["rms_mm", "overlap_fraction", "condition_number"] {
+        let value = icp["resolve"][key].as_f64();
+        assert!(value.is_some_and(f64::is_finite), "{key}: {icp:#}");
+        assert_eq!(icp["resolve"][key], data[key], "{key}");
+    }
+    let condition = icp["resolve"]["condition_number"].as_f64().unwrap();
+    assert!(condition >= 1.0 && condition < icp["resolve"]["condition_limit"].as_f64().unwrap());
     let _ = fs::remove_dir_all(dir);
 }
 

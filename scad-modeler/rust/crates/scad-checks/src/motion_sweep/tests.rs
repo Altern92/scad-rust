@@ -1686,3 +1686,92 @@ fn tilted_corner_contact_depth_exceeds_declared_window() {
     );
     assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
 }
+
+// AC-R66.2 (CCD-1..4): for linear motion, rotation about a fixed axis, a coupled pair and composed
+// drivers, an interval [0, dt] whose bound d0 - Vmax*dt stays above the required gap is certified
+// in one step (no extra samples); the same interval 2 % longer, where the bound drops below the
+// gap, is not certified by the bound alone.
+#[test]
+fn interval_is_safe_exactly_when_distance_minus_speed_times_step_stays_above_the_gap() {
+    let required = 0.5;
+    let cases: [(&str, Mesh, Mesh, Vec<Value>); 4] = [
+        (
+            "CCD-1 linear",
+            cube([0.0; 3], [1.0; 3]),
+            cube([3.0, 0.0, 0.0], [4.0, 1.0, 1.0]),
+            vec![json!({"part":"a","type":"prismatic","axis":[1,0,0],"ratio":1.0})],
+        ),
+        (
+            "CCD-2 rotation about a fixed axis",
+            cube([4.0, -0.5, 0.0], [5.0, 0.5, 1.0]),
+            cube([-0.5, 4.0, 0.0], [0.5, 5.0, 1.0]),
+            vec![json!({"part":"a","type":"revolute","axis":[0,0,1],"ratio":1.0})],
+        ),
+        (
+            "CCD-3 coupled pair",
+            cube([4.0, -0.5, 0.0], [5.0, 0.5, 1.0]),
+            cube([7.0, -0.5, 0.0], [8.0, 0.5, 1.0]),
+            vec![
+                json!({"part":"a","type":"revolute","axis":[0,0,1],"ratio":1.0}),
+                json!({"part":"b","type":"revolute","axis":[0,0,1],"origin":[12,0,0],"ratio":-1.0}),
+            ],
+        ),
+        (
+            "CCD-4 composed slide and spin",
+            cube([4.0, -0.5, 0.0], [5.0, 0.5, 1.0]),
+            cube([-0.5, 4.0, 0.0], [0.5, 5.0, 1.0]),
+            vec![
+                json!({"part":"a","type":"prismatic","axis":[0,1,0],"ratio":0.05}),
+                json!({"part":"a","type":"revolute","axis":[0,0,1],"ratio":1.0}),
+            ],
+        ),
+    ];
+    for (name, a, b, drivers) in cases {
+        let parts = [prepared_part("a.stl", a), prepared_part("b.stl", b)];
+        let pair = Pair {
+            a: 0,
+            b: 1,
+            allow: None,
+            required,
+            declared_joint_type: None,
+            declared_window: None,
+        };
+        let indexed: Vec<(&Value, usize)> = drivers
+            .iter()
+            .map(|d| (d, usize::from(d["part"] == "b")))
+            .collect();
+        let (d0, hit, _) = pair_measure(
+            &parts[0],
+            &QueryPose::IDENTITY,
+            &parts[1],
+            &QueryPose::IDENTITY,
+        )
+        .unwrap();
+        assert!(!hit && d0 > required, "{name}: d0 {d0}");
+        // Vmax over [0, dt]: the summed vertex-speed bound of every driven member.
+        let vmax = |dt: f64| -> f64 {
+            (0..2)
+                .filter_map(|ix| {
+                    let member: Vec<_> =
+                        indexed.iter().copied().filter(|(_, i)| *i == ix).collect();
+                    (!member.is_empty())
+                        .then(|| composed_speed_bound(&member, &parts[ix], 0.0, dt).unwrap())
+                })
+                .sum()
+        };
+        for (scale, safe) in [(0.98, true), (1.02, false)] {
+            let mut dt = (d0 - required) / vmax(1.0);
+            for _ in 0..50 {
+                dt = scale * (d0 - required) / vmax(dt);
+            }
+            let bound = d0 - vmax(dt) * dt;
+            assert_eq!(bound > required, safe, "{name}: bound {bound} at dt {dt}");
+            let samples = advance_pair_interval(&pair, &parts, &indexed, 0.0, dt, required);
+            assert_eq!(
+                matches!(&samples, Ok(extra) if extra.is_empty()),
+                safe,
+                "{name}: dt {dt} bound {bound}: {samples:?}"
+            );
+        }
+    }
+}

@@ -258,6 +258,11 @@ fn printability_manufacturing_profile_matches_process_and_custom_wall_limit_fail
     };
     let process = run(&["--process", "fdm"]);
     let profile = run(&["--profile", "fdm_generic"]);
+    // AC-R90.1: --profile output starts with `PROFILE <id> <version>`.
+    assert_eq!(
+        String::from_utf8_lossy(&profile.stdout).lines().next(),
+        Some("PROFILE fdm_generic 1.0.0")
+    );
     let process_text = String::from_utf8_lossy(&process.stdout)
         .lines()
         .filter(|line| !line.starts_with("PROFILE "))
