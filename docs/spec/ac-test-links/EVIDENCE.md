@@ -10,7 +10,7 @@ Selector format: `<repo path to .rs file>::<test fn name>`.
   AC-R16.5, AC-R20.3 and AC-R89.1 were reworded on 2026-12-12 to match the code (owner delegated the decision) and are
   linked below.
 - Some linked tests skip without OpenSCAD, Gmsh, CalculiX or OCCT unless `SCAD_TEST_REQUIRE_TOOLS=1`.
-- Three linked tests need a cargo feature and are not collected in the default build: `occt` (AC-R86.3, AC-R33.4), `manifold-rust` (AC-R63.1).
+- Three linked tests need a cargo feature and are not collected in the default build: `occt` (AC-R86.3, AC-R33.4), `manifold-rust` (AC-R63.1). Both run in the ci-full `occt` job (scheduled/dispatched runs).
 - Checked 2026-12-12 on main 0060a92: the other 286 linked tests ran and passed (`cargo test --workspace --release`, 1201 passed, 0 failed).
 
 Format of each line: AC | selectors | what the test asserts | full/partial.
