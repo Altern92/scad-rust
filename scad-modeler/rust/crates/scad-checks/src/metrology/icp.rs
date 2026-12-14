@@ -990,4 +990,199 @@ mod tests {
         };
         assert!(register(&cloud(box_surface()), &empty, &IcpOptions::default()).is_err());
     }
+
+    fn six_face_points() -> Vec<Point> {
+        // One point inside each face of `box_mesh`: an exact, fully constrained fit.
+        vec![
+            [50., 10., 5.],
+            [-50., -20., 7.],
+            [15., 40., -9.],
+            [-25., -40., 12.],
+            [20., -15., 30.],
+            [-10., 25., -30.],
+        ]
+    }
+
+    #[test]
+    fn h4_each_invalid_max_match_is_rejected() {
+        // Zero would otherwise still register these six exact surface points.
+        for max_match_mm in [0., -1., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let error = register(
+                &cloud(six_face_points()),
+                &box_mesh(),
+                &IcpOptions {
+                    max_match_mm,
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+            assert!(
+                error.contains("max_match_mm must be positive and finite"),
+                "{max_match_mm}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn h4_six_exact_points_register_in_one_iteration() {
+        let result = register(
+            &cloud(six_face_points()),
+            &box_mesh(),
+            &IcpOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(result.iterations, 1);
+        assert_eq!(result.matched_points, 6);
+        assert!(result.rms_mm < 1e-12, "{}", result.rms_mm);
+        assert_eq!(result.transform, Transform::IDENTITY);
+    }
+
+    #[test]
+    fn h4_fewer_than_six_matches_is_an_error_naming_the_count() {
+        let mut points = six_face_points()[..3].to_vec();
+        points.extend((0..7).map(|i| [500. + f64::from(i), 0., 0.]));
+        let error = register(&cloud(points), &box_mesh(), &IcpOptions::default()).unwrap_err();
+        assert!(
+            error.contains("only 3 scan points lie within max_match_mm 2"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn h4_pure_translation_takes_a_second_iteration_to_confirm() {
+        // One point-to-plane step removes a pure 1 mm shift of the symmetric grid exactly;
+        // a step that moved 1 mm is not itself the converged step.
+        let shifted = box_surface()
+            .into_iter()
+            .map(|p| sub(p, [1., 0., 0.]))
+            .collect();
+        let result = register(&cloud(shifted), &box_mesh(), &IcpOptions::default()).unwrap();
+        assert_eq!(result.iterations, 2);
+        assert!(norm(sub(result.transform.translation_mm, [1., 0., 0.])) < 1e-12);
+        assert!(result.rms_mm < 1e-12);
+    }
+
+    #[test]
+    fn h4_multi_start_keeps_the_start_with_the_lowest_rms() {
+        // The box has four equivalent poses, so starts 8-11 and 16-19 converge to two pose
+        // groups whose rms differ by ~1e-7. Seed 11: the first successful start (8) is in the
+        // worse group; seed 14: the last successful start (19) is.
+        let mesh = box_mesh();
+        let truth = about(&mesh, [0.1, 0.2, 1.], 95., [2., -1., 0.5]);
+        for (seed, worse) in [(11, 8), (14, 19)] {
+            let points = moved(&mesh, truth, 4000, 0.02, seed);
+            let options = IcpOptions {
+                max_match_mm: 10.,
+                multi_start: true,
+                ..Default::default()
+            };
+            let best = register(&cloud(points.clone()), &mesh, &options).unwrap();
+            let starts = axis_starts(&points, &mesh);
+            let rms = |k: usize| {
+                register(
+                    &cloud(points.clone()),
+                    &mesh,
+                    &IcpOptions {
+                        initial: Some(starts[k]),
+                        multi_start: false,
+                        ..options.clone()
+                    },
+                )
+                .unwrap()
+                .rms_mm
+            };
+            let (a, b) = (rms(8), rms(19));
+            assert!(
+                best.rms_mm <= a.min(b) + 1e-12,
+                "seed {seed}: {} vs {a} {b}",
+                best.rms_mm
+            );
+            let worse_rms = if worse == 8 { a } else { b };
+            assert!(
+                worse_rms > best.rms_mm + 1e-9,
+                "seed {seed}: start {worse} is not worse"
+            );
+        }
+    }
+
+    #[test]
+    fn h4_long_rod_roll_is_solved_when_conditioned_below_the_limit() {
+        // An 800 x 8 x 6 rod: roll is weakly conditioned (about 7e3 < 1e4) but observable, so a
+        // 1 degree roll must be removed; the facet-solve skip threshold must not depend on N.
+        let mut rod = box_mesh();
+        for v in &mut rod.vertices {
+            *v = [v[0] * 8., v[1] / 10., v[2] / 10.];
+        }
+        let truth = about(&rod, [1., 0.02, 0.01], 1., [0.3, 0.1, -0.1]);
+        let result = register(
+            &cloud(moved(&rod, truth, 60_000, 0.002, 5)),
+            &rod,
+            &IcpOptions {
+                overlap_fraction: 1.,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            result.weak_direction.is_none(),
+            "{}",
+            result.condition_number
+        );
+        let (deg, mm) = pose_error(result.transform, truth, centroid(&rod.vertices));
+        assert!(deg < 0.01 && mm < 0.005, "{deg} deg, {mm} mm");
+    }
+
+    #[test]
+    fn h4_noisy_box_iteration_count_is_pinned() {
+        // `iterations` is reported in the scan record; the stop rule (motion in mm, rotation
+        // times the RMS radius) fixes it at 21 for this seeded scan.
+        let mesh = box_mesh();
+        let truth = about(&mesh, [1., 2., 3.], 5., [1.2, -0.8, 1.4]);
+        let result = register(
+            &cloud(moved(&mesh, truth, 4000, 0.02, 7)),
+            &mesh,
+            &IcpOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(result.iterations, 21);
+    }
+
+    #[test]
+    fn h4_weak_direction_of_an_offset_cylinder_is_a_unit_twist_about_its_axis() {
+        // Rotation about the z axis through (100, 0, 0): twist (0, 0, 1, 0, -100, 0) up to sign.
+        let mesh = translated(closed_cylinder_mesh(128, 10., 20.), [100., 0., 0.]);
+        let truth = about(&mesh, [1., 2., 3.], 5., [1.2, -0.8, 1.4]);
+        let result = register(
+            &cloud(moved(&mesh, truth, 4000, 0.02, 7)),
+            &mesh,
+            &IcpOptions {
+                max_match_mm: 5.,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let w = result.weak_direction.unwrap();
+        let length = w.iter().map(|x| x * x).sum::<f64>().sqrt();
+        assert!((length - 1.).abs() < 1e-12, "{w:?}");
+        let expected = [0., 0., 1., 0., -100., 0.].map(|x| x / 10001_f64.sqrt());
+        let along = (0..6).map(|i| w[i] * expected[i]).sum::<f64>().abs();
+        assert!(along > 0.99999, "{w:?}");
+    }
+
+    #[test]
+    fn h4_part_far_from_origin_stops_when_rms_stops_changing() {
+        // At 1e8 mm from the origin, rounding keeps every step above 1e-9 mm, so only the
+        // rms-change rule ends the solve; without it the registration exceeds 100 iterations.
+        let mesh = translated(box_mesh(), [1e8, -0.6e8, 0.4e8]);
+        let truth = about(&mesh, [1., 2., 3.], 5., [1.2, -0.8, 1.4]);
+        let result = register(
+            &cloud(moved(&mesh, truth, 4000, 0.02, 7)),
+            &mesh,
+            &IcpOptions::default(),
+        )
+        .unwrap();
+        let (deg, mm) = pose_error(result.transform, truth, centroid(&mesh.vertices));
+        assert!(deg < 0.01 && mm < 0.005, "{deg} deg, {mm} mm");
+        assert!(result.iterations < 100);
+    }
 }

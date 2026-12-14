@@ -38,6 +38,7 @@ are those of that tree; later commits move the lines.
 | metrology/conformance.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 144 / 37 / 1 / 0 | 0 (6 also by a test added after a412d45) | 32 | 5 | 0 |
 | metrology/deviation.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 71 / 34 / 1 / 0 | 0 | 23 | 11 | 0 |
 | metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 9 | 12 | 0 |
+| metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e) | 45 / 25 / 4 / 0 | 0 | 16 | 5 | 4 |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
 (mutant outputs and kill logs) was wiped by a restart before the last results were read. What is
@@ -510,6 +511,43 @@ real enclosing slab), so it never turns a FAIL into a PASS, but it can FAIL a co
 | 155:19 `>`→`>=` | equivalent: at o1 = o2 the swap is a no-op and such a candidate is rejected either way in a non-planar cloud |
 | 155:19 `>`→`==` | killed after the bug fix by `h4_thin_tetrahedron_zone_does_not_depend_on_point_order` (proven: the flipped half of the edge pairs is no longer handled) |
 | 156:28 delete `-` | killed after the bug fix by `h4_thin_tetrahedron_zone_does_not_depend_on_point_order` (proven: offsets negated without flipping `n` reject the true zone) |
+
+## metrology: icp (campaign 2026-12-13, triaged 2026-12-14)
+
+Run: Mac mini, commit a412d45, cargo-mutants 27.1.0, `H4_OUT=<dir> bench/h4_mutants.sh metrology/icp 'register|diagnose|iterate'`.
+icp.rs is unchanged between a412d45 and main be7ba8e, so every line:column below is current. Every one of the 25 missed
+mutants was re-applied singly from its cargo-mutants diff to the branch (new tests included) and run against all lib
+tests of the module (`metrology::icp::`, debug profile); each "killed" below is such a run, not an argument.
+
+New tests (all prefixed `h4_`): `each_invalid_max_match_is_rejected`, `six_exact_points_register_in_one_iteration`,
+`fewer_than_six_matches_is_an_error_naming_the_count`, `pure_translation_takes_a_second_iteration_to_confirm`,
+`multi_start_keeps_the_start_with_the_lowest_rms`, `long_rod_roll_is_solved_when_conditioned_below_the_limit`,
+`noisy_box_iteration_count_is_pinned`, `weak_direction_of_an_offset_cylinder_is_a_unit_twist_about_its_axis`,
+`part_far_from_origin_stops_when_rms_stops_changing`. `iterations` is pinned because the scan record reports it
+(`scad-check/src/cmd/scan.rs`, `resolve.iterations`).
+
+| Mutant (line:col) | Status |
+|---|---|
+| 106:42 `\|\|`→`&&` (max_match check) | killed by new test (invalid max_match): 0, NaN and ±inf got past the check (inf/NaN then failed later with another message, 0 is a usable limit) |
+| 135:22 guard → true | killed by new test (multi-start, seed 14): the last successful start (19) is in the worse of the two converged pose groups |
+| 135:60 `<`→`==`, `>` | killed by new test (multi-start, seed 11): the first successful start (8) is in the worse pose group |
+| 135:60 `<`→`<=` | equivalent: only an exact rms tie changes the kept start |
+| 156:24 `<`→`==` | killed by new tests: fewer than 6 matches no longer gives "only N scan points lie within"; exactly 6 exact matches are rejected |
+| 156:24 `<`→`<=` | killed by new test (six exact points): exactly 6 matches are rejected |
+| 172:21 `*`→`+` (facet skip threshold) | killed by new test (long rod): the threshold grows with the point count, so the observable roll (condition ~7e3) of an 800 mm rod with 60k points is skipped and a 1° roll is left |
+| 172:57 `<`→`<=` | boundary: s² · 1e4 exactly equal to s_max² |
+| 172:65 `*`→`+`, `/` | open (no observable difference found): they only un-skip facet directions with condition > 1e4. Tried: six exact points, 1 mm shift, 0.5° rotation, noisy box, rods 400/800/1200 mm, capped cylinder at (100, 0, 0), multi-start, box 1e7 to 1e8 mm from the origin; every result matched main to rounding |
+| 193:41 `+`→`*` (motion) | killed by new tests: a pure shift stops after 1 iteration (rotation step ≈ 0 makes the product 0); noisy box iteration count changes |
+| 193:33 `*`→`+` | killed by new tests: the motion can no longer go below 1e-9, so the exact six-point and shift cases take an extra iteration |
+| 193:33 `*`→`/` | killed by new test (pinned iteration count): rotation steps are measured in rad / radius instead of mm, the noisy box stops at 20 instead of 21 iterations |
+| 194:29 `\|\|`→`&&` | killed by new tests: both stop rules must hold, so exact cases take an extra iteration and the part 1e8 mm from the origin exceeds 100 iterations |
+| 194:22 `<`→`==` | killed by new tests: the motion stop never fires, exact cases take an extra iteration |
+| 194:22 `<`→`<=` | boundary: motion exactly 1e-9 mm |
+| 194:55 `<`→`==`; 194:42 `-`→`+`, `/` (rms-change stop) | killed by new test (far part): at 1e8 mm rounding keeps every step above 1e-9 mm; main stops on the rms change after 32 iterations, the mutants fail with "ICP exceeded 100 iterations" |
+| 194:55 `<`→`<=` | boundary: rms change exactly 1e-11 |
+| 214:44 `>`→`>=` | boundary: condition number exactly 1e4 |
+| 216:63 `/`→`%`, `*` (undo size scaling) | open: when the weakest twist is a pure rotation or a pure translation about the centroid, the moved twist is linear in `w` and the final normalisation cancels the scale (the offset-cylinder test passes under both); only a mixed screw weak direction would show it, and no deterministic case was built |
+| 220:25 `/`→`*` (normalise) | killed by new test `h4_weak_direction_of_an_offset_cylinder_is_a_unit_twist_about_its_axis` (unit-length check) |
 
 ## Reproduction (AC-R6.2, AC-R10.2), 2026-12-14
 
