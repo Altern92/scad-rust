@@ -790,6 +790,56 @@ mod tests {
         mesh
     }
 
+    fn transformed_tube(
+        radius: f64,
+        height: f64,
+        inward: bool,
+        axis: Point,
+        center: Point,
+    ) -> Mesh {
+        let axis = unit(axis).expect("nonzero test axis");
+        let reference = if axis[0].abs() < 0.8 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let u = unit(cross(axis, reference)).expect("orthogonal test basis");
+        let v = cross(axis, u);
+        let mut mesh = tube(radius, height, inward);
+        for point in &mut mesh.vertices {
+            let angle = point[1].atan2(point[0]);
+            let axial = point[2];
+            let radial = radius;
+            *point = add(
+                center,
+                add(
+                    add(mul(u, radial * angle.cos()), mul(v, radial * angle.sin())),
+                    mul(axis, axial),
+                ),
+            );
+        }
+        mesh
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn tube_arc(radius: f64, height: f64, span_deg: f64, segments: usize) -> Mesh {
+        let mut mesh = Mesh::default();
+        for z in [0.0, height] {
+            for i in 0..=segments {
+                let angle = (-span_deg / 2.0 + span_deg * i as f64 / segments as f64).to_radians();
+                mesh.vertices
+                    .push([radius * angle.cos(), radius * angle.sin(), z]);
+            }
+        }
+        let count = u32::try_from(segments + 1).expect("small fixed test mesh");
+        for i in 0..count - 1 {
+            let j = i + 1;
+            mesh.faces
+                .extend([[i, count + i, j], [j, count + i, count + j]]);
+        }
+        mesh
+    }
+
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn stepped_hole_mesh(small_d: f64, large_d: f64, large_depth: f64, height: f64) -> Mesh {
         stepped_hole_mesh_from(small_d, large_d, large_depth, height, 0.0)
@@ -1294,6 +1344,129 @@ mod tests {
         );
         assert!((pocket.depth_mm - 3.0).abs() <= 0.05, "{pocket:?}");
         assert_eq!(pocket.open_sides, Some(0));
+    }
+
+    #[test]
+    fn h4_vector_and_triangle_primitives_preserve_scale() {
+        assert_eq!(unit([0.0, 0.0, 0.0]), None);
+        assert_eq!(unit([1e-10, 0.0, 0.0]), None);
+        assert_eq!(unit([3.0, 0.0, 0.0]), Some([1.0, 0.0, 0.0]));
+        assert!(
+            (triangle_area([[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 3.0, 0.0]]) - 6.0).abs()
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn h4_circle_fit_recovers_offset_five_and_six_point_rings() {
+        let ring = |angles: &[f64]| {
+            angles
+                .iter()
+                .map(|angle| [4.0 + 2.75 * angle.cos(), -3.0 + 2.75 * angle.sin(), 1.5])
+                .collect::<Vec<_>>()
+        };
+        let five = [0.0, 0.7, 1.5, 2.8, 4.1];
+        assert!(circle_fit(&ring(&five), [0.0, 0.0, 1.0]).is_none());
+        let six = [0.0, 0.3, 1.0, 1.9, 3.8, 5.4];
+        let (center, radius, residual, _, _) =
+            circle_fit(&ring(&six), [0.0, 0.0, 1.0]).expect("six point circle");
+        assert!((center[0] - 4.0).abs() < 1e-10, "{center:?}");
+        assert!((center[1] + 3.0).abs() < 1e-10, "{center:?}");
+        assert!((center[2] - 1.5).abs() < 1e-10, "{center:?}");
+        assert!((radius - 2.75).abs() < 1e-10, "{radius}");
+        assert!(residual < 1e-10, "{residual}");
+    }
+
+    #[test]
+    fn h4_cylindrical_candidate_reports_measured_geometry_and_classification() {
+        let mut mesh = tube(2.5, 7.0, true);
+        for point in &mut mesh.vertices {
+            point[0] += 4.0;
+            point[1] -= 3.0;
+            point[2] += 2.0;
+        }
+        let candidates = discover(&mesh);
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        let hole = &candidates[0];
+        assert_eq!(hole.kind, "hole");
+        assert!(hole.through);
+        assert!((hole.axis_point[0] - 4.0).abs() < 1e-8, "{hole:?}");
+        assert!((hole.axis_point[1] + 3.0).abs() < 1e-8, "{hole:?}");
+        assert!((hole.diameter_mm - 5.0).abs() < 0.05, "{hole:?}");
+        assert!((hole.depth_mm - 7.0).abs() < 1e-8, "{hole:?}");
+        assert!(hole.angular_coverage_deg > 350.0, "{hole:?}");
+        assert!(hole.confidence > 0.9, "{hole:?}");
+    }
+
+    #[test]
+    fn h4_tilted_cylinder_reports_axis_point_direction_and_confidence() {
+        let axis = unit([-1.0, 2.0, 3.0]).unwrap();
+        let center = [4.0, -3.0, 2.0];
+        let height = 8.0;
+        let mesh = transformed_tube(2.5, height, true, axis, center);
+        let candidates = discover(&mesh);
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        let candidate = &candidates[0];
+        assert_eq!(candidate.kind, "hole");
+        assert!(
+            dot(candidate.axis_direction, mul(axis, -1.0)) > 0.999_999,
+            "{candidate:?}"
+        );
+        let expected_point = add(center, mul(axis, height * 0.5));
+        for k in 0..3 {
+            assert!(
+                (candidate.axis_point[k] - expected_point[k]).abs() < 1e-7,
+                "{candidate:?}"
+            );
+        }
+        assert!((candidate.depth_mm - height).abs() < 1e-7, "{candidate:?}");
+        assert!(
+            (candidate.angular_coverage_deg - 352.5).abs() < 1e-7,
+            "{candidate:?}"
+        );
+        assert!(candidate.fit_residual_mm < 1e-8, "{candidate:?}");
+        assert!(
+            (candidate.confidence - 352.5 / 360.0).abs() < 1e-7,
+            "{candidate:?}"
+        );
+    }
+
+    #[test]
+    fn h4_sub_ninety_degree_cylinder_arc_is_not_a_candidate() {
+        let mesh = tube_arc(2.0, 5.0, 75.0, 8);
+        assert!(
+            discover(&mesh).is_empty(),
+            "partial arc: {:?}",
+            discover(&mesh)
+        );
+    }
+
+    #[test]
+    fn h4_stepped_and_pocket_candidates_report_sizes_confidence_and_wall_count() {
+        let stepped = discover(&stepped_hole_mesh_from(4.0, 9.0, 2.5, 10.0, 2.5));
+        let step = stepped
+            .iter()
+            .find(|candidate| candidate.kind == "bearing_seat_candidate")
+            .expect("stepped bore");
+        assert!((step.size_x_mm.unwrap() - 9.0).abs() < 0.05, "{step:?}");
+        assert!((step.size_y_mm.unwrap() - 4.0).abs() < 0.05, "{step:?}");
+        assert!((step.depth_mm - 2.5).abs() < 0.05, "{step:?}");
+        assert!(step.confidence <= 0.6, "{step:?}");
+
+        let candidates = discover(&pocket_plate());
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        let pocket = &candidates[0];
+        assert_eq!(pocket.open_sides, Some(0));
+        assert!(
+            (pocket.size_x_mm.unwrap() - 20.0).abs() < 0.05,
+            "{pocket:?}"
+        );
+        assert!(
+            (pocket.size_y_mm.unwrap() - 10.0).abs() < 0.05,
+            "{pocket:?}"
+        );
+        assert!((pocket.depth_mm - 3.0).abs() < 0.05, "{pocket:?}");
+        assert!((pocket.confidence - 0.6).abs() < 1e-12, "{pocket:?}");
     }
 
     #[test]
