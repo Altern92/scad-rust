@@ -186,10 +186,12 @@ fn text(value: &Value) -> String {
 /// Render the source part without its assembly placement. `build/positioned` meshes are in
 /// world coordinates, while feature ids and declarations are part local.
 fn local_feature_mesh(part: &Part) -> Option<Mesh> {
+    // Unique per call: parallel imports of same-named parts in one process must not share a file.
     let output = std::env::temp_dir().join(format!(
-        "scad-feature-{}-{}.stl",
+        "scad-feature-{}-{}-{}.stl",
         std::process::id(),
-        part.id.0
+        part.id.0,
+        scad_core::unique_suffix()
     ));
     let result = std::process::Command::new(crate::process::openscad())
         .args(["-o", output.to_str()?, part.scad.to_str()?])
@@ -198,9 +200,10 @@ fn local_feature_mesh(part: &Part) -> Option<Mesh> {
     let mesh = result
         .status
         .success()
-        .then(|| scad_mesh::load(&output).ok())??;
+        .then(|| scad_mesh::load(&output).ok())
+        .flatten();
     let _ = fs::remove_file(output);
-    Some(mesh)
+    mesh
 }
 
 /// The whole model: [`instances`] plus joints, bodies, scenarios and the `dangling` names in
