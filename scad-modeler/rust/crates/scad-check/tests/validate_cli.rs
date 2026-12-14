@@ -803,6 +803,7 @@ fn validate_reuses_render_and_per_checker_verdict_caches() {
 }
 
 /// ASCII STL of an axis-aligned cube with edge `size`, outward winding.
+#[cfg(unix)]
 fn cube_stl(size: f64) -> String {
     let v = |i: usize| {
         let bits = [

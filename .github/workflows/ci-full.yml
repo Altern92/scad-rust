@@ -156,7 +156,7 @@ jobs:
         env:
           SCAD_X4_DIR: ${{ runner.temp }}/nist-x4
           SCAD_TEST_REQUIRE_TOOLS: "1"
-        run: cargo nextest run --manifest-path scad-modeler/rust/Cargo.toml -p scad-check --test x4_ct_end_to_end
+        run: cargo test --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check --test x4_ct_end_to_end
 
   macos:
     if: github.event_name != 'push'
