@@ -98,14 +98,12 @@ fn no_gpu_crates_and_no_unaccounted_f32(lock: &str, sources: &[(&str, &str)]) ->
         return false;
     }
 
-    // Known remaining cases: STL f32 values are widened to f64 on input; assembly_sequence's
-    // f32 is confined to test fixture writers; printability's voxel-width decision still uses f32.
-    // That last computational exception keeps this contract partial until it is converted to f64.
+    // STL f32 values are widened to f64 on input; assembly_sequence's f32 is confined to test
+    // fixture writers. Manifold booleans in scad-mesh (outside these crates) stay f32.
     const F32_ALLOWLIST: &[&str] = &[
         "assembly_sequence.rs",
         "check_joint_graph.rs",
         "metrology/scan.rs",
-        "printability.rs",
         "stl_extent.rs",
     ];
     sources.iter().all(|(path, source)| {

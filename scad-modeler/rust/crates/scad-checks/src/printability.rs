@@ -857,16 +857,16 @@ fn restricted_drain(mesh: &Mesh, diameter: f64, shared_query: Option<&QueryMesh>
         };
         // Decisions only compare clearance up to rho + 2h, so the field is capped there.
         let limit = radius + 2.0 * h;
-        let distance = |i: usize| -> f32 {
+        let distance = |i: usize| -> f64 {
             let p = point(i);
             match query.closest_point(&QueryPose::IDENTITY, p, false, Some(limit)) {
-                Ok(Some(hit)) => norm(sub(hit.point, p)).min(limit) as f32,
+                Ok(Some(hit)) => norm(sub(hit.point, p)).min(limit),
                 // A bounded query finds no surface within the limit: ample clearance.
-                Ok(None) => limit as f32,
-                Err(_) => f32::NAN,
+                Ok(None) => limit,
+                Err(_) => f64::NAN,
             }
         };
-        let parallel_map = |items: Vec<usize>, f: &(dyn Fn(usize) -> f32 + Sync)| -> Vec<f32> {
+        let parallel_map = |items: Vec<usize>, f: &(dyn Fn(usize) -> f64 + Sync)| -> Vec<f64> {
             if items.len() < 2_000 {
                 items.into_iter().map(f).collect()
             } else {
@@ -880,7 +880,7 @@ fn restricted_drain(mesh: &Mesh, diameter: f64, shared_query: Option<&QueryMesh>
         // Inside/outside (1 = outside, 2 = inside): a voxel shares the side of a neighbour
         // whose surface-free ball reaches it, so the costly winding query runs only next to
         // the surface. Border voxels lie in the padding, outside.
-        let reach = (3.0_f64.sqrt() * pitch) as f32;
+        let reach = 3.0_f64.sqrt() * pitch;
         let mut side = vec![0u8; count];
         let mut queue: Vec<usize> = Vec::new();
         let spread = |side: &mut Vec<u8>, queue: &mut Vec<usize>| {
@@ -930,12 +930,12 @@ fn restricted_drain(mesh: &Mesh, diameter: f64, shared_query: Option<&QueryMesh>
                 spread(&mut side, &mut queue);
             }
         }
-        let dist: Vec<f32> = (0..count)
+        let dist: Vec<f64> = (0..count)
             .map(|i| if side[i] == 2 { -1.0 } else { raw[i] })
             .collect();
         // Widest path from the border: width[i] = best bottleneck clearance of any route out.
-        // Non-negative f32 bit patterns order like their values.
-        let mut width = vec![f32::NEG_INFINITY; count];
+        // Non-negative f64 bit patterns order like their values.
+        let mut width = vec![f64::NEG_INFINITY; count];
         let mut heap = std::collections::BinaryHeap::new();
         for (i, &d) in dist.iter().enumerate() {
             let (x, y, z) = coords(i);
@@ -951,7 +951,7 @@ fn restricted_drain(mesh: &Mesh, diameter: f64, shared_query: Option<&QueryMesh>
             }
         }
         while let Some((bits, i)) = heap.pop() {
-            let w = f32::from_bits(bits);
+            let w = f64::from_bits(bits);
             if w < width[i] {
                 continue;
             }
@@ -963,16 +963,15 @@ fn restricted_drain(mesh: &Mesh, diameter: f64, shared_query: Option<&QueryMesh>
                 }
             });
         }
-        let h32 = h as f32;
-        let cap = |i: usize| (dist[i] - 2.0 * h32).min(max_rho as f32);
+        let cap = |i: usize| (dist[i] - 2.0 * h).min(max_rho);
         let trapped: Vec<bool> = (0..count)
-            .map(|i| cap(i) > 0.0 && width[i] + h32 < cap(i))
+            .map(|i| cap(i) > 0.0 && width[i] + h < cap(i))
             .collect();
-        let mut undecided: Option<(f32, usize)> = None;
+        let mut undecided: Option<(f64, usize)> = None;
         for i in 0..count {
             if cap(i) > 0.0
                 && !trapped[i]
-                && width[i] - h32 < cap(i)
+                && width[i] - h < cap(i)
                 && undecided.is_none_or(|(d, _)| dist[i] > d)
             {
                 undecided = Some((dist[i], i));
