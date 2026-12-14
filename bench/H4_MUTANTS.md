@@ -39,7 +39,7 @@ are those of that tree; later commits move the lines.
 | metrology/deviation.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 71 / 34 / 1 / 0 | 0 | 23 | 11 | 0 |
 | metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 9 | 12 | 0 |
 | metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e) | 45 / 25 / 4 / 0 | 0 | 16 | 5 | 4 |
-| feature_discovery.rs, campaign part 2 (50535cad; current tree) | 287 / 173 / 2 / 2 across s0+s1 | 0 | 1 proven | 0 | 172 open |
+| feature_discovery.rs, campaign part 2 (50535cad; current tree) | 287 / 173 / 2 / 2 across s0+s1 | 0 | 0 | 0 | 173 open |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
 (mutant outputs and kill logs) was wiped by a restart before the last results were read. What is
@@ -577,7 +577,7 @@ small wall start at the shoulder, matching OpenSCAD mesh topology. No production
 
 | Survivor line(s) in campaign tree | Observable output affected | Status |
 |---|---|---|
-| 505:57 `>`→`==` (pocket axis normal) | Whether planar floor groups are accepted, so pocket candidate presence and measured dimensions | killed proven: `h4_pocket_inventory_keeps_floor_dimensions_and_depth` failed under this single mutant in `cargo test --release -p scad-mesh` |
+| 505:57 `>`→`==` (pocket axis normal) | Whether planar floor groups are accepted | not a survivor: already in the campaign `caught.txt`; `h4_pocket_inventory_keeps_floor_dimensions_and_depth` also fails under it. The 505:57 survivor is `>`→`>=`, still missed |
 | 133:22 `/`→`%` in circle-fit center; 362:66 `<`→`==` in duplicate diameter check | Fitted circle center; duplicate suppression and thus candidate count | open (no observable difference found): applied each diff separately and ran `h4_hole_discovery_returns_the_complete_candidate_inventory`; each passed. Its symmetric mesh does not exercise a shifted fitted center or two near-equal candidates |
 | 49:9; 53:5; 58:9 | Vector normalization and triangle area feed face normals and pocket area | open (not individually run): affects feature eligibility; no mutant attempt recorded |
 | 88:21; 91:33; 116:32 | Circle-fit minimum point count and singular-pivot cutoffs | open (not individually run): can change whether a cylindrical region yields a candidate; no mutant attempt recorded |
@@ -595,3 +595,7 @@ The three H4 tests pass on the unmutated release build. Mutant attempts were lim
 only line 505:57 was killed. No equivalence or stricter claim is made for the remaining survivors. The two
 campaign timeouts and two unviable mutants were not survivors and were not retried. No possible bug was confirmed.
 
+Re-run, 2026-12-14: `cargo mutants --in-place --profile release -f crates/scad-mesh/src/feature_discovery.rs --iterate`
+(cargo-mutants 27.1.0, shards 0/2 and 1/2) on main `ed8a450` (with the three H4 tests above), starting from the
+campaign `mutants.out` directories, on the MacBook Pro. All 173 campaign survivors were re-tested and all 173 were
+still missed: the three H4 tests kill none of them. Every row above therefore stays open.
