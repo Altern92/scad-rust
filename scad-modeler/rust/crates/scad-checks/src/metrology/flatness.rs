@@ -455,13 +455,12 @@ mod tests {
             .iter()
             .map(|(_, p)| min_zone_flatness(p).unwrap())
             .collect::<Vec<_>>();
-        // Some orders find the edge-edge zone of width 1 (the others hit the order bug that
-        // h4_thin_tetrahedron_zone_does_not_depend_on_point_order shows).
+        // Every order finds the edge-edge zone of width 1.
         let edge_edge = reference
             .iter()
             .filter(|f| f.case == FlatnessCase::EdgeEdge && (f.width - 1.).abs() < 1e-12)
             .count();
-        assert!(edge_edge > 0, "{reference:?}");
+        assert_eq!(edge_edge, 48, "{reference:?}");
         for scale in [1e-7, 0.5, 1., 1e6] {
             for offset in [0., 100.] {
                 for ((name, points), want) in
@@ -493,6 +492,26 @@ mod tests {
             let f = min_zone_flatness(&points).unwrap();
             assert_eq!(f.case, FlatnessCase::EdgeEdge, "{name}: {f:?}");
             assert!((f.width - 1.).abs() < 1e-12, "{name}: {f:?}");
+        }
+    }
+    #[test]
+    fn h4_rotated_thin_tetrahedron_keeps_its_edge_edge_zone_at_large_scale() {
+        // Rotated off the axes the contact checks see rounding error; the tolerance must grow
+        // with the extent or the true edge-edge zone (width 1) is lost to the face-vertex 1.96.
+        let (a, b) = (0.3_f64, 0.7_f64);
+        let rotate = |[x, y, z]: Point| {
+            let (x1, y1) = (x * a.cos() - y * a.sin(), x * a.sin() + y * a.cos());
+            [x1, y1 * b.cos() - z * b.sin(), y1 * b.sin() + z * b.cos()]
+        };
+        for scale in [1e-6, 1., 1e3, 1e6] {
+            let points: Vec<Point> = h4_thin_tetrahedra(1., 0.)[0]
+                .1
+                .iter()
+                .map(|&p| rotate(p).map(|c| c * scale))
+                .collect();
+            let f = min_zone_flatness(&points).unwrap();
+            assert_eq!(f.case, FlatnessCase::EdgeEdge, "scale {scale}: {f:?}");
+            assert!((f.width / scale - 1.).abs() < 1e-9, "scale {scale}: {f:?}");
         }
     }
 }

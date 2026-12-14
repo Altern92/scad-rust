@@ -37,7 +37,7 @@ are those of that tree; later commits move the lines.
 | metrology/fit.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 63 / 10 / 1 / 0 | 0 | 9 | 1 | 0 |
 | metrology/conformance.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 144 / 37 / 1 / 0 | 0 (6 also by a test added after a412d45) | 32 | 5 | 0 |
 | metrology/deviation.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 71 / 34 / 1 / 0 | 0 | 23 | 11 | 0 |
-| metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 10 | 11 | 0 |
+| metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 9 | 12 | 0 |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
 (mutant outputs and kill logs) was wiped by a restart before the last results were read. What is
@@ -498,7 +498,8 @@ real enclosing slab), so it never turns a FAIL into a PASS, but it can FAIL a co
 | Mutant (line:col) | Status |
 |---|---|
 | 42:19 guard → true | killed by new test (collinear): four collinear points took the isotropic fallback and returned a PLANAR width 0 instead of an error |
-| 105:34 `*`→`+`, `/` (between tolerance) | killed by new test (scale/shift): `/` makes the tolerance absolute and loses the edge-edge zone at scale 1e6; `+` (tolerance ≈ extent) is caught by the same test |
+| 105:34 `*`→`/` (between tolerance) | killed by new test `h4_rotated_thin_tetrahedron_keeps_its_edge_edge_zone_at_large_scale` (proven in release on main after the order-bug fix: the absolute tolerance loses the edge-edge zone at scale 1e3 and 1e6). The scale/shift test killed it only on the pre-fix code |
+| 105:34 `*`→`+` (between tolerance) | equivalent: a tolerance of about the extent only admits more candidates, and every candidate width is the hull's support width in its direction, a real enclosing zone ≥ the minimum (survives both repro2 runs) |
 | 149:38 `*`→`/`, 149:49 `*`→`+`, `/` (parallel-edge skip) | killed by new test (scale/shift): at scale 1e-7 or 0.5 every edge pair was skipped |
 | 166:35 `-`→`/`, 168:31 `-`→`+` | killed by new test (scale/shift): at offset 100 the lower contact check fails |
 | 144:20 `+`→`-` | killed in the debug test profile only (`i - 1` overflows at i = 0 and every flatness test panics). In the campaign's release profile it wraps, so pairs (0, k ≥ 2) are skipped: fewer candidates, width can only grow (stricter) |
@@ -509,3 +510,16 @@ real enclosing slab), so it never turns a FAIL into a PASS, but it can FAIL a co
 | 155:19 `>`→`>=` | equivalent: at o1 = o2 the swap is a no-op and such a candidate is rejected either way in a non-planar cloud |
 | 155:19 `>`→`==` | killed after the bug fix by `h4_thin_tetrahedron_zone_does_not_depend_on_point_order` (proven: the flipped half of the edge pairs is no longer handled) |
 | 156:28 delete `-` | killed after the bug fix by `h4_thin_tetrahedron_zone_does_not_depend_on_point_order` (proven: offsets negated without flipping `n` reject the true zone) |
+
+## Reproduction (AC-R6.2, AC-R10.2), 2026-12-14
+
+`bench/h4_mutants.sh metrology/flatness 'min_zone_flatness'` was run twice at the same time on the same commit
+be7ba8e (two worktrees, CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3, cargo-mutants 27.1.0, release profile; outputs
+`data/mutant-campaign/repro2-a` and `repro2-b` on the Mac mini). The sorted caught (46), missed (12), timeout (0) and
+unviable (1) lists are identical: `diff` is empty for all four.
+
+An earlier re-run on a412d45 differed from the original campaign by two mutants (105:34 `/`, 169:17 `&&`→`||`) that
+were "caught" only by `model::tests` failures. Those tests were flaky in parallel because `local_feature_mesh` wrote
+`scad-feature-<pid>-<part>.stl` for every call (main: 2/8 parallel runs failed); fixed in #285 (0/15). No kill in the
+original 2026-12-13 campaign came only from `model::tests` (all 8 checkers' logs checked).
+
