@@ -1208,6 +1208,95 @@ mod tests {
     }
 
     #[test]
+    fn h4_hole_discovery_returns_the_complete_candidate_inventory() {
+        let mesh = box_with_holes([20.0, 20.0, 10.0], &[(5.0, None), (3.0, Some(4.0))], 32);
+        let candidates = discover(&mesh);
+        assert_eq!(candidates.len(), 2, "{candidates:?}");
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|candidate| (
+                    candidate.kind,
+                    candidate.through,
+                    candidate.size_x_mm,
+                    candidate.size_y_mm,
+                    candidate.open_sides,
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("hole", false, None, None, None),
+                ("hole", true, None, None, None)
+            ],
+            "{candidates:?}"
+        );
+        assert!(
+            (candidates[0].diameter_mm - 3.0).abs() < 0.05,
+            "{candidates:?}"
+        );
+        assert!(
+            (candidates[0].depth_mm - 4.0).abs() <= 0.01,
+            "{candidates:?}"
+        );
+        assert!(
+            (candidates[1].diameter_mm - 5.0).abs() < 0.05,
+            "{candidates:?}"
+        );
+        assert!(
+            (candidates[1].depth_mm - 10.0).abs() <= 0.01,
+            "{candidates:?}"
+        );
+    }
+
+    #[test]
+    fn h4_stepped_bore_reports_both_walls_and_one_measured_step() {
+        // The small wall starts at the shoulder, as it does in OpenSCAD meshes.
+        let candidates = discover(&stepped_hole_mesh_from(3.4, 6.0, 2.0, 12.0, 2.0));
+        assert_eq!(candidates.len(), 3, "{candidates:?}");
+        let holes = candidates
+            .iter()
+            .filter(|candidate| candidate.kind == "hole")
+            .collect::<Vec<_>>();
+        assert_eq!(holes.len(), 2, "{candidates:?}");
+        assert!(
+            (holes[0].diameter_mm - 3.4).abs() < 0.05
+                && (holes[0].depth_mm - 10.0).abs() <= 0.01
+                && !holes[0].through,
+            "{candidates:?}"
+        );
+        assert!(
+            (holes[1].diameter_mm - 6.0).abs() < 0.05
+                && (holes[1].depth_mm - 2.0).abs() <= 0.01
+                && !holes[1].through,
+            "{candidates:?}"
+        );
+        let step = candidates
+            .iter()
+            .find(|candidate| candidate.kind == "counterbore")
+            .expect("counterbore candidate");
+        assert!((step.size_x_mm.unwrap() - 6.0).abs() < 0.05, "{step:?}");
+        assert!((step.size_y_mm.unwrap() - 3.4).abs() < 0.05, "{step:?}");
+        assert!((step.depth_mm - 2.0).abs() <= 0.01, "{step:?}");
+    }
+
+    #[test]
+    fn h4_pocket_inventory_keeps_floor_dimensions_and_depth() {
+        let candidates = discover(&pocket_plate());
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        let pocket = &candidates[0];
+        assert_eq!(pocket.kind, "pocket");
+        assert!(
+            (pocket.size_x_mm.unwrap() - 20.0).abs() <= 0.05,
+            "{pocket:?}"
+        );
+        assert!(
+            (pocket.size_y_mm.unwrap() - 10.0).abs() <= 0.05,
+            "{pocket:?}"
+        );
+        assert!((pocket.depth_mm - 3.0).abs() <= 0.05, "{pocket:?}");
+        assert_eq!(pocket.open_sides, Some(0));
+    }
+
+    #[test]
     fn mesh_only_discovery_does_not_report_planar_cube_faces() {
         let mut mesh = Mesh::default();
         let v = [
