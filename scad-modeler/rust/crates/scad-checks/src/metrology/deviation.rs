@@ -1041,4 +1041,100 @@ mod tests {
             elapsed.as_secs_f64()
         );
     }
+
+    fn h4_cloud(points: Vec<[f64; 3]>) -> PointCloud {
+        PointCloud {
+            points,
+            normals: None,
+            source_format: "test",
+            declared_count: None,
+            rejected_non_finite: 0,
+            invalid_e57_points: 0,
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn h4_each_non_finite_parameter_is_rejected() {
+        let c = h4_cloud(vec![[1., 1., 0.]]);
+        for (m, t, s) in [
+            (f64::NAN, 0.1, 1.),
+            (f64::INFINITY, 0.1, 1.),
+            (1., f64::NAN, 1.),
+            (1., f64::INFINITY, 1.),
+            (1., 0.1, f64::NAN),
+            (1., 0.1, f64::INFINITY),
+            (1., 0.1, -1.),
+        ] {
+            let r = analyze(&c, &plane(), Transform::IDENTITY, m, t, s);
+            assert!(r.is_err(), "max_match {m} tolerance {t} radius {s}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn h4_summary_statistics_unmatched_count_and_cluster_peak() {
+        let mut points: Vec<_> = [0.1, 0.2, 0.3, 0.4]
+            .iter()
+            .enumerate()
+            .map(|(i, z)| [2. + i as f64, 1., *z])
+            .collect();
+        points.extend([[50., 50., 0.], [60., 60., 0.]]);
+        let r = analyze(
+            &h4_cloud(points),
+            &plane(),
+            Transform::IDENTITY,
+            1.,
+            0.25,
+            1.,
+        )
+        .unwrap();
+        assert_eq!((r.matched, r.unmatched), (4, 2));
+        let close = |got: Option<f64>, want: f64| got.is_some_and(|g| (g - want).abs() < 1e-12);
+        assert!(close(r.mean_mm, 0.25), "{:?}", r.mean_mm);
+        assert!(close(r.std_mm, 0.0125f64.sqrt()), "{:?}", r.std_mm);
+        // Nearest rank of 4 values: P1, P5 -> 1st, P50 -> 2nd, P95, P99 -> 4th.
+        for (got, want) in r.percentiles_mm.iter().zip([0.1, 0.1, 0.2, 0.4, 0.4]) {
+            assert!(close(*got, want), "{:?}", r.percentiles_mm);
+        }
+        // 0.3 and 0.4 are flagged, 1 mm apart: one cluster whose peak is the larger one.
+        assert_eq!(r.clusters.len(), 1, "{:?}", r.clusters);
+        assert_eq!(r.clusters[0].point_count, 2);
+        assert!(
+            (r.clusters[0].peak_deviation_mm - 0.4).abs() < 1e-12,
+            "{:?}",
+            r.clusters
+        );
+    }
+
+    #[test]
+    fn h4_coverage_uses_stratum_midpoints_and_percent_of_nominal_area() {
+        // Radius 10 on the 10 mm plate: 2x2 strata of 12.5 mm² per triangle. Seen from corner
+        // (10, 0), only the (a, d, c) strata centred at (1.25, 5) and (2.165, 8.66) are farther
+        // than 10 mm.
+        let r = analyze(
+            &h4_cloud(vec![[10., 0., 0.]]),
+            &plate_mesh(1),
+            Transform::IDENTITY,
+            1.,
+            0.1,
+            10.,
+        )
+        .unwrap();
+        assert!((r.uncovered_area_mm2 - 25.).abs() < 1e-9, "{r:?}");
+        assert!((r.uncovered_percent - 25.).abs() < 1e-9, "{r:?}");
+    }
+
+    #[test]
+    fn h4_flagged_points_in_adjacent_z_cells_form_one_cluster() {
+        // A wall in y = 0 up to z = 20; z 9.9 and 10.1 fall in cluster cells 4 and 5 (2 mm).
+        let wall = Mesh {
+            vertices: vec![[0., 0., 0.], [10., 0., 0.], [10., 0., 20.], [0., 0., 20.]],
+            faces: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        let cloud = h4_cloud(vec![[5., 0.5, 9.9], [5., 0.5, 10.1]]);
+        let r = analyze(&cloud, &wall, Transform::IDENTITY, 1., 0.1, 1.).unwrap();
+        assert!(r.points.iter().all(|p| p.flagged));
+        assert_eq!(r.clusters.len(), 1, "{:?}", r.clusters);
+        assert_eq!(r.clusters[0].point_count, 2);
+    }
 }

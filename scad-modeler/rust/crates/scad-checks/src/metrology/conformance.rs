@@ -602,4 +602,133 @@ mod tests {
         assert!(lower_fail.p_nc_lower.unwrap() >= 0.95);
         assert!(lower_fail.p_nc_upper.unwrap() < 0.95);
     }
+
+    #[test]
+    fn h4_each_invalid_input_alone_is_rejected() {
+        let ok = |c: &[(String, f64)]| assess(0., Some(-0.1), Some(0.1), c, 0.95, 0.95);
+        let u = |x: f64| vec![("u".to_owned(), x)];
+        let n = f64::NAN;
+        let inf = f64::INFINITY;
+        for (case, r) in [
+            (
+                "value NaN",
+                assess(n, Some(-0.1), Some(0.1), &u(0.02), 0.95, 0.95),
+            ),
+            (
+                "value inf",
+                assess(inf, Some(-0.1), Some(0.1), &u(0.02), 0.95, 0.95),
+            ),
+            // An infinite lower limit would otherwise PASS value 0 against upper 0.1.
+            (
+                "lower -inf",
+                assess(0., Some(-inf), Some(0.1), &u(0.02), 0.95, 0.95),
+            ),
+            (
+                "lower NaN",
+                assess(0., Some(n), Some(0.1), &u(0.02), 0.95, 0.95),
+            ),
+            (
+                "upper inf",
+                assess(0., Some(-0.1), Some(inf), &u(0.02), 0.95, 0.95),
+            ),
+            ("component NaN", ok(&u(n))),
+            ("blank component name", ok(&[(" ".to_owned(), 0.02)])),
+            (
+                "p_accept NaN",
+                assess(0., Some(-0.1), Some(0.1), &u(0.02), n, 0.95),
+            ),
+            (
+                "p_reject NaN",
+                assess(0., Some(-0.1), Some(0.1), &u(0.02), 0.95, n),
+            ),
+            (
+                "negative component",
+                ok(&[("a".into(), -0.01), ("b".into(), 0.02)]),
+            ),
+            (
+                "p_accept 0.4",
+                assess(0., Some(-0.1), Some(0.1), &u(0.02), 0.4, 0.95),
+            ),
+            (
+                "p_reject 1.0",
+                assess(0., Some(-0.1), Some(0.1), &u(0.02), 0.95, 1.0),
+            ),
+            ("u_c overflows", ok(&u(1e200))),
+            ("u_c underflows to 0", ok(&u(1e-200))),
+        ] {
+            assert!(r.is_err(), "{case}: {r:?}");
+        }
+        // A zero component next to a positive one is a valid budget.
+        let zero = ok(&[("a".into(), 0.0), ("b".into(), 0.02)]).unwrap();
+        assert_eq!(zero.combined, 0.02);
+    }
+
+    #[test]
+    fn h4_reported_probabilities_keep_far_tail_precision_and_sum_to_one() {
+        // Above the upper limit p_c is 7.6e-24, not 0 from 1 - (1 - tiny). (Below the lower
+        // limit both formulas subtract numbers near 1, so only the upper side is checked.)
+        let r = assess(
+            10.1,
+            Some(9.95),
+            Some(10.05),
+            &[("u".into(), 0.005)],
+            0.95,
+            0.95,
+        )
+        .unwrap();
+        assert!(
+            (r.p_c / 7.619_853_024_18e-24 - 1.).abs() < 1e-6,
+            "p_c {}",
+            r.p_c
+        );
+        let r = assess(
+            10.0165,
+            Some(10.),
+            Some(10.04),
+            &[("u".into(), 0.01)],
+            0.95,
+            0.95,
+        )
+        .unwrap();
+        assert!((r.p_c + r.p_nc - 1.).abs() < 1e-15, "{r:?}");
+        let rec = record(&r, true).unwrap();
+        assert_eq!(
+            scad_core::num::produced(&rec["resolve"]["p_nc"]),
+            Some(r.p_nc)
+        );
+    }
+
+    #[test]
+    fn h4_guard_band_limits_follow_an_offset_and_a_scaled_tolerance() {
+        let z = inv_cdf(0.95);
+        // Off-centre (9.95, 10.05) and a 10^4-scaled (-1000, 1000) tolerance: the limits are
+        // l ± z u and h ∓ z u (the far limit's own tail is below 1e-15 in both).
+        for (l, h, u) in [(9.95, 10.05, 0.005), (-1000., 1000., 200.)] {
+            let r = assess(
+                (l + h) / 2.,
+                Some(l),
+                Some(h),
+                &[("u".into(), u)],
+                0.95,
+                0.95,
+            )
+            .unwrap();
+            let (a0, a1) = r.acceptance.unwrap();
+            let (r0, r1) = r.rejection.unwrap();
+            for (got, want) in [
+                (a0, l + z * u),
+                (a1, h - z * u),
+                (r0, l - z * u),
+                (r1, h + z * u),
+            ] {
+                assert!(
+                    (got - want).abs() <= 1e-9 * h.abs(),
+                    "l={l} h={h}: {got} != {want}"
+                );
+            }
+        }
+        // Upper limit only: rejection starts at h + z u.
+        let r = assess(0., None, Some(0.05), &[("u".into(), 0.01)], 0.95, 0.95).unwrap();
+        assert_eq!(r.rejection, Some((0.05 + z * 0.01, f64::INFINITY)));
+    }
 }

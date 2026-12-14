@@ -34,6 +34,10 @@ are those of that tree; later commits move the lines.
 | requirements.rs, campaign 2026-12-13 (a412d45; triaged on main e4cfae7) | 16 / 46 / 6 / 0 | 31 (scad-check requirements_cli) | 12 | 2 | 1 |
 | wear.rs, campaign 2026-12-13 (a412d45; triaged on main e4cfae7) | 95 / 37 / 11 / 0 | 0 | 20 | 17 | 0 |
 | printability.rs, campaign 2026-12-13 (a412d45; triaged on main e4cfae7) | 42 / 69 / 1 / 0 | 0 | 4 | 65 | 0 |
+| metrology/fit.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 63 / 10 / 1 / 0 | 0 | 9 | 1 | 0 |
+| metrology/conformance.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 144 / 37 / 1 / 0 | 0 (6 also by a test added after a412d45) | 32 | 5 | 0 |
+| metrology/deviation.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 71 / 34 / 1 / 0 | 0 | 23 | 11 | 0 |
+| metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 8 | 11 | 2 (bug) |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
 (mutant outputs and kill logs) was wiped by a restart before the last results were read. What is
@@ -409,3 +413,99 @@ New tests: `h4_tiny_hollow_is_still_not_convex`, `h4_drain_grid_too_coarse_for_t
 | 685:24 `>`→`>=`, 685:66 `<`→`<=` | equivalent: volume exactly 0 already returned false |
 | 685:42 `>`→`>=`, 685:84 `<`→`<=` | boundary: vertex exactly at the tolerance |
 | 1182:9 delete field `profile` in run_measured | equivalent: `options.profile` is not read after this line (the resolved `profile` binding is used) |
+
+## metrology: fit, conformance, deviation, flatness (campaign 2026-12-13, triaged 2026-12-14)
+
+Run: Mac mini, commit a412d45, cargo-mutants 27.1.0, `H4_OUT=<dir> bench/h4_mutants.sh metrology/<stem> '<regex>'`
+with regex fit `compare_to_reference|deviations|fit`, conformance `assess|limits`, deviation `analyze`, flatness
+`min_zone_flatness`. Since a412d45 only conformance.rs changed (one test added,
+`record_lists_guard_band_and_every_named_u_component`), so every line:column below is current on main 61f85ba.
+Every one of the 102 missed mutants was re-applied singly from its cargo-mutants diff to the branch (new tests
+included) and run against all lib tests of its module (`metrology::<stem>::`, debug profile); each "killed" below
+is such a run, not an argument.
+
+New tests (all prefixed `h4_`): fit `line_and_plane_report_their_own_residual_rms_and_separation`,
+`overflowing_residual_rms_is_an_error_not_infinity`, `circle3d_comparison_checks_the_normal_and_circle2d_does_not`;
+conformance `each_invalid_input_alone_is_rejected`, `reported_probabilities_keep_far_tail_precision_and_sum_to_one`,
+`guard_band_limits_follow_an_offset_and_a_scaled_tolerance`; deviation `each_non_finite_parameter_is_rejected`,
+`summary_statistics_unmatched_count_and_cluster_peak`, `coverage_uses_stratum_midpoints_and_percent_of_nominal_area`,
+`flagged_points_in_adjacent_z_cells_form_one_cluster`; flatness `collinear_points_are_not_reported_flat`,
+`thin_tetrahedron_zone_scales_and_shifts_with_the_points`, and the ignored bug reproducer
+`thin_tetrahedron_zone_does_not_depend_on_point_order`.
+
+**Bug found (not fixed here):** flatness.rs:155-157. When the edge-edge normal is flipped (`o1 > o2`), the code negates
+`n` but only swaps `o1`/`o2` instead of negating them, so the contact and between checks compare against the wrong
+offsets and reject the candidate. For a thin tetrahedron whose true zone is 1.0 (edge-edge), 24 of the 48 point orders
+and mirror images report the face-vertex zone 1.96 instead. The width can only come out too large (every candidate is a
+real enclosing slab), so it never turns a FAIL into a PASS, but it can FAIL a conforming part and it breaks
+"minimum zone". The regular tetrahedron test passes because its three opposite-edge pairs give the same width.
+
+### fit.rs
+
+| Mutant (line:col) | Status |
+|---|---|
+| 104:28 `/`→`%`, `*`; 104:41 `-`→`+`, `/` (plane separation ratio) | killed by new test (residual rms and separation): ratio 2 for semi-axes 3, 2, 1 |
+| 118:29 `==`→`!=` (plane vs line residual) | killed by new test: plane rms became the distance to the normal axis |
+| 124:54 `/`→`%`, `*` (rms) | killed by new test |
+| 129:25 `\|\|`→`&&` (non-finite result) | killed by new test (overflow): coordinates of 1e200 gave rms = inf as Ok |
+| 677:32 `==`→`!=` in deviations | killed by new test (circle3d): a Circle3d with a tilted normal passed compare_to_reference |
+| 722:36 `>`→`>=` in compare_to_reference | boundary, stricter: deviation exactly equal to the tolerance |
+
+### conformance.rs
+
+| Mutant (line:col) | Status |
+|---|---|
+| 43:9, 44:9, 45:9, 48:9 `\|\|`→`&&` (input check) | killed by new test (invalid inputs): with `&&` textually inserted, one non-finite input (e.g. lower = -inf, which PASSed value 0) or a blank component name got through; 45:9 and 48:9 also by `record_lists_guard_band_and_every_named_u_component` (added after a412d45) |
+| 47:47 `\|\|`→`&&` (blank name) | killed by new test and by `record_lists_guard_band_and_every_named_u_component` |
+| 49:9 `\|\|`→`&&` | equivalent: `&&` binds tighter, so only `!p_accept.is_finite() && !p_reject.is_finite()` changes; a non-finite probability is still rejected by the (0.5, 1) range check at line 68 |
+| 60:9, 61:9 `\|\|`→`&&`; 60:46 `<`→`==` | killed by new test: a negative component next to a positive one was accepted |
+| 60:46 `<`→`<=` | killed by new test: a zero component next to a positive one is valid and was rejected |
+| 68:39 `\|\|`→`&&` | killed by new test: p_accept 0.4 was accepted |
+| 72:30 `\|\|`→`&&` | killed by new test: u_c overflow (1e200) and underflow (1e-200 → 0) were accepted |
+| 77:31 guard → true, 77:38 `&&`→`\|\|`, 77:43 `<=`→`>` | killed by new test (far tail): above the upper limit the inside formula gives p_c = 0 instead of 7.6e-24 |
+| 77:31 guard → false, 77:33 `>=`→`<` | equivalent up to rounding: inside the limits both formulas are the same sum in another order (≤ 1 ulp); below the lower limit both subtract numbers near 1 (absolute error ≤ 1e-16, inside the documented 1e-7) |
+| 86:19 `-`→`+`, `/` (p_nc) | killed by new test: p_c + p_nc = 1 and the record's p_nc |
+| 98:9 delete arm, 98:69 `-`→`+`, `/` (two-sided rejection) | killed by new test (guard band) and by `record_lists_guard_band_and_every_named_u_component` |
+| 148:20 `+`→`-`, `*` (upper-only rejection limit) | killed by new test: rejection starts at h + z u |
+| 157:33 `*`→`+`, `/`; 165:25 `*`→`+`, `/` (bisection brackets ±20 u) | killed by new test: at u = 200 the bracket no longer contains the rejection limit (not scale-invariant) |
+| 158:28, 158:33, 164:20, 164:25 (bracket midpoint) | killed by new test: on the off-centre tolerance (9.95, 10.05) the bracket passes the peak and the bisection converges to the wrong side |
+| 154:21 `<`→`<=`, 161:25 `<`→`<=` | boundary: peak or bisection value exactly equal to p |
+
+### deviation.rs
+
+| Mutant (line:col) | Status |
+|---|---|
+| 96:9 `\|\|`→`&&` (parameter check) | killed by new test: a NaN or infinite max-match or sampling radius was accepted |
+| 159:17 delete `!`; 159:72 `/`→`%`, `*` (mean) | killed by new test (statistics): mean 0.25 of 0.1..0.4 |
+| 161:48 `-`→`+`, `/`; 161:75 `/`→`%`, `*` (std) | killed by new test: population std sqrt(0.0125) |
+| 169:46 `*`→`+`, `/` (percentile rank) | killed by new test: nearest-rank P1/P5/P50/P95/P99 of four values |
+| 278:28 `>`→`==`, `<` (cluster peak) | killed by new test: the peak of a 0.3/0.4 cluster stayed 0.3 |
+| 286:38 `-`→`/` (unmatched) | killed by new test: 6 points, 4 matched |
+| 197:15 `+=`→`-=`, `*=`; 293:37 `>`→`==`, `<`; 294 (4) (uncovered percent) | killed by new test (coverage): 25 mm² of the 100 mm² plate = 25 % |
+| 208:35 `+`→`-` (stratum midpoint) | killed by new test (coverage): with radius 10 the strata are 2×2 per triangle; shifted samples left 0 mm² uncovered instead of 25 |
+| 245:87 `+`→`*` (z neighbour cell) | killed by new test (z cells): two flagged points 0.2 mm apart in cluster cells 4 and 5 became two clusters |
+| 245:63, 245:75, 245:87 `+`→`-` | equivalent: dx, dy, dz run over -1..=1, so `key - d` visits the same 27 cells |
+| 101:47 `<`→`<=` | boundary, stricter: a closed mesh with signed volume exactly 0 is rejected |
+| 137:38 `*`→`/` | equivalent: dividing by ±1.0 is exact |
+| 137:62 `<`→`<=` | report-only: only a point exactly on the surface changes, from 0.0 to -0.0; it is never flagged (tolerance > 0) |
+| 147:39 `>`→`>=` | boundary, stricter: deviation exactly equal to the tolerance band is flagged |
+| 171:39 `-`→`+`, `/` (rank clamp) | equivalent: ceil(n p) ≤ n for p ≤ 1, so the `min(len - 1)` clamp never binds |
+| 278:28 `>`→`>=` | equivalent: equal |deviation| in one cluster has the same sign (clusters are sign-consistent), so the peak value is the same |
+| 293:37 `>`→`>=` | boundary: total nominal area exactly 0 |
+
+### flatness.rs
+
+| Mutant (line:col) | Status |
+|---|---|
+| 42:19 guard → true | killed by new test (collinear): four collinear points took the isotropic fallback and returned a PLANAR width 0 instead of an error |
+| 105:34 `*`→`+`, `/` (between tolerance) | killed by new test (scale/shift): `/` makes the tolerance absolute and loses the edge-edge zone at scale 1e6; `+` (tolerance ≈ extent) is caught by the same test |
+| 149:38 `*`→`/`, 149:49 `*`→`+`, `/` (parallel-edge skip) | killed by new test (scale/shift): at scale 1e-7 or 0.5 every edge pair was skipped |
+| 166:35 `-`→`/`, 168:31 `-`→`+` | killed by new test (scale/shift): at offset 100 the lower contact check fails |
+| 144:20 `+`→`-` | killed in the debug test profile only (`i - 1` overflows at i = 0 and every flatness test panics). In the campaign's release profile it wraps, so pairs (0, k ≥ 2) are skipped: fewer candidates, width can only grow (stricter) |
+| 144:20 `+`→`*` | equivalent: `j` from `i` adds only the pair (i, i), whose cross product is zero and is skipped |
+| 47:29 `+=`→`-=`, `*=`; 47:37 `/`→`%`, `*` (fallback mean) | equivalent up to rounding: the mean only places the origin of the affine rescaling before the hull; the hull is affine-invariant and every width is measured on the input points |
+| 112:36 `\|\|`→`&&` | report-only: a degenerate face then fails at line 116 ("non-finite face normal") instead of line 113; Err either way |
+| 166:55 `&&`→`\|\|`, 169:17 `&&`→`\|\|`, 170:29 `\|\|`→`&&` | equivalent: they only admit more edge-edge directions; every candidate's width is the support width of the hull in its direction, a real enclosing zone ≥ the minimum, so the minimum is unchanged |
+| 155:19 `>`→`>=` | equivalent: at o1 = o2 the swap is a no-op and such a candidate is rejected either way in a non-planar cloud |
+| 155:19 `>`→`==` | **open (masked by the bug)**: without the flip, o1 > o2 candidates are rejected; with the buggy flip they are rejected too, so no test can tell them apart until 155-157 is fixed |
+| 156:28 delete `-` | **open (fixes the bug)**: without negating `n` the swapped offsets are consistent with `n`, so this mutant gives the correct zone in all 48 orders. The ignored test `h4_thin_tetrahedron_zone_does_not_depend_on_point_order` passes on it and fails on main |

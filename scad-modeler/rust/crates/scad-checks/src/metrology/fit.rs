@@ -1440,4 +1440,82 @@ mod tests {
         );
         assert!(result.rejected_starts <= REFINED_STARTS);
     }
+
+    #[test]
+    fn h4_line_and_plane_report_their_own_residual_rms_and_separation() {
+        // Semi-axes 3, 2, 1: singular values in ratio 3:2:1.
+        let points = [
+            [3., 0., 0.],
+            [-3., 0., 0.],
+            [0., 2., 0.],
+            [0., -2., 0.],
+            [0., 0., 1.],
+            [0., 0., -1.],
+        ];
+        let plane = fit(&points, Geometry::Plane).unwrap();
+        // Plane residuals are the z offsets (±1 twice); line residuals the distances to x.
+        assert!(
+            (plane.residual_rms - (2f64 / 6.).sqrt()).abs() < 1e-12,
+            "{plane:?}"
+        );
+        assert!(
+            (plane.condition_number.unwrap() - 2.).abs() < 1e-9,
+            "{plane:?}"
+        );
+        let line = fit(&points, Geometry::Line3d).unwrap();
+        assert!(
+            (line.residual_rms - (10f64 / 6.).sqrt()).abs() < 1e-12,
+            "{line:?}"
+        );
+        assert!(
+            (line.condition_number.unwrap() - 3.).abs() < 1e-9,
+            "{line:?}"
+        );
+    }
+
+    #[test]
+    fn h4_overflowing_residual_rms_is_an_error_not_infinity() {
+        let points = [
+            [3., 0., 0.],
+            [-3., 0., 0.],
+            [0., 2., 0.],
+            [0., -2., 0.],
+            [0., 0., 1.],
+            [0., 0., -1.],
+        ]
+        .map(|p| p.map(|v| v * 1e200));
+        let r = fit(&points, Geometry::Plane);
+        assert!(r.is_err(), "{r:?}");
+    }
+
+    #[test]
+    fn h4_circle3d_comparison_checks_the_normal_and_circle2d_does_not() {
+        let result = |geometry| FitResult {
+            geometry,
+            parameters: vec![0., 0., 0., 0., 0., 1., 5.],
+            residual_rms: 0.,
+            iterations: 0,
+            condition_number: None,
+            rejected_starts: 0,
+        };
+        // Same centre and radius, normal tilted by atan(0.1).
+        let reference = [0., 0., 0., 0., 0.1, 1., 10.];
+        let labels = |g| {
+            deviations(&result(g), &reference)
+                .unwrap()
+                .into_iter()
+                .map(|(label, _, _)| label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(Geometry::Circle3d),
+            ["circle center", "circle normal", "circle radius"]
+        );
+        assert_eq!(
+            labels(Geometry::Circle2d),
+            ["circle center", "circle radius"]
+        );
+        let err = compare_to_reference(&result(Geometry::Circle3d), &reference, 1.).unwrap_err();
+        assert!(err.starts_with("circle normal"), "{err}");
+    }
 }
