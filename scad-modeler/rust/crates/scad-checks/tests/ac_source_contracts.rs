@@ -1,4 +1,4 @@
-//! Source-tree contracts linked to AC-R31.1 and AC-R35.3.
+//! Source-tree contracts linked to repository and CI acceptance criteria.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::{path::Path, process::Command};
@@ -30,6 +30,198 @@ fn raw_float_reads_outside_num(path: &str, source: &str) -> bool {
 
 fn is_python_path(path: &str) -> bool {
     path.ends_with(".py")
+}
+
+fn workflow_job_runs(workflow: &serde_norway::Value, job: &str, runner: &str) -> Option<String> {
+    let jobs = workflow.get("jobs")?.as_mapping()?;
+    let job = jobs.get(serde_norway::Value::String(job.to_owned()))?;
+    if job.get("runs-on")?.as_str()? != runner {
+        return None;
+    }
+    let steps = job.get("steps")?.as_sequence()?;
+    Some(
+        steps
+            .iter()
+            .filter_map(|step| step.get("run").and_then(serde_norway::Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+fn full_ci_commands_cover_linux_and_macos(workflow_text: &str) -> bool {
+    let Ok(workflow) = serde_norway::from_str::<serde_norway::Value>(workflow_text) else {
+        return false;
+    };
+    [("rust", "ubuntu-latest"), ("macos", "macos-latest")]
+        .into_iter()
+        .all(|(job, runner)| {
+            workflow_job_runs(&workflow, job, runner).is_some_and(|runs| {
+                runs.contains("cargo fmt")
+                    && runs.contains("--check")
+                    && runs.contains("cargo clippy")
+                    && runs.contains("--workspace")
+                    && runs.contains("--all-targets")
+                    && runs.contains("-D warnings")
+                    && runs.contains("cargo test --workspace --release")
+                    && runs.contains("scad-modeler/tests/run_all.sh")
+            })
+        })
+}
+
+fn no_gpu_crates_and_no_unaccounted_f32(lock: &str, sources: &[(&str, &str)]) -> bool {
+    let Ok(lock) = toml::from_str::<toml::Value>(lock) else {
+        return false;
+    };
+    let forbidden = [
+        "wgpu",
+        "cuda",
+        "opencl",
+        "vulkano",
+        "ocl",
+        "rustacuda",
+        "cudarc",
+    ];
+    if lock
+        .get("package")
+        .and_then(toml::Value::as_array)
+        .is_none_or(|packages| {
+            packages.iter().any(|package| {
+                package
+                    .get("name")
+                    .and_then(toml::Value::as_str)
+                    .is_some_and(|name| {
+                        forbidden.iter().any(|crate_name| name.contains(crate_name))
+                    })
+            })
+        })
+    {
+        return false;
+    }
+
+    // Known remaining cases: STL f32 values are widened to f64 on input; assembly_sequence's
+    // f32 is confined to test fixture writers; printability's voxel-width decision still uses f32.
+    // That last computational exception keeps this contract partial until it is converted to f64.
+    const F32_ALLOWLIST: &[&str] = &[
+        "assembly_sequence.rs",
+        "check_joint_graph.rs",
+        "metrology/scan.rs",
+        "printability.rs",
+        "stl_extent.rs",
+    ];
+    sources.iter().all(|(path, source)| {
+        !source.contains("f32") || F32_ALLOWLIST.iter().any(|allowed| path.ends_with(allowed))
+    })
+}
+
+fn cargo_deny_contract(deny: &str, workflow: &str) -> bool {
+    let (Ok(deny), Ok(workflow)) = (
+        toml::from_str::<toml::Value>(deny),
+        serde_norway::from_str::<serde_norway::Value>(workflow),
+    ) else {
+        return false;
+    };
+    ["licenses", "advisories", "sources"]
+        .iter()
+        .all(|section| deny.get(section).is_some())
+        && workflow
+            .get("jobs")
+            .and_then(|jobs| jobs.get("deny"))
+            .and_then(|job| job.get("steps"))
+            .and_then(serde_norway::Value::as_sequence)
+            .is_some_and(|steps| {
+                steps.iter().any(|step| {
+                    let uses = step.get("uses").and_then(serde_norway::Value::as_str);
+                    let arguments = step
+                        .get("with")
+                        .and_then(|with| with.get("command-arguments"))
+                        .and_then(serde_norway::Value::as_str);
+                    uses.is_some_and(|uses| uses.contains("cargo-deny-action"))
+                        && step
+                            .get("with")
+                            .and_then(|with| with.get("command"))
+                            .and_then(serde_norway::Value::as_str)
+                            == Some("check")
+                        && arguments.is_some_and(|args| {
+                            ["licenses", "advisories", "sources"]
+                                .iter()
+                                .all(|check| args.split_whitespace().any(|arg| arg == *check))
+                        })
+                })
+            })
+}
+
+fn validator_is_sandboxed(dockerfile: &str, runtime_dockerfile: &str, run_script: &str) -> bool {
+    let runtime_stage = runtime_dockerfile
+        .split("FROM runtime AS runner")
+        .next()
+        .unwrap_or(runtime_dockerfile);
+    let compiler_packages = [
+        "build-essential",
+        "gcc",
+        "g++",
+        "clang",
+        "rustc",
+        "cargo",
+        "cmake",
+        "pkg-config",
+        "make",
+    ];
+    !compiler_packages.iter().any(|package| {
+        runtime_stage
+            .split_whitespace()
+            .any(|token| token == *package)
+    }) && !runtime_stage.contains("rustup.sh")
+        && dockerfile.contains("USER validator")
+        && run_script.contains("--network none")
+        && run_script.contains("--read-only")
+        && run_script.contains("dst=/in,readonly")
+}
+
+fn fast_and_slow_ci_contract(fast: &str, full: &str, nightly: &str, nextest: &str) -> bool {
+    let (Ok(_fast), Ok(_full), Ok(_nightly), Ok(nextest)) = (
+        serde_norway::from_str::<serde_norway::Value>(fast),
+        serde_norway::from_str::<serde_norway::Value>(full),
+        serde_norway::from_str::<serde_norway::Value>(nightly),
+        toml::from_str::<toml::Value>(nextest),
+    ) else {
+        return false;
+    };
+    let ci_filter = nextest
+        .get("profile")
+        .and_then(|profile| profile.get("ci"))
+        .and_then(|ci| ci.get("default-filter"))
+        .and_then(toml::Value::as_str);
+    let heavy_filter = nextest
+        .get("profile")
+        .and_then(|profile| profile.get("heavy"))
+        .and_then(|heavy| heavy.get("default-filter"))
+        .and_then(toml::Value::as_str);
+    let Some((ci_filter, heavy_filter)) = ci_filter.zip(heavy_filter) else {
+        return false;
+    };
+    let drain_tests = [
+        "restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control",
+        "restricted_drain_never_passes_vents_under_three_and_a_half_mm",
+        "restricted_drain_finds_thin_cavity_behind_pinhole_but_not_open_groove",
+        "small_vent_warns_for_fdm_and_fails_for_sla_and_sls",
+    ];
+    let excluded = ci_filter
+        .strip_prefix("not (")
+        .and_then(|filter| filter.split_once("))").map(|(filter, _)| filter));
+    let Some(excluded) = excluded else {
+        return false;
+    };
+    fast.contains("cargo nextest run")
+        && fast.contains("SCAD_FIXTURE_SKIP_SLOW")
+        && excluded.starts_with("(package(scad-checks) & (")
+        && drain_tests
+            .iter()
+            .all(|test| excluded.contains(test) && heavy_filter.contains(test))
+        && heavy_filter
+            .trim_start()
+            .starts_with("(package(scad-checks)")
+        && nightly.contains("--profile heavy")
+        && full.contains("cargo test --workspace --release")
 }
 
 fn licence_inventory_covers(names: &[&str], inventory: &str) -> bool {
@@ -153,5 +345,97 @@ fn raw_float_reader_scanner_detects_a_mutant() {
     assert!(!raw_float_reads_outside_num(
         "scad-modeler/rust/crates/scad-core/src/num.rs",
         "let value = input.as_f64();"
+    ));
+}
+
+#[test]
+fn ci_full_configures_required_checks_on_linux_and_macos() {
+    let path = repo_root().join(".github/workflows/ci-full.yml");
+    let workflow = std::fs::read_to_string(path).unwrap();
+    assert!(full_ci_commands_cover_linux_and_macos(&workflow));
+    assert!(!full_ci_commands_cover_linux_and_macos(&workflow.replace(
+        "cargo test --workspace --release",
+        "cargo test --workspace"
+    )));
+}
+
+#[test]
+fn cpu_precision_contract_rejects_gpu_crates_and_new_f32_sources() {
+    let root = repo_root();
+    let lock = std::fs::read_to_string(root.join("scad-modeler/rust/Cargo.lock")).unwrap();
+    let sources: Vec<_> = git_files("*.rs")
+        .into_iter()
+        .filter(|path| {
+            path.starts_with("scad-modeler/rust/crates/scad-checks/src/")
+                || path.starts_with("scad-modeler/rust/crates/scad-check/src/")
+        })
+        .filter_map(|path| {
+            let source = std::fs::read_to_string(root.join(&path)).ok()?;
+            Some((path, source))
+        })
+        .collect();
+    let borrowed: Vec<_> = sources
+        .iter()
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .collect();
+    assert!(no_gpu_crates_and_no_unaccounted_f32(&lock, &borrowed));
+    assert!(!no_gpu_crates_and_no_unaccounted_f32(
+        &lock.replace("name = \"scad-core\"", "name = \"wgpu\""),
+        &borrowed
+    ));
+    assert!(!no_gpu_crates_and_no_unaccounted_f32(
+        &lock,
+        &[("src/new_verdict.rs", "let limit: f32 = 1.0;")]
+    ));
+}
+
+#[test]
+fn cargo_deny_config_and_ci_cover_all_three_checks() {
+    let root = repo_root();
+    let deny = std::fs::read_to_string(root.join("scad-modeler/rust/deny.toml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/ci-deps.yml")).unwrap();
+    assert!(cargo_deny_contract(&deny, &workflow));
+    assert!(!cargo_deny_contract(
+        &deny,
+        &workflow.replace("licenses advisories sources", "licenses advisories")
+    ));
+}
+
+#[test]
+fn validator_image_contract_has_runtime_isolation_and_no_compilers() {
+    let root = repo_root();
+    let dockerfile = std::fs::read_to_string(root.join("scripts/validator/Dockerfile")).unwrap();
+    let runtime = std::fs::read_to_string(root.join("scripts/linux-runner/Dockerfile")).unwrap();
+    let run_script = std::fs::read_to_string(root.join("scripts/validator/run.sh")).unwrap();
+    assert!(validator_is_sandboxed(&dockerfile, &runtime, &run_script));
+    assert!(!validator_is_sandboxed(
+        &dockerfile,
+        &runtime.replace(
+            "FROM runtime AS runner",
+            "RUN apt-get install gcc\nFROM runtime AS runner"
+        ),
+        &run_script
+    ));
+    assert!(!validator_is_sandboxed(
+        &dockerfile,
+        &runtime,
+        &run_script.replace("--network none", "")
+    ));
+}
+
+#[test]
+fn ci_fast_excludes_slow_drain_tests_and_full_ci_runs_them() {
+    let root = repo_root();
+    let fast = std::fs::read_to_string(root.join(".github/workflows/ci-fast.yml")).unwrap();
+    let full = std::fs::read_to_string(root.join(".github/workflows/ci-full.yml")).unwrap();
+    let nightly = std::fs::read_to_string(root.join(".github/workflows/ci-nightly.yml")).unwrap();
+    let nextest =
+        std::fs::read_to_string(root.join("scad-modeler/rust/.config/nextest.toml")).unwrap();
+    assert!(fast_and_slow_ci_contract(&fast, &full, &nightly, &nextest));
+    assert!(!fast_and_slow_ci_contract(
+        &fast,
+        &full,
+        &nightly,
+        &nextest.replace("not ((package(scad-checks)", "((package(scad-checks)")
     ));
 }
