@@ -37,7 +37,7 @@ are those of that tree; later commits move the lines.
 | metrology/fit.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 63 / 10 / 1 / 0 | 0 | 9 | 1 | 0 |
 | metrology/conformance.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 144 / 37 / 1 / 0 | 0 (6 also by a test added after a412d45) | 32 | 5 | 0 |
 | metrology/deviation.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 71 / 34 / 1 / 0 | 0 | 23 | 11 | 0 |
-| metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 8 | 11 | 2 (bug) |
+| metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 10 | 11 | 0 |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
 (mutant outputs and kill logs) was wiped by a restart before the last results were read. What is
@@ -433,7 +433,7 @@ conformance `each_invalid_input_alone_is_rejected`, `reported_probabilities_keep
 `thin_tetrahedron_zone_scales_and_shifts_with_the_points`, and the ignored bug reproducer
 `thin_tetrahedron_zone_does_not_depend_on_point_order`.
 
-**Bug found (not fixed here):** flatness.rs:155-157. When the edge-edge normal is flipped (`o1 > o2`), the code negates
+**Bug found (fixed in the same PR: o1/o2 are now negated with `n`):** flatness.rs:155-157. When the edge-edge normal is flipped (`o1 > o2`), the code negates
 `n` but only swaps `o1`/`o2` instead of negating them, so the contact and between checks compare against the wrong
 offsets and reject the candidate. For a thin tetrahedron whose true zone is 1.0 (edge-edge), 24 of the 48 point orders
 and mirror images report the face-vertex zone 1.96 instead. The width can only come out too large (every candidate is a
@@ -507,5 +507,5 @@ real enclosing slab), so it never turns a FAIL into a PASS, but it can FAIL a co
 | 112:36 `\|\|`→`&&` | report-only: a degenerate face then fails at line 116 ("non-finite face normal") instead of line 113; Err either way |
 | 166:55 `&&`→`\|\|`, 169:17 `&&`→`\|\|`, 170:29 `\|\|`→`&&` | equivalent: they only admit more edge-edge directions; every candidate's width is the support width of the hull in its direction, a real enclosing zone ≥ the minimum, so the minimum is unchanged |
 | 155:19 `>`→`>=` | equivalent: at o1 = o2 the swap is a no-op and such a candidate is rejected either way in a non-planar cloud |
-| 155:19 `>`→`==` | **open (masked by the bug)**: without the flip, o1 > o2 candidates are rejected; with the buggy flip they are rejected too, so no test can tell them apart until 155-157 is fixed |
-| 156:28 delete `-` | **open (fixes the bug)**: without negating `n` the swapped offsets are consistent with `n`, so this mutant gives the correct zone in all 48 orders. The ignored test `h4_thin_tetrahedron_zone_does_not_depend_on_point_order` passes on it and fails on main |
+| 155:19 `>`→`==` | killed after the bug fix by `h4_thin_tetrahedron_zone_does_not_depend_on_point_order` (proven: the flipped half of the edge pairs is no longer handled) |
+| 156:28 delete `-` | killed after the bug fix by `h4_thin_tetrahedron_zone_does_not_depend_on_point_order` (proven: offsets negated without flipping `n` reject the true zone) |

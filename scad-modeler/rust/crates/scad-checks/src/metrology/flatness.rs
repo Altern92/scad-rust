@@ -153,8 +153,10 @@ pub fn min_zone_flatness(points: &[Point]) -> Result<Flatness, String> {
             let mut o1 = dot(n, p1);
             let mut o2 = dot(n, p2);
             if o1 > o2 {
+                // Flipping n negates every projection; o1 and o2 keep their roles.
                 n = mul(n, -1.0);
-                std::mem::swap(&mut o1, &mut o2);
+                o1 = -o1;
+                o2 = -o2;
             }
             let projections = hull.iter().map(|p| dot(n, *p)).collect::<Vec<_>>();
             let support_low = projections.iter().copied().fold(f64::INFINITY, f64::min);
@@ -486,7 +488,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "known bug: flatness.rs flips the edge-edge normal but swaps o1/o2 instead of negating them, so half of the orders miss the edge-edge zone and report 1.96"]
     fn h4_thin_tetrahedron_zone_does_not_depend_on_point_order() {
         for (name, points) in h4_thin_tetrahedra(1., 0.) {
             let f = min_zone_flatness(&points).unwrap();
