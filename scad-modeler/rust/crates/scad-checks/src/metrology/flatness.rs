@@ -153,8 +153,10 @@ pub fn min_zone_flatness(points: &[Point]) -> Result<Flatness, String> {
             let mut o1 = dot(n, p1);
             let mut o2 = dot(n, p2);
             if o1 > o2 {
+                // Flipping n negates every projection; o1 and o2 keep their roles.
                 n = mul(n, -1.0);
-                std::mem::swap(&mut o1, &mut o2);
+                o1 = -o1;
+                o2 = -o2;
             }
             let projections = hull.iter().map(|p| dot(n, *p)).collect::<Vec<_>>();
             let support_low = projections.iter().copied().fold(f64::INFINITY, f64::min);
@@ -405,5 +407,92 @@ mod tests {
         .expect("planar");
         assert_eq!(flat.width.to_bits(), 0.0_f64.to_bits());
         assert_eq!(flat.case, FlatnessCase::Planar);
+    }
+
+    #[test]
+    fn h4_collinear_points_are_not_reported_flat() {
+        let line = [[0., 0., 0.], [1., 0., 0.], [2., 0., 0.], [3., 0., 0.]];
+        assert!(min_zone_flatness(&line).is_err());
+    }
+
+    /// A thin tetrahedron in all 24 point orders, plain and mirrored in z: edge
+    /// (0,0,0)-(10,0,0) under edge (5,±5,1), so the minimum zone is z in [0, 1] (edge-edge);
+    /// every face-vertex height is 10/sqrt(26) = 1.96. Coordinates are (c + offset) * scale.
+    fn h4_thin_tetrahedra(scale: f64, offset: f64) -> Vec<(String, Vec<Point>)> {
+        let base = [[0., 0., 0.], [10., 0., 0.], [5., -5., 1.], [5., 5., 1.]];
+        let mut orders = vec![vec![0usize, 1, 2, 3]];
+        for k in 1..4 {
+            orders = orders
+                .into_iter()
+                .flat_map(|o| {
+                    (0..=k).map(move |i| {
+                        let mut o = o.clone();
+                        o.swap(i, k);
+                        o
+                    })
+                })
+                .collect();
+        }
+        let mut out = Vec::new();
+        for mirror in [1., -1.] {
+            for order in &orders {
+                let points = order
+                    .iter()
+                    .map(|&i| base[i])
+                    .map(|[x, y, z]| [x, y, mirror * z].map(|c| (c + offset) * scale))
+                    .collect();
+                out.push((format!("mirror {mirror} order {order:?}"), points));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn h4_thin_tetrahedron_zone_scales_and_shifts_with_the_points() {
+        let unit = h4_thin_tetrahedra(1., 0.);
+        assert_eq!(unit.len(), 48);
+        let reference = unit
+            .iter()
+            .map(|(_, p)| min_zone_flatness(p).unwrap())
+            .collect::<Vec<_>>();
+        // Some orders find the edge-edge zone of width 1 (the others hit the order bug that
+        // h4_thin_tetrahedron_zone_does_not_depend_on_point_order shows).
+        let edge_edge = reference
+            .iter()
+            .filter(|f| f.case == FlatnessCase::EdgeEdge && (f.width - 1.).abs() < 1e-12)
+            .count();
+        assert!(edge_edge > 0, "{reference:?}");
+        for scale in [1e-7, 0.5, 1., 1e6] {
+            for offset in [0., 100.] {
+                for ((name, points), want) in
+                    h4_thin_tetrahedra(scale, offset).iter().zip(&reference)
+                {
+                    let f = min_zone_flatness(points).unwrap();
+                    let at = format!("scale {scale} offset {offset} {name}: {f:?} vs {want:?}");
+                    assert_eq!(f.case, want.case, "{at}");
+                    assert!((f.width / scale - want.width).abs() < 1e-9, "{at}");
+                    assert!(
+                        (f.high_offset - f.low_offset - f.width).abs() <= 1e-9 * scale,
+                        "{at}"
+                    );
+                    for p in points {
+                        let d = dot(f.normal, *p);
+                        assert!(
+                            d >= f.low_offset - 1e-9 * scale && d <= f.high_offset + 1e-9 * scale,
+                            "{at}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn h4_thin_tetrahedron_zone_does_not_depend_on_point_order() {
+        for (name, points) in h4_thin_tetrahedra(1., 0.) {
+            let f = min_zone_flatness(&points).unwrap();
+            assert_eq!(f.case, FlatnessCase::EdgeEdge, "{name}: {f:?}");
+            assert!((f.width - 1.).abs() < 1e-12, "{name}: {f:?}");
+        }
     }
 }
