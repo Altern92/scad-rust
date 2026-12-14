@@ -39,6 +39,7 @@ are those of that tree; later commits move the lines.
 | metrology/deviation.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 71 / 34 / 1 / 0 | 0 | 23 | 11 | 0 |
 | metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 9 | 12 | 0 |
 | metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e) | 45 / 25 / 4 / 0 | 0 | 16 | 5 | 4 |
+| feature_discovery.rs, campaign part 2 (50535cad; current tree) | 287 / 173 / 2 / 2 across s0+s1 | 0 | 1 proven | 0 | 172 open |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
 (mutant outputs and kill logs) was wiped by a restart before the last results were read. What is
@@ -560,4 +561,37 @@ An earlier re-run on a412d45 differed from the original campaign by two mutants 
 were "caught" only by `model::tests` failures. Those tests were flaky in parallel because `local_feature_mesh` wrote
 `scad-feature-<pid>-<part>.stl` for every call (main: 2/8 parallel runs failed); fixed in #285 (0/15). No kill in the
 original 2026-12-13 campaign came only from `model::tests` (all 8 checkers' logs checked).
+
+## feature_discovery.rs, campaign part 2 (AC-R6.1)
+
+Campaign commit: `50535cad129369de647ef1bb7b59301be0626484`, cargo-mutants 27.1.0, release profile. The two
+read-only runs are `p2_scad-mesh_feature_discovery_s0` and `_s1`; their `missed.txt` files contain 65 and 108
+survivors (173 total). Across both runs: 287 caught, 173 missed, 2 unviable, 2 timeouts. `feature_discovery.rs`
+has the same SHA-256 at the campaign commit and in this worktree (`692ff564d5df92107379d1df6ae03f6e9659d68e81af9c65b96df753726f2b00`): no source change since the campaign to remap.
+
+Added `h4_hole_discovery_returns_the_complete_candidate_inventory`,
+`h4_stepped_bore_reports_both_walls_and_one_measured_step`, and
+`h4_pocket_inventory_keeps_floor_dimensions_and_depth`. They assert complete synthetic candidate inventories,
+including kind, through state, diameters, depth and stepped-bore/pocket dimensions. The stepped-bore mesh has its
+small wall start at the shoulder, matching OpenSCAD mesh topology. No production code changed.
+
+| Survivor line(s) in campaign tree | Observable output affected | Status |
+|---|---|---|
+| 505:57 `>`→`==` (pocket axis normal) | Whether planar floor groups are accepted, so pocket candidate presence and measured dimensions | killed proven: `h4_pocket_inventory_keeps_floor_dimensions_and_depth` failed under this single mutant in `cargo test --release -p scad-mesh` |
+| 133:22 `/`→`%` in circle-fit center; 362:66 `<`→`==` in duplicate diameter check | Fitted circle center; duplicate suppression and thus candidate count | open (no observable difference found): applied each diff separately and ran `h4_hole_discovery_returns_the_complete_candidate_inventory`; each passed. Its symmetric mesh does not exercise a shifted fitted center or two near-equal candidates |
+| 49:9; 53:5; 58:9 | Vector normalization and triangle area feed face normals and pocket area | open (not individually run): affects feature eligibility; no mutant attempt recorded |
+| 88:21; 91:33; 116:32 | Circle-fit minimum point count and singular-pivot cutoffs | open (not individually run): can change whether a cylindrical region yields a candidate; no mutant attempt recorded |
+| 108:21; 109:21; 128:29; 133:13; 134:13; 135:16,20,24; 147:20; 149:9 | Circle-fit normal-equation accumulation, solution, radius and residual; can change center, diameter, fit acceptance and confidence | open (not individually run): line 133:22 was attempted as noted above; these other mutations were not applied |
+| 164:17; 172:61; 174:36,67; 175:28; 183:27; 221:31; 230:41 | Face-count gate, coordinate welding, adjacency, smooth-region growth and covariance; can change which wall facets form candidates | open (not individually run): no isolated mutated-mesh attempt recorded |
+| 240:28; 250:37; 257:60; 261:27; 268:19,26,38,47; 277:58,67; 282:24; 285:50 | Fitted cylinder acceptance, radius/residual gate, radial membership, axis extent and angular coverage | open (not individually run): can change candidate presence, kind, diameter, depth or through flag; no isolated mutated-mesh attempt recorded |
+| 312:36,48; 316:31; 318:30; 323:31; 326:31; 327:33; 329:23; 333:36,45,52,63,73; 335:29 | Through-hole and stepped-bore axis extents, shoulder selection and bore-through classification | open (not individually run): can change through, counterbore/bearing-seat/stepped-bore kind, or depth; no single-mutant attempt recorded |
+| 354:34,74; 361:20; 362:35,66; 363:74; 364:41,49,74; 378:38; 379:31,54; 382:51; 395:43,50,59; 398:40; 418:75; 423:43 | Candidate cutoffs, de-duplication, coaxial/diameter checks, shoulder evidence and annulus area; can change candidate count and composite bore kind | open (not individually run): line 362:66 was attempted; remaining mutations were not applied. The attempt passed, so it remains open rather than equivalent |
+| 432:61; 433:25; 434:25; 439:63,94; 445:17,46; 446:17; 447:29 | Pocket wall/floor acceptance and candidate size/depth/open-side measurement | open (not individually run): can add, drop or alter a pocket candidate; no single-mutant attempt recorded |
+| 466:30; 505:57 | Pocket boundary extents and planar-axis selection | 505:57 killed as above; 466:30 open (not individually run): can change reported pocket dimensions; no mutant attempt recorded |
+| 539:38; 540:17; 546:31,44; 559:39; 560:55; 561:45,74; 562:45,74 | Pocket area/floor/top/bottom cutoffs and wall count; can change pocket presence, depth and extents | open (not individually run): no single-mutant attempt recorded |
+| 565:46,62; 566:49,65; 567:49,65; 568:49,65; 579:45; 580:48; 587:18; 605:29,52,59 | Pocket wall proximity/extent checks, open-side classification and final candidate dimensions | open (not individually run): can change pocket presence or report fields; no single-mutant attempt recorded |
+
+The three H4 tests pass on the unmutated release build. Mutant attempts were limited to the three listed above;
+only line 505:57 was killed. No equivalence or stricter claim is made for the remaining survivors. The two
+campaign timeouts and two unviable mutants were not survivors and were not retried. No possible bug was confirmed.
 
