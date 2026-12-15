@@ -37,6 +37,18 @@ env:
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
 jobs:
+  # AC-R31.3: a Rust source change must add a #[test] (scripts/check-fix-has-test.sh). Docs-only PRs do not run CI.
+  fix-has-test:
+    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'no-behaviour-change')
+    runs-on: ubuntu-latest
+    env:
+      BASE: ${{ github.base_ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: sh scripts/check-fix-has-test.sh "origin/$BASE"
+
   fast:
     runs-on: ubuntu-latest
     env:
