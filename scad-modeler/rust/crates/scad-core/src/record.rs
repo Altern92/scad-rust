@@ -401,8 +401,17 @@ impl Record {
                 .as_ref()
                 .is_none_or(|u| judge(u, m.limit, m.sense) != Judged::Pass)
         });
+        // A named requirement or material source without a digest cannot be traced (AC-R29.2).
+        let unhashed_source = [
+            &self.derived_from.requirement_source,
+            &self.derived_from.material_source,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|s| s.sha256.as_deref().is_none_or(str::is_empty));
         let verdict = if self.verdict == Judged::Pass
             && (repaired
+                || unhashed_source
                 || interval_verdict.is_some_and(|judged| judged != Judged::Pass)
                 || unresolved_kind_near_limit)
         {
@@ -692,6 +701,32 @@ mod tests {
             EvidenceClass::Inspection,
         );
         assert_eq!(record.to_value().unwrap()["evidence_class"], "INSPECTION");
+    }
+
+    #[test]
+    fn pass_with_an_unhashed_requirement_or_material_source_is_inconclusive() {
+        for material in [false, true] {
+            let mut r = Record::new("k", "strength", "1", Judged::Pass, EvidenceClass::Estimated);
+            let hashed = Source {
+                name: "loads.json".into(),
+                sha256: Some(SHA.into()),
+            };
+            r.derived_from.requirement_source = Some(hashed.clone());
+            r.derived_from.material_source = Some(hashed.clone());
+            assert_eq!(r.to_value().unwrap()["verdict"], "PASS");
+            let unhashed = Source {
+                name: "loads.json".into(),
+                sha256: None,
+            };
+            if material {
+                r.derived_from.material_source = Some(unhashed);
+            } else {
+                r.derived_from.requirement_source = Some(unhashed);
+            }
+            assert_eq!(r.to_value().unwrap()["verdict"], "INCONCLUSIVE");
+            r.verdict = Judged::Fail;
+            assert_eq!(r.to_value().unwrap()["verdict"], "FAIL");
+        }
     }
 
     #[test]

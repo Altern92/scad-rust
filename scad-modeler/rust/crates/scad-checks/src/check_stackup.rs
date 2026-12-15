@@ -306,7 +306,7 @@ fn evaluate_monte_carlo(
     let half = z * ((rate * (1. - rate) / n + z * z / (4. * n * n)).sqrt()) / den;
     let lo = center - half;
     let hi = center + half;
-    let judged = if hi > max_scrap {
+    let judged = if lo > max_scrap {
         Judged::Fail
     } else if hi < max_scrap {
         Judged::Pass
@@ -849,6 +849,27 @@ mod tests {
         let out = run_chains(&[c]);
         assert_eq!(out.verdict, Verdict::Fail, "{:?}", out.lines);
         assert_eq!(records(&out)[0]["evidence_class"], "ESTIMATED");
+    }
+
+    #[test]
+    fn monte_carlo_value_within_wilson_resolution_of_limit_is_inconclusive() {
+        let make_chain = |sign, max_scrap_rate| json!({"name":"mc","method":"monte_carlo","seed":7,"samples":1000,"max_scrap_rate":max_scrap_rate,"links":[{"name":"a","nominal_mm":1,"sign":sign,"tol_mm":0.1,"dist":{"dist":"normal","mean_offset_mm":0,"sd_mm":0.01,"source":"test"}}]});
+        let reference = run_chains(&[make_chain(1, 0.5)]);
+        let interval = &records(&reference)[0]["measured"]["uncertainty"];
+        let lo = scad_core::num::finite(&interval["lo"], "lo").unwrap();
+        let hi = scad_core::num::finite(&interval["hi"], "hi").unwrap();
+        let limit = (lo + hi) / 2.0;
+        let near = run_chains(&[make_chain(1, limit)]);
+        assert_eq!(
+            near.verdict,
+            Verdict::Inconclusive("gauge".into()),
+            "{:?}",
+            near.lines
+        );
+        let pass = run_chains(&[make_chain(1, hi + 0.01)]);
+        assert_eq!(pass.verdict, Verdict::Pass, "{:?}", pass.lines);
+        let fail = run_chains(&[make_chain(-1, 0.01)]);
+        assert_eq!(fail.verdict, Verdict::Fail, "{:?}", fail.lines);
     }
 
     #[test]
