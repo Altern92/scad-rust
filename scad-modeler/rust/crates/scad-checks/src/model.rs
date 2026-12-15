@@ -68,6 +68,20 @@ pub fn instances(project: &Path, positioned: Option<&[PathBuf]>) -> Model {
     model
 }
 
+/// Refresh positioned instances after validate renders them, without rebuilding part identity.
+pub(crate) fn set_positioned(model: &mut Model, positioned: &[PathBuf]) {
+    model.instances.clear();
+    for stl in positioned {
+        let id = InstanceId(stem(stl));
+        let part = model.resolve_part(&id.0).ok().map(|part| part.id.clone());
+        model.instances.push(Instance {
+            id,
+            part,
+            stl: stl.clone(),
+        });
+    }
+}
+
 /// Use the shared model for ambiguity detection when it knows a part, while preserving
 /// checker-specific legacy lookup for names outside the model's assembly inventory.
 pub(crate) fn resolve_part_or_name(
@@ -94,6 +108,44 @@ pub(crate) fn build_count() -> usize {
 #[cfg(test)]
 mod build_count_tests {
     use super::*;
+
+    #[test]
+    fn full_validate_builds_engineering_model_once() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(4)
+            .unwrap()
+            .join("scad-modeler/examples/minimal_fit");
+        let root = std::env::temp_dir().join(format!("validate-model-once-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("parts")).unwrap();
+        for name in [
+            "assembly.scad",
+            "behavior.json",
+            "joints.json",
+            "params.scad",
+        ] {
+            fs::copy(source.join(name), root.join(name)).unwrap();
+        }
+        for name in ["peg.scad", "hole.scad"] {
+            fs::copy(
+                source.join("parts").join(name),
+                root.join("parts").join(name),
+            )
+            .unwrap();
+        }
+        reset_build_count();
+        let outcome = crate::validate::run(&root, None);
+        assert_eq!(build_count(), 1);
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.contains("CHECK_RESULT fits=PASS")),
+            "validate did not use the refreshed shared model for fits: {outcome:?}"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn one_model_build_is_shared_without_checker_rebuilds() {

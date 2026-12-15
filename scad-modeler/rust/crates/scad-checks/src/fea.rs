@@ -1156,6 +1156,17 @@ pub(crate) fn run_positioned(
     declaration: &Path,
     stls: Option<&[PathBuf]>,
 ) -> Outcome {
+    let model = crate::model::instances(project, stls);
+    run_positioned_with_model(project, build, declaration, stls, &model)
+}
+
+pub(crate) fn run_positioned_with_model(
+    project: &Path,
+    build: &Path,
+    declaration: &Path,
+    stls: Option<&[PathBuf]>,
+    model: &scad_core::model::Model,
+) -> Outcome {
     let unavailable = |message: &str| {
         Outcome::new(
             Verdict::NotApplicable("none".into()),
@@ -1187,14 +1198,30 @@ pub(crate) fn run_positioned(
     let mut cases = Vec::new();
     for entry in entries {
         match Case::parse(project, build, entry) {
-            Ok(case) if stls.is_none() && !case.stl.is_file() => {
-                return usage(format!(
-                    "case {}: no STL {} (render the part first)",
-                    case.name,
-                    case.stl.display()
-                ));
+            Ok(mut case) => {
+                let part = entry["part"].as_str().unwrap_or_default();
+                let name = part.strip_suffix(".stl").unwrap_or(part);
+                match model.resolve(name) {
+                    Ok(instance) => case.stl = instance.stl.clone(),
+                    Err(scad_core::model::ResolveError::Ambiguous(_, matches)) => {
+                        return usage(format!(
+                            "case {}: part: '{}' matches positioned instances [{}]",
+                            case.name,
+                            name,
+                            matches.join(", ")
+                        ));
+                    }
+                    Err(scad_core::model::ResolveError::Missing(_)) => {}
+                }
+                if stls.is_none() && !case.stl.is_file() {
+                    return usage(format!(
+                        "case {}: no STL {} (render the part first)",
+                        case.name,
+                        case.stl.display()
+                    ));
+                }
+                cases.push(case);
             }
-            Ok(case) => cases.push(case),
             Err(error) => {
                 return usage(format!(
                     "case {}: {error}",
