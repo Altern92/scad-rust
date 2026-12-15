@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Hidden benchmark was run for this version (AC-R30.3)
-        run: python3 bench/hidden/run.py --check-release "$GITHUB_REF_NAME"
+        run: sh bench/hidden/run.sh --check-release "$GITHUB_REF_NAME"
       - name: Create a draft pre-release from CHANGELOG.md
         env:
           GH_TOKEN: ${{ github.token }}

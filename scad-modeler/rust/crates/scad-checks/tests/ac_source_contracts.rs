@@ -515,7 +515,7 @@ fn release_requires_a_hidden_benchmark_run_for_its_version() {
     let release =
         std::fs::read_to_string(repo_root().join(".github/workflows/release.yml")).unwrap();
     let gate = release
-        .find("bench/hidden/run.py --check-release \"$GITHUB_REF_NAME\"")
+        .find("bench/hidden/run.sh --check-release \"$GITHUB_REF_NAME\"")
         .expect("release.yml must check the hidden benchmark record");
     let draft = release
         .find("gh release create")
@@ -526,12 +526,12 @@ fn release_requires_a_hidden_benchmark_run_for_its_version() {
     );
 
     let run = |args: &[&str]| {
-        Command::new("python3")
-            .arg("bench/hidden/run.py")
+        Command::new("sh")
+            .arg("bench/hidden/run.sh")
             .args(args)
             .current_dir(repo_root())
             .output()
-            .expect("python3")
+            .expect("sh")
     };
     let selftest = run(&["--selftest"]);
     assert!(
@@ -542,7 +542,7 @@ fn release_requires_a_hidden_benchmark_run_for_its_version() {
 
     let tmp = std::env::temp_dir().join(format!("r30-3-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
-    let record = tmp.join("last-run.json");
+    let record = tmp.join("last-run.txt");
     let record = record.to_str().unwrap();
     assert!(
         !run(&["--check-release", "v9.9.9", "--record", record])
@@ -551,8 +551,8 @@ fn release_requires_a_hidden_benchmark_run_for_its_version() {
         "a missing record must block"
     );
     std::fs::write(
-        tmp.join("last-run.json"),
-        r#"{"scad_check_version": "scad-check 9.9.8"}"#,
+        tmp.join("last-run.txt"),
+        "scad_check_version=scad-check 9.9.8\n",
     )
     .unwrap();
     assert!(
@@ -562,8 +562,8 @@ fn release_requires_a_hidden_benchmark_run_for_its_version() {
         "an older record must block"
     );
     std::fs::write(
-        tmp.join("last-run.json"),
-        r#"{"scad_check_version": "scad-check 9.9.9"}"#,
+        tmp.join("last-run.txt"),
+        "scad_check_version=scad-check 9.9.9\n",
     )
     .unwrap();
     assert!(
