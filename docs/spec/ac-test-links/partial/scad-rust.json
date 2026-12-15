@@ -60,10 +60,6 @@
  "AC-R32.2": [
   "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::cpu_precision_contract_rejects_gpu_crates_and_new_f32_sources"
  ],
- "AC-R33.4": [
-  "scad-modeler/rust/crates/scad-check/tests/occt_step_cli.rs::occt_timeout_is_inconclusive_and_reaps_child",
-  "scad-modeler/rust/crates/scad-checks/src/process.rs::timeout_kills_and_reaps_slow_process"
- ],
  "AC-R35.1": [
   "scad-modeler/rust/crates/scad-core/src/num.rs::finite_accepts_only_finite_json_numbers",
   "scad-modeler/rust/crates/scad-core/src/num.rs::parse_finite_rejects_nan_inf_and_garbage",
@@ -129,9 +125,6 @@
  ],
  "AC-R62.1": [
   "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::ci_fast_excludes_slow_drain_tests_and_full_ci_runs_them"
- ],
- "AC-R63.1": [
-  "scad-modeler/rust/crates/scad-mesh/src/boolean_rust.rs::every_non_success_engine_status_is_an_error"
  ],
  "AC-R72.1": [
   "scad-modeler/rust/crates/scad-mesh/src/voxel.rs::cube_cavity_is_found_with_volume_and_single_component",

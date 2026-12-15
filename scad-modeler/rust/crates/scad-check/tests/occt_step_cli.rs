@@ -120,6 +120,43 @@ fn occt_timeout_is_inconclusive_and_reaps_child() -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+#[cfg(unix)] // TMPDIR steers std::env::temp_dir only on unix
+#[test]
+fn occt_failed_child_is_inconclusive_and_writes_no_mesh() -> Result<(), Box<dyn std::error::Error>>
+{
+    let _occt = OCCT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let step = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../scad-checks/tests/fixtures/step/analytic-sphere.step"
+    );
+    let output = std::env::temp_dir().join(format!(
+        "scad-check-occt-failed-child-{}-{}.stl",
+        std::process::id(),
+        scad_core::unique_suffix()
+    ));
+    // The OCCT child writes its STL under TMPDIR; a missing TMPDIR makes it exit non-zero.
+    // A crashed (signalled) child takes the same `!status.success()` branch in step.rs.
+    let result = cli()
+        .env("TMPDIR", "/nonexistent-scad-occt-tmp")
+        .args(["import-step", "--step", step, "--output"])
+        .arg(&output)
+        .output()?;
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert_eq!(result.status.code(), Some(5), "{stdout}{stderr}");
+    assert!(
+        format!("{stdout}{stderr}").contains("INCONCLUSIVE: OpenCASCADE child"),
+        "{stdout}{stderr}"
+    );
+    assert!(
+        !output.exists(),
+        "a failed OCCT child must not leave a mesh"
+    );
+    Ok(())
+}
+
 #[test]
 fn occt_step_commands_handle_foreign_shapes_and_failures() -> Result<(), Box<dyn std::error::Error>>
 {
