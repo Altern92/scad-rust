@@ -132,5 +132,8 @@
  "AC-R93.1": [
   "scad-modeler/rust/crates/scad-check/src/cmd/view.rs::view_writes_one_html_with_record_and_mesh_and_returns_zero",
   "scad-modeler/rust/crates/scad-check/tests/view_cli.rs::view_cli_exit_codes_cover_written_stale_traversal_and_usage"
+ ],
+ "AC-R6.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mutant_ledger_has_no_open_false_pass_mutants_in_required_checkers"
  ]
 }

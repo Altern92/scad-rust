@@ -437,3 +437,72 @@ fn ci_fast_excludes_slow_drain_tests_and_full_ci_runs_them() {
         &nextest.replace("not ((package(scad-checks)", "((package(scad-checks)")
     ));
 }
+
+/// Files AC-R6.1 / AC-R10.1 name: collisions, motion sweep, fasteners, printability and the v1.8–v2.0 checkers.
+const MUTANT_LEDGER_FILES: &[&str] = &[
+    "collisions.rs",
+    "motion_sweep.rs",
+    "fasteners.rs",
+    "printability.rs",
+    "wear.rs",
+    "requirements.rs",
+    "feature_discovery.rs",
+    "cmd/variants.rs",
+    "metrology/scan.rs",
+    "metrology/fit.rs",
+    "metrology/icp.rs",
+    "metrology/deviation.rs",
+    "metrology/conformance.rs",
+    "metrology/flatness.rs",
+];
+
+/// Names of required files whose latest summary row in H4_MUTANTS.md is missing or has open mutants.
+/// Rows are chronological, so a file's last row supersedes its earlier, partial passes.
+fn mutant_ledger_open_files(ledger: &str) -> Vec<&'static str> {
+    let summary = ledger.split("## Summary").nth(1).unwrap_or("");
+    let mut latest = std::collections::HashMap::new();
+    for row in summary
+        .lines()
+        .take_while(|l| l.is_empty() || l.starts_with('|'))
+    {
+        let cells: Vec<&str> = row.trim_matches('|').split('|').map(str::trim).collect();
+        if let (Some(first), Some(open)) = (cells.first(), cells.last()) {
+            let file = first.split([',', ' ']).next().unwrap_or("");
+            latest.insert(file.to_owned(), (*open).to_owned());
+        }
+    }
+    MUTANT_LEDGER_FILES
+        .iter()
+        .copied()
+        .filter(|file| {
+            latest
+                .get(*file)
+                .is_none_or(|open| open.split(|c: char| !c.is_ascii_digit()).next() != Some("0"))
+        })
+        .collect()
+}
+
+#[test]
+fn mutant_ledger_has_no_open_false_pass_mutants_in_required_checkers() {
+    let ledger = std::fs::read_to_string(repo_root().join("bench/H4_MUTANTS.md")).unwrap();
+    assert_eq!(mutant_ledger_open_files(&ledger), Vec::<&str>::new());
+    // Negative cases: an open count on a latest row, and a missing checker, are both reported.
+    let reopened = ledger.replacen(
+        "| metrology/flatness.rs, campaign",
+        "| metrology/flatness.rs, late | 0 | 0 | 0 | 0 | 2 |\n| metrology/flatness.rs, campaign",
+        1,
+    );
+    assert_eq!(
+        mutant_ledger_open_files(&reopened),
+        Vec::<&str>::new(),
+        "an earlier row must be superseded"
+    );
+    let appended = ledger.replacen(
+        "| cmd/variants.rs,",
+        "| wear.rs, later pass | 1 / 1 / 0 / 0 | 0 | 0 | 0 | 1 |\n| cmd/variants.rs,",
+        1,
+    );
+    assert_eq!(mutant_ledger_open_files(&appended), vec!["wear.rs"]);
+    let dropped = ledger.replace("| collisions.rs |", "| collisions-old.rs |");
+    assert_eq!(mutant_ledger_open_files(&dropped), vec!["collisions.rs"]);
+}
