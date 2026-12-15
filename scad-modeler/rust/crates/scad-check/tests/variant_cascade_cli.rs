@@ -1222,3 +1222,55 @@ fn h4_variant_approval_round_trip_waivers_tamper_and_refusals() {
     assert_eq!(fail.status.code(), Some(3), "{}", text(&fail));
     assert_eq!(fs::read(&approved).unwrap(), original);
 }
+
+/// AC-R6.1: approval reruns preserve the concrete FAIL exit class.
+#[test]
+fn h4_approve_variant_rerun_fail_exit_class() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    const TODAY: &str = "2026-12-13";
+    const QUOTE: &str = "reviewed the rerun verdict and its exit class";
+    let hole = fixture.project.join("parts/hole.scad");
+    let source = fs::read_to_string(&hole).unwrap();
+    fs::write(
+        hole,
+        format!("// EXPECTED_HOLE: [0, 0, 5, Z, 10.5]\n{source}"),
+    )
+    .unwrap();
+
+    let run = fixture.variants(json!({"peg_shift": [0]}), &[]);
+    let variant = run.variant("peg_shift", &json!(0)).clone();
+    assert_eq!(variant["bucket"], "PASS", "{}", run.context());
+    let id = variant["id"].as_str().unwrap().to_owned();
+
+    // The persisted report is the approval command's candidate list. Changing only its
+    // proposed override simulates approval of a candidate whose fresh rerun now fails;
+    // build/ is excluded from model_hash by design.
+    let report_path = fixture.project.join("build/variants/report.json");
+    let mut report = read_json(&report_path);
+    let row = report["variants"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == id)
+        .unwrap();
+    row["overrides"]["peg_shift"] = json!(1);
+    fs::write(&report_path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+
+    let output = approval(
+        &fixture,
+        TODAY,
+        &["approve", "--variant", &id, "--quote", QUOTE],
+    );
+    assert_eq!(output.status.code(), Some(3), "{}", text(&output));
+    assert!(
+        text(&output).contains("rerun verdict is Fail"),
+        "{}",
+        text(&output)
+    );
+    assert!(
+        !fixture.project.join("approved.json").exists(),
+        "a refused rerun wrote approved.json"
+    );
+}
