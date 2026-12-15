@@ -1684,6 +1684,40 @@ mod tests {
     }
 
     #[test]
+    fn h4_wide_cylinder_arc_reports_its_measured_coverage() {
+        let mesh = tube_arc(2.0, 5.0, 120.0, 16);
+        let candidates = discover(&mesh);
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        assert_eq!(candidates[0].kind, "hole");
+        assert!((candidates[0].angular_coverage_deg - 120.0).abs() < 1e-8);
+        assert!((candidates[0].diameter_mm - 4.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn h4_axis_aligned_holes_keep_measured_direction_depth_and_through_state() {
+        for axis in [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0]] {
+            let mesh = transformed_tube(2.5, 9.0, true, axis, [3.0, -4.0, 2.0]);
+            let candidates = discover(&mesh);
+            assert_eq!(candidates.len(), 1, "{candidates:?}");
+            let hole = &candidates[0];
+            assert_eq!(hole.kind, "hole");
+            assert!(hole.through);
+            assert!((hole.diameter_mm - 5.0).abs() < 0.05, "{hole:?}");
+            assert!((hole.depth_mm - 9.0).abs() < 1e-8, "{hole:?}");
+            let mut expected = unit(axis).unwrap();
+            if expected
+                .iter()
+                .find(|component| component.abs() > 1e-8)
+                .unwrap()
+                < &0.0
+            {
+                expected = mul(expected, -1.0);
+            }
+            assert!(dot(hole.axis_direction, expected) > 0.999_999, "{hole:?}");
+        }
+    }
+
+    #[test]
     fn mesh_only_discovery_does_not_report_planar_cube_faces() {
         let mut mesh = Mesh::default();
         let v = [

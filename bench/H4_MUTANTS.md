@@ -38,9 +38,9 @@ are those of that tree; later commits move the lines.
 | metrology/conformance.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 144 / 37 / 1 / 0 | 0 (6 also by a test added after a412d45) | 32 | 5 | 0 |
 | metrology/deviation.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 71 / 34 / 1 / 0 | 0 | 23 | 11 | 0 |
 | metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 9 | 12 | 0 |
-| metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e) | 45 / 25 / 4 / 0 | 0 | 16 | 5; 2 report-only (216:63, 2026-12-15) | 2 (172:65) |
+| metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e; 172:65 rechecked 2026-12-15) | 45 / 25 / 4 / 0 | 0 | 16 | 5; 2 report-only (216:63, 2026-12-15) | 2 (172:65; targeted release rerun MISSED 2026-12-15) |
 | metrology/scan.rs, campaign part 2 (50535cad; current tree) | 172 / 10 / 12 / 0 | 141 | 31 | 10 | 0 |
-| feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0; round 2: 38 / 94 / 0 / 0 | 0 | 77 | 2 | 94 open |
+| feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0; round 2: 38 / 94 / 0 / 0; round 3: 2 / 92 / 0 / 0 | 0 | 79 | 2 | 92 open |
 | cmd/variants.rs, campaign part 2 (50535cad; current main) | campaign: 109 / 68 / 2 / 0; survivor re-run: 43 / 25 / 0 / 0; 2026-12-15: 601:17 caught | 0 | 44 | 6 equivalent, 14 report-only, 4 not FAIL→PASS | 0 |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
@@ -539,7 +539,8 @@ New tests (all prefixed `h4_`): `each_invalid_max_match_is_rejected`, `six_exact
 | 156:24 `<`→`<=` | killed by new test (six exact points): exactly 6 matches are rejected |
 | 172:21 `*`→`+` (facet skip threshold) | killed by new test (long rod): the threshold grows with the point count, so the observable roll (condition ~7e3) of an 800 mm rod with 60k points is skipped and a 1° roll is left |
 | 172:57 `<`→`<=` | boundary: s² · 1e4 exactly equal to s_max² |
-| 172:65 `*`→`+`, `/` | open (no observable difference found): they only un-skip facet directions with condition > 1e4. Tried: six exact points, 1 mm shift, 0.5° rotation, noisy box, rods 400/800/1200 mm, capped cylinder at (100, 0, 0), multi-start, box 1e7 to 1e8 mm from the origin; every result matched main to rounding |
+| 172:65 `*`→`+` | **OPEN** (cargo-mutants 27.1.0, targeted release rerun: MISSED). Tried: six exact points, 1 mm shift, 0.5° rotation, noisy box, rods 400/800/1200 mm, capped cylinder at (100, 0, 0), multi-start, box 1e7 to 1e8 mm from the origin, and UV ellipsoids (6x12 through 12x24) with varied aspect ratios. The tested systems' minimum eigenvalue ratios did not cross the 1e-4 cutoff in the needed direction. In a triaxial 8x16 ellipsoid (axes 1, 1.05, 4.5), the minimum ratios were 3.54e-3 facet and 2.74e-4 smooth. Eigenvector-level verdict equivalence was not established. |
+| 172:65 `*`→`/` | **OPEN** (cargo-mutants 27.1.0, targeted release rerun: MISSED). Same cases tried; no verdict-equivalence proof. |
 | 193:41 `+`→`*` (motion) | killed by new tests: a pure shift stops after 1 iteration (rotation step ≈ 0 makes the product 0); noisy box iteration count changes |
 | 193:33 `*`→`+` | killed by new tests: the motion can no longer go below 1e-9, so the exact six-point and shift cases take an extra iteration |
 | 193:33 `*`→`/` | killed by new test (pinned iteration count): rotation steps are measured in rad / radius instead of mm, the noisy box stops at 20 instead of 21 iterations |
@@ -620,6 +621,27 @@ OPEN rows of `fd-survivors-b5880ba.txt` (187 mutants at those positions). Of the
 are listed in `data/mutant-campaign/fd-survivors-0ea6e47.txt` (outside the repo) and stay OPEN. They are in scope
 for AC-R6.1: `audit.rs` matches fastener and motion axes against discovered holes and `model.rs` reconciles declared
 holes with discovered ones, so a wrong candidate can change those verdicts.
+
+Round 3, 2026-12-15: cargo-mutants 27.1.0, release profile, `--in-place`, `--test-workspace=false`, `--lib`.
+The position filter generated 152 mutants because it included every available operator alternative at the survivor
+positions. Exact-name intersection with `fd-survivors-0ea6e47.txt` confirms all 94 listed survivors ran: 2 CAUGHT,
+92 MISSED, 0 unviable, 0 timeout. `caught.txt` and `missed.txt` were read. New tests:
+`h4_axis_aligned_holes_keep_measured_direction_depth_and_through_state` and
+`h4_wide_cylinder_arc_reports_its_measured_coverage`. The axis-aligned cases CAUGHT two circle-basis variants;
+the 90-degree arc attempt did not produce a candidate, so the retained wide-arc check asserts measured coverage.
+No survivor was shown equivalent or report-only, and no possible bug was confirmed.
+
+| Mutants from `fd-survivors-0ea6e47.txt` | Status and reason |
+|---|---|
+| 91:33 `<`→`==`, `<`→`>` | **CAUGHT** by `h4_axis_aligned_holes_keep_measured_direction_depth_and_through_state`; both exact names are in `caught.txt`. |
+| 91:33 `<`→`<=`; 116:32 `<`→`==`/`<=`; 164:17 `<`→`==`/`<=`; 172:61 `*`→`/`; 174:36 `+`→`*`, 174:67 `*`→`/`; 221:31 `+=`→`-=`; 230:41 `+`→`-`; 240:28 `<`→`==`/`<=`; 257:60 `>`→`==`/`>=`; 261:27 `<`→`==`/`<=`; 268:19 `<`→`==`/`<=`, 268:26 `||`→`&&`, 268:38 `>`→`==`/`>=`, 268:47 `*`→`+`/`/`; 277:58 `*`→`+`/`/`, 277:67 `+`→`-`; 282:24 `<`→`==`/`<=`; 285:50 `<`→`<=` | **OPEN**: these face-count, welding, region, axis-fit and circle-fit changes can add, drop or alter candidates; current fixtures do not isolate their triggering boundary cases. |
+| 312:36 `-`→`+`; 312:48 `<`→`==`/`<=`; 326:31 `>`→`>=`; 327:33 `<`→`<=`; 333:45 `*`→`/`, 333:52 `-`→`+`/`/`, 333:63 `/`→`%`/`*`, 333:73 `*`→`+`/`/`; 335:29 `*`→`+`; 354:34 `<`→`==`/`<=`, 354:74 `<`→`<=`; 362:66 `<`→`<=`; 363:74 `>`→`>=`; 364:74 `<`→`<=` | **OPEN**: these through, coverage, grouping and duplicate-candidate predicates need exact endpoint, angular or near-coincident geometry cases. |
+| 378:38 `+`→`*`/`-`; 379:31 `-`→`+`/`/`, 379:54 `<`→`==`/`<=`; 382:51 `>`→`==`/`>=`; 395:43 `>`→`>=`, 395:50 `||`→`&&`, 395:59 `>`→`==`/`>=`; 398:40 `-`→`+`/`/`; 418:75 `+`→`-`; 423:43 `-`→`+`; 432:61 `>`→`>=`; 433:25,434:25 `&&`→`||`; 439:63 `&&`→`||`, 439:94 `*`→`+`/`/`; 445:17 `*`→`+`/`/`, 445:46 `-`→`+`/`/`; 446:17 `/`→`%`; 447:29 `<`→`==`/`<=`; 466:30 `-`→`+`/`/` | **OPEN**: these coaxial-step, annulus and combined-bore predicates need separately varied offset, depth and shoulder evidence. |
+| 505:57 `>`→`>=`; 546:31 `-`→`+`/`/`, 546:44 `<`→`==`/`<=`; 559:39 `<`→`<=`; 560:55 `>`→`>=`; 561:45 `>`→`>=`, 561:74 `-`→`+`; 562:45 `<`→`<=`, 562:74 `+`→`-`; 579:45,580:48 `==`→`!=`; 605:59 `*`→`/` | **OPEN**: these pocket floor, wall, dimension and confidence mutations need axis-boundary, asymmetric-floor or wall-evidence cases that distinguish the resulting candidate. |
+
+The 92 OPEN survivors remain in scope for AC-R6.1: the candidate fields consumed by `audit.rs` and `model.rs` can
+change fastener/motion axis matches or declared-hole reconciliation. `scad-checks/src/feature_discovery.rs` also
+serializes the measured candidate fields. No production code changed.
 
 ## metrology/scan.rs, campaign part 2 (AC-R6.1)
 
