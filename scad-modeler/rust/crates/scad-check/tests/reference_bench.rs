@@ -22,17 +22,35 @@ fn reference_loop_gate_accepts_control_and_rejects_weakened_seed() {
     let root = repository_root();
     let script = root.join("bench/reference/run.sh");
     let binary = env!("CARGO_BIN_EXE_scad-check");
+    let summary = env::temp_dir().join(format!("scad-reference-summary-{}.md", std::process::id()));
+    let _ = std::fs::remove_file(&summary);
     let normal = Command::new("sh")
         .arg(&script)
         .args(["--only", "fit_small/ok"])
         .env("SCAD_CHECK_BIN", binary)
+        .env("GITHUB_STEP_SUMMARY", &summary)
         .output()
         .unwrap();
+    let stdout = String::from_utf8_lossy(&normal.stdout);
     assert!(
         normal.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&normal.stdout),
+        "{stdout}\n{}",
         String::from_utf8_lossy(&normal.stderr)
+    );
+    // AC-R23.2: the run records approval rate (1 clean of 2 variants) and median wall time.
+    assert!(
+        stdout.contains("approval rate 50.0%; median variant wall time "),
+        "{stdout}"
+    );
+    let recorded = std::fs::read_to_string(&summary).unwrap();
+    let _ = std::fs::remove_file(&summary);
+    assert!(
+        recorded.contains("- Approval rate: 50.0% (1/2 variants)"),
+        "{recorded}"
+    );
+    assert!(
+        recorded.contains("- Median variant wall time: "),
+        "{recorded}"
     );
     let mutated = Command::new("sh")
         .arg(&script)

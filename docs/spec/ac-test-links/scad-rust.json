@@ -683,5 +683,39 @@
  ],
  "AC-R10.1": [
   "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mutant_ledger_has_no_open_false_pass_mutants_in_required_checkers"
+ ],
+ "AC-R6.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mutant_ledger_has_no_open_false_pass_mutants_in_required_checkers"
+ ],
+ "AC-R8.3": [
+  "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts"
+ ],
+ "AC-R11.2": [
+  "scad-modeler/rust/crates/scad-checks/src/wear.rs::rtp_depth_uses_conservative_bracket_and_hand_calculated_units"
+ ],
+ "AC-R15.4": [
+  "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::fail_precedes_low_coverage_inconclusive",
+  "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::roadmap_deviation_acceptance_with_transform_and_point_ply"
+ ],
+ "AC-R30.1": [
+  "scad-modeler/rust/crates/scad-core/tests/reference_provenance.rs::every_golden_and_bench_expected_file_is_in_the_provenance_document",
+  "scad-modeler/rust/crates/scad-core/tests/reference_provenance.rs::provenance_gate_names_an_unlisted_file"
+ ],
+ "AC-R4.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::reference_loop_benchmark_lists_five_seeded_designs_and_full_ci_gates_it"
+ ],
+ "AC-R4.3": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::reference_loop_benchmark_lists_five_seeded_designs_and_full_ci_gates_it"
+ ],
+ "AC-R23.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::reference_loop_benchmark_lists_five_seeded_designs_and_full_ci_gates_it"
+ ],
+ "AC-R23.2": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::reference_loop_benchmark_lists_five_seeded_designs_and_full_ci_gates_it"
+ ],
+ "AC-R32.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::no_gpu_code_path_exists_so_no_work_is_skipped_on_a_gpu"
  ]
 }

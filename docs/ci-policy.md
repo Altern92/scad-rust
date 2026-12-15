@@ -48,6 +48,15 @@ git fetch --tags && git checkout last-verified
    merge. Other changes are merged on a green T1.
 6. Never report a skipped, cancelled or not-run check as passed.
 7. Agents do not edit `NEXT.md`, `VISION.md` or `CHANGELOG.md`, do not push to `main` and do not create tags.
+8. A fix's PR names a test that fails on the old code and a negative case or a mutant the test kills (AC-R31.3).
+   `ci-fast.yml` job `fix-has-test` (`scripts/check-fix-has-test.sh`) fails a PR that changes Rust source under
+   `scad-modeler/rust/crates/*/src` without adding a `#[test]`; the label `no-behaviour-change` skips it. Whether the
+   test fails on the old code is checked by the reviewer (`.github/pull_request_template.md`).
+9. GPU work starts only with a profile of a real model showing a slow, parallel, memory-fitting CPU check and a
+   measured speedup including transfer cost (AC-R32.3), and a GPU path may skip work only with a proven bound that no
+   possible collision is dropped (AC-R32.1). Today there is no GPU code; the test
+   `ac_ci_contracts.rs::no_gpu_code_path_exists_so_no_work_is_skipped_on_a_gpu` fails when a GPU crate, API or shader
+   appears, so such a change cannot merge unreviewed.
 
 ## 4. When a scheduled run fails
 

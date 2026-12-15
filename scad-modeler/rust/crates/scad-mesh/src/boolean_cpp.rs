@@ -85,6 +85,10 @@ fn as_manifold_with_volume(mesh: &Mesh, is_volume: bool) -> Result<Manifold, Csg
 
 fn from_manifold(manifold: &Manifold) -> Result<Mesh, CsgError> {
     let (positions, stride, triangles) = manifold.to_mesh_f64();
+    if positions.is_empty() {
+        // An empty result (e.g. face contact) can report stride 0; chunks_exact(0) would panic.
+        return Ok(Mesh::default());
+    }
     let vertices = positions
         .chunks_exact(stride)
         .map(|point| [point[0], point[1], point[2]])

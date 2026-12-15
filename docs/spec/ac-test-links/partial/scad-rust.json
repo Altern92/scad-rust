@@ -1,37 +1,22 @@
 {
- "AC-R4.1": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
  "AC-R4.2": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
- "AC-R4.3": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
- "AC-R8.3": [
-  "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts"
- ],
- "AC-R11.2": [
-  "scad-modeler/rust/crates/scad-checks/src/wear.rs::rtp_depth_uses_conservative_bracket_and_hand_calculated_units"
- ],
- "AC-R15.4": [
-  "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::fail_precedes_low_coverage_inconclusive",
-  "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::roadmap_deviation_acceptance_with_transform_and_point_ply"
- ],
- "AC-R23.1": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
- "AC-R23.2": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::reference_loop_benchmark_lists_five_seeded_designs_and_full_ci_gates_it"
  ],
  "AC-R27.1": [
   "scad-modeler/rust/crates/scad-check/tests/cli_surface.rs::cli_surface_matches_semver_snapshot",
   "scad-modeler/rust/crates/scad-check/tests/usage_exit_codes.rs::clap_usage_exit_codes_match_contract",
-  "scad-modeler/rust/crates/scad-check/tests/panic_hook_cli.rs::panic_exits_one_with_crash_location"
+  "scad-modeler/rust/crates/scad-check/tests/panic_hook_cli.rs::panic_exits_one_with_crash_location",
+  "scad-modeler/rust/crates/scad-check/tests/exit_classes_per_command.rs::command_verdict_exit_classes_match_snapshot_or_have_explicit_skip_reasons"
  ],
  "AC-R28.1": [
   "scad-modeler/rust/crates/scad-check/tests/voxel_audit_cli.rs::voxel_audit_cli_emits_sampled_record_and_optional_data",
   "scad-modeler/rust/crates/scad-check/tests/voxel_audit_cli.rs::voxel_audit_cli_records_location_resolution_at_two_pitches"
+ ],
+ "AC-R28.2": [
+  "scad-modeler/rust/crates/scad-checks/src/check_stackup.rs::monte_carlo_value_within_wilson_resolution_of_limit_is_inconclusive",
+  "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::thick_section_half_cell_alignment_is_inconclusive_but_clear_cases_are_decided",
+  "scad-modeler/rust/crates/scad-checks/src/voxel_audit.rs::value_within_sampling_resolution_of_limit_is_inconclusive"
  ],
  "AC-R29.1": [
   "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_record_contains_measurement_limit_source_and_hash",
@@ -44,14 +29,14 @@
  ],
  "AC-R29.2": [
   "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_without_requirement_source_is_inconclusive",
-  "scad-modeler/rust/crates/scad-checks/src/wear.rs::fdm_unknown_counterface_and_out_of_window_are_inconclusive"
- ],
- "AC-R30.1": [
-  "scad-modeler/rust/crates/scad-core/tests/reference_provenance.rs::every_golden_and_bench_expected_file_is_in_the_provenance_document",
-  "scad-modeler/rust/crates/scad-core/tests/reference_provenance.rs::provenance_gate_names_an_unlisted_file"
+  "scad-modeler/rust/crates/scad-checks/src/wear.rs::fdm_unknown_counterface_and_out_of_window_are_inconclusive",
+  "scad-modeler/rust/crates/scad-core/src/record.rs::pass_with_an_unhashed_requirement_or_material_source_is_inconclusive",
+  "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_pass_without_source_hash_is_inconclusive",
+  "scad-modeler/rust/crates/scad-checks/src/metal_strength.rs::pass_record_without_source_hash_is_inconclusive"
  ],
  "AC-R31.2": [
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::ci_full_configures_required_checks_on_linux_and_macos"
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::ci_full_configures_required_checks_on_linux_and_macos",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::merge_to_main_runs_fmt_clippy_release_tests_and_fixtures_on_linux"
  ],
  "AC-R35.1": [
   "scad-modeler/rust/crates/scad-core/src/num.rs::finite_accepts_only_finite_json_numbers",
@@ -136,7 +121,20 @@
   "scad-modeler/rust/crates/scad-check/src/cmd/view.rs::view_writes_one_html_with_record_and_mesh_and_returns_zero",
   "scad-modeler/rust/crates/scad-check/tests/view_cli.rs::view_cli_exit_codes_cover_written_stale_traversal_and_usage"
  ],
- "AC-R6.1": [
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mutant_ledger_has_no_open_false_pass_mutants_in_required_checkers"
+ "AC-R31.3": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::fix_without_a_new_test_is_rejected_and_pr_template_asks_for_failing_test_and_negative_case"
+ ],
+ "AC-R32.3": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::fix_without_a_new_test_is_rejected_and_pr_template_asks_for_failing_test_and_negative_case",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::no_gpu_code_path_exists_so_no_work_is_skipped_on_a_gpu"
+ ],
+ "AC-R6.2": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::mutant_repro_compare_accepts_same_lists_and_rejects_a_moved_mutant"
+ ],
+ "AC-R10.2": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::mutant_repro_compare_accepts_same_lists_and_rejects_a_moved_mutant"
+ ],
+ "AC-R30.3": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::release_requires_a_hidden_benchmark_run_for_its_version"
  ]
 }
