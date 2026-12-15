@@ -40,7 +40,7 @@ are those of that tree; later commits move the lines.
 | metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 9 | 12 | 0 |
 | metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e) | 45 / 25 / 4 / 0 | 0 | 16 | 5 | 4 |
 | metrology/scan.rs, campaign part 2 (50535cad; current tree) | 172 / 10 / 12 / 0 | 141 | 31 | 10 | 0 |
-| feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0 | 0 | 39 | 2 | 132 open |
+| feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0; round 2: 38 / 94 / 0 / 0 | 0 | 77 | 2 | 94 open |
 | cmd/variants.rs, campaign part 2 (50535cad; current main) | campaign: 109 / 68 / 2 / 0; survivor re-run: 43 / 25 / 0 / 0 | 0 | 43 | 6 equivalent, 14 report-only | 5 |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
@@ -612,6 +612,14 @@ Re-run, 2026-12-15: cargo-mutants 27.1.0, release profile, `--in-place`, one wor
 filter was stopped and not counted. Result: 39 caught, 134 missed, 0 unviable, 0 timeouts. Separate one-mutant
 checks confirmed the short-arc and tilted-axis kills. Worktree copy and output stayed under the repo because the
 requested `data/mutant-campaign/job149/` path is outside the writable roots in this environment.
+
+Round 2, 2026-12-15 (independent check on the Mac mini): cargo-mutants 27.1.0, release profile, `--in-place`,
+`--test-workspace=false`, `cargo test --lib` of scad-mesh, on branch commit `0ea6e47` (three more H4 tests:
+equal-diameter parallel holes, collinear cylinder fragments, three-wall pockets). Anchored `--re` selected the 132
+OPEN rows of `fd-survivors-b5880ba.txt` (187 mutants at those positions). Of the 132: 38 caught, 94 missed. The 94
+are listed in `data/mutant-campaign/fd-survivors-0ea6e47.txt` (outside the repo) and stay OPEN. They are in scope
+for AC-R6.1: `audit.rs` matches fastener and motion axes against discovered holes and `model.rs` reconciles declared
+holes with discovered ones, so a wrong candidate can change those verdicts.
 
 ## metrology/scan.rs, campaign part 2 (AC-R6.1)
 
