@@ -1185,4 +1185,77 @@ mod tests {
         assert!(deg < 0.01 && mm < 0.005, "{deg} deg, {mm} mm");
         assert!(result.iterations < 100);
     }
+
+    fn tapered_rod_mesh() -> Mesh {
+        // x -100..90 with an 8 x 6 section, then a 15 degree taper to x = 100: the side and
+        // taper facets meet within SMOOTH_ANGLE_DEG, so smoothed side normals lean along x.
+        let shrink = 10. * 15_f64.to_radians().tan();
+        let ring = |x: f64, y: f64, z: f64| [[x, -y, -z], [x, y, -z], [x, y, z], [x, -y, z]];
+        let mut vertices = Vec::new();
+        vertices.extend(ring(-100., 4., 3.));
+        vertices.extend(ring(90., 4., 3.));
+        vertices.extend(ring(100., 4. - shrink, 3. - shrink));
+        let mut faces = Vec::new();
+        let mut quad = |q: [u32; 4]| {
+            let [a, b, c, d] = q.map(|i| vertices[i as usize]);
+            let centre = mulv(add(add(a, b), add(c, d)), 0.25);
+            let tri = if dot(cross(sub(b, a), sub(c, a)), centre) > 0. {
+                [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]
+            } else {
+                [[q[0], q[2], q[1]], [q[0], q[3], q[2]]]
+            };
+            faces.extend(tri);
+        };
+        quad([0, 1, 2, 3]);
+        quad([8, 9, 10, 11]);
+        for ring_start in [0, 4] {
+            for k in 0..4 {
+                let (i, j) = (ring_start + k, ring_start + (k + 1) % 4);
+                quad([i, j, j + 4, i + 4]);
+            }
+        }
+        Mesh { vertices, faces }
+    }
+
+    #[test]
+    fn h4_facet_weak_direction_is_not_moved_even_when_smooth_normals_see_it() {
+        // 10 000 exact points on the four straight sides plus two on the +-y taper facets,
+        // all shifted 0.5 mm along x. Only the taper points see x in the facet solve
+        // (condition far above 1e4), so the solve must leave x where the start put it,
+        // although the smoothed side normals make x observable in the diagnosis.
+        let mesh = tapered_rod_mesh();
+        let mut points = Vec::new();
+        for i in 0..2500 {
+            let x = -95. + 180. * f64::from(i) / 2499.;
+            let t = f64::from(i % 50) / 49. * 2. - 1.;
+            points.extend([
+                [x, 4., 3. * t],
+                [x, -4., 3. * t],
+                [x, 4. * t, 3.],
+                [x, 4. * t, -3.],
+            ]);
+        }
+        let half = 4. - 5. * 15_f64.to_radians().tan();
+        points.extend([[95., half, 0.], [95., -half, 0.]]);
+        let shifted = points.into_iter().map(|p| add(p, [0.5, 0., 0.])).collect();
+        let result = register(
+            &cloud(shifted),
+            &mesh,
+            &IcpOptions {
+                overlap_fraction: 1.,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            result.transform.translation_mm[0].abs() < 0.01,
+            "{:?}",
+            result.transform
+        );
+        assert!(
+            result.weak_direction.is_none(),
+            "{}",
+            result.condition_number
+        );
+    }
 }
