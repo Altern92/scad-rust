@@ -1431,6 +1431,16 @@ mod tests {
             serde_json::json!(["MASS-007", "MASS-011", "MASS-012", "MASS-013", "MASS-014"])
         );
         assert_eq!(ok["measured"]["limit"], 2.0);
+        assert_eq!(
+            ok["derived_from"]["requirement_source"]["name"],
+            "dynamics.json"
+        );
+        assert_eq!(
+            ok["derived_from"]["requirement_source"]["sha256"]
+                .as_str()
+                .map(str::len),
+            Some(64)
+        );
         let geometry = &ok["derived_from"]["geometry"][0];
         assert_eq!(geometry["sha256"].as_str().map(str::len), Some(64));
         assert_eq!(
@@ -1440,6 +1450,21 @@ mod tests {
             Some(64)
         );
         assert_eq!(records[2]["verdict"], "FAIL");
+        let failed = &records[2];
+        assert!(failed["derived_from"]["requirement_source"]["name"].is_string());
+        assert_eq!(
+            failed["derived_from"]["requirement_source"]["sha256"]
+                .as_str()
+                .map(str::len),
+            Some(64)
+        );
+        assert!(failed["derived_from"]["material_source"]["name"].is_string());
+        assert_eq!(
+            failed["derived_from"]["material_source"]["sha256"]
+                .as_str()
+                .map(str::len),
+            Some(64)
+        );
     }
 
     #[test]

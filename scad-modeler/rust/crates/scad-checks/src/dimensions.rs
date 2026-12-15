@@ -1298,6 +1298,7 @@ mod tests {
             let sha = r["derived_from"]["geometry"][0]["sha256"].as_str();
             assert_eq!(sha.map(str::len), Some(64));
             assert!(r["derived_from"]["requirement_source"]["sha256"].is_string());
+            assert!(r["derived_from"]["requirement_source"]["name"].is_string());
         }
         // A flat --abs-tol is a declared limit, not a derived bound: MEASURED.
         let flat = run(&stl, &scad, None, None, None, Some(0.1), None, FLOOR);
@@ -1307,7 +1308,10 @@ mod tests {
         write_box(&stl, 50.0, 20.0, 10.0)?;
         let fail = run(&stl, &scad, None, None, None, None, None, FLOOR);
         assert_eq!(fail.verdict, Verdict::Fail);
-        assert_eq!(crate::schema_valid_records(&fail)[0]["verdict"], "FAIL");
+        let failed_record = &crate::schema_valid_records(&fail)[0];
+        assert_eq!(failed_record["verdict"], "FAIL");
+        assert!(failed_record["derived_from"]["requirement_source"]["name"].is_string());
+        assert!(failed_record["derived_from"]["requirement_source"]["sha256"].is_string());
         // An unreadable declaration is a FAIL record without a measurement.
         fs::write(&scad, "// EXPECTED_BBOX: [40, 20]\n")?;
         let bad = run(&stl, &scad, None, None, None, None, None, FLOOR);

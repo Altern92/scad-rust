@@ -27,10 +27,12 @@
  "AC-R27.1": [
   "scad-modeler/rust/crates/scad-check/tests/cli_surface.rs::cli_surface_matches_semver_snapshot",
   "scad-modeler/rust/crates/scad-check/tests/usage_exit_codes.rs::clap_usage_exit_codes_match_contract",
-  "scad-modeler/rust/crates/scad-check/tests/panic_hook_cli.rs::panic_exits_one_with_crash_location"
+  "scad-modeler/rust/crates/scad-check/tests/panic_hook_cli.rs::panic_exits_one_with_crash_location",
+  "scad-modeler/rust/crates/scad-check/tests/exit_classes_per_command.rs::command_verdict_exit_classes_match_snapshot_or_have_explicit_skip_reasons"
  ],
  "AC-R28.1": [
-  "scad-modeler/rust/crates/scad-check/tests/voxel_audit_cli.rs::voxel_audit_cli_emits_sampled_record_and_optional_data"
+  "scad-modeler/rust/crates/scad-check/tests/voxel_audit_cli.rs::voxel_audit_cli_emits_sampled_record_and_optional_data",
+  "scad-modeler/rust/crates/scad-check/tests/voxel_audit_cli.rs::voxel_audit_cli_records_location_resolution_at_two_pitches"
  ],
  "AC-R28.2": [
   "scad-modeler/rust/crates/scad-checks/src/check_stackup.rs::monte_carlo_value_within_wilson_resolution_of_limit_is_inconclusive",
@@ -39,7 +41,12 @@
  ],
  "AC-R29.1": [
   "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_record_contains_measurement_limit_source_and_hash",
-  "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_records_sharing_materials_json_are_not_independent"
+  "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_records_sharing_materials_json_are_not_independent",
+  "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_pass_and_fail_records_carry_requirement_and_material_sources",
+  "scad-modeler/rust/crates/scad-checks/src/metal_strength.rs::metal_records_are_estimated_schema_valid_and_name_their_material_source",
+  "scad-modeler/rust/crates/scad-checks/src/wear.rs::record_schema_valid_and_invalid_numbers_are_usage_errors",
+  "scad-modeler/rust/crates/scad-checks/src/dimensions.rs::bbox_records_are_bounded_and_schema_valid",
+  "scad-modeler/rust/crates/scad-checks/src/dynamics.rs::dynamics_records_are_schema_valid_and_share_dynamics_json"
  ],
  "AC-R29.2": [
   "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_without_requirement_source_is_inconclusive",

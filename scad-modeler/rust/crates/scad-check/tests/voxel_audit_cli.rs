@@ -151,3 +151,38 @@ fn voxel_audit_cli_emits_sampled_record_and_optional_data() {
         "schema errors: {errors:#?}\n{document:#}"
     );
 }
+
+#[test]
+fn voxel_audit_cli_records_location_resolution_at_two_pitches() {
+    let mesh = stl("resolution-cube", &cube(1.0));
+    for pitch in [0.5_f64, 0.25] {
+        let result = std::env::temp_dir().join(format!(
+            "scad-voxel-resolution-{}-{pitch}.json",
+            std::process::id()
+        ));
+        let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args(["voxel-audit", mesh.to_str().unwrap(), "--pitch"])
+            .arg(pitch.to_string())
+            .arg("--result-json")
+            .arg(&result)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let document: serde_json::Value =
+            serde_json::from_slice(&fs::read(&result).unwrap()).unwrap();
+        let _ = fs::remove_file(result);
+        // The record expresses location resolution in millimetres as the grid-centre
+        // covering radius; the measured uncertainty remains a separate volume interval.
+        assert_eq!(
+            document["records"][0]["resolve"]["min_detectable_mm"],
+            serde_json::json!(3.0_f64.sqrt() * pitch)
+        );
+        assert_eq!(document["records"][0]["measured"]["unit"], "mm^3");
+    }
+    let _ = fs::remove_file(mesh);
+}

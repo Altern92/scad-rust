@@ -1507,6 +1507,61 @@ mod tests {
     }
 
     #[test]
+    fn strength_pass_and_fail_records_carry_requirement_and_material_sources() {
+        let press = |name: &str, delta: f64| json!({"name": name, "type": "press_fit", "shaft_d_mm": 10, "hub_od_mm": 20, "hub_E_mpa": 2000, "shaft_E_mpa": 200000, "interference_mm": delta, "hub_nu": 0.35, "shaft_nu": 0.3, "axis": [0, 0, 1]});
+        let (_, records) = records_for(json!([press("pass", 0.1), press("fail", 0.2)]));
+        let values: Vec<_> = records
+            .iter()
+            .map(|record| record.to_value().unwrap_or_default())
+            .collect();
+        assert_eq!(values[0]["verdict"], "PASS");
+        assert_eq!(values[1]["verdict"], "FAIL");
+        for value in &values {
+            assert_eq!(
+                value["derived_from"]["requirement_source"]["name"],
+                "loads.json"
+            );
+            assert_eq!(
+                value["derived_from"]["requirement_source"]["sha256"]
+                    .as_str()
+                    .map(str::len),
+                Some(64)
+            );
+            assert_eq!(
+                value["derived_from"]["material_source"]["name"],
+                "references/materials.json"
+            );
+            assert_eq!(
+                value["derived_from"]["material_source"]["sha256"]
+                    .as_str()
+                    .map(str::len),
+                Some(64)
+            );
+            // These analytic calculations are ESTIMATED and have no mesh interval.
+            assert_eq!(value["evidence_class"], "ESTIMATED");
+            assert!(value["measured"]["uncertainty"].is_null());
+        }
+    }
+
+    #[test]
+    #[ignore = "reproducer: a PASS with missing requirement/material source hashes is still serialized as PASS"]
+    fn strength_pass_without_source_hash_is_inconclusive() {
+        let case = json!({"name":"press","type":"press_fit","shaft_d_mm":10,"hub_od_mm":20,"hub_E_mpa":2000,"shaft_E_mpa":200000,"interference_mm":0.1,"hub_nu":0.35,"shaft_nu":0.3,"axis":[0,0,1]});
+        let (_, mut records) = records_for(json!([case]));
+        let record = &mut records[0];
+        record
+            .derived_from
+            .requirement_source
+            .as_mut()
+            .unwrap()
+            .sha256 = None;
+        record.derived_from.material_source.as_mut().unwrap().sha256 = None;
+        let mut values = Vec::new();
+        assert_eq!(scad_core::record::push(record, &mut values), Ok(()));
+        assert_ne!(values[0]["verdict"], "PASS");
+    }
+
+    #[test]
     fn strength_record_names_the_default_shear_rule_or_the_case_values() {
         let pull = |name: &str, shear: Option<f64>| {
             let mut case = json!({"name": name, "type": "screw_pullout", "thread_d_mm": 3, "pitch_mm": 0.5, "engagement_mm": 6, "force_N": 100});
