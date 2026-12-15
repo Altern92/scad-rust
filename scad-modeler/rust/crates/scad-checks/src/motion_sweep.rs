@@ -53,6 +53,21 @@ fn usage(message: impl Into<String>) -> Outcome {
     let message = message.into();
     Outcome::new(Verdict::Usage(message.clone()), Vec::new()).with_stderr(vec![message])
 }
+fn motion_verdict(failed: bool, unverified: bool, degraded: bool) -> Verdict {
+    if failed {
+        return Verdict::Fail;
+    }
+    if unverified {
+        #[cfg(feature = "manifold-rust")]
+        return Verdict::Inconclusive("mesh-query-unreliable".into());
+        #[cfg(not(feature = "manifold-rust"))]
+        return Verdict::Degraded("mesh-query-unreliable".into());
+    }
+    if degraded {
+        return Verdict::Degraded("non-watertight-mesh".into());
+    }
+    Verdict::Pass
+}
 fn fail(lines: Vec<String>) -> Outcome {
     Outcome::new(Verdict::Fail, lines)
 }
@@ -2548,13 +2563,13 @@ pub fn run(
         lines.push("Sampling caveat: a clash narrower than the step can be missed; lower --step-deg before concluding a design is clear.".into());
         return Outcome {
             json: Some(json!({"records": records})),
-            ..Outcome::new(Verdict::Fail, lines)
+            ..Outcome::new(motion_verdict(failed, unverified, degraded), lines)
         };
     }
     if unverified {
         return Outcome {
             json: Some(json!({"records": records})),
-            ..Outcome::new(Verdict::Degraded("mesh-query-unreliable".into()), lines)
+            ..Outcome::new(motion_verdict(failed, unverified, degraded), lines)
         };
     }
     if degraded {
@@ -2563,13 +2578,13 @@ pub fn run(
         );
         return Outcome {
             json: Some(json!({"records": records})),
-            ..Outcome::new(Verdict::Degraded("non-watertight-mesh".into()), lines)
+            ..Outcome::new(motion_verdict(failed, unverified, degraded), lines)
         };
     }
     lines.push("\nOK: no interference or clearance violation at any sampled position.".into());
     Outcome {
         json: Some(json!({"records": records})),
-        ..Outcome::new(Verdict::Pass, lines)
+        ..Outcome::new(motion_verdict(failed, unverified, degraded), lines)
     }
 }
 

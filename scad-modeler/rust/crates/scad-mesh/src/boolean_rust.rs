@@ -78,11 +78,11 @@ fn as_manifold(mesh: &Mesh, is_volume: bool) -> Result<Manifold, CsgError> {
             "triangle vertex index out of bounds".into(),
         ));
     }
-    if !is_volume {
-        return Err(CsgError::InvalidInput("Not all meshes are volumes!".into()));
-    }
     if mesh.vertices.iter().flatten().any(|v| !v.is_finite()) {
         return Err(CsgError::InvalidInput("mesh has non-finite vertex".into()));
+    }
+    if !is_volume && mesh.topology().is_watertight {
+        return Err(CsgError::InvalidInput("Not all meshes are volumes!".into()));
     }
     let mut gl = MeshGL64 {
         num_prop: 3,
@@ -90,7 +90,13 @@ fn as_manifold(mesh: &Mesh, is_volume: bool) -> Result<Manifold, CsgError> {
     };
     gl.vert_properties = mesh.vertices.iter().flatten().copied().collect();
     gl.tri_verts = mesh.faces.iter().flatten().map(|&i| u64::from(i)).collect();
-    let manifold = Manifold::from_mesh_gl64(&gl);
+    // Let manifold-rust classify open meshes so its NotClosed status is
+    // preserved at the checker boundary instead of being replaced here.
+    let manifold = if is_volume {
+        Manifold::from_mesh_gl64(&gl)
+    } else {
+        Manifold::from_mesh_gl64_robust(&gl)
+    };
     map_status(manifold.status())?;
     Ok(manifold)
 }

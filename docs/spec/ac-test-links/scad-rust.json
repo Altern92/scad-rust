@@ -276,6 +276,11 @@
   "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control",
   "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::small_vent_warns_for_fdm_and_fails_for_sla_and_sls"
  ],
+ "AC-R33.4": [
+  "scad-modeler/rust/crates/scad-check/tests/occt_step_cli.rs::occt_timeout_is_inconclusive_and_reaps_child",
+  "scad-modeler/rust/crates/scad-check/tests/occt_step_cli.rs::occt_crashed_child_is_inconclusive_and_reaped",
+  "scad-modeler/rust/crates/scad-checks/src/process.rs::timeout_kills_and_reaps_slow_process"
+ ],
  "AC-R34.1": [
   "scad-modeler/rust/crates/scad-check/tests/process_contracts.rs::ab_compare_covers_equal_different_unrunnable_and_bad_arguments"
  ],
@@ -432,6 +437,11 @@
  "AC-R60.1": [
   "scad-modeler/rust/crates/scad-check/tests/cli_surface.rs::cli_surface_matches_semver_snapshot",
   "scad-modeler/rust/crates/scad-check/tests/cli_surface.rs::snapshot_comparison_identifies_breaking_and_additive_changes"
+ ],
+ "AC-R63.1": [
+  "scad-modeler/rust/crates/scad-mesh/src/boolean_rust.rs::every_non_success_engine_status_is_an_error",
+  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::manifold_not_closed_error_is_inconclusive_at_motion_checker_level",
+  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::fail_precedes_not_closed_inconclusive"
  ],
  "AC-R64.1": [
   "scad-modeler/rust/crates/scad-check/tests/skill_commands.rs::every_documented_scad_check_command_has_help",

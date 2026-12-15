@@ -120,6 +120,122 @@ fn occt_timeout_is_inconclusive_and_reaps_child() -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn occt_crashed_child_is_inconclusive_and_reaped() -> Result<(), Box<dyn std::error::Error>> {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let temp = std::env::temp_dir().join(format!(
+        "scad-check-occt-crash-{}-{}",
+        std::process::id(),
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&temp)?;
+    let step = temp.join("blocked.step");
+    let status = Command::new("mkfifo")
+        .arg(&step)
+        .status()
+        .map_err(|error| format!("mkfifo spawn: {error}"))?;
+    assert!(status.success(), "mkfifo failed: {status}");
+
+    // Keep the FIFO open without writing. Once the OCCT child opens it, SIGKILL
+    // deterministically exercises the abnormal-exit path while STEP parsing waits.
+    let mut writer = Command::new("sh")
+        .arg("-c")
+        .arg("exec 3>\"$1\"; sleep 30")
+        .arg("scad-occt-fifo-writer")
+        .arg(&step)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("FIFO writer spawn: {error}"))?;
+    let mut import = cli()
+        .env("SCAD_OCCT_TIMEOUT_S", "20")
+        .args(["import-step", "--step"])
+        .arg(&step)
+        .arg("--output")
+        .arg(temp.join("blocked.stl"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("import-step spawn: {error}"))?;
+    let import_pid = import.id();
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    let child_pid = loop {
+        match child_process(import_pid) {
+            Ok(Some(pid)) => break pid,
+            Ok(None) => {}
+            Err(error) => {
+                let _ = writer.kill();
+                let _ = writer.wait();
+                let _ = import.wait_with_output();
+                return Err(format!("OCCT child lookup: {error}").into());
+            }
+        }
+        if Instant::now() >= deadline {
+            let _ = writer.kill();
+            let _ = writer.wait();
+            let _ = import.wait_with_output();
+            return Err("OCCT child did not start".into());
+        }
+        if import
+            .try_wait()
+            .map_err(|error| format!("import try_wait: {error}"))?
+            .is_some()
+        {
+            return Err("import-step exited before starting the OCCT child".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let killed = Command::new("kill")
+        .args(["-KILL", &child_pid.to_string()])
+        .status()
+        .map_err(|error| format!("OCCT child signal: {error}"))?;
+    assert!(killed.success(), "could not SIGKILL OCCT child {child_pid}");
+    let output = import
+        .wait_with_output()
+        .map_err(|error| format!("import wait: {error}"))?;
+    writer
+        .kill()
+        .map_err(|error| format!("FIFO writer kill: {error}"))?;
+    writer
+        .wait()
+        .map_err(|error| format!("FIFO writer wait: {error}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(5), "{stderr}");
+    assert!(
+        stderr.contains("INCONCLUSIVE") && stderr.contains("signal"),
+        "{stderr}"
+    );
+    assert!(
+        child_process(import_pid)
+            .map_err(|error| format!("OCCT child postcondition: {error}"))?
+            .is_none(),
+        "OCCT child remained after import-step exited"
+    );
+
+    let _ = fs::remove_dir_all(temp);
+    Ok(())
+}
+
+#[cfg(unix)]
+fn child_process(parent: u32) -> Result<Option<u32>, Box<dyn std::error::Error>> {
+    let output = Command::new("ps")
+        .args(["-axo", "pid=,ppid=,command="])
+        .output()
+        .map_err(|error| format!("ps spawn: {error}"))?;
+    let listing = String::from_utf8_lossy(&output.stdout);
+    Ok(listing.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let pid = fields.next()?.parse::<u32>().ok()?;
+        let ppid = fields.next()?.parse::<u32>().ok()?;
+        let command = fields.collect::<Vec<_>>().join(" ");
+        (ppid == parent && command.contains("__occt-tessellate")).then_some(pid)
+    }))
+}
+
 #[test]
 fn occt_step_commands_handle_foreign_shapes_and_failures() -> Result<(), Box<dyn std::error::Error>>
 {
