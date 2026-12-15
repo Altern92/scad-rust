@@ -40,7 +40,7 @@ are those of that tree; later commits move the lines.
 | metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 9 | 12 | 0 |
 | metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e) | 45 / 25 / 4 / 0 | 0 | 16 | 5 | 4 |
 | metrology/scan.rs, campaign part 2 (50535cad; current tree) | 172 / 10 / 12 / 0 | 141 | 31 | 10 | 0 |
-| feature_discovery.rs, campaign part 2 (50535cad; current tree) | 287 / 173 / 2 / 2 across s0+s1 | 0 | 0 | 0 | 173 open |
+| feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0 | 0 | 39 | 2 | 132 open |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
 (mutant outputs and kill logs) was wiped by a restart before the last results were read. What is
@@ -568,33 +568,38 @@ original 2026-12-13 campaign came only from `model::tests` (all 8 checkers' logs
 Campaign commit: `50535cad129369de647ef1bb7b59301be0626484`, cargo-mutants 27.1.0, release profile. The two
 read-only runs are `p2_scad-mesh_feature_discovery_s0` and `_s1`; their `missed.txt` files contain 65 and 108
 survivors (173 total). Across both runs: 287 caught, 173 missed, 2 unviable, 2 timeouts. `feature_discovery.rs`
-has the same SHA-256 at the campaign commit and in this worktree (`692ff564d5df92107379d1df6ae03f6e9659d68e81af9c65b96df753726f2b00`): no source change since the campaign to remap.
+had the same SHA-256 at the campaign commit and before this task (`692ff564d5df92107379d1df6ae03f6e9659d68e81af9c65b96df753726f2b00`): no production change needed to remap.
 
-Added `h4_hole_discovery_returns_the_complete_candidate_inventory`,
-`h4_stepped_bore_reports_both_walls_and_one_measured_step`, and
-`h4_pocket_inventory_keeps_floor_dimensions_and_depth`. They assert complete synthetic candidate inventories,
-including kind, through state, diameters, depth and stepped-bore/pocket dimensions. The stepped-bore mesh has its
-small wall start at the shoulder, matching OpenSCAD mesh topology. No production code changed.
+New focused tests:
+`h4_vector_and_triangle_primitives_preserve_scale`,
+`h4_circle_fit_recovers_offset_five_and_six_point_rings`,
+`h4_tilted_cylinder_reports_axis_point_direction_and_confidence`,
+`h4_sub_ninety_degree_cylinder_arc_is_not_a_candidate`, and
+`h4_stepped_and_pocket_candidates_report_sizes_confidence_and_wall_count`, alongside the three earlier H4 inventory
+tests. Fixtures are synthetic meshes or direct small point sets. They measure center, radius, residual, axis point and
+direction, angular coverage, confidence, candidate kind, dimensions, depth and open sides. No production code changed.
 
-| Survivor line(s) in campaign tree | Observable output affected | Status |
-|---|---|---|
-| 505:57 `>`→`==` (pocket axis normal) | Whether planar floor groups are accepted | not a survivor: already in the campaign `caught.txt`; `h4_pocket_inventory_keeps_floor_dimensions_and_depth` also fails under it. The 505:57 survivor is `>`→`>=`, still missed |
-| 133:22 `/`→`%` in circle-fit center; 362:66 `<`→`==` in duplicate diameter check | Fitted circle center; duplicate suppression and thus candidate count | open (no observable difference found): applied each diff separately and ran `h4_hole_discovery_returns_the_complete_candidate_inventory`; each passed. Its symmetric mesh does not exercise a shifted fitted center or two near-equal candidates |
-| 49:9; 53:5; 58:9 | Vector normalization and triangle area feed face normals and pocket area | open (not individually run): affects feature eligibility; no mutant attempt recorded |
-| 88:21; 91:33; 116:32 | Circle-fit minimum point count and singular-pivot cutoffs | open (not individually run): can change whether a cylindrical region yields a candidate; no mutant attempt recorded |
-| 108:21; 109:21; 128:29; 133:13; 134:13; 135:16,20,24; 147:20; 149:9 | Circle-fit normal-equation accumulation, solution, radius and residual; can change center, diameter, fit acceptance and confidence | open (not individually run): line 133:22 was attempted as noted above; these other mutations were not applied |
-| 164:17; 172:61; 174:36,67; 175:28; 183:27; 221:31; 230:41 | Face-count gate, coordinate welding, adjacency, smooth-region growth and covariance; can change which wall facets form candidates | open (not individually run): no isolated mutated-mesh attempt recorded |
-| 240:28; 250:37; 257:60; 261:27; 268:19,26,38,47; 277:58,67; 282:24; 285:50 | Fitted cylinder acceptance, radius/residual gate, radial membership, axis extent and angular coverage | open (not individually run): can change candidate presence, kind, diameter, depth or through flag; no isolated mutated-mesh attempt recorded |
-| 312:36,48; 316:31; 318:30; 323:31; 326:31; 327:33; 329:23; 333:36,45,52,63,73; 335:29 | Through-hole and stepped-bore axis extents, shoulder selection and bore-through classification | open (not individually run): can change through, counterbore/bearing-seat/stepped-bore kind, or depth; no single-mutant attempt recorded |
-| 354:34,74; 361:20; 362:35,66; 363:74; 364:41,49,74; 378:38; 379:31,54; 382:51; 395:43,50,59; 398:40; 418:75; 423:43 | Candidate cutoffs, de-duplication, coaxial/diameter checks, shoulder evidence and annulus area; can change candidate count and composite bore kind | open (not individually run): line 362:66 was attempted; remaining mutations were not applied. The attempt passed, so it remains open rather than equivalent |
-| 432:61; 433:25; 434:25; 439:63,94; 445:17,46; 446:17; 447:29 | Pocket wall/floor acceptance and candidate size/depth/open-side measurement | open (not individually run): can add, drop or alter a pocket candidate; no single-mutant attempt recorded |
-| 466:30; 505:57 | Pocket boundary extents and planar-axis selection | 505:57 killed as above; 466:30 open (not individually run): can change reported pocket dimensions; no mutant attempt recorded |
-| 539:38; 540:17; 546:31,44; 559:39; 560:55; 561:45,74; 562:45,74 | Pocket area/floor/top/bottom cutoffs and wall count; can change pocket presence, depth and extents | open (not individually run): no single-mutant attempt recorded |
-| 565:46,62; 566:49,65; 567:49,65; 568:49,65; 579:45; 580:48; 587:18; 605:29,52,59 | Pocket wall proximity/extent checks, open-side classification and final candidate dimensions | open (not individually run): can change pocket presence or report fields; no single-mutant attempt recorded |
+The exact 173 names from `fd-survivors-ed8a450.txt` were selected by an anchored regex made from each full mutant
+name; a line-only regex selected 302 mutants and was stopped before the campaign. The final cargo-mutants run on the
+updated tests was 39 caught, 134 missed, 0 unviable, 0 timeouts. `caught.txt` and `missed.txt` were read. New tests
+account for the caught mutants below:
 
-The three H4 tests pass on the unmutated release build. Mutant attempts were limited to the three listed above;
-only line 505:57 was killed. No equivalence or stricter claim is made for the remaining survivors. The two
-campaign timeouts and two unviable mutants were not survivors and were not retried. No possible bug was confirmed.
+| Mutants | Status and test |
+|---|---|
+| 49:8 `>`→`>=`; 53:5 return→`1.0`; 58:9 `*`→`+`/`/` | CAUGHT by `h4_vector_and_triangle_primitives_preserve_scale` |
+| 88:21 `<`→`==`/`<=`; 108:21,109:21 `+=`→`-=`; 128:29 `-=`→`+=`; 133:13 delete `-`, 133:22 `/`→`%`/`*`; 134:13 delete `-`, 134:22 `/`→`%`/`*`; 135:16 `*`→`+`, 135:20 `+`→`-`/`*`, 135:24 `*`→`+`; 147:20 `*`→`+` | CAUGHT by `h4_circle_fit_recovers_offset_five_and_six_point_rings` |
+| 230:41 `+`→`*`; 250:37 `-=`→`+=`; 312:36 `-`→`/`; 316:31 `+`→`-`/`*`; 318:30 `+`→`*`; 323:31 `-`→`+`; 326:31 `>`→`==`/`<`; 327:33 `<`→`==`/`>`; 329:23 delete `-`; 333:36 `/`→`%`/`*`, 333:45 `*`→`+` | CAUGHT by `h4_tilted_cylinder_reports_axis_point_direction_and_confidence` |
+| 354:40 `||`→`&&`; 354:74 `<`→`==` | CAUGHT by `h4_sub_ninety_degree_cylinder_arc_is_not_a_candidate` |
+| 605:29 `+`→`-`/`*` | CAUGHT by `h4_stepped_and_pocket_candidates_report_sizes_confidence_and_wall_count` |
+| 175:28 `<=`→`>` | EQUIVALENT: only reverses the order of identical edge endpoints; both branches construct the same key when `a == b` |
+| 183:27 `&&`→`||` | EQUIVALENT: adds self-edges to adjacency; the traversal has already marked the current face seen and does not enqueue it again |
+| 91:33 `<`→`==`/`>`/`<=`; 116:32 `<`→`==`/`<=`; 149:9 `/`→`%`/`*` | OPEN: current point sets do not hit the singular-pivot boundary or exercise a nonzero residual strongly enough to distinguish the RMS denominator |
+| 164:17 `<`→`==`/`<=`; 172:61 `*`→`/`; 174:36 `+`→`*`; 174:67 `*`→`/`; 221:31 `+=`→`-=`; 230:41 `+`→`-`; 240:28 `<`→`==`/`<=`; 257:60 `>`→`==`/`>=`; 261:27 `<`→`==`/`<=`; 268:19 `<`→`==`/`<=`, 268:26 `||`→`&&`, 268:38 `>`→`==`/`>=`, 268:47 `*`→`+`/`/`; 277:58 `*`→`+`/`/`, 277:67 `+`→`-`; 282:24 `<`→`==`/`<=`; 285:50 `<`→`<=` | OPEN: face-count, welding, smooth-region and cylinder-fit gates can change whether a candidate survives; current fixtures do not isolate their boundary cases |
+| 312:36 `-`→`+`; 312:48 `<`→`==`/`<=`; 326:31 `>`→`>=`; 327:33 `<`→`<=`; 333:45 `*`→`/`, 333:52 `-`→`+`/`/`, 333:63 `/`→`%`/`*`, 333:73 `*`→`+`/`/`; 335:29 `*`→`+`; 354:34 `<`→`==`/`<=`, 354:74 `<`→`<=`; 361:20 `==`→`!=`; 362:35 `-`→`+`/`/`, 362:66 `<`→`==`/`<=`; 363:74 `>`→`==`/`<`/`>=`; 364:41 `-`→`+`/`/`, 364:49 `*`→`+`/`/`, 364:74 `<`→`==`/`<=` | OPEN: duplicate, threshold and candidate-field variants need near-coincident axes, exact cutoffs or noisy fitted geometry not covered by the fixtures |
+| 378:38 `+`→`-`/`*`; 379:31 `-`→`+`/`/`, 379:54 `<`→`==`/`<=`; 382:51 `>`→`==`/`>=`; 395:43 `>`→`==`/`>=`, 395:50 `||`→`&&`, 395:59 `>`→`==`/`>=`; 398:40 `-`→`+`/`/`; 418:75 `+`→`-`; 423:43 `-`→`+`; 432:61 `>`→`>=`; 433:25,434:25 `&&`→`||`; 439:63 `&&`→`||`, 439:94 `*`→`+`/`/` | OPEN: coaxial-step matching and annulus-evidence variants need independently varied offsets, depths and shoulder geometry |
+| 445:17 `*`→`+`/`/`, 445:46 `-`→`+`/`/`; 446:17 `/`→`%`; 447:29 `<`→`==`/`<=`; 466:30 `-`→`+`/`/`; 505:57 `>`→`>=`; 539:38 `*`→`+`/`/`; 540:17 `<`→`==`/`<=`; 546:31 `-`→`+`/`/`, 546:44 `<`→`==`/`<=`; 559:39 `<`→`<=`; 560:55 `>`→`>=`; 561:45 `>`→`>=`, 561:74 `-`→`+`; 562:45 `<`→`<=`, 562:74 `+`→`-`; 565:46 `-`→`+`/`/`, 565:62 `<=`→`>`; 566:33,567:33,568:33 `||`→`&&`; 566:49,567:49,568:49 `-`→`+`/`/`; 566:65,567:65,568:65 `<=`→`>`; 579:45,580:48 `==`→`!=`; 587:18 `<`→`<=`; 605:52 `-`→`+`/`/`, 605:59 `*`→`+`/`/` | OPEN: pocket floor, wall, area, side-count and confidence predicates still need fixtures at their own cutoffs or asymmetric/open-wall examples |
+
+Summary for the 173 survivors: 39 CAUGHT, 2 EQUIVALENT, 132 OPEN. No mutant was report-only because the affected values are part of the public `FeatureCandidate` output; no possible bug was confirmed. The original campaign's two timeouts and two unviable mutants were not survivors and were not retried.
 
 Re-run, 2026-12-14: `cargo mutants --in-place --profile release -f crates/scad-mesh/src/feature_discovery.rs --iterate`
 (cargo-mutants 27.1.0, shards 0/2 and 1/2) on main `ed8a450` (with the three H4 tests above), starting from the
@@ -639,3 +644,9 @@ the aggregate is 172 caught / 10 missed / 12 unviable / 0 timeout. No open mutan
 Final full-file iteration: 10 tested, 0 caught, 10 missed; these 10 are the equivalent/report-only cases above. The
 other 31 original survivors were caught by the new or strengthened tests. The campaign's 12 unviable mutants were
 not survivors and were not retried. No possible bug was confirmed.
+
+Re-run, 2026-12-15: cargo-mutants 27.1.0, release profile, `--in-place`, one worker (27.1.0 rejects `--jobs` with
+`--in-place`). Anchored `--re` selected exactly the 173 names from `fd-survivors-ed8a450.txt`; the 302-mutant line
+filter was stopped and not counted. Result: 39 caught, 134 missed, 0 unviable, 0 timeouts. Separate one-mutant
+checks confirmed the short-arc and tilted-axis kills. Worktree copy and output stayed under the repo because the
+requested `data/mutant-campaign/job149/` path is outside the writable roots in this environment.

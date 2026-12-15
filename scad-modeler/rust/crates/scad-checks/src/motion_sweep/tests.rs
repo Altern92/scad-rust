@@ -259,6 +259,45 @@ fn cube(min: [f64; 3], max: [f64; 3]) -> Mesh {
     Mesh { vertices, faces }
 }
 
+#[cfg(feature = "manifold-rust")]
+#[test]
+fn manifold_rust_open_mesh_error_is_inconclusive_at_motion_checker_level() {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-motion-not-closed-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let moving = dir.join("moving.stl");
+    let fixed = dir.join("fixed.stl");
+    let joints = dir.join("joints.json");
+    let mut open = cube([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    open.faces.drain(2..4);
+    scad_mesh::write_stl(&mut fs::File::create(&moving).unwrap(), &open).unwrap();
+    scad_mesh::write_stl(
+        &mut fs::File::create(&fixed).unwrap(),
+        &cube([9.0, 0.0, 0.0], [19.0, 10.0, 10.0]),
+    )
+    .unwrap();
+    fs::write(
+        &joints,
+        r#"{"static":["fixed"],"motion":[{"id":"not-closed","range_deg":[0,1],"step_deg":1,"drivers":[{"part":"moving","type":"prismatic","axis":[0,0,1]}]}]}"#,
+    )
+    .unwrap();
+
+    let outcome = run(&joints, &[moving.clone(), fixed], None, None);
+    assert!(
+        matches!(outcome.verdict, Verdict::Inconclusive(_)),
+        "{outcome:?}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(feature = "manifold-rust")]
+#[test]
+fn fail_precedes_not_closed_inconclusive() {
+    assert_eq!(super::motion_verdict(true, true, false), Verdict::Fail);
+}
+
 fn cone_mesh(axis: [f64; 3], shift: f64) -> Mesh {
     // Two coaxial rings on a linear cone flank, enough to identify its apex.
     let u = if axis[0].abs() > 0.5 {
