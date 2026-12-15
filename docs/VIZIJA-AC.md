@@ -41,7 +41,7 @@ numbered R1, R2, ... across the whole file so every AC id (`AC-R<n>.<m>`) is uni
 
 ## R6. Trust: no surviving false-PASS mutants
 
-- [ ] AC-R6.1 Given the mutant runs for collisions, motion sweep, fasteners, printability and every v1.8–v2.0 checker, when the results are read, then every FAIL→PASS mutant is killed by a test or written down as equivalent with a reason.
+- [ ] AC-R6.1 Given the mutant runs for collisions, motion sweep, fasteners, printability and every v1.8–v2.0 checker (wear, requirements, feature discovery, variants, and the metrology scan, fit, ICP, deviation, conformance and flatness modules), when the results are read, then every FAIL→PASS mutant is killed by a test or written down as equivalent with a reason (reworded 2026-12-15: the v1.8–v2.0 checkers are named; the R8 timings and R9 verdict cache are not checkers).
 - [ ] AC-R6.2 Given the mutant run script, when it is re-run on the same commit, then it reproduces the recorded survivor list.
 
 ## R7. Speed
@@ -57,7 +57,7 @@ Source: `docs/roadmap-v2.md`, v1.8 items 1–6. Out of v1.8: ICP, deviation maps
 
 - [ ] AC-R8.1 Given any `validate` run, when the result JSON is read, then `timings` lists every gate with wall seconds and render seconds.
 - [ ] AC-R8.2 Given the same run, when the gate wall seconds are summed, then the sum is within 5 % of the total wall time.
-- [ ] AC-R8.3 Given two runs that differ only in timing, when their records, verdicts, cache keys and receipt signatures are compared, then they are identical.
+- [ ] AC-R8.3 Given two runs that differ only in timing, when their records, verdicts, part render and verdict cache keys and signed receipt contents are compared, then they are identical; only the receipt's signing time `when` and the HMAC that covers it differ (reworded 2026-12-15: a signature over a timestamp cannot repeat).
 
 ## R9. Verdict cache for expensive mesh checks
 
@@ -74,7 +74,7 @@ Source: `docs/roadmap-v2.md`, v1.8 items 1–6. Out of v1.8: ICP, deviation maps
 ## R11. Narrow wear check (✅ unreleased 1.8, #216)
 
 - [ ] AC-R11.1 Given iglidur G V0 on steel, dry, 20 °C, p·v = 0.6 MPa·m/s, when `check-wear` runs, then the verdict is FAIL with limit 0.5 and the igus source cited.
-- [ ] AC-R11.2 Given RTP 800 POM on 1018 steel inside 70–350 kPa·m/s, when `check-wear` runs, then it reports an Archard depth from the nearest tested K row and cites that row.
+- [ ] AC-R11.2 Given RTP 800 POM on 1018 steel inside 70–350 kPa·m/s, when `check-wear` runs, then it reports an Archard depth from the tested K rows that bracket the PV value, using the higher (conservative) K, and cites those rows (reworded 2026-12-15: the conservative bracket replaces the nearest row).
 - [ ] AC-R11.3 Given FDM PLA or PETG, a PV outside the tested window, or an unsourced counterface, when `check-wear` runs, then the verdict is INCONCLUSIVE, never PASS.
 - [ ] AC-R11.4 Given any wear record, when it is read, then it states the K convention (per force or per pressure) and the sha256 of the material table.
 
@@ -105,7 +105,7 @@ Source: `docs/roadmap-v2.md`, v1.9 items 7–13.
 - [ ] AC-R15.1 Given a synthetic scan with a +0.10 mm bump on a 10 mm² patch, when the deviation map is computed, then P99 ≥ 0.095 mm and the bump points are flagged.
 - [ ] AC-R15.2 Given a scan that misses part of the nominal surface, when the map is computed, then the uncovered nominal area is reported.
 - [ ] AC-R15.3 Given points beyond the match distance, when the map is computed, then they count as unmatched and never as deviation.
-- [ ] AC-R15.4 Given a deviation record, when it is opened in the viewer, then the map is coloured by signed deviation.
+- [ ] AC-R15.4 Given a deviation record, when its PLY sidecar is read, then the vertex colours encode the signed deviation (red positive, blue negative, white unmatched) on a symmetric scale (reworded 2026-12-15: any PLY viewer shows these colours; there is no viewer of our own to test).
 
 ## R16. Conformance decision rule (ISO 14253-1 style guard band)
 
@@ -190,7 +190,7 @@ other story.
 
 ## R28. Discretised methods report resolution
 
-- [ ] AC-R28.1 Given an SDF, voxel, sampling or Monte Carlo check, when its record is read, then it carries the resolution as an uncertainty.
+- [ ] AC-R28.1 Given an SDF, voxel, sampling or Monte Carlo check, when its record is read, then it carries its resolution, as an uncertainty on the measured value or, when the value is not a length, as a separate resolution field with its unit (reworded 2026-12-15: a voxel volume carries a volume interval and a separate location resolution in mm).
 - [ ] AC-R28.2 Given such a check whose value lies within its resolution of the limit, when it runs, then the verdict is INCONCLUSIVE.
 
 ## R29. Data needs a source
@@ -201,7 +201,7 @@ other story.
 
 ## R30. Independent evidence (common-cause rule)
 
-- [ ] AC-R30.1 Given a reference value in a test or benchmark, when its provenance is read, then it comes from a source the model's author did not produce (human-approved requirement, analytic formula, independent solver, external model, datasheet or measurement).
+- [ ] AC-R30.1 Given a reference value in a test or benchmark, when its provenance is read, then `docs/spec/reference-provenance.md` names its source (human-approved requirement, analytic formula, independent solver, external model, datasheet or measurement), and a value without such a source is marked UNSOURCED (reworded 2026-12-15: whether a source is independent of the model's author is judged by a human, not by a test).
 - [ ] AC-R30.2 Given two results that share a geometry hash, solver, material source or requirement source, when independence is judged, then they do not count as independent evidence.
 - [ ] AC-R30.3 Given the planted-defect benchmark, when a release is prepared, then a hidden part of it, kept outside the repository, is run.
 
