@@ -606,6 +606,12 @@ Re-run, 2026-12-14: `cargo mutants --in-place --profile release -f crates/scad-m
 campaign `mutants.out` directories, on the MacBook Pro. All 173 campaign survivors were re-tested and all 173 were
 still missed: the three H4 tests kill none of them. Every row above therefore stays open.
 
+Re-run, 2026-12-15: cargo-mutants 27.1.0, release profile, `--in-place`, one worker (27.1.0 rejects `--jobs` with
+`--in-place`). Anchored `--re` selected exactly the 173 names from `fd-survivors-ed8a450.txt`; the 302-mutant line
+filter was stopped and not counted. Result: 39 caught, 134 missed, 0 unviable, 0 timeouts. Separate one-mutant
+checks confirmed the short-arc and tilted-axis kills. Worktree copy and output stayed under the repo because the
+requested `data/mutant-campaign/job149/` path is outside the writable roots in this environment.
+
 ## metrology/scan.rs, campaign part 2 (AC-R6.1)
 
 Campaign commit: `50535cad129369de647ef1bb7b59301be0626484`, cargo-mutants 27.1.0, release profile. The campaign
@@ -644,9 +650,3 @@ the aggregate is 172 caught / 10 missed / 12 unviable / 0 timeout. No open mutan
 Final full-file iteration: 10 tested, 0 caught, 10 missed; these 10 are the equivalent/report-only cases above. The
 other 31 original survivors were caught by the new or strengthened tests. The campaign's 12 unviable mutants were
 not survivors and were not retried. No possible bug was confirmed.
-
-Re-run, 2026-12-15: cargo-mutants 27.1.0, release profile, `--in-place`, one worker (27.1.0 rejects `--jobs` with
-`--in-place`). Anchored `--re` selected exactly the 173 names from `fd-survivors-ed8a450.txt`; the 302-mutant line
-filter was stopped and not counted. Result: 39 caught, 134 missed, 0 unviable, 0 timeouts. Separate one-mutant
-checks confirmed the short-arc and tilted-axis kills. Worktree copy and output stayed under the repo because the
-requested `data/mutant-campaign/job149/` path is outside the writable roots in this environment.
