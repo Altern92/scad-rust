@@ -27,7 +27,8 @@
  "AC-R27.1": [
   "scad-modeler/rust/crates/scad-check/tests/cli_surface.rs::cli_surface_matches_semver_snapshot",
   "scad-modeler/rust/crates/scad-check/tests/usage_exit_codes.rs::clap_usage_exit_codes_match_contract",
-  "scad-modeler/rust/crates/scad-check/tests/panic_hook_cli.rs::panic_exits_one_with_crash_location"
+  "scad-modeler/rust/crates/scad-check/tests/panic_hook_cli.rs::panic_exits_one_with_crash_location",
+  "scad-modeler/rust/crates/scad-check/tests/exit_classes_per_command.rs::command_verdict_exit_classes_match_snapshot_or_have_explicit_skip_reasons"
  ],
  "AC-R28.1": [
   "scad-modeler/rust/crates/scad-check/tests/voxel_audit_cli.rs::voxel_audit_cli_emits_sampled_record_and_optional_data"
