@@ -53,9 +53,6 @@
  "AC-R31.2": [
   "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::ci_full_configures_required_checks_on_linux_and_macos"
  ],
- "AC-R32.2": [
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::cpu_precision_contract_rejects_gpu_crates_and_new_f32_sources"
- ],
  "AC-R35.1": [
   "scad-modeler/rust/crates/scad-core/src/num.rs::finite_accepts_only_finite_json_numbers",
   "scad-modeler/rust/crates/scad-core/src/num.rs::parse_finite_rejects_nan_inf_and_garbage",

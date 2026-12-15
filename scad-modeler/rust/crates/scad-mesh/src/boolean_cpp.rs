@@ -55,8 +55,6 @@ fn validate_indices(mesh: &Mesh) -> Result<(), CsgError> {
     }
 }
 
-// Manifold's vertex API is f32, so converting the f64 mesh coordinates is required.
-#[allow(clippy::cast_possible_truncation)]
 fn as_manifold_with_volume(mesh: &Mesh, is_volume: bool) -> Result<Manifold, CsgError> {
     if mesh
         .faces
@@ -71,17 +69,38 @@ fn as_manifold_with_volume(mesh: &Mesh, is_volume: bool) -> Result<Manifold, Csg
     if !is_volume {
         return Err(CsgError::InvalidInput("Not all meshes are volumes!".into()));
     }
-    let vertices: Vec<_> = mesh
-        .vertices
-        .iter()
-        .flatten()
-        .map(|&value| value as f32)
-        .collect();
+    let vertices: Vec<_> = mesh.vertices.iter().flatten().copied().collect();
     if vertices.iter().any(|value| !value.is_finite()) {
         return Err(CsgError::InvalidInput("Not all meshes are volumes!".into()));
     }
-    let indices: Vec<_> = mesh.faces.iter().flatten().copied().collect();
-    Manifold::from_mesh_f32(&vertices, 3, &indices)
+    let indices: Vec<_> = mesh
+        .faces
+        .iter()
+        .flatten()
+        .copied()
+        .map(u64::from)
+        .collect();
+    Manifold::from_mesh_f64(&vertices, 3, &indices)
+}
+
+fn from_manifold(manifold: &Manifold) -> Result<Mesh, CsgError> {
+    let (positions, stride, triangles) = manifold.to_mesh_f64();
+    let vertices = positions
+        .chunks_exact(stride)
+        .map(|point| [point[0], point[1], point[2]])
+        .collect();
+    let mut faces = Vec::with_capacity(triangles.len() / 3);
+    for triangle in triangles.as_chunks::<3>().0 {
+        faces.push([
+            u32::try_from(triangle[0])
+                .map_err(|_| CsgError::InvalidInput("vertex index exceeds mesh limit".into()))?,
+            u32::try_from(triangle[1])
+                .map_err(|_| CsgError::InvalidInput("vertex index exceeds mesh limit".into()))?,
+            u32::try_from(triangle[2])
+                .map_err(|_| CsgError::InvalidInput("vertex index exceeds mesh limit".into()))?,
+        ]);
+    }
+    Ok(Mesh { vertices, faces })
 }
 
 /// Intersect two watertight volumes. Face contact can produce a zero-volume
@@ -99,22 +118,7 @@ pub fn intersection_prepared(
 ) -> Result<Mesh, CsgError> {
     let result = left.manifold.boolean(&right.manifold, OpType::Intersect);
     result.status()?;
-    let (positions, stride, triangles) = result.to_mesh_f32();
-    if positions.is_empty() {
-        return Ok(Mesh::default());
-    }
-    let vertices = positions
-        .chunks_exact(stride)
-        .map(|point| {
-            [
-                f64::from(point[0]),
-                f64::from(point[1]),
-                f64::from(point[2]),
-            ]
-        })
-        .collect();
-    let faces = triangles.as_chunks::<3>().0.to_vec();
-    Ok(Mesh { vertices, faces })
+    from_manifold(&result)
 }
 
 /// Volume of A xor B as |A| + |B| - 2|A ∩ B|; zero for identical solids. The volumes are the
@@ -135,13 +139,7 @@ pub fn difference(left: &Mesh, right: &Mesh) -> Result<Mesh, CsgError> {
     let b = PreparedSolid::new(right)?;
     let result = a.manifold.boolean(&b.manifold, OpType::Subtract);
     result.status()?;
-    let (positions, stride, triangles) = result.to_mesh_f32();
-    let vertices = positions
-        .chunks_exact(stride)
-        .map(|p| [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])])
-        .collect();
-    let faces = triangles.as_chunks::<3>().0.to_vec();
-    Ok(Mesh { vertices, faces })
+    from_manifold(&result)
 }
 
 /// Union two watertight volumes.
@@ -150,13 +148,7 @@ pub fn union(left: &Mesh, right: &Mesh) -> Result<Mesh, CsgError> {
     let b = PreparedSolid::new(right)?;
     let result = a.manifold.boolean(&b.manifold, OpType::Add);
     result.status()?;
-    let (positions, stride, triangles) = result.to_mesh_f32();
-    let vertices = positions
-        .chunks_exact(stride)
-        .map(|p| [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])])
-        .collect();
-    let faces = triangles.as_chunks::<3>().0.to_vec();
-    Ok(Mesh { vertices, faces })
+    from_manifold(&result)
 }
 
 #[cfg(test)]
@@ -173,6 +165,43 @@ mod tests {
             ],
             faces: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
         }
+    }
+
+    fn cube(x0: f64, x1: f64) -> Mesh {
+        Mesh {
+            vertices: vec![
+                [x0, 0.0, 0.0],
+                [x1, 0.0, 0.0],
+                [x1, 1.0, 0.0],
+                [x0, 1.0, 0.0],
+                [x0, 0.0, 1.0],
+                [x1, 0.0, 1.0],
+                [x1, 1.0, 1.0],
+                [x0, 1.0, 1.0],
+            ],
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2], // bottom
+                [4, 5, 6],
+                [4, 6, 7], // top
+                [0, 1, 5],
+                [0, 5, 4], // front
+                [1, 2, 6],
+                [1, 6, 5], // right
+                [2, 3, 7],
+                [2, 7, 6], // back
+                [3, 0, 4],
+                [3, 4, 7], // left
+            ],
+        }
+    }
+
+    #[test]
+    fn far_origin_submillimeter_overlap_is_preserved_in_f64() {
+        let left = cube(100_000.0, 100_001.0);
+        let right = cube(100_000.999, 100_001.999);
+        let overlap = intersection(&left, &right).unwrap().metrics().volume;
+        assert!((overlap - 0.001).abs() < 1e-9, "{overlap}");
     }
 
     #[test]
