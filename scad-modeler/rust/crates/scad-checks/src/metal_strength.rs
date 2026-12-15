@@ -1170,6 +1170,16 @@ mod tests {
         );
         assert_eq!(r["verdict"], "PASS");
         assert_eq!(r["evidence_class"], "ESTIMATED");
+        assert_eq!(
+            r["derived_from"]["requirement_source"]["name"],
+            "metal_loads.json"
+        );
+        assert_eq!(
+            r["derived_from"]["requirement_source"]["sha256"]
+                .as_str()
+                .map(str::len),
+            Some(64)
+        );
         assert_eq!(r["measured"]["sense"], "at_least");
         assert_eq!(r["measured"]["limit"], 2.0);
         assert!(
@@ -1193,6 +1203,18 @@ mod tests {
                 .is_some_and(|n| n.starts_with("default rule: allowable 0.30 x E70"))
         );
         assert_eq!(
+            records[1]["derived_from"]["requirement_source"]["sha256"]
+                .as_str()
+                .map(str::len),
+            Some(64)
+        );
+        assert_eq!(
+            records[1]["derived_from"]["material_source"]["sha256"]
+                .as_str()
+                .map(str::len),
+            Some(64)
+        );
+        assert_eq!(
             records[2]["derived_from"]["material_source"]["name"],
             "metal_loads.json (case values)"
         );
@@ -1214,6 +1236,21 @@ mod tests {
         assert_eq!(values.len(), 1);
         assert_eq!(values[0]["verdict"], "FAIL");
         assert_eq!(record.verdict, Judged::Fail);
+    }
+
+    #[test]
+    #[ignore = "reproducer: a PASS with missing requirement/material source hashes is still serialized as PASS"]
+    fn pass_record_without_source_hash_is_inconclusive() {
+        let case = json!({"name":"fatigue_ok","type":"fatigue","material":"steel","Sut_mpa":690,"Sy_mpa":580,"surface":"machined","loading":"bending","d_mm":32,"reliability":50,"kt":1.7,"q":0.8,"safety":2,"sigma_a_mpa":60,"sigma_m_mpa":40,"criterion":"goodman"});
+        let checked = fatigue(&case).unwrap();
+        let missing_source_hash = Source {
+            name: "metal_loads.json".into(),
+            sha256: None,
+        };
+        let record = case_record("fatigue", &case, &checked, &missing_source_hash);
+        let mut values = Vec::new();
+        assert_eq!(scad_core::record::push(&record, &mut values), Ok(()));
+        assert_ne!(values[0]["verdict"], "PASS");
     }
 
     #[test]
