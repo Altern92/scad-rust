@@ -136,5 +136,8 @@
  ],
  "AC-R10.2": [
   "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::mutant_repro_compare_accepts_same_lists_and_rejects_a_moved_mutant"
+ ],
+ "AC-R30.3": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::release_requires_a_hidden_benchmark_run_for_its_version"
  ]
 }
