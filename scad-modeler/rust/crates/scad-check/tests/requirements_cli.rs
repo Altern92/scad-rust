@@ -1180,6 +1180,48 @@ fn release_gate_completes_only_when_every_step_passes() {
 }
 
 #[test]
+fn release_gate_does_not_apply_evidence_minimum_to_a_waived_row() {
+    // Owner decision 2026-12-15: a waived row skips the evidence minimum in release-gate,
+    // as it already does in gate_status; the gate then waits for human approval.
+    let p = Project::new();
+    let spec = p.spec(&tests_file(
+        &[LINT, STRENGTH, RENDER, JOINTS, STRICT],
+        PROFILES,
+    ));
+    fs::write(
+        p.dir.join("waivers.json"),
+        r#"[{"id":"W-STRICT","requirement":"REQ-005","reason":"no proven render bound yet","approver":"owner","expiry":"2999-12-31"}]"#,
+    )
+    .unwrap();
+    p.validate();
+    p.resign(|receipt| {
+        for check in ["limits", "env", "declarations", "receipt"] {
+            receipt["checks"][check]["status"] = "PASS".into();
+        }
+    });
+    p.set_record("render", "NOT_APPLICABLE", "UNKNOWN");
+    let out = gate(&p, &spec, "strict");
+    assert_eq!(
+        code(&out),
+        2,
+        "{}{}",
+        stdout(&out),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !stdout(&out).contains("EVIDENCE REQ-005"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(
+        stdout(&out).contains("HUMAN_APPROVAL WAITING"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(!says_complete(&out));
+}
+
+#[test]
 fn approval_rejects_short_quotes_and_coverage_failures() {
     let p = Project::new();
     let spec = p.spec(&tests_file(

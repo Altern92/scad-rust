@@ -1780,6 +1780,10 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
     }
     let mut weak = false;
     for (row, req) in rows.iter().zip(&selected) {
+        // A waived row skips the evidence minimum, as in gate_status (owner decision 2026-12-15).
+        if row.verdict == Covered::Waived {
+            continue;
+        }
         let have = row.evidence.as_deref().unwrap_or("UNKNOWN");
         for min in [&chosen.min_evidence, &req.min_evidence]
             .into_iter()
