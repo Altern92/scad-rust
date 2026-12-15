@@ -8,16 +8,6 @@
  "AC-R4.3": [
   "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
  ],
- "AC-R8.3": [
-  "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts"
- ],
- "AC-R11.2": [
-  "scad-modeler/rust/crates/scad-checks/src/wear.rs::rtp_depth_uses_conservative_bracket_and_hand_calculated_units"
- ],
- "AC-R15.4": [
-  "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::fail_precedes_low_coverage_inconclusive",
-  "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::roadmap_deviation_acceptance_with_transform_and_point_ply"
- ],
  "AC-R23.1": [
   "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
  ],
@@ -54,10 +44,6 @@
   "scad-modeler/rust/crates/scad-core/src/record.rs::pass_with_an_unhashed_requirement_or_material_source_is_inconclusive",
   "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_pass_without_source_hash_is_inconclusive",
   "scad-modeler/rust/crates/scad-checks/src/metal_strength.rs::pass_record_without_source_hash_is_inconclusive"
- ],
- "AC-R30.1": [
-  "scad-modeler/rust/crates/scad-core/tests/reference_provenance.rs::every_golden_and_bench_expected_file_is_in_the_provenance_document",
-  "scad-modeler/rust/crates/scad-core/tests/reference_provenance.rs::provenance_gate_names_an_unlisted_file"
  ],
  "AC-R31.2": [
   "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::ci_full_configures_required_checks_on_linux_and_macos"
@@ -147,8 +133,5 @@
  "AC-R93.1": [
   "scad-modeler/rust/crates/scad-check/src/cmd/view.rs::view_writes_one_html_with_record_and_mesh_and_returns_zero",
   "scad-modeler/rust/crates/scad-check/tests/view_cli.rs::view_cli_exit_codes_cover_written_stale_traversal_and_usage"
- ],
- "AC-R6.1": [
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mutant_ledger_has_no_open_false_pass_mutants_in_required_checkers"
  ]
 }
