@@ -1,10 +1,4 @@
 {
- "AC-R2.1": [
-  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::variant_approval_round_trip_waivers_tamper_and_refusals"
- ],
- "AC-R2.3": [
-  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::variant_approval_round_trip_waivers_tamper_and_refusals"
- ],
  "AC-R4.1": [
   "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
  ],
@@ -23,10 +17,6 @@
  "AC-R15.4": [
   "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::fail_precedes_low_coverage_inconclusive",
   "scad-modeler/rust/crates/scad-check/tests/scan_deviation_cli.rs::roadmap_deviation_acceptance_with_transform_and_point_ply"
- ],
- "AC-R19.3": [
-  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::fail_takes_precedence_over_missing_or_inconclusive_data",
-  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::cheap_inconclusive_still_runs_the_expensive_checks_and_is_never_pass"
  ],
  "AC-R23.1": [
   "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
