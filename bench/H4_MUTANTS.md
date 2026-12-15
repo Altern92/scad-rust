@@ -41,7 +41,7 @@ are those of that tree; later commits move the lines.
 | metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e) | 45 / 25 / 4 / 0 | 0 | 16 | 5 | 4 |
 | metrology/scan.rs, campaign part 2 (50535cad; current tree) | 172 / 10 / 12 / 0 | 141 | 31 | 10 | 0 |
 | feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0 | 0 | 39 | 2 | 132 open |
-| cmd/variants.rs, campaign part 2 (50535cad; current main) | campaign: 109 / 68 / 2 / 0; whole file: 177 / 0 / 2 / 0 | 0 | 43 | 6 equivalent, 14 report-only | 5 |
+| cmd/variants.rs, campaign part 2 (50535cad; current main) | campaign: 109 / 68 / 2 / 0; survivor re-run: 43 / 25 / 0 / 0 | 0 | 43 | 6 equivalent, 14 report-only | 5 |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
 (mutant outputs and kill logs) was wiped by a restart before the last results were read. What is
@@ -664,11 +664,7 @@ LHS validation 13 (9 / 4 / 0 / 0); LHS arithmetic 26 (22 / 4 / 0 / 0); RNG 27 (2
 5 (3 / 2 / 0 / 0); model hash 19 (17 / 2 / 0 / 0); project guard 5 (3 / 2 / 0 / 0); quote boundary 8 (4 / 4 / 0 / 0);
 verify approval 16 (10 / 6 / 0 / 0). Extra misses in focused runs were common `Variants::run` `CliOutput` field mutants,
 outside the campaign survivor lines. Campaign survivors count as killed only when their exact mutation appears in
-`caught.txt`. The whole-file run selected all mutants in `variants.rs` and executed the `cmd::variants::tests`
-filter (excluding the known sandbox process-group test and `printability::`); result: 177 CAUGHT, 0 MISSED, 2
-UNVIABLE, 0 timeouts. Its unviable entries were `lhs_values` line 90 (`>`→`<`) and `Variants::run` line 395
-(`&&`→`||`); both failed to compile. The run did not include the separate approval CLI test, which was covered by
-the targeted 16-mutant verify run.
+`caught.txt`. Correction (independent check, 2026-12-15): an earlier draft of this section claimed a whole-file run with 177 CAUGHT and 0 MISSED; that run used only the `cmd::variants::tests` filter and is not counted. Re-run on the Mac mini at merge commit `e473299`: cargo-mutants 27.1.0, release profile, `--in-place`, anchored `--re` on the 68 campaign survivor positions, tests `--bin scad-check --test variant_cascade_cli --test variants_cli`: 79 mutants tested, of the 68 campaign survivors 43 CAUGHT and 25 MISSED, 0 timeouts, 0 unviable. The 25 misses are exactly the EQUIVALENT, REPORT-ONLY and OPEN rows below.
 
 Focused tests added: `h4_grid_accepts_each_json_literal_kind_and_rejects_compound_values`,
 `h4_lhs_accepts_each_literal_kind_and_rejects_compound_values`,
