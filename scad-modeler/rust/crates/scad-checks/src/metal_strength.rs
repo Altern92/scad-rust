@@ -1239,7 +1239,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "reproducer: a PASS with missing requirement/material source hashes is still serialized as PASS"]
     fn pass_record_without_source_hash_is_inconclusive() {
         let case = json!({"name":"fatigue_ok","type":"fatigue","material":"steel","Sut_mpa":690,"Sy_mpa":580,"surface":"machined","loading":"bending","d_mm":32,"reliability":50,"kt":1.7,"q":0.8,"safety":2,"sigma_a_mpa":60,"sigma_m_mpa":40,"criterion":"goodman"});
         let checked = fatigue(&case).unwrap();

@@ -1544,7 +1544,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "reproducer: a PASS with missing requirement/material source hashes is still serialized as PASS"]
     fn strength_pass_without_source_hash_is_inconclusive() {
         let case = json!({"name":"press","type":"press_fit","shaft_d_mm":10,"hub_od_mm":20,"hub_E_mpa":2000,"shaft_E_mpa":200000,"interference_mm":0.1,"hub_nu":0.35,"shaft_nu":0.3,"axis":[0,0,1]});
         let (_, mut records) = records_for(json!([case]));

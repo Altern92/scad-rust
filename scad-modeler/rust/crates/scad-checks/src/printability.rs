@@ -40,7 +40,11 @@ fn record(
                 "manufacturing profile {} version {} ({})",
                 profile.id, profile.version, profile.source
             ),
-            sha256: None,
+            // Digest of the threshold values actually used, so built-in and file profiles are both traceable.
+            sha256: Some(format!(
+                "{:x}",
+                <sha2::Sha256 as sha2::Digest>::digest(format!("{profile:?}").as_bytes())
+            )),
         });
         record.assumptions.push(format!(
             "manufacturing profile {} version {}",
