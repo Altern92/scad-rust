@@ -38,7 +38,7 @@ are those of that tree; later commits move the lines.
 | metrology/conformance.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 144 / 37 / 1 / 0 | 0 (6 also by a test added after a412d45) | 32 | 5 | 0 |
 | metrology/deviation.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 71 / 34 / 1 / 0 | 0 | 23 | 11 | 0 |
 | metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 9 | 12 | 0 |
-| metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e) | 45 / 25 / 4 / 0 | 0 | 16 | 5; 2 report-only (216:63, 2026-12-15) | 2 (172:65) |
+| metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e; 172:65 rechecked 2026-12-15) | 45 / 25 / 4 / 0 | 0 | 16 | 5; 2 report-only (216:63, 2026-12-15) | 2 (172:65; targeted release rerun MISSED 2026-12-15) |
 | metrology/scan.rs, campaign part 2 (50535cad; current tree) | 172 / 10 / 12 / 0 | 141 | 31 | 10 | 0 |
 | feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0; round 2: 38 / 94 / 0 / 0 | 0 | 77 | 2 | 94 open |
 | cmd/variants.rs, campaign part 2 (50535cad; current main) | campaign: 109 / 68 / 2 / 0; survivor re-run: 43 / 25 / 0 / 0; 2026-12-15: 601:17 caught | 0 | 44 | 6 equivalent, 14 report-only, 4 not FAIL→PASS | 0 |
@@ -539,7 +539,8 @@ New tests (all prefixed `h4_`): `each_invalid_max_match_is_rejected`, `six_exact
 | 156:24 `<`→`<=` | killed by new test (six exact points): exactly 6 matches are rejected |
 | 172:21 `*`→`+` (facet skip threshold) | killed by new test (long rod): the threshold grows with the point count, so the observable roll (condition ~7e3) of an 800 mm rod with 60k points is skipped and a 1° roll is left |
 | 172:57 `<`→`<=` | boundary: s² · 1e4 exactly equal to s_max² |
-| 172:65 `*`→`+`, `/` | open (no observable difference found): they only un-skip facet directions with condition > 1e4. Tried: six exact points, 1 mm shift, 0.5° rotation, noisy box, rods 400/800/1200 mm, capped cylinder at (100, 0, 0), multi-start, box 1e7 to 1e8 mm from the origin; every result matched main to rounding |
+| 172:65 `*`→`+` | **OPEN** (cargo-mutants 27.1.0, targeted release rerun: MISSED). Tried: six exact points, 1 mm shift, 0.5° rotation, noisy box, rods 400/800/1200 mm, capped cylinder at (100, 0, 0), multi-start, box 1e7 to 1e8 mm from the origin, and UV ellipsoids (6x12 through 12x24) with varied aspect ratios. The tested systems' minimum eigenvalue ratios did not cross the 1e-4 cutoff in the needed direction. In a triaxial 8x16 ellipsoid (axes 1, 1.05, 4.5), the minimum ratios were 3.54e-3 facet and 2.74e-4 smooth. Eigenvector-level verdict equivalence was not established. |
+| 172:65 `*`→`/` | **OPEN** (cargo-mutants 27.1.0, targeted release rerun: MISSED). Same cases tried; no verdict-equivalence proof. |
 | 193:41 `+`→`*` (motion) | killed by new tests: a pure shift stops after 1 iteration (rotation step ≈ 0 makes the product 0); noisy box iteration count changes |
 | 193:33 `*`→`+` | killed by new tests: the motion can no longer go below 1e-9, so the exact six-point and shift cases take an extra iteration |
 | 193:33 `*`→`/` | killed by new test (pinned iteration count): rotation steps are measured in rad / radius instead of mm, the noisy box stops at 20 instead of 21 iterations |
