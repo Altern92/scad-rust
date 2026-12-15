@@ -564,6 +564,19 @@ were "caught" only by `model::tests` failures. Those tests were flaky in paralle
 `scad-feature-<pid>-<part>.stl` for every call (main: 2/8 parallel runs failed); fixed in #285 (0/15). No kill in the
 original 2026-12-13 campaign came only from `model::tests` (all 8 checkers' logs checked).
 
+### Scripted reproduction with `bench/h4_repro.sh`, 2026-12-15
+
+`bench/h4_repro.sh <checker> [regex]` runs `h4_mutants.sh` twice in sequence and compares the sorted caught, missed,
+timeout and unviable lists (exit 0 identical, 1 different, 4 setup error; `--compare DIR_A DIR_B` compares two
+existing outputs). Run on 3f8750b in a throwaway worktree on the Mac mini: `H4_OUT=… sh bench/h4_repro.sh
+metrology/flatness 'frame|normalize'` (CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=2 nice -n 19, cargo-mutants 27.1.0, release
+profile, 12 mutants, about 17 min per run). Exit 0: caught 6/6, missed 6/6, timeout 0/0, unviable 0/0, all four lists
+identical.
+
+The six missed mutants are in the helpers `normalize` (232:28 `||`→`&&`, 236:12 `/=`→`*=`) and `frame` (242:30 `<`→`==`,
+`>`, `<=`; 248:28 `/`→`*`). These functions are outside the recorded campaign scope (`min_zone_flatness`), so they are
+not in the summary table above and are not triaged yet.
+
 ## feature_discovery.rs, campaign part 2 (AC-R6.1)
 
 Campaign commit: `50535cad129369de647ef1bb7b59301be0626484`, cargo-mutants 27.1.0, release profile. The two
