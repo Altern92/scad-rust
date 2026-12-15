@@ -184,6 +184,29 @@ impl Fixture {
         Run { output, report }
     }
 
+    /// `scad-check variants --project <p> --sample lhs --ranges <ranges> --seed <seed> --budget <n>`.
+    fn sampled_variants(&self, ranges: Value, seed: u64, budget: usize) -> Run {
+        let ranges_path = self.root.join("ranges.json");
+        fs::write(&ranges_path, ranges.to_string()).unwrap();
+        let report_path = self.root.join("lhs-report.json");
+        let output = self
+            .command()
+            .args(["variants", "--project"])
+            .arg(&self.project)
+            .args(["--sample", "lhs", "--ranges"])
+            .arg(ranges_path)
+            .args(["--seed", &seed.to_string(), "--budget", &budget.to_string()])
+            .arg("--out")
+            .arg(&report_path)
+            .output()
+            .unwrap();
+        let report = fs::read(report_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null);
+        Run { output, report }
+    }
+
     /// Every file the run wrote under SCAD_MODELER_LOG_DIR, concatenated.
     fn log_text(&self) -> String {
         fn walk(dir: &Path, text: &mut String) {
@@ -515,6 +538,15 @@ fn cheap_inconclusive_still_runs_the_expensive_checks_and_is_never_pass() {
         "a variant with an INCONCLUSIVE check is never PASS\n{}",
         cascade.context()
     );
+    let persisted = read_json(&fixture.project.join("build/variants/report.json"));
+    let ranked = persisted["variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == variant["id"])
+        .unwrap();
+    assert_ne!(ranked["bucket"], "PASS", "{}", cascade.context());
+    assert_eq!(persisted["summary"]["pass"], 0, "{}", cascade.context());
 
     let audit = fixture.variants(json!({"oval": [1.1]}), &["--no-cascade"]);
     assert_eq!(
@@ -523,6 +555,66 @@ fn cheap_inconclusive_still_runs_the_expensive_checks_and_is_never_pass() {
         "a cheap INCONCLUSIVE must run the same checks as --no-cascade\n{}",
         audit.context()
     );
+}
+
+#[test]
+fn inconclusive_variant_is_not_approvable_and_refusal_preserves_lock() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    let hole = fixture.project.join("parts/hole.scad");
+    let source = fs::read_to_string(&hole).unwrap();
+    fs::write(
+        hole,
+        format!("// EXPECTED_HOLE: [0, 0, 5, Z, 10.5]\n{source}"),
+    )
+    .unwrap();
+
+    let run = fixture.variants(json!({"oval": [1.01]}), &[]);
+    let variant = run.variant("oval", &json!(1.01));
+    assert!(
+        records(variant)
+            .iter()
+            .any(|record| record["verdict"] == "INCONCLUSIVE"),
+        "the candidate must contain an INCONCLUSIVE check record\n{}",
+        run.context()
+    );
+    assert!(
+        records(variant)
+            .iter()
+            .all(|record| record["verdict"] != "FAIL"),
+        "the inconclusive candidate must not contain a FAIL record\n{}",
+        run.context()
+    );
+    assert_eq!(variant["bucket"], "PROVISIONAL", "{}", run.context());
+
+    let report = read_json(&fixture.project.join("build/variants/report.json"));
+    let ranked = report["variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == variant["id"])
+        .unwrap();
+    assert_eq!(ranked["bucket"], "PROVISIONAL", "{}", run.context());
+    assert_eq!(report["summary"]["pass"], 0, "{}", run.context());
+
+    let lock = fixture.project.join("requirements.lock");
+    let lock_bytes = b"preserve this lock exactly";
+    fs::write(&lock, lock_bytes).unwrap();
+    let refused = approval(
+        &fixture,
+        "2026-12-13",
+        &[
+            "approve",
+            "--variant",
+            variant["id"].as_str().unwrap(),
+            "--quote",
+            "reviewed this inconclusive variant",
+        ],
+    );
+    assert_eq!(refused.status.code(), Some(5), "{}", text(&refused));
+    assert_eq!(fs::read(lock).unwrap(), lock_bytes);
+    assert!(!fixture.project.join("approved.json").exists());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1059,7 +1151,17 @@ fn variant_approval_round_trip_waivers_tamper_and_refusals() {
 
     // Unexpired waiver: PASS, approval records the waiver and keeps the requirement approval.
     waiver("2027-06-30");
-    let run = explore(&[]);
+    const LHS_SEED: u64 = 8_741;
+    const LHS_BUDGET: usize = 1;
+    let run = fixture.sampled_variants(
+        json!({"params":{"peg_shift":[0]},"max_variants":1}),
+        LHS_SEED,
+        LHS_BUDGET,
+    );
+    assert_eq!(run.output.status.code(), Some(0), "{}", run.context());
+    assert_eq!(run.report["sampler"], "lhs", "{}", run.context());
+    assert_eq!(run.report["seed"], LHS_SEED, "{}", run.context());
+    assert_eq!(run.report["budget"], LHS_BUDGET, "{}", run.context());
     let variant = run.variant("peg_shift", &json!(0)).clone();
     assert_eq!(variant["bucket"], "PASS", "{}", run.context());
     let id = variant["id"].as_str().unwrap().to_owned();
@@ -1098,12 +1200,11 @@ fn variant_approval_round_trip_waivers_tamper_and_refusals() {
     let block = &after["variant_approval"];
     assert_eq!(block["variant"], id.as_str());
     assert_eq!(block["parameters"]["peg_shift"], json!(0));
-    for key in ["sampler", "exploration", "model_hash"] {
+    assert_eq!(block["sampler"], "lhs");
+    assert_eq!(block["seed"], LHS_SEED);
+    assert_eq!(block["budget"], LHS_BUDGET);
+    for key in ["exploration", "model_hash"] {
         assert!(!block[key].is_null(), "lock lacks {key}: {block}");
-    }
-    // The grid sampler has no seed or budget: the keys are recorded, as null.
-    for key in ["seed", "budget"] {
-        assert!(block.get(key).is_some(), "lock lacks {key}: {block}");
     }
     assert!(
         block["verdicts"]
