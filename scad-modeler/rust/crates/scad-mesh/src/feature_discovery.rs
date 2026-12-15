@@ -1751,4 +1751,516 @@ mod tests {
             "plain cube must not produce a pocket"
         );
     }
+
+    fn append(mesh: &mut Mesh, other: Mesh) {
+        let offset = u32::try_from(mesh.vertices.len()).expect("small fixed test mesh");
+        mesh.vertices.extend(other.vertices);
+        mesh.faces
+            .extend(other.faces.into_iter().map(|f| f.map(|i| i + offset)));
+    }
+
+    fn stepped_kinds(candidates: &[FeatureCandidate]) -> Vec<&'static str> {
+        candidates
+            .iter()
+            .map(|c| c.kind)
+            .filter(|kind| {
+                matches!(
+                    *kind,
+                    "counterbore" | "bearing_seat_candidate" | "stepped_bore"
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn h4_circle_fit_reference_basis_and_degenerate_samples() {
+        // |axis.x| == 0.8 exactly selects the Y reference vector, so u = axis x Y = +Z.
+        let axis = [0.8, 0.6, 0.0];
+        let e2 = [-0.6, 0.8, 0.0];
+        let points = (0..8)
+            .map(|i| {
+                let a = std::f64::consts::TAU * f64::from(i) / 8.0;
+                add(
+                    [1.0, 2.0, 3.0],
+                    add(mul([0.0, 0.0, 1.0], 2.0 * a.cos()), mul(e2, 2.0 * a.sin())),
+                )
+            })
+            .collect::<Vec<_>>();
+        let (_, radius, _, u, _) = circle_fit(&points, axis).expect("circle in the tilted plane");
+        assert!((radius - 2.0).abs() < 1e-9, "{radius}");
+        assert!(u[2] > 0.999_999, "{u:?}");
+        // Coincident samples leave a zero pivot: no circle.
+        assert!(circle_fit(&[[1.0, 2.0, 3.0]; 6], [0.0, 0.0, 1.0]).is_none());
+    }
+
+    fn mini_pocket(walls: usize, bases: usize) -> Mesh {
+        let mut mesh = Mesh::default();
+        quad(
+            &mut mesh,
+            [-10.0, -5.0, 5.0],
+            [10.0, -5.0, 5.0],
+            [10.0, 5.0, 5.0],
+            [-10.0, 5.0, 5.0],
+        );
+        for wall in [
+            [[0.0, -5.0, 5.0], [-10.0, -5.0, 8.0], [10.0, -5.0, 8.0]],
+            [[0.0, 5.0, 5.0], [10.0, 5.0, 8.0], [-10.0, 5.0, 8.0]],
+            [[-10.0, 0.0, 5.0], [-10.0, 5.0, 8.0], [-10.0, -5.0, 8.0]],
+            [[10.0, 0.0, 5.0], [10.0, -5.0, 8.0], [10.0, 5.0, 8.0]],
+        ]
+        .into_iter()
+        .take(walls)
+        {
+            triangle(&mut mesh, wall);
+        }
+        for i in 0..bases {
+            let x = 30.0 + 10.0 * f64::from(u32::try_from(i).unwrap());
+            triangle(
+                &mut mesh,
+                [[x, 0.0, 0.0], [x, 1.0, 0.0], [x + 1.0, 0.0, 0.0]],
+            );
+        }
+        mesh
+    }
+
+    #[test]
+    fn h4_discovery_needs_at_least_eight_mesh_faces() {
+        let seven = mini_pocket(4, 1);
+        assert_eq!(seven.faces.len(), 7);
+        assert!(discover(&seven).is_empty(), "{:?}", discover(&seven));
+        let eight = mini_pocket(4, 2);
+        let pockets = discover(&eight);
+        assert_eq!(pockets.len(), 1, "{pockets:?}");
+        assert_eq!(pockets[0].kind, "pocket");
+        assert!((pockets[0].depth_mm - 3.0).abs() < 1e-12, "{pockets:?}");
+    }
+
+    #[test]
+    fn h4_vertex_only_contact_does_not_join_a_cylinder_region() {
+        let mut mesh = tube(4.0, 12.0, false);
+        // Tangent plane x = 4 touches the tube only at its top vertex (4, 0, 12).
+        triangle(
+            &mut mesh,
+            [[4.0, 0.0, 12.0], [4.0, 50.0, 12.0], [4.0, 50.0, 17.0]],
+        );
+        let candidates = discover(&mesh);
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        assert_eq!(candidates[0].kind, "shaft");
+        assert_eq!(candidates[0].triangle_count, 96, "{candidates:?}");
+        assert!(
+            (candidates[0].diameter_mm - 8.0).abs() < 0.05,
+            "{candidates:?}"
+        );
+    }
+
+    #[test]
+    fn h4_short_arc_with_one_small_normal_eigenvalue_keeps_its_axis() {
+        // Five 18.5 degree segments: the in-plane eigenvalue of sum(n n^T) is about 1.85,
+        // so only the shifted (cov + I) inverse iteration converges to the cylinder axis.
+        let candidates = discover(&tube_arc(2.0, 5.0, 92.5, 5));
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        assert!(
+            (candidates[0].angular_coverage_deg - 92.5).abs() < 1e-8,
+            "{candidates:?}"
+        );
+        assert!(
+            dot(candidates[0].axis_direction, [0.0, 0.0, 1.0]).abs() > 0.999_999,
+            "{candidates:?}"
+        );
+    }
+
+    #[test]
+    fn h4_cone_and_elliptical_walls_are_not_cylinders() {
+        // Frustum: facet normals have an axial component of about 0.05.
+        let mut cone = tube(4.0, 1.0, true);
+        for point in &mut cone.vertices[48..] {
+            point[0] *= 4.05 / 4.0;
+            point[1] *= 4.05 / 4.0;
+        }
+        assert!(discover(&cone).is_empty(), "{:?}", discover(&cone));
+        // Ellipse 1.2 x 0.8: circle-fit residual is above 8 % of the radius.
+        let mut ellipse = tube(1.0, 4.0, true);
+        for point in &mut ellipse.vertices {
+            point[0] *= 1.2;
+            point[1] *= 0.8;
+        }
+        assert!(discover(&ellipse).is_empty(), "{:?}", discover(&ellipse));
+    }
+
+    /// Closed inward wall through the given XY vertices, from z = 0 to `height`.
+    fn closed_wall(xy: &[[f64; 2]], height: f64) -> Mesh {
+        let mut mesh = Mesh::default();
+        for z in [0.0, height] {
+            mesh.vertices.extend(xy.iter().map(|p| [p[0], p[1], z]));
+        }
+        let n = u32::try_from(xy.len()).unwrap();
+        for i in 0..n {
+            let j = (i + 1) % n;
+            mesh.faces.extend([[i, n + i, j], [j, n + i, n + j]]);
+        }
+        mesh
+    }
+
+    #[test]
+    fn h4_cylinder_group_keeps_faces_within_radial_tolerance() {
+        // Radius 3: the group tolerance is 0.025 * 3 + 0.02 = 0.095 mm. A 30 degree chord's
+        // triangle centroids sit 0.0906 mm inside the circle (kept); a 32 degree chord's sit
+        // 0.103 mm inside (dropped). The other 40 chords are 7.45 degrees.
+        let mut angles = vec![0.0, 32.0];
+        angles.extend((1..=20).map(|i| 32.0 + 7.45 * f64::from(i)));
+        angles.push(angles[angles.len() - 1] + 30.0);
+        angles.extend((1..20).map(|i| 211.0 + 7.45 * f64::from(i)));
+        assert_eq!(angles.len(), 42);
+        let xy = angles
+            .iter()
+            .map(|a: &f64| [3.0 * a.to_radians().cos(), 3.0 * a.to_radians().sin()])
+            .collect::<Vec<_>>();
+        let candidates = discover(&closed_wall(&xy, 6.0));
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        let hole = &candidates[0];
+        assert_eq!(hole.kind, "hole");
+        assert_eq!(hole.triangle_count, 82, "{hole:?}");
+        assert!((hole.diameter_mm - 6.0).abs() < 1e-9, "{hole:?}");
+    }
+
+    #[test]
+    fn h4_confidence_scales_coverage_by_the_residual_margin() {
+        let xy = (0..48)
+            .map(|i| {
+                let a = std::f64::consts::TAU * f64::from(i) / 48.0;
+                let r = 3.0 * (1.0 + 0.02 * (3.0 * a).sin());
+                [r * a.cos(), r * a.sin()]
+            })
+            .collect::<Vec<_>>();
+        let candidates = discover(&closed_wall(&xy, 6.0));
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        let hole = &candidates[0];
+        let radius = hole.diameter_mm * 0.5;
+        assert!(hole.fit_residual_mm > 0.01, "{hole:?}");
+        let expected =
+            hole.angular_coverage_deg / 360.0 * (1.0 - hole.fit_residual_mm / (radius * 0.08));
+        assert!((hole.confidence - expected).abs() < 1e-12, "{hole:?}");
+        assert!(hole.confidence < 0.9, "{hole:?}");
+    }
+
+    #[test]
+    fn h4_coverage_drops_near_duplicate_arc_angles() {
+        // Angles -60..60 degrees in 7.5 degree steps plus a column 0.5 degree past the end.
+        let mut angles = (0..=16)
+            .map(|i| -60.0 + 7.5 * f64::from(i))
+            .collect::<Vec<_>>();
+        angles.push(60.5);
+        let mut mesh = Mesh::default();
+        for z in [0.0, 5.0] {
+            for a in &angles {
+                let a = f64::to_radians(*a);
+                mesh.vertices.push([2.0 * a.cos(), 2.0 * a.sin(), z]);
+            }
+        }
+        let count = u32::try_from(angles.len()).unwrap();
+        for i in 0..count - 1 {
+            let j = i + 1;
+            mesh.faces
+                .extend([[i, count + i, j], [j, count + i, count + j]]);
+        }
+        let candidates = discover(&mesh);
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        assert!(
+            (candidates[0].angular_coverage_deg - 120.0).abs() < 1e-8,
+            "{candidates:?}"
+        );
+    }
+
+    #[test]
+    fn h4_middle_diameter_hole_does_not_hide_a_counterbore() {
+        let mut mesh = stepped_hole_mesh_from(3.4, 6.0, 2.0, 12.0, 2.0);
+        let mut other = tube(2.5, 12.0, true);
+        for point in &mut other.vertices {
+            point[0] += 20.0;
+        }
+        append(&mut mesh, other);
+        let candidates = discover(&mesh);
+        assert_eq!(
+            candidates.iter().filter(|c| c.kind == "hole").count(),
+            3,
+            "{candidates:?}"
+        );
+        assert_eq!(
+            stepped_kinds(&candidates),
+            vec!["counterbore"],
+            "{candidates:?}"
+        );
+    }
+
+    #[test]
+    fn h4_very_small_coaxial_bore_still_forms_a_step() {
+        let candidates = discover(&stepped_hole_mesh_from(0.8, 10.0, 2.0, 12.0, 2.0));
+        assert_eq!(
+            stepped_kinds(&candidates),
+            vec!["bearing_seat_candidate"],
+            "{candidates:?}"
+        );
+    }
+
+    #[test]
+    fn h4_tilted_small_bore_through_the_large_bore_centre_is_not_a_step() {
+        let mut mesh = stepped_hole_mesh(1.0, 2.0, 2.0, 10.0);
+        // Tilt the small wall 1.5 degrees about the large wall's axis point (0, 0, 1).
+        let slope = 1.5_f64.to_radians().tan();
+        for point in &mut mesh.vertices[576..1152] {
+            point[0] += (point[2] - 1.0) * slope;
+        }
+        let candidates = discover(&mesh);
+        assert_eq!(
+            candidates.iter().filter(|c| c.kind == "hole").count(),
+            2,
+            "{candidates:?}"
+        );
+        assert!(stepped_kinds(&candidates).is_empty(), "{candidates:?}");
+    }
+
+    #[test]
+    fn h4_equal_depth_coaxial_walls_are_not_a_stepped_candidate() {
+        let candidates = discover(&stepped_hole_mesh_from(4.0, 8.0, 5.0, 10.0, 5.0));
+        assert_eq!(
+            candidates.iter().filter(|c| c.kind == "hole").count(),
+            2,
+            "{candidates:?}"
+        );
+        assert!(stepped_kinds(&candidates).is_empty(), "{candidates:?}");
+    }
+
+    #[test]
+    fn h4_shoulder_is_the_large_wall_end_inside_the_small_wall_span() {
+        // Large wall 0..10, small wall 7..10, annulus at z = 10 (the small wall's upper end).
+        let upper = discover(&stepped_hole_mesh_from(3.0, 6.0, 10.0, 10.0, 7.0));
+        assert_eq!(stepped_kinds(&upper).len(), 1, "{upper:?}");
+        // Mirrored in z: large wall 7..10, small wall 0..10, annulus at z = 7. Both large
+        // ends lie in the small span; the shoulder is the one farther from the small ends.
+        let mut mirrored = stepped_hole_mesh_from(3.0, 6.0, 3.0, 10.0, 0.0);
+        for point in &mut mirrored.vertices {
+            point[2] = 10.0 - point[2];
+        }
+        for face in &mut mirrored.faces {
+            face.swap(1, 2);
+        }
+        let lower = discover(&mirrored);
+        assert_eq!(stepped_kinds(&lower).len(), 1, "{lower:?}");
+    }
+
+    #[test]
+    fn h4_shoulder_annulus_area_counts_only_axial_faces_in_the_ring() {
+        let mut mesh = stepped_hole_mesh_from(3.4, 6.0, 2.0, 12.0, 2.0);
+        // Drop the 192 annulus triangles and add a 12 mm² axial face at shoulder height
+        // whose centroid (radius 5.4) lies outside the 1.7..3.0 mm ring.
+        let len = mesh.faces.len();
+        mesh.faces.truncate(len - 192);
+        triangle(
+            &mut mesh,
+            [[4.0, -6.0, 2.0], [6.0, -6.0, 2.0], [5.0, 6.0, 2.0]],
+        );
+        let candidates = discover(&mesh);
+        assert_eq!(
+            candidates.iter().filter(|c| c.kind == "hole").count(),
+            2,
+            "{candidates:?}"
+        );
+        assert!(stepped_kinds(&candidates).is_empty(), "{candidates:?}");
+    }
+
+    #[test]
+    fn h4_partial_shoulder_annulus_is_judged_against_half_the_ring_area() {
+        for (quads, expected) in [(38, 0), (58, 1)] {
+            let mut mesh = stepped_hole_mesh_from(3.4, 6.0, 2.0, 12.0, 2.0);
+            let len = mesh.faces.len();
+            mesh.faces.truncate(len - 192 + 2 * quads);
+            let candidates = discover(&mesh);
+            assert_eq!(
+                stepped_kinds(&candidates).len(),
+                expected,
+                "{quads} of 96 annulus quads: {candidates:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn h4_shifted_stepped_bore_still_exits_both_faces() {
+        let mut mesh = stepped_hole_mesh_from(3.4, 6.0, 2.0, 12.0, 2.0);
+        for point in &mut mesh.vertices {
+            point[2] += 5.0;
+        }
+        let candidates = discover(&mesh);
+        assert_eq!(
+            stepped_kinds(&candidates),
+            vec!["counterbore"],
+            "{candidates:?}"
+        );
+    }
+
+    fn lip_pocket(floor_z: f64, walls: [[Point; 3]; 3]) -> Mesh {
+        let mut mesh = Mesh::default();
+        quad(
+            &mut mesh,
+            [-5.0, -5.0, floor_z],
+            [5.0, -5.0, floor_z],
+            [5.0, 5.0, floor_z],
+            [-5.0, 5.0, floor_z],
+        );
+        for wall in walls {
+            triangle(&mut mesh, wall);
+        }
+        for x in [30.0, 40.0, 50.0] {
+            triangle(
+                &mut mesh,
+                [[x, 0.0, 0.0], [x, 1.0, 0.0], [x + 1.0, 0.0, 0.0]],
+            );
+        }
+        mesh
+    }
+
+    #[test]
+    fn h4_floor_on_the_top_plane_is_not_a_pocket() {
+        // Three inward sliver walls 24 nm tall make every other pocket test pass.
+        let low = 8.0 - 2.4e-5;
+        let mesh = lip_pocket(
+            8.0,
+            [
+                [[-5.0, -5.0, 8.0], [5.0, -5.0, 8.0], [0.0, -5.0, low]],
+                [[5.0, 5.0, 8.0], [-5.0, 5.0, 8.0], [0.0, 5.0, low]],
+                [[-5.0, 5.0, 8.0], [-5.0, -5.0, 8.0], [-5.0, 0.0, low]],
+            ],
+        );
+        assert!(
+            !discover(&mesh).iter().any(|c| c.kind == "pocket"),
+            "{:?}",
+            discover(&mesh)
+        );
+    }
+
+    #[test]
+    fn h4_pocket_walls_may_sit_within_micrometres_of_floor_and_top() {
+        // Floor 20 nm below the top: wall centroids lie 6.7 nm above the floor or below the top.
+        let f = 8.0 - 2e-5;
+        let mesh = lip_pocket(
+            f,
+            [
+                [[-5.0, -5.0, f], [0.0, -5.0, 8.0], [5.0, -5.0, f]],
+                [[5.0, 5.0, 8.0], [-5.0, 5.0, 8.0], [0.0, 5.0, f]],
+                [[-5.0, 5.0, 8.0], [-5.0, -5.0, 8.0], [-5.0, 0.0, f]],
+            ],
+        );
+        let pockets = discover(&mesh)
+            .into_iter()
+            .filter(|c| c.kind == "pocket")
+            .collect::<Vec<_>>();
+        assert_eq!(pockets.len(), 1, "{pockets:?}");
+        assert!((pockets[0].confidence - 0.5).abs() < 1e-12, "{pockets:?}");
+    }
+
+    #[test]
+    fn h4_short_wall_on_an_offset_pocket_floor_is_not_counted() {
+        let build = |first_wall_half_length: f64| {
+            let mut mesh = pocket_plate();
+            mesh.faces = mesh
+                .faces
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, face)| (!(18..26).contains(&index)).then_some(face))
+                .collect();
+            let h = first_wall_half_length;
+            for wall in [
+                [[0.0, -5.0, 5.0], [-h, -5.0, 8.0], [h, -5.0, 8.0]],
+                [[0.0, 5.0, 5.0], [10.0, 5.0, 8.0], [-10.0, 5.0, 8.0]],
+                [[-10.0, 0.0, 5.0], [-10.0, 5.0, 8.0], [-10.0, -5.0, 8.0]],
+            ] {
+                triangle(&mut mesh, wall);
+            }
+            // Offset the floor so its X and Y extents are not interchangeable.
+            for point in &mut mesh.vertices {
+                point[0] += 110.0;
+            }
+            discover(&mesh)
+                .into_iter()
+                .filter(|c| c.kind == "pocket")
+                .count()
+        };
+        assert_eq!(build(10.0), 1);
+        // A 2 mm wall is under 25 % of the 20 mm floor side.
+        assert_eq!(build(1.0), 0);
+    }
+
+    #[test]
+    fn h4_six_triangle_region_can_be_a_ninety_degree_candidate() {
+        // Vertical edges at -19.5, 0 and 19.5 degrees on radius 0.3, plus one far vertex at
+        // radius 0.336 and +-57.5 degrees: two one-triangle end chords and two two-triangle
+        // chords, every normal step under 19.9 degrees. All six triangles fit one circle and
+        // cover just over 90 degrees, so a region and group of exactly six faces is kept.
+        let p = |r: f64, deg: f64, z: f64| {
+            let a = deg.to_radians();
+            [r * a.cos(), r * a.sin(), z]
+        };
+        let h = 2.0;
+        let (b, t) = (|d| p(0.3, d, 0.0), |d| p(0.3, d, h));
+        let mut mesh = Mesh::default();
+        for tri in [
+            [b(-19.5), t(-19.5), p(0.336, -57.5, 0.0)],
+            [b(-19.5), t(-19.5), b(0.0)],
+            [b(0.0), t(-19.5), t(0.0)],
+            [b(0.0), t(0.0), b(19.5)],
+            [b(19.5), t(0.0), t(19.5)],
+            [b(19.5), t(19.5), p(0.336, 57.5, 0.0)],
+        ] {
+            // Orient every facet towards the axis so all six are hole walls.
+            let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+            let centre = mul(add(add(tri[0], tri[1]), tri[2]), 1.0 / 3.0);
+            if dot(n, centre) > 0.0 {
+                triangle(&mut mesh, [tri[0], tri[2], tri[1]]);
+            } else {
+                triangle(&mut mesh, tri);
+            }
+        }
+        // Two unrelated facets bring the mesh to the eight-face minimum.
+        for x in [30.0, 40.0] {
+            triangle(
+                &mut mesh,
+                [[x, 0.0, 0.0], [x, 1.0, 0.0], [x + 1.0, 0.0, 0.0]],
+            );
+        }
+        let candidates = discover(&mesh);
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        assert_eq!(candidates[0].kind, "hole");
+        assert_eq!(candidates[0].triangle_count, 6, "{candidates:?}");
+        assert!(candidates[0].angular_coverage_deg >= 90.0, "{candidates:?}");
+    }
+
+    #[test]
+    fn h4_three_chord_group_bridged_by_long_chords_is_kept() {
+        // Radius 20, chords 11 | 28.8 | 11 | 28.8 | 11 degrees. The 28.8 degree chords stay in
+        // the region (normal step 19.9 degrees) but their centroids sit 0.558 mm inside the
+        // circle, beyond the 0.52 mm group tolerance, so the group is exactly six faces.
+        let mut angles = vec![0.0];
+        for step in [11.0, 28.8, 11.0, 28.8, 11.0] {
+            angles.push(angles[angles.len() - 1] + step);
+        }
+        let mut mesh = Mesh::default();
+        for z in [0.0, 5.0] {
+            for a in &angles {
+                let a = f64::to_radians(*a);
+                mesh.vertices.push([20.0 * a.cos(), 20.0 * a.sin(), z]);
+            }
+        }
+        let count = u32::try_from(angles.len()).unwrap();
+        for i in 0..count - 1 {
+            let j = i + 1;
+            mesh.faces
+                .extend([[i, count + i, j], [j, count + i, count + j]]);
+        }
+        let candidates = discover(&mesh);
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        assert_eq!(candidates[0].triangle_count, 6, "{candidates:?}");
+        assert!(
+            (candidates[0].angular_coverage_deg - 90.6).abs() < 1e-8,
+            "{candidates:?}"
+        );
+    }
 }
