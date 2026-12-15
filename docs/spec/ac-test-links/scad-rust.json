@@ -275,6 +275,10 @@
   "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::binary_open_triangle_reports_the_same_facts",
   "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::bad_weld_key_changes_topology"
  ],
+ "AC-R32.2": [
+  "scad-modeler/rust/crates/scad-mesh/src/boolean_cpp.rs::tests::far_origin_submillimeter_overlap_is_preserved_in_f64",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::cpu_precision_contract_rejects_gpu_crates_and_new_f32_sources"
+ ],
  "AC-R33.1": [
   "scad-modeler/rust/crates/scad-checks/tests/metamorphic.rs::rigid_motion_of_the_whole_assembly_keeps_collisions_and_pair_distances",
   "scad-modeler/rust/crates/scad-checks/src/collisions.rs::static_check_reports_contained_cube_as_eight_cubic_mm_overlap",

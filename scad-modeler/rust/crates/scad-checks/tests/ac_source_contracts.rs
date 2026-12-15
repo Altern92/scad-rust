@@ -99,7 +99,7 @@ fn no_gpu_crates_and_no_unaccounted_f32(lock: &str, sources: &[(&str, &str)]) ->
     }
 
     // STL f32 values are widened to f64 on input; assembly_sequence's f32 is confined to test
-    // fixture writers. Manifold booleans in scad-mesh (outside these crates) stay f32.
+    // fixture writers.
     const F32_ALLOWLIST: &[&str] = &[
         "assembly_sequence.rs",
         "check_joint_graph.rs",
@@ -108,6 +108,13 @@ fn no_gpu_crates_and_no_unaccounted_f32(lock: &str, sources: &[(&str, &str)]) ->
     ];
     sources.iter().all(|(path, source)| {
         !source.contains("f32") || F32_ALLOWLIST.iter().any(|allowed| path.ends_with(allowed))
+    })
+}
+
+fn no_manifold_f32_api(sources: &[(&str, &str)]) -> bool {
+    sources.iter().all(|(path, source)| {
+        !path.starts_with("scad-modeler/rust/crates/scad-mesh/")
+            || (!source.contains("from_mesh_f32") && !source.contains("to_mesh_f32"))
     })
 }
 
@@ -366,6 +373,7 @@ fn cpu_precision_contract_rejects_gpu_crates_and_new_f32_sources() {
         .filter(|path| {
             path.starts_with("scad-modeler/rust/crates/scad-checks/src/")
                 || path.starts_with("scad-modeler/rust/crates/scad-check/src/")
+                || path.starts_with("scad-modeler/rust/crates/scad-mesh/src/")
         })
         .filter_map(|path| {
             let source = std::fs::read_to_string(root.join(&path)).ok()?;
@@ -376,7 +384,16 @@ fn cpu_precision_contract_rejects_gpu_crates_and_new_f32_sources() {
         .iter()
         .map(|(path, source)| (path.as_str(), source.as_str()))
         .collect();
-    assert!(no_gpu_crates_and_no_unaccounted_f32(&lock, &borrowed));
+    let verdict_sources: Vec<_> = borrowed
+        .iter()
+        .copied()
+        .filter(|(path, _)| !path.starts_with("scad-modeler/rust/crates/scad-mesh/"))
+        .collect();
+    assert!(no_gpu_crates_and_no_unaccounted_f32(
+        &lock,
+        &verdict_sources
+    ));
+    assert!(no_manifold_f32_api(&borrowed));
     assert!(!no_gpu_crates_and_no_unaccounted_f32(
         &lock.replace("name = \"scad-core\"", "name = \"wgpu\""),
         &borrowed
@@ -385,6 +402,10 @@ fn cpu_precision_contract_rejects_gpu_crates_and_new_f32_sources() {
         &lock,
         &[("src/new_verdict.rs", "let limit: f32 = 1.0;")]
     ));
+    assert!(!no_manifold_f32_api(&[(
+        "scad-modeler/rust/crates/scad-mesh/src/boolean_cpp.rs",
+        "Manifold::from_mesh_f32(&vertices, 3, &indices); result.to_mesh_f32();"
+    )]));
 }
 
 #[test]
