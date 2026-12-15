@@ -181,3 +181,51 @@ fn registry_gate_rejects_a_verified_source_without_url_or_an_unknown_status() {
         ]
     );
 }
+
+/// String literals like `"NUM-099"` whose prefix is a registry prefix but which have no entry.
+/// Constants (`formula::NUM_001`) only exist for registered IDs (build.rs), so literals are the gap.
+/// shortcut: splits on every `"`, so an escaped quote can shift pairing and miss a literal; upgrade to a
+/// Rust tokenizer if a miss is seen.
+fn unregistered_literals(ids: &[String], sources: &[String]) -> Vec<String> {
+    let prefixes: Vec<&str> = ids.iter().filter_map(|id| id.split('-').next()).collect();
+    let mut found = Vec::new();
+    for source in sources {
+        for literal in source.split('"').skip(1).step_by(2) {
+            let Some((prefix, number)) = literal.split_once('-') else {
+                continue;
+            };
+            if prefixes.contains(&prefix)
+                && number.len() == 3
+                && number.bytes().all(|b| b.is_ascii_digit())
+                && !ids.iter().any(|id| id == literal)
+                && !found.iter().any(|f| f == literal)
+            {
+                found.push(literal.to_owned());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn every_formula_id_named_in_the_workspace_has_a_registry_entry() {
+    let ids: Vec<String> = scad_core::formula::ALL
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let mut sources = Vec::new();
+    rust_sources(&manifest().join(".."), &mut sources);
+    assert!(sources.len() > 50, "read {} sources", sources.len());
+    let found = unregistered_literals(&ids, &sources);
+    assert!(
+        found.is_empty(),
+        "formula IDs without a registry entry: {found:?}"
+    );
+    // Negative case: a checker naming an unregistered formula of a known family fails the gate;
+    // other quoted text (requirement IDs, a registered ID) does not.
+    // The unregistered ID is built at run time, or this file would fail its own scan.
+    let missing = format!("NUM-{}", 999);
+    let checker =
+        format!("record.formulas = vec![\"NUM-001\", \"{missing}\"]; let r = \"REQ-001\";");
+    assert_eq!(unregistered_literals(&ids, &[checker]), [missing]);
+}
