@@ -44,7 +44,10 @@
  ],
  "AC-R29.2": [
   "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_without_requirement_source_is_inconclusive",
-  "scad-modeler/rust/crates/scad-checks/src/wear.rs::fdm_unknown_counterface_and_out_of_window_are_inconclusive"
+  "scad-modeler/rust/crates/scad-checks/src/wear.rs::fdm_unknown_counterface_and_out_of_window_are_inconclusive",
+  "scad-modeler/rust/crates/scad-core/src/record.rs::pass_with_an_unhashed_requirement_or_material_source_is_inconclusive",
+  "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_pass_without_source_hash_is_inconclusive",
+  "scad-modeler/rust/crates/scad-checks/src/metal_strength.rs::pass_record_without_source_hash_is_inconclusive"
  ],
  "AC-R30.1": [
   "scad-modeler/rust/crates/scad-core/tests/reference_provenance.rs::every_golden_and_bench_expected_file_is_in_the_provenance_document",
