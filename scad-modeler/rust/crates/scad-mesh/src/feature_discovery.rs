@@ -1470,6 +1470,220 @@ mod tests {
     }
 
     #[test]
+    fn h4_equal_diameter_parallel_holes_remain_separate_candidates() {
+        let mesh = box_with_holes([24.0, 20.0, 10.0], &[(4.0, None), (4.0, None)], 48);
+        let holes = discover(&mesh)
+            .into_iter()
+            .filter(|candidate| candidate.kind == "hole")
+            .collect::<Vec<_>>();
+        assert_eq!(holes.len(), 2, "{holes:?}");
+        assert!((holes[0].diameter_mm - 4.0).abs() < 0.05, "{holes:?}");
+        assert!((holes[1].diameter_mm - 4.0).abs() < 0.05, "{holes:?}");
+        assert!((holes[1].axis_point[0] - holes[0].axis_point[0]).abs() > 10.0);
+    }
+
+    #[test]
+    fn h4_collinear_cylinder_fragments_are_one_candidate() {
+        let mut mesh = tube(2.0, 6.0, false);
+        let mut second = tube(2.0, 6.0, false);
+        for point in &mut second.vertices {
+            point[0] += 0.05;
+            point[2] += 4.0;
+        }
+        let offset = u32::try_from(mesh.vertices.len()).expect("small fixed test mesh");
+        mesh.vertices.extend(second.vertices);
+        mesh.faces.extend(
+            second
+                .faces
+                .into_iter()
+                .map(|face| face.map(|index| index + offset)),
+        );
+
+        let candidates = discover(&mesh);
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        assert_eq!(candidates[0].kind, "shaft");
+        assert!(
+            (candidates[0].diameter_mm - 4.0).abs() < 0.05,
+            "{candidates:?}"
+        );
+    }
+
+    #[test]
+    fn h4_three_wall_pockets_are_reported_with_lower_confidence() {
+        for missing_wall in 0..4 {
+            let mut mesh = pocket_plate();
+            mesh.faces = mesh
+                .faces
+                .into_iter()
+                .enumerate()
+                // pocket_plate appends its four two-triangle walls after 18 exterior and top triangles.
+                .filter_map(|(index, face)| (!(18..26).contains(&index)).then_some(face))
+                .collect();
+            let walls = [
+                [[0.0, -5.0, 5.0], [-10.0, -5.0, 8.0], [10.0, -5.0, 8.0]],
+                [[0.0, 5.0, 5.0], [10.0, 5.0, 8.0], [-10.0, 5.0, 8.0]],
+                [[-10.0, 0.0, 5.0], [-10.0, 5.0, 8.0], [-10.0, -5.0, 8.0]],
+                [[10.0, 0.0, 5.0], [10.0, -5.0, 8.0], [10.0, 5.0, 8.0]],
+            ];
+            for (index, wall) in walls.into_iter().enumerate() {
+                if index != missing_wall {
+                    triangle(&mut mesh, wall);
+                }
+            }
+
+            let features = discover(&mesh);
+            let pocket = features
+                .iter()
+                .find(|candidate| candidate.kind == "pocket")
+                .unwrap_or_else(|| panic!("missing-wall {missing_wall}: {features:?}"));
+            assert_eq!(pocket.size_x_mm, Some(20.0), "{pocket:?}");
+            assert_eq!(pocket.size_y_mm, Some(10.0), "{pocket:?}");
+            assert_eq!(pocket.open_sides, Some(0), "{pocket:?}");
+            assert!((pocket.confidence - 0.5).abs() < 1e-12, "{pocket:?}");
+        }
+    }
+
+    #[test]
+    fn h4_rectangular_pocket_walls_scale_against_their_own_floor_extent() {
+        let mut mesh = pocket_plate();
+        mesh.faces = mesh
+            .faces
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, face)| (!(18..26).contains(&index)).then_some(face))
+            .collect();
+        for point in &mut mesh.vertices {
+            point[1] *= 0.3;
+        }
+        for wall in [
+            [[0.0, -1.5, 5.0], [-10.0, -1.5, 8.0], [10.0, -1.5, 8.0]],
+            [[0.0, 1.5, 5.0], [10.0, 1.5, 8.0], [-10.0, 1.5, 8.0]],
+            [[-10.0, 0.0, 5.0], [-10.0, 1.5, 8.0], [-10.0, -1.5, 8.0]],
+            [[10.0, 0.0, 5.0], [10.0, -1.5, 8.0], [10.0, 1.5, 8.0]],
+        ] {
+            triangle(&mut mesh, wall);
+        }
+
+        let features = discover(&mesh);
+        let pocket = features
+            .iter()
+            .find(|candidate| candidate.kind == "pocket")
+            .expect("non-square pocket candidate");
+        assert!(
+            (pocket.size_x_mm.unwrap() - 20.0).abs() < 1e-12,
+            "{pocket:?}"
+        );
+        assert!(
+            (pocket.size_y_mm.unwrap() - 3.0).abs() < 1e-12,
+            "{pocket:?}"
+        );
+        assert!((pocket.confidence - 0.6).abs() < 1e-12, "{pocket:?}");
+    }
+
+    #[test]
+    fn h4_one_square_millimetre_pocket_floor_is_kept() {
+        let mut mesh = pocket_plate();
+        for point in &mut mesh.vertices {
+            point[0] *= 0.05;
+            point[1] *= 0.1;
+        }
+        let features = discover(&mesh);
+        let pockets = features
+            .iter()
+            .filter(|candidate| candidate.kind == "pocket")
+            .collect::<Vec<_>>();
+        assert_eq!(pockets.len(), 1, "{features:?}");
+        assert!((pockets[0].size_x_mm.unwrap() - 1.0).abs() < 1e-12);
+        assert!((pockets[0].size_y_mm.unwrap() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn h4_subsquare_millimetre_floor_is_not_a_pocket() {
+        let mut mesh = pocket_plate();
+        for point in &mut mesh.vertices {
+            point[0] *= 0.04;
+            point[1] *= 0.08;
+        }
+        assert!(
+            !discover(&mesh)
+                .iter()
+                .any(|candidate| candidate.kind == "pocket"),
+            "floor bounding area below one square millimetre must be excluded"
+        );
+    }
+
+    #[test]
+    fn h4_circle_fit_reports_nonzero_radial_residual() {
+        let points = (0..32)
+            .map(|index| {
+                let angle = std::f64::consts::TAU * f64::from(index) / 32.0;
+                let radius = 3.0 * (1.0 + 0.025 * (3.0 * angle).sin());
+                [2.0 + radius * angle.cos(), -1.0 + radius * angle.sin(), 4.0]
+            })
+            .collect::<Vec<_>>();
+        let (center, radius, residual, _, _) =
+            circle_fit(&points, [0.0, 0.0, 1.0]).expect("noisy circular sample");
+        assert!((center[0] - 2.0).abs() < 0.01, "{center:?}");
+        assert!((center[1] + 1.0).abs() < 0.01, "{center:?}");
+        assert!((radius - 3.0).abs() < 0.02, "{radius}");
+        assert!((0.02..0.08).contains(&residual), "{residual}");
+    }
+
+    #[test]
+    fn h4_parallel_offset_bore_walls_do_not_form_a_stepped_candidate() {
+        let mut mesh = stepped_hole_mesh(4.0, 8.0, 2.0, 10.0);
+        // The small wall occupies the vertices after the large wall's 192 triangles.
+        for point in &mut mesh.vertices[576..1152] {
+            point[0] += 0.2;
+        }
+        let candidates = discover(&mesh);
+        assert_eq!(
+            candidates
+                .iter()
+                .filter(|candidate| candidate.kind == "hole")
+                .count(),
+            2,
+            "{candidates:?}"
+        );
+        assert!(
+            !candidates.iter().any(|candidate| {
+                matches!(
+                    candidate.kind,
+                    "counterbore" | "bearing_seat_candidate" | "stepped_bore"
+                )
+            }),
+            "offset walls have no coaxial step: {candidates:?}"
+        );
+    }
+
+    #[test]
+    fn h4_angled_bore_walls_do_not_form_a_stepped_candidate() {
+        let mut mesh = stepped_hole_mesh(4.0, 8.0, 2.0, 10.0);
+        let slope = 2.0_f64.to_radians().tan();
+        for point in &mut mesh.vertices[576..1152] {
+            point[0] += (point[2] - 2.0) * slope;
+        }
+        let candidates = discover(&mesh);
+        assert_eq!(
+            candidates
+                .iter()
+                .filter(|candidate| candidate.kind == "hole")
+                .count(),
+            2,
+            "{candidates:?}"
+        );
+        assert!(
+            !candidates.iter().any(|candidate| {
+                matches!(
+                    candidate.kind,
+                    "counterbore" | "bearing_seat_candidate" | "stepped_bore"
+                )
+            }),
+            "angled walls have no coaxial step: {candidates:?}"
+        );
+    }
+
+    #[test]
     fn mesh_only_discovery_does_not_report_planar_cube_faces() {
         let mut mesh = Mesh::default();
         let v = [
