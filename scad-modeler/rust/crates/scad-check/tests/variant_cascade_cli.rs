@@ -974,7 +974,7 @@ fn text(output: &Output) -> String {
 
 /// AC-R2.1-R2.4, R3.1, R3.2, R22.1-R22.3: the real approve -> verify cycle on a rendered project.
 #[test]
-fn variant_approval_round_trip_waivers_tamper_and_refusals() {
+fn h4_variant_approval_round_trip_waivers_tamper_and_refusals() {
     let Some(fixture) = Fixture::new() else {
         return;
     };
@@ -1011,12 +1011,18 @@ fn variant_approval_round_trip_waivers_tamper_and_refusals() {
             "{}",
             text(&receipt)
         );
+        let approval_status = fixture
+            .command()
+            .args(["approval", "status"])
+            .output()
+            .unwrap();
         let requirement_approval = approval(&fixture, TODAY, &["approve", "--quote", QUOTE]);
         assert_eq!(
             requirement_approval.status.code(),
             Some(0),
-            "{}",
-            text(&requirement_approval)
+            "{}\nstatus: {}",
+            text(&requirement_approval),
+            text(&approval_status)
         );
     };
     let explore = |extra: &[&str]| fixture.variants(json!({"peg_shift": [0]}), extra);
@@ -1126,6 +1132,23 @@ fn variant_approval_round_trip_waivers_tamper_and_refusals() {
 
     // Tampered parameter: verify fails and names the field.
     let original = fs::read(&approved).unwrap();
+    let mut bad_signature: Value = serde_json::from_slice(&original).unwrap();
+    bad_signature["hmac"] = json!("0".repeat(64));
+    fs::write(&approved, bad_signature.to_string()).unwrap();
+    let bad_signature = approval(&fixture, TODAY, &["verify"]);
+    assert_eq!(
+        bad_signature.status.code(),
+        Some(3),
+        "{}",
+        text(&bad_signature)
+    );
+    assert!(
+        text(&bad_signature).contains("field signature is invalid"),
+        "{}",
+        text(&bad_signature)
+    );
+    fs::write(&approved, &original).unwrap();
+
     let mut tampered: Value = serde_json::from_slice(&original).unwrap();
     tampered["parameters"]["peg_shift"] = json!(1);
     fs::write(&approved, tampered.to_string()).unwrap();
@@ -1137,6 +1160,27 @@ fn variant_approval_round_trip_waivers_tamper_and_refusals() {
         text(&bad)
     );
     fs::write(&approved, &original).unwrap();
+
+    // A valid signed approval must still fail when its model files change.
+    let part = fixture.project.join("parts/peg.scad");
+    let original_part = fs::read(&part).unwrap();
+    let changed_part = String::from_utf8_lossy(&original_part)
+        .replace("translate([shift, 0, 0])", "translate([shift + 1, 0, 0])");
+    assert_ne!(changed_part.as_bytes(), original_part);
+    fs::write(&part, changed_part).unwrap();
+    let changed_model = approval(&fixture, TODAY, &["verify"]);
+    assert_eq!(
+        changed_model.status.code(),
+        Some(3),
+        "{}",
+        text(&changed_model)
+    );
+    assert!(
+        text(&changed_model).contains("field model_hash changed"),
+        "{}",
+        text(&changed_model)
+    );
+    fs::write(&part, original_part).unwrap();
 
     // Missing tool at approval time: the rerun cannot pass, nothing is rewritten.
     let explored = explore(&[]);

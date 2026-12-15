@@ -41,6 +41,7 @@ are those of that tree; later commits move the lines.
 | metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e) | 45 / 25 / 4 / 0 | 0 | 16 | 5 | 4 |
 | metrology/scan.rs, campaign part 2 (50535cad; current tree) | 172 / 10 / 12 / 0 | 141 | 31 | 10 | 0 |
 | feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0 | 0 | 39 | 2 | 132 open |
+| cmd/variants.rs, campaign part 2 (50535cad; current main) | campaign: 109 / 68 / 2 / 0; survivor re-run: 43 / 25 / 0 / 0 | 0 | 43 | 6 equivalent, 14 report-only | 5 |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
 (mutant outputs and kill logs) was wiped by a restart before the last results were read. What is
@@ -650,3 +651,56 @@ the aggregate is 172 caught / 10 missed / 12 unviable / 0 timeout. No open mutan
 Final full-file iteration: 10 tested, 0 caught, 10 missed; these 10 are the equivalent/report-only cases above. The
 other 31 original survivors were caught by the new or strengthened tests. The campaign's 12 unviable mutants were
 not survivors and were not retried. No possible bug was confirmed.
+
+## cmd/variants.rs, campaign part 2
+
+Campaign commit: `50535cad129369de647ef1bb7b59301be0626484`, cargo-mutants 27.1.0, release profile. Before adding
+these tests, committed `variants.rs` matched the campaign source byte for byte, so the 68 entries in the campaign's
+`missed.txt` map directly to this tree. Campaign totals: 109 caught, 68 missed, 2 unviable, 0 timeouts.
+
+Focused current-tree cargo-mutants runs used disposable in-place copies, release profile, and the relevant unit or
+integration test filter. Results (generated mutants: caught / missed / timeout / unviable): grid checks 17 (15 / 2 / 0 / 0);
+LHS validation 13 (9 / 4 / 0 / 0); LHS arithmetic 26 (22 / 4 / 0 / 0); RNG 27 (24 / 3 / 0 / 0), plus shuffle fix
+5 (3 / 2 / 0 / 0); model hash 19 (17 / 2 / 0 / 0); project guard 5 (3 / 2 / 0 / 0); quote boundary 8 (4 / 4 / 0 / 0);
+verify approval 16 (10 / 6 / 0 / 0). Extra misses in focused runs were common `Variants::run` `CliOutput` field mutants,
+outside the campaign survivor lines. Campaign survivors count as killed only when their exact mutation appears in
+`caught.txt`. Correction (independent check, 2026-12-15): an earlier draft of this section claimed a whole-file run with 177 CAUGHT and 0 MISSED; that run used only the `cmd::variants::tests` filter and is not counted. Re-run on the Mac mini at merge commit `e473299`: cargo-mutants 27.1.0, release profile, `--in-place`, anchored `--re` on the 68 campaign survivor positions, tests `--bin scad-check --test variant_cascade_cli --test variants_cli`: 79 mutants tested, of the 68 campaign survivors 43 CAUGHT and 25 MISSED, 0 timeouts, 0 unviable. The 25 misses are exactly the EQUIVALENT, REPORT-ONLY and OPEN rows below.
+
+Focused tests added: `h4_grid_accepts_each_json_literal_kind_and_rejects_compound_values`,
+`h4_lhs_accepts_each_literal_kind_and_rejects_compound_values`,
+`h4_integer_lhs_rejects_each_non_integer_endpoint_independently`,
+`h4_lhs_rng_output_is_stable_for_a_fixed_seed`,
+`h4_lhs_array_sampling_visits_each_equal_stratum_once`,
+`h4_shuffle_uses_both_orders_for_two_items_across_fixed_seeds`,
+`h4_model_hash_tracks_inputs_and_ignores_generated_or_approval_files`,
+`h4_variants_requires_project_to_be_a_directory`, `h4_approval_quote_checks_the_minimum_length`,
+`h4_usage_keeps_diagnostic_on_stderr_and_usage_exit_code`,
+`h4_gate_failure_precedes_a_different_missing_requirement`, and CLI test
+`h4_variant_approval_round_trip_waivers_tamper_and_refusals`.
+
+| Mutant(s) from campaign `missed.txt` | Status and reason |
+|---|---|
+| 47:75, 47:57 `||`→`&&`; 47:49, 47:66 `==`→`!=` | **CAUGHT** by `h4_grid_accepts_each_json_literal_kind_and_rejects_compound_values`; each is in grid `caught.txt`. |
+| 99:17 `||`→`&&` | **CAUGHT** by `h4_lhs_accepts_each_literal_kind_and_rejects_compound_values`, which rejects an empty array. |
+| 101:30 delete `!`; 101:46/63/76 `||`→`&&`; 101:68/81 `==`→`!=` | **CAUGHT** by the LHS literal-kind test, which covers scalar kinds and compound values. |
+| 112:48 `+`→`-`/`*`; 112:62 `/`→`%`/`*`; 113:38 `*`→`+`/`/` | **CAUGHT** by `h4_lhs_array_sampling_visits_each_equal_stratum_once` and `h4_lhs_rng_output_is_stable_for_a_fixed_seed`; each is in arithmetic `caught.txt`. |
+| 113:86 `-`→`+`/`/` | **EQUIVALENT**: `unit` is in `[0,1)`, so `floor(unit * len)` is already at most `len - 1`; the clamp cannot change a valid item index. |
+| 126:33/53 `||`→`&&` | **EQUIVALENT**: both endpoints are first parsed through `scad_core::num::finite`, so non-finite values cannot reach this predicate; finite reversed endpoints are separately rejected. |
+| 133:30/43 `||`→`&&` | **CAUGHT** by `h4_integer_lhs_rejects_each_non_integer_endpoint_independently`; fractional min and max each fail separately. |
+| 133:49 `>`→`==`/`>=` | **EQUIVALENT**: with integer endpoints and `min < max`, `ceil(min) == min` and `floor(max) == max`, so this comparison is false. |
+| 170:16, 171:16 `^`→`|`/`&`; 170:21, 171:21 `>>`→`<<`; 172:11 `^`→`|`/`&`; 172:16 `>>`→`<<`; 175:9 `unit`→`0.0`; 179:5 `shuffle`→`()`, 180:39 `+`→`*` | **CAUGHT** by fixed-seed LHS output and two-item shuffle tests; all 12 are in the RNG and shuffle-fix `caught.txt` files. |
+| 239:22 directory guard→`true` | **CAUGHT** by `h4_variants_requires_project_to_be_a_directory`; a file path returns USAGE with the directory diagnostic. |
+| 320:17 `||`→`&&` | **OPEN**: the FAIL-plus-missing test reaches `variant_gate`, not the effective-verdict branch with an INCONCLUSIVE run and FAIL gate; no end-to-end case for that combination was reached. |
+| 334:89 `==`→`!=`; 354:23 delete `!`; 377:37/381:37 `==`→`!=`; 394:34 `==`→`!=`; 397:72 `+=`→`-=`/`*=` | **REPORT-ONLY**: these change measurement text, reason selection, summary counters, or `rejections_by_check`; `Variants::run` chooses bucket/verdict/exit from separate verdict and pass-count values. |
+| 451:5 `model_hash`→empty/constant; 457:9 `visit`→`Ok(())`; 462:36/52 `==`→`!=`; 473:30 `==`→`!=`; 474:25 `||`→`&&`; 474:30 `==`→`!=` | **CAUGHT** by `h4_model_hash_tracks_inputs_and_ignores_generated_or_approval_files`; model edits change the digest while generated, approval, lock, and receipt-key files are excluded. All eight appear in model-hash `caught.txt`. |
+| 513:37 `<`→`==`/`<=` | **CAUGHT** by `h4_approval_quote_checks_the_minimum_length`; the minimum succeeds and one character less returns USAGE. |
+| 538:30 `<`→`<=` | **REPORT-ONLY**: changes only exact-expiry wording; `approve_variant` returns the same verdict and exit class. |
+| 601:17 delete FAIL arm; 602:17 delete INCONCLUSIVE arm | **OPEN**: these can change approval rerun exit classes 3/5; the approval round trip reaches a PASS rerun only. |
+| 633:25 `!=`→`==`; 634:17 `&&`→`||`; 634:32 `!=`→`==` | **REPORT-ONLY**: changes the blocking requirement/detail text; `approve_variant` selects the exit class from `gate_verdict`, not the diagnostic row. |
+| 642:17 delete FAIL arm; 643:17 delete INCONCLUSIVE arm | **OPEN**: these can change requirement-gate exit classes 3/5; the tests did not reach a failing or inconclusive gate after a PASS rerun. |
+| 698:39 `&&`→`||` | **REPORT-ONLY**: changes only serialized `variant_approval.waivers`; `verify_approved` and command exit handling do not read it. |
+| 826:43 delete `!`; 827:37 `!=`→`==` | **REPORT-ONLY**: changes keys shown in the verdict-difference diagnostic; the outer `verdicts != approved["verdicts"]` check and its exit code stay the same. |
+| 867:9 delete `stderr` field | **CAUGHT** by `h4_usage_keeps_diagnostic_on_stderr_and_usage_exit_code`; it checks the USAGE diagnostic on stderr and exit code 4. |
+
+No real bug was confirmed. Five survivors remain OPEN: lines 320, 601, 602, 642, and 643. Their missing verdict
+combinations are stated in the rows above. No production code was changed.
