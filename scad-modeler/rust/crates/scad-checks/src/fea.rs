@@ -1580,6 +1580,35 @@ mod verdict_tests {
     }
 
     #[test]
+    #[ignore = "known AC-R29 provenance gap: FEA yield material values are not attached as material_source"]
+    fn fea_material_value_pass_record_has_a_material_source() {
+        use std::{
+            fs,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let root = std::env::temp_dir().join(format!(
+            "fea-material-source-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let geometry = root.join("part.stl");
+        let declaration = root.join("fea.json");
+        fs::write(&geometry, b"mesh").unwrap();
+        fs::write(&declaration, b"{}").unwrap();
+        let mut c = case("material-source", 100.0, None);
+        c.stl = geometry;
+        let record = record_for(&c, &Verdict::Pass, &root, &declaration);
+        let mut values = Vec::new();
+        record::push(&record, &mut values).unwrap();
+        assert!(values[0]["derived_from"]["material_source"]["sha256"].is_string());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn fea_verification_and_convergence_are_reported_as_separate_fields() {
         let mut record = serde_json::json!({"check":"fea"});
         add_verification_status(&mut record);

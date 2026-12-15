@@ -1518,13 +1518,34 @@ mod tests {
                 .unwrap()
                 .contains(&json!("TOL-004"))
         );
+        assert_eq!(
+            r["derived_from"]["requirement_source"]["name"],
+            "joints.json"
+        );
+        assert_eq!(
+            r["derived_from"]["requirement_source"]["sha256"]
+                .as_str()
+                .map(str::len),
+            Some(64)
+        );
     }
 
     #[test]
     fn formula_tol_004_negative_wrong_clearance_fails() {
         let o = clearance_fit(128, 10.2, 0.5, 0.05);
         assert_eq!(o.verdict, Verdict::Fail, "{o:?}");
-        assert_eq!(record(&o)["verdict"], "FAIL");
+        let r = record(&o);
+        assert_eq!(r["verdict"], "FAIL");
+        assert_eq!(
+            r["derived_from"]["requirement_source"]["name"],
+            "joints.json"
+        );
+        assert_eq!(
+            r["derived_from"]["requirement_source"]["sha256"]
+                .as_str()
+                .map(str::len),
+            Some(64)
+        );
     }
 
     // AC-2 / P64: --meas-tol is an empirical mesh-noise allowance. A diameter outside the
