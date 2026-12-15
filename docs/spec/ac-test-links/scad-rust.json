@@ -278,7 +278,7 @@
  ],
  "AC-R33.4": [
   "scad-modeler/rust/crates/scad-check/tests/occt_step_cli.rs::occt_timeout_is_inconclusive_and_reaps_child",
-  "scad-modeler/rust/crates/scad-check/tests/occt_step_cli.rs::occt_crashed_child_is_inconclusive_and_reaped",
+  "scad-modeler/rust/crates/scad-check/tests/occt_step_cli.rs::occt_failed_child_is_inconclusive_and_writes_no_mesh",
   "scad-modeler/rust/crates/scad-checks/src/process.rs::timeout_kills_and_reaps_slow_process"
  ],
  "AC-R34.1": [
@@ -440,7 +440,7 @@
  ],
  "AC-R63.1": [
   "scad-modeler/rust/crates/scad-mesh/src/boolean_rust.rs::every_non_success_engine_status_is_an_error",
-  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::manifold_not_closed_error_is_inconclusive_at_motion_checker_level",
+  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::manifold_rust_open_mesh_error_is_inconclusive_at_motion_checker_level",
   "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::fail_precedes_not_closed_inconclusive"
  ],
  "AC-R64.1": [

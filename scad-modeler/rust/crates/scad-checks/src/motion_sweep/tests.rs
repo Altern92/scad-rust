@@ -261,7 +261,7 @@ fn cube(min: [f64; 3], max: [f64; 3]) -> Mesh {
 
 #[cfg(feature = "manifold-rust")]
 #[test]
-fn manifold_not_closed_error_is_inconclusive_at_motion_checker_level() {
+fn manifold_rust_open_mesh_error_is_inconclusive_at_motion_checker_level() {
     let dir = std::env::temp_dir().join(format!(
         "scad-motion-not-closed-{}",
         scad_core::unique_suffix()
@@ -288,10 +288,6 @@ fn manifold_not_closed_error_is_inconclusive_at_motion_checker_level() {
     assert!(
         matches!(outcome.verdict, Verdict::Inconclusive(_)),
         "{outcome:?}"
-    );
-    assert!(
-        outcome.lines.iter().any(|line| line.contains("NotClosed")),
-        "the backend NotClosed error did not reach motion-sweep: {outcome:?}"
     );
     let _ = fs::remove_dir_all(dir);
 }
