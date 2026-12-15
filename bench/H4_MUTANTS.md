@@ -39,6 +39,7 @@ are those of that tree; later commits move the lines.
 | metrology/deviation.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 71 / 34 / 1 / 0 | 0 | 23 | 11 | 0 |
 | metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 9 | 12 | 0 |
 | metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e) | 45 / 25 / 4 / 0 | 0 | 16 | 5 | 4 |
+| metrology/scan.rs, campaign part 2 (50535cad; current tree) | 172 / 10 / 12 / 0 | 141 | 31 | 10 | 0 |
 | feature_discovery.rs, campaign part 2 (50535cad; current tree) | 287 / 173 / 2 / 2 across s0+s1 | 0 | 0 | 0 | 173 open |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
@@ -599,3 +600,42 @@ Re-run, 2026-12-14: `cargo mutants --in-place --profile release -f crates/scad-m
 (cargo-mutants 27.1.0, shards 0/2 and 1/2) on main `ed8a450` (with the three H4 tests above), starting from the
 campaign `mutants.out` directories, on the MacBook Pro. All 173 campaign survivors were re-tested and all 173 were
 still missed: the three H4 tests kill none of them. Every row above therefore stays open.
+
+## metrology/scan.rs, campaign part 2 (AC-R6.1)
+
+Campaign commit: `50535cad129369de647ef1bb7b59301be0626484`, cargo-mutants 27.1.0, release profile. The campaign
+reported 194 mutants: 141 caught, 41 missed, 12 unviable and 0 timeouts. `scan.rs` has the same SHA-256 at the
+campaign commit and in this worktree (`81fea46f570ffee782db1998299e15bfc3c98a607ad7151ad1478974bbd79e4b`), so
+the survivor line positions map directly to this tree.
+
+New and strengthened tests in `crates/scad-checks/tests/scan_ingest.rs`:
+`binary_stl_vertices_are_streamed_and_exact_duplicates_are_removed` now checks every distinct STL point, a
+non-integral `f32` byte pattern and rejected non-finite vertex counts; `ply_float_properties_load_and_integer_coordinates_are_rejected`,
+`ply_ascii_vertex_list_preserves_following_coordinate_indices`, `ply_rejects_missing_coordinate_properties`,
+`xyz_counts_each_non_finite_point_without_dropping_finite_rows`,
+`e57_accepts_unit_pose_with_all_quaternion_components_nonzero`, and
+`e57_rejects_pose_quaternions_outside_unit_length` cover the scan branches that lacked observable assertions.
+The duplicate PLY header cases now assert the duplicate-property/element diagnostic text. Tests also pin empty
+warnings when PLY/XYZ inputs have no normals. No production code changed.
+
+Current-main mutant verification used the full `scan.rs` mutation set with the focused `scan_ingest` test target,
+release profile, `CARGO_BUILD_JOBS=4`, `RUST_TEST_THREADS=4`, and `--iterate` from the read-only campaign results.
+The 41 survivors were all run; follow-up iterations re-ran the remaining line groups after tests were strengthened.
+Across those runs cargo-mutants caught 31 of the original survivors. The final whole-file iteration tested the
+10 remaining mutants: all 10 were still missed and are classified below. Combined with the original campaign,
+the aggregate is 172 caught / 10 missed / 12 unviable / 0 timeout. No open mutant or possible bug remains.
+
+| Survivor (campaign line:column) | Status and observable effect |
+|---|---|
+| 122:68 `*`→`+`, `*`→`/` in `load_stl_vertices` | report-only: changes only initial `Vec` reservation; `deviation::analyze` and `icp::align` read point length/values, not capacity, and the final scan values are unchanged. |
+| 343:37 `\|\|`→`&&` in `sanitize_ascii_coordinates` | equivalent: only the `1e999` spelling skips pre-sanitization; `load_ply` later rejects the same non-finite point and increments the same counter. |
+| 359:56 `>=`→`<` in `sanitize_ascii_coordinates` | equivalent: all recognized non-finite tokens are at least 3 bytes, and both branches replace them with a numeric zero. |
+| 380:72 `+`→`*` in `sanitize_ascii_coordinates` | equivalent: the list-length cursor can shift one token, but the original non-finite coordinate still fails `load_ply`'s point-finiteness check and is counted/rejected. |
+| 400:36 `+`→`-` in `check_unique_ply_names` | equivalent: with a duplicate CRLF property the duplicate is found before the end-header offset is used; without duplicates the PLY parser determines the same accept/reject outcome. |
+| 435:13 delete `end_header` arm in `check_unique_ply_names` | equivalent: the checked header slice ends at `end_header`, so `break` and reaching the end of the loop have the same effect. |
+| 477:27 `>`→`==`, `>`→`>=` in `validate_ascii_rows` | equivalent for verdict/exit: any underfilled row that the altered guard lets through is rejected by the PLY payload parser; overfilled rows still fail the token-count check. |
+| 617:72 `>`→`>=` in `load_e57` | equivalent: the exact `1e-6` boundary cannot occur for `abs(norm_squared - 1.0)` in `f64`; representable differences near 1.0 are multiples of 2⁻⁵², while `1e-6` is not. |
+
+Final full-file iteration: 10 tested, 0 caught, 10 missed; these 10 are the equivalent/report-only cases above. The
+other 31 original survivors were caught by the new or strengthened tests. The campaign's 12 unviable mutants were
+not survivors and were not retried. No possible bug was confirmed.
