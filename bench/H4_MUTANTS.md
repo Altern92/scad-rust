@@ -31,16 +31,16 @@ are those of that tree; later commits move the lines.
 | motion_sweep.rs | 47 / 152 / 4 / 0 | 51 of 71 re-run | 5 | 15 | 81 not re-run / not triaged |
 | motion_sweep.rs, evaluate + run_one + run (2026-12-10, main 1eae890) | 108 / 126 / 8 / 1 | 28 | 31 | 67 | 0 |
 | printability.rs | run stopped at 35 / 171 (6 / 21 / 0 / 0 at the last full read) | 0 | 3 | 18 | rest not run |
-| requirements.rs, campaign 2026-12-13 (a412d45; triaged on main e4cfae7) | 16 / 46 / 6 / 0 | 31 (scad-check requirements_cli) | 12 | 2 | 1 |
+| requirements.rs, campaign 2026-12-13 (a412d45; triaged on main e4cfae7) | 16 / 46 / 6 / 0 | 31 (scad-check requirements_cli) | 12 | 2 | 0 (1 report-only: 1231:19) |
 | wear.rs, campaign 2026-12-13 (a412d45; triaged on main e4cfae7) | 95 / 37 / 11 / 0 | 0 | 20 | 17 | 0 |
 | printability.rs, campaign 2026-12-13 (a412d45; triaged on main e4cfae7) | 42 / 69 / 1 / 0 | 0 | 4 | 65 | 0 |
 | metrology/fit.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 63 / 10 / 1 / 0 | 0 | 9 | 1 | 0 |
 | metrology/conformance.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 144 / 37 / 1 / 0 | 0 (6 also by a test added after a412d45) | 32 | 5 | 0 |
 | metrology/deviation.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 71 / 34 / 1 / 0 | 0 | 23 | 11 | 0 |
 | metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 9 | 12 | 0 |
-| metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e) | 45 / 25 / 4 / 0 | 0 | 16 | 5 | 4 |
+| metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e) | 45 / 25 / 4 / 0 | 0 | 16 | 5; 2 report-only (216:63, 2026-12-15) | 2 (172:65) |
 | metrology/scan.rs, campaign part 2 (50535cad; current tree) | 172 / 10 / 12 / 0 | 141 | 31 | 10 | 0 |
-| feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0 | 0 | 39 | 2 | 132 open |
+| feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0; round 2: 38 / 94 / 0 / 0 | 0 | 77 | 2 | 94 open |
 | cmd/variants.rs, campaign part 2 (50535cad; current main) | campaign: 109 / 68 / 2 / 0; survivor re-run: 43 / 25 / 0 / 0; 2026-12-15: 601:17 caught | 0 | 44 | 6 equivalent, 14 report-only, 4 not FAIL→PASS | 0 |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
@@ -549,7 +549,7 @@ New tests (all prefixed `h4_`): `each_invalid_max_match_is_rejected`, `six_exact
 | 194:55 `<`→`==`; 194:42 `-`→`+`, `/` (rms-change stop) | killed by new test (far part): at 1e8 mm rounding keeps every step above 1e-9 mm; main stops on the rms change after 32 iterations, the mutants fail with "ICP exceeded 100 iterations" |
 | 194:55 `<`→`<=` | boundary: rms change exactly 1e-11 |
 | 214:44 `>`→`>=` | boundary: condition number exactly 1e4 |
-| 216:63 `/`→`%`, `*` (undo size scaling) | open: when the weakest twist is a pure rotation or a pure translation about the centroid, the moved twist is linear in `w` and the final normalisation cancels the scale (the offset-cylinder test passes under both); only a mixed screw weak direction would show it, and no deterministic case was built |
+| 216:63 `/`→`%`, `*` (undo size scaling) | report-only (2026-12-15): the mutant changes only the reported direction vector, never whether `weak_direction` is `Some`; `scad-check/src/cmd/scan.rs` decides the verdict from `weak_direction.is_some()` and `rejected_fraction` (lines 611, 167) and prints or serialises the vector only (lines 662, 715). Earlier note: when the weakest twist is a pure rotation or a pure translation about the centroid, the moved twist is linear in `w` and the final normalisation cancels the scale (the offset-cylinder test passes under both); only a mixed screw weak direction would show it, and no deterministic case was built |
 | 220:25 `/`→`*` (normalise) | killed by new test `h4_weak_direction_of_an_offset_cylinder_is_a_unit_twist_about_its_axis` (unit-length check) |
 
 ## Reproduction (AC-R6.2, AC-R10.2), 2026-12-14
@@ -612,6 +612,14 @@ Re-run, 2026-12-15: cargo-mutants 27.1.0, release profile, `--in-place`, one wor
 filter was stopped and not counted. Result: 39 caught, 134 missed, 0 unviable, 0 timeouts. Separate one-mutant
 checks confirmed the short-arc and tilted-axis kills. Worktree copy and output stayed under the repo because the
 requested `data/mutant-campaign/job149/` path is outside the writable roots in this environment.
+
+Round 2, 2026-12-15 (independent check on the Mac mini): cargo-mutants 27.1.0, release profile, `--in-place`,
+`--test-workspace=false`, `cargo test --lib` of scad-mesh, on branch commit `0ea6e47` (three more H4 tests:
+equal-diameter parallel holes, collinear cylinder fragments, three-wall pockets). Anchored `--re` selected the 132
+OPEN rows of `fd-survivors-b5880ba.txt` (187 mutants at those positions). Of the 132: 38 caught, 94 missed. The 94
+are listed in `data/mutant-campaign/fd-survivors-0ea6e47.txt` (outside the repo) and stay OPEN. They are in scope
+for AC-R6.1: `audit.rs` matches fastener and motion axes against discovered holes and `model.rs` reconciles declared
+holes with discovered ones, so a wrong candidate can change those verdicts.
 
 ## metrology/scan.rs, campaign part 2 (AC-R6.1)
 
