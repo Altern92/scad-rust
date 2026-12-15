@@ -40,7 +40,7 @@ are those of that tree; later commits move the lines.
 | metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 9 | 12 | 0 |
 | metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e; 172:65 rechecked 2026-12-15) | 45 / 25 / 4 / 0 | 0 | 16 | 5; 2 report-only (216:63, 2026-12-15) | 2 (172:65; targeted release rerun MISSED 2026-12-15) |
 | metrology/scan.rs, campaign part 2 (50535cad; current tree) | 172 / 10 / 12 / 0 | 141 | 31 | 10 | 0 |
-| feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0; round 2: 38 / 94 / 0 / 0; round 3: 2 / 92 / 0 / 0 | 0 | 79 | 2 | 92 open |
+| feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0; round 2: 38 / 94 / 0 / 0; round 3: 2 / 92 / 0 / 0; round 4: 82 / 9 / 0 / 0 | 0 | 136 | 2 + 33 (8 equivalent, 25 boundary) | 2 open |
 | cmd/variants.rs, campaign part 2 (50535cad; current main) | campaign: 109 / 68 / 2 / 0; survivor re-run: 43 / 25 / 0 / 0; 2026-12-15: 601:17 caught | 0 | 44 | 6 equivalent, 14 report-only, 4 not FAIL→PASS | 0 |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
@@ -642,6 +642,40 @@ No survivor was shown equivalent or report-only, and no possible bug was confirm
 The 92 OPEN survivors remain in scope for AC-R6.1: the candidate fields consumed by `audit.rs` and `model.rs` can
 change fastener/motion axis matches or declared-hole reconciliation. `scad-checks/src/feature_discovery.rs` also
 serializes the measured candidate fields. No production code changed.
+
+Round 4, 2026-12-15 (Claude): cargo-mutants 27.1.0, release profile, `--in-place`, `--test-workspace=false`, `--lib`,
+output `data/mutant-campaign/fd157` (41 positions: 85 mutants, 76 caught, 9 missed) and `fd157-r2` (261:27, 282:24:
+6 mutants, 6 caught). Exact-name intersection of both `caught.txt` files with `fd-survivors-0ea6e47.txt`: 59 lines,
+i.e. the two 91:33 mutants caught in round 3 plus **57 of the 92 OPEN survivors**. The 9 misses are the
+boundary/equivalent/open rows below; the other 26 classified mutants were not re-run. Verdict consumers read
+`kind`, `axis_point`, `axis_direction`, `diameter_mm`, `depth_mm` (audit.rs) and `through` (model.rs);
+discover-features always returns PASS. New tests: `h4_circle_fit_reference_basis_and_degenerate_samples`,
+`h4_discovery_needs_at_least_eight_mesh_faces`, `h4_vertex_only_contact_does_not_join_a_cylinder_region`,
+`h4_short_arc_with_one_small_normal_eigenvalue_keeps_its_axis`, `h4_cone_and_elliptical_walls_are_not_cylinders`,
+`h4_cylinder_group_keeps_faces_within_radial_tolerance`, `h4_confidence_scales_coverage_by_the_residual_margin`,
+`h4_coverage_drops_near_duplicate_arc_angles`, `h4_middle_diameter_hole_does_not_hide_a_counterbore`,
+`h4_very_small_coaxial_bore_still_forms_a_step`, `h4_tilted_small_bore_through_the_large_bore_centre_is_not_a_step`,
+`h4_equal_depth_coaxial_walls_are_not_a_stepped_candidate`, `h4_shoulder_is_the_large_wall_end_inside_the_small_wall_span`,
+`h4_shoulder_annulus_area_counts_only_axial_faces_in_the_ring`, `h4_partial_shoulder_annulus_is_judged_against_half_the_ring_area`,
+`h4_shifted_stepped_bore_still_exits_both_faces`, `h4_floor_on_the_top_plane_is_not_a_pocket`,
+`h4_pocket_walls_may_sit_within_micrometres_of_floor_and_top`, `h4_short_wall_on_an_offset_pocket_floor_is_not_counted`,
+`h4_six_triangle_region_can_be_a_ninety_degree_candidate`, `h4_three_chord_group_bridged_by_long_chords_is_kept`.
+No production code changed; no bug was found.
+
+| Mutants from `fd-survivors-0ea6e47.txt` | Status and reason |
+|---|---|
+| 91:33 `<`→`<=`; 116:32 `<`→`==`; 164:17 `<`→`==`/`<=`; 172:61 `*`→`/`; 174:36 `+`→`*`; 174:67 `*`→`/`; 221:31 `+=`→`-=`; 230:41 `+`→`-`; 257:60 `>`→`==`; 261:27 `<`→`==`/`<=`; 268:26 `\|\|`→`&&`; 268:38 `>`→`==`; 268:47 `*`→`+`/`/`; 277:58 `*`→`+`/`/`; 277:67 `+`→`-`; 282:24 `<`→`==`/`<=`; 312:36 `-`→`+`; 312:48 `<`→`==`; 333:45 `*`→`/`; 333:52 `-`→`+`/`/`; 333:63 `/`→`%`/`*`; 333:73 `*`→`+`/`/`; 378:38 `+`→`-`; 379:31 `-`→`/`; 395:59 `>`→`==`; 398:40 `-`→`+`/`/`; 418:75 `+`→`-`; 423:43 `-`→`+`; 433:25, 434:25, 439:63 `&&`→`\|\|`; 439:94 `*`→`+`/`/`; 445:17 `*`→`+`/`/`; 445:46 `-`→`+`/`/`; 446:17 `/`→`%`; 447:29 `<`→`==`; 466:30 `-`→`+`/`/`; 546:31 `-`→`+`/`/`; 546:44 `<`→`==`; 561:74 `-`→`+`; 562:74 `+`→`-`; 579:45, 580:48 `==`→`!=` | **CAUGHT** (57): each exact name is in `fd157` or `fd157-r2` `caught.txt`. |
+| 240:28 `<`→`<=`/`==` | **EQUIVALENT**: `cov + I` is SPD with eigenvalues ≥ 1 and entries ≤ N+1, so with partial pivoting every pivot is ≥ 1/(4(N+1))², above 1e-14 for regions under 10⁶ triangles; the break never fires in either form. |
+| 327:33 `<`→`<=` | **EQUIVALENT**: the component was selected with `abs() > 1e-8`, so it is never 0. |
+| 335:29 `*`→`+` | **EQUIVALENT**: after the mixed-sign `continue`, `inward` is 0 or `group.len()` (≥ 6), so `inward + 2 >= len` and `inward * 2 >= len` agree. |
+| 378:38 `+`→`*` | **EQUIVALENT**: `skip(i)` adds only the pair (a, a), which the equal-diameter `continue` skips. |
+| 382:51 `>`→`==`/`>=` | **EQUIVALENT**: `holes` is sorted by diameter and the pair already differs by ≥ 0.1, so `a < b` and all three comparisons are false. |
+| 605:59 `*`→`/` | **EQUIVALENT**: `walls.min(4) - 3` is 0 or 1; 0/0.1 = 0 and 10.5 is capped to 0.6 like 0.6. |
+| 268:19 `<`→`<=`/`==`; 354:34 `<`→`<=`/`==` | **BOUNDARY**: `diameter = 2 * radius` exactly, so the two radius/diameter checks reject the same candidates; the mutants differ only at radius exactly 0.25. |
+| 116:32 `<=`; 257:60 `>=`; 268:38 `>=`; 285:50 `<=`; 312:48 `<=`; 326:31 `>=`; 354:74 `<=`; 362:66 `<=`; 363:74 `>=`; 364:74 `<=`; 379:54 `<=`; 395:43 `>=`; 395:59 `>=`; 432:61 `>=`; 447:29 `<=`; 505:57 `>=`; 546:44 `<=`; 559:39 `<=`; 560:55 `>=`; 561:45 `>=`; 562:45 `<=` | **BOUNDARY**: each differs only when a fitted float (pivot, axis dot, residual ratio, sign, angle gap, coverage, diameter/axis/offset/angle tolerance, annulus area, normal component, floor/wall offset) equals its threshold exactly. |
+| 379:31 `-`→`+`; 379:54 `<`→`==` | **OPEN**: both drop the equal-diameter `continue`. Coaxial equal-diameter walls are merged earlier, so the case needs walls with diameters < 0.1 apart, skewed ≤ 1°, whose axis points are ≥ 0.1 mm off each other's line but ≤ 0.05 mm one way, plus a ≥ 50 % annulus; not constructed. |
+
+Round 4 result for this file: 57 caught, 8 equivalent, 25 boundary, 2 open.
 
 ## metrology/scan.rs, campaign part 2 (AC-R6.1)
 
