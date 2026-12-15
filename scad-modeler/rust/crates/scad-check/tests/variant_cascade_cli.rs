@@ -974,7 +974,7 @@ fn text(output: &Output) -> String {
 
 /// AC-R2.1-R2.4, R3.1, R3.2, R22.1-R22.3: the real approve -> verify cycle on a rendered project.
 #[test]
-fn h4_variant_approval_round_trip_waivers_tamper_and_refusals() {
+fn variant_approval_round_trip_waivers_tamper_and_refusals() {
     let Some(fixture) = Fixture::new() else {
         return;
     };
@@ -1063,6 +1063,20 @@ fn h4_variant_approval_round_trip_waivers_tamper_and_refusals() {
     let variant = run.variant("peg_shift", &json!(0)).clone();
     assert_eq!(variant["bucket"], "PASS", "{}", run.context());
     let id = variant["id"].as_str().unwrap().to_owned();
+    // The waiver expires between exploration and approval: the rerun passes, the gate does not.
+    let late = approval(
+        &fixture,
+        "2027-07-01",
+        &["approve", "--variant", &id, "--quote", QUOTE],
+    );
+    assert_eq!(late.status.code(), Some(2), "{}", text(&late));
+    assert!(
+        text(&late).contains("requirement REQ-FEA gate is")
+            && text(&late).contains("W-FEA expired"),
+        "{}",
+        text(&late)
+    );
+    assert!(!approved.exists(), "a gate refusal wrote approved.json");
     let before: Value = read_json(&lock);
     let ok = approval(
         &fixture,

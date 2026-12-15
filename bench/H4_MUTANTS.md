@@ -41,7 +41,7 @@ are those of that tree; later commits move the lines.
 | metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e) | 45 / 25 / 4 / 0 | 0 | 16 | 5 | 4 |
 | metrology/scan.rs, campaign part 2 (50535cad; current tree) | 172 / 10 / 12 / 0 | 141 | 31 | 10 | 0 |
 | feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0 | 0 | 39 | 2 | 132 open |
-| cmd/variants.rs, campaign part 2 (50535cad; current main) | campaign: 109 / 68 / 2 / 0; survivor re-run: 43 / 25 / 0 / 0 | 0 | 43 | 6 equivalent, 14 report-only | 5 |
+| cmd/variants.rs, campaign part 2 (50535cad; current main) | campaign: 109 / 68 / 2 / 0; survivor re-run: 43 / 25 / 0 / 0; 2026-12-15: 601:17 caught | 0 | 44 | 6 equivalent, 14 report-only, 4 not FAIL→PASS | 0 |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
 (mutant outputs and kill logs) was wiped by a restart before the last results were read. What is
@@ -690,17 +690,19 @@ Focused tests added: `h4_grid_accepts_each_json_literal_kind_and_rejects_compoun
 | 133:49 `>`→`==`/`>=` | **EQUIVALENT**: with integer endpoints and `min < max`, `ceil(min) == min` and `floor(max) == max`, so this comparison is false. |
 | 170:16, 171:16 `^`→`|`/`&`; 170:21, 171:21 `>>`→`<<`; 172:11 `^`→`|`/`&`; 172:16 `>>`→`<<`; 175:9 `unit`→`0.0`; 179:5 `shuffle`→`()`, 180:39 `+`→`*` | **CAUGHT** by fixed-seed LHS output and two-item shuffle tests; all 12 are in the RNG and shuffle-fix `caught.txt` files. |
 | 239:22 directory guard→`true` | **CAUGHT** by `h4_variants_requires_project_to_be_a_directory`; a file path returns USAGE with the directory diagnostic. |
-| 320:17 `||`→`&&` | **OPEN**: the FAIL-plus-missing test reaches `variant_gate`, not the effective-verdict branch with an INCONCLUSIVE run and FAIL gate; no end-to-end case for that combination was reached. |
+| 320:17 `||`→`&&` | **NOT FAIL→PASS** (2026-12-15): only an INCONCLUSIVE run with a FAIL gate differs, and then the mutant returns INCONCLUSIVE instead of FAIL; a FAIL run still returns FAIL via the `else` branches and a PASS run returns the FAIL gate. The variant is never PASS, so it stays outside AC-R6.1; no test reaches that combination. |
 | 334:89 `==`→`!=`; 354:23 delete `!`; 377:37/381:37 `==`→`!=`; 394:34 `==`→`!=`; 397:72 `+=`→`-=`/`*=` | **REPORT-ONLY**: these change measurement text, reason selection, summary counters, or `rejections_by_check`; `Variants::run` chooses bucket/verdict/exit from separate verdict and pass-count values. |
 | 451:5 `model_hash`→empty/constant; 457:9 `visit`→`Ok(())`; 462:36/52 `==`→`!=`; 473:30 `==`→`!=`; 474:25 `||`→`&&`; 474:30 `==`→`!=` | **CAUGHT** by `h4_model_hash_tracks_inputs_and_ignores_generated_or_approval_files`; model edits change the digest while generated, approval, lock, and receipt-key files are excluded. All eight appear in model-hash `caught.txt`. |
 | 513:37 `<`→`==`/`<=` | **CAUGHT** by `h4_approval_quote_checks_the_minimum_length`; the minimum succeeds and one character less returns USAGE. |
 | 538:30 `<`→`<=` | **REPORT-ONLY**: changes only exact-expiry wording; `approve_variant` returns the same verdict and exit class. |
-| 601:17 delete FAIL arm; 602:17 delete INCONCLUSIVE arm | **OPEN**: these can change approval rerun exit classes 3/5; the approval round trip reaches a PASS rerun only. |
+| 601:17 delete FAIL arm | **CAUGHT** (2026-12-15) by `h4_approve_variant_rerun_fail_exit_class`: a PASS candidate whose rerun fails must exit 3. |
+| 602:17 delete INCONCLUSIVE arm | **NOT FAIL→PASS**: approval is still refused and nothing is written; only the exit class changes from 5 to 2. No fixture makes a PASS candidate rerun INCONCLUSIVE. |
 | 633:25 `!=`→`==`; 634:17 `&&`→`||`; 634:32 `!=`→`==` | **REPORT-ONLY**: changes the blocking requirement/detail text; `approve_variant` selects the exit class from `gate_verdict`, not the diagnostic row. |
-| 642:17 delete FAIL arm; 643:17 delete INCONCLUSIVE arm | **OPEN**: these can change requirement-gate exit classes 3/5; the tests did not reach a failing or inconclusive gate after a PASS rerun. |
+| 642:17 delete FAIL arm; 643:17 delete INCONCLUSIVE arm | **NOT FAIL→PASS**: approval is still refused and nothing is written; only the exit class changes from 3/5 to 2. The round trip now reaches this gate after a PASS rerun (waiver expired between exploration and approval, exit 2 for an unverified row), but no fixture yields a FAIL or INCONCLUSIVE gate with a PASS rerun. |
 | 698:39 `&&`→`||` | **REPORT-ONLY**: changes only serialized `variant_approval.waivers`; `verify_approved` and command exit handling do not read it. |
 | 826:43 delete `!`; 827:37 `!=`→`==` | **REPORT-ONLY**: changes keys shown in the verdict-difference diagnostic; the outer `verdicts != approved["verdicts"]` check and its exit code stay the same. |
 | 867:9 delete `stderr` field | **CAUGHT** by `h4_usage_keeps_diagnostic_on_stderr_and_usage_exit_code`; it checks the USAGE diagnostic on stderr and exit code 4. |
 
-No real bug was confirmed. Five survivors remain OPEN: lines 320, 601, 602, 642, and 643. Their missing verdict
-combinations are stated in the rows above. No production code was changed.
+No real bug was confirmed. Update 2026-12-15 (independent cargo-mutants run on the mini, tests `variant_cascade_cli`
+and `variants_cli`): 601:17 is caught; 320:17, 602:17, 642:17 and 643:17 are still missed and are recorded as not
+FAIL→PASS for the reasons in the rows above. No production code was changed.

@@ -929,7 +929,7 @@ mod tests {
     }
 
     #[test]
-    fn h4_gate_failure_precedes_a_different_missing_requirement() {
+    fn gate_failure_precedes_a_different_missing_requirement() {
         let mut spec = gate_spec(None);
         spec.requirements.push(Requirement {
             id: "REQ-MISSING".into(),
