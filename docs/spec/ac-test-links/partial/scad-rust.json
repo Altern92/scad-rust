@@ -71,13 +71,9 @@
  "AC-R46.1": [
   "scad-modeler/rust/crates/scad-core/src/units.rs::same_type_arithmetic_and_radians"
  ],
- "AC-R47.1": [
-  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::test_command_validates_then_reports_coverage",
-  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::motion_sweep_requirement_checks_measured_range_and_missing_motion_is_unverified",
-  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::parameter_effect_uses_measured_delta_and_uncertainty_and_fail_precedes_missing_data"
- ],
  "AC-R48.1": [
-  "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::registry_gate_names_the_id_of_a_missing_file_or_a_missing_source"
+  "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::registry_gate_names_the_id_of_a_missing_file_or_a_missing_source",
+  "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::every_formula_id_named_in_the_workspace_has_a_registry_entry"
  ],
  "AC-R48.3": [
   "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::every_registered_formula_has_a_complete_entry_and_existing_tests",
@@ -119,10 +115,6 @@
  "AC-R88.1": [
   "scad-modeler/rust/crates/scad-checks/src/pmi.rs::nist_oracle_counts_when_directory_is_configured",
   "scad-modeler/rust/crates/scad-checks/src/pmi.rs::nist_ctc01_counts_and_semantic_rules_match_published_oracle"
- ],
- "AC-R93.1": [
-  "scad-modeler/rust/crates/scad-check/src/cmd/view.rs::view_writes_one_html_with_record_and_mesh_and_returns_zero",
-  "scad-modeler/rust/crates/scad-check/tests/view_cli.rs::view_cli_exit_codes_cover_written_stale_traversal_and_usage"
  ],
  "AC-R31.3": [
   "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::fix_without_a_new_test_is_rejected_and_pr_template_asks_for_failing_test_and_negative_case"
