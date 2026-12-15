@@ -929,7 +929,7 @@ mod tests {
     }
 
     #[test]
-    fn gate_failure_precedes_a_different_missing_requirement() {
+    fn h4_gate_failure_precedes_a_different_missing_requirement() {
         let mut spec = gate_spec(None);
         spec.requirements.push(Requirement {
             id: "REQ-MISSING".into(),
@@ -1005,6 +1005,26 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1]["wall"], 2.0);
     }
+
+    #[test]
+    fn h4_grid_accepts_each_json_literal_kind_and_rejects_compound_values() {
+        let grid = json!({
+            "params": {"number": [1], "bool": [true], "string": ["x"]},
+            "max_variants": 1
+        });
+        let row = grid_values(&grid).unwrap().remove(0);
+        assert_eq!(row["number"], 1);
+        assert_eq!(row["bool"], true);
+        assert_eq!(row["string"], "x");
+
+        for value in [json!(null), json!([]), json!({"nested": 1})] {
+            assert!(
+                grid_values(&json!({"params":{"x":[value]},"max_variants":1})).is_err(),
+                "accepted non-literal value {value}"
+            );
+        }
+        assert!(grid_values(&json!({"params":{"x":[]},"max_variants":1})).is_err());
+    }
     #[test]
     fn fail_takes_precedence_over_missing_or_inconclusive_data() {
         assert_eq!(bucket(&scad_core::Verdict::Fail), "REJECTED");
@@ -1056,6 +1076,15 @@ mod tests {
     }
 
     #[test]
+    fn h4_integer_lhs_rejects_each_non_integer_endpoint_independently() {
+        for (min, max) in [(1.5, 4.0), (1.0, 4.5)] {
+            let spec =
+                json!({"params":{"x":{"min":min,"max":max,"type":"integer"}},"max_variants":2});
+            assert!(lhs_values(&spec, 1, 2).is_err(), "accepted [{min}, {max}]");
+        }
+    }
+
+    #[test]
     fn integer_lhs_covers_each_integer_when_budget_matches_range_size() {
         let spec = json!({"params":{"x":{"min":2,"max":5,"type":"integer"}},"max_variants":4});
         let rows = lhs_values(&spec, 918, 4).unwrap();
@@ -1065,5 +1094,147 @@ mod tests {
             .collect::<Vec<_>>();
         values.sort_unstable();
         assert_eq!(values, vec![2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn h4_lhs_accepts_each_literal_kind_and_rejects_compound_values() {
+        let spec = json!({
+            "params": {"number": [1], "bool": [false], "string": ["x"]},
+            "max_variants": 1
+        });
+        let row = lhs_values(&spec, 2, 1).unwrap().remove(0);
+        assert_eq!(row["number"], 1);
+        assert_eq!(row["bool"], false);
+        assert_eq!(row["string"], "x");
+
+        for value in [json!(null), json!([]), json!({"nested": 1})] {
+            assert!(
+                lhs_values(&json!({"params":{"x":[value]},"max_variants":1}), 2, 1).is_err(),
+                "accepted non-literal value {value}"
+            );
+        }
+        assert!(lhs_values(&json!({"params":{"x":[]},"max_variants":1}), 2, 1).is_err());
+    }
+
+    #[test]
+    fn h4_lhs_array_sampling_visits_each_equal_stratum_once() {
+        let spec = json!({
+            "params": {"x": [10, 20, 30, 40]},
+            "max_variants": 4
+        });
+        let mut values = lhs_values(&spec, 42, 4)
+            .unwrap()
+            .into_iter()
+            .map(|row| row["x"].as_i64().unwrap())
+            .collect::<Vec<_>>();
+        values.sort_unstable();
+        assert_eq!(values, vec![10, 20, 30, 40]);
+    }
+
+    #[test]
+    fn h4_lhs_rng_output_is_stable_for_a_fixed_seed() {
+        let spec = json!({"params":{"x":{"min":0,"max":1}},"max_variants":4});
+        let values = lhs_values(&spec, 42, 4)
+            .unwrap()
+            .into_iter()
+            .map(|row| row["x"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            values,
+            vec![
+                json!(0.586_047_679_130_909_4),
+                json!(0.009_507_542_135_061_553),
+                json!(0.967_057_019_136_633_1),
+                json!(0.304_601_298_428_046_06),
+            ]
+        );
+    }
+
+    #[test]
+    fn h4_shuffle_uses_both_orders_for_two_items_across_fixed_seeds() {
+        let mut identity = false;
+        let mut swapped = false;
+        for seed in 0..32 {
+            let mut values = [0, 1];
+            shuffle(&mut values, &mut SplitMix64(seed));
+            identity |= values == [0, 1];
+            swapped |= values == [1, 0];
+        }
+        assert!(identity, "shuffle never preserved the two-item order");
+        assert!(swapped, "shuffle never changed the two-item order");
+    }
+
+    #[test]
+    fn h4_model_hash_tracks_inputs_and_ignores_generated_or_approval_files() {
+        let project =
+            std::env::temp_dir().join(format!("variants-hash-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(project.join("build")).unwrap();
+        fs::create_dir_all(project.join(".git")).unwrap();
+        fs::write(project.join("part.scad"), "cube(1);").unwrap();
+        let initial = model_hash(&project).unwrap();
+        fs::write(project.join("build/generated.stl"), "generated").unwrap();
+        fs::write(project.join(".git/HEAD"), "generated").unwrap();
+        fs::write(project.join("approved.json"), "approval").unwrap();
+        fs::write(project.join("requirements.lock"), "lock").unwrap();
+        fs::write(project.join("receipt.key"), "key").unwrap();
+        fs::write(project.join(".scad-check.lock"), "lock").unwrap();
+        assert_eq!(model_hash(&project).unwrap(), initial);
+        fs::write(project.join("part.scad"), "cube(2);").unwrap();
+        assert_ne!(model_hash(&project).unwrap(), initial);
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn h4_usage_keeps_diagnostic_on_stderr_and_usage_exit_code() {
+        let output = usage("bad variants input");
+        assert_eq!(output.exit_code, 4);
+        assert_eq!(output.stderr, "ERROR: bad variants input\n");
+    }
+
+    #[test]
+    fn h4_variants_requires_project_to_be_a_directory() {
+        let project_file = std::env::temp_dir().join(format!(
+            "variants-project-file-{}",
+            scad_core::unique_suffix()
+        ));
+        let grid_path =
+            std::env::temp_dir().join(format!("variants-grid-{}", scad_core::unique_suffix()));
+        fs::write(&project_file, "not a directory").unwrap();
+        fs::write(&grid_path, r#"{"params":{"x":[1]},"max_variants":1}"#).unwrap();
+
+        let output = Variants {
+            project: project_file.clone(),
+            grid: Some(grid_path.clone()),
+            sample: None,
+            ranges: None,
+            seed: None,
+            budget: None,
+            out: None,
+            no_cascade: false,
+        }
+        .run();
+
+        assert_eq!(output.exit_code, 4);
+        assert_eq!(output.stderr, "ERROR: invalid project directory\n");
+        fs::remove_file(project_file).unwrap();
+        fs::remove_file(grid_path).unwrap();
+    }
+
+    #[test]
+    fn h4_approval_quote_checks_the_minimum_length() {
+        let project =
+            std::env::temp_dir().join(format!("variants-quote-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&project).unwrap();
+        let exactly_minimum = "x".repeat(scad_core::MIN_QUOTE);
+        let result = approve_variant(&project, "001", &exactly_minimum).unwrap_err();
+        assert_eq!(result.0, 2);
+        assert_eq!(result.1, "variant exploration report is missing");
+
+        let too_short = "x".repeat(scad_core::MIN_QUOTE - 1);
+        assert_eq!(
+            approve_variant(&project, "001", &too_short).unwrap_err().0,
+            4
+        );
+        fs::remove_dir_all(project).unwrap();
     }
 }
