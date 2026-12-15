@@ -2263,4 +2263,35 @@ mod tests {
             "{candidates:?}"
         );
     }
+
+    #[test]
+    fn h4_near_equal_diameter_skewed_walls_are_not_a_stepped_bore() {
+        // Two hole walls 0.05 mm apart in diameter: the 10.05 mm wall (z 15..35, centre z 25)
+        // is skewed 0.8 degrees, so its axis passes 10 * sin(0.8 deg) = 0.14 mm from the
+        // 10 mm wall's centre (z 0..30): too far to merge as one hole, yet the 10 mm wall's own
+        // axis meets the skewed wall's centre and a 3 mm² axial face sits in the 5..5.025 mm
+        // ring at the z 15 shoulder. Walls of (nearly) one diameter are never a step.
+        let tilt = 0.8_f64.to_radians();
+        let large_axis = [0.0, tilt.sin(), tilt.cos()];
+        let mut mesh = transformed_tube(
+            5.025,
+            20.0,
+            true,
+            large_axis,
+            sub([0.0, 0.0, 25.0], mul(large_axis, 10.0)),
+        );
+        append(&mut mesh, tube(5.0, 30.0, true));
+        let x = 5.0125;
+        triangle(
+            &mut mesh,
+            [[x - 1.0, -1.0, 15.0], [x + 1.0, -1.0, 15.0], [x, 2.0, 15.0]],
+        );
+        let candidates = discover(&mesh);
+        assert_eq!(
+            candidates.iter().filter(|c| c.kind == "hole").count(),
+            2,
+            "{candidates:?}"
+        );
+        assert!(stepped_kinds(&candidates).is_empty(), "{candidates:?}");
+    }
 }

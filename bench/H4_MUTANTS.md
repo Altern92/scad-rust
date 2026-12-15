@@ -38,9 +38,9 @@ are those of that tree; later commits move the lines.
 | metrology/conformance.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 144 / 37 / 1 / 0 | 0 (6 also by a test added after a412d45) | 32 | 5 | 0 |
 | metrology/deviation.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 71 / 34 / 1 / 0 | 0 | 23 | 11 | 0 |
 | metrology/flatness.rs, campaign 2026-12-13 (a412d45; triaged on main 61f85ba) | 35 / 21 / 1 / 0 | 0 | 9 | 12 | 0 |
-| metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e; 172:65 rechecked 2026-12-15) | 45 / 25 / 4 / 0 | 0 | 16 | 5; 2 report-only (216:63, 2026-12-15) | 2 (172:65; targeted release rerun MISSED 2026-12-15) |
+| metrology/icp.rs, campaign 2026-12-13 (a412d45; triaged on main be7ba8e; 172:65 caught 2026-12-15, `m158-icp172`) | 45 / 25 / 4 / 0 | 0 | 18 | 5; 2 report-only (216:63, 2026-12-15) | 0 |
 | metrology/scan.rs, campaign part 2 (50535cad; current tree) | 172 / 10 / 12 / 0 | 141 | 31 | 10 | 0 |
-| feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0; round 2: 38 / 94 / 0 / 0; round 3: 2 / 92 / 0 / 0; round 4: 82 / 9 / 0 / 0 | 0 | 136 | 2 + 33 (8 equivalent, 25 boundary) | 2 open |
+| feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0; round 2: 38 / 94 / 0 / 0; round 3: 2 / 92 / 0 / 0; round 4: 82 / 9 / 0 / 0; 379 rerun (`m158-fd379`): 4 / 1 / 0 / 0 | 0 | 138 | 2 + 33 (8 equivalent, 25 boundary) | 0 |
 | cmd/variants.rs, campaign part 2 (50535cad; current main) | campaign: 109 / 68 / 2 / 0; survivor re-run: 43 / 25 / 0 / 0; 2026-12-15: 601:17 caught | 0 | 44 | 6 equivalent, 14 report-only, 4 not FAIL→PASS | 0 |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
@@ -539,8 +539,7 @@ New tests (all prefixed `h4_`): `each_invalid_max_match_is_rejected`, `six_exact
 | 156:24 `<`→`<=` | killed by new test (six exact points): exactly 6 matches are rejected |
 | 172:21 `*`→`+` (facet skip threshold) | killed by new test (long rod): the threshold grows with the point count, so the observable roll (condition ~7e3) of an 800 mm rod with 60k points is skipped and a 1° roll is left |
 | 172:57 `<`→`<=` | boundary: s² · 1e4 exactly equal to s_max² |
-| 172:65 `*`→`+` | **OPEN** (cargo-mutants 27.1.0, targeted release rerun: MISSED). Tried: six exact points, 1 mm shift, 0.5° rotation, noisy box, rods 400/800/1200 mm, capped cylinder at (100, 0, 0), multi-start, box 1e7 to 1e8 mm from the origin, and UV ellipsoids (6x12 through 12x24) with varied aspect ratios. The tested systems' minimum eigenvalue ratios did not cross the 1e-4 cutoff in the needed direction. In a triaxial 8x16 ellipsoid (axes 1, 1.05, 4.5), the minimum ratios were 3.54e-3 facet and 2.74e-4 smooth. Eigenvector-level verdict equivalence was not established. |
-| 172:65 `*`→`/` | **OPEN** (cargo-mutants 27.1.0, targeted release rerun: MISSED). Same cases tried; no verdict-equivalence proof. |
+| 172:65 `*`→`+`, `*`→`/` | **CAUGHT** 2026-12-15 by new test `h4_facet_weak_direction_is_not_moved_even_when_smooth_normals_see_it` (both exact names in `data/mutant-campaign/m158-icp172` `caught.txt`, release, `--lib metrology::icp`). The mutants skip a facet direction only when s² · 1e4 < 2 s_max (`+`) or < 1 (`/`); since s_max² ≥ trace/6 ≥ N/6, both skip fewer directions than s² · 1e4 < s_max² once s_max > 2. Earlier fixtures failed because on a box smooth = facet normals and on cylinders/spheres the facet-weak twist is also smooth-weak, so the `weak_directions` projection removes the extra step anyway. The new fixture is an 8 x 6 rod with a 15° end taper: 10 000 side points plus 2 taper points, shifted 0.5 mm in x. x is facet-weak (only the taper points see it, condition ≫ 1e4, s ≈ 0.37 > 0.01 and > √(2 s_max)/100) but smooth-observable (side corner normals lean towards the taper), so main leaves x at the start while both mutants move it ~0.5 mm. |
 | 193:41 `+`→`*` (motion) | killed by new tests: a pure shift stops after 1 iteration (rotation step ≈ 0 makes the product 0); noisy box iteration count changes |
 | 193:33 `*`→`+` | killed by new tests: the motion can no longer go below 1e-9, so the exact six-point and shift cases take an extra iteration |
 | 193:33 `*`→`/` | killed by new test (pinned iteration count): rotation steps are measured in rad / radius instead of mm, the noisy box stops at 20 instead of 21 iterations |
@@ -673,9 +672,9 @@ No production code changed; no bug was found.
 | 605:59 `*`→`/` | **EQUIVALENT**: `walls.min(4) - 3` is 0 or 1; 0/0.1 = 0 and 10.5 is capped to 0.6 like 0.6. |
 | 268:19 `<`→`<=`/`==`; 354:34 `<`→`<=`/`==` | **BOUNDARY**: `diameter = 2 * radius` exactly, so the two radius/diameter checks reject the same candidates; the mutants differ only at radius exactly 0.25. |
 | 116:32 `<=`; 257:60 `>=`; 268:38 `>=`; 285:50 `<=`; 312:48 `<=`; 326:31 `>=`; 354:74 `<=`; 362:66 `<=`; 363:74 `>=`; 364:74 `<=`; 379:54 `<=`; 395:43 `>=`; 395:59 `>=`; 432:61 `>=`; 447:29 `<=`; 505:57 `>=`; 546:44 `<=`; 559:39 `<=`; 560:55 `>=`; 561:45 `>=`; 562:45 `<=` | **BOUNDARY**: each differs only when a fitted float (pivot, axis dot, residual ratio, sign, angle gap, coverage, diameter/axis/offset/angle tolerance, annulus area, normal component, floor/wall offset) equals its threshold exactly. |
-| 379:31 `-`→`+`; 379:54 `<`→`==` | **OPEN**: both drop the equal-diameter `continue`. Coaxial equal-diameter walls are merged earlier, so the case needs walls with diameters < 0.1 apart, skewed ≤ 1°, whose axis points are ≥ 0.1 mm off each other's line but ≤ 0.05 mm one way, plus a ≥ 50 % annulus; not constructed. |
+| 379:31 `-`→`+`; 379:54 `<`→`==` | **CAUGHT** 2026-12-15 by new test `h4_near_equal_diameter_skewed_walls_are_not_a_stepped_bore` (exact names in `data/mutant-campaign/m158-fd379` `caught.txt`; 379:54 `<=` missed there, boundary above). Fixture: 10 mm wall z 0..30 and 10.05 mm wall z 15..35 skewed 0.8°, appended first so the merge test measures the 0.14 mm offset about the skewed axis (≥ 0.1, kept apart) while the step test measures 0 about the 10 mm axis (≤ 0.05), plus a 3 mm² axial face with its centroid in the 5..5.025 mm ring at z 15. Main reports two holes and no step; both mutants add a stepped candidate. |
 
-Round 4 result for this file: 57 caught, 8 equivalent, 25 boundary, 2 open.
+Round 4 result for this file: 59 caught (incl. 379 rerun), 8 equivalent, 25 boundary, 0 open.
 
 ## metrology/scan.rs, campaign part 2 (AC-R6.1)
 
