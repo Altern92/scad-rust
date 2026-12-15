@@ -506,3 +506,74 @@ fn mutant_ledger_has_no_open_false_pass_mutants_in_required_checkers() {
     let dropped = ledger.replace("| collisions.rs |", "| collisions-old.rs |");
     assert_eq!(mutant_ledger_open_files(&dropped), vec!["collisions.rs"]);
 }
+
+/// AC-R30.3: a release is drafted only after the hidden benchmark (kept outside the repository) was run
+/// with the binary version being released; the runner prints counts only and refuses an in-repo set.
+#[cfg(unix)]
+#[test]
+fn release_requires_a_hidden_benchmark_run_for_its_version() {
+    let release =
+        std::fs::read_to_string(repo_root().join(".github/workflows/release.yml")).unwrap();
+    let gate = release
+        .find("bench/hidden/run.py --check-release \"$GITHUB_REF_NAME\"")
+        .expect("release.yml must check the hidden benchmark record");
+    let draft = release
+        .find("gh release create")
+        .expect("release.yml drafts the release");
+    assert!(
+        gate < draft,
+        "the hidden benchmark check must run before the draft is created"
+    );
+
+    let run = |args: &[&str]| {
+        Command::new("python3")
+            .arg("bench/hidden/run.py")
+            .args(args)
+            .current_dir(repo_root())
+            .output()
+            .expect("python3")
+    };
+    let selftest = run(&["--selftest"]);
+    assert!(
+        selftest.status.success(),
+        "{}",
+        String::from_utf8_lossy(&selftest.stderr)
+    );
+
+    let tmp = std::env::temp_dir().join(format!("r30-3-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let record = tmp.join("last-run.json");
+    let record = record.to_str().unwrap();
+    assert!(
+        !run(&["--check-release", "v9.9.9", "--record", record])
+            .status
+            .success(),
+        "a missing record must block"
+    );
+    std::fs::write(
+        tmp.join("last-run.json"),
+        r#"{"scad_check_version": "scad-check 9.9.8"}"#,
+    )
+    .unwrap();
+    assert!(
+        !run(&["--check-release", "v9.9.9", "--record", record])
+            .status
+            .success(),
+        "an older record must block"
+    );
+    std::fs::write(
+        tmp.join("last-run.json"),
+        r#"{"scad_check_version": "scad-check 9.9.9"}"#,
+    )
+    .unwrap();
+    assert!(
+        run(&["--check-release", "v9.9.9", "--record", record])
+            .status
+            .success()
+    );
+    assert!(
+        !run(&["--dir", "bench"]).status.success(),
+        "a benchmark inside the repository is not hidden"
+    );
+    std::fs::remove_dir_all(&tmp).ok();
+}
