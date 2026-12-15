@@ -659,5 +659,10 @@
  ],
  "AC-R97.2": [
   "scad-modeler/rust/crates/scad-checks/src/service_access.rs::removed_part_without_its_own_path_is_inconclusive"
+ ],
+ "AC-R72.1": [
+  "scad-modeler/rust/crates/scad-mesh/src/voxel.rs::cube_cavity_is_found_with_volume_and_single_component",
+  "scad-modeler/rust/crates/scad-mesh/src/voxel.rs::narrow_bridge_gap_is_reported_and_two_mm_gap_is_not",
+  "scad-modeler/rust/crates/scad-check/tests/voxel_audit_cli.rs::voxel_audit_cli_emits_sampled_record_and_optional_data"
  ]
 }

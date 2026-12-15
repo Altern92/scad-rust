@@ -130,6 +130,18 @@ fn voxel_audit_cli_emits_sampled_record_and_optional_data() {
             .contains("scanline")
     );
     assert!(document["records"][0]["measured"]["uncertainty"].is_object());
+    // AC-R72.1 (owner decision 2026-12-15): the voxel pitch is reported as the location
+    // resolution (grid-centre covering radius sqrt(3) * pitch); it does not bound volume error.
+    assert_eq!(
+        document["records"][0]["resolve"]["min_detectable_mm"],
+        serde_json::json!(3.0_f64.sqrt() * 0.5)
+    );
+    assert!(
+        document["records"][0]["resolve"]["volume_claim"]
+            .as_str()
+            .unwrap()
+            .contains("pitch does not bound volume error")
+    );
     let schema: serde_json::Value =
         serde_json::from_str(include_str!("../../../../schema/result.schema.json")).unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();

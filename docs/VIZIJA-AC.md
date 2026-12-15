@@ -389,7 +389,7 @@ Source: `NEXT.md` §5–6.
 
 ## R62. CI time (✅ v1.2.0, PR #38)
 
-- [ ] AC-R62.1 Given ci-fast, when it runs on a pull request, then it finishes in about 2 minutes with nextest and the slow drain tests run only nightly and in ci-full.
+- [ ] AC-R62.1 Given ci-fast, when it runs on pull requests, then the median wall time of the last 20 successful runs is at most 15 minutes, it uses nextest, and the slow drain tests run only nightly and in ci-full. (Owner decision 2026-12-15: the earlier 2-minute target is not reachable with the Manifold build; measured median 11-12 min.)
 - [ ] AC-R62.2 Given the build, when it is profiled, then the share of compile time spent on Manifold is recorded.
 
 ## R63. Pure-Rust Manifold spike (✅ decided, PR #82)
@@ -445,7 +445,7 @@ Source: `VISION.md` v1.3; shipped items per `CHANGELOG.md` 1.3.0.
 
 ## R72. SDF and voxel whole-part audit (🟡 v1.3.0: gaps and cavities)
 
-- [ ] AC-R72.1 Given a part with a narrow gap or an enclosed cavity, when the voxel audit runs, then it is found and the voxel pitch is the reported uncertainty.
+- [ ] AC-R72.1 Given a part with a narrow gap or an enclosed cavity, when the voxel audit runs, then it is found, the record reports the location resolution as sqrt(3) x voxel pitch, and the pitch is not claimed as a bound on volume error. (Owner decision 2026-12-15: the code is right; pitch does not bound volume error.)
 - [ ] AC-R72.2 Given a part with a thin wall, a blocked channel or an unreachable face, when the audit runs, then it is found with ray-cast wall thickness per facet.
 - [ ] AC-R72.3 Given an open or non-manifold mesh, when inside/outside uses generalized winding numbers, then the mesh still does not pass the topology check.
 

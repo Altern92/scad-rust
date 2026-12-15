@@ -339,7 +339,7 @@ check step in `release_gate_completes_only_when_every_step_passes` (requirements
 | 1620:21, 1620:38, 1620:54 (coverage block) | killed by existing CLI tests `release_gate_completes_only_when_every_step_passes` (all three) and `validate_approval_release_gate_uses_unmodified_real_receipt` (`\|\|` and first `==`) (hand edits) |
 | 1630:36 `>`→`==`, `<`, `>=` (evidence lines) | killed by existing CLI test `release_gate_completes_only_when_every_step_passes` |
 | 1636:21 `==`→`!=` | killed by existing CLI tests `release_gate_completes_only_when_every_step_passes`, `validate_approval_release_gate_uses_unmodified_real_receipt` |
-| 1636:66 `\|\|`→`&&` | **open (rule undecided)**: differs only for a WAIVED row under an evidence minimum. gate_status skips waived rows, but release_gate's own loop still reads the waived row's evidence as UNKNOWN and blocks; with `&&` the gate goes on to the approval step. Which rule is wanted was not decided here, so no test pins it |
+| 1636:66 `\|\|`→`&&` | **decided 2026-12-15 (owner)**: a WAIVED row skips the evidence minimum in release_gate, as in gate_status; pinned by CLI test `release_gate_does_not_apply_evidence_minimum_to_a_waived_row`. With waived rows skipped, `weak` and `gate_verdict == NotApplicable("evidence")` are set by the same rows, so `\|\|`→`&&` is now equivalent |
 
 ## wear.rs (campaign 2026-12-13, triaged 2026-12-13)
 
