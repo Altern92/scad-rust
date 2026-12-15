@@ -32,6 +32,11 @@
  "AC-R28.1": [
   "scad-modeler/rust/crates/scad-check/tests/voxel_audit_cli.rs::voxel_audit_cli_emits_sampled_record_and_optional_data"
  ],
+ "AC-R28.2": [
+  "scad-modeler/rust/crates/scad-checks/src/check_stackup.rs::monte_carlo_value_within_wilson_resolution_of_limit_is_inconclusive",
+  "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::thick_section_half_cell_alignment_is_inconclusive_but_clear_cases_are_decided",
+  "scad-modeler/rust/crates/scad-checks/src/voxel_audit.rs::value_within_sampling_resolution_of_limit_is_inconclusive"
+ ],
  "AC-R29.1": [
   "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_record_contains_measurement_limit_source_and_hash",
   "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_records_sharing_materials_json_are_not_independent"
