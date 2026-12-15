@@ -94,7 +94,7 @@ fn binary_stl_vertices_are_streamed_and_exact_duplicates_are_removed() {
     let mut bytes = vec![0_u8; 80];
     bytes.extend_from_slice(&2_u32.to_le_bytes());
     for triangle in [
-        [[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        [[0.0_f32, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 1.0, 0.0]],
         [[0.0_f32, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
     ] {
         bytes.extend_from_slice(&[0_u8; 12]); // facet normal
@@ -114,6 +114,29 @@ fn binary_stl_vertices_are_streamed_and_exact_duplicates_are_removed() {
     assert_eq!(cloud.rejected_non_finite, 0);
     assert!(cloud.points.contains(&[0.0, 0.0, 0.0]));
     assert!(cloud.points.contains(&[0.0, 0.0, 1.0]));
+
+    let expected = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0],
+        [f64::from(0.1_f32), 0.0, 0.0],
+    ];
+    assert_eq!(cloud.points, expected);
+
+    let non_finite_path = scratch.file("non-finite-triangle.stl");
+    let mut non_finite_bytes = vec![0_u8; 80];
+    non_finite_bytes.extend_from_slice(&1_u32.to_le_bytes());
+    non_finite_bytes.extend_from_slice(&[0_u8; 12]);
+    for vertex in [[f32::NAN, 1.0, 2.0], [3.0, 4.0, 5.0], [6.0, 7.0, 8.0]] {
+        for coordinate in vertex {
+            non_finite_bytes.extend_from_slice(&coordinate.to_le_bytes());
+        }
+    }
+    non_finite_bytes.extend_from_slice(&0_u16.to_le_bytes());
+    fs::write(&non_finite_path, non_finite_bytes).unwrap();
+    let non_finite_cloud = scan::load(&non_finite_path).unwrap();
+    assert_eq!(non_finite_cloud.rejected_non_finite, 1);
+    assert_eq!(non_finite_cloud.points.len(), 2);
 
     fs::write(scratch.file("truncated.stl"), b"not an STL").unwrap();
     assert!(scan::load(&scratch.file("truncated.stl")).is_err());
@@ -140,6 +163,7 @@ fn ascii_and_both_binary_ply_encodings_load_same_finite_points() {
         assert_eq!(cloud.rejected_non_finite, 1);
         assert_eq!(cloud.declared_count, Some(5));
         assert_eq!(cloud.invalid_e57_points, 0);
+        assert!(cloud.warnings.is_empty());
     }
 }
 
@@ -167,6 +191,16 @@ fn assert_bad_ply(name: &str, bytes: Vec<u8>) {
     fs::write(&path, bytes).unwrap();
     let error = scan::load(&path).expect_err("corrupted PLY must be rejected");
     assert!(!error.to_string().is_empty());
+}
+
+fn assert_bad_ply_contains(name: &str, bytes: Vec<u8>, expected: &str) {
+    let scratch = Scratch::new();
+    let path = scratch.file(name);
+    fs::write(&path, bytes).unwrap();
+    let error = scan::load(&path)
+        .expect_err("corrupted PLY must be rejected")
+        .to_string();
+    assert!(error.contains(expected), "{error}");
 }
 
 fn simple_header(format: &str, count: usize) -> Vec<u8> {
@@ -212,13 +246,100 @@ fn ply_rejects_all_data_after_declared_elements() {
 #[test]
 fn ply_rejects_duplicate_header_names_and_extra_ascii_columns() {
     let duplicate_property = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty double x\nproperty double x\nproperty double z\nend_header\n1 2 3\n".to_vec();
-    assert_bad_ply("duplicate-property.ply", duplicate_property);
+    assert_bad_ply_contains(
+        "duplicate-property.ply",
+        duplicate_property,
+        "duplicate property",
+    );
+
+    let duplicate_crlf_property = b"ply\r\nformat ascii 1.0\r\nelement vertex 1\r\nproperty double x\r\nproperty double x\r\nproperty double z\r\nend_header\r\n1 2 3\r\n".to_vec();
+    assert_bad_ply_contains(
+        "duplicate-crlf-property.ply",
+        duplicate_crlf_property,
+        "duplicate property",
+    );
+
+    let duplicate_list_property = b"ply\nformat ascii 1.0\nelement face 1\nproperty list uchar int vertex_indices\nproperty list uchar int vertex_indices\nelement vertex 1\nproperty double x\nproperty double y\nproperty double z\nend_header\n3 0 1 2 3 0 1 2\n1 2 3\n".to_vec();
+    assert_bad_ply_contains(
+        "duplicate-list-property.ply",
+        duplicate_list_property,
+        "duplicate property",
+    );
 
     let duplicate_element = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty double x\nproperty double y\nproperty double z\nelement vertex 0\nend_header\n1 2 3\n".to_vec();
-    assert_bad_ply("duplicate-element.ply", duplicate_element);
+    assert_bad_ply_contains(
+        "duplicate-element.ply",
+        duplicate_element,
+        "duplicate element",
+    );
 
     let extra_columns = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty double x\nproperty double y\nproperty double z\nend_header\n1 2 3 4\n".to_vec();
     assert_bad_ply("extra-columns.ply", extra_columns);
+}
+
+#[test]
+fn ply_float_properties_load_and_integer_coordinates_are_rejected() {
+    let scratch = Scratch::new();
+    let float_path = scratch.file("float-properties.ply");
+    fs::write(
+        &float_path,
+        b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty float nx\nproperty float ny\nproperty float nz\nend_header\n1.25 -2.5 3.75 0 0 1\n",
+    )
+    .unwrap();
+    let cloud = scan::load(&float_path).expect("PLY float coordinates and normals are supported");
+    assert_eq!(cloud.points, vec![[1.25, -2.5, 3.75]]);
+    assert_eq!(cloud.normals, Some(vec![[0.0, 0.0, 1.0]]));
+
+    let integer_path = scratch.file("integer-coordinate.ply");
+    fs::write(
+        &integer_path,
+        b"ply\nformat ascii 1.0\nelement vertex 1\nproperty double x\nproperty double y\nproperty int z\nend_header\n1 2 3\n",
+    )
+    .unwrap();
+    let error = scan::load(&integer_path)
+        .expect_err("integer coordinate properties must not be accepted as measured floats");
+    assert!(error.to_string().contains("z must be float or double"));
+}
+
+#[test]
+fn ply_ascii_non_finite_coordinates_after_list_elements_are_counted() {
+    let scratch = Scratch::new();
+    let path = scratch.file("face-before-nonfinite-vertex.ply");
+    fs::write(
+        &path,
+        b"ply\nformat ascii 1.0\nelement face 1\nproperty list uchar int vertex_indices\nelement vertex 2\nproperty double x\nproperty double y\nproperty double z\nend_header\n3 0 1 2\nnan 2 3\n4 5 6\n",
+    )
+    .unwrap();
+    let cloud = scan::load(&path).expect("non-finite coordinate rows are counted and skipped");
+    assert_eq!(cloud.points, vec![[4.0, 5.0, 6.0]]);
+    assert_eq!(cloud.rejected_non_finite, 1);
+}
+
+#[test]
+fn ply_ascii_vertex_list_preserves_following_coordinate_indices() {
+    let scratch = Scratch::new();
+    let path = scratch.file("vertex-list-before-coordinates.ply");
+    fs::write(
+        &path,
+        b"ply\nformat ascii 1.0\nelement vertex 2\nproperty list uchar int vertex_ids\nproperty double x\nproperty double y\nproperty double z\nend_header\n 3 0 1 2 nan 2 3\n 3 0 1 2 4 5 6\n",
+    )
+    .unwrap();
+    let cloud = scan::load(&path).expect("list length must keep later coordinate indices aligned");
+    assert_eq!(cloud.points, vec![[4.0, 5.0, 6.0]]);
+    assert_eq!(cloud.rejected_non_finite, 1);
+}
+
+#[test]
+fn ply_rejects_missing_coordinate_properties() {
+    let scratch = Scratch::new();
+    let path = scratch.file("missing-z.ply");
+    fs::write(
+        &path,
+        b"ply\nformat ascii 1.0\nelement vertex 1\nproperty double x\nproperty double y\nend_header\n1 2\n",
+    )
+    .unwrap();
+    let error = scan::load(&path).expect_err("every vertex needs x, y and z coordinates");
+    assert!(error.to_string().contains("missing z"));
 }
 
 #[test]
@@ -281,6 +402,7 @@ fn xyz_accepts_three_or_six_columns_and_names_bad_line() {
     let cloud = scan::load(&valid).unwrap();
     assert_eq!(cloud.points, vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]);
     assert_eq!(cloud.normals, None);
+    assert!(cloud.warnings.is_empty());
     let with_normals = scratch.file("normals.xyz");
     fs::write(&with_normals, "1 2 3 0 0 1\n4 5 6 1 0 0\n").unwrap();
     assert_eq!(
@@ -307,6 +429,16 @@ fn xyz_rejects_mixed_decimal_commas_and_whitespace_with_line_number() {
     fs::write(&path, "1,2,3\n1,5 2,5 3,5\n").unwrap();
     let error = scan::load(&path).unwrap_err().to_string();
     assert!(error.contains("line 2"), "{error}");
+}
+
+#[test]
+fn xyz_counts_each_non_finite_point_without_dropping_finite_rows() {
+    let scratch = Scratch::new();
+    let path = scratch.file("non-finite.xyz");
+    fs::write(&path, "nan 2 3\n1 inf 3\n4 5 6\n").unwrap();
+    let cloud = scan::load(&path).expect("finite XYZ point remains available");
+    assert_eq!(cloud.points, vec![[4.0, 5.0, 6.0]]);
+    assert_eq!(cloud.rejected_non_finite, 2);
 }
 
 #[test]
@@ -476,6 +608,125 @@ fn e57_reads_every_scan_applies_pose_and_separates_invalid_from_non_finite() {
     for (actual, expected) in cloud.points[1].iter().zip([1000.0, 3000.0, 3000.0]) {
         assert!((actual - expected).abs() <= 1e-9);
     }
+}
+
+#[test]
+fn e57_accepts_unit_pose_with_all_quaternion_components_nonzero() {
+    let scratch = Scratch::new();
+    let path = scratch.file("four-component-pose.e57");
+    let mut writer = E57Writer::from_file(&path, "four-component-pose-test-guid").unwrap();
+    let prototype = vec![
+        e57_record(
+            RecordName::CartesianX,
+            RecordDataType::Double {
+                min: None,
+                max: None,
+            },
+        ),
+        e57_record(
+            RecordName::CartesianY,
+            RecordDataType::Double {
+                min: None,
+                max: None,
+            },
+        ),
+        e57_record(
+            RecordName::CartesianZ,
+            RecordDataType::Double {
+                min: None,
+                max: None,
+            },
+        ),
+    ];
+    let mut cloud = writer.add_pointcloud("scan", prototype).unwrap();
+    cloud.set_transform(Some(Transform {
+        rotation: Quaternion {
+            w: 0.5,
+            x: 0.5,
+            y: 0.5,
+            z: 0.5,
+        },
+        translation: Translation {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+    }));
+    cloud
+        .add_point(vec![
+            RecordValue::Double(1.0),
+            RecordValue::Double(2.0),
+            RecordValue::Double(3.0),
+        ])
+        .unwrap();
+    cloud.finalize().unwrap();
+    writer.finalize().unwrap();
+
+    let loaded = scan::load(&path).expect("all four quaternion terms contribute to unit length");
+    assert_eq!(loaded.points.len(), 1);
+    assert_eq!(loaded.declared_count, Some(1));
+    assert!(
+        loaded.points[0]
+            .iter()
+            .all(|coordinate| coordinate.is_finite())
+    );
+    assert_ne!(loaded.points[0], [1000.0, 2000.0, 3000.0]);
+}
+
+#[test]
+fn e57_rejects_pose_quaternions_outside_unit_length() {
+    let scratch = Scratch::new();
+    let path = scratch.file("non-unit-pose.e57");
+    let mut writer = E57Writer::from_file(&path, "non-unit-pose-test-guid").unwrap();
+    let prototype = vec![
+        e57_record(
+            RecordName::CartesianX,
+            RecordDataType::Double {
+                min: None,
+                max: None,
+            },
+        ),
+        e57_record(
+            RecordName::CartesianY,
+            RecordDataType::Double {
+                min: None,
+                max: None,
+            },
+        ),
+        e57_record(
+            RecordName::CartesianZ,
+            RecordDataType::Double {
+                min: None,
+                max: None,
+            },
+        ),
+    ];
+    let mut cloud = writer.add_pointcloud("scan", prototype).unwrap();
+    cloud.set_transform(Some(Transform {
+        rotation: Quaternion {
+            w: 2.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        translation: Translation {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+    }));
+    cloud
+        .add_point(vec![
+            RecordValue::Double(1.0),
+            RecordValue::Double(2.0),
+            RecordValue::Double(3.0),
+        ])
+        .unwrap();
+    cloud.finalize().unwrap();
+    writer.finalize().unwrap();
+
+    let error = scan::load(&path).expect_err("non-unit E57 pose quaternions must be rejected");
+    assert!(error.to_string().contains("not unit length"));
 }
 
 #[test]
