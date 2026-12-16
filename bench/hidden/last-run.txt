@@ -1,0 +1,5 @@
+date=2026-12-16
+commit=8279ee892c7dc6ecd198c39735bf32d5d5e3ad5f
+scad_check_version=scad-check 2.0.0
+expected_sha256=240726669587dbd02a8cf08baf8e272e1db762e8ffad0018ebed5a6f66457d14
+counts=defects=12 caught=12 flagged_by_other_gate=0 missed=0 controls=5 controls_passed=5 false_alarms=0 errors=0
