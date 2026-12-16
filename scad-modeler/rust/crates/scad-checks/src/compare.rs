@@ -764,6 +764,13 @@ pub fn compare(
                 record::push(&rec, &mut generated)?;
             }
         }
+        if rec.verdict == Judged::Pass
+            && generated
+                .last()
+                .is_some_and(|record| record["verdict"] == "INCONCLUSIVE")
+        {
+            has_inconclusive = true;
+        }
     }
     let exit_code = if has_fail {
         3
@@ -806,7 +813,7 @@ mod tests {
         }
     }
     fn source() -> Value {
-        json!({"records":[{"id":"r","evidence_class":"MEASURED","measured":{"value":10.,"unit":"MPa"},"resolve":{"reduction":"ip_vm_max","frame":"global"},"derived_from":{"geometry":[{"path":"part.stl","sha256":"abc","repaired":false}]}}]})
+        json!({"records":[{"id":"r","evidence_class":"MEASURED","measured":{"value":10.,"unit":"MPa"},"resolve":{"reduction":"ip_vm_max","frame":"global"},"derived_from":{"geometry":[{"path":"part.stl","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repaired":false}]}}]})
     }
     fn refs(d: f64) -> HashMap<String, Reference> {
         HashMap::from([(
@@ -831,7 +838,7 @@ mod tests {
                 &[e.clone()],
                 &refs(10.),
                 "ref",
-                Some("hash".into())
+                Some("f".repeat(64))
             )
             .unwrap()
             .exit_code,
@@ -843,7 +850,7 @@ mod tests {
                 &[e.clone()],
                 &refs(12.),
                 "ref",
-                Some("hash".into())
+                Some("f".repeat(64))
             )
             .unwrap()
             .exit_code,
@@ -856,7 +863,7 @@ mod tests {
                 &[e.clone()],
                 &refs(10.05),
                 "ref",
-                Some("hash".into())
+                Some("f".repeat(64))
             )
             .unwrap()
             .exit_code,
@@ -867,15 +874,19 @@ mod tests {
             &[e.clone()],
             &refs(9.),
             "ref",
-            Some("hash".into()),
+            Some("f".repeat(64)),
         )
         .unwrap();
         assert_eq!(out.records[0]["measured"]["value"], 1.);
         assert_eq!(out.records[0]["resolve"]["u_val"], 1.);
         assert_eq!(out.records[0]["measured"]["uncertainty"]["lo"], -1.);
         e.u_num = None;
-        let out = compare(&source(), &[e], &refs(10.), "ref", Some("hash".into())).unwrap();
+        let out = compare(&source(), &[e], &refs(10.), "ref", Some("f".repeat(64))).unwrap();
         assert_eq!(out.records[0]["evidence_class"], "ESTIMATED");
+        let source_sha = out.records[0]["derived_from"]["requirement_source"]["sha256"].as_str();
+        assert!(source_sha.is_some_and(|sha| {
+            sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }));
     }
     #[test]
     fn tau_uses_abs_reference_including_zero() {
@@ -893,7 +904,7 @@ mod tests {
         );
         e.tol_abs = 10.;
         assert_eq!(
-            compare(&source(), &[e], &refs(0.), "ref", None)
+            compare(&source(), &[e], &refs(0.), "ref", Some("f".repeat(64)))
                 .unwrap()
                 .exit_code,
             0
@@ -979,7 +990,7 @@ mod tests {
             },
         )]);
         assert_eq!(
-            compare(&result, &[e], &reference, "ref", Some("hash".into()))
+            compare(&result, &[e], &reference, "ref", Some("f".repeat(64)))
                 .unwrap()
                 .exit_code,
             0
@@ -1023,7 +1034,7 @@ mod tests {
     fn reference_reduction_must_match_the_entry() {
         let mut r = refs(10.);
         r.get_mut("d").unwrap().reduction = Some("nodal_u_norm_max".into());
-        let out = compare(&source(), &[entry()], &r, "ref", Some("h".into())).unwrap();
+        let out = compare(&source(), &[entry()], &r, "ref", Some("f".repeat(64))).unwrap();
         assert_eq!(out.records[0]["verdict"], "INCONCLUSIVE");
         assert_eq!(
             out.records[0]["resolve"]["reason"],
@@ -1034,7 +1045,7 @@ mod tests {
     fn a_failed_source_record_is_still_compared() {
         let mut result = source();
         result["records"][0]["verdict"] = json!("FAIL");
-        let out = compare(&result, &[entry()], &refs(10.), "ref", Some("h".into())).unwrap();
+        let out = compare(&result, &[entry()], &refs(10.), "ref", Some("f".repeat(64))).unwrap();
         assert_eq!(out.records[0]["verdict"], "PASS");
     }
     #[test]
@@ -1055,7 +1066,7 @@ mod tests {
     fn missing_geometry_hash_downgrades_only_a_pass() {
         let mut result = source();
         result["records"][0]["derived_from"]["geometry"][0]["sha256"] = Value::Null;
-        let out = compare(&result, &[entry()], &refs(10.), "ref", Some("hash".into())).unwrap();
+        let out = compare(&result, &[entry()], &refs(10.), "ref", Some("f".repeat(64))).unwrap();
         assert_eq!(out.exit_code, 5);
         assert_eq!(out.records[0]["verdict"], "INCONCLUSIVE");
         let mut failing = source();
@@ -1063,12 +1074,26 @@ mod tests {
         let mut narrow = entry();
         narrow.tol_abs = 0.01;
         narrow.tol_rel = 0.0;
-        let out = compare(&failing, &[narrow], &refs(12.), "ref", Some("hash".into())).unwrap();
+        let out = compare(&failing, &[narrow], &refs(12.), "ref", Some("f".repeat(64))).unwrap();
         assert_eq!(out.exit_code, 3, "a missing geometry hash cannot hide FAIL");
         assert_eq!(out.records[0]["verdict"], "FAIL");
         let failed = json!({"records":[{"id":"r","verdict":"FAIL","evidence_class":"MEASURED","derived_from":{"geometry":[{"path":"part.stl"}]}}]});
         // A failed source record is compared like any other; here the reference key is missing.
         let out = compare(&failed, &[entry()], &HashMap::new(), "ref", None).unwrap();
         assert_eq!(out.exit_code, 2);
+    }
+
+    #[test]
+    fn missing_reference_hash_cannot_emit_pass_or_fail() {
+        let mut e = entry();
+        e.tol_abs = 1.0;
+        e.tol_rel = 0.0;
+        let out = compare(&source(), &[e], &refs(10.), "ref", None).unwrap();
+        assert_eq!(out.exit_code, 5);
+        assert_eq!(out.records[0]["verdict"], "INCONCLUSIVE");
+        assert_eq!(
+            out.records[0]["derived_from"]["requirement_source"]["sha256"],
+            Value::Null
+        );
     }
 }

@@ -80,7 +80,10 @@ fn motion_sweep_records_are_sampled_and_traceable() {
         assert_eq!(value["evidence_class"], "SAMPLED");
         assert_eq!(value["checker_version"], env!("CARGO_PKG_VERSION"));
         assert!(value["derived_from"]["geometry"][0]["sha256"].is_string());
-        assert!(value["derived_from"]["requirement_source"]["sha256"].is_string());
+        let source_sha = value["derived_from"]["requirement_source"]["sha256"].as_str();
+        assert!(source_sha.is_some_and(|sha| {
+            sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }));
         assert_eq!(value["derived_from"]["solver"], "scad-mesh motion sweep");
         assert_eq!(value["measured"]["value"], clearance);
         assert_eq!(value["formulas"], json!(["GEAR-013"]));
@@ -135,6 +138,27 @@ fn motion_sweep_records_are_sampled_and_traceable() {
             .unwrap()
             .contains("missing-fail.stl")
     );
+
+    let missing_joints = dir.join("missing-joints.json");
+    let mut untraceable = sweep_record(
+        "untraceable-motion",
+        Judged::Pass,
+        8,
+        Some(2.0),
+        Some([0.0, 10.0]),
+        Some(1.25),
+        None,
+        0.5,
+        &missing_joints,
+        std::slice::from_ref(&stl),
+    );
+    untraceable.derived_from.requirement_source = Some(Source {
+        name: "missing-joints.json".into(),
+        sha256: None,
+    });
+    let mut records = Vec::new();
+    assert_eq!(scad_core::record::push(&untraceable, &mut records), Ok(()));
+    assert_eq!(records[0]["verdict"], "INCONCLUSIVE");
     let _ = fs::remove_dir_all(dir);
 }
 

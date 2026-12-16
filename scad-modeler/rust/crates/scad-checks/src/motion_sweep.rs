@@ -2602,7 +2602,7 @@ pub fn run(
     let mut sampled_clearance_inconclusive = false;
     for m in &motions {
         match run_one(m, &parts, stls, &contacts, step_override, &mut lines) {
-            Ok((out, clearance)) => {
+            Ok((mut out, clearance)) => {
                 let is_inconclusive = out["status"] == "INCONCLUSIVE";
                 failed |= out["pass"] == false && !is_inconclusive;
                 unverified |= is_inconclusive;
@@ -2645,6 +2645,18 @@ pub fn run(
                     &unresolved,
                 );
                 let _ = scad_core::record::push(&record, &mut records);
+                if record.verdict == Judged::Pass
+                    && records
+                        .last()
+                        .is_some_and(|record| record["verdict"] == "INCONCLUSIVE")
+                {
+                    unverified = true;
+                    out["pass"] = json!(false);
+                    out["status"] = json!("INCONCLUSIVE");
+                    lines.push(
+                        "INCONCLUSIVE: motion-sweep requirement source hash is unavailable".into(),
+                    );
+                }
                 outs.push(out);
             }
             Err(SweepError::Usage(error)) => return usage(error),

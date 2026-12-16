@@ -196,7 +196,7 @@ other story.
 ## R29. Data needs a source
 
 - [ ] AC-R29.1 Given a material, friction, wear, deviation or fatigue value used by a verdict, when the record is read, then it cites a source and an uncertainty.
-- [ ] AC-R29.2 Given such a value with no source, when the check runs, then it gives no PASS or FAIL verdict (UNVERIFIED or INCONCLUSIVE).
+- [ ] AC-R29.2 Given such a value with no source, when the check runs, then it gives no PASS verdict (UNVERIFIED or INCONCLUSIVE); a FAIL may stand, because an untraced value can reject a design but never accept it (reworded 2026-12-16, owner delegated; check-fea also withholds FAIL).
 - [ ] AC-R29.3 Given a declaration written by an AI (`joints.json`, `limits.lock`, load cases, materials), when it is the only support for a verdict, then the record does not count it as independent evidence.
 
 ## R30. Independent evidence (common-cause rule)

@@ -58,6 +58,10 @@ fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
             .unwrap()
             .contains("fdm_generic version 1.0.0")
     );
+    let profile_sha = records[0]["derived_from"]["requirement_source"]["sha256"].as_str();
+    assert!(profile_sha.is_some_and(|sha| {
+        sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }));
     assert_eq!(records[0]["checker_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(
         records[0]["derived_from"]["geometry"][0]["sha256"]
@@ -70,6 +74,17 @@ fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
     assert_eq!(records[0]["environment"]["libs_lock_sha256"], Value::Null);
     assert_eq!(records[1]["verdict"], "FAIL");
     assert_eq!(records[1]["evidence_class"], "SAMPLED");
+
+    let mut missing_source = pass.clone();
+    missing_source
+        .derived_from
+        .requirement_source
+        .as_mut()
+        .unwrap()
+        .sha256 = None;
+    super::append_record(&mut records, &mut untraceable, &missing_source);
+    assert_eq!(records[2]["verdict"], "INCONCLUSIVE");
+    assert_eq!(untraceable.len(), 1);
 
     let mut missing = Record::new(
         "printability missing hash",
@@ -84,9 +99,13 @@ fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
         repaired: false,
     });
     super::append_record(&mut records, &mut untraceable, &missing);
-    assert_eq!(records.len(), 2);
-    assert_eq!(untraceable.len(), 1);
-    assert!(untraceable[0].contains("not traceable"));
+    assert_eq!(records.len(), 3);
+    assert_eq!(untraceable.len(), 2);
+    assert!(
+        untraceable
+            .iter()
+            .any(|message| message.contains("not traceable"))
+    );
     let _ = std::fs::remove_file(stl);
 }
 

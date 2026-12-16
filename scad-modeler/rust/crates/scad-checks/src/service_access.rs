@@ -761,12 +761,24 @@ pub fn run(
             if judged == Judged::Pass {
                 record.assumptions.push("Straight translation checked with a Lipschitz lower bound from exact triangle-mesh distance samples.".into());
             }
-            let mut record_push_failed = scad_core::record::push(&record, &mut records).is_err();
+            let push_failed = scad_core::record::push(&record, &mut records).is_err();
+            let source_downgraded = judged == Judged::Pass
+                && record
+                    .derived_from
+                    .requirement_source
+                    .as_ref()
+                    .is_some_and(|source| source.sha256.as_deref().is_none_or(str::is_empty))
+                && records
+                    .last()
+                    .is_some_and(|value| value["verdict"] == "INCONCLUSIVE");
+            let mut record_push_failed = push_failed || source_downgraded;
             if record_push_failed && judged == Judged::Pass {
                 record.verdict = Judged::Inconclusive;
                 record.evidence_class = EvidenceClass::Measured;
                 judged = Judged::Inconclusive;
-                record_push_failed = scad_core::record::push(&record, &mut records).is_err();
+                if !source_downgraded {
+                    record_push_failed = scad_core::record::push(&record, &mut records).is_err();
+                }
             }
             if record_push_failed {
                 lines.push(format!(
@@ -1004,6 +1016,10 @@ mod tests {
             .unwrap();
         assert_eq!(records.len(), 2);
         assert_eq!(records[1]["id"], "service-access/gear-service/clear");
+        let source_sha = records[1]["derived_from"]["requirement_source"]["sha256"].as_str();
+        assert!(source_sha.is_some_and(|sha| {
+            sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }));
         assert!(crate::records_schema_valid("check-service-access", records));
         fs::remove_dir_all(root).unwrap();
     }
@@ -1174,5 +1190,23 @@ mod tests {
             "check-service-access",
             &records
         ));
+    }
+
+    #[test]
+    fn service_access_record_with_an_unhashed_requirement_cannot_pass() {
+        let mut record = Record::new(
+            "service access",
+            "service-access",
+            env!("CARGO_PKG_VERSION"),
+            Judged::Pass,
+            EvidenceClass::Bounded,
+        );
+        record.derived_from.requirement_source = Some(scad_core::record::Source {
+            name: "service-access.json".into(),
+            sha256: None,
+        });
+        let mut records = Vec::new();
+        scad_core::record::push(&record, &mut records).unwrap();
+        assert_eq!(records[0]["verdict"], "INCONCLUSIVE");
     }
 }

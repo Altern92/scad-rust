@@ -441,6 +441,13 @@ fn collision_records(
                 r.verdict = Judged::Inconclusive;
             }
             let _ = scad_core::record::push(&r, &mut records);
+            if r.verdict == Judged::Pass
+                && records
+                    .last()
+                    .is_some_and(|record| record["verdict"] == "INCONCLUSIVE")
+            {
+                uncertain = true;
+            }
         }
     }
     (records, uncertain)
@@ -1292,6 +1299,62 @@ mod containment_tests {
             !uncertain,
             "missing traceability changes the record verdict, not the legacy check exit"
         );
+    }
+
+    #[test]
+    fn declared_collision_limit_is_hashed_and_missing_source_is_inconclusive() {
+        let (parts, paths) = make_pair(cube(0., 1.), cube(1., 2.), true);
+        let contact = json!([{
+            "pair": [
+                stem(&parts[0].path),
+                stem(&parts[1].path)
+            ],
+            "expected_interference_mm": [0.0, 0.0],
+            "derivation": "touching mesh control"
+        }]);
+        let requirement = std::env::temp_dir().join(format!(
+            "collision-requirement-{}.json",
+            scad_core::unique_suffix()
+        ));
+        fs::write(&requirement, contact.to_string()).unwrap();
+        let (records, _) = collision_records(
+            &parts,
+            contact.as_array().unwrap(),
+            &[],
+            0.0,
+            0.05,
+            10.0,
+            Some(&requirement),
+        );
+        assert_eq!(records[0]["verdict"], "PASS", "{records:?}");
+        let source_sha = records[0]["derived_from"]["requirement_source"]["sha256"].as_str();
+        assert!(source_sha.is_some_and(|sha| {
+            sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }));
+
+        let missing = requirement.with_extension("missing.json");
+        let (records, missing_uncertain) = collision_records(
+            &parts,
+            contact.as_array().unwrap(),
+            &[],
+            0.0,
+            0.05,
+            10.0,
+            Some(&missing),
+        );
+        assert_eq!(records[0]["verdict"], "INCONCLUSIVE", "{records:?}");
+        assert!(
+            missing_uncertain,
+            "a missing requirement hash must affect the check verdict"
+        );
+        assert_eq!(
+            records[0]["derived_from"]["requirement_source"]["sha256"],
+            serde_json::Value::Null
+        );
+        for path in paths {
+            let _ = fs::remove_file(path);
+        }
+        let _ = fs::remove_file(requirement);
     }
 
     #[test]
