@@ -108,7 +108,7 @@ fn write_le1_case(dir: &std::path::Path, target_mpa: f64) {
         format!(
             r#"{{"cases":[{{
       "name":"nafems_le1_elliptic_membrane","part":"le1.stl","E_mpa":210000,"nu":0.3,
-      "yield_mpa":10000,"safety":0.01,"h_mm":[800,400,200],"max_dofs":700000,"singular_mm":0,
+      "material":"PETG Basic","safety":0.001,"h_mm":[800,400,200],"max_dofs":700000,"singular_mm":0,
       "fixed":[{{"plane":"x","at":0,"dof":"x"}},{{"plane":"y","at":0,"dof":"y"}},{{"box":[[3250,0,0],[3250,0,0]],"dof":"z"}}],
       "loads":[{{"ellipse":[3250,2750],"z":[0,100],"tol":0.00001,"pressure_mpa":-10}}],
       "refine":{{"center":[2000,0,50],"radius":400,"h_mm":[80,40,20]}},
@@ -167,7 +167,7 @@ fn write_plate_hole_case(dir: &std::path::Path, hole_diameter_mm: f64, target_kt
         format!(
             r#"{{"cases":[{{
       "name":"plate_hole_tension_d{hole_diameter_mm:.0}","part":"plate.stl","E_mpa":210000,"nu":0.3,
-      "yield_mpa":10000,"safety":0.01,"h_mm":[30,15,7.5],"max_dofs":400000,"singular_mm":0,
+      "material":"PETG Basic","safety":0.001,"h_mm":[30,15,7.5],"max_dofs":400000,"singular_mm":0,
       "fixed":[{{"plane":"x","at":0,"dof":"xyz"}}],
       "loads":[{{"plane":"x","at":300,"pressure_mpa":{edge_pressure_mpa}}}],
       "refine":{{"center":[150,0,2],"radius":35,"h_mm":[8,4,2]}},
@@ -217,7 +217,7 @@ fn write_benchmark_case(dir: &std::path::Path, young: f64, levels: &[f64]) {
         format!(
             r#"{{"cases":[{{
       "name":"cantilever_tip_load","part":"cantilever.stl","E_mpa":{young},"nu":0.3,
-      "yield_mpa":250,"safety":1,"h_mm":[{sizes}],"singular_mm":0,
+      "material":"PETG Basic","safety":0.1,"h_mm":[{sizes}],"singular_mm":0,
       "fixed":[{{"plane":"x","at":0,"dof":"xyz"}}],
       "loads":[{{"plane":"x","at":1000,"force_N":[0,0,-1000]}}],
       "benchmark":{{"target_displacement_mm":{deflection},"target_stress_mpa":{stress},
@@ -932,7 +932,7 @@ fn thick_cylinder_pressure_benchmark_probes_inner_and_outer_surfaces() {
     let cases_json = cases.iter().enumerate().map(|(index, (probe, target))| {
         let local_h = if index == 0 { [25, 12, 6] } else { [25, 15, 9] };
         format!(r#"{{
-      "name":"cylinder_{}","part":"cylinder.stl","E_mpa":210000,"nu":0.3,"yield_mpa":1000,"safety":0.1,
+      "name":"cylinder_{}","part":"cylinder.stl","E_mpa":210000,"nu":0.3,"material":"PETG Basic","safety":0.001,
       "h_mm":[80,50,30],"max_dofs":600000,"singular_mm":0,
       "fixed":[{{"plane":"z","at":0,"dof":"xyz"}}],
       "loads":[{{"box":[[-110,-110,100],[110,110,900]],"pressure_mpa":100}}],

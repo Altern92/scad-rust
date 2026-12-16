@@ -151,24 +151,31 @@ impl Selector {
     }
 }
 
-fn yield_strength(value: &Value) -> Result<(f64, String), String> {
+fn yield_strength(value: &Value) -> Result<(f64, String, Option<record::Source>), String> {
     if value.get("yield_mpa").is_some() {
         let yield_mpa = positive(value, "yield_mpa")?;
-        return Ok((yield_mpa, yield_mpa.to_string()));
+        return Ok((yield_mpa, yield_mpa.to_string(), None));
     }
     let name = value["material"]
         .as_str()
         .filter(|name| !name.starts_with('_'))
         .ok_or("give yield_mpa or a material from references/materials.json")?;
     let root = crate::strength::skill_root().ok_or("cannot locate references/materials.json")?;
-    let bytes =
-        fs::read(root.join("references/materials.json")).map_err(|error| error.to_string())?;
+    let path = root.join("references/materials.json");
+    let bytes = fs::read(&path).map_err(|error| error.to_string())?;
     let database: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     let material = database
         .get(name)
         .ok_or_else(|| format!("unknown material {name}"))?;
     let yield_mpa = positive(material, "xy_mpa")?.min(positive(material, "z_mpa")?);
-    Ok((yield_mpa, format!("{yield_mpa} = min(X-Y, Z) of {name}")))
+    Ok((
+        yield_mpa,
+        format!("{yield_mpa} = min(X-Y, Z) of {name}"),
+        Some(record::Source {
+            name: "references/materials.json".into(),
+            sha256: file_hash(&path),
+        }),
+    ))
 }
 
 struct Case<'a> {
@@ -179,6 +186,7 @@ struct Case<'a> {
     safety: f64,
     yield_mpa: f64,
     yield_source: String,
+    material_source: Option<record::Source>,
     max_disp: Option<f64>,
     sizes: Vec<f64>,
     refinements: Vec<mesh::Refinement>,
@@ -361,7 +369,7 @@ impl<'a> Case<'a> {
             .filter(|num| (0.0..0.5).contains(num))
             .ok_or("nu must be in [0, 0.5)")?;
         let safety = positive(case, "safety")?;
-        let (yield_mpa, yield_source) = yield_strength(case)?;
+        let (yield_mpa, yield_source, material_source) = yield_strength(case)?;
         let max_disp = case
             .get("max_disp_mm")
             .map(|_| positive(case, "max_disp_mm"))
@@ -497,6 +505,7 @@ impl<'a> Case<'a> {
             safety,
             yield_mpa,
             yield_source,
+            material_source,
             max_disp,
             sizes,
             refinements,
@@ -1115,6 +1124,10 @@ fn record_for(case: &Case<'_>, verdict: &Verdict, project: &Path, declaration: &
             .into_owned(),
         sha256: file_hash(declaration),
     });
+    record.derived_from.material_source = case.material_source.clone();
+    if !has_material_source(record.derived_from.material_source.as_ref()) {
+        record.verdict = Judged::Inconclusive;
+    }
     record.environment = Environment {
         openscad: None,
         libs_lock_sha256: file_hash(&project.join("libs.lock")),
@@ -1139,6 +1152,14 @@ fn record_for(case: &Case<'_>, verdict: &Verdict, project: &Path, declaration: &
         ));
     }
     record
+}
+
+fn has_material_source(source: Option<&record::Source>) -> bool {
+    source.is_some_and(|source| {
+        source.sha256.as_ref().is_some_and(|sha256| {
+            sha256.len() == 64 && sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    })
 }
 
 pub fn run(project: &Path, build: &Path, declaration: &Path) -> Outcome {
@@ -1245,10 +1266,15 @@ pub(crate) fn run_positioned_with_model(
             unverified += 1;
             continue;
         }
-        let case_verdict = evaluate(case, &mut lines);
-        if let Verdict::Usage(message) = case_verdict {
+        let evaluated = evaluate(case, &mut lines);
+        if let Verdict::Usage(message) = &evaluated {
             return usage(format!("case {}: {message}", case.name));
         }
+        let case_verdict = if has_material_source(case.material_source.as_ref()) {
+            evaluated
+        } else {
+            Verdict::Inconclusive("material-source-missing".into())
+        };
         let record = record_for(case, &case_verdict, project, declaration);
         if let Err(message) = record::push(&record, &mut records) {
             lines.push(message);
@@ -1536,6 +1562,10 @@ mod verdict_tests {
             safety: 2.0,
             yield_mpa,
             yield_source: yield_mpa.to_string(),
+            material_source: Some(record::Source {
+                name: "materials.json".into(),
+                sha256: Some("a".repeat(64)),
+            }),
             max_disp,
             sizes: vec![5.0, 2.5, 1.25],
             refinements: vec![],
@@ -1571,12 +1601,15 @@ mod verdict_tests {
         fs::write(&declaration, b"{}").unwrap();
         let mut c = case("record", 100.0, None);
         c.stl = geometry.clone();
+        c.material_source = None;
         let pass = record_for(&c, &Verdict::Pass, &root, &declaration);
         assert_eq!(pass.evidence_class, EvidenceClass::Simulated);
         let mut values = Vec::new();
         record::push(&pass, &mut values).unwrap();
         assert_eq!(values[0]["checker_version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(values[0]["uncertainty_kind"], "model_form_unquantified");
+        assert_eq!(values[0]["verdict"], "INCONCLUSIVE");
+        assert!(values[0]["derived_from"]["material_source"].is_null());
         assert_eq!(
             values[0]["derived_from"]["geometry"][0]["sha256"]
                 .as_str()
@@ -1584,6 +1617,10 @@ mod verdict_tests {
                 .len(),
             64
         );
+        c.material_source = Some(record::Source {
+            name: "materials.json".into(),
+            sha256: Some("a".repeat(64)),
+        });
         c.solver = Solver::Calculix;
         let calculated = record_for(&c, &Verdict::Pass, &root, &declaration);
         assert!(
@@ -1603,6 +1640,60 @@ mod verdict_tests {
                 .unwrap_err()
                 .starts_with("INCONCLUSIVE: fea:")
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn fea_material_source_hash_is_recorded_and_missing_source_never_passes_or_fails() {
+        use std::{fs, time::SystemTime};
+
+        let root = std::env::temp_dir().join(format!(
+            "fea-material-source-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let geometry = root.join("part.stl");
+        let declaration = root.join("fea.json");
+        fs::write(&geometry, b"mesh").unwrap();
+        fs::write(&declaration, b"{}").unwrap();
+        let mut c = case("record", 100.0, None);
+        c.stl = geometry;
+        c.material_source = Some(record::Source {
+            name: "references/materials.json".into(),
+            sha256: Some("a".repeat(64)),
+        });
+        let mut records = Vec::new();
+        record::push(
+            &record_for(&c, &Verdict::Pass, &root, &declaration),
+            &mut records,
+        )
+        .unwrap();
+        assert_eq!(records[0]["verdict"], "PASS");
+        assert_eq!(
+            records[0]["derived_from"]["material_source"]["name"],
+            "references/materials.json"
+        );
+        assert_eq!(
+            records[0]["derived_from"]["material_source"]["sha256"]
+                .as_str()
+                .map(str::len),
+            Some(64)
+        );
+
+        c.material_source.as_mut().unwrap().sha256 = None;
+        for verdict in [Verdict::Pass, Verdict::Fail] {
+            let record = record_for(&c, &verdict, &root, &declaration);
+            assert_eq!(record.verdict, Judged::Inconclusive);
+        }
+        c.material_source = None;
+        for verdict in [Verdict::Pass, Verdict::Fail] {
+            let record = record_for(&c, &verdict, &root, &declaration);
+            assert_eq!(record.verdict, Judged::Inconclusive);
+        }
         let _ = fs::remove_dir_all(root);
     }
 

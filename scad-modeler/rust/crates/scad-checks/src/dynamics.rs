@@ -201,6 +201,9 @@ fn record(
         verdict,
         class,
     );
+    if spec.sha256.is_none() && verdict == Judged::Pass {
+        r.verdict = Judged::Inconclusive;
+    }
     r.derived_from.geometry = geometry;
     r.derived_from.requirement_source = Some(spec.clone());
     r.derived_from.material_source = Some(Source {
@@ -1465,6 +1468,30 @@ mod tests {
                 .map(str::len),
             Some(64)
         );
+
+        let unhashed = Source {
+            name: "dynamics.json".into(),
+            sha256: None,
+        };
+        for verdict in [Judged::Pass, Judged::Fail] {
+            let expected = if verdict == Judged::Pass {
+                Judged::Inconclusive
+            } else {
+                Judged::Fail
+            };
+            assert_eq!(
+                record(
+                    &unhashed,
+                    "axes",
+                    "unsourced",
+                    verdict,
+                    EvidenceClass::Estimated,
+                    vec![]
+                )
+                .verdict,
+                expected
+            );
+        }
     }
 
     #[test]
