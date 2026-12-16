@@ -800,6 +800,7 @@ fn thick_section_record_carries_voxel_resolution_interval_in_mm() {
 
 #[test]
 fn wall_thickness_near_its_limit_records_resolution_and_is_inconclusive() {
+    // Name kept for AC links: the empirical resolution is recorded but does not turn PASS into INCONCLUSIVE.
     let path = std::env::temp_dir().join(format!(
         "printability-wall-resolution-{}.stl",
         scad_core::unique_suffix()
@@ -830,23 +831,20 @@ fn wall_thickness_near_its_limit_records_resolution_and_is_inconclusive() {
 
     let fail = wall_record(&cube([0.0; 3], [10.0, 10.0, 0.5], false));
     assert_eq!(fail["verdict"], "FAIL");
-    assert!(num(&fail["measured"]["uncertainty"]["hi"]) < num(&fail["measured"]["limit"]));
 
     let near_limit = wall_record(&cube([0.0; 3], [10.0, 10.0, 0.81], false));
-    assert_eq!(near_limit["verdict"], "INCONCLUSIVE");
-    let value = num(&near_limit["measured"]["value"]);
-    let resolution = num(&near_limit["resolve"]["sampling_resolution_mm"]);
-    assert!(resolution > 0.0);
-    assert_eq!(num(&near_limit["measured"]["uncertainty"]["hi"]), value);
-    assert_eq!(
-        num(&near_limit["measured"]["uncertainty"]["lo"]),
-        value - resolution
+    assert_eq!(near_limit["verdict"], "PASS");
+    assert!(near_limit["measured"]["uncertainty"].is_null());
+    assert!(num(&near_limit["resolve"]["sampling_resolution_mm"]) > 0.0);
+    assert!(
+        near_limit["resolve"]["sampling_resolution_basis"]
+            .as_str()
+            .unwrap()
+            .starts_with("empirical")
     );
-    assert_eq!(near_limit["measured"]["uncertainty"]["bound"], "empirical");
 
     let pass = wall_record(&cube([0.0; 3], [100.0, 100.0, 100.0], false));
     assert_eq!(pass["verdict"], "PASS");
-    assert!(num(&pass["measured"]["uncertainty"]["lo"]) >= num(&pass["measured"]["limit"]));
     assert!(std::fs::remove_file(path).is_ok());
 }
 

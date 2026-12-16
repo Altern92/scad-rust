@@ -1,7 +1,6 @@
 use rayon::prelude::*;
 use scad_core::record::{
     Bound, EvidenceClass, Geometry, Interval, Judged, Location, Measured, Record, Sense, Source,
-    judge,
 };
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
@@ -195,26 +194,12 @@ fn thickness(
     (Some(min), idx.len(), below, misses, sampling_resolution_mm)
 }
 
-fn measured_wall_thickness(
-    value: f64,
-    resolution_mm: f64,
-    limit: f64,
-    n: usize,
-    misses: usize,
-) -> Measured {
+fn measured_wall_thickness(value: f64, limit: f64) -> Measured {
+    // No uncertainty interval: the ray-spacing resolution in `resolve` is empirical, not a bound.
     Measured {
         value,
         unit: "mm".into(),
-        // The sampled minimum can only overestimate the true minimum. Preserve that one-sided
-        // direction so an observed value below the limit remains a definite failure.
-        uncertainty: Some(Interval {
-            lo: value - resolution_mm,
-            hi: value,
-            bound: Bound::Empirical,
-            basis: format!(
-                "face-ray sampling resolution from mesh surface area and {n} rays; {misses} misses"
-            ),
-        }),
+        uncertainty: None,
         limit,
         sense: Sense::AtLeast,
     }
@@ -1435,13 +1420,14 @@ pub(crate) fn run_measured(
         let (min_t, n, below, misses, sampling_resolution_mm) =
             thickness(shared_query.as_deref(), &fs, min_wall, wall_samples);
         if let Some(t) = min_t {
-            let measured = measured_wall_thickness(t, sampling_resolution_mm, min_wall, n, misses);
-            let verdict = measured
-                .uncertainty
-                .as_ref()
-                .map_or(Judged::Inconclusive, |interval| {
-                    judge(interval, min_wall, Sense::AtLeast)
-                });
+            let measured = measured_wall_thickness(t, min_wall);
+            // The ray-spacing resolution is empirical, not a proven bound (a flat 2 mm plate would get
+            // ~5 mm), so it is recorded but does not decide; the verdict stays the sampled one.
+            let verdict = if below > 0 {
+                Judged::Fail
+            } else {
+                Judged::Pass
+            };
             let mut wall_record = record(
                 "printability wall thickness",
                 verdict,
@@ -1453,6 +1439,7 @@ pub(crate) fn run_measured(
             );
             wall_record.resolve = json!({
                 "sampling_resolution_mm": sampling_resolution_mm,
+                "sampling_resolution_basis": "empirical: sqrt(surface area / rays); not a proven bound, does not decide the verdict",
                 "ray_count": n,
                 "surface_area_mm2": fs.iter().map(|face| face.area).sum::<f64>(),
                 "ray_misses": misses,
