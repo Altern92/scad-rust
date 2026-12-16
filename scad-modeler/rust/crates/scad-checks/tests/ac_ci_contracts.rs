@@ -23,7 +23,9 @@ fn job_runs_on_event(workflow: &Value, job: &str, runner: &str, event: &str) -> 
     let job = workflow.get("jobs")?.get(job)?;
     let runs_for = |step_or_job: &Value| match step_or_job.get("if").and_then(Value::as_str) {
         None => true,
-        Some("github.event_name != 'push'") => event != "push",
+        // "push" is a push to main; "tag" is the tag push that release.yml calls this workflow for.
+        Some("github.event_name != 'push'") => event != "push" && event != "tag",
+        Some(SKIP_ON_MAIN_PUSH) => event != "push",
         Some(_) => false, // unknown conditions are not counted as running
     };
     if job.get("runs-on")?.as_str()? != runner || !runs_for(job) {
@@ -38,6 +40,54 @@ fn job_runs_on_event(workflow: &Value, job: &str, runner: &str, event: &str) -> 
             .collect::<Vec<_>>()
             .join("\n"),
     )
+}
+
+/// Jobs and steps that are skipped on a push to main must still run when release.yml calls ci-full on a tag.
+const SKIP_ON_MAIN_PUSH: &str = "github.event_name != 'push' || github.ref_type == 'tag'";
+
+/// Names of ci-full jobs and steps whose `if` skips them on the release tag push.
+fn skipped_on_release_tag(workflow_text: &str) -> Vec<String> {
+    let workflow: Value = serde_norway::from_str(workflow_text).unwrap();
+    let excluded = |node: &Value| match node.get("if").and_then(Value::as_str) {
+        None | Some(SKIP_ON_MAIN_PUSH) => false,
+        Some(_) => true,
+    };
+    let mut skipped = Vec::new();
+    for (name, job) in workflow["jobs"].as_mapping().unwrap() {
+        let name = name.as_str().unwrap();
+        if name == "mark-verified" {
+            continue; // moves the last-verified tag on scheduled main runs only
+        }
+        if excluded(job) {
+            skipped.push(name.to_string());
+        }
+        for step in job
+            .get("steps")
+            .and_then(Value::as_sequence)
+            .into_iter()
+            .flatten()
+        {
+            if excluded(step) {
+                skipped.push(format!(
+                    "{name}: {}",
+                    step.get("name").and_then(Value::as_str).unwrap_or("?")
+                ));
+            }
+        }
+    }
+    skipped
+}
+
+#[test]
+fn release_tag_runs_every_full_ci_job_and_step() {
+    let workflow = read(".github/workflows/ci-full.yml");
+    assert_eq!(skipped_on_release_tag(&workflow), Vec::<String>::new());
+    // The condition before this fix skipped macOS, lint and the heavy Linux steps on the tag push too.
+    let old = workflow.replace(SKIP_ON_MAIN_PUSH, "github.event_name != 'push'");
+    assert!(skipped_on_release_tag(&old).contains(&"macos".to_string()));
+    let release = read(".github/workflows/release.yml");
+    assert!(release.contains("uses: ./.github/workflows/ci-full.yml"));
+    assert!(release.contains("tags: [\"v*\"]"));
 }
 
 fn triggers(workflow: &Value) -> Option<&Value> {
@@ -222,7 +272,7 @@ fn merge_to_main_runs_fmt_clippy_release_tests_and_fixtures_on_linux() {
     let workflow = read(".github/workflows/ci-full.yml");
     let linux = [("rust", "ubuntu-latest")];
     assert!(merge_to_main_runs_required_checks(&workflow, &linux));
-    // Known gap (AC-R31.2 stays partial): the macOS job is skipped on push; it runs on the schedule.
+    // AC-R31.2 (reworded): macOS runs on the Mon/Wed/Fri schedule and on every release tag, not per merge.
     assert!(!merge_to_main_runs_required_checks(
         &workflow,
         &[("macos", "macos-latest")]
@@ -230,7 +280,7 @@ fn merge_to_main_runs_fmt_clippy_release_tests_and_fixtures_on_linux() {
     assert!(!merge_to_main_runs_required_checks(
         &workflow.replace(
             "      - name: Run Clippy gates\n        run: cargo clippy --workspace --all-targets --release",
-            "      - name: Run Clippy gates\n        if: github.event_name != 'push'\n        run: cargo clippy --workspace --all-targets --release"
+            "      - name: Run Clippy gates\n        if: github.event_name != 'push' || github.ref_type == 'tag'\n        run: cargo clippy --workspace --all-targets --release"
         ),
         &linux
     ));
