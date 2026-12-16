@@ -1091,7 +1091,8 @@ impl Validation<'_> {
             );
             self.check("assembly_sequence", sequence_outcome, Status::Inconclusive);
         }
-        let fits_outcome = check_fits::run_with_assets(
+        crate::model::set_positioned(&mut self.model, &paths);
+        let fits_outcome = check_fits::run_with_model(
             project,
             Some(&directory),
             None,
@@ -1103,6 +1104,7 @@ impl Validation<'_> {
                 strict: false,
             },
             Some(&mut self.meshes),
+            Some(&self.model),
         );
         self.check("fits", fits_outcome, Status::Inconclusive);
         if !self.checks.contains_key("mechanics") {
@@ -1175,6 +1177,7 @@ impl Validation<'_> {
         );
         self.subfeatures(parts);
         let positioned = self.assembly(parts, printable);
+        crate::model::set_positioned(&mut self.model, &positioned);
         self.mesh_declaration(
             "fasteners",
             "fasteners.json",
@@ -1195,7 +1198,13 @@ impl Validation<'_> {
                     .iter()
                     .any(|term| text.contains(term))
             });
-        let outcome = strength::run_positioned(project, &fasteners, &loads, Some(&positioned));
+        let outcome = strength::run_positioned_with_model(
+            project,
+            &fasteners,
+            &loads,
+            Some(&positioned),
+            &self.model,
+        );
         if inserts && matches!(outcome.verdict, Verdict::NotApplicable(_)) {
             self.absorb(outcome, Status::Inconclusive);
             self.announce(
@@ -1237,7 +1246,13 @@ impl Validation<'_> {
         } else if fea_manifest.is_file() {
             self.check(
                 "fea",
-                crate::fea::run_positioned(project, &self.build, &fea_manifest, Some(stls)),
+                crate::fea::run_positioned_with_model(
+                    project,
+                    &self.build,
+                    &fea_manifest,
+                    Some(stls),
+                    &self.model,
+                ),
                 Status::Inconclusive,
             );
         }
@@ -1267,12 +1282,17 @@ impl Validation<'_> {
                 Status::Inconclusive,
             );
         }
-        let mut relations = check_relations::run_positioned(
+        let mut relations = check_relations::run_positioned_with_model(
             project,
             &project.join("relations.json"),
             Some(&positioned),
+            &self.model,
         );
-        let coaxial = check_relations::run_coaxial_positioned(project, Some(&positioned));
+        let coaxial = check_relations::run_coaxial_positioned_with_model(
+            project,
+            Some(&positioned),
+            &self.model,
+        );
         relations.lines.extend(coaxial.lines);
         if matches!(coaxial.verdict, Verdict::Fail) {
             relations.verdict = Verdict::Fail;

@@ -689,6 +689,16 @@ pub(crate) fn run_positioned(
     relations_path: &Path,
     paths: Option<&[PathBuf]>,
 ) -> Outcome {
+    let model = crate::model::instances(project_dir, paths);
+    run_positioned_with_model(project_dir, relations_path, paths, &model)
+}
+
+pub(crate) fn run_positioned_with_model(
+    project_dir: &Path,
+    relations_path: &Path,
+    paths: Option<&[PathBuf]>,
+    model: &scad_core::model::Model,
+) -> Outcome {
     let path = if relations_path.is_absolute() {
         relations_path.to_owned()
     } else {
@@ -736,13 +746,12 @@ pub(crate) fn run_positioned(
         );
     }
     let pos = project_dir.join("build").join("positioned");
-    let model = crate::model::instances(project_dir, paths);
     let pos = paths.is_none().then_some(pos.as_path());
     let mut cache = HashMap::new();
     let mut lines = Vec::new();
     let mut failures = 0;
     for rel in rels {
-        match check(rel, &mut cache, &model, pos) {
+        match check(rel, &mut cache, model, pos) {
             Ok((tag, head, out)) => {
                 lines.push(format!(
                     "{} {tag}: {head}",
@@ -775,7 +784,17 @@ pub(crate) fn run_positioned(
 
 /// Evaluate coaxial checks declared on joints. The tolerances are joint limits (and therefore
 /// protected by check-limits), while scad_tests.json only selects the resulting joint record.
+#[allow(dead_code)]
 pub(crate) fn run_coaxial_positioned(project: &Path, paths: Option<&[PathBuf]>) -> Outcome {
+    let model = crate::model::instances(project, paths);
+    run_coaxial_positioned_with_model(project, paths, &model)
+}
+
+pub(crate) fn run_coaxial_positioned_with_model(
+    project: &Path,
+    paths: Option<&[PathBuf]>,
+    model: &scad_core::model::Model,
+) -> Outcome {
     let joints_path = project.join("joints.json");
     if !joints_path.is_file() {
         return Outcome::new(Verdict::NotApplicable("none".into()), Vec::new());
@@ -800,7 +819,6 @@ pub(crate) fn run_coaxial_positioned(project: &Path, paths: Option<&[PathBuf]>) 
     if contacts.is_empty() {
         return Outcome::new(Verdict::NotApplicable("none".into()), Vec::new());
     }
-    let model = crate::model::instances(project, paths);
     let pos = project.join("build").join("positioned");
     let pos = paths.is_none().then_some(pos.as_path());
     let mut cache = HashMap::new();
@@ -853,7 +871,7 @@ pub(crate) fn run_coaxial_positioned(project: &Path, paths: Option<&[PathBuf]>) 
         if let Some(near) = cfg.get("near") {
             relation["near"] = near.clone();
         }
-        match check(&relation, &mut cache, &model, pos) {
+        match check(&relation, &mut cache, model, pos) {
             Ok((tag, head, detail)) => {
                 let failed = !detail.is_empty();
                 checked += 1;
