@@ -1944,6 +1944,45 @@ fn sampled_declared_nonresting_contact_uses_its_clearance_allowance_and_bound() 
 }
 
 #[test]
+fn sampled_contact_with_positive_clearance_uses_required_gap_and_keeps_record_verdict_aligned() {
+    let joints = r#"{"static":["fixed"],"contacts":[{"pair":["fixed","moving"],"joint_type":"press","expected_interference_mm":[0,0.05]}],"motion":[{"id":"sampled","range_deg":[0,100],"step_deg":20,"min_clearance_mm":0.5,"drivers":[{"part":"moving","type":"unsupported","axis":[0,0,1]}]}]}"#;
+    let outcome = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0; 3])),
+            ("fixed", cube([1.6, 0.0, 0.0], [2.6, 1.0, 1.0])),
+        ],
+        joints,
+    );
+    assert_eq!(
+        outcome.verdict,
+        Verdict::Inconclusive("sampled-clearance-bound".into()),
+        "{outcome:?}"
+    );
+    let record = &outcome.json.as_ref().unwrap()["records"][0];
+    assert_eq!(record["verdict"], "INCONCLUSIVE");
+    assert_eq!(num::produced(&record["measured"]["limit"]).unwrap(), 0.5);
+    assert!(num::produced(&record["measured"]["uncertainty"]["lo"]).unwrap() < 0.5);
+
+    // A sampled press fit inside its declared allowance is still uncertain when its bound crosses that allowance.
+    let overlap_joints = r#"{"static":["fixed"],"contacts":[{"pair":["fixed","moving"],"joint_type":"press","expected_interference_mm":[0,0.05]}],"motion":[{"id":"sampled","range_deg":[0,1],"step_deg":1,"drivers":[{"part":"moving","type":"unsupported","axis":[0,0,1]}]}]}"#;
+    let overlap = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0; 3])),
+            ("fixed", cube([0.0, 0.0, 0.9405], [1.0, 1.0, 1.9405])),
+        ],
+        overlap_joints,
+    );
+    assert_eq!(
+        overlap.verdict,
+        Verdict::Inconclusive("sampled-clearance-bound".into()),
+        "{overlap:?}"
+    );
+    let overlap_record = &overlap.json.as_ref().unwrap()["records"][0];
+    assert_eq!(overlap_record["verdict"], "INCONCLUSIVE");
+    assert!((num::produced(&overlap_record["measured"]["limit"]).unwrap() + 0.06).abs() < 1e-12);
+}
+
+#[test]
 fn sampled_record_keeps_the_overall_worst_clearance_when_another_pair_is_sampled() {
     let joints = r#"{"static":["fixed"],"motion":[{"id":"mixed","range_deg":[0,1],"step_deg":1,"min_clearance_mm":0.1,"drivers":[{"part":"sampled","type":"unsupported","axis":[0,0,1]},{"part":"continuous-a","type":"prismatic","axis":[0,0,1],"ratio":0},{"part":"continuous-b","type":"prismatic","axis":[0,0,1],"ratio":0}]}]}"#;
     let outcome = h4_run(

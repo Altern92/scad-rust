@@ -1820,6 +1820,13 @@ struct Pair {
     declared_joint_type: Option<String>,
     declared_window: Option<(f64, f64)>,
 }
+fn sampled_pair_required_clearance(pair: &Pair) -> f64 {
+    if pair.required > 0.0 {
+        pair.required
+    } else {
+        -pair.allow.unwrap_or(0.0)
+    }
+}
 type SwallowedContact = (usize, f64, f64, f64);
 type SampleEvaluation = (f64, Option<usize>, Vec<usize>, Vec<SwallowedContact>);
 type SweepResult = (f64, f64, Option<usize>, Vec<usize>, Vec<SwallowedContact>);
@@ -2248,11 +2255,7 @@ fn run_one(
         sampled_clearance_bound_mm =
             Some(sampled_clearance_bound_mm.map_or(bound, |v| v.max(bound)));
         sampled_pair_clearances.insert(*pair_index, (minimum, bound));
-        let required = if let Some(allow) = pair.allow {
-            -allow
-        } else {
-            pair.required
-        };
+        let required = sampled_pair_required_clearance(pair);
         if minimum - bound < required {
             sampled_clearance_uncertain = true;
             lines.push(format!(
@@ -2372,7 +2375,11 @@ fn run_one(
             .get(&pair_index)
             .map(|(_, bound)| *bound)
     });
-    let out = json!({"id":m.get("id"),"pass":ok,"status":status,"continuous_pairs":continuous_pairs,"sampled_pairs":sampled_pairs,"sampled_clearance_min_mm":sampled_clearance_min_mm,"sampled_clearance_bound_mm":sampled_clearance_bound_mm,"record_clearance_mm":record_clearance,"record_clearance_bound_mm":record_bound,"sampled_clearance_inconclusive":sampled_clearance_uncertain,"unresolved_intervals":unresolved_intervals,"samples":results.len(),"swept_deg":[lo,hi],"step_deg":step,"min_clearance_required_mm":motion_length(m.get("min_clearance_mm"),0.0),"worst":{"t_deg":(worst.0*10000.0).round()/10000.0,"clearance_mm":clearance,"pair":worst_pair,"interfering":worst.1<0.0},"clash_t_deg":clashes.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"violation_t_deg":violations.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"swallowed_contact_t_deg":swallowed_contact_angles(&swallowed),"stop_failures":stop_fail});
+    let record_required_clearance = worst
+        .2
+        .map(|pair_index| sampled_pair_required_clearance(&pairs[pair_index]))
+        .unwrap_or_else(|| motion_length(m.get("min_clearance_mm"), 0.0));
+    let out = json!({"id":m.get("id"),"pass":ok,"status":status,"continuous_pairs":continuous_pairs,"sampled_pairs":sampled_pairs,"sampled_clearance_min_mm":sampled_clearance_min_mm,"sampled_clearance_bound_mm":sampled_clearance_bound_mm,"record_clearance_mm":record_clearance,"record_clearance_bound_mm":record_bound,"record_required_clearance_mm":record_required_clearance,"sampled_clearance_inconclusive":sampled_clearance_uncertain,"unresolved_intervals":unresolved_intervals,"samples":results.len(),"swept_deg":[lo,hi],"step_deg":step,"min_clearance_required_mm":motion_length(m.get("min_clearance_mm"),0.0),"worst":{"t_deg":(worst.0*10000.0).round()/10000.0,"clearance_mm":clearance,"pair":worst_pair,"interfering":worst.1<0.0},"clash_t_deg":clashes.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"violation_t_deg":violations.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"swallowed_contact_t_deg":swallowed_contact_angles(&swallowed),"stop_failures":stop_fail});
     if ok {
         lines.push(format!(
             "  PASS  '{id}': {} positions, worst clearance {:.3} mm at t={:.2}deg ({})",
@@ -2616,7 +2623,9 @@ pub fn run(
                     num::produced(&out["record_clearance_mm"])
                         .or_else(|| clearance.is_finite().then_some(clearance)),
                     num::produced(&out["record_clearance_bound_mm"]),
-                    num::produced(&out["min_clearance_required_mm"]).unwrap_or(0.0),
+                    num::produced(&out["record_required_clearance_mm"])
+                        .or_else(|| num::produced(&out["min_clearance_required_mm"]))
+                        .unwrap_or(0.0),
                     joints,
                     stls,
                 );
