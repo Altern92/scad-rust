@@ -27,6 +27,7 @@ the record; whoever has Hub access copies each line into the Hub as a waiver on 
 | AC-R61.1, AC-R61.3 | External benchmark subset: deferred. |
 | AC-R70.2 | Thread/gear candidates in `discover-features`: later feature; job 131 found no code (ignored gap test). |
 | AC-R72.2 | Ray-cast wall thickness: later feature. |
+| AC-R28.2 (printability wall thickness only) | Face-ray wall thickness has no proven sampling bound (sqrt(area/rays) gives ~5 mm on a flat 2 mm plate), so it keeps its sampled PASS/FAIL and records the empirical spacing; every other sampled check is covered. Decided 2026-12-16. |
 | AC-R76.3 | Motor table with reliability tags: later feature; job 131 found no code (ignored gap test). |
 | AC-R75.3 | Repair success rate on the reference projects: later feature. |
 | AC-R62.2 | Manifold compile-time profile: later. |

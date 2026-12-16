@@ -17,6 +17,14 @@ fn motion_boundary_keeps_degrees_and_millimetres_typed() {
 }
 
 #[test]
+fn swallowed_contact_json_keeps_rounded_angle_list_shape() {
+    assert_eq!(
+        swallowed_contact_angles(&[(12.0004, 0, 3.1, 45.2, 0.4)]),
+        vec![12.0]
+    );
+}
+
+#[test]
 fn one_driver_per_part_keeps_the_legacy_pose_bytes() {
     let drivers = vec![
         (
@@ -62,6 +70,7 @@ fn motion_sweep_records_are_sampled_and_traceable() {
             Some(2.0),
             Some([0.0, 10.0]),
             Some(clearance),
+            None,
             0.5,
             &joints,
             std::slice::from_ref(&stl),
@@ -93,6 +102,7 @@ fn motion_sweep_records_are_sampled_and_traceable() {
         Some(2.0),
         Some([0.0, 10.0]),
         Some(1.25),
+        None,
         0.5,
         &joints,
         &[dir.join("missing.stl")],
@@ -112,6 +122,7 @@ fn motion_sweep_records_are_sampled_and_traceable() {
         Some(2.0),
         Some([0.0, 10.0]),
         Some(0.25),
+        None,
         0.5,
         &joints,
         &[dir.join("missing-fail.stl")],
@@ -1090,6 +1101,11 @@ fn close_linear_pass_is_certified_without_inventing_contact() {
 
 #[test]
 fn unresolved_near_contact_interval_is_inconclusive() {
+    assert_eq!(
+        EXIT_MAP.code_for(&Verdict::Inconclusive("mesh-query-unreliable".into())),
+        EXIT_MAP.fail,
+        "unresolved continuous motion keeps its previous FAIL exit mapping"
+    );
     let moving = prepared_part("moving.stl", cube([0.0; 3], [1.0; 3]));
     let fixed = prepared_part("fixed.stl", cube([1.01, 0.0, 0.0], [2.01, 1.0, 1.0]));
     let parts = [moving, fixed];
@@ -1394,7 +1410,10 @@ fn declared_resting_contact_sliding_in_plane_falls_back_to_sampling_not_inconclu
 // H4 (bench/H4_MUTANTS.md): tests that kill FAIL->PASS mutants in evaluate and run_one.
 
 fn h4_run(parts: &[(&str, Mesh)], joints: &str) -> Outcome {
-    let dir = std::env::temp_dir().join(format!("scad-motion-h4-{}", scad_core::unique_suffix()));
+    let dir =
+        PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
+            .join("179")
+            .join(format!("scad-motion-h4-{}", scad_core::unique_suffix()));
     fs::create_dir_all(&dir).unwrap();
     let paths: Vec<PathBuf> = parts
         .iter()
@@ -1829,6 +1848,7 @@ fn sampled_motion_record_carries_its_pose_step_in_degrees() {
             Some(step),
             Some([0.0, 10.0]),
             Some(1.0),
+            Some(0.25),
             0.5,
             &joints,
             &[],
@@ -1838,4 +1858,147 @@ fn sampled_motion_record_carries_its_pose_step_in_degrees() {
         assert_eq!(value["measured"]["unit"], "mm");
     }
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sampled_motion_clearance_bound_controls_inconclusive_pass_and_fail() {
+    let joints = |hi: f64, step: f64, required: f64| {
+        format!(
+            r#"{{"static":["fixed"],"motion":[{{"id":"sampled","range_deg":[0,{hi}],"step_deg":{step},"min_clearance_mm":{required},"drivers":[{{"part":"moving","type":"unsupported","axis":[0,0,1]}}]}}]}}"#
+        )
+    };
+
+    // Near the limit, the sampled minimum alone exceeds the requirement, but the
+    // actual vertex displacement between poses makes the lower bound cross it.
+    let near = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0; 3])),
+            ("fixed", cube([1.12, 0.0, 0.0], [2.12, 1.0, 1.0])),
+        ],
+        &joints(20.0, 20.0, 0.1),
+    );
+    let near_text = format!("{near:?}");
+    assert_eq!(
+        near.verdict,
+        Verdict::Inconclusive("sampled-clearance-bound".into()),
+        "{near_text}"
+    );
+    assert_eq!(EXIT_MAP.code_for(&near.verdict), 5);
+    assert!(
+        near_text.contains("geometric bound") && near_text.contains("finer step"),
+        "{near_text}"
+    );
+    let near_record = &near.json.as_ref().unwrap()["records"][0];
+    assert_eq!(near_record["verdict"], "INCONCLUSIVE");
+    assert!(num::produced(&near_record["resolve"]["sampled_clearance_bound_mm"]).unwrap() > 0.0);
+    assert_eq!(near_record["measured"]["unit"], "mm");
+    assert!(num::produced(&near_record["measured"]["uncertainty"]["lo"]).unwrap() < 0.11);
+
+    // A wide clearance stays a PASS after subtracting the measured geometric bound.
+    let clear = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0; 3])),
+            ("fixed", cube([10.0, 0.0, 0.0], [11.0, 1.0, 1.0])),
+        ],
+        &joints(1.0, 1.0, 0.1),
+    );
+    let clear_text = format!("{clear:?}");
+    assert_eq!(clear.verdict, Verdict::Pass, "{clear_text}");
+    let clear_record = &clear.json.as_ref().unwrap()["records"][0];
+    assert_eq!(clear_record["verdict"], "PASS");
+    assert!(num::produced(&clear_record["measured"]["uncertainty"]["lo"]).unwrap() > 0.1);
+
+    // A sampled collision remains FAIL even though its interval would straddle the limit.
+    let collision = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0; 3])),
+            ("fixed", cube([0.5, 0.0, 0.0], [1.5, 1.0, 1.0])),
+        ],
+        &joints(20.0, 20.0, 0.1),
+    );
+    assert_eq!(collision.verdict, Verdict::Fail, "{collision:?}");
+    assert_eq!(
+        collision.json.as_ref().unwrap()["records"][0]["verdict"],
+        "FAIL"
+    );
+}
+
+#[test]
+fn sampled_declared_nonresting_contact_uses_its_clearance_allowance_and_bound() {
+    let joints = r#"{"static":["fixed"],"contacts":[{"pair":["fixed","moving"],"joint_type":"press","expected_interference_mm":[0.0,0.05]}],"motion":[{"id":"sampled","range_deg":[0,180],"step_deg":180,"drivers":[{"part":"moving","type":"unsupported","axis":[0,0,1]}]}]}"#;
+    let outcome = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0; 3])),
+            ("fixed", cube([0.0, 0.0, 1.05], [1.0, 1.0, 2.05])),
+        ],
+        joints,
+    );
+    assert_eq!(
+        outcome.verdict,
+        Verdict::Inconclusive("sampled-clearance-bound".into()),
+        "{outcome:?}"
+    );
+    let record = &outcome.json.as_ref().unwrap()["records"][0];
+    assert!(num::produced(&record["resolve"]["sampled_clearance_bound_mm"]).unwrap() > 0.0);
+    assert_eq!(record["verdict"], "INCONCLUSIVE");
+}
+
+#[test]
+fn sampled_contact_with_positive_clearance_uses_required_gap_and_keeps_record_verdict_aligned() {
+    let joints = r#"{"static":["fixed"],"contacts":[{"pair":["fixed","moving"],"joint_type":"press","expected_interference_mm":[0,0.05]}],"motion":[{"id":"sampled","range_deg":[0,100],"step_deg":20,"min_clearance_mm":0.5,"drivers":[{"part":"moving","type":"unsupported","axis":[0,0,1]}]}]}"#;
+    let outcome = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0; 3])),
+            ("fixed", cube([1.6, 0.0, 0.0], [2.6, 1.0, 1.0])),
+        ],
+        joints,
+    );
+    assert_eq!(
+        outcome.verdict,
+        Verdict::Inconclusive("sampled-clearance-bound".into()),
+        "{outcome:?}"
+    );
+    let record = &outcome.json.as_ref().unwrap()["records"][0];
+    assert_eq!(record["verdict"], "INCONCLUSIVE");
+    assert_eq!(num::produced(&record["measured"]["limit"]).unwrap(), 0.5);
+    assert!(num::produced(&record["measured"]["uncertainty"]["lo"]).unwrap() < 0.5);
+
+    // A sampled press fit inside its declared allowance is still uncertain when its bound crosses that allowance.
+    let overlap_joints = r#"{"static":["fixed"],"contacts":[{"pair":["fixed","moving"],"joint_type":"press","expected_interference_mm":[0,0.05]}],"motion":[{"id":"sampled","range_deg":[0,1],"step_deg":1,"drivers":[{"part":"moving","type":"unsupported","axis":[0,0,1]}]}]}"#;
+    let overlap = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0; 3])),
+            ("fixed", cube([0.0, 0.0, 0.9405], [1.0, 1.0, 1.9405])),
+        ],
+        overlap_joints,
+    );
+    assert_eq!(
+        overlap.verdict,
+        Verdict::Inconclusive("sampled-clearance-bound".into()),
+        "{overlap:?}"
+    );
+    let overlap_record = &overlap.json.as_ref().unwrap()["records"][0];
+    assert_eq!(overlap_record["verdict"], "INCONCLUSIVE");
+    assert!((num::produced(&overlap_record["measured"]["limit"]).unwrap() + 0.06).abs() < 1e-12);
+}
+
+#[test]
+fn sampled_record_keeps_the_overall_worst_clearance_when_another_pair_is_sampled() {
+    let joints = r#"{"static":["fixed"],"motion":[{"id":"mixed","range_deg":[0,1],"step_deg":1,"min_clearance_mm":0.1,"drivers":[{"part":"sampled","type":"unsupported","axis":[0,0,1]},{"part":"continuous-a","type":"prismatic","axis":[0,0,1],"ratio":0},{"part":"continuous-b","type":"prismatic","axis":[0,0,1],"ratio":0}]}]}"#;
+    let outcome = h4_run(
+        &[
+            ("fixed", cube([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])),
+            ("sampled", cube([10.0, 0.0, 0.0], [11.0, 1.0, 1.0])),
+            ("continuous-a", cube([20.0, 0.0, 0.0], [21.0, 1.0, 1.0])),
+            ("continuous-b", cube([21.2, 0.0, 0.0], [22.2, 1.0, 1.0])),
+        ],
+        joints,
+    );
+    let record = &outcome.json.as_ref().unwrap()["records"][0];
+    let measured = num::produced(&record["measured"]["value"]).unwrap();
+    assert!(
+        measured < 1.0,
+        "record must preserve the overall worst clearance: {record}"
+    );
+    assert!(record["measured"]["uncertainty"].is_null());
 }

@@ -161,11 +161,16 @@ fn thickness(
     fs: &[Face],
     min_wall: f64,
     cap: usize,
-) -> (Option<f64>, usize, usize, usize) {
+) -> (Option<f64>, usize, usize, usize, f64) {
     let n = fs.len();
     let idx = samples(n, cap);
+    let sampling_resolution_mm = if idx.is_empty() {
+        0.0
+    } else {
+        (fs.iter().map(|face| face.area).sum::<f64>() / idx.len() as f64).sqrt()
+    };
     let Some(query) = query else {
-        return (None, idx.len(), 0, idx.len());
+        return (None, idx.len(), 0, idx.len(), sampling_resolution_mm);
     };
     let mut ts = Vec::new();
     let mut misses = 0;
@@ -183,10 +188,21 @@ fn thickness(
         }
     }
     let Some(min) = ts.iter().copied().min_by(f64::total_cmp) else {
-        return (None, idx.len(), 0, misses);
+        return (None, idx.len(), 0, misses, sampling_resolution_mm);
     };
     let below = ts.iter().filter(|t| **t < min_wall).count();
-    (Some(min), idx.len(), below, misses)
+    (Some(min), idx.len(), below, misses, sampling_resolution_mm)
+}
+
+fn measured_wall_thickness(value: f64, limit: f64) -> Measured {
+    // No uncertainty interval: the ray-spacing resolution in `resolve` is empirical, not a bound.
+    Measured {
+        value,
+        unit: "mm".into(),
+        uncertainty: None,
+        limit,
+        sense: Sense::AtLeast,
+    }
 }
 
 const MAX_THICK_SAMPLES: usize = 2_000_000;
@@ -1401,34 +1417,34 @@ pub(crate) fn run_measured(
     }
     report_bed_contact(mesh, &fs, up, baseplate_eps, &mut lines);
     if watertight {
-        let (min_t, n, below, misses) =
+        let (min_t, n, below, misses, sampling_resolution_mm) =
             thickness(shared_query.as_deref(), &fs, min_wall, wall_samples);
         if let Some(t) = min_t {
+            let measured = measured_wall_thickness(t, min_wall);
+            // The ray-spacing resolution is empirical, not a proven bound (a flat 2 mm plate would get
+            // ~5 mm), so it is recorded but does not decide; the verdict stays the sampled one.
             let verdict = if below > 0 {
                 Judged::Fail
             } else {
                 Judged::Pass
             };
-            append_record(
-                &mut records,
-                &mut untraceable,
-                &record(
-                    "printability wall thickness",
-                    verdict,
-                    EvidenceClass::Sampled,
-                    stl,
-                    Some(measured(
-                        t,
-                        0.0,
-                        "mm",
-                        min_wall,
-                        Sense::AtLeast,
-                        &format!("minimum of {n} sampled face ray casts; {misses} misses"),
-                    )),
-                    vec![format!("{n} face samples requested, {misses} ray misses")],
-                    Some(profile),
-                ),
+            let mut wall_record = record(
+                "printability wall thickness",
+                verdict,
+                EvidenceClass::Sampled,
+                stl,
+                Some(measured),
+                vec![format!("{n} face samples requested, {misses} ray misses")],
+                Some(profile),
             );
+            wall_record.resolve = json!({
+                "sampling_resolution_mm": sampling_resolution_mm,
+                "sampling_resolution_basis": "empirical: sqrt(surface area / rays); not a proven bound, does not decide the verdict",
+                "ray_count": n,
+                "surface_area_mm2": fs.iter().map(|face| face.area).sum::<f64>(),
+                "ray_misses": misses,
+            });
+            append_record(&mut records, &mut untraceable, &wall_record);
         } else {
             append_record(
                 &mut records,

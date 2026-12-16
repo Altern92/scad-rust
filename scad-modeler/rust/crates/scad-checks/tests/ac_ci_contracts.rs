@@ -517,3 +517,26 @@ fn mutant_repro_compare_accepts_same_lists_and_rejects_a_moved_mutant() {
     assert_eq!(compare("a", "missing"), Some(4));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A fixture runner must choose a writable platform temporary directory when Cargo has no target dir.
+#[test]
+fn declarations_unparsed_runner_uses_portable_scratch_and_fails_closed() {
+    let script = read("scad-modeler/tests/fixtures/declarations_unparsed/run_test.sh");
+    let portable = |script: &str| {
+        script.contains("${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}}/178")
+            && script.contains("mkdir -p \"$scratch_root\" || exit 1")
+            && script
+                .contains("mktemp -d \"$scratch_root/declarations-unparsed.XXXXXX\") || exit 1")
+            && !script.contains("/private/tmp")
+    };
+    assert!(
+        portable(&script),
+        "fixture runner must work when CARGO_TARGET_DIR is unset on Linux"
+    );
+
+    let old_macos_only_fallback = script.replace(
+        "${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}}/178",
+        "${CARGO_TARGET_DIR:-/private/tmp}/178",
+    );
+    assert!(!portable(&old_macos_only_fallback));
+}

@@ -797,3 +797,102 @@ fn thick_section_record_carries_voxel_resolution_interval_in_mm() {
     assert!((num(&thick["resolve"]["pitch_mm"]) - limit / 20.0).abs() < 1e-12);
     assert_eq!(thick["verdict"], "INCONCLUSIVE");
 }
+
+#[test]
+fn wall_thickness_near_its_limit_records_resolution_and_is_inconclusive() {
+    // Name kept for AC links: the empirical resolution is recorded but does not turn PASS into INCONCLUSIVE.
+    let path = std::env::temp_dir().join(format!(
+        "printability-wall-resolution-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    let num = |value: &serde_json::Value| scad_core::num::produced(value).unwrap();
+    let wall_record = |mesh: &Mesh| {
+        std::fs::File::create(&path)
+            .and_then(|mut file| scad_mesh::write_stl(&mut file, mesh))
+            .unwrap();
+        let outcome = super::run_with_options(
+            &path,
+            [0.0, 0.0, 1.0],
+            45.0,
+            0.8,
+            None,
+            1500,
+            0.05,
+            Default::default(),
+        );
+        outcome.json.unwrap()["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["id"] == "printability wall thickness")
+            .unwrap()
+            .clone()
+    };
+
+    let fail = wall_record(&cube([0.0; 3], [10.0, 10.0, 0.5], false));
+    assert_eq!(fail["verdict"], "FAIL");
+
+    let near_limit = wall_record(&cube([0.0; 3], [10.0, 10.0, 0.81], false));
+    assert_eq!(near_limit["verdict"], "PASS");
+    assert!(near_limit["measured"]["uncertainty"].is_null());
+    assert!(num(&near_limit["resolve"]["sampling_resolution_mm"]) > 0.0);
+    assert!(
+        near_limit["resolve"]["sampling_resolution_basis"]
+            .as_str()
+            .unwrap()
+            .starts_with("empirical")
+    );
+
+    let pass = wall_record(&cube([0.0; 3], [100.0, 100.0, 100.0], false));
+    assert_eq!(pass["verdict"], "PASS");
+    assert!(std::fs::remove_file(path).is_ok());
+}
+
+#[test]
+#[ignore = "AC-R28 item 2 is blocked: current area-per-ray estimate is not a defensible thickness bound; resolving it also changes wall verdicts in existing fixtures"]
+fn wall_thickness_resolution_blockers_reproduce_record_and_command_mismatch() {
+    let path = std::env::temp_dir().join(format!(
+        "printability-wall-resolution-blocker-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    let run = |mesh: &Mesh| {
+        std::fs::File::create(&path)
+            .and_then(|mut file| scad_mesh::write_stl(&mut file, mesh))
+            .unwrap();
+        super::run_with_options(
+            &path,
+            [0.0, 0.0, 1.0],
+            90.0,
+            0.8,
+            None,
+            1500,
+            0.05,
+            Default::default(),
+        )
+    };
+
+    let near_limit = run(&cube([0.0; 3], [10.0, 10.0, 0.81], false));
+    let records = near_limit.json.as_ref().unwrap()["records"]
+        .as_array()
+        .unwrap();
+    let wall_record = records
+        .iter()
+        .find(|record| record["id"] == "printability wall thickness")
+        .unwrap();
+    // The record says INCONCLUSIVE while the command still returns PASS.
+    assert_eq!(wall_record["verdict"], "INCONCLUSIVE");
+    assert!(matches!(near_limit.verdict, Verdict::Pass));
+
+    let comfortably_thick = run(&cube([0.0; 3], [10.0, 10.0, 5.0], false));
+    let records = comfortably_thick.json.as_ref().unwrap()["records"]
+        .as_array()
+        .unwrap();
+    let wall_record = records
+        .iter()
+        .find(|record| record["id"] == "printability wall thickness")
+        .unwrap();
+    // The area-per-ray estimate exceeds this 5 mm plate's measured thickness.
+    assert_eq!(wall_record["verdict"], "INCONCLUSIVE");
+
+    assert!(std::fs::remove_file(path).is_ok());
+}

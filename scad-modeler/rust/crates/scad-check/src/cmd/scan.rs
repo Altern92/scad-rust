@@ -405,7 +405,7 @@ impl ScanDeviation {
         record
             .assumptions
             .push("population standard deviation; nearest-rank percentiles".into());
-        record.resolve = serde_json::json!({"matched":r.matched,"unmatched":r.unmatched,"loaded_points":loaded_points,"analyzed_points":r.points.len(),"minimum_match_fraction":MINIMUM_MATCH_FRACTION,"mean_mm":r.mean_mm,"std_mm":r.std_mm,"min_mm":r.min_mm,"max_mm":r.max_mm,"p1_mm":r.percentiles_mm[0],"p5_mm":r.percentiles_mm[1],"p50_mm":r.percentiles_mm[2],"p95_mm":r.percentiles_mm[3],"p99_mm":r.percentiles_mm[4],"uncovered_area_mm2":r.uncovered_area_mm2,"uncovered_percent":r.uncovered_percent,"warnings":r.orientation_warning,"clusters":clusters,"sidecar":{"path":self.out,"sha256":ply_hash},"colour_scale":{"min_mm":-colour_range,"max_mm":colour_range,"tolerance_mm":self.tolerance_band}});
+        record.resolve = serde_json::json!({"matched":r.matched,"unmatched":r.unmatched,"loaded_points":loaded_points,"analyzed_points":r.points.len(),"sampling_resolution":{"sample_count":r.points.len(),"unit":"points","population_count":loaded_points},"minimum_match_fraction":MINIMUM_MATCH_FRACTION,"mean_mm":r.mean_mm,"std_mm":r.std_mm,"min_mm":r.min_mm,"max_mm":r.max_mm,"p1_mm":r.percentiles_mm[0],"p5_mm":r.percentiles_mm[1],"p50_mm":r.percentiles_mm[2],"p95_mm":r.percentiles_mm[3],"p99_mm":r.percentiles_mm[4],"uncovered_area_mm2":r.uncovered_area_mm2,"uncovered_percent":r.uncovered_percent,"warnings":r.orientation_warning,"clusters":clusters,"sidecar":{"path":self.out,"sha256":ply_hash},"colour_scale":{"min_mm":-colour_range,"max_mm":colour_range,"tolerance_mm":self.tolerance_band}});
         let mut records = Vec::new();
         if let Err(e) = record::push(&record, &mut records) {
             return usage(e);
