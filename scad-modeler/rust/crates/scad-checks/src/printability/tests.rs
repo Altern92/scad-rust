@@ -757,3 +757,41 @@ fn h4_thick_section_bound_uses_root_three_times_the_pitch() {
         scad_core::record::Judged::Pass
     );
 }
+
+// AC-R28.1: the voxel thick-section record carries its resolution as a sqrt(3)*pitch interval in mm.
+#[test]
+fn thick_section_record_carries_voxel_resolution_interval_in_mm() {
+    use super::PrintabilityOptions;
+    let limit = 2.3;
+    let path = std::env::temp_dir().join(format!(
+        "printability-thick-resolution-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    let mesh = cube([0.0; 3], [limit + 0.001; 3], false);
+    std::fs::File::create(&path)
+        .and_then(|mut file| scad_mesh::write_stl(&mut file, &mesh))
+        .unwrap();
+    let options = PrintabilityOptions {
+        max_thick: Some(limit),
+        ..Default::default()
+    };
+    let outcome =
+        super::run_with_options(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1, 0.05, options);
+    let _ = std::fs::remove_file(&path);
+    let records = outcome.json.as_ref().unwrap()["records"]
+        .as_array()
+        .unwrap();
+    let thick = records
+        .iter()
+        .find(|r| r["id"] == "printability thick section")
+        .expect("thick-section record");
+    let measured = &thick["measured"];
+    let value = measured["value"].as_f64().unwrap();
+    let half = 3.0_f64.sqrt() * limit / 20.0;
+    assert_eq!(measured["unit"], "mm");
+    // Sampled maximum is a lower bound: the proven interval is [value, value + sqrt(3)*pitch].
+    assert_eq!(measured["uncertainty"]["lo"].as_f64().unwrap(), value);
+    assert!((measured["uncertainty"]["hi"].as_f64().unwrap() - value - half).abs() < 1e-9);
+    assert!((thick["resolve"]["pitch_mm"].as_f64().unwrap() - limit / 20.0).abs() < 1e-12);
+    assert_eq!(thick["verdict"], "INCONCLUSIVE");
+}

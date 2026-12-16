@@ -105,7 +105,8 @@ fn sweep_record(
     );
     record.resolve = swept_deg.map_or(
         Value::Null,
-        |range| json!({"motion_id": id, "swept_deg": range}),
+        // AC-R28.1: the pose-sampling resolution, with its unit, beside the sampled clearance.
+        |range| json!({"motion_id": id, "swept_deg": range, "sampling_step_deg": step}),
     );
     record.assumptions.push(format!(
         "finite pose sampling: {samples} sampled poses{}",

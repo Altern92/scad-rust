@@ -1293,3 +1293,14 @@ fn submillimetre_hole_samples_remain_distinct_under_large_plate() {
         }
     }
 }
+
+#[test]
+fn sampled_fastener_record_carries_its_sampling_step_in_mm() {
+    let spec = std::path::Path::new("fasteners.json");
+    let value = sampled_record("fastener M5".into(), true, &[], spec)
+        .to_value()
+        .unwrap();
+    assert_eq!(value["evidence_class"], "SAMPLED");
+    assert_eq!(value["resolve"]["sampling_step_mm"], STEP);
+    assert_eq!(value["resolve"]["ring_points"], 12);
+}

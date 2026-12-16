@@ -181,11 +181,20 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "AC-R28.2: voxel-audit is advisory and does not apply resolution to a verdict limit"]
-    fn value_within_sampling_resolution_of_limit_is_inconclusive() {
+    #[allow(clippy::unwrap_used)]
+    fn voxel_audit_is_advisory_and_never_judges_against_a_limit() {
+        // AC-R28.2 does not apply: voxel-audit has no verdict limit, so it never emits PASS/FAIL.
         let stl = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/metamorphic/hole_fn8.stl");
-        let outcome = run(&[stl], 0.4, 0.4);
-        assert!(matches!(outcome.verdict, Verdict::Degraded(_)));
+        for pitch in [0.4, 2.0] {
+            let outcome = run(std::slice::from_ref(&stl), pitch, pitch);
+            let records = outcome.json.as_ref().unwrap()["records"]
+                .as_array()
+                .unwrap();
+            assert!(!records.is_empty());
+            for record in records {
+                assert_eq!(record["verdict"], "ADVISORY");
+            }
+        }
     }
 
     fn append_cube(mesh: &mut scad_mesh::Mesh, low: f64, size: f64, reverse: bool) {
