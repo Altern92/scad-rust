@@ -731,5 +731,20 @@
   "scad-modeler/rust/crates/scad-checks/src/requirements.rs::motion_sweep_requirement_checks_measured_range_and_missing_motion_is_unverified",
   "scad-modeler/rust/crates/scad-checks/src/requirements.rs::parameter_effect_uses_measured_delta_and_uncertainty_and_fail_precedes_missing_data",
   "scad-modeler/rust/crates/scad-checks/src/requirements.rs::min_clearance_and_coaxial_requirements_get_a_verdict_per_requirement_id"
+ ],
+ "AC-R31.2": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::ci_full_configures_required_checks_on_linux_and_macos",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::merge_to_main_runs_fmt_clippy_release_tests_and_fixtures_on_linux",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::release_tag_runs_every_full_ci_job_and_step"
+ ],
+ "AC-R4.2": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::reference_loop_benchmark_lists_five_seeded_designs_and_full_ci_gates_it"
+ ],
+ "AC-R6.2": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::mutant_repro_compare_accepts_same_lists_and_rejects_a_moved_mutant"
+ ],
+ "AC-R10.2": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::mutant_repro_compare_accepts_same_lists_and_rejects_a_moved_mutant"
  ]
 }
