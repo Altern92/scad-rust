@@ -797,3 +797,38 @@ fn thick_section_record_carries_voxel_resolution_interval_in_mm() {
     assert!((num(&thick["resolve"]["pitch_mm"]) - limit / 20.0).abs() < 1e-12);
     assert_eq!(thick["verdict"], "INCONCLUSIVE");
 }
+
+#[test]
+#[ignore = "AC-R28 wall-ray resolution needs a bound that preserves existing definite FAIL fixtures"]
+fn wall_thickness_near_its_limit_records_resolution_and_is_inconclusive() {
+    let path = std::env::temp_dir().join(format!(
+        "printability-wall-resolution-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    let mesh = cube([0.0; 3], [10.0, 10.0, 0.8], false);
+    std::fs::File::create(&path)
+        .and_then(|mut file| scad_mesh::write_stl(&mut file, &mesh))
+        .unwrap();
+    let outcome = super::run_with_options(
+        &path,
+        [0.0, 0.0, 1.0],
+        45.0,
+        0.8,
+        None,
+        1500,
+        0.05,
+        Default::default(),
+    );
+    let _ = std::fs::remove_file(&path);
+    let records = outcome.json.unwrap()["records"].as_array().unwrap().clone();
+    let wall = records
+        .iter()
+        .find(|record| record["id"] == "printability wall thickness")
+        .expect("wall thickness record");
+    assert_eq!(wall["verdict"], "INCONCLUSIVE");
+    assert!(
+        scad_core::num::produced(&wall["measured"]["uncertainty"]["hi"])
+            > scad_core::num::produced(&wall["measured"]["value"])
+    );
+    assert!(wall["resolve"]["sampling_resolution_mm"].is_number());
+}

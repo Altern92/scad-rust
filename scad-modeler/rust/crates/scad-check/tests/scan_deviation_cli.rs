@@ -225,6 +225,18 @@ fn deviation_sample_limit_is_reported_as_sampled_evidence() {
     assert_eq!(record["records"][0]["evidence_class"], "SAMPLED");
     assert_eq!(record["records"][0]["resolve"]["loaded_points"], 2);
     assert_eq!(record["records"][0]["resolve"]["analyzed_points"], 1);
+    assert_eq!(
+        record["records"][0]["resolve"]["sampling_resolution"]["sample_count"],
+        1
+    );
+    assert_eq!(
+        record["records"][0]["resolve"]["sampling_resolution"]["unit"],
+        "points"
+    );
+    assert_eq!(
+        record["records"][0]["resolve"]["sampling_resolution"]["population_count"],
+        2
+    );
 }
 
 #[test]
