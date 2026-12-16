@@ -21,7 +21,7 @@ env:
 
 jobs:
   lint:
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' || github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,7 +38,7 @@ jobs:
       - run: cargo clippy --all-features --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
 
   occt:
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' || github.ref_type == 'tag'
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -112,54 +112,54 @@ jobs:
       - name: Check CLI release build
         run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check && bash scripts/check-links.sh scad-modeler/rust/target/release/scad-check
       - name: Install from the checkout ships tracked files only
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' || github.ref_type == 'tag'
         run: bash scripts/test_install.sh
       - name: Run shell fixture suite
         env:
           SCAD_TEST_REQUIRE_TOOLS: "1"
         run: xvfb-run -a bash scad-modeler/tests/run_all.sh
       - name: Report R7 cold and warm validation timings
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' || github.ref_type == 'tag'
         # pipefail: without it the step takes tee's exit code and a failing R7 check passes
         run: set -o pipefail; xvfb-run -a sh scad-modeler/tests/r7_validate_cache.sh | tee -a "$GITHUB_STEP_SUMMARY"
       # planted defects + clean controls (bench/README.md) and reference projects (bench/reference/README.md)
       - name: Run seeded-defect benchmark
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' || github.ref_type == 'tag'
         run: xvfb-run -a bash bench/pipeline_bench.sh
       - name: Run reference projects
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' || github.ref_type == 'tag'
         env:
           SCAD_TEST_REQUIRE_TOOLS: "1"
         run: xvfb-run -a bash bench/reference/run.sh
       - name: Run seeded fit repair benchmark
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' || github.ref_type == 'tag'
         run: xvfb-run -a sh bench/repair/run.sh
       # public-dataset subset (bench/external/README.md): ~3 MB fetched by hash, no secrets, < 1 min
       - name: Run external benchmark subset
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' || github.ref_type == 'tag'
         env:
           SCAD_BENCH_DATA: ${{ runner.temp }}/datasets
         run: sh bench/external/fetch.sh && sh bench/external/run.sh
       - name: Cache NIST AMMT X4 meshes
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' || github.ref_type == 'tag'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/nist-x4
           key: nist-ammt-x4-d9fc086ca8c0bc3722709e5c03a39c5c1cf60553845ff62f5699780e1d3c1734-d31dd4b72101cde9ec7422a74b4e1b2c87c21c0e92e1ee9ba71a54e18904f583
       - name: Fetch and verify NIST AMMT X4 meshes
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' || github.ref_type == 'tag'
         env:
           SCAD_X4_DIR: ${{ runner.temp }}/nist-x4
         run: sh bench/x4/fetch.sh
       - name: Run NIST AMMT X4 CT to CAD pipeline
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' || github.ref_type == 'tag'
         env:
           SCAD_X4_DIR: ${{ runner.temp }}/nist-x4
           SCAD_TEST_REQUIRE_TOOLS: "1"
         run: cargo test --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check --test x4_ct_end_to_end
 
   macos:
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' || github.ref_type == 'tag'
     # macOS clocks tick in microseconds; CalculiX is unavailable from Homebrew, so its tests skip without REQUIRE_TOOLS.
     runs-on: macos-latest
     env:
@@ -211,7 +211,7 @@ jobs:
         run: bash scad-modeler/tests/run_all.sh
 
   windows:
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' || github.ref_type == 'tag'
     # NEXT.md Windows step 4: build, Clippy and the test suite on Windows. No OpenSCAD yet, so tools-dependent
     # tests skip; MCP stdio and Unix-permission tests are cfg(unix).
     runs-on: windows-latest

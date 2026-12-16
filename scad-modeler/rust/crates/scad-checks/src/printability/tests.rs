@@ -786,12 +786,14 @@ fn thick_section_record_carries_voxel_resolution_interval_in_mm() {
         .find(|r| r["id"] == "printability thick section")
         .expect("thick-section record");
     let measured = &thick["measured"];
-    let value = measured["value"].as_f64().unwrap();
+    // Numbers are read through serde: ac_source_contracts forbids raw float reads outside num.rs.
+    let num = |v: &serde_json::Value| serde_json::from_value::<f64>(v.clone()).unwrap();
+    let value = num(&measured["value"]);
     let half = 3.0_f64.sqrt() * limit / 20.0;
     assert_eq!(measured["unit"], "mm");
     // Sampled maximum is a lower bound: the proven interval is [value, value + sqrt(3)*pitch].
-    assert_eq!(measured["uncertainty"]["lo"].as_f64().unwrap(), value);
-    assert!((measured["uncertainty"]["hi"].as_f64().unwrap() - value - half).abs() < 1e-9);
-    assert!((thick["resolve"]["pitch_mm"].as_f64().unwrap() - limit / 20.0).abs() < 1e-12);
+    assert_eq!(num(&measured["uncertainty"]["lo"]), value);
+    assert!((num(&measured["uncertainty"]["hi"]) - value - half).abs() < 1e-9);
+    assert!((num(&thick["resolve"]["pitch_mm"]) - limit / 20.0).abs() < 1e-12);
     assert_eq!(thick["verdict"], "INCONCLUSIVE");
 }

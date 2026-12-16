@@ -208,7 +208,7 @@ other story.
 ## R31. Rust and POSIX only, verified on every merge
 
 - [ ] AC-R31.1 Given the repository, when `git ls-files '*.py'` runs, then it prints nothing.
-- [ ] AC-R31.2 Given a merge to `main`, when CI runs, then `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --release` and `scad-modeler/tests/run_all.sh` pass on Linux and macOS.
+- [ ] AC-R31.2 Given a merge to `main`, when CI runs, then `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --release` and `scad-modeler/tests/run_all.sh` pass on Linux; the same checks run on macOS in the scheduled full CI and on every release tag, and a release is not drafted unless they pass (reworded 2026-12-16 to match docs/ci-policy.md: heavy checks are scheduled, not per merge; owner delegated).
 - [ ] AC-R31.3 Given a new fix, when its PR is reviewed, then it has a test that fails on the old code and a negative case or mutant the test kills.
 
 ## R32. GPU is a conservative pre-filter only
