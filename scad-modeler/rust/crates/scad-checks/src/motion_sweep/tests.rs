@@ -17,6 +17,14 @@ fn motion_boundary_keeps_degrees_and_millimetres_typed() {
 }
 
 #[test]
+fn swallowed_contact_json_keeps_rounded_angle_list_shape() {
+    assert_eq!(
+        swallowed_contact_angles(&[(12.0004, 0, 3.1, 45.2, 0.4)]),
+        vec![12.0]
+    );
+}
+
+#[test]
 fn one_driver_per_part_keeps_the_legacy_pose_bytes() {
     let drivers = vec![
         (
@@ -1093,6 +1101,11 @@ fn close_linear_pass_is_certified_without_inventing_contact() {
 
 #[test]
 fn unresolved_near_contact_interval_is_inconclusive() {
+    assert_eq!(
+        EXIT_MAP.code_for(&Verdict::Inconclusive("mesh-query-unreliable".into())),
+        EXIT_MAP.fail,
+        "unresolved continuous motion keeps its previous FAIL exit mapping"
+    );
     let moving = prepared_part("moving.stl", cube([0.0; 3], [1.0; 3]));
     let fixed = prepared_part("fixed.stl", cube([1.01, 0.0, 0.0], [2.01, 1.0, 1.0]));
     let parts = [moving, fixed];
@@ -1397,7 +1410,10 @@ fn declared_resting_contact_sliding_in_plane_falls_back_to_sampling_not_inconclu
 // H4 (bench/H4_MUTANTS.md): tests that kill FAIL->PASS mutants in evaluate and run_one.
 
 fn h4_run(parts: &[(&str, Mesh)], joints: &str) -> Outcome {
-    let dir = std::env::temp_dir().join(format!("scad-motion-h4-{}", scad_core::unique_suffix()));
+    let dir =
+        PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
+            .join("179")
+            .join(format!("scad-motion-h4-{}", scad_core::unique_suffix()));
     fs::create_dir_all(&dir).unwrap();
     let paths: Vec<PathBuf> = parts
         .iter()
@@ -1905,4 +1921,45 @@ fn sampled_motion_clearance_bound_controls_inconclusive_pass_and_fail() {
         collision.json.as_ref().unwrap()["records"][0]["verdict"],
         "FAIL"
     );
+}
+
+#[test]
+fn sampled_declared_nonresting_contact_uses_its_clearance_allowance_and_bound() {
+    let joints = r#"{"static":["fixed"],"contacts":[{"pair":["fixed","moving"],"joint_type":"press","expected_interference_mm":[0.0,0.05]}],"motion":[{"id":"sampled","range_deg":[0,180],"step_deg":180,"drivers":[{"part":"moving","type":"unsupported","axis":[0,0,1]}]}]}"#;
+    let outcome = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0; 3])),
+            ("fixed", cube([0.0, 0.0, 1.05], [1.0, 1.0, 2.05])),
+        ],
+        joints,
+    );
+    assert_eq!(
+        outcome.verdict,
+        Verdict::Inconclusive("sampled-clearance-bound".into()),
+        "{outcome:?}"
+    );
+    let record = &outcome.json.as_ref().unwrap()["records"][0];
+    assert!(num::produced(&record["resolve"]["sampled_clearance_bound_mm"]).unwrap() > 0.0);
+    assert_eq!(record["verdict"], "INCONCLUSIVE");
+}
+
+#[test]
+fn sampled_record_keeps_the_overall_worst_clearance_when_another_pair_is_sampled() {
+    let joints = r#"{"static":["fixed"],"motion":[{"id":"mixed","range_deg":[0,1],"step_deg":1,"min_clearance_mm":0.1,"drivers":[{"part":"sampled","type":"unsupported","axis":[0,0,1]},{"part":"continuous-a","type":"prismatic","axis":[0,0,1],"ratio":0},{"part":"continuous-b","type":"prismatic","axis":[0,0,1],"ratio":0}]}]}"#;
+    let outcome = h4_run(
+        &[
+            ("fixed", cube([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])),
+            ("sampled", cube([10.0, 0.0, 0.0], [11.0, 1.0, 1.0])),
+            ("continuous-a", cube([20.0, 0.0, 0.0], [21.0, 1.0, 1.0])),
+            ("continuous-b", cube([21.2, 0.0, 0.0], [22.2, 1.0, 1.0])),
+        ],
+        joints,
+    );
+    let record = &outcome.json.as_ref().unwrap()["records"][0];
+    let measured = num::produced(&record["measured"]["value"]).unwrap();
+    assert!(
+        measured < 1.0,
+        "record must preserve the overall worst clearance: {record}"
+    );
+    assert!(record["measured"]["uncertainty"].is_null());
 }

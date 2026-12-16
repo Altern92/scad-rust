@@ -36,11 +36,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[
-        ("inconclusive", 5),
-        ("mesh-query-unreliable", 5),
-        ("sampled-clearance-bound", 5),
-    ],
+    extra: &[("inconclusive", 5), ("sampled-clearance-bound", 5)],
 };
 
 struct Part {
@@ -829,6 +825,13 @@ fn pair_sampled_displacement_bound(
         bound = bound.max(movement);
     }
     Ok(bound)
+}
+
+fn swallowed_contact_angles(swallowed: &[(f64, usize, f64, f64, f64)]) -> Vec<f64> {
+    swallowed
+        .iter()
+        .map(|record| (record.0 * 1000.0).round() / 1000.0)
+        .collect()
 }
 
 const CA_MAX_ITERATIONS: usize = 64;
@@ -2219,12 +2222,13 @@ fn run_one(
     }
     let mut sampled_clearance_bound_mm: Option<f64> = None;
     let mut sampled_clearance_min_mm: Option<f64> = None;
+    let mut sampled_pair_clearances: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
     let mut sampled_clearance_uncertain = false;
     for pair_index in &sampled_pair_indices {
         let pair = &pairs[*pair_index];
-        // A declared zero-clearance contact keeps its existing allowance semantics.
-        // Undeclared pairs still judge clearance against zero and need the bound.
-        if pair.required <= 0.0 && pair.allow.is_some() {
+        // Resting contact is judged by its existing contact semantics, so its zero
+        // clearance is not a clearance claim that the sampling bound should narrow.
+        if pair.declared_joint_type.as_deref() == Some("resting") {
             continue;
         }
         let mut minimum = f64::INFINITY;
@@ -2234,7 +2238,8 @@ fn run_one(
             let pose_b = transforms.get(&pair.b).unwrap_or(&QueryPose::IDENTITY);
             let (clearance, hit, _) = pair_measure(&parts[pair.a], pose_a, &parts[pair.b], pose_b)
                 .map_err(|error| SweepError::Geometry(format!("motion '{id}': {error}")))?;
-            minimum = minimum.min(if hit { 0.0 } else { clearance });
+            let sampled_clearance = if hit { -clearance } else { clearance };
+            minimum = minimum.min(sampled_clearance);
         }
         let bound = pair_sampled_displacement_bound(pair, parts, &results, &resolved)
             .map_err(|error| SweepError::Geometry(format!("motion '{id}': {error}")))?;
@@ -2242,11 +2247,17 @@ fn run_one(
             Some(sampled_clearance_min_mm.map_or(minimum, |v| v.min(minimum)));
         sampled_clearance_bound_mm =
             Some(sampled_clearance_bound_mm.map_or(bound, |v| v.max(bound)));
-        if minimum - bound < pair.required {
+        sampled_pair_clearances.insert(*pair_index, (minimum, bound));
+        let required = if let Some(allow) = pair.allow {
+            -allow
+        } else {
+            pair.required
+        };
+        if minimum - bound < required {
             sampled_clearance_uncertain = true;
             lines.push(format!(
                 "  INCONCLUSIVE: sampled clearance {:.3} mm minus geometric bound {:.3} mm is below required {:.3} mm for {} <-> {}; use a finer step",
-                minimum, bound, pair.required, base(&parts[pair.a].path), base(&parts[pair.b].path)
+                minimum, bound, required, base(&parts[pair.a].path), base(&parts[pair.b].path)
             ));
         }
     }
@@ -2350,7 +2361,18 @@ fn run_one(
         } else {
             "CHECKED"
         };
-    let out = json!({"id":m.get("id"),"pass":ok,"status":status,"continuous_pairs":continuous_pairs,"sampled_pairs":sampled_pairs,"sampled_clearance_min_mm":sampled_clearance_min_mm,"sampled_clearance_bound_mm":sampled_clearance_bound_mm,"sampled_clearance_inconclusive":sampled_clearance_uncertain,"unresolved_intervals":unresolved_intervals,"samples":results.len(),"swept_deg":[lo,hi],"step_deg":step,"min_clearance_required_mm":motion_length(m.get("min_clearance_mm"),0.0),"worst":{"t_deg":(worst.0*10000.0).round()/10000.0,"clearance_mm":clearance,"pair":worst_pair,"interfering":worst.1<0.0},"clash_t_deg":clashes.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"violation_t_deg":violations.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"swallowed_contact_t_deg":swallowed.iter().map(|r|(r.0,r.1,r.2,r.3,r.4)).collect::<Vec<_>>(),"stop_failures":stop_fail});
+    let record_clearance = worst.2.and_then(|pair_index| {
+        sampled_pair_clearances
+            .get(&pair_index)
+            .map(|(minimum, _)| *minimum)
+            .or_else(|| (worst.1 >= 0.0).then_some(worst.1))
+    });
+    let record_bound = worst.2.and_then(|pair_index| {
+        sampled_pair_clearances
+            .get(&pair_index)
+            .map(|(_, bound)| *bound)
+    });
+    let out = json!({"id":m.get("id"),"pass":ok,"status":status,"continuous_pairs":continuous_pairs,"sampled_pairs":sampled_pairs,"sampled_clearance_min_mm":sampled_clearance_min_mm,"sampled_clearance_bound_mm":sampled_clearance_bound_mm,"record_clearance_mm":record_clearance,"record_clearance_bound_mm":record_bound,"sampled_clearance_inconclusive":sampled_clearance_uncertain,"unresolved_intervals":unresolved_intervals,"samples":results.len(),"swept_deg":[lo,hi],"step_deg":step,"min_clearance_required_mm":motion_length(m.get("min_clearance_mm"),0.0),"worst":{"t_deg":(worst.0*10000.0).round()/10000.0,"clearance_mm":clearance,"pair":worst_pair,"interfering":worst.1<0.0},"clash_t_deg":clashes.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"violation_t_deg":violations.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"swallowed_contact_t_deg":swallowed_contact_angles(&swallowed),"stop_failures":stop_fail});
     if ok {
         lines.push(format!(
             "  PASS  '{id}': {} positions, worst clearance {:.3} mm at t={:.2}deg ({})",
@@ -2591,8 +2613,9 @@ pub fn run(
                     usize::try_from(out["samples"].as_u64().unwrap_or(0)).unwrap_or(0),
                     num::produced(&out["step_deg"]),
                     num::finite_array::<2>(&out["swept_deg"], "swept_deg").ok(),
-                    num::produced(&out["sampled_clearance_min_mm"]).or(Some(clearance)),
-                    num::produced(&out["sampled_clearance_bound_mm"]),
+                    num::produced(&out["record_clearance_mm"])
+                        .or_else(|| clearance.is_finite().then_some(clearance)),
+                    num::produced(&out["record_clearance_bound_mm"]),
                     num::produced(&out["min_clearance_required_mm"]).unwrap_or(0.0),
                     joints,
                     stls,
