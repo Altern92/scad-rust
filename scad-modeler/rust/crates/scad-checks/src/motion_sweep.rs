@@ -5,7 +5,7 @@
 
 use scad_core::model::resolve_name;
 use scad_core::record::{
-    Environment, EvidenceClass, Geometry, Judged, Measured, Record, Sense, Source,
+    Bound, Environment, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense, Source,
 };
 use scad_core::{
     ExitMap, Outcome, Verdict, num,
@@ -36,7 +36,11 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[],
+    extra: &[
+        ("inconclusive", 5),
+        ("mesh-query-unreliable", 5),
+        ("sampled-clearance-bound", 5),
+    ],
 };
 
 struct Part {
@@ -91,6 +95,7 @@ fn sweep_record(
     step: Option<f64>,
     swept_deg: Option<[f64; 2]>,
     min_clearance: Option<f64>,
+    sampled_bound_mm: Option<f64>,
     limit: f64,
     joints: &Path,
     stls: &[PathBuf],
@@ -106,7 +111,7 @@ fn sweep_record(
     record.resolve = swept_deg.map_or(
         Value::Null,
         // AC-R28.1: the pose-sampling resolution, with its unit, beside the sampled clearance.
-        |range| json!({"motion_id": id, "swept_deg": range, "sampling_step_deg": step}),
+        |range| json!({"motion_id": id, "swept_deg": range, "sampling_step_deg": step, "sampled_clearance_bound_mm": sampled_bound_mm}),
     );
     record.assumptions.push(format!(
         "finite pose sampling: {samples} sampled poses{}",
@@ -169,7 +174,12 @@ fn sweep_record(
         record.measured = Some(Measured {
             value: clearance,
             unit: "mm".into(),
-            uncertainty: None,
+            uncertainty: sampled_bound_mm.filter(|bound| bound.is_finite() && *bound >= 0.0).map(|bound| Interval {
+                lo: clearance - bound,
+                hi: clearance,
+                bound: Bound::Proven,
+                basis: format!("maximum summed vertex displacement between consecutive sampled poses: {bound} mm"),
+            }),
             limit,
             sense: Sense::AtLeast,
         });
@@ -787,6 +797,38 @@ fn pair_measure(
     distance(&a.query, pose_a, &b.query, pose_b)
         .map(|d| (d, false, None))
         .map_err(|e| e.to_string())
+}
+
+fn pair_sampled_displacement_bound(
+    pair: &Pair,
+    parts: &[Part],
+    results: &[SweepResult],
+    resolved: &[(Value, usize)],
+) -> Result<f64, String> {
+    let mut bound: f64 = 0.0;
+    for window in results.windows(2) {
+        let before = composed_transforms(resolved, window[0].0)?;
+        let after = composed_transforms(resolved, window[1].0)?;
+        let displacement = |member: usize| -> f64 {
+            let mesh = &parts[member].mesh;
+            let a = before.get(&member).unwrap_or(&QueryPose::IDENTITY);
+            let b = after.get(&member).unwrap_or(&QueryPose::IDENTITY);
+            mesh.vertices
+                .iter()
+                .map(|vertex| {
+                    let point = scad_mesh::query::QueryVector::new(vertex[0], vertex[1], vertex[2]);
+                    (b.transform_point(point) - a.transform_point(point)).length()
+                })
+                .fold(0.0, f64::max)
+        };
+        // Pair clearance can change by the sum of each part's largest vertex displacement.
+        let movement = displacement(pair.a) + displacement(pair.b);
+        if !movement.is_finite() {
+            return Err("sampled vertex displacement bound is not finite".into());
+        }
+        bound = bound.max(movement);
+    }
+    Ok(bound)
 }
 
 const CA_MAX_ITERATIONS: usize = 64;
@@ -1777,6 +1819,7 @@ struct Pair {
 }
 type SwallowedContact = (usize, f64, f64, f64);
 type SampleEvaluation = (f64, Option<usize>, Vec<usize>, Vec<SwallowedContact>);
+type SweepResult = (f64, f64, Option<usize>, Vec<usize>, Vec<SwallowedContact>);
 fn py_float_repr(value: f64) -> String {
     let text = format!("{value}");
     if !text.contains('.') && !text.contains('e') && !text.contains('E') {
@@ -2088,6 +2131,7 @@ fn run_one(
     let mut unresolved_intervals = Vec::new();
     let mut ccd_failures: Vec<(usize, f64)> = Vec::new();
     let mut sampled_pairs = 0usize;
+    let mut sampled_pair_indices = BTreeSet::new();
     let mut declared_contact_fallbacks: Vec<String> = Vec::new();
     for (pair_index, pair) in pairs.iter().enumerate() {
         // A measured failure already decides this pair; never let a later
@@ -2097,6 +2141,7 @@ fn run_one(
         }
         let Some(drivers) = pair_drivers(pair, &resolved) else {
             sampled_pairs += 1;
+            sampled_pair_indices.insert(pair_index);
             continue;
         };
         continuous_pairs += 1;
@@ -2116,6 +2161,7 @@ fn run_one(
                     // so advancement can never certify it: fall back to the sampled check, as before v1.3.
                     continuous_pairs -= 1;
                     sampled_pairs += 1;
+                    sampled_pair_indices.insert(pair_index);
                     declared_contact_fallbacks.push(interval);
                     break;
                 }
@@ -2170,6 +2216,39 @@ fn run_one(
         lines.push(format!(
             "  INCONCLUSIVE: motion '{id}' conservative advancement: {interval}"
         ));
+    }
+    let mut sampled_clearance_bound_mm: Option<f64> = None;
+    let mut sampled_clearance_min_mm: Option<f64> = None;
+    let mut sampled_clearance_uncertain = false;
+    for pair_index in &sampled_pair_indices {
+        let pair = &pairs[*pair_index];
+        // A declared zero-clearance contact keeps its existing allowance semantics.
+        // Undeclared pairs still judge clearance against zero and need the bound.
+        if pair.required <= 0.0 && pair.allow.is_some() {
+            continue;
+        }
+        let mut minimum = f64::INFINITY;
+        for result in &results {
+            let transforms = make_transforms(result.0)?;
+            let pose_a = transforms.get(&pair.a).unwrap_or(&QueryPose::IDENTITY);
+            let pose_b = transforms.get(&pair.b).unwrap_or(&QueryPose::IDENTITY);
+            let (clearance, hit, _) = pair_measure(&parts[pair.a], pose_a, &parts[pair.b], pose_b)
+                .map_err(|error| SweepError::Geometry(format!("motion '{id}': {error}")))?;
+            minimum = minimum.min(if hit { 0.0 } else { clearance });
+        }
+        let bound = pair_sampled_displacement_bound(pair, parts, &results, &resolved)
+            .map_err(|error| SweepError::Geometry(format!("motion '{id}': {error}")))?;
+        sampled_clearance_min_mm =
+            Some(sampled_clearance_min_mm.map_or(minimum, |v| v.min(minimum)));
+        sampled_clearance_bound_mm =
+            Some(sampled_clearance_bound_mm.map_or(bound, |v| v.max(bound)));
+        if minimum - bound < pair.required {
+            sampled_clearance_uncertain = true;
+            lines.push(format!(
+                "  INCONCLUSIVE: sampled clearance {:.3} mm minus geometric bound {:.3} mm is below required {:.3} mm for {} <-> {}; use a finer step",
+                minimum, bound, pair.required, base(&parts[pair.a].path), base(&parts[pair.b].path)
+            ));
+        }
     }
     let Some(worst) = results.iter().min_by(|a, b| a.1.total_cmp(&b.1)) else {
         return Err(format!("ERROR: motion '{id}' produced no sweep samples").into());
@@ -2244,7 +2323,8 @@ fn run_one(
         && stop_fail.is_empty()
         && swallowed.is_empty()
         && unresolved_intervals.is_empty()
-        && ccd_failures.is_empty();
+        && ccd_failures.is_empty()
+        && !sampled_clearance_uncertain;
     for f in &stop_fail {
         lines.push(format!("  FAIL  {f}"))
     }
@@ -2264,12 +2344,13 @@ fn run_one(
         || !violations.is_empty()
         || !stop_fail.is_empty()
         || !swallowed.is_empty();
-    let status = if !unresolved_intervals.is_empty() && !concrete_failure {
-        "INCONCLUSIVE"
-    } else {
-        "CHECKED"
-    };
-    let out = json!({"id":m.get("id"),"pass":ok,"status":status,"continuous_pairs":continuous_pairs,"sampled_pairs":sampled_pairs,"unresolved_intervals":unresolved_intervals,"samples":results.len(),"swept_deg":[lo,hi],"step_deg":step,"min_clearance_required_mm":motion_length(m.get("min_clearance_mm"),0.0),"worst":{"t_deg":(worst.0*10000.0).round()/10000.0,"clearance_mm":clearance,"pair":worst_pair,"interfering":worst.1<0.0},"clash_t_deg":clashes.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"violation_t_deg":violations.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"swallowed_contact_t_deg":swallowed.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"stop_failures":stop_fail});
+    let status =
+        if (!unresolved_intervals.is_empty() || sampled_clearance_uncertain) && !concrete_failure {
+            "INCONCLUSIVE"
+        } else {
+            "CHECKED"
+        };
+    let out = json!({"id":m.get("id"),"pass":ok,"status":status,"continuous_pairs":continuous_pairs,"sampled_pairs":sampled_pairs,"sampled_clearance_min_mm":sampled_clearance_min_mm,"sampled_clearance_bound_mm":sampled_clearance_bound_mm,"sampled_clearance_inconclusive":sampled_clearance_uncertain,"unresolved_intervals":unresolved_intervals,"samples":results.len(),"swept_deg":[lo,hi],"step_deg":step,"min_clearance_required_mm":motion_length(m.get("min_clearance_mm"),0.0),"worst":{"t_deg":(worst.0*10000.0).round()/10000.0,"clearance_mm":clearance,"pair":worst_pair,"interfering":worst.1<0.0},"clash_t_deg":clashes.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"violation_t_deg":violations.iter().map(|r|(r.0*1000.0).round()/1000.0).collect::<Vec<_>>(),"swallowed_contact_t_deg":swallowed.iter().map(|r|(r.0,r.1,r.2,r.3,r.4)).collect::<Vec<_>>(),"stop_failures":stop_fail});
     if ok {
         lines.push(format!(
             "  PASS  '{id}': {} positions, worst clearance {:.3} mm at t={:.2}deg ({})",
@@ -2312,7 +2393,7 @@ fn run_one(
         lines.push("    Hint: change the centre distance, backlash or layout position of the pair named, or correct the driver axis/range in joints.json motion".into())
     } else {
         lines.push(format!(
-            "  INCONCLUSIVE  '{id}': {} positions; continuous intervals remain unresolved",
+            "  INCONCLUSIVE  '{id}': {} positions; sampled clearance bound or continuous intervals remain unresolved",
             results.len()
         ));
     }
@@ -2489,12 +2570,14 @@ pub fn run(
     let mut records = Vec::new();
     let mut failed = false;
     let mut unverified = false;
+    let mut sampled_clearance_inconclusive = false;
     for m in &motions {
         match run_one(m, &parts, stls, &contacts, step_override, &mut lines) {
             Ok((out, clearance)) => {
                 let is_inconclusive = out["status"] == "INCONCLUSIVE";
                 failed |= out["pass"] == false && !is_inconclusive;
                 unverified |= is_inconclusive;
+                sampled_clearance_inconclusive |= out["sampled_clearance_inconclusive"] == true;
                 let judged = if is_inconclusive {
                     Judged::Inconclusive
                 } else if out["pass"] == true {
@@ -2508,7 +2591,8 @@ pub fn run(
                     usize::try_from(out["samples"].as_u64().unwrap_or(0)).unwrap_or(0),
                     num::produced(&out["step_deg"]),
                     num::finite_array::<2>(&out["swept_deg"], "swept_deg").ok(),
-                    Some(clearance),
+                    num::produced(&out["sampled_clearance_min_mm"]).or(Some(clearance)),
+                    num::produced(&out["sampled_clearance_bound_mm"]),
                     num::produced(&out["min_clearance_required_mm"]).unwrap_or(0.0),
                     joints,
                     stls,
@@ -2542,6 +2626,7 @@ pub fn run(
                     None,
                     None,
                     None,
+                    None,
                     0.0,
                     joints,
                     stls,
@@ -2565,6 +2650,15 @@ pub fn run(
         return Outcome {
             json: Some(json!({"records": records})),
             ..Outcome::new(motion_verdict(failed, unverified, degraded), lines)
+        };
+    }
+    if sampled_clearance_inconclusive {
+        return Outcome {
+            json: Some(json!({"records": records})),
+            ..Outcome::new(
+                Verdict::Inconclusive("sampled-clearance-bound".into()),
+                lines,
+            )
         };
     }
     if unverified {

@@ -62,6 +62,7 @@ fn motion_sweep_records_are_sampled_and_traceable() {
             Some(2.0),
             Some([0.0, 10.0]),
             Some(clearance),
+            None,
             0.5,
             &joints,
             std::slice::from_ref(&stl),
@@ -93,6 +94,7 @@ fn motion_sweep_records_are_sampled_and_traceable() {
         Some(2.0),
         Some([0.0, 10.0]),
         Some(1.25),
+        None,
         0.5,
         &joints,
         &[dir.join("missing.stl")],
@@ -112,6 +114,7 @@ fn motion_sweep_records_are_sampled_and_traceable() {
         Some(2.0),
         Some([0.0, 10.0]),
         Some(0.25),
+        None,
         0.5,
         &joints,
         &[dir.join("missing-fail.stl")],
@@ -1829,6 +1832,7 @@ fn sampled_motion_record_carries_its_pose_step_in_degrees() {
             Some(step),
             Some([0.0, 10.0]),
             Some(1.0),
+            Some(0.25),
             0.5,
             &joints,
             &[],
@@ -1838,4 +1842,67 @@ fn sampled_motion_record_carries_its_pose_step_in_degrees() {
         assert_eq!(value["measured"]["unit"], "mm");
     }
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sampled_motion_clearance_bound_controls_inconclusive_pass_and_fail() {
+    let joints = |hi: f64, step: f64, required: f64| {
+        format!(
+            r#"{{"static":["fixed"],"motion":[{{"id":"sampled","range_deg":[0,{hi}],"step_deg":{step},"min_clearance_mm":{required},"drivers":[{{"part":"moving","type":"unsupported","axis":[0,0,1]}}]}}]}}"#
+        )
+    };
+
+    // Near the limit, the sampled minimum alone exceeds the requirement, but the
+    // actual vertex displacement between poses makes the lower bound cross it.
+    let near = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0; 3])),
+            ("fixed", cube([1.12, 0.0, 0.0], [2.12, 1.0, 1.0])),
+        ],
+        &joints(20.0, 20.0, 0.1),
+    );
+    let near_text = format!("{near:?}");
+    assert_eq!(
+        near.verdict,
+        Verdict::Inconclusive("sampled-clearance-bound".into()),
+        "{near_text}"
+    );
+    assert_eq!(EXIT_MAP.code_for(&near.verdict), 5);
+    assert!(
+        near_text.contains("geometric bound") && near_text.contains("finer step"),
+        "{near_text}"
+    );
+    let near_record = &near.json.as_ref().unwrap()["records"][0];
+    assert_eq!(near_record["verdict"], "INCONCLUSIVE");
+    assert!(num::produced(&near_record["resolve"]["sampled_clearance_bound_mm"]).unwrap() > 0.0);
+    assert_eq!(near_record["measured"]["unit"], "mm");
+    assert!(num::produced(&near_record["measured"]["uncertainty"]["lo"]).unwrap() < 0.11);
+
+    // A wide clearance stays a PASS after subtracting the measured geometric bound.
+    let clear = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0; 3])),
+            ("fixed", cube([10.0, 0.0, 0.0], [11.0, 1.0, 1.0])),
+        ],
+        &joints(1.0, 1.0, 0.1),
+    );
+    let clear_text = format!("{clear:?}");
+    assert_eq!(clear.verdict, Verdict::Pass, "{clear_text}");
+    let clear_record = &clear.json.as_ref().unwrap()["records"][0];
+    assert_eq!(clear_record["verdict"], "PASS");
+    assert!(num::produced(&clear_record["measured"]["uncertainty"]["lo"]).unwrap() > 0.1);
+
+    // A sampled collision remains FAIL even though its interval would straddle the limit.
+    let collision = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0; 3])),
+            ("fixed", cube([0.5, 0.0, 0.0], [1.5, 1.0, 1.0])),
+        ],
+        &joints(20.0, 20.0, 0.1),
+    );
+    assert_eq!(collision.verdict, Verdict::Fail, "{collision:?}");
+    assert_eq!(
+        collision.json.as_ref().unwrap()["records"][0]["verdict"],
+        "FAIL"
+    );
 }
