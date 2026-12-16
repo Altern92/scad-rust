@@ -207,6 +207,30 @@ fn coverage_matrix_exits_by_the_worst_requirement() {
     assert!(!says_complete(&inconclusive));
 }
 
+#[test]
+fn approval_inconclusive_is_not_an_exit_class() {
+    let p = Project::new();
+    let spec = p.spec(&tests_file(&[LINT], ""));
+    p.validate();
+    p.set_record("scad_lint", "INCONCLUSIVE", "UNKNOWN");
+
+    let approval = p.run(&[
+        "approval",
+        "approve",
+        &spec,
+        "--quote",
+        "reviewed inconclusive result",
+    ]);
+    // Skip approval/INCONCLUSIVE: approve records the human decision, so only its own
+    // approval result determines the exit class; an inconclusive source record is not a verdict.
+    assert_eq!(code(&approval), 0, "{}", stdout(&approval));
+    assert!(
+        stdout(&approval).contains("approved"),
+        "{}",
+        stdout(&approval)
+    );
+}
+
 // AC-8: unsigned, edited, stale, single-part, other-version or record-less receipts are NOT
 // CHECKED (exit 2) even when every requirement would PASS.
 #[test]
