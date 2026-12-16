@@ -75,6 +75,7 @@ impl Approval {
                 Ok(()) => CliOutput {
                     stdout: "APPROVED_VARIANT: VERIFIED\n".into(),
                     exit_code: 0,
+                    verdict: Some("PASS"),
                     data: Some(
                         serde_json::json!({"variant_approval":{"status":"VERIFIED","file":approved.display().to_string()}}),
                     ),
@@ -83,6 +84,7 @@ impl Approval {
                 Err((exit_code, message)) => CliOutput {
                     stderr: format!("ERROR: {message}\n"),
                     exit_code,
+                    verdict: variant_verdict(exit_code),
                     data: Some(
                         serde_json::json!({"variant_approval":{"status":"REFUSED","reason":message}}),
                     ),
@@ -101,6 +103,7 @@ impl Approval {
                 Ok(()) => CliOutput {
                     stdout: format!("APPROVED_VARIANT: {variant}\n"),
                     exit_code: 0,
+                    verdict: Some("PASS"),
                     data: Some(
                         serde_json::json!({"variant_approval":{"status":"APPROVED","variant":variant}}),
                     ),
@@ -109,6 +112,7 @@ impl Approval {
                 Err((exit_code, message)) => CliOutput {
                     stderr: format!("ERROR: {message}\n"),
                     exit_code,
+                    verdict: variant_verdict(exit_code),
                     data: Some(
                         serde_json::json!({"variant_approval":{"status":"REFUSED","variant":variant,"reason":message}}),
                     ),
@@ -129,6 +133,16 @@ impl Approval {
             ),
             requirements::EXIT_MAP,
         )
+    }
+}
+
+/// Verdict label of a variant approval refusal, read from its exit code (requirements::EXIT_MAP):
+/// a REJECTED variant or failed verification is 3, a PROVISIONAL variant or inconclusive rerun 5.
+fn variant_verdict(exit_code: i32) -> Option<&'static str> {
+    match exit_code {
+        3 => Some("FAIL"),
+        5 => Some("INCONCLUSIVE"),
+        _ => None,
     }
 }
 

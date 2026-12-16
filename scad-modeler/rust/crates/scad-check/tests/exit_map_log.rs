@@ -17,7 +17,83 @@ const CLASSES: [(&str, &str); 3] = [
 ];
 
 /// Exit-map entries no run can reach, with the reason. Keep this list short and specific.
-const UNREACHABLE: &[(&str, &str, &str)] = &[];
+const UNREACHABLE: &[(&str, &str, &str)] = &[
+    (
+        "model",
+        "fail",
+        "an import error is bad input: usage, exit 4 (cmd/model.rs Model::run)",
+    ),
+    (
+        "materials",
+        "fail",
+        "a broken database is a usage error by design (cmd/materials.rs Materials::run)",
+    ),
+    (
+        "mcp",
+        "fail",
+        "the server exits 0 when stdin closes or 4 on a bad --root (src/mcp.rs serve)",
+    ),
+    (
+        "view",
+        "fail",
+        "the viewer exits 0, 2 or 4; it judges nothing (cmd/view.rs View::run)",
+    ),
+    (
+        "audit",
+        "fail",
+        "informational: pass, degraded or usage (scad-checks/src/audit.rs run)",
+    ),
+    (
+        "validation-log",
+        "fail",
+        "always PASS (scad-checks/src/validation_log.rs run)",
+    ),
+    (
+        "validate-schema",
+        "fail",
+        "genkit gives PASS or usage (scad-checks/src/genkit.rs err/ok)",
+    ),
+    (
+        "emit-part",
+        "fail",
+        "genkit gives PASS or usage (scad-checks/src/genkit.rs err/ok)",
+    ),
+    (
+        "discover-features",
+        "fail",
+        "discovery gives usage, degraded or PASS (scad-checks/src/feature_discovery.rs run)",
+    ),
+    (
+        "voxel-audit",
+        "fail",
+        "advisory: usage, PASS or degraded (scad-checks/src/voxel_audit.rs run)",
+    ),
+    (
+        "diff",
+        "fail",
+        "a change is data, not a failure: usage, degraded, inconclusive or PASS (scad-checks/src/diff.rs run)",
+    ),
+    (
+        "scan-info",
+        "fail",
+        "reports only: PASS or usage (cmd/scan.rs ScanInfo::run)",
+    ),
+    (
+        "scan-register",
+        "fail",
+        "registration_verdict(false, ..) never fails; errors are usage, exit 4 (cmd/scan.rs ScanRegister::run)",
+    ),
+    (
+        "export-step",
+        "fail",
+        "PASS, INCONCLUSIVE, degraded or usage (cmd/step.rs ExportStep::run)",
+    ),
+    (
+        "check-dependencies",
+        "fail",
+        "only reachable if a constant Regex fails to compile (scad-checks/src/dependencies.rs run_change)",
+    ),
+];
 
 struct Report {
     violations: Vec<String>,

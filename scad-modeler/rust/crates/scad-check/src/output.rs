@@ -10,7 +10,8 @@ pub(crate) struct CliOutput {
     pub(crate) stdout: String,
     pub(crate) stderr: String,
     pub(crate) exit_code: i32,
-    /// Verdict name and Validation Records for `--result-json`; only `from_outcome` sets them.
+    /// Verdict name and Validation Records for `--result-json`; `from_outcome` sets them, and hand-built
+    /// outputs of judging commands set `verdict` so the exit log (AC-R27.1) can check their exit.
     pub(crate) verdict: Option<&'static str>,
     pub(crate) records: Vec<serde_json::Value>,
     /// Requirement coverage rows (coverage, test, release-gate) for `--result-json`.
