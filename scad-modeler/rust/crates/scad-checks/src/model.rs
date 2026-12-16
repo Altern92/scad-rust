@@ -111,6 +111,9 @@ mod build_count_tests {
 
     #[test]
     fn full_validate_builds_engineering_model_once() {
+        if !super::tests::openscad_available() {
+            return;
+        }
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(4)
@@ -926,7 +929,7 @@ mod tests {
         );
     }
 
-    fn openscad_available() -> bool {
+    pub(super) fn openscad_available() -> bool {
         let banner = std::process::Command::new(crate::process::openscad())
             .arg("--version")
             .output()
