@@ -442,6 +442,7 @@ impl Variants {
         CliOutput {
             stdout,
             exit_code: if pass > 0 { 0 } else { 3 },
+            verdict: Some(if pass > 0 { "PASS" } else { "FAIL" }),
             ..CliOutput::default()
         }
     }

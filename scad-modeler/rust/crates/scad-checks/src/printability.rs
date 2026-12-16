@@ -79,6 +79,20 @@ fn measured(
 fn append_record(records: &mut Vec<Value>, untraceable: &mut Vec<String>, record: &Record) {
     if let Err(message) = scad_core::record::push(record, records) {
         untraceable.push(message);
+    } else if record.verdict == Judged::Pass
+        && record
+            .derived_from
+            .requirement_source
+            .as_ref()
+            .is_some_and(|source| source.sha256.as_deref().is_none_or(str::is_empty))
+        && records
+            .last()
+            .is_some_and(|value| value["verdict"] == "INCONCLUSIVE")
+    {
+        untraceable.push(format!(
+            "INCONCLUSIVE: {}: requirement source hash is unavailable",
+            record.id
+        ));
     }
 }
 

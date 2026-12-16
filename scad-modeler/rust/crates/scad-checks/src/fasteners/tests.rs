@@ -871,6 +871,54 @@ fn untraceable_fastener_pass_is_inconclusive_and_fail_stays_fail() {
 }
 
 #[test]
+fn fastener_records_name_and_hash_the_requirement_and_missing_source_is_inconclusive() {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-fasteners-source-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let spec = dir.join("fasteners.json");
+    let stl = dir.join("part.stl");
+    fs::write(&spec, b"[]").unwrap();
+    fs::write(&stl, b"mesh").unwrap();
+    let record = sampled_record(
+        "fasteners s1".into(),
+        true,
+        std::slice::from_ref(&stl),
+        &spec,
+    );
+    let mut values = Vec::new();
+    scad_core::record::push(&record, &mut values).unwrap();
+    assert_eq!(
+        values[0]["derived_from"]["requirement_source"]["name"],
+        spec.display().to_string()
+    );
+    assert_eq!(
+        values[0]["derived_from"]["requirement_source"]["sha256"]
+            .as_str()
+            .map(str::len),
+        Some(64)
+    );
+
+    fs::remove_file(&spec).unwrap();
+    for passed in [true, false] {
+        let unsourced = sampled_record(
+            "fasteners s1".into(),
+            passed,
+            std::slice::from_ref(&stl),
+            &spec,
+        );
+        let mut records = Vec::new();
+        scad_core::record::push(&unsourced, &mut records).unwrap();
+        assert_eq!(
+            records[0]["verdict"],
+            if passed { "INCONCLUSIVE" } else { "FAIL" }
+        );
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn tool_access_passes_open_plate_and_names_lid_ten_mm_above_head() {
     let fastener = json!({"name":"bolt A", "start":[0,0,10], "axis":[0,0,-1],
         "d":4, "length":15, "head_d":8, "head_h":3, "drive_type":"hex_key"});

@@ -1312,6 +1312,18 @@ mod tests {
         assert_eq!(failed_record["verdict"], "FAIL");
         assert!(failed_record["derived_from"]["requirement_source"]["name"].is_string());
         assert!(failed_record["derived_from"]["requirement_source"]["sha256"].is_string());
+        let missing_scad = d.join("missing.scad");
+        let origin = Origin::new(&stl, &missing_scad);
+        let mut unsourced_records = Vec::new();
+        scad_core::record::push(
+            &origin.record("X", Judged::Pass, EvidenceClass::Bounded),
+            &mut unsourced_records,
+        )
+        .unwrap();
+        assert_eq!(unsourced_records[0]["verdict"], "INCONCLUSIVE");
+        let fail = origin.record("X", Judged::Fail, EvidenceClass::Bounded);
+        scad_core::record::push(&fail, &mut unsourced_records).unwrap();
+        assert_eq!(unsourced_records[1]["verdict"], "FAIL");
         // An unreadable declaration is a FAIL record without a measurement.
         fs::write(&scad, "// EXPECTED_BBOX: [40, 20]\n")?;
         let bad = run(&stl, &scad, None, None, None, None, None, FLOOR);

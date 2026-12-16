@@ -75,6 +75,7 @@ impl Model {
                         )
                     },
                     exit_code: 0,
+                    verdict: Some("PASS"),
                     ..CliOutput::default()
                 }
             }

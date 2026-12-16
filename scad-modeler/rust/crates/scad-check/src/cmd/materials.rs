@@ -47,6 +47,7 @@ impl Materials {
                 CliOutput {
                     stdout,
                     exit_code: 0,
+                    verdict: Some("PASS"),
                     ..CliOutput::default()
                 }
             }

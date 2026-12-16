@@ -1070,6 +1070,10 @@ mod tests {
         let record = &outcome.json.as_ref().unwrap()["records"][0];
         assert_eq!(record["check"], "joint-contact");
         assert_eq!(record["evidence_class"], "MEASURED");
+        let source_sha = record["derived_from"]["requirement_source"]["sha256"].as_str();
+        assert!(source_sha.is_some_and(|sha| {
+            sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }));
         assert_eq!(record["measured"]["value"], 0.0);
         assert!(
             outcome

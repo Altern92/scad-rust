@@ -596,6 +596,15 @@ pub(super) fn check(
     for record in &records {
         if let Err(message) = crate::check_fits::push_record(record, &mut values) {
             lines.push(message);
+        } else if record.verdict == Judged::Pass
+            && values
+                .last()
+                .is_some_and(|value| value["verdict"] == "INCONCLUSIVE")
+        {
+            lines.push(format!(
+                "INCONCLUSIVE: volume_formula: no traceable source for {}",
+                record.id
+            ));
         }
     }
     (lines, failed, values)
@@ -623,6 +632,24 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         result
+    }
+
+    #[test]
+    fn volume_record_with_an_unhashed_requirement_cannot_pass() {
+        let mut record = Record::new(
+            "volume check",
+            "volume_formula",
+            env!("CARGO_PKG_VERSION"),
+            Judged::Pass,
+            EvidenceClass::Measured,
+        );
+        record.derived_from.requirement_source = Some(Source {
+            name: "part.scad".into(),
+            sha256: None,
+        });
+        let mut records = Vec::new();
+        crate::check_fits::push_record(&record, &mut records).unwrap();
+        assert_eq!(records[0]["verdict"], "INCONCLUSIVE");
     }
 
     #[test]
@@ -761,6 +788,10 @@ mod tests {
         assert_eq!(r["measured"]["sense"], "at_most");
         let g = &r["derived_from"]["geometry"][0];
         assert_eq!(g["sha256"].as_str().map(str::len), Some(64));
+        let requirement_sha = r["derived_from"]["requirement_source"]["sha256"].as_str();
+        assert!(requirement_sha.is_some_and(|sha| {
+            sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }));
         assert_eq!(records[1]["verdict"], "FAIL");
         assert_eq!(
             records[1]["formulas"],
@@ -772,6 +803,10 @@ mod tests {
             m["derived_from"]["material_source"]["sha256"],
             r["derived_from"]["requirement_source"]["sha256"]
         );
+        let material_sha = m["derived_from"]["material_source"]["sha256"].as_str();
+        assert!(material_sha.is_some_and(|sha| {
+            sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }));
     }
 
     #[test]

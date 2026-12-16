@@ -4,7 +4,7 @@
     "part": "cantilever.stl",
     "E_mpa": 210000,
     "nu": 0.3,
-    "yield_mpa": 250,
+    "material": "PETG Basic",
     "safety": 1,
     "h_mm": [20, 10, 5],
     "fixed": [{"plane": "x", "at": 0, "dof": "xyz"}],

@@ -379,6 +379,15 @@ fn evaluate_monte_carlo(
     scad_core::record::push(&r, records).inspect_err(|e| {
         lines.push(e.clone());
     })?;
+    let judged = if judged == Judged::Pass
+        && records
+            .last()
+            .is_some_and(|record| record["verdict"] == "INCONCLUSIVE")
+    {
+        Judged::Inconclusive
+    } else {
+        judged
+    };
     Ok(judged)
 }
 
@@ -582,6 +591,13 @@ fn evaluate(
     record.derived_from.solver = Some("stackup 1D".into());
     if let Err(message) = scad_core::record::push(&record, records) {
         lines.push(message);
+        return Ok(Judged::Inconclusive);
+    }
+    if judged == Judged::Pass
+        && records
+            .last()
+            .is_some_and(|value| value["verdict"] == "INCONCLUSIVE")
+    {
         return Ok(Judged::Inconclusive);
     }
     Ok(judged)
@@ -1032,9 +1048,38 @@ mod tests {
         let r = &records(&out)[0];
         let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
         assert_eq!(r["derived_from"]["requirement_source"]["sha256"], digest);
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_eq!(
             r["derived_from"]["requirement_source"]["name"],
             "stackup.json"
         );
+    }
+
+    #[test]
+    fn stackup_monte_carlo_with_an_unhashed_requirement_cannot_pass() {
+        let link = |name: &str, sign: f64| {
+            json!({"name":name,"nominal_mm":1.0,"sign":sign,"tol_mm":1.0,
+                "dist":{"dist":"normal","mean_offset_mm":0.0,"sd_mm":0.1,"source":"analytic test distribution"}})
+        };
+        let chain = json!({"name":"mc","method":"monte_carlo","seed":42,"samples":100_000,
+            "max_scrap_rate":0.5,"min_gap_mm":-1.0,"links":[link("a",1.0),link("b",-1.0)]});
+        let source = Source {
+            name: "stackup.json".into(),
+            sha256: None,
+        };
+        let mut lines = Vec::new();
+        let mut records = Vec::new();
+        let verdict = evaluate_monte_carlo(
+            &chain,
+            chain["links"].as_array().unwrap(),
+            &mut lines,
+            &source,
+            &mut records,
+            Path::new("."),
+        )
+        .unwrap();
+        assert_eq!(verdict, Judged::Inconclusive);
+        assert_eq!(records[0]["verdict"], "INCONCLUSIVE");
     }
 }

@@ -47,6 +47,18 @@ struct RecordContext<'a> {
     model: &'a scad_core::model::Model,
 }
 
+fn sourced_verdict(verdict: Judged, requirement: Option<&Source>) -> Judged {
+    if verdict == Judged::Pass
+        && requirement
+            .and_then(|source| source.sha256.as_ref())
+            .is_none()
+    {
+        Judged::Inconclusive
+    } else {
+        verdict
+    }
+}
+
 /// Diagnostic only (NEXT.md [G] Parametric diagnostics): a fit's declared `"param"` and the
 /// parts that depend on it (dependencies::affected over params.scad and parts/*.scad). A declared
 /// `"gain"` is an ESTIMATED diagnostic. Without one, a failing fit can be probed by a
@@ -302,6 +314,7 @@ fn fit_record(
         judged,
         class,
     );
+    record.verdict = sourced_verdict(judged, ctx.requirement.as_ref());
     record.assumptions = vec!["rigid bodies".into(), "nominal temperature".into()];
     record.derived_from.geometry = [hole, peg]
         .iter()
@@ -1276,6 +1289,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fit_verdict_without_requirement_source_is_never_pass_or_fail() {
+        let unhashed = Source {
+            name: "joints.json".into(),
+            sha256: None,
+        };
+        for verdict in [Judged::Pass, Judged::Fail] {
+            let expected = if verdict == Judged::Pass {
+                Judged::Inconclusive
+            } else {
+                Judged::Fail
+            };
+            assert_eq!(sourced_verdict(verdict, None), expected);
+            assert_eq!(sourced_verdict(verdict, Some(&unhashed)), expected);
+        }
+        assert_eq!(
+            sourced_verdict(
+                Judged::Pass,
+                Some(&Source {
+                    name: "joints.json".into(),
+                    sha256: Some("a".repeat(64)),
+                })
+            ),
+            Judged::Pass
+        );
+    }
+
+    #[test]
     fn pinned_fit_exit_map_and_shared_iso_limits_are_preserved() {
         assert_eq!(EXIT_MAP.pass, 0);
         assert_eq!(EXIT_MAP.fail, 3);
@@ -1520,6 +1560,12 @@ mod tests {
         assert_eq!(
             r["derived_from"]["requirement_source"]["name"],
             "joints.json"
+        );
+        assert_eq!(
+            r["derived_from"]["requirement_source"]["sha256"]
+                .as_str()
+                .map(str::len),
+            Some(64)
         );
     }
 
