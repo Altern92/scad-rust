@@ -2191,6 +2191,57 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn min_clearance_and_coaxial_requirements_get_a_verdict_per_requirement_id() {
+        let tests = r#"{"schema":1,"requirements":[
+            {"id":"REQ-CLEAR","require":"lid clears board","select":{"check":"fits","parts":["lid","board"]}},
+            {"id":"REQ-COAX","require":"lid is coaxial with board","select":{"check":"relations","parts":["lid","board"]}}]}"#;
+        let spec = load_with(tests, &[]).unwrap();
+        // The IDs the fits and coaxial checkers write for this joint.
+        let clear = crate::model::fits_record_id("lid", "board");
+        let coax =
+            crate::model::contact_key(&[serde_json::json!("lid"), serde_json::json!("board")]);
+        assert_eq!(spec.requirements[0].record_id.as_deref(), Some(&*clear));
+        assert_eq!(spec.requirements[1].record_id.as_deref(), Some(&*coax));
+        let requirements: Vec<&Requirement> = spec.requirements.iter().collect();
+        let record = |id: &str, check: &str, verdict: &str| serde_json::json!({"id": id, "check": check, "verdict": verdict, "evidence_class": "MEASURED"});
+        let verdicts = |records: &[Value]| -> Vec<(String, Covered)> {
+            matrix(&requirements, records)
+                .into_iter()
+                .map(|row| (row.id, row.verdict))
+                .collect()
+        };
+        let by_id = |clear: Covered, coax: Covered| {
+            vec![
+                ("REQ-CLEAR".to_owned(), clear),
+                ("REQ-COAX".to_owned(), coax),
+            ]
+        };
+        assert_eq!(
+            verdicts(&[
+                record(&clear, "fits", "PASS"),
+                record(&coax, "relations", "FAIL")
+            ]),
+            by_id(Covered::Pass, Covered::Fail)
+        );
+        assert_eq!(
+            verdicts(&[
+                record(&clear, "fits", "FAIL"),
+                record(&coax, "relations", "PASS")
+            ]),
+            by_id(Covered::Fail, Covered::Pass)
+        );
+        // A PASS from the other check, or for another pair, covers neither requirement.
+        assert_eq!(
+            verdicts(&[
+                record(&coax, "fits", "PASS"),
+                record(&clear, "relations", "PASS"),
+                record("joints.json contact[a|b]", "fits", "PASS"),
+            ]),
+            by_id(Covered::Unverified, Covered::Unverified)
+        );
+    }
+
     // AC-4: missing part, case-only duplicates, no joint and two joints are usage errors.
     #[test]
     fn unresolvable_selections_are_usage_errors() {

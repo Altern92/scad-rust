@@ -850,6 +850,7 @@ fn measure(
     fasteners: &Path,
     loads: &Path,
     paths: Option<&[PathBuf]>,
+    model: &Model,
     lines: &mut Vec<String>,
     records: &mut Vec<Record>,
 ) -> Result<Verdict, String> {
@@ -901,7 +902,6 @@ fn measure(
         );
         return Ok(Verdict::Fail);
     }
-    let model = crate::model::instances(project, Some(&paths));
     let mut meshes = BTreeMap::new();
     for path in paths {
         let name = path
@@ -941,7 +941,7 @@ fn measure(
                     "{name}: \"insert\" needs \"insert_in\" (the part the insert is melted into)"
                 )
             })?;
-        let mesh = selected_mesh(&model, &meshes, host, "insert_in")?;
+        let mesh = selected_mesh(model, &meshes, host, "insert_in")?;
         let index = indices
             .entry(host)
             .or_insert_with(|| Containment::new(mesh))
@@ -986,7 +986,7 @@ fn measure(
         }
         let kind = entry.get("type").and_then(Value::as_str);
         if !matches!(kind, None | Some("column")) {
-            declared_part(&model, entry, name)?;
+            declared_part(model, entry, name)?;
         }
         let material = entry
             .get("material")
@@ -1046,7 +1046,7 @@ fn measure(
                     .get("part")
                     .and_then(Value::as_str)
                     .ok_or_else(|| format!("case {name}: missing field 'part'"))?;
-                let mesh = selected_mesh(&model, &meshes, part, &format!("load {name}: part"))?;
+                let mesh = selected_mesh(model, &meshes, part, &format!("load {name}: part"))?;
                 let mat = spec()?;
                 if kind == Some("column") {
                     (
@@ -1123,9 +1123,34 @@ pub(crate) fn run_positioned(
     loads: &Path,
     paths: Option<&[PathBuf]>,
 ) -> Outcome {
+    let paths = paths.map(|paths| {
+        paths
+            .iter()
+            .map(|path| project.join(path))
+            .collect::<Vec<_>>()
+    });
+    let model = crate::model::instances(project, paths.as_deref());
+    run_positioned_with_model(project, fasteners, loads, paths.as_deref(), &model)
+}
+
+pub(crate) fn run_positioned_with_model(
+    project: &Path,
+    fasteners: &Path,
+    loads: &Path,
+    paths: Option<&[PathBuf]>,
+    model: &Model,
+) -> Outcome {
     let mut lines = Vec::new();
     let mut records = Vec::new();
-    match measure(project, fasteners, loads, paths, &mut lines, &mut records) {
+    match measure(
+        project,
+        fasteners,
+        loads,
+        paths,
+        model,
+        &mut lines,
+        &mut records,
+    ) {
         Ok(verdict) => {
             // Analytic records carry no geometry, so to_value cannot fail on a missing hash.
             let records = records
@@ -1473,6 +1498,7 @@ mod tests {
             Path::new("fasteners.json"),
             Path::new("loads.json"),
             None,
+            &scad_core::model::Model::default(),
             &mut lines,
             &mut records,
         );

@@ -275,6 +275,10 @@
   "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::binary_open_triangle_reports_the_same_facts",
   "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mesh_facts::tests::bad_weld_key_changes_topology"
  ],
+ "AC-R32.2": [
+  "scad-modeler/rust/crates/scad-mesh/src/boolean_cpp.rs::tests::far_origin_submillimeter_overlap_is_preserved_in_f64",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::cpu_precision_contract_rejects_gpu_crates_and_new_f32_sources"
+ ],
  "AC-R33.1": [
   "scad-modeler/rust/crates/scad-checks/tests/metamorphic.rs::rigid_motion_of_the_whole_assembly_keeps_collisions_and_pair_distances",
   "scad-modeler/rust/crates/scad-checks/src/collisions.rs::static_check_reports_contained_cube_as_eight_cubic_mm_overlap",
@@ -338,6 +342,9 @@
  ],
  "AC-R39.4": [
   "scad-modeler/rust/crates/scad-checks/tests/metamorphic.rs::metamorphic_relation_rejects_a_mutated_expected_value"
+ ],
+ "AC-R44.1": [
+  "scad-modeler/rust/crates/scad-checks/src/model.rs::full_validate_builds_engineering_model_once"
  ],
  "AC-R44.2": [
   "scad-modeler/rust/crates/scad-mesh/src/boolean_cpp.rs::symmetric_difference_of_cubes_notched_at_different_corners_is_16_mm3",
@@ -713,5 +720,16 @@
  ],
  "AC-R32.1": [
   "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::no_gpu_code_path_exists_so_no_work_is_skipped_on_a_gpu"
+ ],
+ "AC-R93.1": [
+  "scad-modeler/rust/crates/scad-check/src/cmd/view.rs::view_writes_one_html_with_record_and_mesh_and_returns_zero",
+  "scad-modeler/rust/crates/scad-check/tests/view_cli.rs::view_cli_exit_codes_cover_written_stale_traversal_and_usage",
+  "scad-modeler/rust/crates/scad-check/src/cmd/view.rs::view_colours_fail_parts_red_stale_parts_amber_and_others_grey"
+ ],
+ "AC-R47.1": [
+  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::test_command_validates_then_reports_coverage",
+  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::motion_sweep_requirement_checks_measured_range_and_missing_motion_is_unverified",
+  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::parameter_effect_uses_measured_delta_and_uncertainty_and_fail_precedes_missing_data",
+  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::min_clearance_and_coaxial_requirements_get_a_verdict_per_requirement_id"
  ]
 }

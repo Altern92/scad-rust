@@ -929,8 +929,16 @@ fn evaluate_pairs(
             match distance(&a.query, &identity, &b.query, &identity) {
                 Ok(distance) if distance <= touch_tolerance => {
                     let distance = if distance == 0.0 && hit.is_some() { -0.0 } else { distance };
+                    let measured = if distance == 0.0 && hit.is_some() {
+                        format!(
+                            "penetration depth {:.3} mm (gap {distance:.3} mm)",
+                            distance.max(0.0)
+                        )
+                    } else {
+                        format!("gap {distance:.3} mm")
+                    };
                     failures.push(format!(
-                        "CANDIDATE INTENTIONAL TOUCH: {label} gap {distance:.3} mm -- close enough (<= {touch_tolerance} mm) to plausibly be an intentional design touch that was never declared. NOT auto-authorized -- Hint: confirm it's actually intentional, then add this to joints.json's \"contacts\":\n{}",
+                        "CANDIDATE INTENTIONAL TOUCH: {label}, {measured} -- close enough (<= {touch_tolerance} mm) to plausibly be an intentional design touch that was never declared. NOT auto-authorized -- Hint: confirm it's actually intentional, then add this to joints.json's \"contacts\":\n{}",
                         suggested_stub(&a.path, &b.path)
                     ));
                 }
@@ -2005,6 +2013,23 @@ mod tests {
         let text = all_lines(&out);
         assert!(
             text.contains("UNINTENDED INTERFERENCE") && text.contains("penetration depth 1.000 mm"),
+            "{text}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn exact_undeclared_contact_reports_zero_penetration_depth() {
+        let (dir, paths) = boxes(&[
+            ("a", [0., 0., 0.], [10., 10., 10.]),
+            ("b", [10., 0., 0.], [10., 10., 10.]),
+        ]);
+        let out = run(&paths, 0.0, None, false, 0.2, 0.5);
+        let text = all_lines(&out);
+        assert!(matches!(out.verdict, Verdict::Fail), "{text}");
+        assert!(
+            text.contains("CANDIDATE INTENTIONAL TOUCH")
+                && text.contains("penetration depth 0.000 mm"),
             "{text}"
         );
         let _ = fs::remove_dir_all(dir);
