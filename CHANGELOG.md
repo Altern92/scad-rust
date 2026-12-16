@@ -1,18 +1,162 @@
 # Changelog
 
-## Unreleased (1.8)
+## 2.0.0 — 2026-12-16
 
-- **Timings:** `validate` adds `timings` to the result JSON and text output: per gate `wall_s` (time since the previous
-  gate) and `render_s` (summed OpenSCAD process seconds, counted at the process runner so pre-renders, the CSG budget
-  export and behavior renders are included). Records, verdicts, cache keys and the receipt signature do not depend on
-  them; result schema 1.3 (#215).
+### Breaking changes
+
+- **Approvals must be renewed:** `requirements.lock` approvals now bind the profile and a source/declaration digest;
+  1.7 locks without them are VOID. `approval approve|status` take `--profile` (over `SCAD_REQUIREMENTS_PROFILE`), the
+  quote must be at least eight characters, and approval refuses coverage that contains a FAIL (#233).
+- **`checker_version` carries the build:** records, receipts and locks name the checker as
+  `<scad-check version>+<build identity>` (git commit, else the executable's SHA-256) instead of the bare version, so
+  a receipt or approval made by another build is stale (#227).
+- **Coverage and release-gate are stricter:** a check-wide per-part requirement needs PASS for every applicable part;
+  the check's own `CHECK_RESULT` joins each row and the worse verdict wins; a measured PASS whose uncertainty interval
+  crosses its limit counts as INCONCLUSIVE; ADVISORY cannot satisfy PASS; receipts made with `--define` cannot support
+  coverage. Receipts also hash library `.scad` files, stackup `samples_file`, `limits.lock` and `libs.lock`, so a
+  change there makes coverage NOT CHECKED (exit 2). release-gate blocks on failed or inconclusive `limits`, `env`,
+  `declarations` and `receipt` checks even when the profile omits them. Rows that passed in 1.7 can now be FAIL,
+  UNVERIFIED or INCONCLUSIVE (#233).
+- **Sensitivity requirements name the parameter and part:** in `scad_tests.json` (schema 1 and 2) a sensitivity
+  `effect` requires `parameter` and `part`, which must resolve to exactly one MEASURED PASS record (#233).
+- **Printability thick section:** the gate uses the proven bound sampled max + √3·pitch. A sampled value at or below
+  `--max-thick` whose bound crosses it is INCONCLUSIVE, exit 5 (was PASS); the record states `min_detectable_mm` (#249).
+- **Voxel-audit records:** the cavity volume interval is the proven enclosure [0, bounding-box volume] instead of
+  ±pitch³; `volume_interval_mm3` and `bounds_uncertainty_mm` are removed, `sampling_pitch_mm` is added and
+  `width_interval_mm` is renamed `width_sampled_mm` (#249).
+- **Stackup Monte Carlo:** FAIL needs the Wilson interval's lower bound above `max_scrap_rate`; an interval that
+  crosses the limit is INCONCLUSIVE (was FAIL) (#307).
+- **Unhashed sources:** a PASS record whose requirement or material source has no sha256 is INCONCLUSIVE.
+  Printability now hashes the profile values it used (#309).
+- **Variants with requirements:** when a requirements file exists, a variant is PASS only if coverage and the evidence
+  minimum would let release-gate pass without approval; otherwise it is PROVISIONAL, so `variants` can exit 3 where
+  1.7 exited 0 (#260).
+- **compare reduction tags:** a spec reduction that disagrees with the reference or the result record is a usage
+  error, exit 4 (was INCONCLUSIVE, exit 5) (#276).
+- **Motion sweep sampled pairs:** a pair checked at sampled poses gets a geometric bound (the largest vertex
+  displacement between consecutive poses); PASS needs the sampled clearance minus that bound to meet the required gap,
+  otherwise INCONCLUSIVE, exit 5 (was PASS). A sampled collision stays FAIL (#321).
+- **FEA needs a material source:** a case whose yield is a bare `yield_mpa` has no hashed source and is INCONCLUSIVE,
+  exit 5 (was PASS or FAIL); name a material from `references/materials.json` instead (#322).
+- **Unhashed sources in more checkers:** a PASS from compare, collisions, motion sweep, service access, stackup or
+  volume formula whose requirement or material source has no sha256 is INCONCLUSIVE, exit 5; a FAIL stands (#325).
+- **`--result-json` verdicts:** model, materials, doctor, selftest, mcp, view, variants, repair and approval
+  `approve --variant`/`verify` now fill `verdict` (was null); exit codes are unchanged (#324).
+- **Assembly-insertion record:** `resolve` is an object `{insertion, sampling_step_mm, sampling_step_unit}` instead of
+  the bare insertion array (#320).
+
+### New checks and commands
+
 - **Wear:** `check-wear` and the `wear` gate check bearing PV against a cited limit and Archard depth
   h = K·p·v·t inside the tested window (`materials/wear.toml`: igus G, RTP 800 POM vs 1018 steel). A source without a
   stated test temperature is taken as 23 C, so a hotter declaration is INCONCLUSIVE; records carry the sha256 of the
   material table (#216).
 - **Mutation testing (H4):** every FAIL->PASS mutant left by cargo-mutants in `motion_sweep` (243) and `fasteners`
+- **Wear follow-ups:** igus rows also have cited pressure and speed limits; RTP K between rows takes the more
+  conservative row and the record names both; a wear budget on a PV-limit row is never PASS; `wear.json` rejects
+  unknown fields and requires `motion`; one bad item no longer hides another item's FAIL; usage errors print the item
+  and field; sub-zero ambient is accepted (#236, #237, #242).
+- **Point clouds:** `scan-info` reads PLY (ASCII and binary), XYZ/TXT, E57 (poses applied, metres to mm) and STL.
+  Corrupted PLY headers, trailing data, XYZ decimal commas and extra columns posing as normals are refused; counts of
+  declared, loaded, non-finite and invalid points are reported (#222, #235, #247, #267).
+- **Least-squares fits:** line, plane, circle, sphere, cylinder and cone fits match all 240 NIST Algorithm Testing
+  System sets (1e-9 relative); degenerate, duplicate or planar input fails closed (#221, #230).
+- **`scan-register`:** point-to-plane ICP with a condition-number check (degenerate axes are INCONCLUSIVE), a trimmed
+  overlap check against wrong local minima, `--units-mm-per-unit` and a unit-mismatch refusal; more than half of the
+  points dropped is INCONCLUSIVE (#228, #243).
+- **`scan-deviation`:** signed deviation map after registration with statistics, unmatched points, nominal-area
+  coverage, flagged clusters and colour data (#231).
+- **`conformance`:** decision rule from combined standard uncertainty (JCGM 106; ISO 14253-1:2017 default), with
+  `--U/--k` expanded inputs, guard bands and a per-side FAIL rule; JCGM 106 examples as golden vectors (#229).
+- **Minimum-zone flatness** in metrology, compared with the least-squares plane (#238); NIST AMMT X4 CT surface
+  against CAD runs end to end in Full CI with SHA-256-checked data (#267).
+- **Feature model:** `model --json` lists stable IDs for holes, faces and datums (declared, discovered and STEP PMI);
+  records carry `feature_id`, and schema 2 requirements can select a feature (#232). Approval stores each feature's
+  quantised geometry; after a move, delete, split or merge, coverage and release-gate report UNVERIFIED (#255).
+- **Requirement traceability:** `scad_tests.json` schema 2 adds `parent`, `rationale`, `method` and `status: tbr`
+  and the INSPECTION evidence class; `method` limits accepted evidence and TBR blocks the release gate (#226).
+- **Variant exploration:** `variants --sample lhs --ranges F --seed N --budget K` (seeded Latin hypercube) (#225);
+  cheap gates run first and a cheap FAIL marks the expensive gates SKIPPED, `--no-cascade` runs all (#239, #244).
+- **Variant approval and waivers:** `approval approve --variant` stores the parameters, sampler and coverage in
+  `requirements.lock`, `approval verify` re-renders them; an INCONCLUSIVE variant is refused with exit 5 and nothing
+  written. A project waiver file can mark non-PASS, non-FAIL rows WAIVED until its expiry date; a WAIVED row skips the
+  evidence minimum (#268, #295, #301).
+- **Approval rechecks inputs:** `approval approve` holds the validate lock, re-hashes spec, declarations, sources and
+  geometry before publishing `requirements.lock`, and refuses with exit 2 if any changed (#251).
+
+### Verdict rules
+
+- **Discretisation bounds:** `docs/discretisation-bounds.md` states what each sampled checker can miss; a sampling
+  pitch is no longer reported as an uncertainty bound (#249, #295).
+- **Uncertainty kinds:** records may carry `uncertainty_kind` (`enclosure`, `confidence_interval` with `confidence`,
+  `coverage_interval` with `coverage_factor`, `model_form_unquantified`, `applicability_limit`); a PASS whose
+  model-form or applicability interval is missing or crosses the limit is INCONCLUSIVE (#256).
+- **Resolution on every sampled record:** assembly-insertion and fasteners carry `sampling_step_mm`, motion sweep its
+  pose step and sampled clearance bound, scan deviation its sample count, printability wall thickness its empirical
+  ray spacing (recorded only: it is not a proven bound, so it does not change the verdict) (#318, #320, #321).
+- **Wear temperature:** outside the source's stated test temperature the PV verdict is INCONCLUSIVE instead of PASS
+  with a caveat (#257).
+- **Validated numbers:** every declared number is read through the finite-number reader that names the field (#272,
+  #275); the printability clearance field and Manifold booleans compute in f64 (#282, #312).
+
+### CLI and exit codes
+
+- `list --exit-map` prints the inconclusive code where a command has one (#228); a table test drives PASS, FAIL and
+  INCONCLUSIVE exit classes for every command (#306, #314, #319, #323).
+- **Exit-map evidence:** with `SCAD_CHECK_EXIT_LOG` set every run appends command, verdict and exit; Full CI runs
+  the tests and fixtures with it and fails if a judged run breaks its exit map or an exit-map entry is never reached
+  (15 unreachable FAIL entries are listed with the reason) (#324).
+- `view` colours parts red (FAIL), amber (stale or undecided) or grey, decided in Rust (#313).
+
+### Records and schema
+
+- **Timings:** `validate` adds `timings` to the result JSON and text output: per gate `wall_s` (time since the previous
+  gate) and `render_s` (summed OpenSCAD process seconds, counted at the process runner so pre-renders, the CSG budget
+  export and behavior renders are included). Records, verdicts, cache keys and the receipt signature do not depend on
+  them; result schema 1.3 (#215).
+- Result schema adds verdicts `WAIVED` and `SKIPPED`, evidence class `INSPECTION`, `feature_id`, `uncertainty_kind`,
+  `confidence`, `coverage_factor` and `variant_approval`; `variants.schema.json` adds per-variant coverage (#226,
+  #232, #239, #256, #260, #268).
+
+### Performance
+
+- **Verdict reuse:** collisions, contact geometry, assembly sequence and motion sweep verdicts are reused from
+  `build/.cache/verdict` when their inputs are unchanged; INCONCLUSIVE and DEGRADED are recomputed. Warm/cold on
+  `gear_reduction` 0.37 (#220). Nine verdict-cache soundness fixes (#227).
+- **BOSL2 render cache:** argument-sensitive analysis of the include/use closure gives BOSL2 projects render-cache
+  hits; `RENDER_CACHE_WHY` explains misses (#224). R7 reports cold and warm seconds and checks warm verdicts equal
+  cold (#252).
+- validate builds the engineering model once and every checker resolves names through it (#316); feature renders use
+  a unique temp STL, fixing a race between same-named parts (#285).
+
+### CI and release gates
+
+- Push to main runs fmt, release Clippy, locked release tests and shell fixtures with tools required (#273).
+- **Release tags run the whole Full CI:** steps skipped on a push to main (lint, occt, macOS, Windows and nine heavy
+  Linux steps) now run for a release tag, which arrives through `workflow_call` as a push event (#317).
+- **Blind planted-defect gate:** `bench/hidden` runs a defect set kept outside the repository and prints counts only;
+  `release.yml` refuses to draft a release unless the recorded run matches the tag (#310).
+- **fix-has-test:** ci-fast fails a PR that changes Rust source under `crates/*/src` without adding a `#[test]`,
+  unless it is labelled `no-behaviour-change` (#311).
+- Reference loop benchmark: five reference designs with seeded violations run in Full CI, reporting approval rate
+  and median time (#265).
+- The repository has no Python files, enforced by a test (#276, #310); Full CI also runs the manifold-rust feature
+  tests and builds on Windows again (#248, #284, #290); apt install retries (#277).
+
+### Tests and mutation campaign
+
   (175) is now killed by a test or fixture or listed as equivalent with its reason in `bench/H4_MUTANTS.md`;
   `bench/h4_mutants.sh` and `bench/h4_rerun_missed.sh` reproduce the passes (#217, #218).
+
+- **Mutant campaign:** an 8-shard manual workflow and a weekly in-place run (#261, #263, #264, #286); survivors in
+  collisions, requirements, wear, printability, metrology, `cmd/variants` and `feature_discovery` are killed or
+  recorded with a reason (#223, #234, #278, #283, #287, #288, #289, #291, #292, #294, #296, #297, #298, #299, #300,
+  #302, #303). A ledger test fails when a required checker's latest row has open mutants; `bench/h4_repro.sh`
+  reproduces a run (#304, #311).
+- **Acceptance criteria:** the v2.0 AC tree (`docs/VIZIJA-AC.md`, `docs/spec`) links each AC to tests; partial ACs
+  were moved to full with failure-path tests (#240, #241, #245, #258, #259, #270, #271, #274, #279, #280, #281, #293,
+  #305, #308, #311, #313). Reference values list their provenance (#269).
+- Docs: roadmap and release criteria for v2.0 and the vision after it (#212, #213, #214, #219, #246, #253).
 
 ## 1.7.0 — 2026-12-09
 

@@ -22,7 +22,6 @@ the record; whoever has Hub access copies each line into the Hub as a waiver on 
 | AC-R99.1 | Publishing crates: deferred. |
 | AC-R65.2 | Windows installer behaviour: supported platforms for v2.0 are Linux and macOS. |
 | AC-R42.1, AC-R42.2 | Need real printed parts; owner's physical work. |
-| AC-R30.3 | Hidden benchmark kept outside the repository; owner keeps and runs it. |
 | AC-R91.3 | Needs real output from a pinned slicer. |
 | AC-R61.1, AC-R61.3 | External benchmark subset: deferred. |
 | AC-R70.2 | Thread/gear candidates in `discover-features`: later feature; job 131 found no code (ignored gap test). |

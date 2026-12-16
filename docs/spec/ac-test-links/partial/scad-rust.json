@@ -87,8 +87,5 @@
  "AC-R32.3": [
   "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::fix_without_a_new_test_is_rejected_and_pr_template_asks_for_failing_test_and_negative_case",
   "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::no_gpu_code_path_exists_so_no_work_is_skipped_on_a_gpu"
- ],
- "AC-R30.3": [
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::release_requires_a_hidden_benchmark_run_for_its_version"
  ]
 }

@@ -822,5 +822,8 @@
   "scad-modeler/rust/crates/scad-check/tests/exit_pairs_c.rs::motion_sweep_with_a_sampled_clearance_bound_across_the_limit_is_inconclusive",
   "scad-modeler/rust/crates/scad-check/tests/exit_pairs_c.rs::test_command_with_a_failing_requirement_is_fail",
   "scad-modeler/rust/crates/scad-check/tests/exit_pairs_c.rs::test_command_with_an_inconclusive_requirement_is_inconclusive"
+ ],
+ "AC-R30.3": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::release_requires_a_hidden_benchmark_run_for_its_version"
  ]
 }
