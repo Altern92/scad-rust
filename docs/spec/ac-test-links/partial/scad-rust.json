@@ -4,7 +4,8 @@
   "scad-modeler/rust/crates/scad-check/tests/usage_exit_codes.rs::clap_usage_exit_codes_match_contract",
   "scad-modeler/rust/crates/scad-check/tests/panic_hook_cli.rs::panic_exits_one_with_crash_location",
   "scad-modeler/rust/crates/scad-check/tests/exit_map_source_contract.rs::every_command_exit_map_matches_the_snapshot_and_source_has_only_reviewed_exceptions",
-  "scad-modeler/rust/crates/scad-check/tests/exit_classes_per_command.rs::command_verdict_exit_classes_match_snapshot_or_have_explicit_skip_reasons"
+  "scad-modeler/rust/crates/scad-check/tests/exit_classes_per_command.rs::command_verdict_exit_classes_match_snapshot_or_have_explicit_skip_reasons",
+  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::approval_inconclusive_is_not_an_exit_class"
  ],
  "AC-R28.2": [
   "scad-modeler/rust/crates/scad-checks/src/check_stackup.rs::monte_carlo_value_within_wilson_resolution_of_limit_is_inconclusive",
