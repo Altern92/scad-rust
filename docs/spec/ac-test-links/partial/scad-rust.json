@@ -7,6 +7,7 @@
   "scad-modeler/rust/crates/scad-check/tests/cli_surface.rs::cli_surface_matches_semver_snapshot",
   "scad-modeler/rust/crates/scad-check/tests/usage_exit_codes.rs::clap_usage_exit_codes_match_contract",
   "scad-modeler/rust/crates/scad-check/tests/panic_hook_cli.rs::panic_exits_one_with_crash_location",
+  "scad-modeler/rust/crates/scad-check/tests/exit_map_source_contract.rs::every_command_exit_map_matches_the_snapshot_and_source_has_only_reviewed_exceptions",
   "scad-modeler/rust/crates/scad-check/tests/exit_classes_per_command.rs::command_verdict_exit_classes_match_snapshot_or_have_explicit_skip_reasons"
  ],
  "AC-R28.1": [
