@@ -1,6 +1,7 @@
 use rayon::prelude::*;
 use scad_core::record::{
     Bound, EvidenceClass, Geometry, Interval, Judged, Location, Measured, Record, Sense, Source,
+    judge,
 };
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
@@ -161,11 +162,16 @@ fn thickness(
     fs: &[Face],
     min_wall: f64,
     cap: usize,
-) -> (Option<f64>, usize, usize, usize) {
+) -> (Option<f64>, usize, usize, usize, f64) {
     let n = fs.len();
     let idx = samples(n, cap);
+    let sampling_resolution_mm = if idx.is_empty() {
+        0.0
+    } else {
+        (fs.iter().map(|face| face.area).sum::<f64>() / idx.len() as f64).sqrt()
+    };
     let Some(query) = query else {
-        return (None, idx.len(), 0, idx.len());
+        return (None, idx.len(), 0, idx.len(), sampling_resolution_mm);
     };
     let mut ts = Vec::new();
     let mut misses = 0;
@@ -183,10 +189,35 @@ fn thickness(
         }
     }
     let Some(min) = ts.iter().copied().min_by(f64::total_cmp) else {
-        return (None, idx.len(), 0, misses);
+        return (None, idx.len(), 0, misses, sampling_resolution_mm);
     };
     let below = ts.iter().filter(|t| **t < min_wall).count();
-    (Some(min), idx.len(), below, misses)
+    (Some(min), idx.len(), below, misses, sampling_resolution_mm)
+}
+
+fn measured_wall_thickness(
+    value: f64,
+    resolution_mm: f64,
+    limit: f64,
+    n: usize,
+    misses: usize,
+) -> Measured {
+    Measured {
+        value,
+        unit: "mm".into(),
+        // The sampled minimum can only overestimate the true minimum. Preserve that one-sided
+        // direction so an observed value below the limit remains a definite failure.
+        uncertainty: Some(Interval {
+            lo: value - resolution_mm,
+            hi: value,
+            bound: Bound::Empirical,
+            basis: format!(
+                "face-ray sampling resolution from mesh surface area and {n} rays; {misses} misses"
+            ),
+        }),
+        limit,
+        sense: Sense::AtLeast,
+    }
 }
 
 const MAX_THICK_SAMPLES: usize = 2_000_000;
@@ -1401,34 +1432,32 @@ pub(crate) fn run_measured(
     }
     report_bed_contact(mesh, &fs, up, baseplate_eps, &mut lines);
     if watertight {
-        let (min_t, n, below, misses) =
+        let (min_t, n, below, misses, sampling_resolution_mm) =
             thickness(shared_query.as_deref(), &fs, min_wall, wall_samples);
         if let Some(t) = min_t {
-            let verdict = if below > 0 {
-                Judged::Fail
-            } else {
-                Judged::Pass
-            };
-            append_record(
-                &mut records,
-                &mut untraceable,
-                &record(
-                    "printability wall thickness",
-                    verdict,
-                    EvidenceClass::Sampled,
-                    stl,
-                    Some(measured(
-                        t,
-                        0.0,
-                        "mm",
-                        min_wall,
-                        Sense::AtLeast,
-                        &format!("minimum of {n} sampled face ray casts; {misses} misses"),
-                    )),
-                    vec![format!("{n} face samples requested, {misses} ray misses")],
-                    Some(profile),
-                ),
+            let measured = measured_wall_thickness(t, sampling_resolution_mm, min_wall, n, misses);
+            let verdict = measured
+                .uncertainty
+                .as_ref()
+                .map_or(Judged::Inconclusive, |interval| {
+                    judge(interval, min_wall, Sense::AtLeast)
+                });
+            let mut wall_record = record(
+                "printability wall thickness",
+                verdict,
+                EvidenceClass::Sampled,
+                stl,
+                Some(measured),
+                vec![format!("{n} face samples requested, {misses} ray misses")],
+                Some(profile),
             );
+            wall_record.resolve = json!({
+                "sampling_resolution_mm": sampling_resolution_mm,
+                "ray_count": n,
+                "surface_area_mm2": fs.iter().map(|face| face.area).sum::<f64>(),
+                "ray_misses": misses,
+            });
+            append_record(&mut records, &mut untraceable, &wall_record);
         } else {
             append_record(
                 &mut records,

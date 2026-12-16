@@ -799,36 +799,53 @@ fn thick_section_record_carries_voxel_resolution_interval_in_mm() {
 }
 
 #[test]
-#[ignore = "AC-R28 wall-ray resolution needs a bound that preserves existing definite FAIL fixtures"]
 fn wall_thickness_near_its_limit_records_resolution_and_is_inconclusive() {
     let path = std::env::temp_dir().join(format!(
         "printability-wall-resolution-{}.stl",
         scad_core::unique_suffix()
     ));
-    let mesh = cube([0.0; 3], [10.0, 10.0, 0.8], false);
-    std::fs::File::create(&path)
-        .and_then(|mut file| scad_mesh::write_stl(&mut file, &mesh))
-        .unwrap();
-    let outcome = super::run_with_options(
-        &path,
-        [0.0, 0.0, 1.0],
-        45.0,
-        0.8,
-        None,
-        1500,
-        0.05,
-        Default::default(),
+    let num = |value: &serde_json::Value| scad_core::num::produced(value).unwrap();
+    let wall_record = |mesh: &Mesh| {
+        std::fs::File::create(&path)
+            .and_then(|mut file| scad_mesh::write_stl(&mut file, mesh))
+            .unwrap();
+        let outcome = super::run_with_options(
+            &path,
+            [0.0, 0.0, 1.0],
+            45.0,
+            0.8,
+            None,
+            1500,
+            0.05,
+            Default::default(),
+        );
+        outcome.json.unwrap()["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["id"] == "printability wall thickness")
+            .unwrap()
+            .clone()
+    };
+
+    let fail = wall_record(&cube([0.0; 3], [10.0, 10.0, 0.5], false));
+    assert_eq!(fail["verdict"], "FAIL");
+    assert!(num(&fail["measured"]["uncertainty"]["hi"]) < num(&fail["measured"]["limit"]));
+
+    let near_limit = wall_record(&cube([0.0; 3], [10.0, 10.0, 0.81], false));
+    assert_eq!(near_limit["verdict"], "INCONCLUSIVE");
+    let value = num(&near_limit["measured"]["value"]);
+    let resolution = num(&near_limit["resolve"]["sampling_resolution_mm"]);
+    assert!(resolution > 0.0);
+    assert_eq!(num(&near_limit["measured"]["uncertainty"]["hi"]), value);
+    assert_eq!(
+        num(&near_limit["measured"]["uncertainty"]["lo"]),
+        value - resolution
     );
-    let _ = std::fs::remove_file(&path);
-    let records = outcome.json.unwrap()["records"].as_array().unwrap().clone();
-    let wall = records
-        .iter()
-        .find(|record| record["id"] == "printability wall thickness")
-        .expect("wall thickness record");
-    assert_eq!(wall["verdict"], "INCONCLUSIVE");
-    assert!(
-        scad_core::num::produced(&wall["measured"]["uncertainty"]["hi"])
-            > scad_core::num::produced(&wall["measured"]["value"])
-    );
-    assert!(wall["resolve"]["sampling_resolution_mm"].is_number());
+    assert_eq!(near_limit["measured"]["uncertainty"]["bound"], "empirical");
+
+    let pass = wall_record(&cube([0.0; 3], [100.0, 100.0, 100.0], false));
+    assert_eq!(pass["verdict"], "PASS");
+    assert!(num(&pass["measured"]["uncertainty"]["lo"]) >= num(&pass["measured"]["limit"]));
+    assert!(std::fs::remove_file(path).is_ok());
 }

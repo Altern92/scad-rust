@@ -3,9 +3,10 @@
 # the checker's strict parser read nothing and printed "skipping" with exit 0, so a placeholder
 # `// EXPECTED_BBOX: [L, W, H]` passed as a measured size. An unreadable declaration is a FAIL.
 set -uo pipefail
-scratch_root="${CARGO_TARGET_DIR:-/private/tmp}/178"
-mkdir -p "$scratch_root"
-tmp=$(mktemp -d "$scratch_root/declarations-unparsed.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+scratch_root="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}}/178"
+mkdir -p "$scratch_root" || exit 1
+tmp=$(mktemp -d "$scratch_root/declarations-unparsed.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"; mkdir -p parts
 fail=0
 printf 'cube(10);\n' > render.scad
