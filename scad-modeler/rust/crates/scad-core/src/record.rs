@@ -730,6 +730,34 @@ mod tests {
     }
 
     #[test]
+    fn missing_requirement_source_does_not_hide_a_fail() {
+        let mut record = Record::new("k", "compare", "1", Judged::Fail, EvidenceClass::Measured);
+        record.derived_from.requirement_source = Some(Source {
+            name: "reference.csv".into(),
+            sha256: None,
+        });
+        let mut records = Vec::new();
+        assert_eq!(push(&record, &mut records), Ok(()));
+        assert_eq!(records[0]["verdict"], "FAIL");
+        assert_eq!(
+            records[0]["derived_from"]["requirement_source"]["sha256"],
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn push_serializes_a_pass_with_an_unhashed_source_as_inconclusive() {
+        let mut record = Record::new("k", "compare", "1", Judged::Pass, EvidenceClass::Measured);
+        record.derived_from.requirement_source = Some(Source {
+            name: "reference.csv".into(),
+            sha256: None,
+        });
+        let mut records = Vec::new();
+        assert_eq!(push(&record, &mut records), Ok(()));
+        assert_eq!(records[0]["verdict"], "INCONCLUSIVE");
+    }
+
+    #[test]
     fn push_retains_a_fail_record_when_geometry_hash_is_missing() {
         let mut r = Record::new("k", "fits", "1", Judged::Fail, EvidenceClass::Measured);
         r.derived_from.geometry = vec![geometry(None, false)];

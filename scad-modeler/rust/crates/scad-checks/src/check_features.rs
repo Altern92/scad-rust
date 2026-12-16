@@ -580,6 +580,20 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
         record.derived_from.requirement_source = Some(requirement.clone());
         if let Err(message) = scad_core::record::push(&record, &mut records) {
             inconclusive.push(message);
+        } else if record.verdict == Judged::Pass
+            && record
+                .derived_from
+                .requirement_source
+                .as_ref()
+                .is_some_and(|source| source.sha256.as_deref().is_none_or(str::is_empty))
+            && records
+                .last()
+                .is_some_and(|value| value["verdict"] == "INCONCLUSIVE")
+        {
+            inconclusive.push(format!(
+                "INCONCLUSIVE: features: no traceable requirement source for {}",
+                record.id
+            ));
         }
     }
     if !unmeasured.is_empty() {
@@ -1015,6 +1029,10 @@ mod tests {
         assert_eq!(r["measured"]["limit"], 0.05);
         let sha = r["derived_from"]["geometry"][0]["sha256"].as_str();
         assert_eq!(sha.map(str::len), Some(64));
+        let source_sha = r["derived_from"]["requirement_source"]["sha256"].as_str();
+        assert!(source_sha.is_some_and(|sha| {
+            sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }));
         // A regular hexagon is measured exactly too: no tightening for coarse small holes.
         let hexagon = check_hole(4.0 / (30.0_f64.to_radians()).cos(), 6, 4.0);
         assert_eq!(hexagon.verdict, Verdict::Pass, "{hexagon:?}");
@@ -1126,5 +1144,23 @@ mod tests {
         );
         r.verdict = Judged::Fail;
         assert_eq!(scad_core::record::push(&r, &mut out), Ok(()));
+    }
+
+    #[test]
+    fn feature_record_with_an_unhashed_requirement_cannot_pass() {
+        let mut record = Record::new(
+            "feature limit",
+            "features",
+            env!("CARGO_PKG_VERSION"),
+            Judged::Pass,
+            scad_core::record::EvidenceClass::Measured,
+        );
+        record.derived_from.requirement_source = Some(Source {
+            name: "features.json".into(),
+            sha256: None,
+        });
+        let mut records = Vec::new();
+        assert_eq!(scad_core::record::push(&record, &mut records), Ok(()));
+        assert_eq!(records[0]["verdict"], "INCONCLUSIVE");
     }
 }
