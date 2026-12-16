@@ -151,12 +151,50 @@ pub(crate) fn emit_with_result(output: CliOutput, result_json: Option<PathBuf>, 
     let written = result_json
         .as_ref()
         .map(|path| (path, output.write_result(path, name)));
+    let verdict = output.verdict;
     let code = emit(output);
     match written {
         Some((path, Err(error))) => {
             eprintln!("ERROR: --result-json {}: {error}", path.display());
+            // A usage error now, not the verdict's exit.
+            log_exit(name, None, 4);
             4
         }
-        _ => code,
+        _ => {
+            log_exit(name, verdict, code);
+            code
+        }
+    }
+}
+
+/// One `command<TAB>verdict<TAB>exit` line for the exit-map evidence run (AC-R27.1).
+pub(crate) fn exit_log_line(name: &str, verdict: Option<&str>, code: i32) -> String {
+    format!("{name}\t{}\t{code}\n", verdict.unwrap_or("-"))
+}
+
+/// Appends to `$SCAD_CHECK_EXIT_LOG` when it is set; a short O_APPEND write is atomic across processes.
+pub(crate) fn log_exit(name: &str, verdict: Option<&str>, code: i32) {
+    use std::io::Write;
+    let Some(path) = std::env::var_os("SCAD_CHECK_EXIT_LOG") else {
+        return;
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = file.write_all(exit_log_line(name, verdict, code).as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod exit_log_tests {
+    #[test]
+    fn exit_log_line_names_command_verdict_and_code() {
+        assert_eq!(
+            super::exit_log_line("check-fits", Some("FAIL"), 3),
+            "check-fits\tFAIL\t3\n"
+        );
+        assert_eq!(super::exit_log_line("doctor", None, 0), "doctor\t-\t0\n");
     }
 }
