@@ -33,6 +33,13 @@
   1.7 exited 0 (#260).
 - **compare reduction tags:** a spec reduction that disagrees with the reference or the result record is a usage
   error, exit 4 (was INCONCLUSIVE, exit 5) (#276).
+- **Motion sweep sampled pairs:** a pair checked at sampled poses gets a geometric bound (the largest vertex
+  displacement between consecutive poses); PASS needs the sampled clearance minus that bound to meet the required gap,
+  otherwise INCONCLUSIVE, exit 5 (was PASS). A sampled collision stays FAIL (#321).
+- **FEA needs a material source:** a case whose yield is a bare `yield_mpa` has no hashed source and is INCONCLUSIVE,
+  exit 5 (was PASS or FAIL); name a material from `references/materials.json` instead (#322).
+- **Assembly-insertion record:** `resolve` is an object `{insertion, sampling_step_mm, sampling_step_unit}` instead of
+  the bare insertion array (#320).
 
 ### New checks and commands
 
@@ -80,6 +87,9 @@
 - **Uncertainty kinds:** records may carry `uncertainty_kind` (`enclosure`, `confidence_interval` with `confidence`,
   `coverage_interval` with `coverage_factor`, `model_form_unquantified`, `applicability_limit`); a PASS whose
   model-form or applicability interval is missing or crosses the limit is INCONCLUSIVE (#256).
+- **Resolution on every sampled record:** assembly-insertion and fasteners carry `sampling_step_mm`, motion sweep its
+  pose step and sampled clearance bound, scan deviation its sample count, printability wall thickness its empirical
+  ray spacing (recorded only: it is not a proven bound, so it does not change the verdict) (#318, #320, #321).
 - **Wear temperature:** outside the source's stated test temperature the PV verdict is INCONCLUSIVE instead of PASS
   with a caveat (#257).
 - **Validated numbers:** every declared number is read through the finite-number reader that names the field (#272,
@@ -88,7 +98,7 @@
 ### CLI and exit codes
 
 - `list --exit-map` prints the inconclusive code where a command has one (#228); a table test drives PASS, FAIL and
-  INCONCLUSIVE exit classes for every command (#306).
+  INCONCLUSIVE exit classes for every command (#306, #314, #319).
 - `view` colours parts red (FAIL), amber (stale or undecided) or grey, decided in Rust (#313).
 
 ### Records and schema
@@ -115,6 +125,8 @@
 ### CI and release gates
 
 - Push to main runs fmt, release Clippy, locked release tests and shell fixtures with tools required (#273).
+- **Release tags run the whole Full CI:** steps skipped on a push to main (lint, occt, macOS, Windows and nine heavy
+  Linux steps) now run for a release tag, which arrives through `workflow_call` as a push event (#317).
 - **Blind planted-defect gate:** `bench/hidden` runs a defect set kept outside the repository and prints counts only;
   `release.yml` refuses to draft a release unless the recorded run matches the tag (#310).
 - **fix-has-test:** ci-fast fails a PR that changes Rust source under `crates/*/src` without adding a `#[test]`,
