@@ -192,6 +192,38 @@ fn make_cases(dir: &std::path::Path) -> Vec<(Case, Vec<String>, Option<&'static 
             Some("file-named"),
         ));
     }
+    let uncertain_spec = dir.join("compare-inconclusive.json");
+    fs::write(
+        &uncertain_spec,
+        r#"[{"record_id":"stress","reference_key":"solver_stress","unit":"MPa","tol_abs":1,"tol_rel":0,"mode":"code_to_code","u_num":1,"u_input":0,"k":2,"reduction":"ip_vm_max"}]"#,
+    )
+    .expect("write compare uncertainty spec");
+    let uncertain_reference = dir.join("compare-inconclusive.csv");
+    fs::write(
+        &uncertain_reference,
+        "key,value,unit,u\nsolver_stress,10,MPa,0\n",
+    )
+    .expect("write compare uncertainty reference");
+    cases.push((
+        Case {
+            command: "compare",
+            verdict: "inconclusive",
+        },
+        vec![
+            "compare".into(),
+            "--result".into(),
+            dir.join("compare-result.json")
+                .to_string_lossy()
+                .into_owned(),
+            "--reference".into(),
+            uncertain_reference.to_string_lossy().into_owned(),
+            "--spec".into(),
+            uncertain_spec.to_string_lossy().into_owned(),
+            "--result-json".into(),
+            result_for("compare-inconclusive"),
+        ],
+        Some("file-named"),
+    ));
     cases
 }
 
@@ -269,5 +301,34 @@ fn command_verdict_exit_classes_match_snapshot_or_have_explicit_skip_reasons() {
         }
     }
     eprintln!("UNCOVERED command/verdict pairs: {}", uncovered.join(", "));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn compare_uncertainty_crossing_the_limit_exits_five() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../target/160")
+        .join(format!("compare-inconclusive-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create fixture directory");
+    let cases = make_cases(&dir);
+    let (case, args, verdict_source) = cases
+        .into_iter()
+        .find(|(case, _, _)| case.command == "compare" && case.verdict == "inconclusive")
+        .expect("compare INCONCLUSIVE fixture");
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = run(&refs);
+    assert_eq!(case.command, "compare");
+    assert_eq!(verdict_source, Some("file-named"));
+    assert_eq!(
+        output.status.code(),
+        Some(5),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result_path = args.last().expect("result-json path");
+    let result: Value = serde_json::from_slice(&fs::read(result_path).expect("result JSON"))
+        .expect("valid result JSON");
+    assert_eq!(result["verdict"], "INCONCLUSIVE");
     let _ = fs::remove_dir_all(dir);
 }

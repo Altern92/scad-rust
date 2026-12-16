@@ -986,7 +986,16 @@ pub(crate) fn run_with_assets(
             judged,
             EvidenceClass::Sampled,
         );
-        record.resolve = serde_json::Value::Array(insertion.clone());
+        let sampling_step_mm = matrix_json
+            .iter()
+            .filter(|entry| entry["method"] == "sampled_translation")
+            .filter_map(|entry| scad_core::num::produced(&entry["sample_step_mm"]))
+            .reduce(f64::max);
+        record.resolve = serde_json::json!({
+            "insertion": insertion,
+            "sampling_step_mm": sampling_step_mm,
+            "sampling_step_unit": "mm"
+        });
         record.assumptions.push(
             "linear translation collision checks use sampled steps from the blocking matrix".into(),
         );
@@ -1189,6 +1198,31 @@ mod formula_registry_tests {
                 })
             }));
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn assembly_insertion_record_carries_translation_sampling_step_in_mm() {
+        let (root, positioned) = temp_project();
+        write_box_stl(&positioned.join("one.stl"), [0., 0., 0.], [1., 1., 1.]);
+        write_box_stl(&positioned.join("two.stl"), [4., 0., 0.], [5., 1., 1.]);
+        fs::write(
+            root.join("assembly.json"),
+            r#"{"press_fit":[{"pair":["one","two"],"direction":[1,0,0]}]}"#,
+        )
+        .unwrap();
+        let outcome = run_with_assets(&root, Some(&positioned), None, 0.0, 30.0, None);
+        let record = outcome.json.as_ref().unwrap()["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["check"] == "assembly-insertion")
+            .expect("assembly insertion record");
+        assert_eq!(record["resolve"]["sampling_step_unit"], "mm");
+        assert!(
+            scad_core::num::produced(&record["resolve"]["sampling_step_mm"])
+                .is_some_and(|step| step > 0.0)
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
