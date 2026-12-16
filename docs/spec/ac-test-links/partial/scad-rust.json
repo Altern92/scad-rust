@@ -59,9 +59,6 @@
  "AC-R41.2": [
   "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
  ],
- "AC-R44.1": [
-  "scad-modeler/rust/crates/scad-checks/src/model.rs::one_model_build_is_shared_without_checker_rebuilds"
- ],
  "AC-R45.1": [
   "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
  ],

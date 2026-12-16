@@ -343,6 +343,9 @@
  "AC-R39.4": [
   "scad-modeler/rust/crates/scad-checks/tests/metamorphic.rs::metamorphic_relation_rejects_a_mutated_expected_value"
  ],
+ "AC-R44.1": [
+  "scad-modeler/rust/crates/scad-checks/src/model.rs::full_validate_builds_engineering_model_once"
+ ],
  "AC-R44.2": [
   "scad-modeler/rust/crates/scad-mesh/src/boolean_cpp.rs::symmetric_difference_of_cubes_notched_at_different_corners_is_16_mm3",
   "scad-modeler/rust/crates/scad-checks/src/model.rs::same_geometry_same_different_and_inconclusive"

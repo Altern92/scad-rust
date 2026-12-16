@@ -954,6 +954,17 @@ pub(crate) fn run_with_assets(
     options: FitOptions,
     assets: Option<&mut crate::mesh_assets::MeshAssets>,
 ) -> Outcome {
+    run_with_model(project_dir, positioned, joints, options, assets, None)
+}
+
+pub(crate) fn run_with_model(
+    project_dir: &Path,
+    positioned: Option<&Path>,
+    joints: Option<&Path>,
+    options: FitOptions,
+    assets: Option<&mut crate::mesh_assets::MeshAssets>,
+    shared_model: Option<&scad_core::model::Model>,
+) -> Outcome {
     let positioned = positioned
         .map(Path::to_path_buf)
         .unwrap_or_else(|| project_dir.join("build/positioned"));
@@ -975,16 +986,33 @@ pub(crate) fn run_with_assets(
             )],
         );
     }
-    run_stls(project_dir, &stls, joints, options, assets)
+    if let Some(model) = shared_model {
+        run_stls_with_model(project_dir, joints, options, assets, model)
+    } else {
+        let model = crate::model::instances(project_dir, Some(&stls));
+        run_stls_with_model(project_dir, joints, options, assets, &model)
+    }
 }
 
 /// The fits check over these positioned STLs (stem = part name).
+#[cfg(test)]
 fn run_stls(
     project_dir: &Path,
     stls: &[PathBuf],
     joints: Option<&Path>,
     options: FitOptions,
+    assets: Option<&mut crate::mesh_assets::MeshAssets>,
+) -> Outcome {
+    let model = crate::model::instances(project_dir, Some(stls));
+    run_stls_with_model(project_dir, joints, options, assets, &model)
+}
+
+fn run_stls_with_model(
+    project_dir: &Path,
+    joints: Option<&Path>,
+    options: FitOptions,
     mut assets: Option<&mut crate::mesh_assets::MeshAssets>,
+    model: &scad_core::model::Model,
 ) -> Outcome {
     if [
         options.tolerance,
@@ -1022,7 +1050,6 @@ fn run_stls(
             Err(e) => return usage(e),
         };
     }
-    let model = crate::model::instances(project_dir, Some(stls));
     let paths: BTreeMap<String, PathBuf> = model
         .instances
         .iter()
@@ -1152,7 +1179,7 @@ fn run_stls(
         requirement,
         records: &mut records,
         project: project_dir,
-        model: &model,
+        model,
     };
     for (pn, hn, f) in &fits {
         let result = measure_fit(
