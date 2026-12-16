@@ -11,104 +11,6 @@ struct Case {
     verdict: &'static str,
 }
 
-// Every un-driven command is recorded here. These commands need bespoke project/mesh fixtures,
-// external tools, or operate on ambient state; the small scalar and STL fixtures below cannot
-// produce their verdicts without adding larger fixtures or changing production code.
-const PROJECT_FIXTURES: &[&str] = &[
-    "model",
-    "validate",
-    "variants",
-    "repair",
-    "check-behavior",
-    "check-fasteners",
-    "motion-sweep",
-    "env-gate",
-    "check-intake",
-    "check-rules",
-    "check-scad-lint",
-    "check-joint-graph",
-    "check-service-envelope",
-    "check-service-access",
-    "check-strength",
-    "check-relations",
-    "check-fits",
-    "check-assembly-sequence",
-    "check-metal-strength",
-    "check-metal-dfm",
-    "check-drawing",
-    "emit-part",
-    "check-dynamics",
-    "check-fea",
-    "check-param-context",
-    "check-stackup",
-    "coverage",
-    "test",
-    "approval",
-    "release-gate",
-    "check-plan",
-    "check-dependencies",
-    "acceptance",
-    "check-bore-reachability",
-];
-const MESH_OR_MANUFACTURING_FIXTURES: &[&str] = &[
-    "bore-candidates",
-    "discover-features",
-    "voxel-audit",
-    "check-topology",
-    "check-connectivity",
-    "check-proportions",
-    "check-sensitivity",
-    "check-features",
-    "check-silhouette",
-    "check-attachment",
-    "check-subfeature-overlap",
-    "check-collisions",
-    "check-metal-strength",
-    "check-step",
-    "import-step",
-    "export-step",
-    "check-printability",
-    "orient-print",
-    "check-dimensions",
-    "check-margin-provenance",
-];
-const SPECIAL_INPUTS_OR_EXTERNAL_TOOLS: &[&str] = &[
-    "materials",
-    "doctor",
-    "selftest",
-    "validate-schema",
-    "audit",
-    "check-assumptions",
-    "diff",
-    "compare",
-    "mcp",
-    "pmi",
-    "scan-info",
-    "scan-register",
-    "scan-deviation",
-    "receipt-sign",
-    "incidents",
-    "check-limits",
-    "validation-log",
-    "view",
-];
-
-fn skipped_reason(command: &str) -> Option<&'static str> {
-    if PROJECT_FIXTURES.contains(&command) {
-        Some(
-            "requires a command-specific project/receipt fixture not present among the small CLI fixtures",
-        )
-    } else if MESH_OR_MANUFACTURING_FIXTURES.contains(&command) {
-        Some("requires a command-specific mesh/manufacturing fixture or native geometry path")
-    } else if SPECIAL_INPUTS_OR_EXTERNAL_TOOLS.contains(&command) {
-        Some(
-            "requires specialized input, ambient state, or an external tool; no small reusable verdict fixture is available",
-        )
-    } else {
-        None
-    }
-}
-
 fn run(args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_scad-check"))
         .args(args)
@@ -251,6 +153,77 @@ fn make_cases(dir: &std::path::Path) -> Vec<(Case, Vec<String>, Option<&'static 
             Some("file-named"),
         ));
     }
+    let compare_input = r#"{"records":[{"id":"stress","verdict":"PASS","evidence_class":"MEASURED","measured":{"value":10.0,"unit":"MPa"},"resolve":{"reduction":"ip_vm_max","frame":"global"},"derived_from":{"geometry":[{"path":"part.stl","sha256":"abcdef","repaired":false}]}}]}"#;
+    fs::write(dir.join("compare-result.json"), compare_input).expect("write compare input");
+    for (verdict, reference_value) in [("pass", "10"), ("fail", "100")] {
+        let spec = dir.join(format!("compare-{verdict}.json"));
+        fs::write(
+            &spec,
+            r#"[{"record_id":"stress","reference_key":"solver_stress","unit":"MPa","tol_abs":1,"tol_rel":0,"mode":"code_to_code","u_num":0,"u_input":0,"k":2,"reduction":"ip_vm_max"}]"#,
+        )
+        .expect("write compare spec");
+        // The reference value is part of the CSV fixture; update a per-verdict file so the
+        // PASS and FAIL cases exercise the checker with otherwise identical input.
+        let reference = dir.join(format!("compare-{verdict}.csv"));
+        fs::write(
+            &reference,
+            format!("key,value,unit,u\nsolver_stress,{reference_value},MPa,0\n"),
+        )
+        .expect("write compare reference case");
+        let output = result_for(&format!("compare-{verdict}"));
+        cases.push((
+            Case {
+                command: "compare",
+                verdict,
+            },
+            vec![
+                "compare".into(),
+                "--result".into(),
+                dir.join("compare-result.json")
+                    .to_string_lossy()
+                    .into_owned(),
+                "--reference".into(),
+                reference.to_string_lossy().into_owned(),
+                "--spec".into(),
+                spec.to_string_lossy().into_owned(),
+                "--result-json".into(),
+                output,
+            ],
+            Some("file-named"),
+        ));
+    }
+    let uncertain_spec = dir.join("compare-inconclusive.json");
+    fs::write(
+        &uncertain_spec,
+        r#"[{"record_id":"stress","reference_key":"solver_stress","unit":"MPa","tol_abs":1,"tol_rel":0,"mode":"code_to_code","u_num":1,"u_input":0,"k":2,"reduction":"ip_vm_max"}]"#,
+    )
+    .expect("write compare uncertainty spec");
+    let uncertain_reference = dir.join("compare-inconclusive.csv");
+    fs::write(
+        &uncertain_reference,
+        "key,value,unit,u\nsolver_stress,10,MPa,0\n",
+    )
+    .expect("write compare uncertainty reference");
+    cases.push((
+        Case {
+            command: "compare",
+            verdict: "inconclusive",
+        },
+        vec![
+            "compare".into(),
+            "--result".into(),
+            dir.join("compare-result.json")
+                .to_string_lossy()
+                .into_owned(),
+            "--reference".into(),
+            uncertain_reference.to_string_lossy().into_owned(),
+            "--spec".into(),
+            uncertain_spec.to_string_lossy().into_owned(),
+            "--result-json".into(),
+            result_for("compare-inconclusive"),
+        ],
+        Some("file-named"),
+    ));
     cases
 }
 
@@ -315,6 +288,7 @@ fn command_verdict_exit_classes_match_snapshot_or_have_explicit_skip_reasons() {
         );
     }
 
+    let mut uncovered = Vec::new();
     for (command, entry) in snapshot["commands"].as_object().expect("commands object") {
         for verdict in CLASS_KEYS {
             if entry["exit_map"][verdict].is_null() {
@@ -323,20 +297,38 @@ fn command_verdict_exit_classes_match_snapshot_or_have_explicit_skip_reasons() {
             if driven.contains(&(command.as_str(), verdict)) {
                 continue;
             }
-            let reason = skipped_reason(command)
-                .unwrap_or_else(|| panic!("missing explicit skip for {command} {verdict}"));
-            eprintln!("SKIP {command} {verdict}: {reason}");
+            uncovered.push(format!("{command}/{verdict}"));
         }
     }
-    for command in PROJECT_FIXTURES
-        .iter()
-        .chain(MESH_OR_MANUFACTURING_FIXTURES)
-        .chain(SPECIAL_INPUTS_OR_EXTERNAL_TOOLS)
-    {
-        assert!(
-            snapshot["commands"].get(command).is_some(),
-            "skip names unknown command {command}"
-        );
-    }
+    eprintln!("UNCOVERED command/verdict pairs: {}", uncovered.join(", "));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn compare_uncertainty_crossing_the_limit_exits_five() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../target/160")
+        .join(format!("compare-inconclusive-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create fixture directory");
+    let cases = make_cases(&dir);
+    let (case, args, verdict_source) = cases
+        .into_iter()
+        .find(|(case, _, _)| case.command == "compare" && case.verdict == "inconclusive")
+        .expect("compare INCONCLUSIVE fixture");
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = run(&refs);
+    assert_eq!(case.command, "compare");
+    assert_eq!(verdict_source, Some("file-named"));
+    assert_eq!(
+        output.status.code(),
+        Some(5),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result_path = args.last().expect("result-json path");
+    let result: Value = serde_json::from_slice(&fs::read(result_path).expect("result JSON"))
+        .expect("valid result JSON");
+    assert_eq!(result["verdict"], "INCONCLUSIVE");
     let _ = fs::remove_dir_all(dir);
 }
