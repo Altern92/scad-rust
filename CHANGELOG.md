@@ -38,6 +38,10 @@
   otherwise INCONCLUSIVE, exit 5 (was PASS). A sampled collision stays FAIL (#321).
 - **FEA needs a material source:** a case whose yield is a bare `yield_mpa` has no hashed source and is INCONCLUSIVE,
   exit 5 (was PASS or FAIL); name a material from `references/materials.json` instead (#322).
+- **Unhashed sources in more checkers:** a PASS from compare, collisions, motion sweep, service access, stackup or
+  volume formula whose requirement or material source has no sha256 is INCONCLUSIVE, exit 5; a FAIL stands (#325).
+- **`--result-json` verdicts:** model, materials, doctor, selftest, mcp, view, variants, repair and approval
+  `approve --variant`/`verify` now fill `verdict` (was null); exit codes are unchanged (#324).
 - **Assembly-insertion record:** `resolve` is an object `{insertion, sampling_step_mm, sampling_step_unit}` instead of
   the bare insertion array (#320).
 
@@ -98,7 +102,10 @@
 ### CLI and exit codes
 
 - `list --exit-map` prints the inconclusive code where a command has one (#228); a table test drives PASS, FAIL and
-  INCONCLUSIVE exit classes for every command (#306, #314, #319).
+  INCONCLUSIVE exit classes for every command (#306, #314, #319, #323).
+- **Exit-map evidence:** with `SCAD_CHECK_EXIT_LOG` set every run appends command, verdict and exit; Full CI runs
+  the tests and fixtures with it and fails if a judged run breaks its exit map or an exit-map entry is never reached
+  (15 unreachable FAIL entries are listed with the reason) (#324).
 - `view` colours parts red (FAIL), amber (stale or undecided) or grey, decided in Rust (#313).
 
 ### Records and schema
