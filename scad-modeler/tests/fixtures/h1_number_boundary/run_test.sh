@@ -127,9 +127,9 @@ for v in nan inf -0.1; do run 4 "fits --tol $v" check-fits --project-dir fit --t
 
 # --- check-fea: case numbers are read before Gmsh runs (a missing Gmsh makes a valid case "not checked", 2)
 mkdir -p "$t/fea"; cp "$t/a.stl" "$t/fea/a.stl"; export GMSH=/nonexistent/gmsh
-w() { printf '{"cases":[{"name":"c","part":"a.stl","E_mpa":%s,"nu":0.3,"yield_mpa":250,"safety":1,"h_mm":[4,2,1],"fixed":[{"plane":"x","at":0}],"loads":[{"plane":"x","at":10,"force_N":[0,0,-1]}]}]}' "$1" > "$t/fea/fea.json"; }
+w() { printf '{"cases":[{"name":"c","part":"a.stl","E_mpa":%s,"nu":0.3,"material":"PETG Basic","safety":1,"h_mm":[4,2,1],"fixed":[{"plane":"x","at":0}],"loads":[{"plane":"x","at":10,"force_N":[0,0,-1]}]}]}' "$1" > "$t/fea/fea.json"; }
 four "fea E_mpa" w check-fea --project-dir fea -- 0 -210000
-w() { printf '{"cases":[{"name":"c","part":"a.stl","E_mpa":210000,"nu":0.3,"yield_mpa":250,"safety":1,"h_mm":[4,2,1],"fixed":[{"plane":"x","at":%s}],"loads":[{"plane":"x","at":10,"force_N":[0,0,-1]}]}]}' "$1" > "$t/fea/fea.json"; }
+w() { printf '{"cases":[{"name":"c","part":"a.stl","E_mpa":210000,"nu":0.3,"material":"PETG Basic","safety":1,"h_mm":[4,2,1],"fixed":[{"plane":"x","at":%s}],"loads":[{"plane":"x","at":10,"force_N":[0,0,-1]}]}]}' "$1" > "$t/fea/fea.json"; }
 four "fea selector at" w check-fea --project-dir fea --
 w 0; run 2 "fea baseline (Gmsh missing: not checked)" check-fea --project-dir fea
 w -5; run 2 "fea negative selector at" check-fea --project-dir fea
