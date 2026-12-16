@@ -20,6 +20,8 @@
   "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_records_sharing_materials_json_are_not_independent",
   "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_pass_and_fail_records_carry_requirement_and_material_sources",
   "scad-modeler/rust/crates/scad-checks/src/metal_strength.rs::metal_records_are_estimated_schema_valid_and_name_their_material_source",
+  "scad-modeler/rust/crates/scad-checks/src/check_fits.rs::formula_tol_004_reference_clearance_fit",
+  "scad-modeler/rust/crates/scad-checks/src/check_fits.rs::formula_tol_004_negative_wrong_clearance_fails",
   "scad-modeler/rust/crates/scad-checks/src/wear.rs::record_schema_valid_and_invalid_numbers_are_usage_errors",
   "scad-modeler/rust/crates/scad-checks/src/dimensions.rs::bbox_records_are_bounded_and_schema_valid",
   "scad-modeler/rust/crates/scad-checks/src/dynamics.rs::dynamics_records_are_schema_valid_and_share_dynamics_json"
@@ -29,7 +31,8 @@
   "scad-modeler/rust/crates/scad-checks/src/wear.rs::fdm_unknown_counterface_and_out_of_window_are_inconclusive",
   "scad-modeler/rust/crates/scad-core/src/record.rs::pass_with_an_unhashed_requirement_or_material_source_is_inconclusive",
   "scad-modeler/rust/crates/scad-checks/src/strength.rs::strength_pass_without_source_hash_is_inconclusive",
-  "scad-modeler/rust/crates/scad-checks/src/metal_strength.rs::pass_record_without_source_hash_is_inconclusive"
+  "scad-modeler/rust/crates/scad-checks/src/metal_strength.rs::pass_record_without_source_hash_is_inconclusive",
+  "scad-modeler/rust/crates/scad-checks/src/fea.rs::fea_material_value_pass_record_has_a_material_source"
  ],
  "AC-R35.1": [
   "scad-modeler/rust/crates/scad-core/src/num.rs::finite_accepts_only_finite_json_numbers",
