@@ -1644,7 +1644,7 @@ mod verdict_tests {
     }
 
     #[test]
-    fn fea_material_source_hash_is_recorded_and_missing_source_never_passes_or_fails() {
+    fn fea_material_value_pass_record_has_a_material_source() {
         use std::{fs, time::SystemTime};
 
         let root = std::env::temp_dir().join(format!(
