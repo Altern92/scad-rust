@@ -8,12 +8,20 @@
  ],
  "AC-R28.1": [
   "scad-modeler/rust/crates/scad-check/tests/voxel_audit_cli.rs::voxel_audit_cli_emits_sampled_record_and_optional_data",
-  "scad-modeler/rust/crates/scad-check/tests/voxel_audit_cli.rs::voxel_audit_cli_records_location_resolution_at_two_pitches"
+  "scad-modeler/rust/crates/scad-check/tests/voxel_audit_cli.rs::voxel_audit_cli_records_location_resolution_at_two_pitches",
+  "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::thick_section_record_carries_voxel_resolution_interval_in_mm",
+  "scad-modeler/rust/crates/scad-checks/src/check_stackup.rs::monte_carlo_value_within_wilson_resolution_of_limit_is_inconclusive",
+  "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_record_contains_measurement_limit_source_and_hash",
+  "scad-modeler/rust/crates/scad-checks/src/service_access.rs::engaged_tip_touching_the_target_withdraws_clear_with_a_proven_bound",
+  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::sampled_motion_record_carries_its_pose_step_in_degrees",
+  "scad-modeler/rust/crates/scad-checks/src/fasteners/tests.rs::sampled_fastener_record_carries_its_sampling_step_in_mm"
  ],
  "AC-R28.2": [
   "scad-modeler/rust/crates/scad-checks/src/check_stackup.rs::monte_carlo_value_within_wilson_resolution_of_limit_is_inconclusive",
   "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::thick_section_half_cell_alignment_is_inconclusive_but_clear_cases_are_decided",
-  "scad-modeler/rust/crates/scad-checks/src/voxel_audit.rs::value_within_sampling_resolution_of_limit_is_inconclusive"
+  "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_interval_straddling_limit_is_inconclusive_exit_five",
+  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::unresolved_near_contact_interval_is_inconclusive",
+  "scad-modeler/rust/crates/scad-checks/src/voxel_audit.rs::voxel_audit_is_advisory_and_never_judges_against_a_limit"
  ],
  "AC-R29.1": [
   "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_record_contains_measurement_limit_source_and_hash",

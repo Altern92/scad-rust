@@ -39,6 +39,8 @@ fn sampled_record(id: String, passed: bool, stls: &[PathBuf], spec: &Path) -> Re
     record.assumptions.push(format!(
         "finite sampling: 12-point rings every {STEP} mm along each fastener axis"
     ));
+    // AC-R28.1: the sampled point spacing is the resolution of this point-set test.
+    record.resolve = serde_json::json!({"sampling_step_mm": STEP, "ring_points": 12});
     record.derived_from.solver = Some("scad-mesh point containment (fasteners)".into());
     record.derived_from.geometry = stls
         .iter()

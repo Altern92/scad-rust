@@ -1814,3 +1814,28 @@ fn interval_is_safe_exactly_when_distance_minus_speed_times_step_stays_above_the
         }
     }
 }
+
+#[test]
+fn sampled_motion_record_carries_its_pose_step_in_degrees() {
+    let dir = std::env::temp_dir().join(format!("scad-motion-step-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&dir).unwrap();
+    let joints = dir.join("joints.json");
+    fs::write(&joints, "{}").unwrap();
+    for step in [0.5, 2.0] {
+        let record = sweep_record(
+            "step",
+            Judged::Pass,
+            8,
+            Some(step),
+            Some([0.0, 10.0]),
+            Some(1.0),
+            0.5,
+            &joints,
+            &[],
+        );
+        let value = record.to_value().unwrap();
+        assert_eq!(value["resolve"]["sampling_step_deg"], step);
+        assert_eq!(value["measured"]["unit"], "mm");
+    }
+    let _ = fs::remove_dir_all(dir);
+}
