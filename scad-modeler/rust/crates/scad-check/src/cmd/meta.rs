@@ -33,10 +33,13 @@ pub(crate) struct Mcp {
 
 impl Mcp {
     pub(crate) fn run(self) -> CliOutput {
-        CliOutput {
+        let mut output = CliOutput {
             exit_code: crate::mcp::serve(self.root.as_deref()),
             ..Default::default()
-        }
+        };
+        // Serving until stdin closes is the only PASS; exit 4 is a usage error.
+        output.verdict = (output.exit_code == 0).then_some("PASS");
+        output
     }
 }
 
@@ -211,6 +214,13 @@ fn doctor(json: bool) -> CliOutput {
         } else {
             0
         },
+        verdict: Some(if tier == 0 {
+            "FAIL"
+        } else if cal_status != "ok" {
+            "DEGRADED"
+        } else {
+            "PASS"
+        }),
         ..Default::default()
     }
 }
@@ -286,6 +296,7 @@ difference() {
             stdout: String::new(),
             stderr: "FAIL: patterns.scad not found -- is the openscad-cad skill present?\n".into(),
             exit_code: 3,
+            verdict: Some("FAIL"),
             ..Default::default()
         };
     };
@@ -368,6 +379,11 @@ difference() {
                 } else {
                     3
                 },
+                verdict: Some(if dimensions && positive && negative {
+                    "PASS"
+                } else {
+                    "FAIL"
+                }),
                 ..Default::default()
             }
         }
@@ -378,12 +394,14 @@ difference() {
                 String::from_utf8_lossy(&output.stderr).trim()
             ),
             exit_code: 3,
+            verdict: Some("FAIL"),
             ..Default::default()
         },
         Err(error) => CliOutput {
             stdout: String::new(),
             stderr: format!("FAIL: could not run OpenSCAD: {error}\n"),
             exit_code: 3,
+            verdict: Some("FAIL"),
             ..Default::default()
         },
     };

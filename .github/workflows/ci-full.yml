@@ -108,6 +108,8 @@ jobs:
       - name: Run Clippy gates
         run: cargo clippy --workspace --all-targets --release --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
       - name: Run locked workspace tests
+        env:
+          SCAD_CHECK_EXIT_LOG: ${{ github.workspace }}/exit-map.log
         run: cargo test --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml
       - name: Check CLI release build
         run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check && bash scripts/check-links.sh scad-modeler/rust/target/release/scad-check
@@ -117,7 +119,13 @@ jobs:
       - name: Run shell fixture suite
         env:
           SCAD_TEST_REQUIRE_TOOLS: "1"
+          SCAD_CHECK_EXIT_LOG: ${{ github.workspace }}/exit-map.log
         run: xvfb-run -a bash scad-modeler/tests/run_all.sh
+      # AC-R27.1: every judged run above followed its exit map, and every exit-map entry was reached
+      - name: Check exit codes against cli-surface.json
+        env:
+          SCAD_CHECK_EXIT_LOG_VERIFY: ${{ github.workspace }}/exit-map.log
+        run: cargo test --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check --test exit_map_log
       - name: Report R7 cold and warm validation timings
         if: github.event_name != 'push' || github.ref_type == 'tag'
         # pipefail: without it the step takes tee's exit code and a failing R7 check passes
