@@ -3,10 +3,14 @@
 # the checker's strict parser read nothing and printed "skipping" with exit 0, so a placeholder
 # `// EXPECTED_BBOX: [L, W, H]` passed as a measured size. An unreadable declaration is a FAIL.
 set -uo pipefail
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+scratch_root="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}}/178"
+mkdir -p "$scratch_root" || exit 1
+tmp=$(mktemp -d "$scratch_root/declarations-unparsed.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"; mkdir -p parts
 fail=0
-openscad --backend=Manifold -o a.stl <(echo 'cube(10);') 2>/dev/null || openscad -o a.stl /dev/stdin <<< 'cube(10);' 2>/dev/null
+printf 'cube(10);\n' > render.scad
+openscad --backend=Manifold -o a.stl render.scad 2>/dev/null || openscad -o a.stl render.scad 2>/dev/null
 [ -s a.stl ] || { echo "setup: could not render a.stl" >&2; exit 1; }
 chk() {  # $1 script, $2 decl line, $3 want rc (non-zero) or 0
     checker=$(printf '%s' "$1" | sed 's/_/-/g')
