@@ -435,6 +435,7 @@ fn main() {
                     emit_with_result(output, result_json, command_name(&args))
                 } else {
                     let _ = error.print();
+                    output::log_exit(command_name(&args), None, code);
                     code
                 }
             }

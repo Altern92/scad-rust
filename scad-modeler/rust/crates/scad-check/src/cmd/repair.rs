@@ -415,18 +415,16 @@ fn repair_with<F: Fn(&Path) -> Run>(project: &Path, max: usize, run: F) -> CliOu
                 .unwrap_or("")
                 .starts_with("not repairable:")
     });
+    let failed = failed
+        || repair_data.iter().any(|x| {
+            x["reason"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("not repairable:"))
+        });
     CliOutput {
         stdout: format!("{}\n", lines.join("\n")),
-        exit_code: if failed
-            || repair_data.iter().any(|x| {
-                x["reason"]
-                    .as_str()
-                    .is_some_and(|s| s.starts_with("not repairable:"))
-            }) {
-            3
-        } else {
-            0
-        },
+        exit_code: if failed { 3 } else { 0 },
+        verdict: Some(if failed { "FAIL" } else { "PASS" }),
         data: Some(json!({"repair":repair_data})),
         ..Default::default()
     }

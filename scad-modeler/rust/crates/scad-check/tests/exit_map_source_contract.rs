@@ -67,7 +67,7 @@ fn literal_exit_violations(sources: &[(String, String)]) -> Vec<String> {
             "cmd/variants.rs",
             "exit_code: if pass > 0 { 0 } else { 3 },",
         ),
-        ("cmd/repair.rs", "exit_code: if failed"),
+        ("cmd/repair.rs", "exit_code: if failed { 3 } else { 0 },"),
         ("cmd/repair.rs", "exit_code: code,"),
         ("cmd/compare.rs", "exit_code: out.exit_code,"),
         (
