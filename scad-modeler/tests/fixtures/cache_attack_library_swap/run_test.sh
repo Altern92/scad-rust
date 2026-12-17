@@ -56,5 +56,5 @@ echo '{"instances":["plate","base"],"fasteners":[{"name":"s0","start":[0,0,5],"a
 fasten() { out=$(cd "$A" && "$SCAD_CHECK_BIN" check-fasteners --fasteners f.json 2>&1); r=$?; }
 fasten; [ "$r" -eq 0 ] || die "fasteners: baseline (plate on the base) not PASS (rc $r)"
 lib "$t/shared" 30   # the plate now floats 30 mm above the base
-fasten; [ "$r" -ne 0 ] || die "fasteners: library outside the project swapped, old instance renders passed (rc $r)"
+fasten; [ "$r" -eq 3 ] && grep -q "head seats on nothing" <<< "$out" || die "fasteners: swapped library did not produce the expected unseated-head FAIL (rc $r)"
 echo "cache_attack_library_swap: swapped libraries are cache misses"

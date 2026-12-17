@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn gear_reduction_keeps_its_two_five_mm_through_holes() {
-        if std::env::var_os("OPENSCAD").is_none() {
+        if !openscad_available() {
             eprintln!("skipping: OPENSCAD is not set");
             return;
         }

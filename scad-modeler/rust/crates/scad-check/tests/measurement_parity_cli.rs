@@ -26,9 +26,7 @@ fn scratch(label: &str) -> Scratch {
 
 fn render(scad: &Path) -> PathBuf {
     let stl = scad.with_extension("stl");
-    let Some(openscad) = env::var_os("OPENSCAD") else {
-        panic!("OPENSCAD must be set for measurement parity integration tests");
-    };
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
     let output = Command::new(openscad)
         .arg("--backend=Manifold")
         .arg("--render")
@@ -43,6 +41,26 @@ fn render(scad: &Path) -> PathBuf {
         String::from_utf8_lossy(&output.stderr)
     );
     stl
+}
+
+fn openscad_available() -> bool {
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    let banner = Command::new(openscad)
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| {
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .contains("OpenSCAD")
+        });
+    assert!(
+        banner || env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+        "SCAD_TEST_REQUIRE_TOOLS=1 but OpenSCAD version banner was not found"
+    );
+    banner
 }
 
 fn cli(args: &[&Path]) -> Output {
@@ -125,8 +143,7 @@ fn committed_rotated_slab_stl_fails_attachment_feature_check() {
 
 #[test]
 fn coarse_hole_fails_as_inscribed_polygon_and_fine_hole_passes() {
-    if env::var_os("OPENSCAD").is_none() {
-        eprintln!("skipping: OPENSCAD is not set");
+    if !openscad_available() {
         return;
     }
     let dir = scratch("feature");
@@ -245,8 +262,7 @@ fn coarse_hole_fails_as_inscribed_polygon_and_fine_hole_passes() {
 
 #[test]
 fn localized_seat_obstruction_fails_and_clean_or_stepped_bores_pass() {
-    if env::var_os("OPENSCAD").is_none() {
-        eprintln!("skipping: OPENSCAD is not set");
+    if !openscad_available() {
         return;
     }
     let dir = scratch("bore");
@@ -345,8 +361,7 @@ fn localized_seat_obstruction_fails_and_clean_or_stepped_bores_pass() {
 
 #[test]
 fn rotated_plain_slab_is_not_accepted_as_attachment_feature() {
-    if env::var_os("OPENSCAD").is_none() {
-        eprintln!("skipping: OPENSCAD is not set");
+    if !openscad_available() {
         return;
     }
     let dir = scratch("attachment");

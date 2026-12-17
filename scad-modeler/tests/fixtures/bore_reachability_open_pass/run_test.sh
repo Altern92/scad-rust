@@ -13,4 +13,5 @@ if [ "$actual" -ne "$EXPECTED_EXIT" ]; then
     echo "$out" >&2
     exit 1
 fi
+grep -q "^OK: 1 declared bore(s) clear along their full path\\." <<< "$out" || { echo "expected bore reachability PASS, got:" >&2; echo "$out" >&2; exit 1; }
 exit 0

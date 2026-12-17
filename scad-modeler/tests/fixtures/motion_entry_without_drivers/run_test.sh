@@ -12,7 +12,7 @@ printf 'cube(5);' > a.scad; openscad -o a.stl a.scad >/dev/null 2>&1
 cp a.stl b.stl
 echo '{"contacts": [], "motion": [{"part": "b", "axis": [1,0,0], "pivot": [0,0,5], "range_deg": [0, 90]}]}' > joints.json
 out=$("$SCAD_CHECK_BIN" "$M" --joints joints.json a.stl b.stl 2>&1); rc=$?
-[ "$rc" -ne 0 ] || { echo "malformed motion entry exited 0" >&2; echo "$out" >&2; exit 1; }
+[ "$rc" -eq 3 ] || { echo "malformed motion entry expected FAIL exit 3, got $rc" >&2; echo "$out" >&2; exit 1; }
 grep -q <<< "$out" Traceback && { echo "malformed motion entry still crashes:" >&2; echo "$out" | tail -3 >&2; exit 1; }
 grep -q <<< "$out" '"drivers"' || { echo "message does not name the missing \"drivers\" field" >&2; echo "$out" >&2; exit 1; }
 exit 0

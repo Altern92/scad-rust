@@ -13,7 +13,8 @@ echo 'difference() { cube([40, 20, 10]); translate([2, 2, 2]) cube([36, 16, 10])
 echo 'translate([0, 0, 10]) cube([40, 20, 2]);' > lid.scad
 openscad -q -o box.stl box.scad && openscad -q -o lid.stl lid.scad || die "render failed"
 j() { printf '{"contacts": [{"pair": ["box", "lid"], "joint_type": "hinge", "expected_interference_mm": [0, 0.05], "derivation": "lid rests on rim"}], "motion": [{"id": "open", "drivers": [{"part": "lid", "type": "revolute", "axis": [%s, 0, 0], "origin": [0, 20, 10], "ratio": 1.0}], "range_deg": [0, 110], "step_deg": 10}]}\n' "$1" > joints.json; }
-j 1;  out=$("$SCAD_CHECK_BIN" "$M" --joints joints.json box.stl lid.stl 2>&1); [ $? -ne 0 ] || die "lid swinging into the box: PASS"
+j 1;  out=$("$SCAD_CHECK_BIN" "$M" --joints joints.json box.stl lid.stl 2>&1); rc=$?
+[ "$rc" -eq 3 ] && grep -q "interference" <<< "$out" || die "lid swinging into the box: expected interference FAIL (rc $rc)"
 j -1; out=$("$SCAD_CHECK_BIN" "$M" --joints joints.json box.stl lid.stl 2>&1); [ $? -eq 0 ] || die "lid swinging up: not PASS"
 grep -q <<< "$out" "nothing to check" && die "declared pair skipped instead of swept"
 exit 0

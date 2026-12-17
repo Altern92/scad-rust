@@ -16,4 +16,5 @@ if [ "$actual" -ne "$EXPECTED_EXIT" ]; then
     echo "$out" >&2
     exit 1
 fi
+grep -q "^OK: no unintended overlap among 2 sub-features" <<< "$out" || { echo "expected subfeature overlap PASS, got:" >&2; echo "$out" >&2; exit 1; }
 exit 0

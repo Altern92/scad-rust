@@ -143,11 +143,20 @@ fn doctor_fail_without_openscad() {
 #[test]
 fn selftest_pass_with_real_openscad_and_patterns() {
     let openscad = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
-    if !Command::new(&openscad)
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success())
-    {
+    let output = Command::new(&openscad).arg("--version").output().ok();
+    let available = output.is_some_and(|output| {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .contains("OpenSCAD")
+    });
+    assert!(
+        available || std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+        "SCAD_TEST_REQUIRE_TOOLS=1 but OpenSCAD version banner was not found"
+    );
+    if !available {
         eprintln!("SKIP: selftest PASS needs OpenSCAD");
         return;
     }
