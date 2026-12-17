@@ -539,6 +539,15 @@ fn read_joints(path: &Path) -> Result<JointData, String> {
             path.display()
         )
     })?;
+    if obj
+        .get("motion")
+        .is_some_and(|motion| !motion.is_array() && !motion.is_null())
+    {
+        return Err(format!(
+            "ERROR: 'motion' in {} must be a JSON array",
+            path.display()
+        ));
+    }
     let contacts = obj
         .get("contacts")
         .and_then(Value::as_array)

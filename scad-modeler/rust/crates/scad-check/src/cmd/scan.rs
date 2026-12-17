@@ -243,6 +243,9 @@ pub(crate) struct ScanDeviation {
 }
 impl ScanDeviation {
     pub(crate) fn run(self) -> CliOutput {
+        if self.max_match <= self.tolerance_band {
+            return usage("--max-match-mm must be greater than --tolerance-band".into());
+        }
         if self.sample_points == Some(0) {
             return usage("--sample-points must be greater than zero".into());
         }
@@ -301,7 +304,8 @@ impl ScanDeviation {
         };
         let verdict = if r.points.iter().any(|p| p.flagged) {
             Judged::Fail
-        } else if r.matched == 0
+        } else if r.unmatched > 0
+            || r.matched == 0
             || r.matched as f64 / (r.points.len() as f64) < MINIMUM_MATCH_FRACTION
         {
             Judged::Inconclusive
