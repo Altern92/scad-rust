@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Build and release
+
+- **Pinned CI:** every third-party GitHub Action is pinned by commit SHA, and the Rust toolchain is pinned to 1.100.1
+  (MSRV job stays on 1.98), so a new stable release can no longer break `clippy -D warnings` mid-release.
+- **Build provenance:** release archives carry a GitHub build-provenance attestation; verify one with
+  `gh attestation verify <archive> -R Altern92/scad-rust`.
+
 ## 2.0.0 — 2026-12-16
 
 ### Breaking changes

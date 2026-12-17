@@ -44,7 +44,7 @@ jobs:
     env:
       BASE: ${{ github.base_ref }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - run: sh scripts/check-fix-has-test.sh "origin/$BASE"
@@ -57,11 +57,12 @@ jobs:
       SCAD_TEST_BOSL2: "1"
       SCAD_TEST_REQUIRE_TOOLS: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: "1.100.1"
           components: rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: scad-modeler/rust
           save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
@@ -92,7 +93,7 @@ jobs:
           chmod +x scripts/openscad-ci.sh
           xvfb-run -a scripts/openscad-ci.sh --version
       - name: Install the pinned BOSL2 fixture library
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: BelfrySCAD/BOSL2
           ref: 8bf2408c2a5f5e10abfac93f9fb00d01739618ca
@@ -108,7 +109,7 @@ jobs:
       - run: cargo test --doc --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml
       # --workspace reuses the binaries nextest just built; -p scad-check alone re-resolved features and rebuilt (71 s)
       - run: cargo build --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: scad-check
           path: scad-modeler/rust/target/release/scad-check
@@ -131,7 +132,7 @@ jobs:
       SCAD_FIXTURE_SHARD: ${{ matrix.shard }}/4
       SCAD_FIXTURE_SKIP_SLOW: "1"  # docs/ci-policy.md §8
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install OpenSCAD snapshot and headless rendering dependencies
         run: |
           set -euo pipefail
@@ -157,13 +158,13 @@ jobs:
           chmod +x scripts/openscad-ci.sh
           xvfb-run -a scripts/openscad-ci.sh --version
       - name: Install the pinned BOSL2 fixture library
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: BelfrySCAD/BOSL2
           ref: 8bf2408c2a5f5e10abfac93f9fb00d01739618ca
           path: .ci-openscad-libraries/BOSL2
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: scad-check
           path: scad-modeler/rust/target/release

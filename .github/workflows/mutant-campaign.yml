@@ -22,13 +22,15 @@ jobs:
       CMAKE_POLICY_VERSION_MINIMUM: "3.5"
       CHECKERS: ${{ inputs.checkers }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: scad-modeler/rust
           save-if: false
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-mutants@27.1.0
       - name: Mutate
@@ -45,7 +47,7 @@ jobs:
             case $rc in 0|2) ;; *) bad=1 ;; esac  # 1 = usage/setup error, 4 = baseline failed: the shard is not a result
           done
           exit $bad
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: mutants-shard-${{ matrix.shard }}
