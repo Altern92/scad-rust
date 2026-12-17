@@ -19,8 +19,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    // "gauge" (exit 5) is reserved for interval straddles; no strength case emits it yet.
-    extra: &[("none", 2), ("gauge", 5)],
+    extra: &[("none", 2), ("gauge", 5), ("record-inconclusive", 5)],
 };
 
 fn minus(a: Point, b: Point) -> Point {
@@ -1152,13 +1151,21 @@ pub(crate) fn run_positioned_with_model(
         &mut records,
     ) {
         Ok(verdict) => {
-            // Analytic records carry no geometry, so to_value cannot fail on a missing hash.
-            let records = records
-                .iter()
-                .filter_map(|record| record.to_value().ok())
-                .collect::<Vec<_>>();
+            let mut record_values = Vec::new();
+            let mut record_error = false;
+            for record in &records {
+                if scad_core::record::push(record, &mut record_values).is_err() {
+                    record_error = true;
+                }
+            }
+            let verdict = scad_core::record::apply_readback(
+                verdict,
+                &record_values,
+                record_error,
+                "record-inconclusive",
+            );
             Outcome {
-                json: Some(serde_json::json!({ "records": records })),
+                json: Some(serde_json::json!({ "records": record_values })),
                 ..Outcome::new(verdict, lines)
             }
         }
@@ -1584,6 +1591,17 @@ mod tests {
         let mut values = Vec::new();
         assert_eq!(scad_core::record::push(record, &mut values), Ok(()));
         assert_ne!(values[0]["verdict"], "PASS");
+        let verdict = scad_core::record::apply_readback(
+            scad_core::Verdict::Pass,
+            &values,
+            false,
+            "record-inconclusive",
+        );
+        assert_eq!(
+            verdict,
+            scad_core::Verdict::Inconclusive("record-inconclusive".into())
+        );
+        assert_eq!(EXIT_MAP.code_for(&verdict), 5);
     }
 
     #[test]

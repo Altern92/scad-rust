@@ -14,7 +14,7 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("none", 0)],
+    extra: &[("none", 0), ("record-inconclusive", 5)],
 };
 
 fn json(path: &Path) -> Result<Option<Value>, String> {
@@ -283,6 +283,7 @@ impl PurchasedBridges {
 }
 
 fn contact_geometry(
+    project: &Path,
     edges: &[(Value, Value)],
     contacts: &[Value],
     positioned: &Path,
@@ -457,13 +458,7 @@ fn contact_geometry(
             record.derived_from.solver = Some("scad-mesh contact and distance queries".into());
             record.derived_from.requirement_source = Some(scad_core::record::Source {
                 name: "joints.json".into(),
-                sha256: crate::validate::hash(
-                    &positioned
-                        .parent()
-                        .and_then(Path::parent)
-                        .unwrap_or(positioned)
-                        .join("joints.json"),
-                ),
+                sha256: crate::validate::hash(&project.join("joints.json")),
             });
             record.assumptions = vec!["rigid bodies".into(), "nominal mesh geometry".into()];
             let interval = scad_core::record::Interval {
@@ -498,7 +493,13 @@ fn contact_geometry(
         info.push(format!(
             "PASS: contact_geometry, {measured} declared joint(s) touch within {MAX_GAP_MM:.1} mm or are bridged by modelled purchased parts (INFO lines)"
         ));
-        let mut outcome = Outcome::new(Verdict::Pass, info);
+        let verdict = scad_core::record::apply_readback(
+            Verdict::Pass,
+            &records,
+            false,
+            "record-inconclusive",
+        );
+        let mut outcome = Outcome::new(verdict, info);
         outcome.json = Some(serde_json::json!({"records": records}));
         outcome
     } else {
@@ -718,6 +719,7 @@ pub(crate) fn run_with_assets(
     if let Some(positioned) = geometry.filter(|path| !path.as_os_str().is_empty()) {
         let behavior = json(&project.join("behavior.json")).ok().flatten();
         return contact_geometry(
+            project,
             &edges,
             array(key(&joints, "contacts")),
             positioned,
@@ -888,7 +890,7 @@ fn usage(message: String) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{kinematics, run};
+    use super::{EXIT_MAP, MAX_GAP_MM, kinematics, run};
     use scad_core::Verdict;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1080,6 +1082,46 @@ mod tests {
                 .lines
                 .iter()
                 .any(|line| line.contains("signed distance 0.000 mm"))
+        );
+    }
+
+    #[test]
+    fn nested_variant_positioning_hashes_project_joints_file() {
+        let p = geometry_project(
+            (0.0, 1.0),
+            (1.25, 2.25),
+            r#"{"contacts":[{"pair":["a","b"],"joint_type":"touching"}]}"#,
+        );
+        let positioned = p.path().join("build/variants/001/positioned");
+        fs::create_dir_all(&positioned).unwrap();
+        write_box_stl(&positioned.join("a.stl"), 0.0, 1.0);
+        write_box_stl(&positioned.join("b.stl"), 1.25, 2.25);
+        let outcome = run(p.path(), Some(&positioned));
+        assert_eq!(outcome.verdict, Verdict::Pass);
+        let json = outcome.json.unwrap();
+        let sha = json["records"][0]["derived_from"]["requirement_source"]["sha256"]
+            .as_str()
+            .unwrap();
+        assert_eq!(sha.len(), 64);
+        assert!(sha.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn declared_contact_near_the_cap_downgrades_the_outcome_and_exit() {
+        let p = geometry_project(
+            (0.0, 1.0),
+            (1.0 + MAX_GAP_MM - 0.001, 2.0 + MAX_GAP_MM - 0.001),
+            r#"{"contacts":[{"pair":["a","b"],"joint_type":"touching"}]}"#,
+        );
+        let outcome = run(p.path(), Some(&p.path().join("build/positioned")));
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Inconclusive("record-inconclusive".into())
+        );
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 5);
+        assert_eq!(
+            outcome.json.as_ref().unwrap()["records"][0]["verdict"],
+            "INCONCLUSIVE"
         );
     }
 

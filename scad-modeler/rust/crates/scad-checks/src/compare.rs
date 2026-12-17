@@ -641,10 +641,10 @@ pub fn compare(
                         } else {
                             Judged::Inconclusive
                         }
-                    } else if error.abs() <= tau {
-                        Judged::Pass
-                    } else {
+                    } else if error.abs() > tau {
                         Judged::Fail
+                    } else {
+                        Judged::Inconclusive
                     };
                     let mut missing = Vec::new();
                     if e.u_num.is_none() {
@@ -893,9 +893,9 @@ mod tests {
         let mut e = entry();
         e.tol_abs = 0.25;
         e.tol_rel = 0.5;
-        e.u_num = None;
-        e.u_input = None;
-        e.u_ref = None;
+        e.u_num = Some(0.);
+        e.u_input = Some(0.);
+        e.u_ref = Some(0.);
         assert_eq!(
             compare(&source(), &[e.clone()], &refs(0.), "ref", None)
                 .unwrap()
@@ -909,6 +909,31 @@ mod tests {
                 .exit_code,
             0
         );
+    }
+
+    #[test]
+    fn incomplete_uncertainty_is_inconclusive_with_fail_precedence() {
+        let mut e = entry();
+        e.u_num = None;
+        e.u_input = None;
+        e.u_ref = None;
+        e.tol_abs = 10.;
+        let within = compare(
+            &source(),
+            &[e.clone()],
+            &refs(0.),
+            "ref",
+            Some("f".repeat(64)),
+        )
+        .unwrap();
+        assert_eq!(within.records[0]["verdict"], "INCONCLUSIVE");
+        assert_eq!(within.exit_code, 5);
+
+        e.tol_abs = 0.1;
+        let outside = compare(&source(), &[e], &refs(0.), "ref", Some("f".repeat(64))).unwrap();
+        assert_eq!(outside.records[0]["verdict"], "FAIL");
+        assert_eq!(outside.verdict, "FAIL");
+        assert_eq!(outside.exit_code, 3);
     }
     #[test]
     fn csv_and_calculix_reject_duplicate_missing_and_overflow() {

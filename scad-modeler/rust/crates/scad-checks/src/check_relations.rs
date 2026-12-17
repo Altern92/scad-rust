@@ -19,7 +19,11 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("none", 2)],
+    extra: &[
+        ("none", 2),
+        ("coaxial-data-missing", 5),
+        ("record-inconclusive", 5),
+    ],
 };
 const SEL_DEG: f64 = 15.0;
 const TIE_MM: f64 = 0.01;
@@ -825,7 +829,7 @@ pub(crate) fn run_coaxial_positioned_with_model(
     let mut records = Vec::new();
     let mut lines = Vec::new();
     let mut failures = 0;
-    let mut checked = 0;
+    let mut not_checked = false;
     for joint in contacts {
         let pair = joint
             .get("pair")
@@ -844,8 +848,9 @@ pub(crate) fn run_coaxial_positioned_with_model(
         );
         let cfg = &joint["coaxial"];
         let Some(pair) = pair else {
+            not_checked = true;
             lines.push("NOT CHECKED coaxial joint: pair must name two parts".into());
-            records.extend(record.to_value().ok());
+            let _ = scad_core::record::push(&record, &mut records);
             continue;
         };
         let names = [
@@ -857,11 +862,12 @@ pub(crate) fn run_coaxial_positioned_with_model(
             cfg.get("angle_tol_deg"),
             cfg.get("offset_tol_mm"),
         ) else {
+            not_checked = true;
             lines.push(format!(
                 "NOT CHECKED coaxial {} ~ {}: missing axis or tolerance",
                 names[0], names[1]
             ));
-            records.extend(record.to_value().ok());
+            let _ = scad_core::record::push(&record, &mut records);
             continue;
         };
         let mut relation = serde_json::json!({
@@ -874,7 +880,6 @@ pub(crate) fn run_coaxial_positioned_with_model(
         match check(&relation, &mut cache, model, pos) {
             Ok((tag, head, detail)) => {
                 let failed = !detail.is_empty();
-                checked += 1;
                 failures += usize::from(failed);
                 record.verdict = if failed { Judged::Fail } else { Judged::Pass };
                 record.evidence_class = EvidenceClass::Measured;
@@ -884,17 +889,26 @@ pub(crate) fn run_coaxial_positioned_with_model(
                 ));
                 lines.extend(detail.into_iter().map(|message| format!("  {message}")));
             }
-            Err(error) => lines.push(format!(
-                "NOT CHECKED coaxial {} ~ {}: {error}",
-                names[0], names[1]
-            )),
+            Err(error) => {
+                not_checked = true;
+                lines.push(format!(
+                    "NOT CHECKED coaxial {} ~ {}: {error}",
+                    names[0], names[1]
+                ));
+            }
         }
-        records.extend(record.to_value().ok());
+        if scad_core::record::push(&record, &mut records).is_err() && record.verdict == Judged::Pass
+        {
+            record.verdict = Judged::Inconclusive;
+            let _ = scad_core::record::push(&record, &mut records);
+        }
     }
     let verdict = if failures > 0 {
         Verdict::Fail
-    } else if checked == 0 {
-        Verdict::NotApplicable("coaxial data missing".into())
+    } else if not_checked {
+        Verdict::Inconclusive("coaxial-data-missing".into())
+    } else if scad_core::record::downgraded(&records) {
+        Verdict::Inconclusive("record-inconclusive".into())
     } else {
         Verdict::Pass
     };
@@ -1013,10 +1027,11 @@ mod tests {
     #[test]
     fn joint_coaxial_missing_axis_is_not_checked() {
         let outcome = coaxial_case(0.0, None);
-        assert!(
-            matches!(outcome.verdict, Verdict::NotApplicable(_)),
-            "{outcome:?}"
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Inconclusive("coaxial-data-missing".into())
         );
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 5);
         let records = outcome.json.unwrap()["records"].as_array().unwrap().clone();
         assert_eq!(records[0]["verdict"], "NOT_APPLICABLE");
     }
@@ -1035,12 +1050,45 @@ mod tests {
         cylinder(&paths[0], 0.0);
         cylinder(&paths[1], 0.0);
         let outcome = run_coaxial_positioned(&root.0, Some(&paths));
-        assert!(
-            matches!(outcome.verdict, Verdict::NotApplicable(_)),
-            "{outcome:?}"
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Inconclusive("coaxial-data-missing".into())
         );
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 5);
         let records = outcome.json.unwrap()["records"].as_array().unwrap().clone();
         assert_eq!(records[0]["verdict"], "NOT_APPLICABLE");
+    }
+
+    #[test]
+    fn one_unchecked_coaxial_joint_downgrades_a_checked_pass() {
+        let root =
+            Temp(std::env::temp_dir().join(format!("scad-coaxial-{}", scad_core::unique_suffix())));
+        fs::create_dir_all(&root.0).unwrap();
+        fs::write(
+            root.0.join("joints.json"),
+            r#"{"contacts":[{"pair":["a","b"],"coaxial":{"axis":[0,0,1],"angle_tol_deg":0.5,"offset_tol_mm":0.1}},{"pair":["c","d"],"coaxial":{"axis":[0,0,1],"angle_tol_deg":0.5}}]}"#,
+        )
+        .unwrap();
+        let paths = ["a", "b", "c", "d"]
+            .into_iter()
+            .map(|name| root.0.join(format!("{name}.stl")))
+            .collect::<Vec<_>>();
+        for path in &paths {
+            cylinder(path, 0.0);
+        }
+        let outcome = run_coaxial_positioned(&root.0, Some(&paths));
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Inconclusive("coaxial-data-missing".into())
+        );
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 5);
+        assert!(outcome.lines.iter().any(|line| line.starts_with("PASS ")));
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.starts_with("NOT CHECKED"))
+        );
     }
 
     /// A project with relations.json declaring `parts` parallel, and these positioned STLs

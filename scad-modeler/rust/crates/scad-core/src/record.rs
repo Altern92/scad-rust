@@ -507,6 +507,31 @@ pub fn push(record: &Record, records: &mut Vec<Value>) -> Result<(), String> {
     }
 }
 
+/// Whether any serialized validation record downgraded a declared PASS to INCONCLUSIVE.
+#[must_use]
+pub fn downgraded(records: &[Value]) -> bool {
+    records
+        .iter()
+        .any(|record| record["verdict"] == "INCONCLUSIVE")
+}
+
+/// Apply serialized record readback to a checker outcome while preserving known failures.
+#[must_use]
+pub fn apply_readback(
+    verdict: crate::Verdict,
+    records: &[Value],
+    push_failed: bool,
+    reason: &str,
+) -> crate::Verdict {
+    if verdict == crate::Verdict::Fail {
+        crate::Verdict::Fail
+    } else if verdict == crate::Verdict::Pass && (push_failed || downgraded(records)) {
+        crate::Verdict::Inconclusive(reason.to_owned())
+    } else {
+        verdict
+    }
+}
+
 /// Two results are independent evidence only if they share no geometry, solver, material source
 /// or requirement source (NEXT.md P66).
 #[must_use]
@@ -519,6 +544,57 @@ pub fn independent(a: &Record, b: &Record) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downgraded_detects_record_inconclusive_without_masking_failures() {
+        let mut pass = Record::new(
+            "pass",
+            "check",
+            "1.0.0",
+            Judged::Pass,
+            EvidenceClass::Estimated,
+        );
+        pass.derived_from.requirement_source = Some(Source {
+            name: "input.json".into(),
+            sha256: None,
+        });
+        let mut fail = Record::new(
+            "fail",
+            "check",
+            "1.0.0",
+            Judged::Fail,
+            EvidenceClass::Estimated,
+        );
+        fail.derived_from.requirement_source = pass.derived_from.requirement_source.clone();
+        let mut records = Vec::new();
+        push(&pass, &mut records).unwrap();
+        assert!(downgraded(&records));
+        let inconclusive =
+            apply_readback(crate::Verdict::Pass, &records, false, "record-inconclusive");
+        assert_eq!(
+            inconclusive,
+            crate::Verdict::Inconclusive("record-inconclusive".into())
+        );
+        assert_eq!(
+            crate::ExitMap {
+                pass: 0,
+                fail: 3,
+                degraded: None,
+                usage: 4,
+                extra: &[("record-inconclusive", 5)]
+            }
+            .code_for(&inconclusive),
+            5
+        );
+        records.clear();
+        push(&fail, &mut records).unwrap();
+        assert!(!downgraded(&records));
+        assert_eq!(records[0]["verdict"], "FAIL");
+        assert_eq!(
+            apply_readback(crate::Verdict::Fail, &records, true, "record-inconclusive"),
+            crate::Verdict::Fail
+        );
+    }
 
     #[test]
     fn location_serializes_and_rejects_invalid_bounds() {

@@ -218,7 +218,11 @@ impl List {
                     .extra
                     .iter()
                     .find_map(|(verdict, code)| {
-                        (*verdict == "inconclusive").then(|| format!(" inconclusive={code}"))
+                        matches!(
+                            *verdict,
+                            "inconclusive" | "record-inconclusive" | "coaxial-data-missing"
+                        )
+                        .then(|| format!(" inconclusive={code}"))
                     })
                     .unwrap_or_default();
                 let _ = writeln!(

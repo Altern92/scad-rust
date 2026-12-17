@@ -19,6 +19,31 @@ const CLASSES: [(&str, &str); 3] = [
 /// Exit-map entries no run can reach, with the reason. Keep this list short and specific.
 const UNREACHABLE: &[(&str, &str, &str)] = &[
     (
+        "check-joint-graph",
+        "inconclusive",
+        "record interval downgrade needs a mesh gap within 0.005 mm of the contact cap; covered by the checker unit test (check_joint_graph.rs)",
+    ),
+    (
+        "check-strength",
+        "inconclusive",
+        "the unhashed materials source is a readback seam race; covered by strength unit tests (strength.rs)",
+    ),
+    (
+        "check-metal-strength",
+        "inconclusive",
+        "the unhashed materials source is a readback seam race; covered by metal_strength unit tests (metal_strength.rs)",
+    ),
+    (
+        "check-wear",
+        "inconclusive",
+        "the unhashed materials source is a readback seam race; covered by wear unit tests (wear.rs)",
+    ),
+    (
+        "check-relations",
+        "inconclusive",
+        "coaxial declarations with missing axis or tolerance are covered by check_relations unit tests (check_relations.rs)",
+    ),
+    (
         "model",
         "fail",
         "an import error is bad input: usage, exit 4 (cmd/model.rs Model::run)",
