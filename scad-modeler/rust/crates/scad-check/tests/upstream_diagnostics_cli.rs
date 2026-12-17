@@ -421,6 +421,47 @@ fn printability_manufacturing_profile_cli_rejects_bad_files_and_unknown_ids() {
 }
 
 #[test]
+fn printability_closed_round_meshes_retry_centroid_edge_ray_misses() {
+    if !openscad_available() {
+        return;
+    }
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    let scratch = Scratch::new("printability-centroid-ray-retries");
+    for (name, source) in [
+        ("cylinder360", "cylinder(h=40,r=10,$fn=360);\n"),
+        ("sphere100", "sphere(r=10,$fn=100);\n"),
+        ("sphere500", "sphere(r=30,$fn=500);\n"),
+    ] {
+        let stl = scratch.0.join(format!("{name}.stl"));
+        render(
+            &openscad,
+            &scratch.0.join(format!("{name}.scad")),
+            &stl,
+            source,
+        );
+        let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args([
+                "check-printability",
+                "--stl",
+                stl.to_str().unwrap(),
+                "--min-wall",
+                "0.1",
+                "--overhang-deg",
+                "90",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{name}:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn relations_coplanar_failure_names_the_part_to_move_and_measured_offset() {
     if !openscad_available() {
         return;

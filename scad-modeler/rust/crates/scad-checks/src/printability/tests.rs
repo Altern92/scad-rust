@@ -116,6 +116,29 @@ fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
 }
 
 #[test]
+fn missing_geometry_hash_does_not_hide_a_fail_record() {
+    use scad_core::record::{EvidenceClass, Geometry, Judged, Record};
+    use serde_json::Value;
+
+    let mut record = Record::new(
+        "printability known failure",
+        "printability",
+        env!("CARGO_PKG_VERSION"),
+        Judged::Fail,
+        EvidenceClass::Sampled,
+    );
+    record.derived_from.geometry.push(Geometry {
+        path: "unavailable.stl".into(),
+        sha256: None,
+        repaired: false,
+    });
+    let mut records = Vec::<Value>::new();
+    let mut untraceable = Vec::new();
+    super::append_record(&mut records, &mut untraceable, &record);
+    assert_eq!(records[0]["verdict"], "FAIL");
+}
+
+#[test]
 fn overhang_fail_record_locates_the_flagged_facets() {
     let path = std::env::temp_dir().join(format!(
         "printability-overhang-location-{}.stl",
@@ -223,7 +246,7 @@ fn printability_traceability_controls_pass_verdict_and_records() {
         std::fs::File::create(&path).and_then(|mut file| scad_mesh::write_stl(&mut file, &mesh));
     assert!(written.is_ok());
 
-    let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05);
+    let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, Some(0.0), 0, 0.05);
 
     assert_eq!(result.verdict, Verdict::Pass);
     let records = result.json.unwrap()["records"].as_array().unwrap().clone();
@@ -318,6 +341,7 @@ fn bridges_fail_only_when_the_span_exceeds_the_limit() {
 #[test]
 fn printability_degraded_and_usage_paths_are_covered() {
     let fs = [Face {
+        vertices: [[0.0, 0.0, 1.0]; 3],
         center: [0.0, 0.0, 1.0],
         normal: [0.0, 0.0, -1.0],
         area: 1.0,
@@ -342,7 +366,7 @@ fn printability_degraded_and_usage_paths_are_covered() {
     let triangle = "solid open\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid open\n";
     let written = std::fs::write(&path, triangle);
     assert!(written.is_ok());
-    let degraded = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05);
+    let degraded = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, Some(0.0), 0, 0.05);
     // NaN/out-of-range thresholds silently disabled checks before (adversarial review 2026-12-05).
     let bad = [
         (f64::NAN, 0.4, None, 0.05),
@@ -392,18 +416,34 @@ fn inconsistent_winding_is_degraded_not_pass() {
     let written =
         std::fs::File::create(&path).and_then(|mut file| scad_mesh::write_stl(&mut file, &mesh));
     assert!(written.is_ok());
-    let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05);
+    let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, Some(0.0), 0, 0.05);
     let removed = std::fs::remove_file(&path);
     assert!(removed.is_ok());
     assert!(
-        matches!(
-            &result.verdict,
-            Verdict::Inconclusive(reason) if reason == "printability-wall-sampling"
-        ),
+        matches!(&result.verdict, Verdict::Degraded(_)),
         "{:?} {:?}",
         result.verdict,
         result.lines
     );
+    assert_eq!(super::EXIT_MAP.code_for(&result.verdict), 2);
+}
+
+#[test]
+fn open_mesh_with_positive_wall_limit_is_inconclusive() {
+    let mut mesh = cube([0.0; 3], [10.0; 3], false);
+    mesh.faces.pop();
+    let path = std::env::temp_dir().join(format!(
+        "printability-open-wall-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    let mut file = std::fs::File::create(&path).unwrap();
+    scad_mesh::write_stl(&mut file, &mesh).unwrap();
+    let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, Some(0.8), 0, 0.05);
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(
+        &result.verdict,
+        Verdict::Inconclusive(reason) if reason == "printability-wall-sampling"
+    ));
     assert_eq!(super::EXIT_MAP.code_for(&result.verdict), 5);
 }
 

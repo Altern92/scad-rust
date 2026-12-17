@@ -22,6 +22,7 @@ pub struct Metrics {
     pub has_types: bool,
     pub non_finite: Option<String>,
 }
+const MIN_EXTRUSION_MM: f64 = 0.1;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Feature {
     Support,
@@ -281,12 +282,12 @@ pub fn run(
     }
     let verdict = if !fail.is_empty() {
         Verdict::Fail
-    } else if metrics.total_mm == 0.0 {
+    } else if metrics.total_mm < MIN_EXTRUSION_MM {
         Verdict::Degraded("G-code has no extrusion moves".into())
     } else {
         Verdict::Pass
     };
-    if metrics.total_mm == 0.0 && fail.is_empty() {
+    if metrics.total_mm < MIN_EXTRUSION_MM && fail.is_empty() {
         lines.push(
             "DEGRADED: G-code contains no extrusion moves; feature checks are not verified.".into(),
         );
@@ -413,6 +414,17 @@ mod tests {
                 .any(|line| line.contains("no extrusion moves"))
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn sub_tenth_millimeter_extrusion_is_degraded() {
+        let root = std::env::temp_dir().join(format!("gcode-tiny-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&root).unwrap();
+        let gcode = root.join("tiny.gcode");
+        fs::write(&gcode, ";TYPE:Outer wall\n;Z:0.2\nM83\nG1 X1 E0.00001\n").unwrap();
+        let outcome = run(&gcode, None, None, None);
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 2);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

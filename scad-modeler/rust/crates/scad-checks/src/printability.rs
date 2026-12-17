@@ -138,6 +138,7 @@ fn cross(a: Point, b: Point) -> Point {
 
 #[derive(Clone, Copy)]
 struct Face {
+    vertices: [Point; 3],
     center: Point,
     normal: Point,
     area: f64,
@@ -151,6 +152,7 @@ fn faces(mesh: &Mesh) -> Vec<Face> {
             let n = cross(sub(b, a), sub(c, a));
             let twice = norm(n);
             Face {
+                vertices: [a, b, c],
                 center: scale(
                     [a[0] + b[0] + c[0], a[1] + b[1] + c[1], a[2] + b[2] + c[2]],
                     1.0 / 3.0,
@@ -194,15 +196,45 @@ fn thickness(
     let mut misses = 0;
     for i in &idx {
         let f = fs[*i];
-        let origin = sub(f.center, scale(f.normal, 1e-4));
-        match query.cast_ray(
-            &QueryPose::IDENTITY,
-            origin,
-            scale(f.normal, -1.0),
-            f64::MAX,
-        ) {
-            Ok(Some(hit)) => ts.push(hit.distance),
-            _ => misses += 1,
+        // A centroid can land exactly on a mesh edge/vertex and be rejected by the ray
+        // query. Retry at fixed interior barycentric points before treating the face as
+        // unmeasured; these points stay within the same triangle and preserve direction.
+        let [a, b, c] = f.vertices;
+        let origins = [
+            f.center,
+            [
+                0.6 * a[0] + 0.2 * b[0] + 0.2 * c[0],
+                0.6 * a[1] + 0.2 * b[1] + 0.2 * c[1],
+                0.6 * a[2] + 0.2 * b[2] + 0.2 * c[2],
+            ],
+            [
+                0.2 * a[0] + 0.6 * b[0] + 0.2 * c[0],
+                0.2 * a[1] + 0.6 * b[1] + 0.2 * c[1],
+                0.2 * a[2] + 0.6 * b[2] + 0.2 * c[2],
+            ],
+            [
+                0.2 * a[0] + 0.2 * b[0] + 0.6 * c[0],
+                0.2 * a[1] + 0.2 * b[1] + 0.6 * c[1],
+                0.2 * a[2] + 0.2 * b[2] + 0.6 * c[2],
+            ],
+        ];
+        let mut hit = None;
+        for point in origins {
+            let origin = sub(point, scale(f.normal, 1e-4));
+            if let Ok(Some(value)) = query.cast_ray(
+                &QueryPose::IDENTITY,
+                origin,
+                scale(f.normal, -1.0),
+                f64::MAX,
+            ) {
+                hit = Some(value.distance);
+                break;
+            }
+        }
+        if let Some(distance) = hit {
+            ts.push(distance);
+        } else {
+            misses += 1;
         }
     }
     let Some(min) = ts.iter().copied().min_by(f64::total_cmp) else {
@@ -1504,7 +1536,22 @@ pub(crate) fn run_measured(
     } else if min_wall <= 0.0 {
         lines.push("Wall thickness: check satisfied (minimum wall requirement is zero).".into());
     } else {
-        lines.push("Wall thickness: SKIPPED (mesh not watertight).".into());
+        inconclusive = true;
+        wall_sampling_inconclusive = true;
+        lines.push("INCONCLUSIVE: wall thickness could not be measured because the mesh is not watertight.".into());
+        append_record(
+            &mut records,
+            &mut untraceable,
+            &record(
+                "printability wall thickness",
+                Judged::Inconclusive,
+                EvidenceClass::Sampled,
+                stl,
+                None,
+                vec!["mesh is not watertight; wall thickness cannot be ray-cast reliably".into()],
+                Some(profile),
+            ),
+        );
     }
 
     if watertight {

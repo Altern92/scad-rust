@@ -82,11 +82,6 @@ const UNREACHABLE: &[(&str, &str, &str)] = &[
         "untraceable engagement and unknown tool access are covered by fasteners unit tests (fasteners/tests.rs)",
     ),
     (
-        "check-printability",
-        "inconclusive",
-        "no Full CI fixture uses --wall-samples subsampling or produces ray misses; wall sampling is covered by printability unit tests (printability/tests.rs); unreadable source hash is also covered there",
-    ),
-    (
         "check-assembly-sequence",
         "inconclusive",
         "unknown sweeps and untraceable insertion are covered by assembly-sequence unit tests (assembly_sequence.rs)",
