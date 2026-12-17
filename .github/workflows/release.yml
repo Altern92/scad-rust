@@ -60,6 +60,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.100.1"
+          components: rustfmt, clippy
       - name: Build scad-check
         run: cargo build --release --locked -p scad-check --manifest-path scad-modeler/rust/Cargo.toml
       - name: Package and upload
