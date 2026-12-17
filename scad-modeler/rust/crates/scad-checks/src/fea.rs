@@ -184,6 +184,7 @@ struct Case<'a> {
     young: f64,
     poisson: f64,
     safety: f64,
+    model_form_factor: Option<f64>,
     yield_mpa: f64,
     yield_source: String,
     material_source: Option<record::Source>,
@@ -231,6 +232,22 @@ struct BenchmarkTargets {
     stress_at_point_mm: Option<Point>,
     stress_component: element::StressComponent,
     tolerance_rel: f64,
+}
+
+struct Judgement {
+    verdict: Verdict,
+    safety_factor: Option<f64>,
+    gci_fine: Option<f64>,
+}
+
+impl Judgement {
+    fn without_measurement(verdict: Verdict) -> Self {
+        Self {
+            verdict,
+            safety_factor: None,
+            gci_fine: None,
+        }
+    }
 }
 
 impl<'a> Case<'a> {
@@ -369,6 +386,15 @@ impl<'a> Case<'a> {
             .filter(|num| (0.0..0.5).contains(num))
             .ok_or("nu must be in [0, 0.5)")?;
         let safety = positive(case, "safety")?;
+        let model_form_factor = case
+            .get("model_form_factor")
+            .map(|value| {
+                serde_json::from_value::<f64>(value.clone())
+                    .ok()
+                    .filter(|number| number.is_finite() && *number >= 1.0)
+                    .ok_or("model_form_factor must be a finite number >= 1.0")
+            })
+            .transpose()?;
         let (yield_mpa, yield_source, material_source) = yield_strength(case)?;
         let max_disp = case
             .get("max_disp_mm")
@@ -503,6 +529,7 @@ impl<'a> Case<'a> {
             young,
             poisson,
             safety,
+            model_form_factor,
             yield_mpa,
             yield_source,
             material_source,
@@ -554,7 +581,11 @@ fn level_stress(level: &solve::Level) -> f64 {
     level.stress_probe.unwrap_or(level.stress)
 }
 
-fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>) -> Verdict {
+fn judge_verdict(
+    case: &Case<'_>,
+    measurements: &[solve::Level],
+    lines: &mut Vec<String>,
+) -> Verdict {
     let Some(fin) = measurements.last() else {
         return Verdict::Degraded("no levels".into());
     };
@@ -837,6 +868,36 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
     Verdict::Pass
 }
 
+fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>) -> Judgement {
+    let safety_factor = measurements.last().map(|level| {
+        if level.stress == 0.0 {
+            f64::INFINITY
+        } else {
+            case.yield_mpa / level.stress
+        }
+    });
+    let convergence_pairs = measurements
+        .iter()
+        .rev()
+        .take(3)
+        .map(|level| {
+            (
+                (level.mesh_volume / level.element_count as f64).cbrt(),
+                level.stress,
+            )
+        })
+        .collect::<Vec<_>>();
+    let gci_fine = convergence::analyze(&convergence_pairs)
+        .ok()
+        .and_then(|result| result.gci_fine_percent)
+        .map(|percent| percent / 100.0);
+    Judgement {
+        verdict: judge_verdict(case, measurements, lines),
+        safety_factor,
+        gci_fine,
+    }
+}
+
 fn judge_cap(
     case: &Case<'_>,
     level: usize,
@@ -848,18 +909,22 @@ fn judge_cap(
     Verdict::Degraded("DOF cap".into())
 }
 
-fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
+fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Judgement {
     if let Some(thermal) = &case.thermal {
         if thermal_temperature_guard(thermal.clone()) {
             lines.push(format!("INCONCLUSIVE thermal {}: linear CTE invalid near/above Tg; printed PLA shrinks irreversibly above ~60 C", case.name));
-            return Verdict::Degraded("thermal temperature guard".into());
+            return Judgement::without_measurement(Verdict::Degraded(
+                "thermal temperature guard".into(),
+            ));
         }
         if case.solver != Solver::Calculix {
             lines.push(format!(
                 "INCONCLUSIVE thermal {}: thermal needs CalculiX",
                 case.name
             ));
-            return Verdict::Degraded("thermal needs CalculiX".into());
+            return Judgement::without_measurement(Verdict::Degraded(
+                "thermal needs CalculiX".into(),
+            ));
         }
     }
     let mut measurements = Vec::new();
@@ -879,11 +944,15 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
                             "INCONCLUSIVE thermal {}: CalculiX is required",
                             case.name
                         ));
-                        return Verdict::Degraded("thermal needs CalculiX".into());
+                        return Judgement::without_measurement(Verdict::Degraded(
+                            "thermal needs CalculiX".into(),
+                        ));
                     }
-                    return Verdict::NotApplicable("solver-missing".into());
+                    return Judgement::without_measurement(Verdict::NotApplicable(
+                        "solver-missing".into(),
+                    ));
                 }
-                return Verdict::Degraded("mesh generation".into());
+                return Judgement::without_measurement(Verdict::Degraded("mesh generation".into()));
             }
         };
         if case.solver == Solver::Calculix {
@@ -892,7 +961,7 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
         let model = match element::QuadraticMesh::from_linear(linear, case.cap) {
             Ok(model) => model,
             Err(count) => {
-                return judge_cap(case, level, step, count, lines);
+                return Judgement::without_measurement(judge_cap(case, level, step, count, lines));
             }
         };
         let probe = case.benchmark.and_then(|target| {
@@ -936,9 +1005,9 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
                             lines.push(format!(
                                 "ERROR thermal gap selector {selector} matched no mesh nodes"
                             ));
-                            return Verdict::Usage(format!(
+                            return Judgement::without_measurement(Verdict::Usage(format!(
                                 "thermal gap selector {selector} matched no mesh nodes"
-                            ));
+                            )));
                         }
                     }
                 }
@@ -965,26 +1034,30 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Verdict {
                             "INCONCLUSIVE thermal {}: CalculiX is required",
                             case.name
                         ));
-                        return Verdict::Degraded("thermal needs CalculiX".into());
+                        return Judgement::without_measurement(Verdict::Degraded(
+                            "thermal needs CalculiX".into(),
+                        ));
                     }
-                    return Verdict::NotApplicable("solver-missing".into());
+                    return Judgement::without_measurement(Verdict::NotApplicable(
+                        "solver-missing".into(),
+                    ));
                 }
-                return Verdict::Degraded("solver".into());
+                return Judgement::without_measurement(Verdict::Degraded("solver".into()));
             }
         }
     }
-    let base = judge(case, &measurements, lines);
+    let mut judgement = judge(case, &measurements, lines);
     if let Some(gap) = &case.gap {
-        return judge_thermal_gap(
+        judgement.verdict = judge_thermal_gap(
             gap,
             &gap_measurements,
             &measurements,
-            base,
+            judgement.verdict.clone(),
             case.name,
             lines,
         );
     }
-    base
+    judgement
 }
 
 pub(super) fn thermal_gap(
@@ -1073,7 +1146,14 @@ fn file_hash(path: &Path) -> Option<String> {
         .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
 }
 
-fn record_for(case: &Case<'_>, verdict: &Verdict, project: &Path, declaration: &Path) -> Record {
+fn record_for(
+    case: &Case<'_>,
+    verdict: &Verdict,
+    safety_factor: Option<f64>,
+    gci_fine: Option<f64>,
+    project: &Path,
+    declaration: &Path,
+) -> Record {
     let judged = match verdict {
         Verdict::Pass => Judged::Pass,
         Verdict::Fail => Judged::Fail,
@@ -1086,7 +1166,27 @@ fn record_for(case: &Case<'_>, verdict: &Verdict, project: &Path, declaration: &
         judged,
         EvidenceClass::Simulated,
     );
-    record.uncertainty_kind = Some(UncertaintyKind::ModelFormUnquantified);
+    if case.benchmark.is_none() {
+        record.uncertainty_kind = Some(UncertaintyKind::ModelFormUnquantified);
+        if let Some(value) = safety_factor.filter(|value| value.is_finite()) {
+            let uncertainty = case.model_form_factor.map(|factor| {
+                let gci = gci_fine.unwrap_or(0.0);
+                record::Interval {
+                    lo: value * (1.0 - gci) / factor,
+                    hi: value * (1.0 + gci),
+                    bound: record::Bound::Empirical,
+                    basis: "fine-level GCI with declared model-form factor".into(),
+                }
+            });
+            record.measured = Some(record::Measured {
+                value,
+                unit: "1".into(),
+                uncertainty,
+                limit: case.safety,
+                sense: record::Sense::AtLeast,
+            });
+        }
+    }
     let geometry_path = case.stl.strip_prefix(project).unwrap_or(&case.stl);
     record.derived_from.geometry = vec![Geometry {
         path: geometry_path.display().to_string(),
@@ -1139,6 +1239,20 @@ fn record_for(case: &Case<'_>, verdict: &Verdict, project: &Path, declaration: &
         "validation: not done".into(),
         "uncertainty: not done".into(),
     ];
+    if case.benchmark.is_some() {
+        record.uncertainty_kind = None;
+        record
+            .assumptions
+            .push("benchmark: response vs declared reference, not a strength claim".into());
+    } else if let Some(factor) = case.model_form_factor {
+        record.assumptions.push(format!(
+            "declared model_form_factor = {factor}; fine-level GCI {}",
+            gci_fine.map_or_else(
+                || "unavailable (treated as 0)".into(),
+                |gci| format!("{:.3}%", gci * 100.0)
+            )
+        ));
+    }
     if let Some(thermal) = &case.thermal {
         record.assumptions.push(format!(
             "thermal alpha [1/K] = {:?}; Tg = {:?} C{}",
@@ -1152,6 +1266,35 @@ fn record_for(case: &Case<'_>, verdict: &Verdict, project: &Path, declaration: &
         ));
     }
     record
+}
+
+#[cfg(test)]
+fn record_for_without_measurement(
+    case: &Case<'_>,
+    verdict: &Verdict,
+    project: &Path,
+    declaration: &Path,
+) -> Record {
+    record_for(case, verdict, None, None, project, declaration)
+}
+
+fn apply_record_readback(
+    verdict: Verdict,
+    records: &[Value],
+    push_failed: bool,
+    lines: &mut Vec<String>,
+) -> Verdict {
+    let downgraded = verdict == Verdict::Pass && record::downgraded(records);
+    let verdict = record::apply_readback(verdict, records, push_failed, "record-inconclusive");
+    if downgraded {
+        lines.push("INCONCLUSIVE FEA validation record readback downgraded a PASS".into());
+    }
+    match verdict {
+        Verdict::Inconclusive(reason) if reason == "record-inconclusive" => {
+            Verdict::Degraded(reason)
+        }
+        verdict => verdict,
+    }
 }
 
 fn has_material_source(source: Option<&record::Source>) -> bool {
@@ -1255,6 +1398,7 @@ pub(crate) fn run_positioned_with_model(
     let mut failures = 0;
     let mut unverified = 0;
     let mut solver_missing = 0;
+    let mut record_push_failed = false;
     let mut records = Vec::new();
     for case in &cases {
         if stls.is_some_and(|paths| !paths.contains(&case.stl)) {
@@ -1267,18 +1411,35 @@ pub(crate) fn run_positioned_with_model(
             continue;
         }
         let evaluated = evaluate(case, &mut lines);
-        if let Verdict::Usage(message) = &evaluated {
+        if let Verdict::Usage(message) = &evaluated.verdict {
             return usage(format!("case {}: {message}", case.name));
         }
         let case_verdict = if has_material_source(case.material_source.as_ref()) {
-            evaluated
+            evaluated.verdict.clone()
         } else {
             Verdict::Inconclusive("material-source-missing".into())
         };
-        let record = record_for(case, &case_verdict, project, declaration);
+        if case_verdict == Verdict::Pass
+            && case.benchmark.is_none()
+            && case.model_form_factor.is_none()
+        {
+            lines.push(format!(
+                "INCONCLUSIVE fea {}: declare model_form_factor to bound model-form uncertainty",
+                case.name
+            ));
+        }
+        let record = record_for(
+            case,
+            &case_verdict,
+            evaluated.safety_factor,
+            evaluated.gci_fine,
+            project,
+            declaration,
+        );
         if let Err(message) = record::push(&record, &mut records) {
             lines.push(message);
             unverified += 1;
+            record_push_failed = true;
         } else if let Some(value) = records.last_mut() {
             add_verification_status(value);
         }
@@ -1292,10 +1453,6 @@ pub(crate) fn run_positioned_with_model(
             _ => unverified += 1,
         }
     }
-    lines.push(format!(
-        "FEA: {} case(s), {failures} failure(s), {unverified} not checked",
-        cases.len()
-    ));
     let verdict = if failures > 0 {
         Verdict::Fail
     } else if solver_missing == cases.len() {
@@ -1306,6 +1463,15 @@ pub(crate) fn run_positioned_with_model(
     } else {
         Verdict::Pass
     };
+    let readback_downgraded = verdict == Verdict::Pass && record::downgraded(&records);
+    let verdict = apply_record_readback(verdict, &records, record_push_failed, &mut lines);
+    if readback_downgraded {
+        unverified += 1;
+    }
+    lines.push(format!(
+        "FEA: {} case(s), {failures} failure(s), {unverified} not checked",
+        cases.len()
+    ));
     Outcome {
         json: Some(serde_json::json!({"records": records})),
         ..Outcome::new(verdict, lines)
@@ -1460,7 +1626,7 @@ mod verdict_tests {
             "fixed":[{"plane":"x","at":0,"dof":"xyz"}], "loads":[]
         });
         let record_case = Case::parse(&project, &project, &record_json).unwrap();
-        let assumptions = record_for(
+        let assumptions = record_for_without_measurement(
             &record_case,
             &Verdict::Pass,
             &project,
@@ -1560,6 +1726,7 @@ mod verdict_tests {
             young: 1.0,
             poisson: 0.3,
             safety: 2.0,
+            model_form_factor: None,
             yield_mpa,
             yield_source: yield_mpa.to_string(),
             material_source: Some(record::Source {
@@ -1602,7 +1769,7 @@ mod verdict_tests {
         let mut c = case("record", 100.0, None);
         c.stl = geometry.clone();
         c.material_source = None;
-        let pass = record_for(&c, &Verdict::Pass, &root, &declaration);
+        let pass = record_for_without_measurement(&c, &Verdict::Pass, &root, &declaration);
         assert_eq!(pass.evidence_class, EvidenceClass::Simulated);
         let mut values = Vec::new();
         record::push(&pass, &mut values).unwrap();
@@ -1622,7 +1789,7 @@ mod verdict_tests {
             sha256: Some("a".repeat(64)),
         });
         c.solver = Solver::Calculix;
-        let calculated = record_for(&c, &Verdict::Pass, &root, &declaration);
+        let calculated = record_for_without_measurement(&c, &Verdict::Pass, &root, &declaration);
         assert!(
             calculated
                 .derived_from
@@ -1630,11 +1797,11 @@ mod verdict_tests {
                 .as_deref()
                 .is_some_and(|solver| solver.starts_with("CalculiX "))
         );
-        let fail = record_for(&c, &Verdict::Fail, &root, &declaration);
+        let fail = record_for_without_measurement(&c, &Verdict::Fail, &root, &declaration);
         assert_eq!(fail.verdict, Judged::Fail);
         assert_eq!(fail.evidence_class, EvidenceClass::Simulated);
         c.stl = root.join("missing.stl");
-        let missing = record_for(&c, &Verdict::Pass, &root, &declaration);
+        let missing = record_for_without_measurement(&c, &Verdict::Pass, &root, &declaration);
         assert!(
             record::push(&missing, &mut Vec::new())
                 .unwrap_err()
@@ -1668,11 +1835,12 @@ mod verdict_tests {
         });
         let mut records = Vec::new();
         record::push(
-            &record_for(&c, &Verdict::Pass, &root, &declaration),
+            &record_for_without_measurement(&c, &Verdict::Pass, &root, &declaration),
             &mut records,
         )
         .unwrap();
-        assert_eq!(records[0]["verdict"], "PASS");
+        // This assertion previously relied on the PASS-without-measurement bug.
+        assert_eq!(records[0]["verdict"], "INCONCLUSIVE");
         assert_eq!(
             records[0]["derived_from"]["material_source"]["name"],
             "references/materials.json"
@@ -1686,15 +1854,185 @@ mod verdict_tests {
 
         c.material_source.as_mut().unwrap().sha256 = None;
         for verdict in [Verdict::Pass, Verdict::Fail] {
-            let record = record_for(&c, &verdict, &root, &declaration);
+            let record = record_for_without_measurement(&c, &verdict, &root, &declaration);
             assert_eq!(record.verdict, Judged::Inconclusive);
         }
         c.material_source = None;
         for verdict in [Verdict::Pass, Verdict::Fail] {
-            let record = record_for(&c, &verdict, &root, &declaration);
+            let record = record_for_without_measurement(&c, &verdict, &root, &declaration);
             assert_eq!(record.verdict, Judged::Inconclusive);
         }
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn fea_model_form_factor_bounds_strength_claim_and_preserves_failures() {
+        use std::{fs, time::SystemTime};
+
+        let root = std::env::temp_dir().join(format!(
+            "fea-model-form-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let geometry = root.join("part.stl");
+        let declaration = root.join("fea.json");
+        fs::write(&geometry, b"mesh").unwrap();
+        fs::write(&declaration, b"{}").unwrap();
+        let mut c = case("model_form", 100.0, None);
+        c.stl = geometry;
+        let missing = record_for(
+            &c,
+            &Verdict::Pass,
+            Some(10.0),
+            Some(0.1),
+            &root,
+            &declaration,
+        );
+        let mut records = Vec::new();
+        record::push(&missing, &mut records).unwrap();
+        assert_eq!(records[0]["verdict"], "INCONCLUSIVE");
+
+        c.model_form_factor = Some(1.5);
+        let bounded = record_for(
+            &c,
+            &Verdict::Pass,
+            Some(10.0),
+            Some(0.1),
+            &root,
+            &declaration,
+        );
+        records.clear();
+        record::push(&bounded, &mut records).unwrap();
+        assert_eq!(records[0]["verdict"], "PASS");
+        assert_eq!(records[0]["measured"]["value"], 10.0);
+        assert_eq!(records[0]["measured"]["limit"], 2.0);
+        let lower_bound =
+            serde_json::from_value::<f64>(records[0]["measured"]["uncertainty"]["lo"].clone())
+                .unwrap();
+        assert!(lower_bound >= 2.0);
+        assert_eq!(records[0]["measured"]["uncertainty"]["bound"], "empirical");
+        assert!(
+            bounded
+                .assumptions
+                .iter()
+                .any(|text| text.contains("model_form_factor = 1.5"))
+        );
+
+        let no_gci = record_for(&c, &Verdict::Pass, Some(10.0), None, &root, &declaration);
+        records.clear();
+        record::push(&no_gci, &mut records).unwrap();
+        let lower_bound =
+            serde_json::from_value::<f64>(records[0]["measured"]["uncertainty"]["lo"].clone())
+                .unwrap();
+        assert!((lower_bound - 10.0 / 1.5).abs() < 1e-12);
+        assert!(
+            no_gci
+                .assumptions
+                .iter()
+                .any(|text| text.contains("unavailable (treated as 0)"))
+        );
+
+        let near_limit = record_for(
+            &c,
+            &Verdict::Pass,
+            Some(2.5),
+            Some(0.1),
+            &root,
+            &declaration,
+        );
+        records.clear();
+        record::push(&near_limit, &mut records).unwrap();
+        assert_eq!(records[0]["verdict"], "INCONCLUSIVE");
+        let failed = record_for(
+            &c,
+            &Verdict::Fail,
+            Some(1.5),
+            Some(0.1),
+            &root,
+            &declaration,
+        );
+        records.clear();
+        record::push(&failed, &mut records).unwrap();
+        assert_eq!(records[0]["verdict"], "FAIL");
+
+        c.benchmark = Some(BenchmarkTargets {
+            displacement_mm: None,
+            stress_mpa: None,
+            stress_at_mm: None,
+            stress_at_point_mm: None,
+            stress_component: element::StressComponent::VonMises,
+            tolerance_rel: 0.01,
+        });
+        let benchmark = record_for(
+            &c,
+            &Verdict::Pass,
+            Some(10.0),
+            Some(0.1),
+            &root,
+            &declaration,
+        );
+        records.clear();
+        record::push(&benchmark, &mut records).unwrap();
+        assert!(records[0].get("uncertainty_kind").is_none());
+        assert!(
+            benchmark
+                .assumptions
+                .iter()
+                .any(|text| text.contains("not a strength claim"))
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn fea_record_readback_downgrades_pass_but_keeps_failure() {
+        let records = [serde_json::json!({"verdict":"INCONCLUSIVE"})];
+        let mut lines = Vec::new();
+        assert!(matches!(
+            apply_record_readback(Verdict::Pass, &records, false, &mut lines),
+            Verdict::Degraded(_)
+        ));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("readback downgraded a PASS"))
+        );
+        assert_eq!(
+            apply_record_readback(Verdict::Fail, &records, false, &mut Vec::new()),
+            Verdict::Fail
+        );
+    }
+
+    #[test]
+    fn model_form_factor_requires_a_finite_number_at_least_one() {
+        let root = std::env::temp_dir().join(format!("fea-factor-{}", std::process::id()));
+        let base = serde_json::json!({
+            "name":"factor", "part":"part.stl", "E_mpa":1000, "nu":0.3,
+            "yield_mpa":100, "safety":1, "h_mm":[5,2.5,1.25],
+            "fixed":[{"plane":"x","at":0}], "loads":[{"plane":"x","at":1,"force_N":[1,0,0]}]
+        });
+        for invalid in [
+            serde_json::json!(0.5),
+            serde_json::json!("bad"),
+            serde_json::json!(null),
+            serde_json::json!(true),
+        ] {
+            let mut input = base.clone();
+            input["model_form_factor"] = invalid;
+            assert!(matches!(
+                Case::parse(&root, &root, &input),
+                Err(message) if message.contains("model_form_factor")
+            ));
+        }
+        let mut valid = serde_json::json!(base);
+        valid["model_form_factor"] = serde_json::json!(1.0);
+        assert_eq!(
+            Case::parse(&root, &root, &valid).unwrap().model_form_factor,
+            Some(1.0)
+        );
     }
 
     #[test]
@@ -1727,6 +2065,21 @@ mod verdict_tests {
             })
             .collect()
     }
+
+    #[test]
+    fn judge_returns_finest_level_safety_factor_and_gci_when_available() {
+        let c = case("judgement-metrics", 920.0, None);
+        let measurements = levels([100.0, 95.0, 92.0], [1.0, 0.95, 0.92], [100, 800, 6400]);
+        let mut lines = Vec::new();
+        let result = judge(&c, &measurements, &mut lines);
+        assert_eq!(result.safety_factor, Some(10.0));
+        assert!(
+            result
+                .gci_fine
+                .is_some_and(|gci| gci.is_finite() && gci >= 0.0)
+        );
+    }
+
     fn check(
         name: &'static str,
         vm: [f64; 3],
@@ -1737,7 +2090,7 @@ mod verdict_tests {
         contains: &[&str],
     ) {
         let mut lines = vec![];
-        let verdict = judge(
+        let verdict = judge_verdict(
             &case(name, yield_mpa, limit),
             &levels(vm, u, [4000, 20000, 110000]),
             &mut lines,
@@ -1771,7 +2124,7 @@ mod verdict_tests {
             tolerance_rel: 0.01,
         });
         let mut lines = Vec::new();
-        let verdict = judge(
+        let verdict = judge_verdict(
             &c,
             &levels(
                 [50.0, 51.0, 51.3],
@@ -1808,7 +2161,7 @@ mod verdict_tests {
             level.displacement *= 210_000.0 / c.young;
         }
         let mut lines = Vec::new();
-        let verdict = judge(&c, &measured, &mut lines);
+        let verdict = judge_verdict(&c, &measured, &mut lines);
         assert_eq!(verdict, Verdict::Fail, "{}", lines.join("\n"));
         assert!(lines.join("\n").contains("FAIL FEA benchmark deflection"));
         assert_eq!(EXIT_MAP.code_for(&verdict), 3);
@@ -1831,7 +2184,7 @@ mod verdict_tests {
             [4000, 20000, 110000],
         );
         let mut lines = Vec::new();
-        let verdict = judge(&c, &one[..1], &mut lines);
+        let verdict = judge_verdict(&c, &one[..1], &mut lines);
         assert_eq!(
             verdict,
             Verdict::Degraded("benchmark convergence unavailable".into())
@@ -1856,7 +2209,7 @@ mod verdict_tests {
             tolerance_rel: 0.01,
         });
         let mut lines = Vec::new();
-        let verdict = judge(
+        let verdict = judge_verdict(
             &c,
             &levels(
                 [50.0, 51.0, 51.3],
@@ -1882,7 +2235,7 @@ mod verdict_tests {
             tolerance_rel: 0.03,
         });
         let mut lines = Vec::new();
-        let verdict = judge(
+        let verdict = judge_verdict(
             &c,
             &levels(
                 [250.0, 260.0, 280.0],
@@ -1898,7 +2251,7 @@ mod verdict_tests {
 
         // Same miss on every level, but refining closes in on the target: not a FAIL.
         let mut closing = Vec::new();
-        let closing_verdict = judge(
+        let closing_verdict = judge_verdict(
             &c,
             &levels(
                 [280.0, 250.0, 270.0],
@@ -1926,7 +2279,7 @@ mod verdict_tests {
         let declaration = root.join("fea.json");
         std::fs::write(&declaration, b"{}").unwrap();
         c.stl = root.join("missing.stl");
-        let failed_record = record_for(&c, &verdict, &root, &declaration);
+        let failed_record = record_for_without_measurement(&c, &verdict, &root, &declaration);
         let mut records = Vec::new();
         record::push(&failed_record, &mut records).unwrap();
         assert_eq!(records[0]["verdict"], "FAIL");
@@ -1947,7 +2300,7 @@ mod verdict_tests {
         });
         // Linux CI cantilever point probe: 23.9954 / 23.9936 / 24.0039 MPa, target 24.
         let mut lines = Vec::new();
-        let verdict = judge(
+        let verdict = judge_verdict(
             &c,
             &levels(
                 [23.9954, 23.9936, 24.0039],
@@ -1960,7 +2313,7 @@ mod verdict_tests {
         assert!(lines.join("\n").contains("oscillatory band"));
         // Same target, band +/-0.2 MPa (0.8 %) plus a 0.1 MPa miss exceeds 1 %: not a PASS.
         let mut wide = Vec::new();
-        let wide_verdict = judge(
+        let wide_verdict = judge_verdict(
             &c,
             &levels(
                 [24.1, 23.7, 24.1],
@@ -2048,7 +2401,7 @@ mod verdict_tests {
         measurements[1].element_count = 200;
         measurements[2].element_count = 250;
         let mut lines = vec![];
-        let verdict = judge(&c, &measurements, &mut lines);
+        let verdict = judge_verdict(&c, &measurements, &mut lines);
         assert_eq!(
             verdict,
             Verdict::Degraded("insufficient mesh refinement".into())
@@ -2072,7 +2425,7 @@ mod verdict_tests {
         measurements[1].element_count = 200;
         measurements[2].element_count = 250;
         let mut lines = vec![];
-        let verdict = judge(
+        let verdict = judge_verdict(
             &case("non-refining", 200.0, None),
             &measurements,
             &mut lines,
@@ -2092,7 +2445,7 @@ mod verdict_tests {
         let mut lines = vec![];
         let mut two_levels = levels([50.0, 51.0, 0.0], [0.19, 0.1905, 0.0], [4000, 20000, 0]);
         two_levels.truncate(2);
-        let verdict = judge(&two_grid_case, &two_levels, &mut lines);
+        let verdict = judge_verdict(&two_grid_case, &two_levels, &mut lines);
         assert_eq!(
             verdict,
             Verdict::Degraded("insufficient mesh refinement".into())
@@ -2101,7 +2454,7 @@ mod verdict_tests {
         assert!(lines.join("\n").contains("two grids only"));
 
         let mut lines = vec![];
-        let verdict = judge(
+        let verdict = judge_verdict(
             &case("identical-stress", 200.0, None),
             &levels(
                 [50.0, 50.0, 50.0],
@@ -2121,7 +2474,7 @@ mod verdict_tests {
     #[test]
     fn failure_precedes_oscillatory_mesh_convergence() {
         let mut lines = vec![];
-        let verdict = judge(
+        let verdict = judge_verdict(
             &case("failed-oscillation", 10.0, None),
             &levels(
                 [10.0, 12.0, 11.0],
