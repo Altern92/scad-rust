@@ -21,7 +21,10 @@ pub(crate) struct RunOutput {
     pub truncated: bool,
 }
 
+#[cfg(not(test))]
 const MAX_PROCESS_OUTPUT: usize = 64 * 1024 * 1024;
+#[cfg(test)]
+const MAX_PROCESS_OUTPUT: usize = 1024;
 const TRUNCATED_MARKER: &[u8] = b"\n[scad-check: output truncated at 64 MiB]\n";
 
 fn read_capped(mut reader: impl io::Read) -> io::Result<(Vec<u8>, bool)> {
@@ -220,6 +223,18 @@ mod tests {
         let (bytes, truncated) = read_capped(std::io::Cursor::new(data)).unwrap();
         assert_eq!(bytes.len(), MAX_PROCESS_OUTPUT);
         assert!(truncated);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_child_output_is_drained_and_marked_truncated() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "head -c 8192 /dev/zero"]);
+        let output = run_with_timeout(&mut command, Duration::from_secs(5)).unwrap();
+        assert!(output.status.success());
+        assert!(output.truncated);
+        assert!(output.stdout.ends_with(TRUNCATED_MARKER));
+        assert_eq!(output.stdout.len(), MAX_PROCESS_OUTPUT);
     }
 
     #[cfg(unix)]

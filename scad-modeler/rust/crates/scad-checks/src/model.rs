@@ -265,6 +265,10 @@ fn local_feature_mesh_with(
         timeout,
     )
     .ok()?;
+    if result.truncated {
+        let _ = fs::remove_file(output);
+        return None;
+    }
     let mesh = result
         .status
         .success()

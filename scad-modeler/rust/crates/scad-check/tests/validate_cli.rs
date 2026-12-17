@@ -97,6 +97,47 @@ fn validate_refuses_a_symlinked_build_directory_with_usage_exit_four() {
     fs::remove_dir_all(outside).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn validate_refuses_symlinked_build_children_with_usage_exit_four() {
+    use std::os::unix::fs::symlink;
+    let project = Project::named("scad-build-child-symlink");
+    let outside = project.0.with_extension("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::create_dir_all(project.0.join("build")).unwrap();
+    for child in [".cache", "verdict", "positioned", "variants"] {
+        symlink(&outside, project.0.join("build").join(child)).unwrap();
+        let output = project
+            .binary()
+            .args(["validate", "--all"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(4), "{child}: {output:?}");
+        assert!(fs::read_dir(&outside).unwrap().next().is_none(), "{child}");
+        fs::remove_file(project.0.join("build").join(child)).unwrap();
+    }
+    fs::remove_dir_all(outside).unwrap();
+}
+
+#[test]
+fn validate_refuses_parent_components_before_writing_outside_the_project() {
+    let project = Project::named("scad-build-parent-component");
+    let outside_name = format!(
+        "{}-escape",
+        project.0.file_name().unwrap().to_string_lossy()
+    );
+    let outside = project.0.parent().unwrap().join(&outside_name);
+    assert!(!outside.exists());
+    let output = project
+        .binary()
+        .env("BUILD_DIR", format!("build/../../{outside_name}"))
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    assert!(!outside.exists());
+}
+
 #[test]
 fn validate_output_is_identical_for_one_and_four_render_workers() {
     let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());

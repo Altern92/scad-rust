@@ -23,7 +23,7 @@ while (($#)); do
     --bin) (($# >= 2)) || { usage >&2; exit 2; }; BIN="$2"; shift 2 ;;
     --target) (($# >= 2)) || { usage >&2; exit 2; }; TARGET="$2"; shift 2 ;;
     --replace) REPLACE=1; shift ;;
-    --sha256) (($# >= 2)) || { usage >&2; exit 2; }; SHA256="$2"; shift 2 ;;
+    --sha256) (($# >= 2)) || { usage >&2; exit 2; }; SHA256="$2"; [ -n "$SHA256" ] || { echo "ERROR: --sha256 requires a nonempty hash" >&2; exit 2; }; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac

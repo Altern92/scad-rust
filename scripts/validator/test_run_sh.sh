@@ -44,7 +44,8 @@ has_required_flags $FIRST || fail "validation container isolation flags missing"
 [[ "$FIRST" == *"SCAD_RECEIPT_KEY=/scratch/throwaway.key"* ]] || fail "validation did not use its throwaway key"
 [[ "$FIRST" == *"/scratch/project/build"* && "$FIRST" != *"ln -s"* ]] || fail "build directory is not created as a real directory"
 [[ "$SECOND" == *"src=$REAL/key,dst=/run/secrets/receipt.key,readonly"* ]] || fail "signing step did not receive read-only key"
-[[ "$SECOND" == *"receipt-sign sign /out/.validation_state.json"* ]] || fail "second step did not sign only validation state"
+[[ "$SECOND" == *"receipt-sign sign /private/.validation_state.json"* ]] || fail "second step did not sign only private validation state"
+[[ "$SECOND" == *"dst=/private"* && "$SECOND" != *"dst=/out"* ]] || fail "signing step did not use private staging"
 [[ "$SECOND" != *"xvfb-run"* && "$SECOND" != *"/in"* ]] || fail "signing step can run project code"
 [[ "$FIRST" == *"--tmpfs /scratch:rw"* ]] || fail "no /scratch tmpfs"
 
@@ -61,6 +62,11 @@ if "$HERE/copy_project.sh" "$TMP/copy-src" "$TMP/copy-dst" >/dev/null 2>&1; then
   fail "copy step accepted a project symlink to an outside file"
 fi
 rm "$TMP/copy-src/plan.md"
+ln "$TMP/outside/secret" "$TMP/copy-src/hardlinked.txt"
+if "$HERE/copy_project.sh" "$TMP/copy-src" "$TMP/copy-dst" >/dev/null 2>&1; then
+  fail "copy step accepted a hard-linked project file"
+fi
+rm "$TMP/copy-src/hardlinked.txt"
 mkdir -p "$TMP/copy-src/build"
 printf '{"mode":"--all","forged":true}\n' > "$TMP/copy-src/build/.validation_state.json"
 "$HERE/copy_project.sh" "$TMP/copy-src" "$TMP/copy-dst"

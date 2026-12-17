@@ -266,6 +266,10 @@ impl Validation<'_> {
                 .join(".cache")
                 .join("verdict")
                 .join(format!("{name}_{artifact_id}.json"));
+            if let Err(error) = guard_build_path(self.project, &cache) {
+                return Outcome::new(Verdict::Usage("invalid build directory".into()), Vec::new())
+                    .with_stderr(vec![format!("ERROR: {error}")]);
+            }
             if let Ok(bytes) = fs::read(&cache)
                 && let Ok(record) = serde_json::from_slice::<Value>(&bytes)
                 && record.get("key").and_then(Value::as_str) == Some(&key)
@@ -314,6 +318,10 @@ impl Validation<'_> {
                 .join(".cache")
                 .join("verdict")
                 .join(format!("{name}_assembly.json"));
+            if let Err(error) = guard_build_path(self.project, &cache) {
+                return Outcome::new(Verdict::Usage("invalid build directory".into()), Vec::new())
+                    .with_stderr(vec![format!("ERROR: {error}")]);
+            }
             if let Ok(bytes) = fs::read(&cache)
                 && let Ok(record) = serde_json::from_slice::<Value>(&bytes)
                 && record.get("key").and_then(Value::as_str) == Some(&key)
@@ -560,7 +568,9 @@ impl Validation<'_> {
                 let mut filename = stem.to_os_string();
                 filename.push(".stl");
                 let artifact = directory.join(&filename);
+                guard_build_path(self.project, &directory).map_err(|error| error.to_string())?;
                 for stale in [&artifact, &self.build.join(&filename)] {
+                    guard_build_path(self.project, stale).map_err(|error| error.to_string())?;
                     if let Err(error) = fs::remove_file(stale)
                         && error.kind() != io::ErrorKind::NotFound
                     {
@@ -903,6 +913,12 @@ impl Validation<'_> {
         let joints = project.join("joints.json");
         let motion = motion_declared(project);
         let directory = self.build.join("positioned");
+        if let Err(error) = guard_build_path(self.project, &directory) {
+            self.output
+                .stderr_lines
+                .push(format!("ERROR: unsafe build output path: {error}"));
+            return Vec::new();
+        }
         let assembly = project.join("assembly.scad");
         if !assembly.is_file() {
             if !self.checks.contains_key("mechanics") {
@@ -937,6 +953,13 @@ impl Validation<'_> {
         let mut paths = Vec::new();
         let mut removal_failed = false;
         for stale in files(&directory, "stl") {
+            if let Err(error) = guard_build_path(self.project, &stale) {
+                self.output
+                    .stderr_lines
+                    .push(format!("ERROR: unsafe build output path: {error}"));
+                removal_failed = true;
+                continue;
+            }
             if let Err(error) = fs::remove_file(&stale) {
                 self.output.stderr_lines.push(format!(
                     "ERROR: could not clear positioned mesh {}: {error}",
@@ -1017,6 +1040,12 @@ impl Validation<'_> {
             .filter_map(|mesh| mesh.file_name().and_then(|n| n.to_str()))
             .map(|name| format!("{name}\n"))
             .collect::<String>();
+        if let Err(error) = guard_build_path(self.project, &directory.join(RENDERED_MANIFEST)) {
+            self.output
+                .stderr_lines
+                .push(format!("ERROR: unsafe build output path: {error}"));
+            return Vec::new();
+        }
         if let Err(error) = fs::create_dir_all(&directory)
             .and_then(|()| fs::write(directory.join(RENDERED_MANIFEST), manifest))
         {
@@ -1578,7 +1607,10 @@ impl Validation<'_> {
             }
             record["sources"] = Value::Object(merged);
         }
-        if let Err(error) = write_receipt(&self.build.join(".validation_state.json"), &record) {
+        let receipt_path = self.build.join(".validation_state.json");
+        if let Err(error) = guard_build_path(self.project, &receipt_path)
+            .and_then(|()| write_receipt(&receipt_path, &record))
+        {
             self.announce(
                 "receipt",
                 Status::Inconclusive,
@@ -1913,6 +1945,7 @@ fn render(
     defines: &[String],
     __rewrite_preflight: bool,
 ) -> io::Result<(Rendered, String)> {
+    guard_build_path(project, dest)?;
     // User supplied validate defines apply to every render, including auxiliary source renders.
     let user_defines = user_validate_defines();
     let effective_defines = user_defines
@@ -1923,6 +1956,7 @@ fn render(
     let defines = effective_defines.as_slice();
     let cache_enabled = env::var("SCAD_NO_CACHE").as_deref() != Ok("1");
     let cache_file = render_record(dest);
+    guard_build_path(project, &cache_file)?;
     let cache_key = render_cache_key(project, source, backend, defines);
     if cache_key.is_none() {
         render_cache_debug(|| format!("uncacheable {}", source.display()));
@@ -1960,6 +1994,12 @@ fn render(
             io::Error::new(io::ErrorKind::TimedOut, crate::process::timeout_message())
         }
     })?;
+    if output.truncated {
+        let _ = fs::remove_file(&staged);
+        return Err(io::Error::other(
+            "OpenSCAD output exceeded the 64 MiB capture limit; render is incomplete",
+        ));
+    }
     let log = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -1996,6 +2036,34 @@ fn render(
         Rendered::Failure
     };
     Ok((status, log))
+}
+
+pub(crate) fn guard_build_path(project: &Path, path: &Path) -> io::Result<()> {
+    let project = project.canonicalize()?;
+    let build = build_directory(&project);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        project.join(path)
+    };
+    if !absolute.starts_with(&build) {
+        return Ok(());
+    }
+    if absolute
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(io::Error::other("build path contains a '..' component"));
+    }
+    let relative = absolute.strip_prefix(&project).map_err(io::Error::other)?;
+    let mut cursor = project;
+    for component in relative.components() {
+        cursor.push(component.as_os_str());
+        if fs::symlink_metadata(&cursor).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+            return Err(io::Error::other("build path contains a symlink"));
+        }
+    }
+    Ok(())
 }
 
 /// Render one part exactly as `assembly()` positions it, into the caller's scratch directory.
@@ -5410,7 +5478,8 @@ pub fn current_receipt(project: &Path) -> Result<Value, String> {
     if !build.is_dir() {
         return Err("no validation artifacts".into());
     }
-    let _lock = lock_build(&build).map_err(|_| "cannot lock validation artifacts".to_owned())?;
+    let _lock =
+        lock_build(&project, &build).map_err(|_| "cannot lock validation artifacts".to_owned())?;
     verified_receipt(&project, &build)
         .map(|(record, _)| record)
         .map_err(str::to_owned)
@@ -5495,7 +5564,7 @@ pub(crate) fn check_bores_from_receipt(project: &Path) -> Outcome {
     if !build.is_dir() {
         return unavailable("no validation artifacts");
     }
-    let Ok(_lock) = lock_build(&build) else {
+    let Ok(_lock) = lock_build(&project, &build) else {
         return unavailable("cannot lock validation artifacts");
     };
     match trusted_rendered_stls(&project, &build) {
@@ -5508,7 +5577,8 @@ fn canonical(path: &Path) -> io::Result<PathBuf> {
     path.canonicalize()
 }
 
-fn lock_build(build: &Path) -> io::Result<File> {
+fn lock_build(project: &Path, build: &Path) -> io::Result<File> {
+    guard_build_path(project, build)?;
     fs::create_dir_all(build)?;
     let lock = OpenOptions::new()
         .read(true)
@@ -5593,16 +5663,58 @@ pub fn run_with_options(
 }
 
 fn build_directory(project: &Path) -> PathBuf {
-    USER_BUILD_OVERRIDE
+    let path = USER_BUILD_OVERRIDE
         .get()
         .and_then(|state| state.lock().ok().and_then(|value| value.clone()))
         .map(|path| project.join(path))
-        .unwrap_or_else(|| project.join(env_string("BUILD_DIR", "build")))
+        .unwrap_or_else(|| project.join(env_string("BUILD_DIR", "build")));
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return path;
+    }
+    let mut ancestor = path.as_path();
+    let mut missing = Vec::new();
+    while !ancestor.exists() {
+        let Some(name) = ancestor.file_name() else {
+            return path;
+        };
+        missing.push(name.to_os_string());
+        let Some(parent) = ancestor.parent() else {
+            return path;
+        };
+        ancestor = parent;
+    }
+    let Ok(mut normalized) = ancestor.canonicalize() else {
+        return path;
+    };
+    if !normalized.starts_with(project) {
+        return path;
+    }
+    for component in missing.iter().rev() {
+        normalized.push(component);
+    }
+    normalized
 }
 
 fn validate_build_directory(project: &Path) -> Result<(), String> {
     let build = build_directory(project);
     let canonical_project = project.canonicalize().map_err(|error| error.to_string())?;
+    if build
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err("build directory cannot contain a '..' component".into());
+    }
+    let lexical_build = if build.is_absolute() {
+        build.clone()
+    } else {
+        canonical_project.join(&build)
+    };
+    if !lexical_build.starts_with(&canonical_project) {
+        return Err("build directory must be inside the project root".into());
+    }
     let mut cursor = build.as_path();
     loop {
         if fs::symlink_metadata(cursor).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
@@ -5628,6 +5740,22 @@ fn validate_build_directory(project: &Path) -> Result<(), String> {
         .starts_with(&canonical_project)
     {
         return Err("build directory resolves outside the project root".into());
+    }
+    if build.exists() {
+        let mut pending = vec![build.clone()];
+        while let Some(directory) = pending.pop() {
+            for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
+                let entry = entry.map_err(|error| error.to_string())?;
+                let path = entry.path();
+                let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+                if metadata.file_type().is_symlink() {
+                    return Err("build directory cannot contain a symlink".into());
+                }
+                if metadata.is_dir() {
+                    pending.push(path);
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -5784,7 +5912,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
     };
     let environment_wall_s = validation_started.elapsed().as_secs_f64();
     let build = build_directory(&project);
-    let _lock = match lock_build(&build) {
+    let _lock = match lock_build(&project, &build) {
         Ok(lock) => lock,
         Err(error) => {
             return Outcome::new(
@@ -6240,6 +6368,43 @@ mod build_symlink_guard_tests {
         symlink(&outside, root.join("build")).unwrap();
         let canonical_root = root.canonicalize().unwrap();
         assert!(validate_build_directory(&canonical_root).is_err());
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[test]
+    fn validate_refuses_parent_component_before_creating_escape_path() {
+        let suffix = scad_core::unique_suffix();
+        let root = std::env::temp_dir().join(format!("scad-build-parent-{suffix}"));
+        fs::create_dir_all(&root).unwrap();
+        let escape_name = format!("scad-escape-{suffix}");
+        let escape = root.parent().unwrap().join(&escape_name);
+        let project = root.canonicalize().unwrap();
+        let override_path = PathBuf::from(format!("build/../../{escape_name}"));
+        let result = run_with_options(&project, None, &[], Some(&override_path), false);
+        assert!(result.is_err());
+        assert!(!escape.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_refuses_symlinked_build_children() {
+        use std::os::unix::fs::symlink;
+        let root =
+            std::env::temp_dir().join(format!("scad-build-child-{}", scad_core::unique_suffix()));
+        let outside = root.with_extension("outside");
+        fs::create_dir_all(root.join("build")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        for child in [".cache", "verdict", "positioned", "variants"] {
+            symlink(&outside, root.join("build").join(child)).unwrap();
+            assert!(
+                validate_build_directory(&root.canonicalize().unwrap()).is_err(),
+                "{child}"
+            );
+            fs::remove_file(root.join("build").join(child)).unwrap();
+        }
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
         fs::remove_dir_all(root).unwrap();
         fs::remove_dir_all(outside).unwrap();
     }

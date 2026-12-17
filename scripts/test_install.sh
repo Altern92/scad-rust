@@ -26,4 +26,10 @@ MARKER="$t/marker" bash "$ROOT/install.sh" --bin "$t/scad-check" --target "$t/ha
 rm -f "$t/marker"
 MARKER="$t/marker" bash "$ROOT/install.sh" --bin "$t/scad-check" --target "$t/hash-mismatch" --sha256 deadbeef >/dev/null 2>&1 && die "mismatching hash accepted"
 [ ! -e "$t/marker" ] || die "binary ran before hash mismatch rejection"
+if MARKER="$t/marker" bash "$ROOT/install.sh" --bin "$t/scad-check" --target "$t/hash-empty" --sha256 "" >/dev/null 2>&1; then die "empty hash accepted"; fi
+[ ! -e "$t/marker" ] || die "binary ran after empty hash rejection"
+mkdir -p "$t/no-hash-path"
+ln -s "$(command -v dirname)" "$t/no-hash-path/dirname"
+if PATH="$t/no-hash-path" MARKER="$t/marker" /bin/bash "$ROOT/install.sh" --bin "$t/scad-check" --target "$t/hash-no-tool" --sha256 deadbeef >/dev/null 2>&1; then die "missing hash tools accepted"; fi
+[ ! -e "$t/marker" ] || die "binary ran after missing hash tool rejection"
 echo "test_install: tracked only, reproducible copies, SHA-256 gate"

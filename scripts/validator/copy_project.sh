@@ -8,6 +8,11 @@ if [ -n "$links" ]; then
   echo "project contains a symlink" >&2
   exit 1
 fi
+hardlinks=$(find "$src" -type f -links +1 -print -quit) || exit 1
+if [ -n "$hardlinks" ]; then
+  echo "project contains a hard-linked regular file" >&2
+  exit 1
+fi
 cp -R "$src"/. "$dst"/
 # The build directory belongs to this validation run. Never carry a project's
 # pre-existing validation state into the signing step.

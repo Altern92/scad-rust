@@ -46,15 +46,21 @@ set +e
 RC=$?
 set -e
 if [[ -n "$KEY" ]]; then
-  if [[ -L "$OUT/.validation_state.json" || ( -e "$OUT/.validation_state.json" && ! -f "$OUT/.validation_state.json" ) ]]; then
+  STATE="$OUT/.validation_state.json"
+  if [[ -L "$STATE" || ( -e "$STATE" && ! -f "$STATE" ) ]]; then
     echo "validation state must be a regular file, not a symlink" >&2
     exit 2
   fi
-  if [[ -f "$OUT/.validation_state.json" ]]; then
+  if [[ -f "$STATE" ]]; then
+    PRIVATE="$(mktemp -d)"
+    chmod 700 "$PRIVATE"
+    trap 'rm -rf -- "$PRIVATE"' EXIT
+    cp -P "$STATE" "$PRIVATE/.validation_state.json"
     "$DOCKER_BIN" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-    --user "$RUN_UID:$RUN_GID" --mount "type=bind,src=$OUT,dst=/out" \
+    --user "$RUN_UID:$RUN_GID" --mount "type=bind,src=$PRIVATE,dst=/private" \
     --mount "type=bind,src=$KEY,dst=/run/secrets/receipt.key,readonly" "$IMAGE" /bin/sh -c \
-      'test -f /out/.validation_state.json && test ! -L /out/.validation_state.json && SCAD_RECEIPT_KEY=/run/secrets/receipt.key scad-check receipt-sign sign /out/.validation_state.json' || exit 2
+      'test -f /private/.validation_state.json && test ! -L /private/.validation_state.json && SCAD_RECEIPT_KEY=/run/secrets/receipt.key scad-check receipt-sign sign /private/.validation_state.json' || exit 2
+    mv -f -- "$PRIVATE/.validation_state.json" "$STATE"
   fi
 fi
 exit "$RC"
