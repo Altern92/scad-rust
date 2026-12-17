@@ -1,0 +1,28 @@
+name: Mark verified
+
+# Moves the `last-verified` tag to a main commit that passed the full matrix (schedule or manual run).
+# Kept out of ci-full.yml so the release workflow, which calls ci-full, never needs a write token for tests.
+on:
+  workflow_run:
+    workflows: ["Full CI"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  mark-verified:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          git tag -f last-verified "$SHA"
+          git push -f origin refs/tags/last-verified

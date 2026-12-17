@@ -280,16 +280,3 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Bin scad-modeler\bin\scad-check.exe -Target $target -Replace
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Replace failed: $LASTEXITCODE" }
           Pop-Location
-
-  mark-verified:
-    # Moves the `last-verified` tag to the commit that just passed the full matrix on main.
-    needs: [lint, occt, rust, macos, windows]
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          git tag -f last-verified "$GITHUB_SHA"
-          git push -f origin refs/tags/last-verified

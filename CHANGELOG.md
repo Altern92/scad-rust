@@ -57,6 +57,9 @@
 - **INCONCLUSIVE exits 5:** check-service-access, check-fasteners, check-printability and check-assembly-sequence
   exit 5 on every INCONCLUSIVE reason (some exited 3). `list --json` and `cli-surface.json` publish `inconclusive: 5` for every command
   whose exit map has a reason with code 5 (#331).
+- **Record units:** `scan-register` (ICP RMS) and `check-joint-graph` (signed contact distance) records now use
+  `unit: "mm"`; the old free-text units broke the result-schema unit pattern. `result.schema.json` now describes the
+  voxel-audit component fields the code emits (`sampling_pitch_mm`, `width_sampled_mm`, see #249).
 
 ### New checks and commands
 

@@ -5,7 +5,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   MANIFOLD_CSG_NO_SCCACHE: "1"
@@ -16,15 +16,17 @@ jobs:
     uses: ./.github/workflows/ci-full.yml
 
   deps:
-    permissions:
-      contents: read
     uses: ./.github/workflows/ci-deps.yml
 
   draft:
     needs: [verify, deps]
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Hidden benchmark was run for this version (AC-R30.3)
         run: sh bench/hidden/run.sh --check-release "$GITHUB_REF_NAME"
       - name: Create a draft pre-release from CHANGELOG.md
@@ -37,6 +39,8 @@ jobs:
 
   build:
     needs: draft
+    permissions:
+      contents: write
     strategy:
       matrix:
         include:
@@ -49,6 +53,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Build scad-check
         run: cargo build --release --locked -p scad-check --manifest-path scad-modeler/rust/Cargo.toml

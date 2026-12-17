@@ -622,7 +622,7 @@ impl ScanRegister {
         );
         record.measured = Some(Measured {
             value: result.rms_mm,
-            unit: "mm RMS".into(),
+            unit: "mm".into(),
             uncertainty: None,
             limit: self.max_match_mm,
             sense: Sense::AtMost,

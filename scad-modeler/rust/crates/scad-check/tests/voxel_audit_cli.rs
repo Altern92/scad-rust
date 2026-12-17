@@ -186,3 +186,76 @@ fn voxel_audit_cli_records_location_resolution_at_two_pitches() {
     }
     let _ = fs::remove_file(mesh);
 }
+
+/// A closed box with an inward-facing inner box: one enclosed cavity.
+fn hollow_box() -> String {
+    let shell = |origin: f64, size: f64, inward: bool| -> String {
+        let body = cube(size);
+        body.lines()
+            .filter_map(|line| {
+                let rest = line.strip_prefix("vertex ")?;
+                let p: Vec<f64> = rest.split(' ').map(|v| v.parse().unwrap_or(0.0)).collect();
+                Some(format!(
+                    "vertex {} {} {}",
+                    p[0] + origin,
+                    p[1] + origin,
+                    p[2] + origin
+                ))
+            })
+            .collect::<Vec<_>>()
+            .chunks(3)
+            .map(|tri| {
+                let tri = if inward {
+                    [&tri[0], &tri[2], &tri[1]]
+                } else {
+                    [&tri[0], &tri[1], &tri[2]]
+                };
+                format!(
+                    "facet normal 0 0 0\nouter loop\n{}\n{}\n{}\nendloop\nendfacet\n",
+                    tri[0], tri[1], tri[2]
+                )
+            })
+            .collect()
+    };
+    format!(
+        "solid hollow\n{}{}endsolid hollow\n",
+        shell(0.0, 10.0, false),
+        shell(3.0, 4.0, true)
+    )
+}
+
+#[test]
+fn voxel_audit_cavity_result_validates_against_the_result_schema() {
+    let mesh = stl("hollow", &hollow_box());
+    let result =
+        std::env::temp_dir().join(format!("scad-voxel-hollow-{}.json", std::process::id()));
+    let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args([
+            "voxel-audit",
+            mesh.to_str().unwrap(),
+            "--pitch",
+            "0.5",
+            "--result-json",
+        ])
+        .arg(&result)
+        .output()
+        .unwrap();
+    let document: serde_json::Value =
+        serde_json::from_slice(&fs::read(&result).unwrap_or_default()).unwrap_or_default();
+    let _ = fs::remove_file(mesh);
+    let _ = fs::remove_file(result);
+    let cavities = &document["data"]["voxel_audit"][0]["cavities"];
+    assert!(
+        cavities.as_array().is_some_and(|c| !c.is_empty()),
+        "no cavity found: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../schema/result.schema.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&document)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+}
