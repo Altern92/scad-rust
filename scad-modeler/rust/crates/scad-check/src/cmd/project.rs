@@ -60,6 +60,9 @@ pub(crate) struct CheckRules {
     project_dir: PathBuf,
     #[arg(long)]
     manifest: Option<PathBuf>,
+    /// Run shell gates from a --manifest that is not the skill's own (never set by MCP).
+    #[arg(long)]
+    allow_shell_gates: bool,
 }
 
 impl CheckRules {
@@ -67,9 +70,10 @@ impl CheckRules {
         let Self {
             project_dir,
             manifest,
+            allow_shell_gates,
         } = self;
         CliOutput::from_outcome(
-            check_rules::run(&project_dir, manifest.as_deref()),
+            check_rules::run(&project_dir, manifest.as_deref(), allow_shell_gates),
             check_rules::EXIT_MAP,
         )
     }

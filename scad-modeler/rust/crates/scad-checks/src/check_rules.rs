@@ -282,6 +282,7 @@ fn run_gate(
     command_template: &str,
     project: &Path,
     skill: &Path,
+    allow_shell: bool,
     cache: &mut BTreeMap<String, GateOutput>,
 ) -> GateOutput {
     let command = command_template
@@ -292,6 +293,16 @@ fn run_gate(
     }
     let result = if let Some(native) = native_gate(command_template, project) {
         native
+    } else if !allow_shell {
+        let output = format!(
+            "MISSING: shell gate refused (manifest is not the skill's own; pass --allow-shell-gates to run it): {command}"
+        );
+        GateOutput {
+            code: 127,
+            verdict: None,
+            tail: output.clone(),
+            output,
+        }
     } else {
         // Project-defined shell gates are explicit extensions to the built-in checks.
         match Command::new("/bin/bash")
@@ -356,7 +367,13 @@ fn actual_verdict(output: &str, name: &str) -> Option<String> {
     .map(|m| m.as_str().to_owned())
 }
 
-fn run_rules(rules: Vec<Rule>, project: &Path, manifest: &Path, skill: &Path) -> Outcome {
+fn run_rules(
+    rules: Vec<Rule>,
+    project: &Path,
+    manifest: &Path,
+    skill: &Path,
+    allow_shell: bool,
+) -> Outcome {
     let mut results = Vec::<ResultRow>::new();
     let mut any_auto_fail = false;
     let mut cache = BTreeMap::new();
@@ -390,7 +407,7 @@ fn run_rules(rules: Vec<Rule>, project: &Path, manifest: &Path, skill: &Path) ->
                 r.id
             ));
         };
-        let gate_output = run_gate(gate, project, skill, &mut cache);
+        let gate_output = run_gate(gate, project, skill, allow_shell, &mut cache);
         if gate_output.code == 127 && gate_output.output.starts_with("MISSING:") {
             any_auto_fail = true;
             results.push(ResultRow {
@@ -531,7 +548,9 @@ fn run_rules(rules: Vec<Rule>, project: &Path, manifest: &Path, skill: &Path) ->
     Outcome::new(verdict, lines)
 }
 
-pub fn run(project_dir: &Path, manifest_arg: Option<&Path>) -> Outcome {
+/// Shell gates (anything not a built-in native gate) run only from the skill's own manifest, or with
+/// `allow_shell`: a manifest inside an untrusted project must not run commands (MCP never allows it).
+pub fn run(project_dir: &Path, manifest_arg: Option<&Path>, allow_shell: bool) -> Outcome {
     let project = absolute(project_dir);
     let runtime_root = std::env::current_exe()
         .ok()
@@ -548,7 +567,8 @@ pub fn run(project_dir: &Path, manifest_arg: Option<&Path>) -> Outcome {
         Ok(r) => r,
         Err(e) => return usage(e),
     };
-    run_rules(rules, &project, &manifest, &skill)
+    let allow_shell = allow_shell || manifest_arg.is_none();
+    run_rules(rules, &project, &manifest, &skill, allow_shell)
 }
 
 #[cfg(test)]
@@ -613,7 +633,7 @@ mod tests {
             success: None,
         }];
         let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let out = run_rules(rules, p.path(), Path::new("manifest.yaml"), &skill);
+        let out = run_rules(rules, p.path(), Path::new("manifest.yaml"), &skill, true);
         assert!(
             out.lines
                 .iter()
@@ -653,7 +673,7 @@ mod tests {
                 success: Some("CHECK_RESULT sample=PASS".into()),
             });
         }
-        let out = run_rules(rules, p.path(), Path::new("manifest"), p.path());
+        let out = run_rules(rules, p.path(), Path::new("manifest"), p.path(), true);
         assert_eq!(out.verdict, scad_core::Verdict::Fail);
         assert!(
             out.lines
@@ -673,6 +693,29 @@ mod tests {
                 "{name}: {status}: {out:?}"
             );
         }
+    }
+
+    #[test]
+    fn project_manifest_shell_gate_is_refused_unless_allowed() {
+        let p = Temp::new();
+        let manifest = p.path().join("evil.yaml");
+        fs::write(
+            &manifest,
+            "rules:\n  - {id: X-1, rule: x, applies: always, kind: auto, gate: \"touch pwned\"}\n",
+        )
+        .unwrap();
+        let out = super::run(p.path(), Some(&manifest), false);
+        assert!(!p.path().join("pwned").exists(), "shell gate ran: {out:?}");
+        assert_eq!(out.verdict, scad_core::Verdict::Fail);
+        assert!(
+            out.lines.iter().any(|l| l.contains("shell gate refused")),
+            "{out:?}"
+        );
+        let out = super::run(p.path(), Some(&manifest), true);
+        assert!(
+            p.path().join("pwned").exists(),
+            "allowed gate did not run: {out:?}"
+        );
     }
 
     #[test]
