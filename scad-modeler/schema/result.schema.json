@@ -116,13 +116,12 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["volume_mm3", "volume_interval_mm3", "bounds_uncertainty_mm", "bounds_mm", "width_interval_mm", "voxel_count"],
+        "required": ["volume_mm3", "sampling_pitch_mm", "bounds_mm", "width_sampled_mm", "voxel_count"],
         "properties": {
           "volume_mm3": {"type": "number", "minimum": 0},
-          "volume_interval_mm3": {"type": "array", "prefixItems": [{"type": "number", "minimum": 0}, {"type": "number", "minimum": 0}], "minItems": 2, "maxItems": 2},
-          "bounds_uncertainty_mm": {"type": "number", "exclusiveMinimum": 0},
+          "sampling_pitch_mm": {"type": "number", "exclusiveMinimum": 0},
           "bounds_mm": {"type": "array", "prefixItems": [{"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}], "minItems": 2, "maxItems": 2},
-          "width_interval_mm": {"type": ["array", "null"], "prefixItems": [{"type": "number"}, {"type": "number", "minimum": 0}], "minItems": 2, "maxItems": 2},
+          "width_sampled_mm": {"type": ["array", "null"], "prefixItems": [{"type": "number", "minimum": 0}, {"type": "number", "minimum": 0}], "minItems": 2, "maxItems": 2},
           "voxel_count": {"type": "integer", "minimum": 1}
         }
       }

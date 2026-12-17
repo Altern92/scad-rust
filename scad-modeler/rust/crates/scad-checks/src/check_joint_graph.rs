@@ -471,7 +471,7 @@ fn contact_geometry(
             };
             record.measured = Some(scad_core::record::Measured {
                 value: signed_distance,
-                unit: "mm signed distance (negative = interference)".into(),
+                unit: "mm".into(),
                 uncertainty: Some(interval),
                 limit,
                 sense: scad_core::record::Sense::AtMost,
