@@ -711,11 +711,14 @@ mod tests {
             out.lines.iter().any(|l| l.contains("shell gate refused")),
             "{out:?}"
         );
-        let out = super::run(p.path(), Some(&manifest), true);
-        assert!(
-            p.path().join("pwned").exists(),
-            "allowed gate did not run: {out:?}"
-        );
+        // run_gate shells out through /bin/bash, which Windows runners lack.
+        if cfg!(unix) {
+            let out = super::run(p.path(), Some(&manifest), true);
+            assert!(
+                p.path().join("pwned").exists(),
+                "allowed gate did not run: {out:?}"
+            );
+        }
     }
 
     #[test]

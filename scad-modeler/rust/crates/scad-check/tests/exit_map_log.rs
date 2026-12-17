@@ -37,6 +37,46 @@ const INCONCLUSIVE_CODE_ALLOWLIST: &[(&str, i64, &str)] = &[
 /// Exit-map entries no run can reach, with the reason. Keep this list short and specific.
 const UNREACHABLE: &[(&str, &str, &str)] = &[
     (
+        "check-behavior",
+        "inconclusive",
+        "no Full CI fixture produces geometry-query or untraceable behavior evidence; behavior.rs EXIT_MAP",
+    ),
+    (
+        "diff",
+        "inconclusive",
+        "no Full CI fixture exceeds the mesh error bound (diff.rs mesh-error-bound)",
+    ),
+    (
+        "check-features",
+        "inconclusive",
+        "no Full CI fixture hits a gauge-limited feature measurement (check_features.rs gauge)",
+    ),
+    (
+        "check-collisions",
+        "inconclusive",
+        "no Full CI fixture produces an uncertain collision (collisions.rs collisions-uncertain)",
+    ),
+    (
+        "check-step",
+        "inconclusive",
+        "5 needs an OCCT failure (step.rs step-occt-failure); degraded imports exit 2 by the allowlist",
+    ),
+    (
+        "export-step",
+        "inconclusive",
+        "5 needs an OCCT failure (step.rs step-occt-failure); degraded exports exit 2 by the allowlist",
+    ),
+    (
+        "check-dimensions",
+        "inconclusive",
+        "no Full CI fixture hits a gauge-limited dimension (dimensions.rs gauge)",
+    ),
+    (
+        "check-stackup",
+        "inconclusive",
+        "no Full CI fixture hits a gauge-limited stackup input (check_stackup.rs gauge)",
+    ),
+    (
         "check-fasteners",
         "inconclusive",
         "untraceable engagement and unknown tool access are covered by fasteners unit tests (fasteners/tests.rs)",
