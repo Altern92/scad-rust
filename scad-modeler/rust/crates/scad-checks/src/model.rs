@@ -241,6 +241,18 @@ fn text(value: &Value) -> String {
 /// Render the source part without its assembly placement. `build/positioned` meshes are in
 /// world coordinates, while feature ids and declarations are part local.
 fn local_feature_mesh(part: &Part) -> Option<Mesh> {
+    local_feature_mesh_with(
+        part,
+        crate::process::openscad(),
+        crate::process::render_timeout(),
+    )
+}
+
+fn local_feature_mesh_with(
+    part: &Part,
+    openscad: PathBuf,
+    timeout: std::time::Duration,
+) -> Option<Mesh> {
     // Unique per call: parallel imports of same-named parts in one process must not share a file.
     let output = std::env::temp_dir().join(format!(
         "scad-feature-{}-{}-{}.stl",
@@ -249,12 +261,8 @@ fn local_feature_mesh(part: &Part) -> Option<Mesh> {
         scad_core::unique_suffix()
     ));
     let result = crate::process::run_with_timeout(
-        std::process::Command::new(crate::process::openscad()).args([
-            "-o",
-            output.to_str()?,
-            part.scad.to_str()?,
-        ]),
-        crate::process::render_timeout(),
+        std::process::Command::new(openscad).args(["-o", output.to_str()?, part.scad.to_str()?]),
+        timeout,
     )
     .ok()?;
     let mesh = result
@@ -696,6 +704,28 @@ mod tests {
             fs::write(path, body).unwrap();
         }
         Temp(root)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_feature_mesh_returns_none_when_render_times_out() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let p = project(&[("parts/slow.scad", "cube(1);\n")]);
+        let slow = p.0.join("slow-openscad");
+        fs::write(&slow, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        fs::set_permissions(&slow, fs::Permissions::from_mode(0o700)).unwrap();
+        let started = std::time::Instant::now();
+        let part = Part {
+            id: PartId("slow".into()),
+            scad: p.0.join("parts/slow.scad"),
+            material: None,
+        };
+
+        assert!(
+            local_feature_mesh_with(&part, slow, std::time::Duration::from_millis(100)).is_none()
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
     }
 
     /// The genkit box_with_lid output (genkit.rs composite_files) after a build.

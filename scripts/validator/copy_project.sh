@@ -9,3 +9,7 @@ if [ -n "$links" ]; then
   exit 1
 fi
 cp -R "$src"/. "$dst"/
+# The build directory belongs to this validation run. Never carry a project's
+# pre-existing validation state into the signing step.
+rm -rf -- "$dst/build"
+mkdir -- "$dst/build"

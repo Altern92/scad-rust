@@ -10,11 +10,13 @@ scripts/validator/run.sh ./project --key /secure/validator/receipt.key --out ./v
 
 The operator who controls the validator host holds the receipt key. Keep it in a host file with mode `0400`, outside
 the submitted project and outside the agent's environment. The first container has no key mount. It refuses any
-symlink anywhere in the submitted project, copies the regular files into `/scratch/project`, creates a scratch-only
-throwaway receipt key, and runs validation against `/scratch/project/build` (a real directory, never a build symlink).
-It copies result JSON and validation state to `/out`. A second container then verifies that `.validation_state.json`
-is a regular non-symlink file and signs it with the real key. That step runs only `scad-check receipt-sign sign` and
-does not execute project code. The key is mounted read-only only in this signing step. The agent can submit a project
+symlink anywhere in the submitted project, copies the regular files into `/scratch/project`, deletes any copied
+project `build/` and creates a fresh real `/scratch/project/build`, then creates a scratch-only throwaway receipt key
+and runs validation there. It copies result JSON and any validation state to `/out`; a project-supplied state file
+cannot reach this step. If a state file is present, the second container refuses it unless it is a regular non-symlink
+file, then signs it with the real key. If validation produced no state file, nothing is signed. That step runs only
+`scad-check receipt-sign sign` and does not execute project code. The key is mounted read-only only in this signing
+step. The agent can submit a project
 directory and receive result JSON and signed receipt; it cannot read the key or run networked code during validation.
 
 The wrapper runs the container as the invoking non-root host UID/GID so that the mode-`0400` key and output folder

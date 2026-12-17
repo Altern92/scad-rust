@@ -32,19 +32,29 @@ fi
 CMD=(validate --all --result-json /scratch/result.json)
 if [[ ${#ARGS[@]} -gt 0 ]]; then CMD=("${ARGS[@]}"); fi
 
+# Do not let a previous run leave a record that the signing step could mistake
+# for output from this validation.
+rm -f -- "$OUT/.validation_state.json"
+
 set +e
 "$DOCKER_BIN" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
   --pids-limit "$PIDS" --memory "$MEMORY" --cpus "$CPUS" --user "$RUN_UID:$RUN_GID" \
   --tmpfs "/scratch:rw,noexec,nosuid,size=4g,uid=$RUN_UID,gid=$RUN_GID,mode=700" \
   --tmpfs "/tmp:rw,noexec,nosuid,size=64m,mode=1777" --env HOME=/scratch "${MOUNTS[@]}" \
   --workdir /scratch "$IMAGE" /bin/sh -c \
-  'mkdir -p /scratch/project/build || exit 2; validator-copy-project /in /scratch/project || exit 2; head -c 32 /dev/urandom > /scratch/throwaway.key; chmod 600 /scratch/throwaway.key; cd /scratch/project || exit 2; SCAD_RECEIPT_KEY=/scratch/throwaway.key xvfb-run -a scad-check "$@"; rc=$?; cp -f /scratch/result.json /out/result.json 2>/dev/null || true; cp -f /scratch/project/build/.validation_state.json /out/.validation_state.json 2>/dev/null || true; exit "$rc"' sh "${CMD[@]}"
+  'mkdir -p /scratch/project/build || exit 2; validator-copy-project /in /scratch/project || exit 2; head -c 32 /dev/urandom > /scratch/throwaway.key; chmod 600 /scratch/throwaway.key; cd /scratch/project || exit 2; SCAD_RECEIPT_KEY=/scratch/throwaway.key xvfb-run -a scad-check "$@"; rc=$?; cp -f /scratch/result.json /out/result.json 2>/dev/null || true; state=/scratch/project/build/.validation_state.json; if [ -e "$state" ] || [ -L "$state" ]; then cp -P "$state" /out/.validation_state.json || exit 2; fi; exit "$rc"' sh "${CMD[@]}"
 RC=$?
 set -e
-if [[ -n "$KEY" && -f "$OUT/.validation_state.json" && ! -L "$OUT/.validation_state.json" ]]; then
-  "$DOCKER_BIN" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+if [[ -n "$KEY" ]]; then
+  if [[ -L "$OUT/.validation_state.json" || ( -e "$OUT/.validation_state.json" && ! -f "$OUT/.validation_state.json" ) ]]; then
+    echo "validation state must be a regular file, not a symlink" >&2
+    exit 2
+  fi
+  if [[ -f "$OUT/.validation_state.json" ]]; then
+    "$DOCKER_BIN" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
     --user "$RUN_UID:$RUN_GID" --mount "type=bind,src=$OUT,dst=/out" \
     --mount "type=bind,src=$KEY,dst=/run/secrets/receipt.key,readonly" "$IMAGE" /bin/sh -c \
-    'test -f /out/.validation_state.json && test ! -L /out/.validation_state.json && SCAD_RECEIPT_KEY=/run/secrets/receipt.key scad-check receipt-sign sign /out/.validation_state.json' || exit 2
+      'test -f /out/.validation_state.json && test ! -L /out/.validation_state.json && SCAD_RECEIPT_KEY=/run/secrets/receipt.key scad-check receipt-sign sign /out/.validation_state.json' || exit 2
+  fi
 fi
 exit "$RC"

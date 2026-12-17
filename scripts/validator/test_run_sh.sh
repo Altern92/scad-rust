@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-ROOT="$(cd -- "$HERE/../.." && pwd -P)"
 TMP="$(mktemp -d)"
 trap 'rm -rf -- "$TMP"' EXIT
 mkdir -p "$TMP/project with spaces" "$TMP/out"
-: > "$TMP/out/.validation_state.json"
 : > "$TMP/key"
 chmod 400 "$TMP/key"
 
@@ -18,23 +16,60 @@ has_required_flags "${CHECK_FLAGS[@]}"
 if has_required_flags --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory 4g --cpus 2; then
   echo "missing --network none was not rejected" >&2; exit 1
 fi
-
 fail() { echo "FAIL: $*" >&2; exit 1; }
-OUTPUT="$(DOCKER=echo "$HERE/run.sh" "$TMP/project with spaces" --key "$TMP/key" --out "$TMP/out")"
-# Explicit `|| fail`: bash 3.2 (macOS) does not stop `set -e` on a failing [[ ]].
-has_required_flags $OUTPUT || fail "isolation flag missing in: $OUTPUT"
+
+# Record each invocation separately and emulate the validation-produced file.
+cat > "$TMP/docker" <<'DOCKER'
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$*" >> "$DOCKER_LOG"
+count=$(wc -l < "$DOCKER_LOG" | tr -d ' ')
+if [[ "$count" == 1 ]]; then
+  case "${FAKE_STATE:-regular}" in
+    regular) printf '{"mode":"--all"}\n' > "$TEST_OUT/.validation_state.json" ;;
+    symlink) ln -s "$TEST_OUT/target" "$TEST_OUT/.validation_state.json" ;;
+  esac
+fi
+DOCKER
+chmod +x "$TMP/docker"
 REAL="$(cd -- "$TMP" && pwd -P)"
-[[ "$OUTPUT" == *"src=$REAL/project with spaces,dst=/in,readonly"* ]] || fail "project not mounted read-only with its spaced path"
-[[ "$OUTPUT" == *"src=$REAL/key,dst=/run/secrets/receipt.key,readonly"* ]] || fail "signing step did not receive read-only key"
-[[ "$OUTPUT" == *"--tmpfs /scratch:rw"* ]] || fail "no /scratch tmpfs"
+: > "$TMP/docker.log"
+DOCKER="$TMP/docker" DOCKER_LOG="$TMP/docker.log" TEST_OUT="$TMP/out" \
+  "$HERE/run.sh" "$TMP/project with spaces" --key "$TMP/key" --out "$TMP/out"
+FIRST="$(sed -n '1p' "$TMP/docker.log")"
+SECOND="$(sed -n '2p' "$TMP/docker.log")"
+has_required_flags $FIRST || fail "validation container isolation flags missing"
+[[ "$FIRST" == *"src=$REAL/project with spaces,dst=/in,readonly"* ]] || fail "project not mounted read-only with its spaced path"
+[[ "$FIRST" != *"receipt.key"* ]] || fail "real key was mounted into the validation container"
+[[ "$FIRST" == *"SCAD_RECEIPT_KEY=/scratch/throwaway.key"* ]] || fail "validation did not use its throwaway key"
+[[ "$FIRST" == *"/scratch/project/build"* && "$FIRST" != *"ln -s"* ]] || fail "build directory is not created as a real directory"
+[[ "$SECOND" == *"src=$REAL/key,dst=/run/secrets/receipt.key,readonly"* ]] || fail "signing step did not receive read-only key"
+[[ "$SECOND" == *"receipt-sign sign /out/.validation_state.json"* ]] || fail "second step did not sign only validation state"
+[[ "$SECOND" != *"xvfb-run"* && "$SECOND" != *"/in"* ]] || fail "signing step can run project code"
+[[ "$FIRST" == *"--tmpfs /scratch:rw"* ]] || fail "no /scratch tmpfs"
+
 chmod 600 "$TMP/key"
 if DOCKER=echo "$HERE/run.sh" "$TMP/project with spaces" --key "$TMP/key" --out "$TMP/out" >/dev/null 2>&1; then
   fail "a key readable beyond 0400 was accepted"
 fi
+chmod 400 "$TMP/key"
+
 mkdir -p "$TMP/copy-src" "$TMP/copy-dst" "$TMP/outside"
 : > "$TMP/outside/secret"
 ln -s "$TMP/outside/secret" "$TMP/copy-src/plan.md"
 if "$HERE/copy_project.sh" "$TMP/copy-src" "$TMP/copy-dst" >/dev/null 2>&1; then
   fail "copy step accepted a project symlink to an outside file"
+fi
+rm "$TMP/copy-src/plan.md"
+mkdir -p "$TMP/copy-src/build"
+printf '{"mode":"--all","forged":true}\n' > "$TMP/copy-src/build/.validation_state.json"
+"$HERE/copy_project.sh" "$TMP/copy-src" "$TMP/copy-dst"
+[[ -d "$TMP/copy-dst/build" ]] || fail "copy step did not create an isolated build directory"
+[[ ! -e "$TMP/copy-dst/build/.validation_state.json" ]] || fail "copy step retained a project-supplied validation record"
+
+: > "$TMP/docker.log"
+if DOCKER="$TMP/docker" DOCKER_LOG="$TMP/docker.log" TEST_OUT="$TMP/out" FAKE_STATE=symlink \
+  "$HERE/run.sh" "$TMP/project with spaces" --key "$TMP/key" --out "$TMP/out" >/dev/null 2>&1; then
+  fail "a symlinked output validation state was silently accepted"
 fi
 echo "validator run.sh isolation flags passed"
