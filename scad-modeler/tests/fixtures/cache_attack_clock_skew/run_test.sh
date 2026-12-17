@@ -43,6 +43,6 @@ for skew in past future; do
     printf 'Z = 30;\n' > "$A/dims.scad"   # plate floats 30 mm above the base: the screw head holds nothing
     if [ "$skew" = past ]; then touch -t "$past" "$A"/*.scad
     else touch -t "$future" "$A"/build/positioned/*.stl; fi
-    fasten; [ "$r" -ne 0 ] || die "fasteners $skew: moved plate passed on the old instance renders (rc $r)"
+    fasten; [ "$r" -eq 3 ] && grep -q "head seats on nothing" <<< "$out" || die "fasteners $skew: moved plate did not produce the expected unseated-head FAIL (rc $r)"
 done
 echo "cache_attack_clock_skew: past-dated edits and future-dated meshes are cache misses"

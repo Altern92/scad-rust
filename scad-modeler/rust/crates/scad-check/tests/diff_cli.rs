@@ -9,8 +9,11 @@ impl Drop for Temp {
     }
 }
 fn temp() -> Temp {
-    let path = std::env::temp_dir().join(format!("scad-diff-cli-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&path);
+    let path = std::env::temp_dir().join(format!(
+        "scad-diff-cli-{}-{}",
+        std::process::id(),
+        scad_core::unique_suffix()
+    ));
     fs::create_dir_all(&path).unwrap_or_else(|e| panic!("create temp: {e}"));
     Temp(path)
 }

@@ -9,4 +9,5 @@ out=$("$SCAD_CHECK_BIN" check-fasteners --fasteners fasteners.json block.stl cov
 actual=$?
 rm -f block.stl cover.stl
 [ "$actual" -eq 0 ] || { echo "expected exit 0, got $actual" >&2; echo "$out" >&2; exit 1; }
+grep -q "fasteners: 2/2 OK, 0 crossing pair(s)" <<< "$out" || { echo "expected fasteners PASS, got:" >&2; echo "$out" >&2; exit 1; }
 exit 0

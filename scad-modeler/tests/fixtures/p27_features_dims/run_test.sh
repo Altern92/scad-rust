@@ -17,14 +17,15 @@ S
 sed -e 's/cylinder(d = 8, h = 15);      \/\/ SOLID pin where the hole is declared/difference() { cylinder(d = 14, h = 15); translate([0, 0, -1]) cylinder(d = 8, h = 17); }/' pin.scad > bore.scad
 for f in pin bore; do "$OPENSCAD" --backend=Manifold -o $f.stl $f.scad >/dev/null 2>&1; done
 o=$("$SCAD_CHECK_BIN" check-features --stl pin.stl --scad pin.scad 2>&1); r=$?
-[ $r -ne 0 ] || { echo "AC-17: solid pin passed as a hole: $o" >&2; fail=1; }
+# check-features publishes usage=4 for a declared hole that is not there (check_features::EXIT_MAP)
+[ $r -eq 4 ] && grep -q "no hole there" <<< "$o" || { echo "AC-17: solid pin passed as a hole: $o" >&2; fail=1; }
 o=$("$SCAD_CHECK_BIN" check-features --stl bore.stl --scad bore.scad 2>&1); r=$?
 [ $r -eq 0 ] || { echo "AC-17 baseline: a real Ø8 bore in a boss failed: $o" >&2; fail=1; }
 for fn in 6 0; do
     printf '// EXPECTED_BBOX: [200, 100, 10]\n$fn = %s;\ncube([203, 100, 10]);\n' $fn > long$fn.scad
     "$OPENSCAD" --backend=Manifold -o long$fn.stl long$fn.scad >/dev/null 2>&1
     o=$("$SCAD_CHECK_BIN" check-dimensions --stl long$fn.stl --scad long$fn.scad 2>&1); r=$?
-    [ $r -ne 0 ] || { echo "AC-18: 203 mm passed as 200 at \$fn=$fn: $o" >&2; fail=1; }
+    [ $r -eq 3 ] && grep -q "bbox mismatch" <<< "$o" || { echo "AC-18: 203 mm passed as 200 at \$fn=$fn: $o" >&2; fail=1; }
 done
 printf '// EXPECTED_BBOX: [20, 20, 5]\n$fn = 6;\ncylinder(d = 20, h = 5);\n' > hex.scad
 "$OPENSCAD" --backend=Manifold -o hex.stl hex.scad >/dev/null 2>&1

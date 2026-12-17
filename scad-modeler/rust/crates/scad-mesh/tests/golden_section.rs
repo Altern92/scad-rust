@@ -1,6 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::{env, fs, io, path::PathBuf, process::Command};
+use std::{
+    env, fs, io,
+    path::PathBuf,
+    process::Command,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use scad_mesh::{Point, load};
 
@@ -72,8 +77,14 @@ fn golden_section_matches_bore_fixture_loops() -> io::Result<()> {
     let Some(openscad) = openscad else {
         return Ok(());
     };
-    let scratch =
-        Scratch(std::env::temp_dir().join(format!("scad-section-{}", std::process::id())));
+    let scratch = Scratch(std::env::temp_dir().join(format!(
+        "scad-section-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock is after UNIX epoch")
+            .as_nanos()
+    )));
     fs::create_dir(&scratch.0)?;
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../");
     for line in include_str!("data/mesh_sections.tsv").lines().skip(1) {

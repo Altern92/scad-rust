@@ -18,7 +18,7 @@ echo '{"bodies": {"a": {"render": [{"MODE": "part", "PART": "a"}]}, "b": {"rende
 mk 0; o=$("$SCAD_CHECK_BIN" "$B" --project-dir . 2>&1); r=$?
 [ $r -eq 0 ] || { echo "AC-13 baseline: b on a should pass: $o" >&2; fail=1; }
 mk 50; o=$("$SCAD_CHECK_BIN" "$B" --project-dir . 2>&1); r=$?
-[ $r -ne 0 ] || { echo "AC-13: moved imported STL, cache returned the old render: $o" >&2; fail=1; }
+[ $r -eq 3 ] && grep -q "they do not touch" <<< "$o" || { echo "AC-13: moved imported STL, cache returned the old render: $o" >&2; fail=1; }
 mk 0
 cat > assembly.scad <<'S'
 MODE = is_undef(MODE) ? "assembly" : MODE;
@@ -31,5 +31,5 @@ if (PART == "b") translate([0, 0, 10]) cube([20, 20, 10]);
 S
 echo '{"bodies":{"a":{"render":[{"MODE":"part","PART":"a"}]},"b":{"render":[{"MODE":"part","PART":"b"}]}},"joints":[{"a":"a","b":"b","max_gap":0.3,"why":"x","angle":{"echo":"UB_TILT","max_deg":15,"source":"datasheet"}}]}' > behavior.json
 o=$("$SCAD_CHECK_BIN" "$B" --project-dir . 2>&1); r=$?
-[ $r -ne 0 ] && grep -q "40" <<< "$o" || { echo "AC-14: second echo (40 deg) ignored (rc $r): $o" >&2; fail=1; }
+[ $r -eq 3 ] && grep -q "40" <<< "$o" || { echo "AC-14: second echo (40 deg) ignored (rc $r): $o" >&2; fail=1; }
 exit $fail
