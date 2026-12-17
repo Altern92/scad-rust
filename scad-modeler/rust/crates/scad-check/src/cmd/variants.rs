@@ -6,6 +6,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
+pub(crate) const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: None,
+    usage: 4,
+    extra: &[("inconclusive", 5)],
+};
+
 #[derive(Debug, Args)]
 pub(crate) struct Variants {
     #[arg(long)]
@@ -439,10 +447,21 @@ impl Variants {
         for (check, count) in &rejection_counts {
             stdout.push_str(&format!("REJECTIONS {check}={count}\n"));
         }
+        let verdict = if pass > 0 {
+            scad_core::Verdict::Pass
+        } else if rejected == 0 && provisional > 0 {
+            scad_core::Verdict::Inconclusive("inconclusive".into())
+        } else {
+            scad_core::Verdict::Fail
+        };
         CliOutput {
             stdout,
-            exit_code: if pass > 0 { 0 } else { 3 },
-            verdict: Some(if pass > 0 { "PASS" } else { "FAIL" }),
+            exit_code: EXIT_MAP.code_for(&verdict),
+            verdict: Some(match verdict {
+                scad_core::Verdict::Pass => "PASS",
+                scad_core::Verdict::Inconclusive(_) => "INCONCLUSIVE",
+                _ => "FAIL",
+            }),
             ..CliOutput::default()
         }
     }

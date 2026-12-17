@@ -1589,6 +1589,7 @@ pub fn approval(
         return usage(&format!("{LOCK}: {error}"));
     }
     // Test seam: widens the window between the first check and the recheck so a test can edit inputs in it.
+    #[cfg(feature = "test-seams")]
     if let Some(ms) = std::env::var("SCAD_CHECK_TEST_APPROVAL_PAUSE_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())

@@ -20,10 +20,12 @@ glam = { version = "0.24", optional = true }
 jsonschema.workspace = true
 scad-mesh.workspace = true
 e57.workspace = true
+scad-checks = { path = "../scad-checks", features = ["test-seams"] }
 
 [features]
 default = []
 occt = ["scad-checks/occt", "dep:opencascade", "dep:glam"]
+test-seams = ["scad-checks/test-seams"]
 
 [[example]]
 name = "quiddity_truth"
