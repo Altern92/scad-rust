@@ -1,4 +1,12 @@
 use super::*;
+
+#[test]
+fn untraceable_fastener_results_use_inconclusive_exit_five() {
+    for reason in ["fasteners-untraceable", "fasteners-tool-access-unknown"] {
+        assert_eq!(EXIT_MAP.code_for(&Verdict::Inconclusive(reason.into())), 5);
+    }
+    assert_eq!(EXIT_MAP.code_for(&Verdict::Fail), 3);
+}
 use serde_json::json;
 
 #[test]

@@ -21,7 +21,12 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[("unknown insert", 4), ("unknown into_material", 4)],
+    extra: &[
+        ("unknown insert", 4),
+        ("unknown into_material", 4),
+        ("fasteners-untraceable", 5),
+        ("fasteners-tool-access-unknown", 5),
+    ],
 };
 
 /// P66 record for one sampled fastener or mount result. check_one and the mount rules test

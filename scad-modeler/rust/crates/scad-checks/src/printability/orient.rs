@@ -13,7 +13,7 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[],
+    extra: &[("printability-untraceable", 5)],
 };
 
 #[derive(Clone, Debug)]

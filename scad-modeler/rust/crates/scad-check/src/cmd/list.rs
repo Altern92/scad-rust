@@ -217,13 +217,7 @@ impl List {
                 let inconclusive = map
                     .extra
                     .iter()
-                    .find_map(|(verdict, code)| {
-                        matches!(
-                            *verdict,
-                            "inconclusive" | "record-inconclusive" | "coaxial-data-missing"
-                        )
-                        .then(|| format!(" inconclusive={code}"))
-                    })
+                    .find_map(|(_, code)| (*code == 5).then(|| " inconclusive=5".to_owned()))
                     .unwrap_or_default();
                 let _ = writeln!(
                     stdout,

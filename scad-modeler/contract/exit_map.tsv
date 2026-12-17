@@ -9,7 +9,7 @@ check_collisions	0,3	0=PASS;3=FAIL	other codes unobserved	exit_codes.tsv fixture
 check_connectivity	0,1	0=PASS;1=FAIL	other codes unobserved	exit_codes.tsv fixtures
 check_dependencies	0	0=PASS	other codes unobserved	exit_codes.tsv fixtures
 check_dimensions	0,1	0=PASS;1=FAIL	other codes unobserved	exit_codes.tsv fixtures
-check_fasteners	0,2,3	0=PASS;2=UNKNOWN;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
+check_fasteners	0,2,3,5	0=PASS;2=UNKNOWN;3=UNKNOWN;5=INCONCLUSIVE	other codes unobserved	exit_pairs_b.rs and fasteners unit tests
 check_features	0,1,4	0=PASS;1=FAIL;4=USAGE_RUNTIME_ERROR	other codes unobserved	exit_codes.tsv fixtures
 check_intake	2	2=DEGRADED	other codes unobserved	exit_codes.tsv fixtures
 check_joint_graph	0,3	0=PASS;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
@@ -17,7 +17,10 @@ check_limits	0,2,3,4	0=PASS;2=UNKNOWN;3=UNKNOWN;4=USAGE_RUNTIME_ERROR	other code
 check_margin_provenance	0,3	0=PASS;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
 check_param_context	0,3	0=PASS;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
 check_plan	1	1=FAIL	other codes unobserved	exit_codes.tsv fixtures
-check_printability	3	3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
+check_printability	3,5	3=UNKNOWN;5=INCONCLUSIVE	other codes unobserved	printability traceability unit test
+check_service_access	0,3,5	0=PASS;3=FAIL;5=INCONCLUSIVE	other codes unobserved	exit_pairs_b.rs fixtures
+check_assembly_sequence	5	5=INCONCLUSIVE	other codes unobserved	assembly_sequence.rs unit tests
+orient_print	5	5=INCONCLUSIVE	other codes unobserved	printability/orient unit tests
 check_proportions	0,3	0=PASS;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures
 check_rules	0,3,4	0=PASS;3=FAIL;4=USAGE_RUNTIME_ERROR	other codes unobserved	exit_codes.tsv fixtures
 check_scad_lint	0,3	0=PASS;3=UNKNOWN	other codes unobserved	exit_codes.tsv fixtures

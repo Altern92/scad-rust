@@ -197,6 +197,11 @@ fn printability_traceability_controls_pass_verdict_and_records() {
         result.verdict,
         Verdict::Inconclusive("printability-untraceable".into())
     );
+    assert_eq!(
+        super::EXIT_MAP.code_for(&result.verdict),
+        5,
+        "untraceable evidence must remain inconclusive at the CLI"
+    );
     let records = result.json.unwrap()["records"].as_array().unwrap().clone();
     assert!(!records.iter().any(|record| record["verdict"] == "PASS"));
     assert!(

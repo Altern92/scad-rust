@@ -22,7 +22,10 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[],
+    extra: &[
+        ("service-access-unresolved", 5),
+        ("unresolved-service-access", 5),
+    ],
 };
 
 #[derive(Clone, Debug)]
@@ -905,6 +908,18 @@ mod tests {
         assert!(vec3(&json!([0, 0, 0]), "direction").is_err());
         assert!(vec3(&json!([1.0, 0.0, 0.0]), "direction").is_ok());
         assert!(vec3(&json!(["NaN", 0, 1]), "direction").is_err());
+    }
+
+    #[test]
+    fn unresolved_service_access_exit_is_inconclusive() {
+        assert_eq!(
+            EXIT_MAP.code_for(&Verdict::Inconclusive("unresolved-service-access".into())),
+            5
+        );
+        assert_eq!(
+            EXIT_MAP.code_for(&Verdict::Inconclusive("service-access-unresolved".into())),
+            5
+        );
     }
     #[test]
     fn absent_declarations_are_not_applicable_and_unknown_parts_are_usage_errors() {
