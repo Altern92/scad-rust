@@ -9,7 +9,12 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[("no-metal-loads", 2), ("empty-metal-loads", 2)],
+    extra: &[
+        ("no-metal-loads", 2),
+        ("empty-metal-loads", 2),
+        ("record-inconclusive", 5),
+        ("missing-validation-record", 5),
+    ],
 };
 const SURFACE: &[(&str, f64, f64)] = &[
     ("ground", 1.58, -0.085),
@@ -844,6 +849,7 @@ pub fn run(project: &Path, loads: &Path) -> Outcome {
             inconclusive = true;
             lines.push(message);
         }
+        inconclusive |= scad_core::record::downgraded(&record_values);
         records.extend(record_values);
         let Checked { head, out, .. } = checked;
         let fail = !out.is_empty();
@@ -864,7 +870,11 @@ pub fn run(project: &Path, loads: &Path) -> Outcome {
             if fails > 0 {
                 Verdict::Fail
             } else if inconclusive {
-                Verdict::Inconclusive("missing-validation-record".into())
+                Verdict::Inconclusive(if scad_core::record::downgraded(&records) {
+                    "record-inconclusive".into()
+                } else {
+                    "missing-validation-record".into()
+                })
             } else {
                 Verdict::Pass
             },
@@ -876,6 +886,41 @@ pub fn run(project: &Path, loads: &Path) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn record_inconclusive_exit_is_five_and_fail_stays_fail() {
+        let mut record = Record::new(
+            "case",
+            "metal-strength",
+            "1.0.0",
+            Judged::Pass,
+            EvidenceClass::Estimated,
+        );
+        record.derived_from.requirement_source = Some(Source {
+            name: "loads.json".into(),
+            sha256: None,
+        });
+        let mut values = Vec::new();
+        scad_core::record::push(&record, &mut values).unwrap();
+        let verdict =
+            scad_core::record::apply_readback(Verdict::Pass, &values, false, "record-inconclusive");
+        assert_eq!(verdict, Verdict::Inconclusive("record-inconclusive".into()));
+        assert_eq!(EXIT_MAP.code_for(&verdict), 5);
+
+        record.verdict = Judged::Fail;
+        let mut failures = Vec::new();
+        scad_core::record::push(&record, &mut failures).unwrap();
+        assert_eq!(
+            scad_core::record::apply_readback(
+                Verdict::Fail,
+                &failures,
+                false,
+                "record-inconclusive"
+            ),
+            Verdict::Fail
+        );
+        assert_eq!(EXIT_MAP.code_for(&Verdict::Fail), 3);
+    }
     use serde_json::json;
 
     fn life_case(repetitions: f64, factor: f64) -> Value {

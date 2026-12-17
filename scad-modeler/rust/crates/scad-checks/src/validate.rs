@@ -91,7 +91,7 @@ const GATE_COST_CLASSES: &[(&str, GateCost)] = &[
     ("metal", GateCost::Expensive),
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Status {
     Skip,
     Skipped,
@@ -111,6 +111,84 @@ impl Status {
             Self::Inconclusive => "INCONCLUSIVE",
             Self::Fail => "FAIL",
         }
+    }
+}
+
+fn status_for_outcome(verdict: &Verdict, degraded: Status) -> Status {
+    match verdict {
+        Verdict::Pass => Status::Pass,
+        Verdict::NotApplicable(_) => Status::Skip,
+        Verdict::Inconclusive(reason)
+            if matches!(reason.as_str(), "gauge" | "record-inconclusive") =>
+        {
+            Status::Inconclusive
+        }
+        Verdict::Degraded(_) | Verdict::Inconclusive(_) => degraded,
+        Verdict::Fail | Verdict::Usage(_) => Status::Fail,
+    }
+}
+
+fn merge_coaxial_verdict(relations: &mut Outcome, coaxial: &Outcome) {
+    if matches!(relations.verdict, Verdict::Fail | Verdict::Usage(_)) {
+        return;
+    }
+    if matches!(
+        coaxial.verdict,
+        Verdict::Fail | Verdict::Usage(_) | Verdict::Inconclusive(_)
+    ) {
+        relations.verdict = coaxial.verdict.clone();
+    }
+}
+
+#[cfg(test)]
+mod verdict_readback_tests {
+    use super::{Status, merge_coaxial_verdict, status_for_outcome};
+    use scad_core::{Outcome, Verdict};
+
+    #[test]
+    fn coaxial_inconclusive_reaches_validate_and_existing_fail_wins() {
+        let coaxial = Outcome::new(
+            Verdict::Inconclusive("coaxial-data-missing".into()),
+            Vec::new(),
+        );
+        let mut relations = Outcome::new(Verdict::Pass, Vec::new());
+        merge_coaxial_verdict(&mut relations, &coaxial);
+        assert_eq!(relations.verdict, coaxial.verdict);
+        assert_eq!(
+            status_for_outcome(&relations.verdict, Status::Inconclusive),
+            Status::Inconclusive
+        );
+
+        relations.verdict = Verdict::Fail;
+        merge_coaxial_verdict(&mut relations, &coaxial);
+        assert_eq!(relations.verdict, Verdict::Fail);
+    }
+
+    #[test]
+    fn coaxial_inconclusive_does_not_mask_relations_usage_error() {
+        let usage = Outcome::new(Verdict::Usage("invalid relations.json".into()), Vec::new());
+        let coaxial = Outcome::new(
+            Verdict::Inconclusive("coaxial-data-missing".into()),
+            Vec::new(),
+        );
+        let mut relations = usage.clone();
+        merge_coaxial_verdict(&mut relations, &coaxial);
+        assert_eq!(relations.verdict, usage.verdict);
+        assert_eq!(
+            status_for_outcome(&relations.verdict, Status::Inconclusive),
+            Status::Fail
+        );
+    }
+
+    #[test]
+    fn record_inconclusive_absorbs_as_inconclusive_status() {
+        assert_eq!(
+            status_for_outcome(
+                &Verdict::Inconclusive("record-inconclusive".into()),
+                Status::Fail,
+            ),
+            Status::Inconclusive
+        );
     }
 }
 
@@ -334,13 +412,7 @@ impl Validation<'_> {
                 self.pending_records.push(record);
             }
         }
-        let status = match outcome.verdict {
-            Verdict::Pass => Status::Pass,
-            Verdict::NotApplicable(_) => Status::Skip,
-            Verdict::Inconclusive(reason) if reason == "gauge" => Status::Inconclusive,
-            Verdict::Degraded(_) | Verdict::Inconclusive(_) => degraded,
-            Verdict::Fail | Verdict::Usage(_) => Status::Fail,
-        };
+        let status = status_for_outcome(&outcome.verdict, degraded);
         self.output.lines.extend(outcome.lines);
         self.output.stderr_lines.extend(outcome.stderr_lines);
         status
@@ -1293,12 +1365,8 @@ impl Validation<'_> {
             Some(&positioned),
             &self.model,
         );
+        merge_coaxial_verdict(&mut relations, &coaxial);
         relations.lines.extend(coaxial.lines);
-        if matches!(coaxial.verdict, Verdict::Fail) {
-            relations.verdict = Verdict::Fail;
-        } else if matches!(coaxial.verdict, Verdict::Usage(_)) {
-            relations.verdict = coaxial.verdict;
-        }
         let mut records = relations
             .json
             .as_ref()

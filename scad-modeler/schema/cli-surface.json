@@ -273,7 +273,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": null,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "check-service-envelope": {
@@ -501,7 +502,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": null,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "check-wear": {
@@ -514,7 +516,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": 5,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "check-collisions": {
@@ -543,7 +546,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": null,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "check-fits": {
@@ -591,7 +595,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": 2,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "check-metal-dfm": {

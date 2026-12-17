@@ -13,7 +13,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: Some(5),
     usage: 4,
-    extra: &[("wear-data-insufficient", 5)],
+    extra: &[("wear-data-insufficient", 5), ("record-inconclusive", 5)],
 };
 
 // RTP sources state no test temperature; 23 C is the repository's ASTM D618 laboratory-condition
@@ -425,7 +425,10 @@ fn judge_item(
                 "RTP test temperature assumed to be {UNSTATED_TEST_AMBIENT_C} C (repository assumption; source row does not state a temperature)"
             ));
         }
-        let _ = scad_core::record::push(&r, &mut records);
+        if scad_core::record::push(&r, &mut records).is_err() && r.verdict == Judged::Pass {
+            r.verdict = Judged::Inconclusive;
+            let _ = scad_core::record::push(&r, &mut records);
+        }
     };
     // Verdict order is fail-closed: a known PV limit breach remains FAIL even when another
     // declaration dimension (such as lubrication) is unsupported.
@@ -806,6 +809,7 @@ pub fn run(project: &Path, declaration: &Path) -> Outcome {
 
     let mut lines = Vec::new();
     let mut records = Vec::new();
+    let mut record_error = false;
     let mut verdict = Judged::Pass;
     for (index, item) in items.iter().enumerate() {
         if !valid[index] {
@@ -815,6 +819,7 @@ pub fn run(project: &Path, declaration: &Path) -> Outcome {
             Ok((result, line, generated)) => {
                 lines.push(line);
                 records.extend(generated);
+                record_error |= scad_core::record::downgraded(&records);
                 verdict = match (verdict, result) {
                     (Judged::Fail, _) | (_, Judged::Fail) => Judged::Fail,
                     (Judged::Inconclusive, _) | (_, Judged::Inconclusive) => Judged::Inconclusive,
@@ -844,6 +849,8 @@ pub fn run(project: &Path, declaration: &Path) -> Outcome {
         Judged::Fail => Verdict::Fail,
         _ => Verdict::Inconclusive("wear-data-insufficient".into()),
     };
+    let result =
+        scad_core::record::apply_readback(result, &records, record_error, "record-inconclusive");
     Outcome {
         verdict: result,
         lines,
@@ -855,6 +862,41 @@ pub fn run(project: &Path, declaration: &Path) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn record_inconclusive_exit_is_five_and_fail_stays_fail() {
+        let mut record = Record::new(
+            "case",
+            "wear",
+            "1.0.0",
+            Judged::Pass,
+            EvidenceClass::Estimated,
+        );
+        record.derived_from.requirement_source = Some(Source {
+            name: "wear.json".into(),
+            sha256: None,
+        });
+        let mut values = Vec::new();
+        scad_core::record::push(&record, &mut values).unwrap();
+        let verdict =
+            scad_core::record::apply_readback(Verdict::Pass, &values, false, "record-inconclusive");
+        assert_eq!(verdict, Verdict::Inconclusive("record-inconclusive".into()));
+        assert_eq!(EXIT_MAP.code_for(&verdict), 5);
+
+        record.verdict = Judged::Fail;
+        let mut failures = Vec::new();
+        scad_core::record::push(&record, &mut failures).unwrap();
+        assert_eq!(
+            scad_core::record::apply_readback(
+                Verdict::Fail,
+                &failures,
+                false,
+                "record-inconclusive"
+            ),
+            Verdict::Fail
+        );
+        assert_eq!(EXIT_MAP.code_for(&Verdict::Fail), 3);
+    }
 
     fn declaration(item: Value) -> (std::path::PathBuf, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("scad-wear-{}", scad_core::unique_suffix()));
