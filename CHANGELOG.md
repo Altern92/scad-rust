@@ -44,6 +44,19 @@
   `approve --variant`/`verify` now fill `verdict` (was null); exit codes are unchanged (#324).
 - **Assembly-insertion record:** `resolve` is an object `{insertion, sampling_step_mm, sampling_step_unit}` instead of
   the bare insertion array (#320).
+- **Shell gates from project manifests are refused:** `check-rules --manifest <file>` no longer runs `gate:` shell
+  commands from that manifest; the rule is MISSING and the verdict FAIL unless `--allow-shell-gates` is given. The
+  skill's own manifest and the MCP server are unaffected; MCP never passes the flag (#328).
+- **Scan deviation and motion input:** `scan-deviation` is INCONCLUSIVE, exit 5, when any scan point is unmatched (was
+  PASS; a FAIL still wins), and `--max-match` at or below `--tolerance-band` is a usage error, exit 4. In the
+  motion-sweep joints file, a `motion` value that is neither an array nor null is a usage error, exit 4 (was PASS)
+  (#329).
+- **Record readback:** a validation record downgraded to INCONCLUSIVE now makes the check's own verdict INCONCLUSIVE,
+  exit 5, in check-joint-graph (unbridged pairs only), strength, metal strength and wear; a NOT CHECKED coaxial joint
+  makes check-relations and validate INCONCLUSIVE; compare without full uncertainty is INCONCLUSIVE (was PASS) (#330).
+- **INCONCLUSIVE exits 5:** check-service-access, check-fasteners, check-printability and check-assembly-sequence
+  exit 5 on every INCONCLUSIVE reason (some exited 3). `list --json` and `cli-surface.json` publish `inconclusive: 5` for every command
+  whose exit map has a reason with code 5 (#331).
 
 ### New checks and commands
 
