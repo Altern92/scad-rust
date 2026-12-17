@@ -15,7 +15,14 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[("no-positioned", 0), ("none", 0)],
+    extra: &[
+        ("no-positioned", 0),
+        ("none", 0),
+        ("unknown insertion sweep", 5),
+        ("unknown insertion order", 5),
+        ("unknown blocking sweep", 5),
+        ("untraceable insertion pass", 5),
+    ],
 };
 
 type Bounds = [Point; 2];
@@ -1033,7 +1040,7 @@ fn stls_for_records(
 #[cfg(test)]
 mod formula_registry_tests {
     use super::{
-        Exceptions, Part, Point, QueryMesh, Search, Verdict, directions, dot, normalize,
+        EXIT_MAP, Exceptions, Part, Point, QueryMesh, Search, Verdict, directions, dot, normalize,
         run_with_assets, travel,
     };
     use std::{collections::BTreeMap, fs, path::PathBuf, time::Instant};
@@ -1460,6 +1467,7 @@ mod formula_registry_tests {
             outcome.verdict,
             scad_core::Verdict::Inconclusive("unknown blocking sweep".into())
         );
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 5);
         assert!(
             outcome
                 .lines

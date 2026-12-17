@@ -352,6 +352,26 @@ fn check_service_access_clear_path_passes_and_blocked_path_fails() {
 }
 
 #[test]
+fn check_service_access_unresolved_path_exits_five_with_inconclusive_verdict() {
+    let dir = fixture_dir("service-access-unresolved");
+    let project = dir.join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(
+        project.join("maintenance.json"),
+        r#"{"items":[{"id":"gear-service","part":"gear","service_state":{"removed_parts":[]},"tool":{"mesh":"tool.stl"},"allowed_contact":{"mesh":"tip.stl"},"paths":[{"id":"p","approach":{"direction":[1,0,0],"length_mm":1.0},"withdrawal":{"reverse_approach":false}}],"min_clearance_mm":0.1}]}"#,
+    )
+    .unwrap();
+    expect(
+        &dir,
+        "check-service-access-unresolved",
+        &["check-service-access", "--project-dir", s(&project)],
+        "check-service-access",
+        "inconclusive",
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn check_metal_dfm_sheet_bend_radius_passes_at_minimum_and_fails_below() {
     let dir = fixture_dir("metal-dfm");
     for (class, radius) in [("pass", "2"), ("fail", "0.5")] {

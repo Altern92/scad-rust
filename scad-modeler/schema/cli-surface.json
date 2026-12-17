@@ -131,7 +131,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": null,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "check-fasteners": {
@@ -144,7 +145,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": 2,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "motion-sweep": {
@@ -303,7 +305,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": 2,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "stl-extent": {
@@ -336,7 +339,8 @@
         "pass": 0,
         "fail": 0,
         "degraded": 2,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "compare": {
@@ -450,7 +454,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": null,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "check-silhouette": {
@@ -533,7 +538,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": 2,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "check-relations": {
@@ -566,7 +572,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": null,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "check-assembly-sequence": {
@@ -582,7 +589,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": 2,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "check-metal-strength": {
@@ -686,7 +694,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": 2,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "pmi": {
@@ -698,7 +707,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": null,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "scan-info": {
@@ -764,7 +774,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": 2,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "export-step": {
@@ -780,7 +791,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": 2,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "check-printability": {
@@ -805,7 +817,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": 2,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "orient-print": {
@@ -887,7 +900,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": null,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "check-limits": {
@@ -995,7 +1009,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": null,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "check-dependencies": {
@@ -1046,7 +1061,8 @@
         "pass": 0,
         "fail": 3,
         "degraded": null,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "validation-log": {

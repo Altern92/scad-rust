@@ -106,7 +106,10 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[("printability-thick-section-resolution", 5)],
+    extra: &[
+        ("printability-thick-section-resolution", 5),
+        ("printability-untraceable", 5),
+    ],
 };
 
 fn usage(message: String) -> Outcome {
