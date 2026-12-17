@@ -10,17 +10,20 @@ Usage: install.sh --bin PATH [--target DIR] [--replace]
 --bin PATH    Release scad-check executable (named scad-check)
 --target DIR  Skill root (default: ~/.claude/skills)
 --replace     Replace existing skill directories after staging a complete package
+--sha256 HEX  Require this binary SHA-256 before executing it
 EOF
 }
 
 BIN=""
 TARGET="${HOME}/.claude/skills"
 REPLACE=0
+SHA256=""
 while (($#)); do
   case "$1" in
     --bin) (($# >= 2)) || { usage >&2; exit 2; }; BIN="$2"; shift 2 ;;
     --target) (($# >= 2)) || { usage >&2; exit 2; }; TARGET="$2"; shift 2 ;;
     --replace) REPLACE=1; shift ;;
+    --sha256) (($# >= 2)) || { usage >&2; exit 2; }; SHA256="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -28,6 +31,12 @@ done
 [ -n "$BIN" ] || { echo "ERROR: --bin is required" >&2; exit 2; }
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 [ -x "$BIN" ] || { echo "ERROR: binary is not executable: $BIN" >&2; exit 1; }
+if [ -n "$SHA256" ]; then
+  if command -v sha256sum >/dev/null 2>&1; then ACTUAL="$(sha256sum "$BIN" | awk '{print $1}')";
+  elif command -v shasum >/dev/null 2>&1; then ACTUAL="$(shasum -a 256 "$BIN" | awk '{print $1}')";
+  else echo "ERROR: sha256sum or shasum is required for --sha256" >&2; exit 1; fi
+  [[ "$ACTUAL" == "$SHA256" ]] || { echo "ERROR: binary SHA-256 mismatch" >&2; exit 1; }
+fi
 VERSION="$("$BIN" --version 2>/dev/null)" || { echo "ERROR: binary failed --version" >&2; exit 1; }
 EXPECTED="scad-check 2.0.0"
 [[ "$VERSION" == "$EXPECTED" ]] || { echo "ERROR: expected $EXPECTED, got: $VERSION" >&2; exit 1; }

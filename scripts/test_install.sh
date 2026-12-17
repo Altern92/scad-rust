@@ -15,4 +15,15 @@ for d in a b; do bash "$ROOT/install.sh" --bin "$BIN" --target "$t/$d" >/dev/nul
 [ -e "$t/a/scad-modeler/$(basename "$probe")" ] && die "untracked file was installed"
 sums() { (cd "$1" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do shasum -a 256 "$f"; done); }
 [ "$(sums "$t/a")" = "$(sums "$t/b")" ] || die "two installs differ"
-echo "test_install: tracked only, two installs identical"
+cat > "$t/scad-check" <<'EOF'
+#!/bin/sh
+echo ran >> "$MARKER"
+echo 'scad-check 2.0.0'
+EOF
+chmod +x "$t/scad-check"
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
+MARKER="$t/marker" bash "$ROOT/install.sh" --bin "$t/scad-check" --target "$t/hash-match" --sha256 "$(sha "$t/scad-check")" >/dev/null || die "matching hash rejected"
+rm -f "$t/marker"
+MARKER="$t/marker" bash "$ROOT/install.sh" --bin "$t/scad-check" --target "$t/hash-mismatch" --sha256 deadbeef >/dev/null 2>&1 && die "mismatching hash accepted"
+[ ! -e "$t/marker" ] || die "binary ran before hash mismatch rejection"
+echo "test_install: tracked only, reproducible copies, SHA-256 gate"

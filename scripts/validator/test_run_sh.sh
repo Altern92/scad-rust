@@ -5,6 +5,7 @@ ROOT="$(cd -- "$HERE/../.." && pwd -P)"
 TMP="$(mktemp -d)"
 trap 'rm -rf -- "$TMP"' EXIT
 mkdir -p "$TMP/project with spaces" "$TMP/out"
+: > "$TMP/out/.validation_state.json"
 : > "$TMP/key"
 chmod 400 "$TMP/key"
 
@@ -24,10 +25,16 @@ OUTPUT="$(DOCKER=echo "$HERE/run.sh" "$TMP/project with spaces" --key "$TMP/key"
 has_required_flags $OUTPUT || fail "isolation flag missing in: $OUTPUT"
 REAL="$(cd -- "$TMP" && pwd -P)"
 [[ "$OUTPUT" == *"src=$REAL/project with spaces,dst=/in,readonly"* ]] || fail "project not mounted read-only with its spaced path"
-[[ "$OUTPUT" == *"src=$REAL/key,dst=/run/secrets/receipt.key,readonly"* ]] || fail "key not mounted read-only"
+[[ "$OUTPUT" == *"src=$REAL/key,dst=/run/secrets/receipt.key,readonly"* ]] || fail "signing step did not receive read-only key"
 [[ "$OUTPUT" == *"--tmpfs /scratch:rw"* ]] || fail "no /scratch tmpfs"
 chmod 600 "$TMP/key"
 if DOCKER=echo "$HERE/run.sh" "$TMP/project with spaces" --key "$TMP/key" --out "$TMP/out" >/dev/null 2>&1; then
   fail "a key readable beyond 0400 was accepted"
+fi
+mkdir -p "$TMP/copy-src" "$TMP/copy-dst" "$TMP/outside"
+: > "$TMP/outside/secret"
+ln -s "$TMP/outside/secret" "$TMP/copy-src/plan.md"
+if "$HERE/copy_project.sh" "$TMP/copy-src" "$TMP/copy-dst" >/dev/null 2>&1; then
+  fail "copy step accepted a project symlink to an outside file"
 fi
 echo "validator run.sh isolation flags passed"

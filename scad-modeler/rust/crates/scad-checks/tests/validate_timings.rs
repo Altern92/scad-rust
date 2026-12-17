@@ -107,7 +107,7 @@ fn gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts() {
     // Validate a copy: behavior evidence is written under the project even with a build override.
     let project = scratch.join("project");
     copy_dir(&example, &project).unwrap_or_else(|error| panic!("copy example: {error}"));
-    let build = scratch.join("build");
+    let build = project.join("build/override");
     let run = || {
         validate::run_with_options(&project, None, &[], Some(&build), false)
             .unwrap_or_else(|error| panic!("validate: {error}"))

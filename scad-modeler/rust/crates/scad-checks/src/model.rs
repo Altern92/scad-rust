@@ -248,10 +248,15 @@ fn local_feature_mesh(part: &Part) -> Option<Mesh> {
         part.id.0,
         scad_core::unique_suffix()
     ));
-    let result = std::process::Command::new(crate::process::openscad())
-        .args(["-o", output.to_str()?, part.scad.to_str()?])
-        .output()
-        .ok()?;
+    let result = crate::process::run_with_timeout(
+        std::process::Command::new(crate::process::openscad()).args([
+            "-o",
+            output.to_str()?,
+            part.scad.to_str()?,
+        ]),
+        crate::process::render_timeout(),
+    )
+    .ok()?;
     let mesh = result
         .status
         .success()

@@ -28,7 +28,6 @@ if [[ -n "$KEY" ]]; then
   [[ -f "$KEY" ]] || { echo "key file not found: $KEY" >&2; exit 2; }
   KEY_MODE="$(stat -c '%a' "$KEY" 2>/dev/null || stat -f '%Lp' "$KEY")"  # GNU first: GNU 'stat -f' succeeds with filesystem info
   [[ "$KEY_MODE" == 400 ]] || { echo "key file must have mode 0400 (found $KEY_MODE)" >&2; exit 2; }
-  MOUNTS+=(--mount "type=bind,src=$KEY,dst=/run/secrets/receipt.key,readonly")
 fi
 CMD=(validate --all --result-json /scratch/result.json)
 if [[ ${#ARGS[@]} -gt 0 ]]; then CMD=("${ARGS[@]}"); fi
@@ -39,7 +38,13 @@ set +e
   --tmpfs "/scratch:rw,noexec,nosuid,size=4g,uid=$RUN_UID,gid=$RUN_GID,mode=700" \
   --tmpfs "/tmp:rw,noexec,nosuid,size=64m,mode=1777" --env HOME=/scratch "${MOUNTS[@]}" \
   --workdir /scratch "$IMAGE" /bin/sh -c \
-  'mkdir -p /scratch/project /scratch/build && cp -R /in/. /scratch/project/ && rm -rf /scratch/project/build && ln -s /scratch/build /scratch/project/build && cd /scratch/project || exit 2; xvfb-run -a scad-check "$@"; rc=$?; cp -f /scratch/result.json /out/result.json 2>/dev/null || true; cp -f /scratch/build/.validation_state.json /out/.validation_state.json 2>/dev/null || true; exit "$rc"' sh "${CMD[@]}"
+  'mkdir -p /scratch/project/build || exit 2; validator-copy-project /in /scratch/project || exit 2; head -c 32 /dev/urandom > /scratch/throwaway.key; chmod 600 /scratch/throwaway.key; cd /scratch/project || exit 2; SCAD_RECEIPT_KEY=/scratch/throwaway.key xvfb-run -a scad-check "$@"; rc=$?; cp -f /scratch/result.json /out/result.json 2>/dev/null || true; cp -f /scratch/project/build/.validation_state.json /out/.validation_state.json 2>/dev/null || true; exit "$rc"' sh "${CMD[@]}"
 RC=$?
 set -e
+if [[ -n "$KEY" && -f "$OUT/.validation_state.json" && ! -L "$OUT/.validation_state.json" ]]; then
+  "$DOCKER_BIN" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --user "$RUN_UID:$RUN_GID" --mount "type=bind,src=$OUT,dst=/out" \
+    --mount "type=bind,src=$KEY,dst=/run/secrets/receipt.key,readonly" "$IMAGE" /bin/sh -c \
+    'test -f /out/.validation_state.json && test ! -L /out/.validation_state.json && SCAD_RECEIPT_KEY=/run/secrets/receipt.key scad-check receipt-sign sign /out/.validation_state.json' || exit 2
+fi
 exit "$RC"

@@ -5582,11 +5582,14 @@ pub fn run_with_options(
         let mut value = cascade_state.lock().map_err(|e| e.to_string())?;
         std::mem::replace(&mut *value, cascade)
     };
-    let result = run(project, target);
+    let result = match canonical(project) {
+        Ok(root) => validate_build_directory(&root).map(|()| run(project, target)),
+        Err(error) => Err(format!("invalid project directory: {error}")),
+    };
     *state.lock().map_err(|e| e.to_string())? = previous;
     *build_state.lock().map_err(|e| e.to_string())? = previous_build;
     *cascade_state.lock().map_err(|e| e.to_string())? = previous_cascade;
-    Ok(result)
+    result
 }
 
 fn build_directory(project: &Path) -> PathBuf {
@@ -5597,16 +5600,39 @@ fn build_directory(project: &Path) -> PathBuf {
         .unwrap_or_else(|| project.join(env_string("BUILD_DIR", "build")))
 }
 
-fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
-    let _project_lock = match lock_project(project) {
-        Ok(lock) => lock,
-        Err(error) => {
-            return Outcome::new(
-                Verdict::NotApplicable("not-checked".into()),
-                vec![format!("cannot lock project: {error}")],
-            );
+fn validate_build_directory(project: &Path) -> Result<(), String> {
+    let build = build_directory(project);
+    let canonical_project = project.canonicalize().map_err(|error| error.to_string())?;
+    let mut cursor = build.as_path();
+    loop {
+        if fs::symlink_metadata(cursor).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+            return Err("build directory cannot contain a symlink".into());
         }
-    };
+        if cursor
+            .canonicalize()
+            .is_ok_and(|path| path == canonical_project)
+        {
+            break;
+        }
+        cursor = cursor.parent().ok_or("invalid build directory")?;
+    }
+    let mut existing = build.as_path();
+    while !existing.exists() {
+        existing = existing
+            .parent()
+            .ok_or("build directory has no existing parent")?;
+    }
+    if !existing
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        .starts_with(&canonical_project)
+    {
+        return Err("build directory resolves outside the project root".into());
+    }
+    Ok(())
+}
+
+fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
     let project = match canonical(project) {
         Ok(project) if project.is_dir() => project,
         _ => {
@@ -5618,6 +5644,19 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
                 "ERROR: project directory is unavailable: {}",
                 project.display()
             )]);
+        }
+    };
+    if let Err(error) = validate_build_directory(&project) {
+        return Outcome::new(Verdict::Usage("invalid build directory".into()), Vec::new())
+            .with_stderr(vec![format!("ERROR: {error}")]);
+    }
+    let _project_lock = match lock_project(&project) {
+        Ok(lock) => lock,
+        Err(error) => {
+            return Outcome::new(
+                Verdict::NotApplicable("not-checked".into()),
+                vec![format!("cannot lock project: {error}")],
+            );
         }
     };
     // Declaration-only budget checks precede every OpenSCAD process, including --version.
@@ -6184,4 +6223,24 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         render_unavailable,
         (all && !render_unavailable && !inputs_changed).then_some(stls.as_slice()),
     )
+}
+
+#[cfg(all(test, unix))]
+mod build_symlink_guard_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn validate_refuses_symlinked_build_directory() {
+        let root =
+            std::env::temp_dir().join(format!("scad-build-guard-{}", scad_core::unique_suffix()));
+        let outside = root.with_extension("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, root.join("build")).unwrap();
+        let canonical_root = root.canonicalize().unwrap();
+        assert!(validate_build_directory(&canonical_root).is_err());
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
+    }
 }

@@ -18,6 +18,22 @@ pub(crate) struct RunOutput {
     pub status: ExitStatus,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+    pub truncated: bool,
+}
+
+const MAX_PROCESS_OUTPUT: usize = 64 * 1024 * 1024;
+const TRUNCATED_MARKER: &[u8] = b"\n[scad-check: output truncated at 64 MiB]\n";
+
+fn read_capped(mut reader: impl io::Read) -> io::Result<(Vec<u8>, bool)> {
+    let mut bytes = Vec::new();
+    {
+        let mut limited = io::Read::take(&mut reader, MAX_PROCESS_OUTPUT as u64 + 1);
+        io::Read::read_to_end(&mut limited, &mut bytes)?;
+    }
+    let truncated = bytes.len() > MAX_PROCESS_OUTPUT;
+    bytes.truncate(MAX_PROCESS_OUTPUT);
+    io::copy(&mut reader, &mut io::sink())?;
+    Ok((bytes, truncated))
 }
 
 pub(crate) fn openscad() -> PathBuf {
@@ -87,6 +103,7 @@ fn silent_crash(output: &RunOutput) -> bool {
     use std::os::unix::process::ExitStatusExt;
     // SIGSEGV = 11, SIGBUS = 10 on macOS and 7 on Linux.
     matches!(output.status.signal(), Some(7 | 10 | 11))
+        && !output.truncated
         && output.stdout.is_empty()
         && output.stderr.is_empty()
 }
@@ -107,28 +124,33 @@ fn run_once(command: &mut Command, timeout: Duration) -> Result<RunOutput, RunEr
         .stderr
         .take()
         .ok_or_else(|| RunError::Io(io::Error::other("stderr pipe missing")))?;
-    let out_thread = thread::spawn(move || {
-        let mut r = stdout;
-        let mut b = Vec::new();
-        io::Read::read_to_end(&mut r, &mut b).map(|_| b)
-    });
-    let err_thread = thread::spawn(move || {
-        let mut r = stderr;
-        let mut b = Vec::new();
-        io::Read::read_to_end(&mut r, &mut b).map(|_| b)
-    });
+    let out_thread = thread::spawn(move || read_capped(stdout));
+    let err_thread = thread::spawn(move || read_capped(stderr));
     match wait_child(&mut child, timeout) {
-        Ok(status) => Ok(RunOutput {
-            status,
-            stdout: out_thread
+        Ok(status) => {
+            let (mut stdout, stdout_truncated) = out_thread
                 .join()
                 .map_err(|_| RunError::Io(io::Error::other("stdout reader panicked")))?
-                .map_err(RunError::Io)?,
-            stderr: err_thread
+                .map_err(RunError::Io)?;
+            let (mut stderr, stderr_truncated) = err_thread
                 .join()
                 .map_err(|_| RunError::Io(io::Error::other("stderr reader panicked")))?
-                .map_err(RunError::Io)?,
-        }),
+                .map_err(RunError::Io)?;
+            if stdout_truncated {
+                stdout.truncate(MAX_PROCESS_OUTPUT - TRUNCATED_MARKER.len());
+                stdout.extend_from_slice(TRUNCATED_MARKER);
+            }
+            if stderr_truncated {
+                stderr.truncate(MAX_PROCESS_OUTPUT - TRUNCATED_MARKER.len());
+                stderr.extend_from_slice(TRUNCATED_MARKER);
+            }
+            Ok(RunOutput {
+                status,
+                stdout,
+                stderr,
+                truncated: stdout_truncated || stderr_truncated,
+            })
+        }
         Err(error) => {
             let _ = out_thread.join();
             let _ = err_thread.join();
@@ -191,6 +213,14 @@ pub(crate) fn timeout_message() -> String {
 mod tests {
     #[cfg(unix)]
     use super::*;
+
+    #[test]
+    fn capped_reader_marks_excess_and_drains_remaining_pipe() {
+        let data = vec![b'x'; MAX_PROCESS_OUTPUT + 17];
+        let (bytes, truncated) = read_capped(std::io::Cursor::new(data)).unwrap();
+        assert_eq!(bytes.len(), MAX_PROCESS_OUTPUT);
+        assert!(truncated);
+    }
 
     #[cfg(unix)]
     #[test]
