@@ -240,6 +240,7 @@
       "flags": {
         "project-dir": true,
         "manifest": true,
+        "allow-shell-gates": false,
         "help": false
       },
       "exit_map": {
