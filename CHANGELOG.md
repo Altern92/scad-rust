@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Documentation (corrections to the 2.0.0 notes)
+
+- **FEA without a material source:** the record verdict is INCONCLUSIVE, but the command's envelope verdict is
+  DEGRADED; the exit code is 5 as stated.
+- **`SCAD_CHECK_TODAY`:** sets the date waiver expiry is compared against (see `scad-modeler/docs/waivers.md`). A
+  caller who controls the environment can keep an expired waiver WAIVED, so release gates should not set it.
+
 ### Build and release
 
 - **Pinned CI:** every third-party GitHub Action is pinned by commit SHA, and the Rust toolchain is pinned to 1.100.1
