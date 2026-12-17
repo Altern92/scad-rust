@@ -20,7 +20,9 @@ pub struct Metrics {
     pub first_height: Option<f64>,
     pub first_bbox: Option<[f64; 4]>,
     pub has_types: bool,
+    pub non_finite: Option<String>,
 }
+const MIN_EXTRUSION_MM: f64 = 0.1;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Feature {
     Support,
@@ -59,12 +61,30 @@ pub fn parse(text: &str) -> Metrics {
             };
         }
         // Prusa/Orca ";Z:0.2" and Bambu "; Z_HEIGHT: 0.2" announce the layer height before its Z move.
-        if let Some(v) = ["z:", " z_height:"]
+        if let Some((label, v)) = [(";Z:", "z:"), ("; Z_HEIGHT:", " z_height:")]
             .iter()
-            .find_map(|p| lower.strip_prefix(';')?.strip_prefix(p))
-            .and_then(|v| v.trim().parse::<f64>().ok())
+            .find_map(|(label, prefix)| {
+                lower
+                    .strip_prefix(';')?
+                    .strip_prefix(prefix)
+                    .map(|v| (*label, v))
+            })
+            && let Ok(value) = v.trim().parse::<f64>()
         {
-            z = v;
+            if value.is_finite() {
+                z = value;
+            } else {
+                m.non_finite
+                    .get_or_insert_with(|| format!("{label}{}", v.trim()));
+            }
+        }
+        for token in l.split(';').next().unwrap_or("").split_ascii_whitespace() {
+            let Some(value) = token.get(1..) else {
+                continue;
+            };
+            if value.parse::<f64>().is_ok_and(|number| !number.is_finite()) {
+                m.non_finite.get_or_insert_with(|| token.to_owned());
+            }
         }
         if l.eq_ignore_ascii_case("M82") {
             absolute = true;
@@ -72,7 +92,7 @@ pub fn parse(text: &str) -> Metrics {
             absolute = false;
         }
         if let Some(rest) = l.strip_prefix("G92") {
-            if let Some(v) = word(rest, 'E') {
+            if let Some(v) = word(rest, 'E', &mut m.non_finite) {
                 e = v;
             }
             continue;
@@ -81,12 +101,15 @@ pub fn parse(text: &str) -> Metrics {
         if !(code.starts_with("G0") || code.starts_with("G1")) {
             continue;
         }
-        if let Some(next_z) = word(code, 'Z') {
+        if let Some(next_z) = word(code, 'Z', &mut m.non_finite) {
             z = next_z;
         }
-        let (x, y) = (word(code, 'X'), word(code, 'Y'));
+        let (x, y) = (
+            word(code, 'X', &mut m.non_finite),
+            word(code, 'Y', &mut m.non_finite),
+        );
         let (nx, ny) = (x.unwrap_or(last_x), y.unwrap_or(last_y));
-        let delta = match (code.starts_with("G1"), word(code, 'E')) {
+        let delta = match (code.starts_with("G1"), word(code, 'E', &mut m.non_finite)) {
             (true, Some(ne)) if absolute => {
                 let d = ne - e;
                 e = ne;
@@ -138,10 +161,17 @@ pub fn parse(text: &str) -> Metrics {
     }
     m
 }
-fn word(line: &str, key: char) -> Option<f64> {
-    line.split_ascii_whitespace()
-        .filter_map(|s| s.strip_prefix(key))
-        .find_map(|s| s.parse().ok())
+fn word(line: &str, key: char, non_finite: &mut Option<String>) -> Option<f64> {
+    line.split_ascii_whitespace().find_map(|word| {
+        let value = word.strip_prefix(key)?;
+        let number = value.parse::<f64>().ok()?;
+        if !number.is_finite() {
+            non_finite.get_or_insert_with(|| word.to_owned());
+            None
+        } else {
+            Some(number)
+        }
+    })
 }
 
 pub fn run(
@@ -155,6 +185,9 @@ pub fn run(
         Err(e) => return usage(format!("{}: {e}", file.display())),
     };
     let metrics = parse(&text);
+    if let Some(word) = &metrics.non_finite {
+        return usage(format!("G-code contains non-finite numeric word {word}"));
+    }
     if !metrics.has_types {
         return Outcome::new(
             Verdict::Degraded("G-code has no recognized feature type comments".into()),
@@ -247,11 +280,18 @@ pub fn run(
             Err(error) => return usage(format!("{}: {error}", path.display())),
         }
     }
-    let verdict = if fail.is_empty() {
-        Verdict::Pass
-    } else {
+    let verdict = if !fail.is_empty() {
         Verdict::Fail
+    } else if metrics.total_mm < MIN_EXTRUSION_MM {
+        Verdict::Degraded("G-code has no extrusion moves".into())
+    } else {
+        Verdict::Pass
     };
+    if metrics.total_mm < MIN_EXTRUSION_MM && fail.is_empty() {
+        lines.push(
+            "DEGRADED: G-code contains no extrusion moves; feature checks are not verified.".into(),
+        );
+    }
     if !fail.is_empty() {
         lines.extend(fail);
     }
@@ -341,6 +381,68 @@ mod tests {
     fn missing_types_is_degraded_even_if_no_support_data() {
         let m = parse("G1 X1 Y1 E1");
         assert!(!m.has_types);
+    }
+
+    #[test]
+    fn non_finite_words_and_comment_heights_are_rejected() {
+        for text in [
+            ";TYPE:Bridge\nM83\nG1 X1 Y0 ENaN",
+            ";TYPE:Bridge\nM83\nG1 X1 Y0 E1 Zinf",
+            ";TYPE:Bridge\nM83\nG1 X1 Y0 E1 Fnan",
+            ";TYPE:Bridge\nG92 E-infinity",
+            ";TYPE:Bridge\n;Z:nan",
+            ";TYPE:Bridge\n; Z_HEIGHT: infinity",
+        ] {
+            assert!(parse(text).non_finite.is_some(), "{text}");
+        }
+        let metrics = parse(";TYPE:Bridge\nM83\nG1 X1 Y0 E1");
+        assert_eq!(metrics.non_finite, None);
+    }
+
+    #[test]
+    fn typed_gcode_without_extrusion_is_degraded_and_not_pass() {
+        let root = std::env::temp_dir().join(format!("gcode-empty-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&root).unwrap();
+        let gcode = root.join("empty.gcode");
+        fs::write(&gcode, ";TYPE:Outer wall\nG0 X10 Y10\n").unwrap();
+        let outcome = run(&gcode, None, None, None);
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 2);
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.contains("no extrusion moves"))
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn sub_tenth_millimeter_extrusion_is_degraded() {
+        let root = std::env::temp_dir().join(format!("gcode-tiny-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&root).unwrap();
+        let gcode = root.join("tiny.gcode");
+        fs::write(&gcode, ";TYPE:Outer wall\n;Z:0.2\nM83\nG1 X1 E0.00001\n").unwrap();
+        let outcome = run(&gcode, None, None, None);
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn non_finite_gcode_numeric_word_is_usage_error() {
+        let root = std::env::temp_dir().join(format!("gcode-nan-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&root).unwrap();
+        let gcode = root.join("nan.gcode");
+        fs::write(&gcode, ";TYPE:Bridge\n;Z:NaN\nG92 E0\n").unwrap();
+        let outcome = run(&gcode, None, None, None);
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 4);
+        assert!(outcome.lines.is_empty());
+        assert!(
+            outcome
+                .stderr_lines
+                .iter()
+                .any(|line| line.contains("non-finite"))
+        );
+        let _ = fs::remove_dir_all(root);
     }
     #[test]
     fn bridge_span_is_the_longest_single_move_not_the_zigzag_sum() {

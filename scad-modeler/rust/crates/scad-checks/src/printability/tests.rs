@@ -6,6 +6,12 @@ use scad_mesh::Mesh;
 use std::path::Path;
 
 #[test]
+fn zero_wall_sample_cap_selects_every_face() {
+    assert_eq!(samples(4, 0), vec![0, 1, 2, 3]);
+    assert_eq!(samples(4, 2).len(), 2);
+}
+
+#[test]
 fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
     use scad_core::record::{EvidenceClass, Geometry, Judged, Record};
     use serde_json::Value;
@@ -107,6 +113,29 @@ fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
             .any(|message| message.contains("not traceable"))
     );
     let _ = std::fs::remove_file(stl);
+}
+
+#[test]
+fn missing_geometry_hash_does_not_hide_a_fail_record() {
+    use scad_core::record::{EvidenceClass, Geometry, Judged, Record};
+    use serde_json::Value;
+
+    let mut record = Record::new(
+        "printability known failure",
+        "printability",
+        env!("CARGO_PKG_VERSION"),
+        Judged::Fail,
+        EvidenceClass::Sampled,
+    );
+    record.derived_from.geometry.push(Geometry {
+        path: "unavailable.stl".into(),
+        sha256: None,
+        repaired: false,
+    });
+    let mut records = Vec::<Value>::new();
+    let mut untraceable = Vec::new();
+    super::append_record(&mut records, &mut untraceable, &record);
+    assert_eq!(records[0]["verdict"], "FAIL");
 }
 
 #[test]
@@ -217,7 +246,7 @@ fn printability_traceability_controls_pass_verdict_and_records() {
         std::fs::File::create(&path).and_then(|mut file| scad_mesh::write_stl(&mut file, &mesh));
     assert!(written.is_ok());
 
-    let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05);
+    let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, Some(0.0), 0, 0.05);
 
     assert_eq!(result.verdict, Verdict::Pass);
     let records = result.json.unwrap()["records"].as_array().unwrap().clone();
@@ -312,6 +341,7 @@ fn bridges_fail_only_when_the_span_exceeds_the_limit() {
 #[test]
 fn printability_degraded_and_usage_paths_are_covered() {
     let fs = [Face {
+        vertices: [[0.0, 0.0, 1.0]; 3],
         center: [0.0, 0.0, 1.0],
         normal: [0.0, 0.0, -1.0],
         area: 1.0,
@@ -336,7 +366,7 @@ fn printability_degraded_and_usage_paths_are_covered() {
     let triangle = "solid open\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid open\n";
     let written = std::fs::write(&path, triangle);
     assert!(written.is_ok());
-    let degraded = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05);
+    let degraded = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, Some(0.0), 0, 0.05);
     // NaN/out-of-range thresholds silently disabled checks before (adversarial review 2026-12-05).
     let bad = [
         (f64::NAN, 0.4, None, 0.05),
@@ -386,15 +416,35 @@ fn inconsistent_winding_is_degraded_not_pass() {
     let written =
         std::fs::File::create(&path).and_then(|mut file| scad_mesh::write_stl(&mut file, &mesh));
     assert!(written.is_ok());
-    let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05);
+    let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, Some(0.0), 0, 0.05);
     let removed = std::fs::remove_file(&path);
     assert!(removed.is_ok());
     assert!(
-        matches!(result.verdict, Verdict::Degraded(_)),
+        matches!(&result.verdict, Verdict::Degraded(_)),
         "{:?} {:?}",
         result.verdict,
         result.lines
     );
+    assert_eq!(super::EXIT_MAP.code_for(&result.verdict), 2);
+}
+
+#[test]
+fn open_mesh_with_positive_wall_limit_is_inconclusive() {
+    let mut mesh = cube([0.0; 3], [10.0; 3], false);
+    mesh.faces.pop();
+    let path = std::env::temp_dir().join(format!(
+        "printability-open-wall-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    let mut file = std::fs::File::create(&path).unwrap();
+    scad_mesh::write_stl(&mut file, &mesh).unwrap();
+    let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, Some(0.8), 0, 0.05);
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(
+        &result.verdict,
+        Verdict::Inconclusive(reason) if reason == "printability-wall-sampling"
+    ));
+    assert_eq!(super::EXIT_MAP.code_for(&result.verdict), 5);
 }
 
 fn cube(lo: [f64; 3], hi: [f64; 3], reverse: bool) -> Mesh {
@@ -433,6 +483,107 @@ fn cube(lo: [f64; 3], hi: [f64; 3], reverse: bool) -> Mesh {
         })
         .collect();
     Mesh { vertices, faces }
+}
+
+fn subdivided_cube_with_reversed_component() -> Mesh {
+    let divisions = 6usize;
+    let mut mesh = Mesh::default();
+    let mut vertex_ids = std::collections::HashMap::<[usize; 3], u32>::new();
+    let mut vertex = |grid: [usize; 3], mesh: &mut Mesh| {
+        *vertex_ids.entry(grid).or_insert_with(|| {
+            let id = u32::try_from(mesh.vertices.len()).unwrap();
+            mesh.vertices
+                .push(grid.map(|coordinate| coordinate as f64 * 10.0 / divisions as f64));
+            id
+        })
+    };
+
+    for axis in 0..3 {
+        let u_axis = (axis + 1) % 3;
+        let v_axis = (axis + 2) % 3;
+        for side in [0, divisions] {
+            for u in 0..divisions {
+                for v in 0..divisions {
+                    let mut p00 = [0; 3];
+                    p00[axis] = side;
+                    p00[u_axis] = u;
+                    p00[v_axis] = v;
+                    let mut p10 = p00;
+                    p10[u_axis] += 1;
+                    let mut p11 = p10;
+                    p11[v_axis] += 1;
+                    let mut p01 = p00;
+                    p01[v_axis] += 1;
+                    for points in [[p00, p10, p11], [p00, p11, p01]] {
+                        let coords = points.map(|point| {
+                            point.map(|coordinate| coordinate as f64 * 10.0 / divisions as f64)
+                        });
+                        let ab = super::sub(coords[1], coords[0]);
+                        let ac = super::sub(coords[2], coords[0]);
+                        let cross = super::cross(ab, ac);
+                        let outward = if side == 0 { -1.0 } else { 1.0 };
+                        let mut face = points.map(|point| vertex(point, &mut mesh));
+                        if cross[axis] * outward < 0.0 {
+                            face.swap(1, 2);
+                        }
+                        mesh.faces.push(face);
+                    }
+                }
+            }
+        }
+    }
+
+    let reversed = cube([30.0, 0.0, 0.0], [40.0, 10.0, 10.0], true);
+    let offset = u32::try_from(mesh.vertices.len()).unwrap();
+    mesh.vertices.extend(reversed.vertices);
+    mesh.faces.extend(
+        reversed
+            .faces
+            .into_iter()
+            .map(|face| face.map(|id| id + offset)),
+    );
+    mesh
+}
+
+#[test]
+fn missed_wall_rays_on_a_closed_mesh_are_inconclusive() {
+    let path = std::env::temp_dir().join(format!(
+        "printability-closed-wall-ray-misses-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    let mesh = subdivided_cube_with_reversed_component();
+    assert!(mesh.topology().is_watertight);
+    std::fs::File::create(&path)
+        .and_then(|mut file| scad_mesh::write_stl(&mut file, &mesh))
+        .unwrap();
+
+    let result = super::run_with_options(
+        &path,
+        [0.0, 0.0, 1.0],
+        90.0,
+        0.4,
+        Some(0.1),
+        0,
+        0.05,
+        Default::default(),
+    );
+    let records = result.json.unwrap()["records"].as_array().unwrap().clone();
+    let wall = records
+        .iter()
+        .find(|record| record["id"] == "printability wall thickness")
+        .unwrap();
+    assert_eq!(wall["verdict"], "INCONCLUSIVE");
+    let misses = wall["resolve"]["ray_misses"].as_u64().unwrap();
+    let ray_count = wall["resolve"]["ray_count"].as_u64().unwrap();
+    assert!(misses > 0);
+    assert!(misses * 10 < ray_count, "misses={misses}, rays={ray_count}");
+    assert!(!wall["measured"]["value"].is_null());
+    assert!(matches!(
+        &result.verdict,
+        Verdict::Inconclusive(reason) if reason == "printability-wall-sampling"
+    ));
+    assert_eq!(super::EXIT_MAP.code_for(&result.verdict), 5);
+    std::fs::remove_file(path).unwrap();
 }
 
 fn extruded_square_frame() -> Mesh {
@@ -869,6 +1020,91 @@ fn wall_thickness_near_its_limit_records_resolution_and_is_inconclusive() {
 
     let pass = wall_record(&cube([0.0; 3], [100.0, 100.0, 100.0], false));
     assert_eq!(pass["verdict"], "PASS");
+    assert!(std::fs::remove_file(path).is_ok());
+}
+
+#[test]
+fn wall_subsampling_is_inconclusive_but_a_thin_sample_stays_fail() {
+    let path = std::env::temp_dir().join(format!(
+        "printability-wall-subsampling-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    let run = |height: f64| {
+        let extent = if height < 1.0 {
+            [height; 3]
+        } else {
+            [10.0, 10.0, height]
+        };
+        std::fs::File::create(&path)
+            .and_then(|mut file| scad_mesh::write_stl(&mut file, &cube([0.0; 3], extent, false)))
+            .unwrap();
+        super::run_with_options(
+            &path,
+            [0.0, 0.0, 1.0],
+            90.0,
+            0.4,
+            Some(0.8),
+            1,
+            0.05,
+            Default::default(),
+        )
+    };
+
+    let complete = run(5.0);
+    assert!(matches!(
+        &complete.verdict,
+        Verdict::Inconclusive(reason) if reason == "printability-wall-sampling"
+    ));
+    let record = complete.json.unwrap()["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == "printability wall thickness")
+        .unwrap()
+        .clone();
+    assert_eq!(record["verdict"], "INCONCLUSIVE");
+
+    let thin = run(0.5);
+    assert_eq!(thin.verdict, Verdict::Fail, "{:?}", thin.lines);
+    let record = thin.json.unwrap()["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == "printability wall thickness")
+        .unwrap()
+        .clone();
+    assert_eq!(record["verdict"], "FAIL");
+    assert!(std::fs::remove_file(path).is_ok());
+}
+
+#[test]
+fn zero_minimum_wall_skips_rays_and_satisfies_the_wall_check() {
+    let path = std::env::temp_dir().join(format!(
+        "printability-zero-wall-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    std::fs::File::create(&path)
+        .and_then(|mut file| {
+            scad_mesh::write_stl(&mut file, &cube([0.0; 3], [10.0, 10.0, 0.5], false))
+        })
+        .unwrap();
+    let result = super::run_with_options(
+        &path,
+        [0.0, 0.0, 1.0],
+        90.0,
+        0.4,
+        Some(0.0),
+        1,
+        0.05,
+        Default::default(),
+    );
+    assert!(!result.lines.iter().any(|line| line.contains("THIN WALL")));
+    assert!(
+        result
+            .lines
+            .iter()
+            .any(|line| line.contains("minimum wall requirement is zero"))
+    );
     assert!(std::fs::remove_file(path).is_ok());
 }
 

@@ -94,7 +94,7 @@ check_printability	--build-axis		build_axis		_StoreAction	null	"""0,0,1"""	false
 check_printability	--overhang-deg		overhang_deg	float	_StoreAction	null	45.0	false	null
 check_printability	--nozzle-d		nozzle_d	float	_StoreAction	null	0.4	false	null
 check_printability	--min-wall		min_wall	float	_StoreAction	null	null	false	null
-check_printability	--wall-samples		wall_samples	int	_StoreAction	null	1500	false	null
+check_printability	--wall-samples		wall_samples	int	_StoreAction	null	0	false	null
 check_printability	--baseplate-eps		baseplate_eps	float	_StoreAction	null	0.05	false	null
 check_proportions	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
 check_proportions	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
