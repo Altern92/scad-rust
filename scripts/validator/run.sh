@@ -23,7 +23,6 @@ PIDS="${VALIDATOR_PIDS:-256}" MEMORY="${VALIDATOR_MEMORY:-4g}" CPUS="${VALIDATOR
 RUN_UID="$(id -u)" RUN_GID="$(id -g)"
 [[ "$RUN_UID" != 0 ]] || { echo "run the validator as a non-root host user" >&2; exit 2; }
 
-MOUNTS=(--mount "type=bind,src=$PROJECT,dst=/in,readonly" --mount "type=bind,src=$OUT,dst=/out")
 if [[ -n "$KEY" ]]; then
   [[ -f "$KEY" ]] || { echo "key file not found: $KEY" >&2; exit 2; }
   KEY_MODE="$(stat -c '%a' "$KEY" 2>/dev/null || stat -f '%Lp' "$KEY")"  # GNU first: GNU 'stat -f' succeeds with filesystem info
@@ -35,32 +34,33 @@ if [[ ${#ARGS[@]} -gt 0 ]]; then CMD=("${ARGS[@]}"); fi
 # Do not let a previous run leave a record that the signing step could mistake
 # for output from this validation.
 rm -f -- "$OUT/.validation_state.json"
+PRIVATE="$(mktemp -d)"
+chmod 700 "$PRIVATE"
+trap 'rm -rf -- "$PRIVATE"' EXIT
 
 set +e
 "$DOCKER_BIN" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
   --pids-limit "$PIDS" --memory "$MEMORY" --cpus "$CPUS" --user "$RUN_UID:$RUN_GID" \
   --tmpfs "/scratch:rw,noexec,nosuid,size=4g,uid=$RUN_UID,gid=$RUN_GID,mode=700" \
-  --tmpfs "/tmp:rw,noexec,nosuid,size=64m,mode=1777" --env HOME=/scratch "${MOUNTS[@]}" \
+  --tmpfs "/tmp:rw,noexec,nosuid,size=64m,mode=1777" --env HOME=/scratch \
+  --mount "type=bind,src=$PROJECT,dst=/in,readonly" --mount "type=bind,src=$PRIVATE,dst=/private" \
   --workdir /scratch "$IMAGE" /bin/sh -c \
-  'mkdir -p /scratch/project/build || exit 2; validator-copy-project /in /scratch/project || exit 2; head -c 32 /dev/urandom > /scratch/throwaway.key; chmod 600 /scratch/throwaway.key; cd /scratch/project || exit 2; SCAD_RECEIPT_KEY=/scratch/throwaway.key xvfb-run -a scad-check "$@"; rc=$?; cp -f /scratch/result.json /out/result.json 2>/dev/null || true; state=/scratch/project/build/.validation_state.json; if [ -e "$state" ] || [ -L "$state" ]; then cp -P "$state" /out/.validation_state.json || exit 2; fi; exit "$rc"' sh "${CMD[@]}"
+  'mkdir -p /scratch/project/build || exit 2; validator-copy-project /in /scratch/project || exit 2; head -c 32 /dev/urandom > /scratch/throwaway.key; chmod 600 /scratch/throwaway.key; cd /scratch/project || exit 2; SCAD_RECEIPT_KEY=/scratch/throwaway.key xvfb-run -a scad-check "$@"; rc=$?; cp -f /scratch/result.json /private/result.json 2>/dev/null || true; state=/scratch/project/build/.validation_state.json; if [ -e "$state" ] || [ -L "$state" ]; then cp -P "$state" /private/.validation_state.json || exit 2; fi; exit "$rc"' sh "${CMD[@]}"
 RC=$?
 set -e
 if [[ -n "$KEY" ]]; then
-  STATE="$OUT/.validation_state.json"
+  STATE="$PRIVATE/.validation_state.json"
   if [[ -L "$STATE" || ( -e "$STATE" && ! -f "$STATE" ) ]]; then
     echo "validation state must be a regular file, not a symlink" >&2
     exit 2
   fi
   if [[ -f "$STATE" ]]; then
-    PRIVATE="$(mktemp -d)"
-    chmod 700 "$PRIVATE"
-    trap 'rm -rf -- "$PRIVATE"' EXIT
-    cp -P "$STATE" "$PRIVATE/.validation_state.json"
     "$DOCKER_BIN" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
     --user "$RUN_UID:$RUN_GID" --mount "type=bind,src=$PRIVATE,dst=/private" \
     --mount "type=bind,src=$KEY,dst=/run/secrets/receipt.key,readonly" "$IMAGE" /bin/sh -c \
       'test -f /private/.validation_state.json && test ! -L /private/.validation_state.json && SCAD_RECEIPT_KEY=/run/secrets/receipt.key scad-check receipt-sign sign /private/.validation_state.json' || exit 2
-    mv -f -- "$PRIVATE/.validation_state.json" "$STATE"
   fi
 fi
+[[ -f "$PRIVATE/result.json" ]] && mv -f -- "$PRIVATE/result.json" "$OUT/result.json"
+[[ -f "$PRIVATE/.validation_state.json" ]] && mv -f -- "$PRIVATE/.validation_state.json" "$OUT/.validation_state.json"
 exit "$RC"

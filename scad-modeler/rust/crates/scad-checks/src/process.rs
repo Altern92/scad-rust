@@ -21,20 +21,16 @@ pub(crate) struct RunOutput {
     pub truncated: bool,
 }
 
-#[cfg(not(test))]
 const MAX_PROCESS_OUTPUT: usize = 64 * 1024 * 1024;
-#[cfg(test)]
-const MAX_PROCESS_OUTPUT: usize = 1024;
-const TRUNCATED_MARKER: &[u8] = b"\n[scad-check: output truncated at 64 MiB]\n";
 
-fn read_capped(mut reader: impl io::Read) -> io::Result<(Vec<u8>, bool)> {
+fn read_capped(mut reader: impl io::Read, cap: usize) -> io::Result<(Vec<u8>, bool)> {
     let mut bytes = Vec::new();
     {
-        let mut limited = io::Read::take(&mut reader, MAX_PROCESS_OUTPUT as u64 + 1);
+        let mut limited = io::Read::take(&mut reader, cap as u64 + 1);
         io::Read::read_to_end(&mut limited, &mut bytes)?;
     }
-    let truncated = bytes.len() > MAX_PROCESS_OUTPUT;
-    bytes.truncate(MAX_PROCESS_OUTPUT);
+    let truncated = bytes.len() > cap;
+    bytes.truncate(cap);
     io::copy(&mut reader, &mut io::sink())?;
     Ok((bytes, truncated))
 }
@@ -81,8 +77,25 @@ pub(crate) fn run_with_timeout(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<RunOutput, RunError> {
+    run_with_timeout_cap(command, timeout, MAX_PROCESS_OUTPUT)
+}
+
+#[cfg(test)]
+fn run_with_timeout_test_cap(
+    command: &mut Command,
+    timeout: Duration,
+    cap: usize,
+) -> Result<RunOutput, RunError> {
+    run_with_timeout_cap(command, timeout, cap)
+}
+
+fn run_with_timeout_cap(
+    command: &mut Command,
+    timeout: Duration,
+    cap: usize,
+) -> Result<RunOutput, RunError> {
     let started = std::time::Instant::now();
-    let result = run_with_retries(command, timeout);
+    let result = run_with_retries(command, timeout, cap);
     if command.get_program() == openscad().as_os_str() {
         let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         OPENSCAD_PROCESS_NANOS.fetch_add(nanos, std::sync::atomic::Ordering::Relaxed);
@@ -90,10 +103,14 @@ pub(crate) fn run_with_timeout(
     result
 }
 
-fn run_with_retries(command: &mut Command, timeout: Duration) -> Result<RunOutput, RunError> {
+fn run_with_retries(
+    command: &mut Command,
+    timeout: Duration,
+    cap: usize,
+) -> Result<RunOutput, RunError> {
     let mut attempt = 1;
     loop {
-        let output = run_once(command, timeout)?;
+        let output = run_once(command, timeout, cap)?;
         if attempt >= STARTUP_CRASH_ATTEMPTS || !silent_crash(&output) {
             return Ok(output);
         }
@@ -116,7 +133,7 @@ fn silent_crash(_: &RunOutput) -> bool {
     false
 }
 
-fn run_once(command: &mut Command, timeout: Duration) -> Result<RunOutput, RunError> {
+fn run_once(command: &mut Command, timeout: Duration, cap: usize) -> Result<RunOutput, RunError> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(RunError::Io)?;
     let stdout = child
@@ -127,8 +144,8 @@ fn run_once(command: &mut Command, timeout: Duration) -> Result<RunOutput, RunEr
         .stderr
         .take()
         .ok_or_else(|| RunError::Io(io::Error::other("stderr pipe missing")))?;
-    let out_thread = thread::spawn(move || read_capped(stdout));
-    let err_thread = thread::spawn(move || read_capped(stderr));
+    let out_thread = thread::spawn(move || read_capped(stdout, cap));
+    let err_thread = thread::spawn(move || read_capped(stderr, cap));
     match wait_child(&mut child, timeout) {
         Ok(status) => {
             let (mut stdout, stdout_truncated) = out_thread
@@ -139,13 +156,12 @@ fn run_once(command: &mut Command, timeout: Duration) -> Result<RunOutput, RunEr
                 .join()
                 .map_err(|_| RunError::Io(io::Error::other("stderr reader panicked")))?
                 .map_err(RunError::Io)?;
+            let marker = format!("\n[scad-check: output truncated at {cap} bytes]\n");
             if stdout_truncated {
-                stdout.truncate(MAX_PROCESS_OUTPUT - TRUNCATED_MARKER.len());
-                stdout.extend_from_slice(TRUNCATED_MARKER);
+                append_truncation_marker(&mut stdout, &marker, cap);
             }
             if stderr_truncated {
-                stderr.truncate(MAX_PROCESS_OUTPUT - TRUNCATED_MARKER.len());
-                stderr.extend_from_slice(TRUNCATED_MARKER);
+                append_truncation_marker(&mut stderr, &marker, cap);
             }
             Ok(RunOutput {
                 status,
@@ -160,6 +176,12 @@ fn run_once(command: &mut Command, timeout: Duration) -> Result<RunOutput, RunEr
             Err(error)
         }
     }
+}
+
+fn append_truncation_marker(bytes: &mut Vec<u8>, marker: &str, cap: usize) {
+    let marker = marker.as_bytes();
+    bytes.truncate(cap.saturating_sub(marker.len()));
+    bytes.extend_from_slice(&marker[..marker.len().min(cap)]);
 }
 
 fn wait_child(child: &mut Child, timeout: Duration) -> Result<ExitStatus, RunError> {
@@ -219,9 +241,9 @@ mod tests {
 
     #[test]
     fn capped_reader_marks_excess_and_drains_remaining_pipe() {
-        let data = vec![b'x'; MAX_PROCESS_OUTPUT + 17];
-        let (bytes, truncated) = read_capped(std::io::Cursor::new(data)).unwrap();
-        assert_eq!(bytes.len(), MAX_PROCESS_OUTPUT);
+        let data = vec![b'x'; 1024 + 17];
+        let (bytes, truncated) = read_capped(std::io::Cursor::new(data), 1024).unwrap();
+        assert_eq!(bytes.len(), 1024);
         assert!(truncated);
     }
 
@@ -229,12 +251,16 @@ mod tests {
     #[test]
     fn capped_child_output_is_drained_and_marked_truncated() {
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", "head -c 8192 /dev/zero"]);
-        let output = run_with_timeout(&mut command, Duration::from_secs(5)).unwrap();
+        command.args(["-c", "head -c 1048576 /dev/zero"]);
+        let output = run_with_timeout_test_cap(&mut command, Duration::from_secs(5), 1024).unwrap();
         assert!(output.status.success());
         assert!(output.truncated);
-        assert!(output.stdout.ends_with(TRUNCATED_MARKER));
-        assert_eq!(output.stdout.len(), MAX_PROCESS_OUTPUT);
+        assert!(
+            output
+                .stdout
+                .ends_with(b"[scad-check: output truncated at 1024 bytes]\n")
+        );
+        assert_eq!(output.stdout.len(), 1024);
     }
 
     #[cfg(unix)]

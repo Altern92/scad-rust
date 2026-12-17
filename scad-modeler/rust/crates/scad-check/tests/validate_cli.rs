@@ -99,6 +99,28 @@ fn validate_refuses_a_symlinked_build_directory_with_usage_exit_four() {
 
 #[cfg(unix)]
 #[test]
+fn validate_refuses_an_inside_project_symlinked_build_directory() {
+    use std::os::unix::fs::symlink;
+    let project = Project::named("scad-build-inside-symlink");
+    fs::create_dir_all(project.0.join("parts")).unwrap();
+    symlink("parts", project.0.join("build")).unwrap();
+    let output = project
+        .binary()
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("build directory"));
+    assert!(
+        fs::read_dir(project.0.join("parts"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn validate_refuses_symlinked_build_children_with_usage_exit_four() {
     use std::os::unix::fs::symlink;
     let project = Project::named("scad-build-child-symlink");

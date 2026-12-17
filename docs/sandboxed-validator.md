@@ -9,14 +9,15 @@ scripts/validator/run.sh ./project --key /secure/validator/receipt.key --out ./v
 ```
 
 The operator who controls the validator host holds the receipt key. Keep it in a host file with mode `0400`, outside
-the submitted project and outside the agent's environment. The first container has no key mount. It refuses any
-symlink or multiply-linked regular file anywhere in the submitted project, copies the regular files into `/scratch/project`, deletes any copied
-project `build/` and creates a fresh real `/scratch/project/build`, then creates a scratch-only throwaway receipt key
-and runs validation there. It copies result JSON and any validation state to `/out`; a project-supplied state file
-cannot reach this step. The host then copies the state file to a fresh mode-`0700` private directory. If a state file
-is present, the second container refuses it unless it is a regular non-symlink file in that private staging directory,
-then signs it with the real key; only after signing is it moved to the shared output directory. If validation produced
-no state file, nothing is signed. That step runs only
+the submitted project and outside the agent's environment. The first container has no key mount and no access to the
+shared output directory. The host creates a mode-`0700` private staging directory and mounts it at `/private`. The
+container refuses any symlink or multiply-linked regular file anywhere in the submitted project, copies the regular
+files into `/scratch/project`, removes any copied project `build/`, creates a fresh real `/scratch/project/build`,
+then creates a scratch-only throwaway receipt key and runs validation there. It copies result JSON and any validation
+state from `/scratch/project/build/.validation_state.json` into `/private`; a project-supplied state file cannot reach
+this step. If a state file is present, the second container refuses it unless it is a regular non-symlink file in
+`/private`, then signs it with the real key. Only after signing are the state and results moved into the shared output
+directory. If validation produced no state file, nothing is signed. That step runs only
 `scad-check receipt-sign sign` and does not execute project code. The key is mounted read-only only in this signing
 step. The agent can submit a project
 directory and receive result JSON and signed receipt; it cannot read the key or run networked code during validation.

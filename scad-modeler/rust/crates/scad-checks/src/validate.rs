@@ -2046,22 +2046,37 @@ pub(crate) fn guard_build_path(project: &Path, path: &Path) -> io::Result<()> {
     } else {
         project.join(path)
     };
-    if !absolute.starts_with(&build) {
-        return Ok(());
-    }
     if absolute
         .components()
         .any(|component| matches!(component, std::path::Component::ParentDir))
     {
         return Err(io::Error::other("build path contains a '..' component"));
     }
-    let relative = absolute.strip_prefix(&project).map_err(io::Error::other)?;
-    let mut cursor = project;
-    for component in relative.components() {
-        cursor.push(component.as_os_str());
-        if fs::symlink_metadata(&cursor).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+    let mut cursor = absolute.as_path();
+    loop {
+        if fs::symlink_metadata(cursor).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
             return Err(io::Error::other("build path contains a symlink"));
         }
+        if cursor.canonicalize().is_ok_and(|path| path == project) {
+            break;
+        }
+        cursor = cursor
+            .parent()
+            .ok_or_else(|| io::Error::other("build path is outside the project root"))?;
+    }
+    let resolved_build = build.canonicalize().or_else(|_| {
+        let mut existing = build.as_path();
+        while !existing.exists() {
+            existing = existing
+                .parent()
+                .ok_or_else(|| io::Error::other("invalid build path"))?;
+        }
+        existing.canonicalize()
+    })?;
+    if !resolved_build.starts_with(&project) {
+        return Err(io::Error::other(
+            "build path resolves outside the project root",
+        ));
     }
     Ok(())
 }
@@ -5666,36 +5681,12 @@ fn build_directory(project: &Path) -> PathBuf {
     let path = USER_BUILD_OVERRIDE
         .get()
         .and_then(|state| state.lock().ok().and_then(|value| value.clone()))
-        .map(|path| project.join(path))
-        .unwrap_or_else(|| project.join(env_string("BUILD_DIR", "build")));
-    if path
-        .components()
-        .any(|component| matches!(component, std::path::Component::ParentDir))
-    {
-        return path;
+        .unwrap_or_else(|| PathBuf::from(env_string("BUILD_DIR", "build")));
+    if path.is_absolute() {
+        path
+    } else {
+        project.join(path)
     }
-    let mut ancestor = path.as_path();
-    let mut missing = Vec::new();
-    while !ancestor.exists() {
-        let Some(name) = ancestor.file_name() else {
-            return path;
-        };
-        missing.push(name.to_os_string());
-        let Some(parent) = ancestor.parent() else {
-            return path;
-        };
-        ancestor = parent;
-    }
-    let Ok(mut normalized) = ancestor.canonicalize() else {
-        return path;
-    };
-    if !normalized.starts_with(project) {
-        return path;
-    }
-    for component in missing.iter().rev() {
-        normalized.push(component);
-    }
-    normalized
 }
 
 fn validate_build_directory(project: &Path) -> Result<(), String> {
@@ -5712,10 +5703,7 @@ fn validate_build_directory(project: &Path) -> Result<(), String> {
     } else {
         canonical_project.join(&build)
     };
-    if !lexical_build.starts_with(&canonical_project) {
-        return Err("build directory must be inside the project root".into());
-    }
-    let mut cursor = build.as_path();
+    let mut cursor = lexical_build.as_path();
     loop {
         if fs::symlink_metadata(cursor).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
             return Err("build directory cannot contain a symlink".into());
@@ -5728,7 +5716,7 @@ fn validate_build_directory(project: &Path) -> Result<(), String> {
         }
         cursor = cursor.parent().ok_or("invalid build directory")?;
     }
-    let mut existing = build.as_path();
+    let mut existing = lexical_build.as_path();
     while !existing.exists() {
         existing = existing
             .parent()
@@ -5741,8 +5729,8 @@ fn validate_build_directory(project: &Path) -> Result<(), String> {
     {
         return Err("build directory resolves outside the project root".into());
     }
-    if build.exists() {
-        let mut pending = vec![build.clone()];
+    if lexical_build.exists() {
+        let mut pending = vec![lexical_build.clone()];
         while let Some(directory) = pending.pop() {
             for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
                 let entry = entry.map_err(|error| error.to_string())?;
@@ -6385,6 +6373,18 @@ mod build_symlink_guard_tests {
         assert!(result.is_err());
         assert!(!escape.exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn build_path_guard_refuses_any_path_outside_project_root() {
+        let root =
+            std::env::temp_dir().join(format!("scad-build-outside-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(root.join("build")).unwrap();
+        let outside = root.with_extension("outside");
+        fs::create_dir_all(&outside).unwrap();
+        assert!(guard_build_path(&root, &outside.join("artifact.stl")).is_err());
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
     }
 
     #[cfg(unix)]

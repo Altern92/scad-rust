@@ -25,10 +25,12 @@ set -eu
 printf '%s\n' "$*" >> "$DOCKER_LOG"
 count=$(wc -l < "$DOCKER_LOG" | tr -d ' ')
 if [[ "$count" == 1 ]]; then
+  private=$(printf '%s\n' "$*" | sed -n 's/.*src=\([^,]*\),dst=\/private.*/\1/p')
   case "${FAKE_STATE:-regular}" in
-    regular) printf '{"mode":"--all"}\n' > "$TEST_OUT/.validation_state.json" ;;
-    symlink) ln -s "$TEST_OUT/target" "$TEST_OUT/.validation_state.json" ;;
+    regular) printf '{"mode":"--all"}\n' > "$private/.validation_state.json" ;;
+    symlink) ln -s "$private/target" "$private/.validation_state.json" ;;
   esac
+  printf '{"ok":true}\n' > "$private/result.json"
 fi
 DOCKER
 chmod +x "$TMP/docker"
@@ -43,11 +45,13 @@ has_required_flags $FIRST || fail "validation container isolation flags missing"
 [[ "$FIRST" != *"receipt.key"* ]] || fail "real key was mounted into the validation container"
 [[ "$FIRST" == *"SCAD_RECEIPT_KEY=/scratch/throwaway.key"* ]] || fail "validation did not use its throwaway key"
 [[ "$FIRST" == *"/scratch/project/build"* && "$FIRST" != *"ln -s"* ]] || fail "build directory is not created as a real directory"
+[[ "$FIRST" == *"dst=/private"* && "$FIRST" != *"dst=/out"* ]] || fail "validation output was not staged privately"
 [[ "$SECOND" == *"src=$REAL/key,dst=/run/secrets/receipt.key,readonly"* ]] || fail "signing step did not receive read-only key"
 [[ "$SECOND" == *"receipt-sign sign /private/.validation_state.json"* ]] || fail "second step did not sign only private validation state"
 [[ "$SECOND" == *"dst=/private"* && "$SECOND" != *"dst=/out"* ]] || fail "signing step did not use private staging"
 [[ "$SECOND" != *"xvfb-run"* && "$SECOND" != *"/in"* ]] || fail "signing step can run project code"
 [[ "$FIRST" == *"--tmpfs /scratch:rw"* ]] || fail "no /scratch tmpfs"
+[[ -f "$TMP/out/result.json" && -f "$TMP/out/.validation_state.json" ]] || fail "private outputs were not moved to host output after signing"
 
 chmod 600 "$TMP/key"
 if DOCKER=echo "$HERE/run.sh" "$TMP/project with spaces" --key "$TMP/key" --out "$TMP/out" >/dev/null 2>&1; then

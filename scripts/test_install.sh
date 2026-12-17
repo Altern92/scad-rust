@@ -30,6 +30,7 @@ if MARKER="$t/marker" bash "$ROOT/install.sh" --bin "$t/scad-check" --target "$t
 [ ! -e "$t/marker" ] || die "binary ran after empty hash rejection"
 mkdir -p "$t/no-hash-path"
 ln -s "$(command -v dirname)" "$t/no-hash-path/dirname"
-if PATH="$t/no-hash-path" MARKER="$t/marker" /bin/bash "$ROOT/install.sh" --bin "$t/scad-check" --target "$t/hash-no-tool" --sha256 deadbeef >/dev/null 2>&1; then die "missing hash tools accepted"; fi
+if PATH="$t/no-hash-path" MARKER="$t/marker" /bin/bash "$ROOT/install.sh" --bin "$t/scad-check" --target "$t/hash-no-tool" --sha256 deadbeef >"$t/no-hash.out" 2>"$t/no-hash.err"; then die "missing hash tools accepted"; fi
+grep -Fq 'ERROR: sha256sum or shasum is required for --sha256' "$t/no-hash.err" || die "missing hash tools did not report the expected error"
 [ ! -e "$t/marker" ] || die "binary ran after missing hash tool rejection"
 echo "test_install: tracked only, reproducible copies, SHA-256 gate"
