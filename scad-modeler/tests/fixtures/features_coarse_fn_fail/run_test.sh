@@ -14,7 +14,7 @@ if [ "$actual" -ne "$EXPECTED_EXIT" ]; then
     echo "$out" >&2
     exit 1
 fi
-if ! grep -qi <<< "$out" "undersiz\|across.flat\|FAIL"; then
+if ! grep -qiE <<< "$out" "feature.*FAIL|FAIL.*feature|undersiz|across.flat"; then
     echo "expected an across-flats undersize report, got:" >&2
     echo "$out" >&2
     exit 1

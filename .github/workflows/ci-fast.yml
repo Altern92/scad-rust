@@ -55,6 +55,7 @@ jobs:
       OPENSCAD: ${{ github.workspace }}/scripts/openscad-ci.sh
       OPENSCADPATH: ${{ github.workspace }}/.ci-openscad-libraries
       SCAD_TEST_BOSL2: "1"
+      SCAD_TEST_REQUIRE_TOOLS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

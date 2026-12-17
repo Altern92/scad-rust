@@ -248,13 +248,44 @@ fn run_fea_with_tools(
     command.output().expect("run scad-check check-fea")
 }
 
+fn has_gmsh_version_banner(stdout: &[u8], stderr: &[u8]) -> bool {
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr)
+    );
+    text.to_ascii_lowercase().contains("gmsh")
+        || text.lines().any(|line| {
+            line.split_whitespace().any(|token| {
+                let token = token.trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
+                token.contains('.')
+                    && token
+                        .split('.')
+                        .all(|component| !component.is_empty() && component.parse::<u32>().is_ok())
+            })
+        })
+}
+
+#[test]
+fn gmsh_version_banner_accepts_version_only_output_and_rejects_empty_output() {
+    assert!(has_gmsh_version_banner(b"4.15.2\n", b""));
+    assert!(has_gmsh_version_banner(b"Gmsh version 4.15.2\n", b""));
+    assert!(!has_gmsh_version_banner(b"", b""));
+    assert!(!has_gmsh_version_banner(b"command failed\n", b""));
+}
+
 #[test]
 fn check_fea_real_beam_when_gmsh_is_available() {
-    if !Command::new("gmsh")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-    {
+    let gmsh = std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
+    let version = Command::new(&gmsh).arg("--version").output().ok();
+    let available = version
+        .as_ref()
+        .is_some_and(|o| has_gmsh_version_banner(&o.stdout, &o.stderr));
+    assert!(
+        available || std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+        "SCAD_TEST_REQUIRE_TOOLS=1 but Gmsh version banner was not found"
+    );
+    if !available {
         eprintln!("SKIP check-fea real beam: gmsh is not on PATH");
         return;
     }

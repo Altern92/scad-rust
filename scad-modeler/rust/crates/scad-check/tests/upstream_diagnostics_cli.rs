@@ -19,6 +19,26 @@ impl Drop for Scratch {
     }
 }
 
+fn openscad_available() -> bool {
+    let exe = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    let banner = Command::new(exe)
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| {
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .contains("OpenSCAD")
+        });
+    assert!(
+        banner || env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+        "SCAD_TEST_REQUIRE_TOOLS=1 but OpenSCAD version banner was not found"
+    );
+    banner
+}
+
 fn render(openscad: &std::ffi::OsStr, scad: &PathBuf, stl: &PathBuf, source: &str) {
     fs::write(scad, source).unwrap();
     let result = Command::new(openscad)
@@ -54,9 +74,10 @@ fn octahedral_cavity_with_drain(diameter: u32) -> String {
 
 #[test]
 fn attachment_requires_a_feature_near_the_declared_point() {
-    let Some(openscad) = env::var_os("OPENSCAD") else {
+    if !openscad_available() {
         return;
-    };
+    }
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
     let scratch = Scratch::new("attachment-local-feature");
     let stl = scratch.0.join("panel.stl");
     render(
@@ -99,9 +120,10 @@ fn attachment_requires_a_feature_near_the_declared_point() {
 
 #[test]
 fn printability_uses_the_last_declared_bed() {
-    let Some(openscad) = env::var_os("OPENSCAD") else {
+    if !openscad_available() {
         return;
-    };
+    }
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
     let scratch = Scratch::new("printability-bed");
     let stl = scratch.0.join("part.stl");
     render(&openscad, &scratch.0.join("part.scad"), &stl, "cube(20);\n");
@@ -130,9 +152,10 @@ fn printability_uses_the_last_declared_bed() {
 
 #[test]
 fn printability_measures_bridges_layers_and_support_volume() {
-    let Some(openscad) = env::var_os("OPENSCAD") else {
+    if !openscad_available() {
         return;
-    };
+    }
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
     let scratch = Scratch::new("p38-printability");
     let cases = [
         (
@@ -189,9 +212,10 @@ fn printability_measures_bridges_layers_and_support_volume() {
 
 #[test]
 fn printability_narrow_drain_process_controls_match_upstream_p80() {
-    let Some(openscad) = env::var_os("OPENSCAD") else {
+    if !openscad_available() {
         return;
-    };
+    }
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
     let scratch = Scratch::new("p80-drain");
     for diameter in [2, 4] {
         let scad = scratch.0.join(format!("drain-{diameter}.scad"));
@@ -237,9 +261,10 @@ fn printability_narrow_drain_process_controls_match_upstream_p80() {
 
 #[test]
 fn printability_manufacturing_profile_matches_process_and_custom_wall_limit_fails() {
-    let Some(openscad) = env::var_os("OPENSCAD") else {
+    if !openscad_available() {
         return;
-    };
+    }
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
     let scratch = Scratch::new("manufacturing-profile");
     let stl = scratch.0.join("part.stl");
     render(
@@ -397,9 +422,10 @@ fn printability_manufacturing_profile_cli_rejects_bad_files_and_unknown_ids() {
 
 #[test]
 fn relations_coplanar_failure_names_the_part_to_move_and_measured_offset() {
-    let Some(openscad) = env::var_os("OPENSCAD") else {
+    if !openscad_available() {
         return;
-    };
+    }
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
     let scratch = Scratch::new("p83-relations");
     let positioned = scratch.0.join("build/positioned");
     fs::create_dir_all(&positioned).unwrap();
@@ -481,9 +507,10 @@ fn fasteners_load_the_catalog_next_to_the_installed_binary() {
 
 #[test]
 fn fasteners_nut_protrusion_diagnostic_is_tied_to_subject_measurements_and_hint() {
-    let Some(openscad) = env::var_os("OPENSCAD") else {
+    if !openscad_available() {
         return;
-    };
+    }
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
     let scratch = Scratch::new("p83-fastener");
     let parts = scratch.0.join("positioned");
     fs::create_dir_all(&parts).unwrap();

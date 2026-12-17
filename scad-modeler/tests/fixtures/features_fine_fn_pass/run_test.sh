@@ -13,4 +13,5 @@ if [ "$actual" -ne "$EXPECTED_EXIT" ]; then
     echo "$out" >&2
     exit 1
 fi
+grep -q "^OK: 1 declared hole(s) within 0.05 mm across-flats\\." <<< "$out" || { echo "expected features PASS, got:" >&2; echo "$out" >&2; exit 1; }
 exit 0

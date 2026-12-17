@@ -4,6 +4,25 @@
 
 use std::{env, fs, path::Path, process::Command};
 
+fn openscad_available(openscad: &std::ffi::OsStr) -> bool {
+    let banner = Command::new(openscad)
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| {
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .contains("OpenSCAD")
+        });
+    assert!(
+        banner || env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+        "SCAD_TEST_REQUIRE_TOOLS=1 but OpenSCAD version banner was not found"
+    );
+    banner
+}
+
 fn write_project(root: &Path, gap: &str) {
     fs::create_dir_all(root.join("parts")).unwrap();
     fs::write(root.join("params.scad"), format!("gap = {gap};\n")).unwrap();
@@ -46,10 +65,11 @@ fn fits_verdict(root: &Path, openscad: &std::ffi::OsStr) -> String {
 
 #[test]
 fn repair_proposes_a_gap_that_a_fresh_validate_accepts_and_leaves_the_project_alone() {
-    let Some(openscad) = env::var_os("OPENSCAD") else {
-        eprintln!("skipping repair end-to-end test: OPENSCAD is missing");
+    let openscad = env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    if !openscad_available(&openscad) {
+        eprintln!("SKIP repair end-to-end test: OpenSCAD unavailable");
         return;
-    };
+    }
     let base = env::temp_dir().join(format!("scad-repair-cli-{}", scad_core::unique_suffix()));
     let project = base.join("p");
     write_project(&project, "0.4");
