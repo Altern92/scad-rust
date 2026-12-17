@@ -308,6 +308,8 @@ fn contact_geometry(
     let mut info = Vec::new();
     let mut failures = Vec::new();
     let mut records = Vec::new();
+    let mut readback_records = Vec::new();
+    let mut readback_push_failed = false;
     let mut measured = 0;
     for (left, right) in edges {
         // Exact stem wins, else one case-insensitive match; an unknown name stays as written.
@@ -480,12 +482,20 @@ fn contact_geometry(
                 "mesh_resolution_mm": resolution,
                 "verdict_source": "existing contact_geometry result",
             });
+            let record_count = records.len();
             if let Err(message) = scad_core::record::push(&record, &mut records)
                 && record.verdict == scad_core::record::Judged::Pass
             {
+                readback_push_failed |= !bridged;
                 record.verdict = scad_core::record::Judged::Inconclusive;
                 info.push(message);
                 let _ = scad_core::record::push(&record, &mut records);
+            }
+            if !bridged
+                && records.len() > record_count
+                && let Some(serialized) = records.last()
+            {
+                readback_records.push(serialized.clone());
             }
         }
     }
@@ -495,8 +505,8 @@ fn contact_geometry(
         ));
         let verdict = scad_core::record::apply_readback(
             Verdict::Pass,
-            &records,
-            false,
+            &readback_records,
+            readback_push_failed,
             "record-inconclusive",
         );
         let mut outcome = Outcome::new(verdict, info);
@@ -1123,6 +1133,23 @@ mod tests {
             outcome.json.as_ref().unwrap()["records"][0]["verdict"],
             "INCONCLUSIVE"
         );
+    }
+
+    #[test]
+    fn declared_bridged_contact_does_not_downgrade_the_outcome() {
+        let p = geometry_project(
+            (0.0, 1.0),
+            (4.0, 5.0),
+            r#"{"contacts":[{"pair":["a","b"],"joint_type":"touching"}]}"#,
+        );
+        fs::write(
+            p.path().join("behavior.json"),
+            r#"{"joints":[{"a":"a","b":"spacer"},{"a":"spacer","b":"b"}]}"#,
+        )
+        .unwrap();
+        let outcome = run(p.path(), Some(&p.path().join("build/positioned")));
+        assert_eq!(outcome.verdict, Verdict::Pass);
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 0);
     }
 
     #[test]

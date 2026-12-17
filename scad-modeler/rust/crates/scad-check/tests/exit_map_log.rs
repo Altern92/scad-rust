@@ -19,11 +19,6 @@ const CLASSES: [(&str, &str); 3] = [
 /// Exit-map entries no run can reach, with the reason. Keep this list short and specific.
 const UNREACHABLE: &[(&str, &str, &str)] = &[
     (
-        "check-joint-graph",
-        "inconclusive",
-        "record interval downgrade needs a mesh gap within 0.005 mm of the contact cap; covered by the checker unit test (check_joint_graph.rs)",
-    ),
-    (
         "check-strength",
         "inconclusive",
         "the unhashed materials source is a readback seam race; covered by strength unit tests (strength.rs)",

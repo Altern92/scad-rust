@@ -129,12 +129,13 @@ fn status_for_outcome(verdict: &Verdict, degraded: Status) -> Status {
 }
 
 fn merge_coaxial_verdict(relations: &mut Outcome, coaxial: &Outcome) {
-    if matches!(coaxial.verdict, Verdict::Fail) {
-        relations.verdict = Verdict::Fail;
-    } else if matches!(coaxial.verdict, Verdict::Usage(_))
-        || (matches!(coaxial.verdict, Verdict::Inconclusive(_))
-            && !matches!(relations.verdict, Verdict::Fail))
-    {
+    if matches!(relations.verdict, Verdict::Fail | Verdict::Usage(_)) {
+        return;
+    }
+    if matches!(
+        coaxial.verdict,
+        Verdict::Fail | Verdict::Usage(_) | Verdict::Inconclusive(_)
+    ) {
         relations.verdict = coaxial.verdict.clone();
     }
 }
@@ -161,6 +162,22 @@ mod verdict_readback_tests {
         relations.verdict = Verdict::Fail;
         merge_coaxial_verdict(&mut relations, &coaxial);
         assert_eq!(relations.verdict, Verdict::Fail);
+    }
+
+    #[test]
+    fn coaxial_inconclusive_does_not_mask_relations_usage_error() {
+        let usage = Outcome::new(Verdict::Usage("invalid relations.json".into()), Vec::new());
+        let coaxial = Outcome::new(
+            Verdict::Inconclusive("coaxial-data-missing".into()),
+            Vec::new(),
+        );
+        let mut relations = usage.clone();
+        merge_coaxial_verdict(&mut relations, &coaxial);
+        assert_eq!(relations.verdict, usage.verdict);
+        assert_eq!(
+            status_for_outcome(&relations.verdict, Status::Inconclusive),
+            Status::Fail
+        );
     }
 
     #[test]

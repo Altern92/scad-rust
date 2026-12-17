@@ -193,6 +193,43 @@ fn repair_exit_zero_for_an_accepted_proposal_and_three_for_a_fit_it_cannot_repai
 }
 
 #[test]
+fn joint_graph_record_downgrade_exits_five() {
+    let dir = fixture_dir("joint-graph-record-inconclusive");
+    let project = dir.join("project");
+    let geometry = dir.join("positioned");
+    fs::create_dir_all(project.join("parts")).unwrap();
+    fs::write(project.join("parts/a.scad"), "cube(1);\n").unwrap();
+    fs::write(project.join("parts/b.scad"), "cube(1);\n").unwrap();
+    fs::write(
+        project.join("joints.json"),
+        r#"{"contacts":[{"pair":["a","b"],"joint_type":"touching"}]}"#,
+    )
+    .unwrap();
+    // The 0.999 mm gap is within the check's 1 mm limit, but its 0.005 mm empirical
+    // interval crosses that limit and must reach the CLI verdict as INCONCLUSIVE.
+    box_stl(&geometry.join("a.stl"), [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+    box_stl(
+        &geometry.join("b.stl"),
+        [1.999, 0.0, 0.0],
+        [2.999, 1.0, 1.0],
+    );
+    expect(
+        &dir,
+        "joint-graph-inconclusive",
+        &[
+            "check-joint-graph",
+            "--project-dir",
+            s(&project),
+            "--geometry",
+            s(&geometry),
+        ],
+        "check-joint-graph",
+        "inconclusive",
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn discover_features_exit_zero_for_a_rendered_part() {
     if !openscad_available("discover-features PASS") {
         return;
