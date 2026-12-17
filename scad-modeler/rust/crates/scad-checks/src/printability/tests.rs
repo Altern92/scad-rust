@@ -485,6 +485,107 @@ fn cube(lo: [f64; 3], hi: [f64; 3], reverse: bool) -> Mesh {
     Mesh { vertices, faces }
 }
 
+fn subdivided_cube_with_reversed_component() -> Mesh {
+    let divisions = 6usize;
+    let mut mesh = Mesh::default();
+    let mut vertex_ids = std::collections::HashMap::<[usize; 3], u32>::new();
+    let mut vertex = |grid: [usize; 3], mesh: &mut Mesh| {
+        *vertex_ids.entry(grid).or_insert_with(|| {
+            let id = u32::try_from(mesh.vertices.len()).unwrap();
+            mesh.vertices
+                .push(grid.map(|coordinate| coordinate as f64 * 10.0 / divisions as f64));
+            id
+        })
+    };
+
+    for axis in 0..3 {
+        let u_axis = (axis + 1) % 3;
+        let v_axis = (axis + 2) % 3;
+        for side in [0, divisions] {
+            for u in 0..divisions {
+                for v in 0..divisions {
+                    let mut p00 = [0; 3];
+                    p00[axis] = side;
+                    p00[u_axis] = u;
+                    p00[v_axis] = v;
+                    let mut p10 = p00;
+                    p10[u_axis] += 1;
+                    let mut p11 = p10;
+                    p11[v_axis] += 1;
+                    let mut p01 = p00;
+                    p01[v_axis] += 1;
+                    for points in [[p00, p10, p11], [p00, p11, p01]] {
+                        let coords = points.map(|point| {
+                            point.map(|coordinate| coordinate as f64 * 10.0 / divisions as f64)
+                        });
+                        let ab = super::sub(coords[1], coords[0]);
+                        let ac = super::sub(coords[2], coords[0]);
+                        let cross = super::cross(ab, ac);
+                        let outward = if side == 0 { -1.0 } else { 1.0 };
+                        let mut face = points.map(|point| vertex(point, &mut mesh));
+                        if cross[axis] * outward < 0.0 {
+                            face.swap(1, 2);
+                        }
+                        mesh.faces.push(face);
+                    }
+                }
+            }
+        }
+    }
+
+    let reversed = cube([30.0, 0.0, 0.0], [40.0, 10.0, 10.0], true);
+    let offset = u32::try_from(mesh.vertices.len()).unwrap();
+    mesh.vertices.extend(reversed.vertices);
+    mesh.faces.extend(
+        reversed
+            .faces
+            .into_iter()
+            .map(|face| face.map(|id| id + offset)),
+    );
+    mesh
+}
+
+#[test]
+fn missed_wall_rays_on_a_closed_mesh_are_inconclusive() {
+    let path = std::env::temp_dir().join(format!(
+        "printability-closed-wall-ray-misses-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    let mesh = subdivided_cube_with_reversed_component();
+    assert!(mesh.topology().is_watertight);
+    std::fs::File::create(&path)
+        .and_then(|mut file| scad_mesh::write_stl(&mut file, &mesh))
+        .unwrap();
+
+    let result = super::run_with_options(
+        &path,
+        [0.0, 0.0, 1.0],
+        90.0,
+        0.4,
+        Some(0.1),
+        0,
+        0.05,
+        Default::default(),
+    );
+    let records = result.json.unwrap()["records"].as_array().unwrap().clone();
+    let wall = records
+        .iter()
+        .find(|record| record["id"] == "printability wall thickness")
+        .unwrap();
+    assert_eq!(wall["verdict"], "INCONCLUSIVE");
+    let misses = wall["resolve"]["ray_misses"].as_u64().unwrap();
+    let ray_count = wall["resolve"]["ray_count"].as_u64().unwrap();
+    assert!(misses > 0);
+    assert!(misses * 10 < ray_count, "misses={misses}, rays={ray_count}");
+    assert!(!wall["measured"]["value"].is_null());
+    assert!(matches!(
+        &result.verdict,
+        Verdict::Inconclusive(reason) if reason == "printability-wall-sampling"
+    ));
+    assert_eq!(super::EXIT_MAP.code_for(&result.verdict), 5);
+    std::fs::remove_file(path).unwrap();
+}
+
 fn extruded_square_frame() -> Mesh {
     let outline = [
         [-10.0, -10.0],
