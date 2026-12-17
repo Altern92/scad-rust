@@ -289,7 +289,7 @@ fn candidate(axis: [f64; 3], verdict: Verdict, support: f64) -> Candidate {
 fn a_degraded_or_inconclusive_best_candidate_cannot_exit_0() {
     assert_eq!(
         EXIT_MAP.code_for(&Verdict::Inconclusive("printability-untraceable".into())),
-        5
+        3
     );
     let stl = Path::new("unused.stl");
     for v in [

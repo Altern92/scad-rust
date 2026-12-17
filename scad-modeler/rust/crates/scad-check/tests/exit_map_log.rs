@@ -47,11 +47,6 @@ const UNREACHABLE: &[(&str, &str, &str)] = &[
         "unreadable source hash is covered by printability traceability unit tests (printability/tests.rs)",
     ),
     (
-        "orient-print",
-        "inconclusive",
-        "candidate untraceability is covered by orient ranking unit tests (printability/orient/tests.rs)",
-    ),
-    (
         "check-assembly-sequence",
         "inconclusive",
         "unknown sweeps and untraceable insertion are covered by assembly-sequence unit tests (assembly_sequence.rs)",

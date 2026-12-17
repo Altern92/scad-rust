@@ -835,8 +835,7 @@
         "pass": 0,
         "fail": 3,
         "degraded": 2,
-        "usage": 4,
-        "inconclusive": 5
+        "usage": 4
       }
     },
     "slicer-oracle": {
