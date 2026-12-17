@@ -84,7 +84,7 @@ const UNREACHABLE: &[(&str, &str, &str)] = &[
     (
         "check-printability",
         "inconclusive",
-        "unreadable source hash is covered by printability traceability unit tests (printability/tests.rs)",
+        "no Full CI fixture uses --wall-samples subsampling or produces ray misses; wall sampling is covered by printability unit tests (printability/tests.rs); unreadable source hash is also covered there",
     ),
     (
         "check-assembly-sequence",

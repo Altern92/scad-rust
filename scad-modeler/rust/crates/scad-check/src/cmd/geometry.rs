@@ -335,7 +335,11 @@ pub(crate) struct CheckPrintability {
     nozzle_d: Option<f64>,
     #[arg(long, value_parser = finite_arg)]
     min_wall: Option<f64>,
-    #[arg(long, default_value_t = 1500)]
+    #[arg(
+        long,
+        default_value_t = 0,
+        help = "Wall rays to sample (0 checks every face)"
+    )]
     wall_samples: usize,
     #[arg(long, value_parser = finite_arg)]
     baseplate_eps: Option<f64>,

@@ -108,6 +108,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     usage: 4,
     extra: &[
         ("printability-thick-section-resolution", 5),
+        ("printability-wall-sampling", 5),
         ("printability-untraceable", 5),
     ],
 };
@@ -166,7 +167,7 @@ fn faces(mesh: &Mesh) -> Vec<Face> {
 }
 
 fn samples(n: usize, cap: usize) -> Vec<usize> {
-    if n <= cap {
+    if cap == 0 || n <= cap {
         (0..n).collect()
     } else {
         scad_mesh::sampling::sample_face_indices_seed_zero(n, cap)
@@ -1281,6 +1282,7 @@ pub(crate) fn run_measured(
     let mut lines = Vec::new();
     let mut failures = Vec::new();
     let mut inconclusive = false;
+    let mut wall_sampling_inconclusive = false;
     let mut degraded = false;
     let mut records = Vec::new();
     let mut untraceable = Vec::new();
@@ -1433,15 +1435,16 @@ pub(crate) fn run_measured(
         ));
     }
     report_bed_contact(mesh, &fs, up, baseplate_eps, &mut lines);
-    if watertight {
+    if watertight && min_wall > 0.0 {
         let (min_t, n, below, misses, sampling_resolution_mm) =
             thickness(shared_query.as_deref(), &fs, min_wall, wall_samples);
+        let incomplete = n < fs.len() || misses > 0;
         if let Some(t) = min_t {
             let measured = measured_wall_thickness(t, min_wall);
-            // The ray-spacing resolution is empirical, not a proven bound (a flat 2 mm plate would get
-            // ~5 mm), so it is recorded but does not decide; the verdict stays the sampled one.
             let verdict = if below > 0 {
                 Judged::Fail
+            } else if incomplete {
+                Judged::Inconclusive
             } else {
                 Judged::Pass
             };
@@ -1451,7 +1454,10 @@ pub(crate) fn run_measured(
                 EvidenceClass::Sampled,
                 stl,
                 Some(measured),
-                vec![format!("{n} face samples requested, {misses} ray misses")],
+                vec![format!(
+                    "{n} of {} face samples measured, {misses} ray misses",
+                    fs.len()
+                )],
                 Some(profile),
             );
             wall_record.resolve = json!({
@@ -1462,7 +1468,14 @@ pub(crate) fn run_measured(
                 "ray_misses": misses,
             });
             append_record(&mut records, &mut untraceable, &wall_record);
+            if below == 0 && incomplete {
+                inconclusive = true;
+                wall_sampling_inconclusive = true;
+                lines.push(format!("INCONCLUSIVE: wall thickness used {n}/{} face samples and {misses} ray misses; the result is incomplete.", fs.len()));
+            }
         } else {
+            inconclusive = true;
+            wall_sampling_inconclusive = true;
             append_record(
                 &mut records,
                 &mut untraceable,
@@ -1472,7 +1485,10 @@ pub(crate) fn run_measured(
                     EvidenceClass::Sampled,
                     stl,
                     None,
-                    vec![format!("{n} face samples requested; no valid ray hits")],
+                    vec![format!(
+                        "{n}/{} face samples requested; no valid ray hits",
+                        fs.len()
+                    )],
                     Some(profile),
                 ),
             );
@@ -1482,14 +1498,11 @@ pub(crate) fn run_measured(
             if below > 0 {
                 failures.push(format!("THIN WALL: minimum measured thickness {t:.3} mm < required {min_wall:.2} mm ({below}/{n} sample(s) below threshold; profile {}) -- likely to fail or warp during printing. Hint: thicken the wall in the part's .scad to at least {min_wall:.2} mm, or lower the wall limit only if the printer can hold it.", profile.id));
             }
-            if misses as f64 > n as f64 * 0.1 {
-                lines.push(format!("DEGRADED: {misses}/{n} wall-thickness rays missed entirely -- results may be incomplete."));
-                degraded = true;
-            }
         } else {
-            lines.push(format!("DEGRADED: wall-thickness ray-cast produced no valid hits out of {n} sample(s) -- treat as not checked."));
-            degraded = true;
+            lines.push(format!("INCONCLUSIVE: wall-thickness ray-cast produced no valid hits out of {n} sample(s) -- treat as not checked."));
         }
+    } else if min_wall <= 0.0 {
+        lines.push("Wall thickness: check satisfied (minimum wall requirement is zero).".into());
     } else {
         lines.push("Wall thickness: SKIPPED (mesh not watertight).".into());
     }
@@ -1731,12 +1744,14 @@ pub(crate) fn run_measured(
         };
     }
     if inconclusive {
+        let reason = if wall_sampling_inconclusive {
+            "printability-wall-sampling"
+        } else {
+            "printability-thick-section-resolution"
+        };
         return Outcome {
             json: Some(json!({"records":records})),
-            ..Outcome::new(
-                Verdict::Inconclusive("printability-thick-section-resolution".into()),
-                lines,
-            )
+            ..Outcome::new(Verdict::Inconclusive(reason.into()), lines)
         };
     }
     if degraded {

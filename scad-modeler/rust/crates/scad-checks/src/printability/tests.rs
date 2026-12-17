@@ -6,6 +6,12 @@ use scad_mesh::Mesh;
 use std::path::Path;
 
 #[test]
+fn zero_wall_sample_cap_selects_every_face() {
+    assert_eq!(samples(4, 0), vec![0, 1, 2, 3]);
+    assert_eq!(samples(4, 2).len(), 2);
+}
+
+#[test]
 fn printability_records_include_pass_fail_and_missing_hash_inconclusive() {
     use scad_core::record::{EvidenceClass, Geometry, Judged, Record};
     use serde_json::Value;
@@ -390,11 +396,15 @@ fn inconsistent_winding_is_degraded_not_pass() {
     let removed = std::fs::remove_file(&path);
     assert!(removed.is_ok());
     assert!(
-        matches!(result.verdict, Verdict::Degraded(_)),
+        matches!(
+            &result.verdict,
+            Verdict::Inconclusive(reason) if reason == "printability-wall-sampling"
+        ),
         "{:?} {:?}",
         result.verdict,
         result.lines
     );
+    assert_eq!(super::EXIT_MAP.code_for(&result.verdict), 5);
 }
 
 fn cube(lo: [f64; 3], hi: [f64; 3], reverse: bool) -> Mesh {
@@ -869,6 +879,91 @@ fn wall_thickness_near_its_limit_records_resolution_and_is_inconclusive() {
 
     let pass = wall_record(&cube([0.0; 3], [100.0, 100.0, 100.0], false));
     assert_eq!(pass["verdict"], "PASS");
+    assert!(std::fs::remove_file(path).is_ok());
+}
+
+#[test]
+fn wall_subsampling_is_inconclusive_but_a_thin_sample_stays_fail() {
+    let path = std::env::temp_dir().join(format!(
+        "printability-wall-subsampling-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    let run = |height: f64| {
+        let extent = if height < 1.0 {
+            [height; 3]
+        } else {
+            [10.0, 10.0, height]
+        };
+        std::fs::File::create(&path)
+            .and_then(|mut file| scad_mesh::write_stl(&mut file, &cube([0.0; 3], extent, false)))
+            .unwrap();
+        super::run_with_options(
+            &path,
+            [0.0, 0.0, 1.0],
+            90.0,
+            0.4,
+            Some(0.8),
+            1,
+            0.05,
+            Default::default(),
+        )
+    };
+
+    let complete = run(5.0);
+    assert!(matches!(
+        &complete.verdict,
+        Verdict::Inconclusive(reason) if reason == "printability-wall-sampling"
+    ));
+    let record = complete.json.unwrap()["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == "printability wall thickness")
+        .unwrap()
+        .clone();
+    assert_eq!(record["verdict"], "INCONCLUSIVE");
+
+    let thin = run(0.5);
+    assert_eq!(thin.verdict, Verdict::Fail, "{:?}", thin.lines);
+    let record = thin.json.unwrap()["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == "printability wall thickness")
+        .unwrap()
+        .clone();
+    assert_eq!(record["verdict"], "FAIL");
+    assert!(std::fs::remove_file(path).is_ok());
+}
+
+#[test]
+fn zero_minimum_wall_skips_rays_and_satisfies_the_wall_check() {
+    let path = std::env::temp_dir().join(format!(
+        "printability-zero-wall-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    std::fs::File::create(&path)
+        .and_then(|mut file| {
+            scad_mesh::write_stl(&mut file, &cube([0.0; 3], [10.0, 10.0, 0.5], false))
+        })
+        .unwrap();
+    let result = super::run_with_options(
+        &path,
+        [0.0, 0.0, 1.0],
+        90.0,
+        0.4,
+        Some(0.0),
+        1,
+        0.05,
+        Default::default(),
+    );
+    assert!(!result.lines.iter().any(|line| line.contains("THIN WALL")));
+    assert!(
+        result
+            .lines
+            .iter()
+            .any(|line| line.contains("minimum wall requirement is zero"))
+    );
     assert!(std::fs::remove_file(path).is_ok());
 }
 
