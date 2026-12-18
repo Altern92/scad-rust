@@ -56,6 +56,60 @@ fn unwritable_result_json_path_is_a_usage_error() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--result-json"));
 }
 
+#[test]
+fn printability_wall_subsampling_reaches_inconclusive_exit() {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-wall-subsample-{}",
+        scad_core::unique_suffix()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let stl = dir.join("cube.stl");
+    let mesh = scad_mesh::Mesh {
+        vertices: vec![
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [0.0, 0.0, 10.0],
+            [10.0, 0.0, 10.0],
+            [10.0, 10.0, 10.0],
+            [0.0, 10.0, 10.0],
+        ],
+        faces: vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ],
+    };
+    let mut file = std::fs::File::create(&stl).unwrap();
+    scad_mesh::write_stl(&mut file, &mesh).unwrap();
+    let output = run(&[
+        "check-printability",
+        "--stl",
+        stl.to_str().unwrap(),
+        "--min-wall",
+        "0.1",
+        "--wall-samples",
+        "1",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(5),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 // G2: stl-extent (argv bypass) accepts --result-json; data.extents carries the numbers, stdout
 // stays byte-identical, and a partial failure keeps the files measured before it.
 #[test]

@@ -68,7 +68,7 @@ impl OrientPrint {
                 profile.nozzle_d_mm,
                 Some(profile.min_wall_mm),
                 // check-printability's default, so its verdict on the best axis matches.
-                1500,
+                0,
                 profile.baseplate_eps_mm,
                 options,
             ),
