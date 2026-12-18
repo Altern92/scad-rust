@@ -1,5 +1,4 @@
 checker	observed_codes	labels	unknown	evidence
-variants	0,3,4,5	0=PASS;3=FAIL;4=USAGE_RUNTIME_ERROR;5=INCONCLUSIVE	other codes unobserved	variants_cli.rs passing, provisional and rejected cases
 acceptance	0,4	0=PASS;4=USAGE_RUNTIME_ERROR	other codes unobserved	exit_codes.tsv fixtures
 bore_candidates	0	0=PASS	other codes unobserved	exit_codes.tsv fixtures
 check_assumptions	1	1=FAIL	other codes unobserved	exit_codes.tsv fixtures
@@ -43,3 +42,4 @@ validation_log	-	UNKNOWN	all behavior unknown	no captured fixture invocation
 emit_part	-	UNKNOWN	all behavior unknown	no captured fixture invocation
 validate_schema	-	UNKNOWN	all behavior unknown	no captured fixture invocation
 scad_stop_gate	-	UNKNOWN	all behavior unknown	no captured fixture invocation
+variants	0,3,4,5	0=PASS;3=FAIL;4=USAGE_RUNTIME_ERROR;5=INCONCLUSIVE	other codes unobserved	variants_cli.rs passing, provisional and rejected cases
