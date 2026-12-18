@@ -1,5 +1,5 @@
 checker	observed_codes	labels	unknown	evidence
-variants	3,4,5	3=FAIL;4=USAGE_RUNTIME_ERROR;5=INCONCLUSIVE	other codes unobserved	variants_cli.rs provisional and rejected cases
+variants	0,3,4,5	0=PASS;3=FAIL;4=USAGE_RUNTIME_ERROR;5=INCONCLUSIVE	other codes unobserved	variants_cli.rs passing, provisional and rejected cases
 acceptance	0,4	0=PASS;4=USAGE_RUNTIME_ERROR	other codes unobserved	exit_codes.tsv fixtures
 bore_candidates	0	0=PASS	other codes unobserved	exit_codes.tsv fixtures
 check_assumptions	1	1=FAIL	other codes unobserved	exit_codes.tsv fixtures

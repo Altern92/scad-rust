@@ -139,6 +139,8 @@ jobs:
         env:
           SCAD_CHECK_EXIT_LOG_VERIFY: ${{ github.workspace }}/exit-map.log
         run: cargo test --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check --test exit_map_log
+      - name: Restore clean release CLI after tests
+        run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check
       - name: Report R7 cold and warm validation timings
         if: github.event_name != 'push' || github.ref_type == 'tag'
         # pipefail: without it the step takes tee's exit code and a failing R7 check passes

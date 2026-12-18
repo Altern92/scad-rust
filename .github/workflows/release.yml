@@ -63,6 +63,17 @@ jobs:
           components: rustfmt, clippy
       - name: Build scad-check
         run: cargo build --release --locked -p scad-check --manifest-path scad-modeler/rust/Cargo.toml
+      - name: Assert release binary excludes test seam
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=scad-modeler/rust/target/release/scad-check
+          if [[ "${{ matrix.platform }}" == windows-* ]]; then bin="$bin.exe"; fi
+          matches=$(grep -a -c 'SCAD_CHECK_TEST_APPROVAL_PAUSE_MS' "$bin" || true)
+          if [[ "$matches" != 0 ]]; then
+            echo "release binary contains the test-only approval pause seam" >&2
+            exit 1
+          fi
       - name: Package and upload
         id: package
         shell: bash
