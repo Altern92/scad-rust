@@ -438,7 +438,7 @@ fn kill_group(pgid: u32) {
 /// Run `scad-check <subcommand> <argv> --result-json <tmp>` in its own process group.
 fn run_child(subcommand: &'static str, argv: Vec<OsString>, root: &Path) -> Value {
     let tmp = std::env::temp_dir().join(format!("scad-mcp-{}", scad_core::unique_suffix()));
-    let result = match std::fs::create_dir(&tmp) {
+    let result = match create_scratch_dir(&tmp) {
         Ok(()) => spawn(subcommand, argv, root, &tmp),
         Err(_) => tool_result(
             failure(
@@ -452,6 +452,18 @@ fn run_child(subcommand: &'static str, argv: Vec<OsString>, root: &Path) -> Valu
     };
     let _ = std::fs::remove_dir_all(&tmp);
     result
+}
+
+fn create_scratch_dir(path: &Path) -> std::io::Result<()> {
+    let builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
+    };
+    builder.create(path)
 }
 
 fn spawn(subcommand: &'static str, argv: Vec<OsString>, root: &Path, tmp: &Path) -> Value {
@@ -606,6 +618,20 @@ pub(crate) fn serve(root: Option<&Path>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn scratch_directory_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let path =
+            std::env::temp_dir().join(format!("scad-mcp-mode-{}", scad_core::unique_suffix()));
+        create_scratch_dir(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        std::fs::remove_dir(path).unwrap();
+    }
 
     const FORBIDDEN: [&str; 9] = [
         "check-limits",

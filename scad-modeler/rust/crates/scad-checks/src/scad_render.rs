@@ -12,9 +12,20 @@ pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
     pub(crate) fn new() -> io::Result<Self> {
+        Self::new_in(&env::temp_dir())
+    }
+
+    pub(crate) fn new_under_project_build(project: &Path) -> io::Result<Self> {
+        let parent = project.join("build");
+        crate::validate::guard_build_path(project, &parent)?;
+        fs::create_dir_all(&parent)?;
+        Self::new_in(&parent)
+    }
+
+    fn new_in(parent: &Path) -> io::Result<Self> {
         loop {
             let id = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
-            let path = env::temp_dir().join(format!("scad-render-{}-{id}", std::process::id()));
+            let path = parent.join(format!("scad-render-{}-{id}", std::process::id()));
             let builder = fs::DirBuilder::new();
             #[cfg(unix)]
             let builder = {
@@ -122,7 +133,7 @@ impl Scratch {
         })?;
         fs::write(&stderr, &output.stderr)?;
         let status = output.status;
-        if !status.success() || !destination.is_file() {
+        if output.truncated || !status.success() || !destination.is_file() {
             let text = fs::read_to_string(stderr).unwrap_or_default();
             let tail = text.trim();
             let start = tail
@@ -156,10 +167,25 @@ impl Scratch {
                     crate::process::RunError::TimedOut => RenderError::TimedOut,
                 })?;
         fs::write(&stderr, &output.stderr)?;
-        if !output.status.success() || !destination.is_file() {
+        if output.truncated || !output.status.success() || !destination.is_file() {
             let text = fs::read_to_string(stderr).unwrap_or_default();
             return Err(RenderError::Failed(text.trim().to_owned()));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+
+    #[test]
+    fn project_scratch_is_created_under_guarded_build_directory() {
+        let root = env::temp_dir().join(format!("scad-scratch-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&root).unwrap();
+        let scratch = Scratch::new_under_project_build(&root).unwrap();
+        assert!(scratch.0.starts_with(root.join("build")));
+        drop(scratch);
+        fs::remove_dir_all(root).unwrap();
     }
 }

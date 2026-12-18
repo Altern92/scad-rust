@@ -1268,6 +1268,8 @@ fn render(
             .then(|| crate::validate::render_cache_key(project, &assembly, flags, &defines))
             .flatten();
         let record = crate::validate::render_record(&stl);
+        crate::validate::guard_build_path(project, &stl)
+            .map_err(|error| format!("unsafe build output path: {error}"))?;
         if key
             .as_deref()
             .is_some_and(|key| crate::validate::render_record_matches(&record, key, &stl))
@@ -1294,6 +1296,12 @@ fn render(
             crate::process::RunError::Io(e) => format!("cannot run OpenSCAD: {e}"),
             crate::process::RunError::TimedOut => crate::process::timeout_message(),
         })?;
+        if status.truncated {
+            let _ = fs::remove_file(&stl);
+            return Err(
+                "OpenSCAD output exceeded the 64 MiB capture limit; render is incomplete".into(),
+            );
+        }
         if !status.status.success() {
             let _ = fs::remove_file(&stl);
             return Err(format!("instances failed to render: {}", stl.display()));
