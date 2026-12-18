@@ -340,6 +340,81 @@ fn check_fea_real_beam_when_gmsh_is_available() {
     let _ = std::fs::remove_dir_all(temp);
 }
 
+#[test]
+fn check_fea_run_loop_requires_model_form_allowance_for_a_converged_strength_case() {
+    let gmsh = std::env::var_os("GMSH").unwrap_or_else(|| "gmsh".into());
+    let version = Command::new(&gmsh).arg("--version").output().ok();
+    let available = version
+        .as_ref()
+        .is_some_and(|output| has_gmsh_version_banner(&output.stdout, &output.stderr));
+    assert!(
+        available || std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+        "SCAD_TEST_REQUIRE_TOOLS=1 but Gmsh version banner was not found"
+    );
+    if !available {
+        eprintln!("SKIP check-fea model-form run loop: Gmsh is missing");
+        return;
+    }
+
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/fea_real");
+    let dir = scratch("model-form-run-loop");
+    fs::copy(fixture.join("cantilever.stl"), dir.join("cantilever.stl")).unwrap();
+    let mut declaration: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.join("fea.json")).unwrap()).unwrap();
+    declaration["cases"][0]["h_mm"] = serde_json::json!([18, 8, 3]);
+    declaration["cases"][0]["singular_mm"] = serde_json::json!(0.0);
+    declaration["cases"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("model_form_factor");
+    fs::write(
+        dir.join("fea.json"),
+        serde_json::to_vec_pretty(&declaration).unwrap(),
+    )
+    .unwrap();
+
+    let missing = run_fea(&dir, Some(&gmsh));
+    let missing_stdout = String::from_utf8_lossy(&missing.stdout);
+    if missing_stdout.contains("NOT CONVERGED")
+        || missing_stdout.contains("mesh levels do not refine enough")
+        || missing_stdout.contains("Richardson mesh sequence is oscillatory")
+        || missing_stdout.contains("Richardson mesh sequence is divergent")
+    {
+        eprintln!("SKIP check-fea model-form run loop: this Gmsh mesh sequence did not converge");
+        let _ = fs::remove_dir_all(dir);
+        return;
+    }
+    assert_eq!(missing.status.code(), Some(5), "{missing_stdout}");
+    assert!(
+        missing_stdout.contains("declare model_form_factor"),
+        "{missing_stdout}"
+    );
+    assert!(
+        !missing_stdout.contains("OK   fea cantilever:"),
+        "{missing_stdout}"
+    );
+    assert!(
+        missing_stdout.contains("FEA: 1 case(s), 0 failure(s), 1 not checked"),
+        "{missing_stdout}"
+    );
+
+    declaration["cases"][0]["model_form_factor"] = serde_json::json!(1.5);
+    fs::write(
+        dir.join("fea.json"),
+        serde_json::to_vec_pretty(&declaration).unwrap(),
+    )
+    .unwrap();
+    let bounded = run_fea(&dir, Some(&gmsh));
+    let bounded_stdout = String::from_utf8_lossy(&bounded.stdout);
+    assert_eq!(bounded.status.code(), Some(0), "{bounded_stdout}");
+    assert!(
+        bounded_stdout.contains("OK   fea cantilever:"),
+        "{bounded_stdout}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
 /// The number after `key` up to the next space, from the first `OK`/`WARN`/`FAIL` result line.
 fn number_after(text: &str, key: &str) -> f64 {
     let start = text

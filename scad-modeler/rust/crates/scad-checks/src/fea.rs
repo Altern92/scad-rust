@@ -238,6 +238,7 @@ struct Judgement {
     verdict: Verdict,
     safety_factor: Option<f64>,
     gci_fine: Option<f64>,
+    max_displacement: Option<f64>,
 }
 
 impl Judgement {
@@ -246,6 +247,7 @@ impl Judgement {
             verdict,
             safety_factor: None,
             gci_fine: None,
+            max_displacement: None,
         }
     }
 }
@@ -895,6 +897,7 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
         verdict: judge_verdict(case, measurements, lines),
         safety_factor,
         gci_fine,
+        max_displacement: measurements.last().map(|level| level.displacement),
     }
 }
 
@@ -1151,6 +1154,7 @@ fn record_for(
     verdict: &Verdict,
     safety_factor: Option<f64>,
     gci_fine: Option<f64>,
+    max_displacement: Option<f64>,
     project: &Path,
     declaration: &Path,
 ) -> Record {
@@ -1186,6 +1190,18 @@ fn record_for(
                 sense: record::Sense::AtLeast,
             });
         }
+    }
+    if *verdict == Verdict::Fail
+        && let (Some(limit), Some(value)) = (case.max_disp, max_displacement)
+        && value > limit
+    {
+        record.measured = Some(record::Measured {
+            value,
+            unit: "mm".into(),
+            uncertainty: None,
+            limit,
+            sense: record::Sense::AtMost,
+        });
     }
     let geometry_path = case.stl.strip_prefix(project).unwrap_or(&case.stl);
     record.derived_from.geometry = vec![Geometry {
@@ -1275,7 +1291,7 @@ fn record_for_without_measurement(
     project: &Path,
     declaration: &Path,
 ) -> Record {
-    record_for(case, verdict, None, None, project, declaration)
+    record_for(case, verdict, None, None, None, project, declaration)
 }
 
 fn apply_record_readback(
@@ -1400,6 +1416,7 @@ pub(crate) fn run_positioned_with_model(
     let mut solver_missing = 0;
     let mut record_push_failed = false;
     let mut records = Vec::new();
+    let mut readback_downgraded_count = 0;
     for case in &cases {
         if stls.is_some_and(|paths| !paths.contains(&case.stl)) {
             lines.push(format!(
@@ -1428,11 +1445,33 @@ pub(crate) fn run_positioned_with_model(
                 case.name
             ));
         }
+        if case_verdict == Verdict::Pass && case.benchmark.is_none() {
+            let detail = match (evaluated.safety_factor, case.model_form_factor) {
+                (Some(_), None) => {
+                    Some("declare model_form_factor to bound model-form uncertainty".to_owned())
+                }
+                (Some(sf), Some(factor)) => {
+                    let gci = evaluated.gci_fine.unwrap_or(0.0);
+                    let lower = sf * (1.0 - gci) / factor;
+                    (lower < case.safety).then(|| format!(
+                        "lower bound {lower:.1} = SF {sf:.1} x (1-GCI) / factor {factor:.1} < target {}",
+                        case.safety
+                    ))
+                }
+                _ => Some("safety factor not finite (zero peak stress), no measurement".into()),
+            };
+            if let Some(detail) = detail {
+                let ok_line = format!("OK   fea {}:", case.name);
+                lines.retain(|line| !line.starts_with(&ok_line));
+                lines.push(format!("INCONCLUSIVE fea {}: {detail}", case.name));
+            }
+        }
         let record = record_for(
             case,
             &case_verdict,
             evaluated.safety_factor,
             evaluated.gci_fine,
+            evaluated.max_displacement,
             project,
             declaration,
         );
@@ -1442,6 +1481,9 @@ pub(crate) fn run_positioned_with_model(
             record_push_failed = true;
         } else if let Some(value) = records.last_mut() {
             add_verification_status(value);
+            if case_verdict == Verdict::Pass && value["verdict"] == "INCONCLUSIVE" {
+                readback_downgraded_count += 1;
+            }
         }
         match case_verdict {
             Verdict::Pass => {}
@@ -1463,11 +1505,8 @@ pub(crate) fn run_positioned_with_model(
     } else {
         Verdict::Pass
     };
-    let readback_downgraded = verdict == Verdict::Pass && record::downgraded(&records);
     let verdict = apply_record_readback(verdict, &records, record_push_failed, &mut lines);
-    if readback_downgraded {
-        unverified += 1;
-    }
+    unverified += readback_downgraded_count;
     lines.push(format!(
         "FEA: {} case(s), {failures} failure(s), {unverified} not checked",
         cases.len()
@@ -1889,6 +1928,7 @@ mod verdict_tests {
             &Verdict::Pass,
             Some(10.0),
             Some(0.1),
+            None,
             &root,
             &declaration,
         );
@@ -1902,6 +1942,7 @@ mod verdict_tests {
             &Verdict::Pass,
             Some(10.0),
             Some(0.1),
+            None,
             &root,
             &declaration,
         );
@@ -1922,7 +1963,15 @@ mod verdict_tests {
                 .any(|text| text.contains("model_form_factor = 1.5"))
         );
 
-        let no_gci = record_for(&c, &Verdict::Pass, Some(10.0), None, &root, &declaration);
+        let no_gci = record_for(
+            &c,
+            &Verdict::Pass,
+            Some(10.0),
+            None,
+            None,
+            &root,
+            &declaration,
+        );
         records.clear();
         record::push(&no_gci, &mut records).unwrap();
         let lower_bound =
@@ -1941,6 +1990,7 @@ mod verdict_tests {
             &Verdict::Pass,
             Some(2.5),
             Some(0.1),
+            None,
             &root,
             &declaration,
         );
@@ -1952,6 +2002,7 @@ mod verdict_tests {
             &Verdict::Fail,
             Some(1.5),
             Some(0.1),
+            None,
             &root,
             &declaration,
         );
@@ -1972,6 +2023,7 @@ mod verdict_tests {
             &Verdict::Pass,
             Some(10.0),
             Some(0.1),
+            None,
             &root,
             &declaration,
         );
@@ -1984,6 +2036,44 @@ mod verdict_tests {
                 .iter()
                 .any(|text| text.contains("not a strength claim"))
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn displacement_failure_records_displacement_with_at_most_limit() {
+        use std::{fs, time::SystemTime};
+
+        let root = std::env::temp_dir().join(format!(
+            "fea-displacement-record-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let geometry = root.join("part.stl");
+        let declaration = root.join("fea.json");
+        fs::write(&geometry, b"mesh").unwrap();
+        fs::write(&declaration, b"{}").unwrap();
+        let mut c = case("displacement", 100.0, Some(0.5));
+        c.stl = geometry;
+        let record = record_for(
+            &c,
+            &Verdict::Fail,
+            Some(10.0),
+            Some(0.1),
+            Some(0.75),
+            &root,
+            &declaration,
+        );
+        let mut values = Vec::new();
+        record::push(&record, &mut values).unwrap();
+        assert_eq!(values[0]["verdict"], "FAIL");
+        assert_eq!(values[0]["measured"]["value"], 0.75);
+        assert_eq!(values[0]["measured"]["limit"], 0.5);
+        assert_eq!(values[0]["measured"]["sense"], "at_most");
+        assert!(values[0]["measured"]["uncertainty"].is_null());
         let _ = fs::remove_dir_all(root);
     }
 
