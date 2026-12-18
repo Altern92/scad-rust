@@ -322,13 +322,14 @@ fn command_name(args: &[OsString]) -> &str {
 }
 
 fn main() {
+    use std::io::Write as _;
     // Keep crash as the only exit-1 path; normalize Rust panics at the CLI boundary.
     std::panic::set_hook(Box::new(|info| {
         let location = info
             .location()
             .map_or_else(|| "unknown".to_owned(), ToString::to_string);
         let message = info.payload_as_str().unwrap_or("panic").replace('\n', " ");
-        eprintln!("CRASH: {location}: {message}");
+        let _ = writeln!(std::io::stderr(), "CRASH: {location}: {message}");
         std::process::exit(1);
     }));
     trigger_test_panic();
