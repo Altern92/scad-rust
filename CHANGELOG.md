@@ -1,57 +1,6 @@
 # Changelog
 
-## Unreleased
-
-### Behaviour changes
-
-- **FEA needs a declared model-form allowance (breaking for FEA projects):** a non-benchmark `check-fea` case now
-  records its safety factor as the measurement, and passes only when it declares `model_form_factor` (>= 1) in
-  `fea.json` and `SF x (1 - GCI) / model_form_factor` still meets `safety`. Without the field the case is INCONCLUSIVE
-  (exit 5) with a hint; a bound below the target is INCONCLUSIVE; a FAIL stays exit 3; a factor below 1 is a usage
-  error. Record readback now reaches the exit code, so a downgraded record can no longer exit 0. Benchmark cases are
-  unchanged. A PASS record with an unquantified model-form kind and no measurement is always written as INCONCLUSIVE
-  (#339).
-- **Printability wall thickness:** `--wall-samples` now defaults to 0 (every face). A wall check that sampled only
-  some faces, or whose rays still miss after three re-casts per face, is INCONCLUSIVE (exit 5) instead of PASS; a
-  measured wall below the limit stays FAIL; `--min-wall 0` skips the rays (#335).
-- **G-code gate:** G-code with less than 0.1 mm of total extrusion is DEGRADED (exit 2) instead of PASS, and a
-  non-finite numeric word (`nan`, `inf`, also in `;Z:` comments and `G92 E`) is a usage error (#335).
-- **`variants` no longer says FAIL when nothing failed:** with no PASS and no REJECTED variant (only PROVISIONAL, e.g.
-  a render crash or timeout), the envelope verdict is INCONCLUSIVE and the exit code is 5 instead of FAIL/3; a render
-  or tool crash makes a variant PROVISIONAL, not REJECTED. Any REJECTED variant with no PASS stays FAIL/3 (#338).
-- **Test seam out of the release binary:** `SCAD_CHECK_TEST_APPROVAL_PAUSE_MS` is honoured only in builds with the
-  non-default `test-seams` feature; the release workflow fails if the string is present in the packaged binary (#338).
-- **Tests:** OpenSCAD-dependent tests fail instead of skipping when `SCAD_TEST_REQUIRE_TOOLS=1`; fixtures check exact
-  exit codes (#334).
-
-### Documentation (corrections to the 2.0.0 notes)
-
-- **FEA without a material source:** the record verdict is INCONCLUSIVE, but the command's envelope verdict is
-  DEGRADED; the exit code is 5 as stated.
-- **`SCAD_CHECK_TODAY`:** sets the date waiver expiry is compared against (see `scad-modeler/docs/waivers.md`). A
-  caller who controls the environment can keep an expired waiver WAIVED, so release gates should not set it.
-
-### Security
-
-- **Sandboxed validator:** the untrusted step runs with no HMAC key mounted and writes only to an operator-private
-  directory; a second step that runs no project code signs the state there and then publishes it. The project copy
-  refuses symlinks and hardlinks. `run.sh` now delivers only `result.json` and `.validation_state.json` (#336).
-- **`build/` guard:** `validate` refuses (exit 4) a symlinked `build/` or any symlink below it, a `BUILD_DIR` with a
-  `..` component, and a build path outside the project; a nonexistent project directory now exits 4 instead of 1
-  (#336).
-- **Bounded output:** OpenSCAD output is capped at 64 MiB and a truncated render counts as a failed render;
-  OpenSCAD runs in `model` have a timeout; the MCP scratch directory is mode 0700 (#336).
-- **Install checksum:** `install.sh --sha256 HEX` / `install.ps1 -Sha256 HEX` verifies the binary before it first runs;
-  an empty value or a missing hash tool fails closed (#336).
-
-### Build and release
-
-- **Pinned CI:** every third-party GitHub Action is pinned by commit SHA, and the Rust toolchain is pinned to 1.100.1
-  (MSRV job stays on 1.98), so a new stable release can no longer break `clippy -D warnings` mid-release.
-- **Build provenance:** release archives carry a GitHub build-provenance attestation; verify one with
-  `gh attestation verify <archive> -R Altern92/scad-rust`.
-
-## 2.0.0 — 2026-12-16
+## 2.0.0 — 2026-12-18
 
 ### Breaking changes
 
@@ -87,8 +36,9 @@
 - **Motion sweep sampled pairs:** a pair checked at sampled poses gets a geometric bound (the largest vertex
   displacement between consecutive poses); PASS needs the sampled clearance minus that bound to meet the required gap,
   otherwise INCONCLUSIVE, exit 5 (was PASS). A sampled collision stays FAIL (#321).
-- **FEA needs a material source:** a case whose yield is a bare `yield_mpa` has no hashed source and is INCONCLUSIVE,
-  exit 5 (was PASS or FAIL); name a material from `references/materials.json` instead (#322).
+- **FEA needs a material source:** a case whose yield is a bare `yield_mpa` has no hashed source; its record is
+  INCONCLUSIVE and the command's envelope verdict DEGRADED, exit 5 (was PASS or FAIL); name a material from
+  `references/materials.json` instead (#322).
 - **Unhashed sources in more checkers:** a PASS from compare, collisions, motion sweep, service access, stackup or
   volume formula whose requirement or material source has no sha256 is INCONCLUSIVE, exit 5; a FAIL stands (#325).
 - **`--result-json` verdicts:** model, materials, doctor, selftest, mcp, view, variants, repair and approval
@@ -106,11 +56,47 @@
   exit 5, in check-joint-graph (unbridged pairs only), strength, metal strength and wear; a NOT CHECKED coaxial joint
   makes check-relations and validate INCONCLUSIVE; compare without full uncertainty is INCONCLUSIVE (was PASS) (#330).
 - **INCONCLUSIVE exits 5:** check-service-access, check-fasteners, check-printability and check-assembly-sequence
-  exit 5 on every INCONCLUSIVE reason (some exited 3). `list --json` and `cli-surface.json` publish `inconclusive: 5` for every command
+  exit 5 on every INCONCLUSIVE reason (some exited 3). `list --exit-map` and `cli-surface.json` publish `inconclusive: 5` for every command
   whose exit map has a reason with code 5 (#331).
 - **Record units:** `scan-register` (ICP RMS) and `check-joint-graph` (signed contact distance) records now use
   `unit: "mm"`; the old free-text units broke the result-schema unit pattern. `result.schema.json` now describes the
   voxel-audit component fields the code emits (`sampling_pitch_mm`, `width_sampled_mm`, see #249).
+
+- **FEA needs a declared model-form allowance:** a non-benchmark `check-fea` case records its safety factor as the
+  measurement and passes only when it declares `model_form_factor` (>= 1) in `fea.json` and
+  `SF x (1 - GCI) / model_form_factor` still meets `safety`. Without the field, or with a bound below the target, the
+  record is INCONCLUSIVE and the envelope DEGRADED, exit 5 (was PASS); a FAIL stays exit 3; a factor below 1 is a usage
+  error. A zero peak stress is INCONCLUSIVE, and a `max_disp_mm` FAIL records the displacement in mm as `measured`.
+  Record readback reaches the exit code, so a downgraded record can no longer exit 0. Benchmark cases keep their
+  verdicts, but their records no longer carry `uncertainty_kind`. A GCI that cannot be computed counts as 0, so
+  `model_form_factor: 1` adds no allowance (#339).
+- **Wall thickness checks every face:** `check-printability --wall-samples` and `orient-print` now default to every
+  face (was 1500 samples). A wall check that sampled only some faces, or whose rays still miss after three re-casts
+  per face, is INCONCLUSIVE, exit 5 (was PASS); a measured wall below the limit stays FAIL; `--min-wall 0` skips the
+  rays (#335).
+- **G-code gate:** G-code with less than 0.1 mm of total extrusion is DEGRADED, exit 2 (was PASS), and a non-finite
+  numeric word (`nan`, `inf`, also in `;Z:` comments and `G92 E`) is a usage error (#335).
+- **`variants` without a decision:** with no PASS and no REJECTED variant (only PROVISIONAL), the envelope is
+  INCONCLUSIVE, exit 5 (was FAIL, 3). A variant whose CSG export fails is PROVISIONAL; a crash later, in the STL
+  render, still makes it REJECTED, so the result stays FAIL, never PASS. Any REJECTED variant with no PASS stays
+  FAIL, 3 (#338).
+- **`validate` refuses unsafe paths:** a symlinked `build/` or any symlink below it, a `BUILD_DIR` with a `..`
+  component, or a build path outside the project exits 4; a missing project directory exits 4 (was 1).
+  `check-fasteners` also refuses a symlinked build path (#336).
+
+### Security
+
+- **Sandboxed validator:** the untrusted step runs with no HMAC key mounted and writes only to an operator-private
+  directory; a second step that runs no project code signs the state there and then publishes it. The project copy
+  refuses symlinks and hardlinks. `run.sh` delivers only `result.json` and `.validation_state.json`. Rebuild the
+  validator image: an image from before this change exits 2 (#336).
+- **Bounded output:** OpenSCAD output is capped at 64 MiB and a truncated render counts as a failed render in
+  validate, fasteners, model, motion sweep and behavior; OpenSCAD runs in `model` have a timeout; the MCP scratch
+  directory is mode 0700; `check-fits` re-render scratch moved from the temp directory to `<project>/build/` (#336).
+- **Install checksum:** `install.sh --sha256 HEX` / `install.ps1 -Sha256 HEX` verifies the binary before it first
+  runs; an empty value or a missing hash tool fails closed. `install.sh` compares lowercase hex (#336).
+- **Test seam out of the release binary:** `SCAD_CHECK_TEST_APPROVAL_PAUSE_MS` is honoured only in builds with the
+  non-default `test-seams` feature; the release workflow fails if the string is in the packaged binary (#338).
 
 ### New checks and commands
 
@@ -147,7 +133,9 @@
 - **Variant approval and waivers:** `approval approve --variant` stores the parameters, sampler and coverage in
   `requirements.lock`, `approval verify` re-renders them; an INCONCLUSIVE variant is refused with exit 5 and nothing
   written. A project waiver file can mark non-PASS, non-FAIL rows WAIVED until its expiry date; a WAIVED row skips the
-  evidence minimum (#268, #295, #301).
+  evidence minimum (#268, #295, #301). `SCAD_CHECK_TODAY` sets the date the expiry is compared against
+  (`scad-modeler/docs/waivers.md`); a caller who controls the environment can keep an expired waiver WAIVED, so
+  release gates should not set it.
 - **Approval rechecks inputs:** `approval approve` holds the validate lock, re-hashes spec, declarations, sources and
   geometry before publishing `requirements.lock`, and refuses with exit 2 if any changed (#251).
 
@@ -209,6 +197,10 @@
   and median time (#265).
 - The repository has no Python files, enforced by a test (#276, #310); Full CI also runs the manifold-rust feature
   tests and builds on Windows again (#248, #284, #290); apt install retries (#277).
+- **Pinned CI:** every third-party GitHub Action is pinned by commit SHA and the Rust toolchain to 1.100.1 (the MSRV
+  job stays on 1.98), so a new stable release cannot break `clippy -D warnings` mid-release (#337).
+- **Build provenance:** release archives carry a GitHub build-provenance attestation; verify one with
+  `gh attestation verify <archive> -R Altern92/scad-rust` (#337).
 
 ### Tests and mutation campaign
 
@@ -223,6 +215,8 @@
 - **Acceptance criteria:** the v2.0 AC tree (`docs/VIZIJA-AC.md`, `docs/spec`) links each AC to tests; partial ACs
   were moved to full with failure-path tests (#240, #241, #245, #258, #259, #270, #271, #274, #279, #280, #281, #293,
   #305, #308, #311, #313). Reference values list their provenance (#269).
+- OpenSCAD-dependent tests fail instead of skipping when `SCAD_TEST_REQUIRE_TOOLS=1`; fixtures check exact exit
+  codes (#334).
 - Docs: roadmap and release criteria for v2.0 and the vision after it (#212, #213, #214, #219, #246, #253).
 
 ## 1.7.0 — 2026-12-09

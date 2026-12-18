@@ -9,11 +9,11 @@ $Arguments = @($args)
 for ($i = 0; $i -lt $Arguments.Count; $i++) {
     switch ($Arguments[$i]) {
         "-Bin" {
-            if (($i + 1) -ge $Arguments.Count) { [Console]::Error.WriteLine("Usage: install.ps1 -Bin PATH [-Target DIR] [-Replace]"); exit 2 }
+            if (($i + 1) -ge $Arguments.Count) { [Console]::Error.WriteLine("Usage: install.ps1 -Bin PATH [-Target DIR] [-Replace] [-Sha256 HEX]"); exit 2 }
             $Bin = $Arguments[++$i]
         }
         "-Target" {
-            if (($i + 1) -ge $Arguments.Count) { [Console]::Error.WriteLine("Usage: install.ps1 -Bin PATH [-Target DIR] [-Replace]"); exit 2 }
+            if (($i + 1) -ge $Arguments.Count) { [Console]::Error.WriteLine("Usage: install.ps1 -Bin PATH [-Target DIR] [-Replace] [-Sha256 HEX]"); exit 2 }
             $Target = $Arguments[++$i]
         }
         "-Replace" { $Replace = $true }
@@ -21,9 +21,9 @@ for ($i = 0; $i -lt $Arguments.Count; $i++) {
             if (($i + 1) -ge $Arguments.Count) { [Console]::Error.WriteLine("Usage: install.ps1 -Bin PATH [-Sha256 HEX]"); exit 2 }
             $Sha256 = $Arguments[++$i]
         }
-        "-h" { Write-Output "Usage: install.ps1 -Bin PATH [-Target DIR] [-Replace]"; exit 0 }
-        "-Help" { Write-Output "Usage: install.ps1 -Bin PATH [-Target DIR] [-Replace]"; exit 0 }
-        default { [Console]::Error.WriteLine("Unknown argument: $($Arguments[$i])"); [Console]::Error.WriteLine("Usage: install.ps1 -Bin PATH [-Target DIR] [-Replace]"); exit 2 }
+        "-h" { Write-Output "Usage: install.ps1 -Bin PATH [-Target DIR] [-Replace] [-Sha256 HEX]"; exit 0 }
+        "-Help" { Write-Output "Usage: install.ps1 -Bin PATH [-Target DIR] [-Replace] [-Sha256 HEX]"; exit 0 }
+        default { [Console]::Error.WriteLine("Unknown argument: $($Arguments[$i])"); [Console]::Error.WriteLine("Usage: install.ps1 -Bin PATH [-Target DIR] [-Replace] [-Sha256 HEX]"); exit 2 }
     }
 }
 $Skills = @("openscad-cad", "scad-modeler", "openscad-organic")
@@ -50,7 +50,7 @@ function Copy-SkillTree([string]$Source, [string]$Destination, [bool]$Top = $fal
 
 try {
     if ([string]::IsNullOrWhiteSpace($Bin)) {
-        [Console]::Error.WriteLine("Usage: install.ps1 -Bin PATH [-Target DIR] [-Replace]")
+        [Console]::Error.WriteLine("Usage: install.ps1 -Bin PATH [-Target DIR] [-Replace] [-Sha256 HEX]")
         exit 2
     }
     if (-not (Test-Path -LiteralPath $Bin -PathType Leaf)) {

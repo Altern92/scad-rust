@@ -48,8 +48,9 @@ sampling pitch.
 
 * Wall thickness uses face samples and ray casts, not a uniform spatial pitch: `scad-checks/src/printability.rs:155-205`
   and `1390-1439`. At a ray hit, the reported thickness is for the mesh. There is no surface-location or thickness
-  enclosure from `wall_samples`; a thin region between sample faces can be missed. There is no universal minimum
-  detectable wall feature in mm from a count alone.
+  enclosure. Since 2.0.0 `--wall-samples` defaults to 0 (every face) and a run that sampled only some faces, or whose
+  rays still miss after re-casts, is INCONCLUSIVE; with an explicit sample count a thin region between sample faces
+  can be missed. There is no universal minimum detectable wall feature in mm from a count alone.
 * Maximum thick section tests voxel centres and measures twice the nearest mesh-surface distance at each interior
   centre: `scad-checks/src/printability.rs:600-652`. Distance-to-surface is 1-Lipschitz, so moving to the nearest
   centre (at most `sqrt(3)*pitch/2`) changes the inscribed-ball diameter by at most `sqrt(3)*pitch`. The sampled
