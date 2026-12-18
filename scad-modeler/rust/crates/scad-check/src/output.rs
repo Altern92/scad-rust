@@ -142,8 +142,11 @@ fn lines_to_text(lines: Vec<String>) -> String {
 }
 
 pub(crate) fn emit(output: CliOutput) -> i32 {
-    print!("{}", output.stdout);
-    eprint!("{}", output.stderr);
+    use std::io::Write;
+    // A reader that closed the pipe early (`| head`) must not turn the verdict into a crash.
+    let _ = std::io::stdout().write_all(output.stdout.as_bytes());
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().write_all(output.stderr.as_bytes());
     output.exit_code
 }
 
