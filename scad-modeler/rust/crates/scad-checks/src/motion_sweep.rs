@@ -491,7 +491,7 @@ fn bosl2_bevel_ref(call: &str) -> Result<Mesh, String> {
             crate::process::RunError::Io(e) => e.to_string(),
             crate::process::RunError::TimedOut => "OpenSCAD timed out".into(),
         })?;
-        if !run.status.success() || !out.is_file() {
+        if run.truncated || !run.status.success() || !out.is_file() {
             let stderr = String::from_utf8_lossy(&run.stderr);
             return Err(stderr
                 .lines()
@@ -1237,6 +1237,9 @@ fn bosl_echo(expression: &str) -> Result<f64, String> {
             crate::process::RunError::Io(error) => error.to_string(),
             crate::process::RunError::TimedOut => "OpenSCAD timed out".into(),
         })?;
+        if run.truncated {
+            return Err("OpenSCAD output exceeded the 64 MiB capture limit".into());
+        }
         let _ = run.status;
         let text = fs::read_to_string(&out)
             .map_err(|e| format!("no gear_dist echo (BOSL2 missing?): {e}"))?;

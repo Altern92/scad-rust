@@ -645,7 +645,7 @@ impl Renderer {
                 crate::process::RunError::Io(e) => e.to_string(),
                 crate::process::RunError::TimedOut => crate::process::timeout_message(),
             })?;
-            if !run.status.success() || !tmp.is_file() {
+            if run.truncated || !run.status.success() || !tmp.is_file() {
                 return Err(format!(
                     "{}\n{}",
                     file.display(),

@@ -4,6 +4,7 @@ $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Bin = $null
 $Target = Join-Path $HOME ".claude\skills"
 $Replace = $false
+$Sha256 = $null
 $Arguments = @($args)
 for ($i = 0; $i -lt $Arguments.Count; $i++) {
     switch ($Arguments[$i]) {
@@ -16,6 +17,10 @@ for ($i = 0; $i -lt $Arguments.Count; $i++) {
             $Target = $Arguments[++$i]
         }
         "-Replace" { $Replace = $true }
+        "-Sha256" {
+            if (($i + 1) -ge $Arguments.Count) { [Console]::Error.WriteLine("Usage: install.ps1 -Bin PATH [-Sha256 HEX]"); exit 2 }
+            $Sha256 = $Arguments[++$i]
+        }
         "-h" { Write-Output "Usage: install.ps1 -Bin PATH [-Target DIR] [-Replace]"; exit 0 }
         "-Help" { Write-Output "Usage: install.ps1 -Bin PATH [-Target DIR] [-Replace]"; exit 0 }
         default { [Console]::Error.WriteLine("Unknown argument: $($Arguments[$i])"); [Console]::Error.WriteLine("Usage: install.ps1 -Bin PATH [-Target DIR] [-Replace]"); exit 2 }
@@ -50,6 +55,10 @@ try {
     }
     if (-not (Test-Path -LiteralPath $Bin -PathType Leaf)) {
         throw "binary does not exist: $Bin"
+    }
+    if ($null -ne $Sha256) {
+        $actual = (Get-FileHash -LiteralPath $Bin -Algorithm SHA256).Hash
+        if ($actual -cne $Sha256.ToUpperInvariant()) { throw "binary SHA-256 mismatch" }
     }
     try {
         $Version = (& $Bin --version 2>$null | Out-String).Trim()

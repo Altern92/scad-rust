@@ -251,7 +251,7 @@ fn rerender_gain(
     if owners.is_empty() {
         owners.extend([pn.to_owned(), hn.to_owned()]);
     }
-    let scratch = crate::scad_render::Scratch::new().ok()?;
+    let scratch = crate::scad_render::Scratch::new_under_project_build(ctx.project).ok()?;
     let mut geometries = Vec::new();
     // Both clearances come from fresh renders made the same way: the existing STL may differ
     // from a re-render at the same value ($fn, renderer), which would pollute the gain.
