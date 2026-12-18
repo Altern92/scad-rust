@@ -1427,6 +1427,7 @@ pub(crate) fn run_positioned_with_model(
             unverified += 1;
             continue;
         }
+        let case_lines_start = lines.len();
         let evaluated = evaluate(case, &mut lines);
         if let Verdict::Usage(message) = &evaluated.verdict {
             return usage(format!("case {}: {message}", case.name));
@@ -1436,15 +1437,6 @@ pub(crate) fn run_positioned_with_model(
         } else {
             Verdict::Inconclusive("material-source-missing".into())
         };
-        if case_verdict == Verdict::Pass
-            && case.benchmark.is_none()
-            && case.model_form_factor.is_none()
-        {
-            lines.push(format!(
-                "INCONCLUSIVE fea {}: declare model_form_factor to bound model-form uncertainty",
-                case.name
-            ));
-        }
         if case_verdict == Verdict::Pass && case.benchmark.is_none() {
             let detail = match (evaluated.safety_factor, case.model_form_factor) {
                 (Some(_), None) => {
@@ -1454,15 +1446,20 @@ pub(crate) fn run_positioned_with_model(
                     let gci = evaluated.gci_fine.unwrap_or(0.0);
                     let lower = sf * (1.0 - gci) / factor;
                     (lower < case.safety).then(|| format!(
-                        "lower bound {lower:.1} = SF {sf:.1} x (1-GCI) / factor {factor:.1} < target {}",
+                        "lower bound {lower:.1} = SF {sf:.1} x (1-GCI {gci:.4}) / factor {factor:.1} < target {}",
                         case.safety
                     ))
                 }
                 _ => Some("safety factor not finite (zero peak stress), no measurement".into()),
             };
             if let Some(detail) = detail {
+                // Only this case's own OK line: another case's name may share the prefix.
                 let ok_line = format!("OK   fea {}:", case.name);
-                lines.retain(|line| !line.starts_with(&ok_line));
+                let mut index = 0;
+                lines.retain(|line| {
+                    index += 1;
+                    index <= case_lines_start || !line.starts_with(&ok_line)
+                });
                 lines.push(format!("INCONCLUSIVE fea {}: {detail}", case.name));
             }
         }
