@@ -362,8 +362,7 @@ fn check_fea_run_loop_requires_model_form_allowance_for_a_converged_strength_cas
     fs::copy(fixture.join("cantilever.stl"), dir.join("cantilever.stl")).unwrap();
     let mut declaration: serde_json::Value =
         serde_json::from_slice(&fs::read(fixture.join("fea.json")).unwrap()).unwrap();
-    declaration["cases"][0]["h_mm"] = serde_json::json!([18, 8, 3]);
-    declaration["cases"][0]["singular_mm"] = serde_json::json!(0.0);
+    declaration["cases"][0]["h_mm"] = serde_json::json!([8, 4, 2]);
     declaration["cases"][0]
         .as_object_mut()
         .unwrap()
@@ -381,6 +380,11 @@ fn check_fea_run_loop_requires_model_form_allowance_for_a_converged_strength_cas
         || missing_stdout.contains("Richardson mesh sequence is oscillatory")
         || missing_stdout.contains("Richardson mesh sequence is divergent")
     {
+        // [8, 4, 2] converges with the default singular zone; a non-converging run proves nothing here.
+        assert!(
+            std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+            "SCAD_TEST_REQUIRE_TOOLS=1 but the mesh sequence did not converge: {missing_stdout}"
+        );
         eprintln!("SKIP check-fea model-form run loop: this Gmsh mesh sequence did not converge");
         let _ = fs::remove_dir_all(dir);
         return;
