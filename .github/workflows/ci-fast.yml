@@ -107,7 +107,7 @@ jobs:
       - run: cargo nextest run --workspace --release --locked --profile ci --manifest-path scad-modeler/rust/Cargo.toml
       # nextest skips doc tests (incl. the compile_fail guard in scad-core/src/frame.rs)
       - run: cargo test --doc --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml
-      # --workspace reuses the binaries nextest just built; -p scad-check alone re-resolved features and rebuilt (71 s)
+      # Rebuild after tests so target/release/scad-check is a clean release binary without dev-only test-seams.
       - run: cargo build --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

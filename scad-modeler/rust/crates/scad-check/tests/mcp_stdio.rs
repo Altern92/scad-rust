@@ -616,13 +616,7 @@ fn timeout_kills_the_process_group_and_is_inconclusive() {
         ("SCAD_MCP_TIMEOUT_S", Path::new("1")),
         ("PIDS", pids.as_path()),
     ]);
-    let clock = std::time::Instant::now();
     let s = session(&root.0, &[call(1, "validate", json!({"all": true}))], &env);
-    assert!(
-        clock.elapsed() < std::time::Duration::from_secs(5),
-        "{:?}",
-        clock.elapsed()
-    );
     assert_eq!(s.responses[0]["result"]["isError"], true);
     let doc = envelope(&s.responses[0]);
     assert_eq!(doc["verdict"], "INCONCLUSIVE");

@@ -40,6 +40,7 @@ parry3d-f64 = "=0.31.1"
 default = []
 occt = ["dep:opencascade", "dep:opencascade-sys"]
 manifold-rust = ["scad-mesh/manifold-rust"]
+test-seams = []
 
 [lib]
 path = "src/lib.rs"

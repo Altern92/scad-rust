@@ -11,13 +11,30 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
+        Self::create(false)
+    }
+
+    fn with_declaration_markers() -> Self {
+        Self::create(true)
+    }
+
+    fn create(declaration_markers: bool) -> Self {
         let path = env::temp_dir().join(format!(
             "scad-variants-cli-{}-{}",
             std::process::id(),
             scad_core::unique_suffix()
         ));
         fs::create_dir_all(path.join("parts")).unwrap();
-        fs::write(path.join("parts/part.scad"), "cube([x, 2, 2]);\n").unwrap();
+        let markers = if declaration_markers {
+            "// NO_BBOX: minimal CLI fixture\n// NO_THROUGH_HOLES_CHECK: minimal CLI fixture\n// NO_RETENTION: minimal CLI fixture\n"
+        } else {
+            ""
+        };
+        fs::write(
+            path.join("parts/part.scad"),
+            format!("{markers}cube([x, 2, 2]);\n"),
+        )
+        .unwrap();
         fs::write(
             path.join("ranges.json"),
             json!({
@@ -117,6 +134,31 @@ fn cli_seed_repeats_variant_list_and_verdicts_and_changes_with_seed() {
     assert_eq!(a["sampler"], "lhs");
     assert_eq!(a["seed"], 1234);
     assert_eq!(a["budget"], 4);
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_pass_variant_is_exit_zero() {
+    let openscad = std::env::var_os("OPENSCAD").is_some()
+        || std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| dir.join("openscad").is_file())
+        });
+    if !openscad {
+        assert_ne!(std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(), Ok("1"));
+        return;
+    }
+    let fixture = Fixture::with_declaration_markers();
+    let report_path = fixture.0.join("pass.json");
+    let output = fixture.sample(1234, 1, &report_path);
+    let report: Value = serde_json::from_slice(&fs::read(report_path).unwrap()).unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(report["summary"]["pass"], 1, "{report:#}");
+    assert_eq!(report["variants"][0]["bucket"], "PASS", "{report:#}");
 }
 
 #[test]
@@ -317,6 +359,13 @@ fn grid_with_no_passing_variant_exits_three() {
             .iter()
             .all(|variant| variant["bucket"] != "PASS")
     );
+    assert!(
+        report["variants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["bucket"] == "REJECTED")
+    );
 }
 
 #[cfg(unix)]
@@ -324,8 +373,8 @@ fn grid_with_no_passing_variant_exits_three() {
 fn cli_lists_solver_crash_as_provisional_with_reason_not_pass() {
     use std::os::unix::fs::PermissionsExt;
 
-    let fixture = Fixture::new();
-    let fake_openscad = fixture.0.join("fake-openscad");
+    let fixture = Fixture::with_declaration_markers();
+    let fake_openscad = fixture.0.join("fake-openscad-crash");
     fs::write(
         &fake_openscad,
         "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version 2021.01'; exit 0; fi\necho 'injected solver crash' >&2\nexit 17\n",
@@ -333,6 +382,7 @@ fn cli_lists_solver_crash_as_provisional_with_reason_not_pass() {
     .unwrap();
     fs::set_permissions(&fake_openscad, fs::Permissions::from_mode(0o755)).unwrap();
     let report_path = fixture.0.join("crash.json");
+    let result_path = fixture.0.join("result.json");
     let output = fixture
         .command()
         .env("OPENSCAD", &fake_openscad)
@@ -350,18 +400,173 @@ fn cli_lists_solver_crash_as_provisional_with_reason_not_pass() {
             "1",
             "--out",
             report_path.to_str().unwrap(),
+            "--result-json",
+            result_path.to_str().unwrap(),
         ])
         .output()
         .unwrap();
-    assert_ne!(output.status.code(), Some(0));
+    let result: Value = serde_json::from_slice(&fs::read(result_path).unwrap()).unwrap();
     let report: Value = serde_json::from_slice(&fs::read(report_path).unwrap()).unwrap();
+    assert_eq!(output.status.code(), Some(5), "{result:#}\n{report:#}");
+    assert_eq!(result["verdict"], "INCONCLUSIVE");
+    assert_eq!(report["summary"]["rejected"], 0);
     let variant = &report["variants"][0];
-    assert_eq!(report["summary"]["pass"], 0);
-    assert!(variant["bucket"] == "PROVISIONAL" || variant["bucket"] == "REJECTED");
+    assert_eq!(variant["bucket"], "PROVISIONAL");
     assert!(
         variant["reason"]
             .as_str()
             .is_some_and(|reason| reason.contains("injected solver crash"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_lists_render_timeout_as_provisional_with_reason_not_pass() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::with_declaration_markers();
+    let fake_openscad = fixture.0.join("fake-openscad");
+    fs::write(
+        &fake_openscad,
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo 'OpenSCAD version 2021.01'; exit 0; fi
+out=
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-o" ]; then shift; out=$1; fi
+  shift
+done
+case "$out" in
+  *.csg) sleep 10 ;;
+  *) cat > "$out" <<'STL'
+solid cube
+ facet normal 0 0 -1
+  outer loop
+   vertex 0 0 0
+   vertex 1 1 0
+   vertex 1 0 0
+  endloop
+ endfacet
+ facet normal 0 0 -1
+  outer loop
+   vertex 0 0 0
+   vertex 0 1 0
+   vertex 1 1 0
+  endloop
+ endfacet
+ facet normal 0 0 1
+  outer loop
+   vertex 0 0 1
+   vertex 1 0 1
+   vertex 1 1 1
+  endloop
+ endfacet
+ facet normal 0 0 1
+  outer loop
+   vertex 0 0 1
+   vertex 1 1 1
+   vertex 0 1 1
+  endloop
+ endfacet
+ facet normal 0 -1 0
+  outer loop
+   vertex 0 0 0
+   vertex 1 0 0
+   vertex 1 0 1
+  endloop
+ endfacet
+ facet normal 0 -1 0
+  outer loop
+   vertex 0 0 0
+   vertex 1 0 1
+   vertex 0 0 1
+  endloop
+ endfacet
+ facet normal 0 1 0
+  outer loop
+   vertex 0 1 0
+   vertex 1 1 1
+   vertex 1 1 0
+  endloop
+ endfacet
+ facet normal 0 1 0
+  outer loop
+   vertex 0 1 0
+   vertex 0 1 1
+   vertex 1 1 1
+  endloop
+ endfacet
+ facet normal -1 0 0
+  outer loop
+   vertex 0 0 0
+   vertex 0 0 1
+   vertex 0 1 1
+  endloop
+ endfacet
+ facet normal -1 0 0
+  outer loop
+   vertex 0 0 0
+   vertex 0 1 1
+   vertex 0 1 0
+  endloop
+ endfacet
+ facet normal 1 0 0
+  outer loop
+   vertex 1 0 0
+   vertex 1 1 1
+   vertex 1 0 1
+  endloop
+ endfacet
+ facet normal 1 0 0
+  outer loop
+   vertex 1 0 0
+   vertex 1 1 0
+   vertex 1 1 1
+  endloop
+ endfacet
+endsolid cube
+STL
+    ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_openscad, fs::Permissions::from_mode(0o755)).unwrap();
+    let report_path = fixture.0.join("crash.json");
+    let result_path = fixture.0.join("result.json");
+    let output = fixture
+        .command()
+        .env("OPENSCAD", &fake_openscad)
+        .env("SCAD_RENDER_TIMEOUT_S", "1")
+        .args([
+            "variants",
+            "--project",
+            fixture.0.to_str().unwrap(),
+            "--sample",
+            "lhs",
+            "--ranges",
+            fixture.0.join("ranges.json").to_str().unwrap(),
+            "--seed",
+            "5",
+            "--budget",
+            "1",
+            "--out",
+            report_path.to_str().unwrap(),
+            "--result-json",
+            result_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let result: Value = serde_json::from_slice(&fs::read(result_path).unwrap()).unwrap();
+    let report: Value = serde_json::from_slice(&fs::read(report_path).unwrap()).unwrap();
+    assert_eq!(output.status.code(), Some(5), "{result:#}\n{report:#}");
+    assert_eq!(result["verdict"], "INCONCLUSIVE");
+    let variant = &report["variants"][0];
+    assert_eq!(report["summary"]["pass"], 0);
+    assert_eq!(variant["bucket"], "PROVISIONAL");
+    assert!(
+        variant["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("timed out"))
     );
     assert_ne!(variant["bucket"], "PASS");
 }
@@ -464,7 +669,7 @@ fn variant_approval_refusal_preserves_existing_approval_bytes() {
         ])
         .output()
         .unwrap();
-    assert_ne!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(5));
     assert_eq!(
         fs::read(fixture.0.join("requirements.lock")).unwrap(),
         lock_before
@@ -491,7 +696,7 @@ fn cli_requirement_coverage_and_evidence_gate_prevent_false_pass() {
         );
         return;
     }
-    let fixture = Fixture::new();
+    let fixture = Fixture::with_declaration_markers();
     fs::write(fixture.0.join("scad_tests.json"), json!({
         "schema": 1,
         "requirements": [{"id":"REQ-DIM","require":"part is rendered","select":{"check":"render"},"min_evidence":"PROVEN"}]
@@ -533,5 +738,7 @@ fn cli_requirement_coverage_and_evidence_gate_prevent_false_pass() {
         );
         assert_ne!(variant["bucket"], "PASS");
     }
-    assert_ne!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(5));
+    assert_eq!(report["summary"]["provisional"], 2);
+    assert_eq!(report["summary"]["rejected"], 0);
 }

@@ -233,7 +233,7 @@ fn validate_keeps_wear_fail_when_a_sibling_item_is_malformed() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_ne!(output.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stdout}\n{stderr}");
     assert!(stdout.contains("FAIL wear bad-pv"), "{stdout}");
     assert!(stdout.contains("CHECK_RESULT wear=FAIL"), "{stdout}");
     assert!(

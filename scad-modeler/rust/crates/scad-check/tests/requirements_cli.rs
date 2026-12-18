@@ -10,6 +10,21 @@ use std::{
     process::{Command, Output},
 };
 
+#[test]
+fn approval_pause_environment_read_is_behind_the_test_feature() {
+    let source = include_str!("../../scad-checks/src/requirements.rs");
+    let read = source
+        .find("std::env::var(\"SCAD_CHECK_TEST_APPROVAL_PAUSE_MS\")")
+        .expect("approval pause seam exists");
+    let gate = source[..read]
+        .rfind("#[cfg(feature = \"test-seams\")]")
+        .expect("approval pause seam is feature gated");
+    assert!(
+        read - gate < 100,
+        "feature gate must directly guard the env read"
+    );
+}
+
 struct Project {
     root: PathBuf,
     dir: PathBuf,
@@ -941,7 +956,8 @@ fn approval_rechecks_declarations_before_publishing_and_status_reports_stale() {
     let start = std::time::Instant::now();
     while !tmp.exists() {
         assert!(
-            start.elapsed().as_secs() < 30,
+            // This is a hang deadline around a child process on loaded macOS runners.
+            start.elapsed().as_secs() < 120,
             "approve never wrote {}",
             tmp.display()
         );
@@ -1011,7 +1027,8 @@ fn approval_refuses_when_the_spec_changes_before_publishing() {
     let start = std::time::Instant::now();
     while !tmp.exists() {
         assert!(
-            start.elapsed().as_secs() < 30,
+            // This is a hang deadline around a child process on loaded macOS runners.
+            start.elapsed().as_secs() < 120,
             "approve never wrote {}",
             tmp.display()
         );

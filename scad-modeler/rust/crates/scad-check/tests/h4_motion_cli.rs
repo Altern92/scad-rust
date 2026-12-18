@@ -83,5 +83,5 @@ fn unavailable_gear_dist_keeps_motion_sweep_degraded() {
     let _ = fs::remove_dir_all(&dir);
     assert!(text.contains("NOT CHECKED: centre distance"), "{text}");
     assert!(text.contains("DEGRADED"), "{text}");
-    assert_ne!(output.status.code(), Some(0), "{text}");
+    assert_eq!(output.status.code(), Some(2), "{text}");
 }

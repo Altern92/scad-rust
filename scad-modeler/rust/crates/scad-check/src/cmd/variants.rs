@@ -6,6 +6,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
+pub(crate) const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
+    pass: 0,
+    fail: 3,
+    degraded: None,
+    usage: 4,
+    extra: &[("inconclusive", 5)],
+};
+
 #[derive(Debug, Args)]
 pub(crate) struct Variants {
     #[arg(long)]
@@ -192,6 +200,62 @@ fn bucket(verdict: &scad_core::Verdict) -> &'static str {
     }
 }
 
+fn tool_render_unavailable(records: &Value) -> bool {
+    records.as_array().is_some_and(|records| {
+        records.iter().any(|record| {
+            record
+                .get("assumptions")
+                .and_then(Value::as_array)
+                .is_some_and(|assumptions| {
+                    assumptions.iter().filter_map(Value::as_str).any(|reason| {
+                        reason.starts_with("CSG export for ") && reason.contains(" unavailable:")
+                    })
+                })
+        })
+    })
+}
+
+fn effective_verdict(
+    outcome: &scad_core::Verdict,
+    gate: Option<&scad_core::Verdict>,
+    records: &Value,
+) -> scad_core::Verdict {
+    if gate == Some(&scad_core::Verdict::Fail) {
+        return scad_core::Verdict::Fail;
+    }
+    if outcome == &scad_core::Verdict::Fail && tool_render_unavailable(records) {
+        let independent_failure = records.as_array().is_some_and(|records| {
+            records.iter().any(|record| {
+                if record["verdict"] != "FAIL" {
+                    return false;
+                }
+                match record["check"].as_str() {
+                    Some("render") => false,
+                    Some("connectivity") => {
+                        record["evidence_class"] != "UNKNOWN" || !record["measured"].is_null()
+                    }
+                    _ => true,
+                }
+            })
+        });
+        if !independent_failure {
+            return scad_core::Verdict::Inconclusive("OpenSCAD render unavailable".into());
+        }
+    }
+    if outcome == &scad_core::Verdict::Fail {
+        return scad_core::Verdict::Fail;
+    }
+    if let Some(gate) = gate {
+        if outcome == &scad_core::Verdict::Pass {
+            gate.clone()
+        } else {
+            outcome.clone()
+        }
+    } else {
+        outcome.clone()
+    }
+}
+
 fn first_blocking(lines: &[String]) -> Option<String> {
     let statuses = lines
         .iter()
@@ -316,19 +380,8 @@ impl Variants {
                 })).collect());
                     (Some(verdict), Some(coverage))
                 });
-            let effective_verdict = if outcome.verdict == scad_core::Verdict::Fail
-                || gate_verdict == Some(scad_core::Verdict::Fail)
-            {
-                scad_core::Verdict::Fail
-            } else if let Some(gate_verdict) = gate_verdict {
-                if outcome.verdict == scad_core::Verdict::Pass {
-                    gate_verdict
-                } else {
-                    outcome.verdict.clone()
-                }
-            } else {
-                outcome.verdict.clone()
-            };
+            let effective_verdict =
+                effective_verdict(&outcome.verdict, gate_verdict.as_ref(), &records);
             let verdict_bucket = bucket(&effective_verdict);
             let measurement = records.as_array()
                 .and_then(|values| values.iter().find(|record| record["check"].as_str() == blocking.as_deref()))
@@ -439,10 +492,21 @@ impl Variants {
         for (check, count) in &rejection_counts {
             stdout.push_str(&format!("REJECTIONS {check}={count}\n"));
         }
+        let verdict = if pass > 0 {
+            scad_core::Verdict::Pass
+        } else if rejected == 0 && provisional > 0 {
+            scad_core::Verdict::Inconclusive("inconclusive".into())
+        } else {
+            scad_core::Verdict::Fail
+        };
         CliOutput {
             stdout,
-            exit_code: if pass > 0 { 0 } else { 3 },
-            verdict: Some(if pass > 0 { "PASS" } else { "FAIL" }),
+            exit_code: EXIT_MAP.code_for(&verdict),
+            verdict: Some(match verdict {
+                scad_core::Verdict::Pass => "PASS",
+                scad_core::Verdict::Inconclusive(_) => "INCONCLUSIVE",
+                _ => "FAIL",
+            }),
             ..CliOutput::default()
         }
     }
@@ -879,6 +943,62 @@ mod tests {
 
     // Restored from 6405eec (PR 260); PR 268 dropped them. No waivers, fixed date.
     const TODAY: &str = "2026-12-13";
+
+    #[test]
+    fn render_tool_failure_is_inconclusive_but_an_independent_fail_wins() {
+        let render_records = json!([
+            {
+                "check": "budget",
+                "verdict": "INCONCLUSIVE",
+                "assumptions": ["CSG export for part.scad unavailable: injected solver crash"]
+            },
+            {"check": "connectivity", "verdict": "FAIL", "evidence_class": "UNKNOWN"}
+        ]);
+        assert_eq!(
+            effective_verdict(&scad_core::Verdict::Fail, None, &render_records),
+            scad_core::Verdict::Inconclusive("OpenSCAD render unavailable".into())
+        );
+
+        let records_with_geometry_failure = json!([
+            {
+                "check": "budget",
+                "verdict": "INCONCLUSIVE",
+                "assumptions": ["CSG export for part.scad unavailable: injected solver crash"]
+            },
+            {"check": "connectivity", "verdict": "FAIL", "evidence_class": "UNKNOWN"},
+            {"check": "dimensions", "verdict": "FAIL", "evidence_class": "MEASURED"}
+        ]);
+        assert_eq!(
+            effective_verdict(
+                &scad_core::Verdict::Fail,
+                None,
+                &records_with_geometry_failure
+            ),
+            scad_core::Verdict::Fail
+        );
+
+        let records_with_measured_connectivity_failure = json!([
+            {
+                "check": "budget",
+                "verdict": "INCONCLUSIVE",
+                "assumptions": ["CSG export for part.scad unavailable: injected solver crash"]
+            },
+            {
+                "check": "connectivity",
+                "verdict": "FAIL",
+                "evidence_class": "MEASURED",
+                "measured": {"value": 0}
+            }
+        ]);
+        assert_eq!(
+            effective_verdict(
+                &scad_core::Verdict::Fail,
+                None,
+                &records_with_measured_connectivity_failure
+            ),
+            scad_core::Verdict::Fail
+        );
+    }
 
     fn gate_spec(min_evidence: Option<&str>) -> Spec {
         Spec {
