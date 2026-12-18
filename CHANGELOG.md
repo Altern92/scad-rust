@@ -2,12 +2,47 @@
 
 ## Unreleased
 
+### Behaviour changes
+
+- **FEA needs a declared model-form allowance (breaking for FEA projects):** a non-benchmark `check-fea` case now
+  records its safety factor as the measurement, and passes only when it declares `model_form_factor` (>= 1) in
+  `fea.json` and `SF x (1 - GCI) / model_form_factor` still meets `safety`. Without the field the case is INCONCLUSIVE
+  (exit 5) with a hint; a bound below the target is INCONCLUSIVE; a FAIL stays exit 3; a factor below 1 is a usage
+  error. Record readback now reaches the exit code, so a downgraded record can no longer exit 0. Benchmark cases are
+  unchanged. A PASS record with an unquantified model-form kind and no measurement is always written as INCONCLUSIVE
+  (#339).
+- **Printability wall thickness:** `--wall-samples` now defaults to 0 (every face). A wall check that sampled only
+  some faces, or whose rays still miss after three re-casts per face, is INCONCLUSIVE (exit 5) instead of PASS; a
+  measured wall below the limit stays FAIL; `--min-wall 0` skips the rays (#335).
+- **G-code gate:** G-code with less than 0.1 mm of total extrusion is DEGRADED (exit 2) instead of PASS, and a
+  non-finite numeric word (`nan`, `inf`, also in `;Z:` comments and `G92 E`) is a usage error (#335).
+- **`variants` no longer says FAIL when nothing failed:** with no PASS and no REJECTED variant (only PROVISIONAL, e.g.
+  a render crash or timeout), the envelope verdict is INCONCLUSIVE and the exit code is 5 instead of FAIL/3; a render
+  or tool crash makes a variant PROVISIONAL, not REJECTED. Any REJECTED variant with no PASS stays FAIL/3 (#338).
+- **Test seam out of the release binary:** `SCAD_CHECK_TEST_APPROVAL_PAUSE_MS` is honoured only in builds with the
+  non-default `test-seams` feature; the release workflow fails if the string is present in the packaged binary (#338).
+- **Tests:** OpenSCAD-dependent tests fail instead of skipping when `SCAD_TEST_REQUIRE_TOOLS=1`; fixtures check exact
+  exit codes (#334).
+
 ### Documentation (corrections to the 2.0.0 notes)
 
 - **FEA without a material source:** the record verdict is INCONCLUSIVE, but the command's envelope verdict is
   DEGRADED; the exit code is 5 as stated.
 - **`SCAD_CHECK_TODAY`:** sets the date waiver expiry is compared against (see `scad-modeler/docs/waivers.md`). A
   caller who controls the environment can keep an expired waiver WAIVED, so release gates should not set it.
+
+### Security
+
+- **Sandboxed validator:** the untrusted step runs with no HMAC key mounted and writes only to an operator-private
+  directory; a second step that runs no project code signs the state there and then publishes it. The project copy
+  refuses symlinks and hardlinks. `run.sh` now delivers only `result.json` and `.validation_state.json` (#336).
+- **`build/` guard:** `validate` refuses (exit 4) a symlinked `build/` or any symlink below it, a `BUILD_DIR` with a
+  `..` component, and a build path outside the project; a nonexistent project directory now exits 4 instead of 1
+  (#336).
+- **Bounded output:** OpenSCAD output is capped at 64 MiB and a truncated render counts as a failed render;
+  OpenSCAD runs in `model` have a timeout; the MCP scratch directory is mode 0700 (#336).
+- **Install checksum:** `install.sh --sha256 HEX` / `install.ps1 -Sha256 HEX` verifies the binary before it first runs;
+  an empty value or a missing hash tool fails closed (#336).
 
 ### Build and release
 
