@@ -16,7 +16,7 @@ impl Scratch {
     }
 
     pub(crate) fn new_under_project_build(project: &Path) -> io::Result<Self> {
-        let parent = project.join("build");
+        let parent = crate::validate::build_directory(project);
         crate::validate::guard_build_path(project, &parent)?;
         fs::create_dir_all(&parent)?;
         Self::new_in(&parent)
@@ -83,6 +83,19 @@ pub(crate) enum RenderError {
     Failed(String),
 }
 
+fn failure_detail(stderr: &str, status: std::process::ExitStatus) -> String {
+    let tail = stderr.trim();
+    if tail.is_empty() {
+        return format!("OpenSCAD exited with {status}");
+    }
+    let start = tail
+        .char_indices()
+        .rev()
+        .nth(299)
+        .map_or(0, |(index, _)| index);
+    tail[start..].to_owned()
+}
+
 impl From<io::Error> for RenderError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
@@ -135,13 +148,7 @@ impl Scratch {
         let status = output.status;
         if output.truncated || !status.success() || !destination.is_file() {
             let text = fs::read_to_string(stderr).unwrap_or_default();
-            let tail = text.trim();
-            let start = tail
-                .char_indices()
-                .rev()
-                .nth(299)
-                .map_or(0, |(index, _)| index);
-            return Err(RenderError::Failed(tail[start..].to_owned()));
+            return Err(RenderError::Failed(failure_detail(&text, status)));
         }
         Ok(())
     }
@@ -169,7 +176,7 @@ impl Scratch {
         fs::write(&stderr, &output.stderr)?;
         if output.truncated || !output.status.success() || !destination.is_file() {
             let text = fs::read_to_string(stderr).unwrap_or_default();
-            return Err(RenderError::Failed(text.trim().to_owned()));
+            return Err(RenderError::Failed(failure_detail(&text, output.status)));
         }
         Ok(())
     }
@@ -178,14 +185,43 @@ impl Scratch {
 #[cfg(test)]
 mod scratch_tests {
     use super::*;
+    static BUILD_OVERRIDE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn project_scratch_is_created_under_guarded_build_directory() {
+        let _guard = BUILD_OVERRIDE_TEST_LOCK.lock().unwrap();
         let root = env::temp_dir().join(format!("scad-scratch-{}", scad_core::unique_suffix()));
         fs::create_dir_all(&root).unwrap();
         let scratch = Scratch::new_under_project_build(&root).unwrap();
         assert!(scratch.0.starts_with(root.join("build")));
         drop(scratch);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_scratch_honors_build_directory_override() {
+        let _guard = BUILD_OVERRIDE_TEST_LOCK.lock().unwrap();
+        let root = env::temp_dir().join(format!(
+            "scad-build-override-{}",
+            scad_core::unique_suffix()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let previous =
+            crate::validate::replace_build_dir_override_for_test(Some(PathBuf::from("artifacts")));
+        let scratch = Scratch::new_under_project_build(&root).unwrap();
+        assert!(scratch.0.starts_with(root.join("artifacts")));
+        drop(scratch);
+        crate::validate::replace_build_dir_override_for_test(previous);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn empty_stderr_failure_reports_exit_status() {
+        let status = std::process::Command::new("sh")
+            .args(["-c", "exit 17"])
+            .status()
+            .unwrap();
+        assert!(failure_detail("", status).contains("17"));
     }
 }

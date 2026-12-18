@@ -1238,7 +1238,10 @@ fn bosl_echo(expression: &str) -> Result<f64, String> {
             crate::process::RunError::TimedOut => "OpenSCAD timed out".into(),
         })?;
         if run.truncated {
-            return Err("OpenSCAD output exceeded the 64 MiB capture limit".into());
+            return Err(format!(
+                "OpenSCAD output exceeded the {} byte capture limit",
+                crate::process::MAX_PROCESS_OUTPUT
+            ));
         }
         let _ = run.status;
         let text = fs::read_to_string(&out)

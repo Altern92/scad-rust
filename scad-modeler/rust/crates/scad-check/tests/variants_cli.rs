@@ -344,13 +344,13 @@ fn grid_with_no_passing_variant_exits_three() {
         ])
         .output()
         .unwrap();
+    let report: Value = serde_json::from_slice(&fs::read(report_path).unwrap()).unwrap();
     assert_eq!(
         output.status.code(),
         Some(3),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
+        "{}\n{report:#}",
+        String::from_utf8_lossy(&output.stdout),
     );
-    let report: Value = serde_json::from_slice(&fs::read(report_path).unwrap()).unwrap();
     assert_eq!(report["summary"]["pass"], 0);
     assert!(
         report["variants"]
@@ -377,7 +377,7 @@ fn cli_lists_solver_crash_as_provisional_with_reason_not_pass() {
     let fake_openscad = fixture.0.join("fake-openscad-crash");
     fs::write(
         &fake_openscad,
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version 2021.01'; exit 0; fi\necho 'injected solver crash' >&2\nexit 17\n",
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version 2021.01'; exit 0; fi\nout=\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; out=$1; fi; shift; done\ncase \"$out\" in *.csg) echo 'cube();' > \"$out\"; exit 0;; esac\necho 'injected STL render crash' >&2\nexit 17\n",
     )
     .unwrap();
     fs::set_permissions(&fake_openscad, fs::Permissions::from_mode(0o755)).unwrap();
@@ -415,7 +415,7 @@ fn cli_lists_solver_crash_as_provisional_with_reason_not_pass() {
     assert!(
         variant["reason"]
             .as_str()
-            .is_some_and(|reason| reason.contains("injected solver crash"))
+            .is_some_and(|reason| reason.contains("render failed") && !reason.contains("rejected"))
     );
 }
 

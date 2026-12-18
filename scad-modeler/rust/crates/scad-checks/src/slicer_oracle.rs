@@ -176,9 +176,7 @@ pub fn run(stls: &[PathBuf], machine: &str, process: &str, filament: &str) -> Ou
                 ));
             }
         };
-        let result = output
-            .status
-            .success()
+        let result = slicer_output_usable(&output)
             .then(|| fs::read(out_dir.join("result.json")).ok())
             .flatten()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
@@ -238,11 +236,31 @@ pub fn run(stls: &[PathBuf], machine: &str, process: &str, filament: &str) -> Ou
     )
 }
 
+fn slicer_output_usable(output: &crate::process::RunOutput) -> bool {
+    output.status.success() && !output.truncated
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{flatten, support_seconds};
+    use super::{flatten, slicer_output_usable, support_seconds};
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    #[cfg(unix)]
+    fn truncated_slicer_output_is_not_usable_even_after_success_exit() {
+        use std::{process::Command, time::Duration};
+
+        let output = crate::process::run_with_timeout_test_cap(
+            Command::new("sh").args(["-c", "printf 123456789"]),
+            Duration::from_secs(5),
+            4,
+        )
+        .unwrap();
+        assert!(output.status.success());
+        assert!(output.truncated);
+        assert!(!slicer_output_usable(&output));
+    }
     #[test]
     fn profile_inheritance_is_merged_and_support_time_sums_interface()
     -> Result<(), Box<dyn std::error::Error>> {

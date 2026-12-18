@@ -1616,6 +1616,12 @@ fn import_occt_mesh(path: &Path) -> Result<(usize, usize, bool, scad_mesh::Mesh,
             Err(crate::process::RunError::Io(error)) => {
                 return Err(format!("OpenCASCADE child failed: {error}"));
             }
+            Ok(result) if occt_output_truncated(&result) => {
+                return Err(format!(
+                    "INCONCLUSIVE: OpenCASCADE child output exceeded the {} byte capture limit",
+                    crate::process::MAX_PROCESS_OUTPUT
+                ));
+            }
             Ok(result) if !result.status.success() => {
                 return Err(format!(
                     "INCONCLUSIVE: OpenCASCADE child for {} exited with {}",
@@ -1650,6 +1656,11 @@ fn import_occt_mesh(path: &Path) -> Result<(usize, usize, bool, scad_mesh::Mesh,
             format!("OpenCASCADE triangulated STEP solid;volume={brep_volume:.17}"),
         ))
     }
+}
+
+#[cfg(any(feature = "occt", test))]
+fn occt_output_truncated(output: &crate::process::RunOutput) -> bool {
+    output.truncated
 }
 
 #[cfg(feature = "occt")]
@@ -1803,6 +1814,15 @@ pub fn export_brep_step(input: &Path, output: &Path) -> io::Result<()> {
                     crate::process::RunError::Io(error) => error,
                 },
             )?;
+        if occt_output_truncated(&result) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "INCONCLUSIVE: OpenCASCADE STEP export output exceeded the {} byte capture limit",
+                    crate::process::MAX_PROCESS_OUTPUT
+                ),
+            ));
+        }
         if !result.status.success() {
             let message = String::from_utf8_lossy(&result.stderr).trim().to_owned();
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
@@ -1859,6 +1879,23 @@ pub fn export_brep_step(input: &Path, output: &Path) -> io::Result<()> {
         let _ = fs::remove_file(&staged);
     }
     result
+}
+
+#[cfg(all(test, unix))]
+mod truncation_tests {
+    use super::*;
+    use std::{process::Command, time::Duration};
+
+    #[test]
+    fn truncated_occt_child_output_is_rejected() {
+        let output = crate::process::run_with_timeout_test_cap(
+            Command::new("sh").args(["-c", "printf 123456789"]),
+            Duration::from_secs(5),
+            4,
+        )
+        .unwrap();
+        assert!(occt_output_truncated(&output));
+    }
 }
 
 /// Builds provide no OCCT proof or B-rep writer, so this mode is explicitly not checked.

@@ -239,6 +239,7 @@ struct Judgement {
     safety_factor: Option<f64>,
     gci_fine: Option<f64>,
     max_displacement: Option<f64>,
+    thermal_gap_final: Option<f64>,
 }
 
 impl Judgement {
@@ -248,6 +249,7 @@ impl Judgement {
             safety_factor: None,
             gci_fine: None,
             max_displacement: None,
+            thermal_gap_final: None,
         }
     }
 }
@@ -898,6 +900,7 @@ fn judge(case: &Case<'_>, measurements: &[solve::Level], lines: &mut Vec<String>
         safety_factor,
         gci_fine,
         max_displacement: measurements.last().map(|level| level.displacement),
+        thermal_gap_final: None,
     }
 }
 
@@ -1051,6 +1054,7 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Judgement {
     }
     let mut judgement = judge(case, &measurements, lines);
     if let Some(gap) = &case.gap {
+        judgement.thermal_gap_final = gap_measurements.last().map(|(_, final_gap)| *final_gap);
         judgement.verdict = judge_thermal_gap(
             gap,
             &gap_measurements,
@@ -1143,18 +1147,34 @@ fn missing_solver(error: &str) -> bool {
     error.starts_with("cannot start Gmsh") || error.starts_with("cannot start ccx")
 }
 
+#[allow(clippy::ptr_arg)]
+fn preserve_head_on_inconclusive(lines: &mut Vec<String>, start: usize, name: &str, detail: &str) {
+    let ok_line = format!("OK   fea {name}:");
+    if let Some(line) = lines[start..]
+        .iter_mut()
+        .find(|line| line.starts_with(&ok_line))
+    {
+        let head = line.strip_prefix("OK   ").unwrap_or(line).to_owned();
+        *line = format!("INCONCLUSIVE {head}; {detail}");
+    } else {
+        lines.push(format!("INCONCLUSIVE fea {name}: {detail}"));
+    }
+}
+
 fn file_hash(path: &Path) -> Option<String> {
     fs::read(path)
         .ok()
         .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record_for(
     case: &Case<'_>,
     verdict: &Verdict,
     safety_factor: Option<f64>,
     gci_fine: Option<f64>,
     max_displacement: Option<f64>,
+    thermal_gap_final: Option<f64>,
     project: &Path,
     declaration: &Path,
 ) -> Record {
@@ -1202,6 +1222,27 @@ fn record_for(
             limit,
             sense: record::Sense::AtMost,
         });
+    }
+    if *verdict == Verdict::Fail
+        && let (Some(gap), Some(value)) = (&case.gap, thermal_gap_final)
+    {
+        if let Some(limit) = gap.min_mm.filter(|limit| value < *limit) {
+            record.measured = Some(record::Measured {
+                value,
+                unit: "mm".into(),
+                uncertainty: None,
+                limit,
+                sense: record::Sense::AtLeast,
+            });
+        } else if let Some(limit) = gap.max_mm.filter(|limit| value > *limit) {
+            record.measured = Some(record::Measured {
+                value,
+                unit: "mm".into(),
+                uncertainty: None,
+                limit,
+                sense: record::Sense::AtMost,
+            });
+        }
     }
     let geometry_path = case.stl.strip_prefix(project).unwrap_or(&case.stl);
     record.derived_from.geometry = vec![Geometry {
@@ -1253,7 +1294,16 @@ fn record_for(
         "code verification: not done".into(),
         "solution verification: mesh convergence checked on the last two refinements".into(),
         "validation: not done".into(),
-        "uncertainty: not done".into(),
+        if record
+            .measured
+            .as_ref()
+            .is_some_and(|measured| measured.uncertainty.is_some())
+        {
+            "uncertainty: interval estimated from fine-level GCI and declared model-form factor"
+                .into()
+        } else {
+            "uncertainty: not quantified".into()
+        },
     ];
     if case.benchmark.is_some() {
         record.uncertainty_kind = None;
@@ -1291,7 +1341,7 @@ fn record_for_without_measurement(
     project: &Path,
     declaration: &Path,
 ) -> Record {
-    record_for(case, verdict, None, None, None, project, declaration)
+    record_for(case, verdict, None, None, None, None, project, declaration)
 }
 
 fn apply_record_readback(
@@ -1454,13 +1504,7 @@ pub(crate) fn run_positioned_with_model(
             };
             if let Some(detail) = detail {
                 // Only this case's own OK line: another case's name may share the prefix.
-                let ok_line = format!("OK   fea {}:", case.name);
-                let mut index = 0;
-                lines.retain(|line| {
-                    index += 1;
-                    index <= case_lines_start || !line.starts_with(&ok_line)
-                });
-                lines.push(format!("INCONCLUSIVE fea {}: {detail}", case.name));
+                preserve_head_on_inconclusive(&mut lines, case_lines_start, case.name, &detail);
             }
         }
         let record = record_for(
@@ -1469,6 +1513,7 @@ pub(crate) fn run_positioned_with_model(
             evaluated.safety_factor,
             evaluated.gci_fine,
             evaluated.max_displacement,
+            evaluated.thermal_gap_final,
             project,
             declaration,
         );
@@ -1525,6 +1570,21 @@ fn add_verification_status(record: &mut Value) {
 #[cfg(test)]
 mod verdict_tests {
     use super::*;
+
+    #[test]
+    fn missing_factor_keeps_safety_factor_peak_and_dofs_on_inconclusive_line() {
+        let mut lines = vec!["OK   fea bracket: 3 levels, DOFs 4821; peak von Mises 42.50 MPa at (1, 2, 3), max |u| 0.1250 mm".into()];
+        preserve_head_on_inconclusive(
+            &mut lines,
+            0,
+            "bracket",
+            "declare model_form_factor to bound model-form uncertainty",
+        );
+        assert!(lines[0].starts_with("INCONCLUSIVE fea bracket:"));
+        assert!(lines[0].contains("DOFs 4821"));
+        assert!(lines[0].contains("peak von Mises 42.50 MPa"));
+        assert!(lines[0].contains("model_form_factor"));
+    }
 
     #[test]
     fn thermal_gap_uses_mean_deformed_coordinates_and_rejects_empty_selectors() {
@@ -1926,6 +1986,7 @@ mod verdict_tests {
             Some(10.0),
             Some(0.1),
             None,
+            None,
             &root,
             &declaration,
         );
@@ -1939,6 +2000,7 @@ mod verdict_tests {
             &Verdict::Pass,
             Some(10.0),
             Some(0.1),
+            None,
             None,
             &root,
             &declaration,
@@ -1959,11 +2021,24 @@ mod verdict_tests {
                 .iter()
                 .any(|text| text.contains("model_form_factor = 1.5"))
         );
+        assert!(
+            bounded
+                .assumptions
+                .iter()
+                .any(|text| text.contains("uncertainty: interval estimated"))
+        );
+        assert!(
+            bounded
+                .assumptions
+                .iter()
+                .all(|text| !text.contains("uncertainty: not done"))
+        );
 
         let no_gci = record_for(
             &c,
             &Verdict::Pass,
             Some(10.0),
+            None,
             None,
             None,
             &root,
@@ -1988,6 +2063,7 @@ mod verdict_tests {
             Some(2.5),
             Some(0.1),
             None,
+            None,
             &root,
             &declaration,
         );
@@ -1999,6 +2075,7 @@ mod verdict_tests {
             &Verdict::Fail,
             Some(1.5),
             Some(0.1),
+            None,
             None,
             &root,
             &declaration,
@@ -2020,6 +2097,7 @@ mod verdict_tests {
             &Verdict::Pass,
             Some(10.0),
             Some(0.1),
+            None,
             None,
             &root,
             &declaration,
@@ -2061,6 +2139,7 @@ mod verdict_tests {
             Some(10.0),
             Some(0.1),
             Some(0.75),
+            None,
             &root,
             &declaration,
         );
@@ -2071,6 +2150,58 @@ mod verdict_tests {
         assert_eq!(values[0]["measured"]["limit"], 0.5);
         assert_eq!(values[0]["measured"]["sense"], "at_most");
         assert!(values[0]["measured"]["uncertainty"].is_null());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn thermal_gap_failure_records_gap_in_millimeters() {
+        use std::{fs, time::SystemTime};
+
+        let root = std::env::temp_dir().join(format!(
+            "fea-thermal-gap-record-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let geometry = root.join("part.stl");
+        let declaration = root.join("fea.json");
+        fs::write(&geometry, b"mesh").unwrap();
+        fs::write(&declaration, b"{}").unwrap();
+        let mut c = case("thermal_gap", 100.0, None);
+        c.stl = geometry;
+        c.gap = Some(ThermalGap {
+            a: Selector {
+                shape: Region::Plane(0, 0.0),
+                tolerance: 0.0,
+            },
+            b: Selector {
+                shape: Region::Plane(0, 1.0),
+                tolerance: 0.0,
+            },
+            axis: 0,
+            min_mm: Some(1.0),
+            max_mm: None,
+        });
+        let record = record_for(
+            &c,
+            &Verdict::Fail,
+            Some(10.0),
+            Some(0.1),
+            None,
+            Some(0.8),
+            &root,
+            &declaration,
+        );
+        let mut values = Vec::new();
+        record::push(&record, &mut values).unwrap();
+        assert_eq!(values[0]["verdict"], "FAIL");
+        assert_eq!(values[0]["measured"]["value"], 0.8);
+        assert_eq!(values[0]["measured"]["unit"], "mm");
+        assert_eq!(values[0]["measured"]["limit"], 1.0);
+        assert_eq!(values[0]["measured"]["sense"], "at_least");
         let _ = fs::remove_dir_all(root);
     }
 
