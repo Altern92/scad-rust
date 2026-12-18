@@ -650,6 +650,15 @@ its legacy degraded result remains exit `2`.
 A missing solver follows the "not checked" rule: `check-fea` without Gmsh
 returns `2` if nothing was measured, `5` if an earlier refinement level was.
 
+For non-benchmark strength cases, `fea.json` may declare `model_form_factor` (a finite number at least `1.0`). A
+PASS requires this allowance to be declared: without it, the computed finest-level safety factor is recorded but the
+strength verdict is INCONCLUSIVE. With it, the empirical interval is
+`[SF * (1 - GCI_fine) / model_form_factor, SF * (1 + GCI_fine)]`, where GCI is expressed as a fraction. If the fine
+GCI is unavailable, the checker uses zero and states that assumption in the record. The record's measured safety
+factor is computed from yield strength divided by finest-level peak von Mises stress; a declared factor alone is not
+evidence. Benchmark cases compare response against a declared reference and omit `uncertainty_kind` because they do
+not make a strength claim.
+
 ## STEP export
 
 `scad-check export-step --step input.step --output output.step` round-trips an OCCT B-rep and records its computed volume and centroid; it requires the `occt` feature and emits no faceted-approximation or deviation property. Mesh input remains faceted and must use `--stl` with an explicit `--deviation-mm`.

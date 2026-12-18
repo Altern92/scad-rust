@@ -396,7 +396,7 @@ impl Record {
         let unresolved_kind_near_limit = matches!(
             self.uncertainty_kind,
             Some(UncertaintyKind::ModelFormUnquantified | UncertaintyKind::ApplicabilityLimit)
-        ) && self.measured.as_ref().is_some_and(|m| {
+        ) && self.measured.as_ref().is_none_or(|m| {
             m.uncertainty
                 .as_ref()
                 .is_none_or(|u| judge(u, m.limit, m.sense) != Judged::Pass)
@@ -920,6 +920,8 @@ mod tests {
             assert_eq!(r.to_value().unwrap()["verdict"], "INCONCLUSIVE");
             // Only the kind rule catches this: a value under the limit with no interval at all.
             r.measured.as_mut().unwrap().uncertainty = None;
+            assert_eq!(r.to_value().unwrap()["verdict"], "INCONCLUSIVE");
+            r.measured = None;
             assert_eq!(r.to_value().unwrap()["verdict"], "INCONCLUSIVE");
             r.verdict = Judged::Fail;
             r.derived_from.geometry = vec![geometry(None, false)];
