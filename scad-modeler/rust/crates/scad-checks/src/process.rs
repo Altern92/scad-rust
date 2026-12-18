@@ -80,7 +80,7 @@ pub(crate) fn run_with_timeout(
     run_with_timeout_cap(command, timeout, MAX_PROCESS_OUTPUT)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn run_with_timeout_test_cap(
     command: &mut Command,
     timeout: Duration,
@@ -236,7 +236,6 @@ pub(crate) fn timeout_message() -> String {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use super::*;
 
     #[test]
