@@ -637,7 +637,7 @@ The codes are fixed per command and listed by `scad-check list --exit-map`
 
 | Command | Differs from the target |
 |---|---|
-| `validate` (and `validate_scad.sh`) | FAIL = 1, degraded = 2, usage = 5 (kept for callers of the former script) |
+| `validate` (and `validate_scad.sh`) | FAIL = 1, degraded = 2, usage = 5 (kept for callers of the former script); a missing project directory or a refused build path (symlinked `build/` or a symlink below it, `..` in `BUILD_DIR`, a build path outside the project) = 4 |
 | `receipt-sign`, `incidents` | FAIL = 1 |
 | `env-gate` | FAIL = 5, usage = 2 |
 | `check-plan`, `check-proportions`, `check-param-context` | unreadable input = 1 |
