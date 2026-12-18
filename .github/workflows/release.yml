@@ -88,7 +88,8 @@ jobs:
           if [[ "${{ matrix.platform }}" != windows-* ]]; then bash scripts/check-links.sh "$bin"; fi
           archive=$(bash scripts/package-release.sh "$bin" "$version" "${{ matrix.platform }}" dist)
           gh release upload "$GITHUB_REF_NAME" "$archive" "$archive.sha256" --clobber
-          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          # relative: on Windows bash prints /d/a/..., which the attest action cannot resolve
+          echo "archive=dist/$(basename "$archive")" >> "$GITHUB_OUTPUT"
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
