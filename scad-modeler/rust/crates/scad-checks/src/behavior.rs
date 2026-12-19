@@ -592,7 +592,7 @@ impl Renderer {
                     crate::process::render_timeout(),
                 )
                 .ok()?;
-                v.status.success().then(|| {
+                (v.status.success() && !v.truncated).then(|| {
                     format!(
                         "{}{}",
                         String::from_utf8_lossy(&v.stdout),
@@ -645,7 +645,7 @@ impl Renderer {
                 crate::process::RunError::Io(e) => e.to_string(),
                 crate::process::RunError::TimedOut => crate::process::timeout_message(),
             })?;
-            if run.truncated || !run.status.success() || !tmp.is_file() {
+            if !behavior_render_succeeded(&run, tmp.is_file()) {
                 return Err(format!(
                     "{}\n{}",
                     file.display(),
@@ -674,6 +674,10 @@ impl Renderer {
         self.preserve_measured_stl(&target);
         Ok((mesh, String::new()))
     }
+}
+
+fn behavior_render_succeeded(run: &crate::process::RunOutput, output_exists: bool) -> bool {
+    !run.truncated && run.status.success() && output_exists
 }
 // Numeric values are bounded by the validated geometry and sampling limits in this routine.
 #[allow(clippy::cast_possible_truncation)]
@@ -2502,10 +2506,7 @@ pub fn run(
 
 #[cfg(test)]
 mod behavior_declaration_tests {
-    use super::{
-        BodyMesh, EXIT_MAP, Renderer, checked_measurement, mesh_distance, read_behavior,
-        sampled_gate_record,
-    };
+    use super::*;
     use scad_core::{
         Verdict,
         record::{Bound, EvidenceClass, Geometry, Interval, Judged, Source},
@@ -2513,6 +2514,22 @@ mod behavior_declaration_tests {
     use scad_mesh::{Mesh, boolean};
     use sha2::{Digest, Sha256};
     use std::{collections::BTreeSet, env, fs, path::PathBuf};
+
+    #[cfg(unix)]
+    #[test]
+    fn truncated_behavior_renderer_output_fails_even_after_success_exit() {
+        use std::{process::Command, time::Duration};
+
+        let run = crate::process::run_with_timeout_test_cap(
+            Command::new("sh").args(["-c", "printf 123456789"]),
+            Duration::from_secs(5),
+            4,
+        )
+        .unwrap();
+        assert!(run.status.success());
+        assert!(run.truncated);
+        assert!(!behavior_render_succeeded(&run, true));
+    }
 
     #[test]
     fn behavior_render_names_reject_ambiguous_parts_and_exact_names_resolve() {

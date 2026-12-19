@@ -1298,9 +1298,10 @@ fn render(
         })?;
         if status.truncated {
             let _ = fs::remove_file(&stl);
-            return Err(
-                "OpenSCAD output exceeded the 64 MiB capture limit; render is incomplete".into(),
-            );
+            return Err(format!(
+                "OpenSCAD output exceeded the {} byte capture limit; render is incomplete",
+                crate::process::MAX_PROCESS_OUTPUT
+            ));
         }
         if !status.status.success() {
             let _ = fs::remove_file(&stl);

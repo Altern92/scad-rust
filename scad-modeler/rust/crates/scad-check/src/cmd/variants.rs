@@ -380,6 +380,14 @@ impl Variants {
                 })).collect());
                     (Some(verdict), Some(coverage))
                 });
+            let render_tool_failure = outcome
+                .json
+                .as_ref()
+                .and_then(|value| value.get("render_tool_failure"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            // render_tool_failure only changes the reason text: the 2.x exit contract keeps
+            // an STL-render crash REJECTED (CHANGELOG 2.0.0).
             let effective_verdict =
                 effective_verdict(&outcome.verdict, gate_verdict.as_ref(), &records);
             let verdict_bucket = bucket(&effective_verdict);
@@ -402,7 +410,25 @@ impl Variants {
                 .iter()
                 .find(|line| line.starts_with("VARIANT_REJECTED "))
                 .cloned();
-            let mut reason = if !record_reasons.is_empty() {
+            let mut reason = if render_tool_failure {
+                let detail = record_reasons
+                    .iter()
+                    .chain(
+                        outcome
+                            .stderr_lines
+                            .iter()
+                            .filter(|line| !line.starts_with("VARIANT_REJECTED ")),
+                    )
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let detail = if detail.is_empty() {
+                    "OpenSCAD render failed".into()
+                } else {
+                    detail
+                };
+                json!(format!("OpenSCAD tool failure: {detail}"))
+            } else if !record_reasons.is_empty() {
                 json!(record_reasons.join("; "))
             } else if !outcome.stderr_lines.is_empty() {
                 json!(outcome.stderr_lines.join("; "))
@@ -414,7 +440,7 @@ impl Variants {
                     .cloned()
                     .unwrap_or_else(|| json!(format!("{:?}", outcome.verdict)))
             };
-            if let Some(log) = cascade_log {
+            if let Some(log) = cascade_log.filter(|_| !render_tool_failure) {
                 let prior = reason.as_str().unwrap_or("");
                 reason = json!(format!("{log}; {prior}"));
             }

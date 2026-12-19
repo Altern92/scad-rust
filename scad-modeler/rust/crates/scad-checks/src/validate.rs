@@ -209,6 +209,7 @@ struct Validation<'a> {
     step_directory: Option<PathBuf>,
     step_unavailable: bool,
     pre_rendered: BTreeMap<PathBuf, Result<(Rendered, String), String>>,
+    render_tool_failure: bool,
     render_total: usize,
     render_reused: usize,
     checker_total: usize,
@@ -516,6 +517,9 @@ impl Validation<'_> {
             Ok((rendered, log)) => {
                 let cached = log.starts_with("\u{0}CACHE_HIT\n");
                 let log = log.strip_prefix("\u{0}CACHE_HIT\n").unwrap_or(&log);
+                let tool_failure = log.starts_with("\u{0}TOOL_FAILURE\n");
+                self.render_tool_failure |= tool_failure;
+                let log = log.strip_prefix("\u{0}TOOL_FAILURE\n").unwrap_or(log);
                 if cached {
                     self.render_reused += 1;
                     let display = destination
@@ -544,6 +548,8 @@ impl Validation<'_> {
                 rendered
             }
             Err(error) => {
+                self.render_tool_failure |= error.to_ascii_lowercase().contains("timed out")
+                    || error.contains("capture limit");
                 self.output.stderr_lines.push(format!(
                     "ERROR: render failed for {}: {error}",
                     source.display()
@@ -1445,7 +1451,10 @@ impl Validation<'_> {
     /// own records per CHECK_RESULT line, else one synthesized record (UNKNOWN, or HEURISTIC for
     /// an advisory) with the verdict of the line and the rendered STL hashes as its geometry.
     fn attach_records(&mut self, artifacts: Option<&Map<String, Value>>) {
-        self.output.json = Some(json!({ "records": self.records(artifacts) }));
+        self.output.json = Some(json!({
+            "records": self.records(artifacts),
+            "render_tool_failure": self.render_tool_failure,
+        }));
     }
 
     fn records(&self, artifacts: Option<&Map<String, Value>>) -> Vec<Value> {
@@ -1710,6 +1719,7 @@ impl Validation<'_> {
             json["inputs"] = Value::Object(inputs);
             json["scad_check_version"] = json!(crate::checker_version());
             json["openscad_version"] = json!(self.openscad_version);
+            json["render_tool_failure"] = json!(self.render_tool_failure);
         }
         let [skip, skipped, pass, advisory, inconclusive, fail] = self.coverage;
         self.output.lines.push(format!("COVERAGE: {pass} passed, {fail} failed, {skip} not-applicable, {skipped} skipped, {inconclusive} inconclusive, {advisory} advisory ({} checks reported{suffix}).", pass + fail + skip + skipped + inconclusive + advisory));
@@ -1996,11 +2006,12 @@ fn render(
     })?;
     if output.truncated {
         let _ = fs::remove_file(&staged);
-        return Err(io::Error::other(
-            "OpenSCAD output exceeded the 64 MiB capture limit; render is incomplete",
-        ));
+        return Err(io::Error::other(format!(
+            "OpenSCAD output exceeded the {} byte capture limit; render is incomplete",
+            crate::process::MAX_PROCESS_OUTPUT
+        )));
     }
-    let log = format!(
+    let mut log = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
@@ -2008,6 +2019,23 @@ fn render(
     let empty = log
         .to_ascii_lowercase()
         .contains("top level object is empty");
+    // OpenSCAD uses exit 1 for model/assertion errors. Other non-zero exits and
+    // signals indicate an external renderer/tool failure.
+    #[cfg(unix)]
+    let signaled = {
+        use std::os::unix::process::ExitStatusExt;
+        output.status.signal().is_some()
+    };
+    #[cfg(not(unix))]
+    let signaled = false;
+    let tool_failure = signaled
+        || output
+            .status
+            .code()
+            .is_some_and(|code| code != 0 && code != 1);
+    if tool_failure {
+        log.insert_str(0, "\u{0}TOOL_FAILURE\n");
+    }
     if !empty
         && output.status.success()
         && fs::metadata(&staged).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
@@ -4608,6 +4636,7 @@ mod render_cache_tests {
             step_directory: None,
             step_unavailable: false,
             pre_rendered: std::collections::BTreeMap::new(),
+            render_tool_failure: false,
             render_total: 0,
             render_reused: 0,
             checker_total: 0,
@@ -5677,7 +5706,7 @@ pub fn run_with_options(
     result
 }
 
-fn build_directory(project: &Path) -> PathBuf {
+pub(crate) fn build_directory(project: &Path) -> PathBuf {
     let path = USER_BUILD_OVERRIDE
         .get()
         .and_then(|state| state.lock().ok().and_then(|value| value.clone()))
@@ -5687,6 +5716,16 @@ fn build_directory(project: &Path) -> PathBuf {
     } else {
         project.join(path)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn replace_build_dir_override_for_test(path: Option<PathBuf>) -> Option<PathBuf> {
+    let state = USER_BUILD_OVERRIDE.get_or_init(|| Mutex::new(None));
+    state
+        .lock()
+        .ok()
+        .map(|mut value| std::mem::replace(&mut *value, path))
+        .unwrap_or(None)
 }
 
 fn validate_build_directory(project: &Path) -> Result<(), String> {
@@ -5948,6 +5987,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         step_directory: None,
         step_unavailable: false,
         pre_rendered: BTreeMap::new(),
+        render_tool_failure: false,
         render_total: 0,
         render_reused: 0,
         checker_total: 0,

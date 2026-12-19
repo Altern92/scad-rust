@@ -21,7 +21,7 @@ pub(crate) struct RunOutput {
     pub truncated: bool,
 }
 
-const MAX_PROCESS_OUTPUT: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_PROCESS_OUTPUT: usize = 64 * 1024 * 1024;
 
 fn read_capped(mut reader: impl io::Read, cap: usize) -> io::Result<(Vec<u8>, bool)> {
     let mut bytes = Vec::new();
@@ -81,7 +81,7 @@ pub(crate) fn run_with_timeout(
 }
 
 #[cfg(all(test, unix))]
-fn run_with_timeout_test_cap(
+pub(crate) fn run_with_timeout_test_cap(
     command: &mut Command,
     timeout: Duration,
     cap: usize,
