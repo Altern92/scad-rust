@@ -38,7 +38,7 @@ if [ -n "$SHA256" ]; then
   [[ "$ACTUAL" == "$SHA256" ]] || { echo "ERROR: binary SHA-256 mismatch" >&2; exit 1; }
 fi
 VERSION="$("$BIN" --version 2>/dev/null)" || { echo "ERROR: binary failed --version" >&2; exit 1; }
-EXPECTED="scad-check 2.0.0"
+EXPECTED="scad-check 2.1.0"
 [[ "$VERSION" == "$EXPECTED" ]] || { echo "ERROR: expected $EXPECTED, got: $VERSION" >&2; exit 1; }
 
 SKILLS=(openscad-cad scad-modeler openscad-organic)

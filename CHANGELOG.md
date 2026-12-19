@@ -1,5 +1,40 @@
 # Changelog
 
+## 2.1.0 — 2026-12-19
+
+No exit code, `list --exit-map` entry or `cli-surface.json` command changed; verdicts for existing inputs are the
+2.0.0 ones except where a line below says otherwise.
+
+### New
+
+- **`check-connectivity` without a source:** `--scad` is now optional, so an imported mesh (for example a building
+  STL converted from IFC or DWG) can be checked on its own. A solid mesh is PASS; a closed cavity or several bodies is
+  FAIL, exit 3, and the hint asks to fix the mesh instead of declaring `EXPECTED_CAVITIES`/`EXPECTED_BODIES` in a
+  source file that does not exist. With `--scad` the behaviour is unchanged (#344).
+- **Sliver cavities are summarised:** cavities whose largest extent is below 0.01 mm are reported as one count
+  (`N sliver cavity/cavities < 0.01 mm`) instead of one size each. This also changes the note text of a PASS whose
+  declared cavity is a sliver (#344).
+
+### Fixed
+
+- **Closed pipes:** when the reader of stdout or stderr goes away (`scad-check ... | head`), the command keeps its own
+  exit code instead of crashing with exit 1 or 134. The `mcp` server exits normally when its stdout closes (#343,
+  #344).
+- **variants tool failures:** an OpenSCAD crash while rendering a variant is reported as `OpenSCAD tool failure: ...`
+  with the tool's own message, not as a geometry rejection. Verdicts and exits stay as in 2.0.0: no CSG render is
+  PROVISIONAL (exit 5), a crashed STL render REJECTED (exit 3) (#342).
+- **FEA records:** a thermal-gap FAIL records the measured gap in millimetres when the safety factor and displacement
+  do not already explain the FAIL; the uncertainty text matches the record; an INCONCLUSIVE row keeps its safety
+  factor, stress and DOF count (#342).
+- **Truncated tool output:** OpenCASCADE STEP import/export output that hit the 64 MiB capture limit is INCONCLUSIVE
+  instead of being parsed; a truncated behaviour render or OpenSCAD `--version` probe counts as failed (#342).
+- **Render directory and messages:** the OpenSCAD render honours a validated `BUILD_DIR`, and a failed render with
+  empty stderr names the process exit status (#342).
+
+### Contract
+
+- `scad-modeler/contract/cli_defaults.tsv`: `check_connectivity --scad` is no longer required (#344).
+
 ## 2.0.0 — 2026-12-18
 
 ### Breaking changes
