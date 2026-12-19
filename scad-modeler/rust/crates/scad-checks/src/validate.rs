@@ -753,7 +753,7 @@ impl Validation<'_> {
         if !assembly {
             let connectivity = self.cached_checker("check_connectivity", &stl, source, || {
                 shared.map_or_else(
-                    || check_connectivity::run(&stl, source),
+                    || check_connectivity::run(&stl, Some(source)),
                     |mesh| check_connectivity::run_with_mesh(&stl, source, mesh),
                 )
             });
