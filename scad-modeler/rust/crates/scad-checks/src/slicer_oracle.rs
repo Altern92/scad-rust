@@ -242,7 +242,7 @@ fn slicer_output_usable(output: &crate::process::RunOutput) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{flatten, slicer_output_usable, support_seconds};
+    use super::{flatten, support_seconds};
     use serde_json::json;
     use std::fs;
 
@@ -259,7 +259,7 @@ mod tests {
         .unwrap();
         assert!(output.status.success());
         assert!(output.truncated);
-        assert!(!slicer_output_usable(&output));
+        assert!(!super::slicer_output_usable(&output));
     }
     #[test]
     fn profile_inheritance_is_merged_and_support_time_sums_interface()

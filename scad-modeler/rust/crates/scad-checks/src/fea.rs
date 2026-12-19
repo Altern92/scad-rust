@@ -1223,7 +1223,12 @@ fn record_for(
             sense: record::Sense::AtMost,
         });
     }
+    // Only when nothing else (SF, displacement) already explains the FAIL.
     if *verdict == Verdict::Fail
+        && !record.measured.as_ref().is_some_and(|m| match m.sense {
+            record::Sense::AtLeast => m.value < m.limit,
+            record::Sense::AtMost => m.value > m.limit,
+        })
         && let (Some(gap), Some(value)) = (&case.gap, thermal_gap_final)
     {
         if let Some(limit) = gap.min_mm.filter(|limit| value < *limit) {
@@ -2195,6 +2200,20 @@ mod verdict_tests {
             &root,
             &declaration,
         );
+        // A failing safety factor stays the recorded cause, not the gap.
+        let sf_record = record_for(
+            &c,
+            &Verdict::Fail,
+            Some(1.5),
+            Some(0.1),
+            None,
+            Some(0.8),
+            &root,
+            &declaration,
+        );
+        let mut sf_values = Vec::new();
+        record::push(&sf_record, &mut sf_values).unwrap();
+        assert_eq!(sf_values[0]["measured"]["value"], 1.5);
         let mut values = Vec::new();
         record::push(&record, &mut values).unwrap();
         assert_eq!(values[0]["verdict"], "FAIL");

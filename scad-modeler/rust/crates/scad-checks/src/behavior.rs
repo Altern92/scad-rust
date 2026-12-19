@@ -592,7 +592,7 @@ impl Renderer {
                     crate::process::render_timeout(),
                 )
                 .ok()?;
-                v.status.success().then(|| {
+                (v.status.success() && !v.truncated).then(|| {
                     format!(
                         "{}{}",
                         String::from_utf8_lossy(&v.stdout),

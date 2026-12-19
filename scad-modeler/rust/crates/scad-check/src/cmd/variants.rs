@@ -200,6 +200,22 @@ fn bucket(verdict: &scad_core::Verdict) -> &'static str {
     }
 }
 
+/// 2.0.0 contract: a CSG-export failure recorded by validate keeps the grid PROVISIONAL (exit 5).
+fn tool_render_unavailable(records: &Value) -> bool {
+    records.as_array().is_some_and(|records| {
+        records.iter().any(|record| {
+            record
+                .get("assumptions")
+                .and_then(Value::as_array)
+                .is_some_and(|assumptions| {
+                    assumptions.iter().filter_map(Value::as_str).any(|reason| {
+                        reason.starts_with("CSG export for ") && reason.contains(" unavailable:")
+                    })
+                })
+        })
+    })
+}
+
 fn effective_verdict(
     outcome: &scad_core::Verdict,
     gate: Option<&scad_core::Verdict>,
@@ -209,7 +225,9 @@ fn effective_verdict(
     if gate == Some(&scad_core::Verdict::Fail) {
         return scad_core::Verdict::Fail;
     }
-    if outcome == &scad_core::Verdict::Fail && render_tool_failure {
+    if outcome == &scad_core::Verdict::Fail
+        && (render_tool_failure || tool_render_unavailable(records))
+    {
         let independent_failure = records.as_array().is_some_and(|records| {
             records.iter().any(|record| {
                 if record["verdict"] != "FAIL" {
@@ -1005,11 +1023,10 @@ mod tests {
             scad_core::Verdict::Fail
         );
 
-        // Assumption wording is user-controlled evidence text and is ignored without
-        // the structured render status.
+        // The 2.0.0 CSG-export assumption alone still keeps the variant PROVISIONAL (exit 5).
         assert_eq!(
             effective_verdict(&scad_core::Verdict::Fail, None, &render_records, false),
-            scad_core::Verdict::Fail
+            scad_core::Verdict::Inconclusive("inconclusive".into())
         );
     }
 

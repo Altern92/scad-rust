@@ -1658,7 +1658,7 @@ fn import_occt_mesh(path: &Path) -> Result<(usize, usize, bool, scad_mesh::Mesh,
     }
 }
 
-#[cfg(any(feature = "occt", test))]
+#[cfg(any(feature = "occt", all(test, unix)))]
 fn occt_output_truncated(output: &crate::process::RunOutput) -> bool {
     output.truncated
 }
