@@ -13,6 +13,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
 
 const MAX_BODIES_SHOWN: usize = 20;
 const THIN_EDGE: f64 = 0.001;
+const SLIVER_CAVITY_EXTENT: f64 = 0.01;
 
 pub(crate) static EXPECTED_BODIES: LazyLock<Regex> =
     LazyLock::new(|| crate::static_regex(r"^\s*//\s*EXPECTED_BODIES\s*:\s*([0-9]+)"));
@@ -46,12 +47,19 @@ fn size(bounds: [[f64; 3]; 2]) -> [f64; 3] {
     std::array::from_fn(|axis| bounds[1][axis] - bounds[0][axis])
 }
 
-fn void_sizes(voids: Vec<Metrics>) -> String {
+fn void_summary(voids: &[Metrics]) -> (String, usize) {
+    let mut slivers = 0;
     let mut rounded: Vec<_> = voids
-        .into_iter()
+        .iter()
         .filter_map(|metrics| metrics.bounds)
-        .map(|bounds| {
-            size(bounds).map(|value| format!("{value:.3}").parse::<f64>().unwrap_or(value))
+        .filter_map(|bounds| {
+            let extents = size(bounds);
+            if extents.into_iter().fold(0.0, f64::max) < SLIVER_CAVITY_EXTENT {
+                slivers += 1;
+                None
+            } else {
+                Some(extents.map(|value| format!("{value:.3}").parse::<f64>().unwrap_or(value)))
+            }
         })
         .collect();
     rounded.sort_by(|a, b| {
@@ -66,7 +74,17 @@ fn void_sizes(voids: Vec<Metrics>) -> String {
         .into_iter()
         .map(|value| format!("({})", vector(value)))
         .collect();
-    format!("[{}]", tuples.join(", "))
+    (format!("[{}]", tuples.join(", ")), slivers)
+}
+
+fn cavity_sizes(voids: &[Metrics]) -> String {
+    let (sizes, slivers) = void_summary(voids);
+    let summary = format!("{slivers} sliver cavity/cavities < 0.01 mm");
+    match (slivers, sizes.as_str()) {
+        (0, _) => sizes,
+        (_, "[]") => summary,
+        _ => format!("{sizes}; {summary}"),
+    }
 }
 
 fn usage(message: String) -> Outcome {
@@ -77,7 +95,13 @@ fn body(actual: usize) -> &'static str {
     if actual == 1 { "body" } else { "bodies" }
 }
 
-fn evaluate(mesh: &Mesh, name: &str, expected: &str, expected_voids: &str) -> Outcome {
+fn evaluate(
+    mesh: &Mesh,
+    name: &str,
+    expected: &str,
+    expected_voids: &str,
+    source_available: bool,
+) -> Outcome {
     let mut material = Vec::new();
     let mut voids = Vec::new();
     let mut degenerate = 0;
@@ -120,7 +144,11 @@ fn evaluate(mesh: &Mesh, name: &str, expected: &str, expected_voids: &str) -> Ou
         if degenerate > 0 {
             lines.push(format!("  - NOTE: {degenerate} further component(s) are degenerate (zero or undefined volume) -- usually an unbounded pattern or a failed boolean, not separate printable pieces; prefer fixing the geometry over declaring EXPECTED_BODIES)"));
         }
-        lines.push(format!("  -> Hint: if this is intentional, declare it: // EXPECTED_BODIES: {actual}. If not, something doesn't physically touch what it should -- check the geometry that changed most recently."));
+        if source_available {
+            lines.push(format!("  -> Hint: if this is intentional, declare it: // EXPECTED_BODIES: {actual}. If not, something doesn't physically touch what it should -- check the geometry that changed most recently."));
+        } else {
+            lines.push("  -> Hint: this mesh has no source file in which to declare expected bodies; if the pieces should touch, fix the mesh where they meet.".into());
+        }
         return Outcome::new(Verdict::Fail, lines);
     }
 
@@ -138,9 +166,14 @@ fn evaluate(mesh: &Mesh, name: &str, expected: &str, expected_voids: &str) -> Ou
     }
     if !voids.is_empty() || expected_voids != "0" {
         let count = voids.len();
-        let sizes = void_sizes(voids);
+        let sizes = cavity_sizes(&voids);
         if count.to_string() != expected_voids {
-            lines.push(format!("FAIL: {name} has {count} enclosed internal cavity/cavities (size(s) {sizes}), declared {expected_voids}. Intended (magnet or nut pocket, air gap)? Hint: declare // EXPECTED_CAVITIES: {count}. If not, a hole does not reach the surface or two shells were left apart."));
+            let hint = if source_available {
+                format!("Hint: declare // EXPECTED_CAVITIES: {count}.")
+            } else {
+                "Hint: this mesh has no source file in which to declare expected cavities.".into()
+            };
+            lines.push(format!("FAIL: {name} has {count} enclosed internal cavity/cavities (size(s) {sizes}), declared {expected_voids}. Intended (magnet or nut pocket, air gap)? {hint} If not, a hole does not reach the surface or two shells were left apart."));
             return Outcome::new(Verdict::Fail, lines);
         }
         lines.push(format!(
@@ -150,29 +183,35 @@ fn evaluate(mesh: &Mesh, name: &str, expected: &str, expected_voids: &str) -> Ou
     Outcome::new(Verdict::Pass, lines)
 }
 
-pub fn run(stl: &Path, scad: &Path) -> Outcome {
+pub fn run(stl: &Path, scad: Option<&Path>) -> Outcome {
     run_impl(stl, scad, None)
 }
 
 /// Evaluate connectivity using a mesh already loaded by the caller.
 pub(crate) fn run_with_mesh(stl: &Path, scad: &Path, mesh: &Mesh) -> Outcome {
-    run_impl(stl, scad, Some(mesh))
+    run_impl(stl, Some(scad), Some(mesh))
 }
 
-fn run_impl(stl: &Path, scad: &Path, supplied_mesh: Option<&Mesh>) -> Outcome {
-    for path in [stl, scad] {
-        if !path.is_file() {
-            return usage(format!("ERROR: file not found: {}", path.display()));
-        }
+fn run_impl(stl: &Path, scad: Option<&Path>, supplied_mesh: Option<&Mesh>) -> Outcome {
+    if !stl.is_file() {
+        return usage(format!("ERROR: file not found: {}", stl.display()));
     }
-    let text = match fs::read_to_string(scad) {
-        Ok(text) => text.replace("\r\n", "\n").replace('\r', "\n"),
-        Err(error) => {
-            return usage(format!(
-                "ERROR: cannot read SCAD file {}: {error}",
-                scad.display()
-            ));
+    let text = match scad {
+        Some(scad) => {
+            if !scad.is_file() {
+                return usage(format!("ERROR: file not found: {}", scad.display()));
+            }
+            match fs::read_to_string(scad) {
+                Ok(text) => text.replace("\r\n", "\n").replace('\r', "\n"),
+                Err(error) => {
+                    return usage(format!(
+                        "ERROR: cannot read SCAD file {}: {error}",
+                        scad.display()
+                    ));
+                }
+            }
         }
+        None => String::new(),
     };
     let expected = declared(&text, &EXPECTED_BODIES, "1");
     let loaded_mesh;
@@ -200,6 +239,7 @@ fn run_impl(stl: &Path, scad: &Path, supplied_mesh: Option<&Mesh>) -> Outcome {
         basename,
         expected,
         declared(&text, &EXPECTED_CAVITIES, "0"),
+        scad.is_some(),
     )
 }
 
@@ -208,8 +248,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sliver_cavities_are_summarized_by_count() {
+        let metrics = |bounds| Metrics {
+            bounds: Some(bounds),
+            area: 0.0,
+            volume: 0.0,
+            center_mass: None,
+        };
+        let voids = [
+            metrics([[0.0, 0.0, 0.0], [0.009, 0.004, 0.002]]),
+            metrics([[0.0, 0.0, 0.0], [1.0, 0.5, 0.25]]),
+        ];
+        let rendered = cavity_sizes(&voids);
+        assert_eq!(
+            rendered,
+            "[(1.0, 0.5, 0.25)]; 1 sliver cavity/cavities < 0.01 mm"
+        );
+        assert!(!rendered.contains("0.009"));
+        assert_eq!(
+            cavity_sizes(&voids[..1]),
+            "1 sliver cavity/cavities < 0.01 mm"
+        );
+    }
+
+    #[test]
     fn missing_input_returns_usage_verdict_and_exit_code() {
-        let outcome = run(Path::new("missing.stl"), Path::new("missing.scad"));
+        let outcome = run(Path::new("missing.stl"), Some(Path::new("missing.scad")));
         assert!(matches!(outcome.verdict, Verdict::Usage(_)));
         assert_eq!(EXIT_MAP.usage, 4);
         assert_eq!(EXIT_MAP.degraded, None);

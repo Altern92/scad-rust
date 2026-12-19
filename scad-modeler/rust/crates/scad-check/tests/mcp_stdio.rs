@@ -173,6 +173,31 @@ fn handshake_tools_list_and_jsonrpc_errors() {
 }
 
 #[test]
+fn mcp_closed_stdout_exits_zero_without_crash() {
+    let root = Root::new();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["mcp", "--root"])
+        .arg(&root.0)
+        .stdin(Stdio::piped())
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        request(1, "ping", json!({}))
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert!(!stderr.contains("CRASH"), "stderr: {stderr}");
+}
+
+#[test]
 fn bad_root_is_exit_4_with_nothing_on_stdout() {
     let missing = std::env::temp_dir().join(format!("scad-mcp-no-root-{}", std::process::id()));
     let s = session(&missing, &[request(1, "ping", json!({}))], &[]);

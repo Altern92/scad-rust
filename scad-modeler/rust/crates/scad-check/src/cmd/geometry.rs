@@ -121,14 +121,14 @@ pub(crate) struct CheckConnectivity {
     #[arg(long)]
     stl: PathBuf,
     #[arg(long)]
-    scad: PathBuf,
+    scad: Option<PathBuf>,
 }
 
 impl CheckConnectivity {
     pub(crate) fn run(self) -> CliOutput {
         let Self { stl, scad } = self;
         CliOutput::from_outcome(
-            check_connectivity::run(&stl, &scad),
+            check_connectivity::run(&stl, scad.as_deref()),
             check_connectivity::EXIT_MAP,
         )
     }
