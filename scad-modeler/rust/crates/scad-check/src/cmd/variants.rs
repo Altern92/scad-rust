@@ -200,7 +200,6 @@ fn bucket(verdict: &scad_core::Verdict) -> &'static str {
     }
 }
 
-/// 2.0.0 contract: a CSG-export failure recorded by validate keeps the grid PROVISIONAL (exit 5).
 fn tool_render_unavailable(records: &Value) -> bool {
     records.as_array().is_some_and(|records| {
         records.iter().any(|record| {
@@ -220,14 +219,11 @@ fn effective_verdict(
     outcome: &scad_core::Verdict,
     gate: Option<&scad_core::Verdict>,
     records: &Value,
-    render_tool_failure: bool,
 ) -> scad_core::Verdict {
     if gate == Some(&scad_core::Verdict::Fail) {
         return scad_core::Verdict::Fail;
     }
-    if outcome == &scad_core::Verdict::Fail
-        && (render_tool_failure || tool_render_unavailable(records))
-    {
+    if outcome == &scad_core::Verdict::Fail && tool_render_unavailable(records) {
         let independent_failure = records.as_array().is_some_and(|records| {
             records.iter().any(|record| {
                 if record["verdict"] != "FAIL" {
@@ -243,7 +239,7 @@ fn effective_verdict(
             })
         });
         if !independent_failure {
-            return scad_core::Verdict::Inconclusive("inconclusive".into());
+            return scad_core::Verdict::Inconclusive("OpenSCAD render unavailable".into());
         }
     }
     if outcome == &scad_core::Verdict::Fail {
@@ -390,12 +386,10 @@ impl Variants {
                 .and_then(|value| value.get("render_tool_failure"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let effective_verdict = effective_verdict(
-                &outcome.verdict,
-                gate_verdict.as_ref(),
-                &records,
-                render_tool_failure,
-            );
+            // render_tool_failure only changes the reason text: the 2.x exit contract keeps
+            // an STL-render crash REJECTED (CHANGELOG 2.0.0).
+            let effective_verdict =
+                effective_verdict(&outcome.verdict, gate_verdict.as_ref(), &records);
             let verdict_bucket = bucket(&effective_verdict);
             let measurement = records.as_array()
                 .and_then(|values| values.iter().find(|record| record["check"].as_str() == blocking.as_deref()))
@@ -417,12 +411,22 @@ impl Variants {
                 .find(|line| line.starts_with("VARIANT_REJECTED "))
                 .cloned();
             let mut reason = if render_tool_failure {
-                let detail = outcome
-                    .stderr_lines
+                let detail = record_reasons
                     .iter()
-                    .find(|line| line.contains("render failed"))
+                    .chain(
+                        outcome
+                            .stderr_lines
+                            .iter()
+                            .filter(|line| !line.starts_with("VARIANT_REJECTED ")),
+                    )
                     .cloned()
-                    .unwrap_or_else(|| "OpenSCAD render failed".into());
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let detail = if detail.is_empty() {
+                    "OpenSCAD render failed".into()
+                } else {
+                    detail
+                };
                 json!(format!("OpenSCAD tool failure: {detail}"))
             } else if !record_reasons.is_empty() {
                 json!(record_reasons.join("; "))
@@ -977,8 +981,8 @@ mod tests {
             {"check": "connectivity", "verdict": "FAIL", "evidence_class": "UNKNOWN"}
         ]);
         assert_eq!(
-            effective_verdict(&scad_core::Verdict::Fail, None, &render_records, true),
-            scad_core::Verdict::Inconclusive("inconclusive".into())
+            effective_verdict(&scad_core::Verdict::Fail, None, &render_records),
+            scad_core::Verdict::Inconclusive("OpenSCAD render unavailable".into())
         );
 
         let records_with_geometry_failure = json!([
@@ -994,8 +998,7 @@ mod tests {
             effective_verdict(
                 &scad_core::Verdict::Fail,
                 None,
-                &records_with_geometry_failure,
-                true,
+                &records_with_geometry_failure
             ),
             scad_core::Verdict::Fail
         );
@@ -1017,32 +1020,10 @@ mod tests {
             effective_verdict(
                 &scad_core::Verdict::Fail,
                 None,
-                &records_with_measured_connectivity_failure,
-                true,
+                &records_with_measured_connectivity_failure
             ),
             scad_core::Verdict::Fail
         );
-
-        // The 2.0.0 CSG-export assumption alone still keeps the variant PROVISIONAL (exit 5).
-        assert_eq!(
-            effective_verdict(&scad_core::Verdict::Fail, None, &render_records, false),
-            scad_core::Verdict::Inconclusive("inconclusive".into())
-        );
-    }
-
-    #[test]
-    fn stl_render_failure_status_is_provisional_and_connectivity_failure_is_fail() {
-        let tool_failure = effective_verdict(&scad_core::Verdict::Fail, None, &json!([]), true);
-        assert_eq!(
-            tool_failure,
-            scad_core::Verdict::Inconclusive("inconclusive".into())
-        );
-        assert_eq!(EXIT_MAP.code_for(&tool_failure), 5);
-
-        let geometry_failure =
-            effective_verdict(&scad_core::Verdict::Fail, None, &json!([]), false);
-        assert_eq!(geometry_failure, scad_core::Verdict::Fail);
-        assert_eq!(EXIT_MAP.code_for(&geometry_failure), 3);
     }
 
     fn gate_spec(min_evidence: Option<&str>) -> Spec {

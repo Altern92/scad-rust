@@ -377,7 +377,7 @@ fn cli_lists_solver_crash_as_provisional_with_reason_not_pass() {
     let fake_openscad = fixture.0.join("fake-openscad-crash");
     fs::write(
         &fake_openscad,
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version 2021.01'; exit 0; fi\nout=\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; out=$1; fi; shift; done\ncase \"$out\" in *.csg) echo 'cube();' > \"$out\"; exit 0;; esac\necho 'injected STL render crash' >&2\nexit 17\n",
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version 2021.01'; exit 0; fi\necho 'injected solver crash' >&2\nexit 17\n",
     )
     .unwrap();
     fs::set_permissions(&fake_openscad, fs::Permissions::from_mode(0o755)).unwrap();
@@ -415,7 +415,61 @@ fn cli_lists_solver_crash_as_provisional_with_reason_not_pass() {
     assert!(
         variant["reason"]
             .as_str()
-            .is_some_and(|reason| reason.contains("render failed") && !reason.contains("rejected"))
+            .is_some_and(|reason| reason.contains("injected solver crash")),
+        "{report:#}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_keeps_stl_render_crash_rejected_with_tool_failure_reason() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::with_declaration_markers();
+    let fake_openscad = fixture.0.join("fake-openscad-crash");
+    fs::write(
+        &fake_openscad,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'OpenSCAD version 2021.01'; exit 0; fi\nout=\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; out=$1; fi; shift; done\ncase \"$out\" in *.csg) echo 'cube();' > \"$out\"; exit 0;; esac\necho 'injected STL render crash' >&2\nexit 17\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake_openscad, fs::Permissions::from_mode(0o755)).unwrap();
+    let report_path = fixture.0.join("crash.json");
+    let result_path = fixture.0.join("result.json");
+    let output = fixture
+        .command()
+        .env("OPENSCAD", &fake_openscad)
+        .args([
+            "variants",
+            "--project",
+            fixture.0.to_str().unwrap(),
+            "--sample",
+            "lhs",
+            "--ranges",
+            fixture.0.join("ranges.json").to_str().unwrap(),
+            "--seed",
+            "5",
+            "--budget",
+            "1",
+            "--out",
+            report_path.to_str().unwrap(),
+            "--result-json",
+            result_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let result: Value = serde_json::from_slice(&fs::read(result_path).unwrap()).unwrap();
+    let report: Value = serde_json::from_slice(&fs::read(report_path).unwrap()).unwrap();
+    // 2.x contract (CHANGELOG 2.0.0): a crash in the STL render stays REJECTED, exit 3;
+    // only the reason names the tool failure instead of a design rejection.
+    assert_eq!(output.status.code(), Some(3), "{result:#}\n{report:#}");
+    let variant = &report["variants"][0];
+    assert_eq!(variant["bucket"], "REJECTED");
+    assert!(
+        variant["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("OpenSCAD tool failure:")
+                && !reason.contains("VARIANT_REJECTED")),
+        "{report:#}"
     );
 }
 
