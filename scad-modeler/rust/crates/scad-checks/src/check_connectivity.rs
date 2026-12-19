@@ -79,10 +79,11 @@ fn void_summary(voids: &[Metrics]) -> (String, usize) {
 
 fn cavity_sizes(voids: &[Metrics]) -> String {
     let (sizes, slivers) = void_summary(voids);
-    if slivers == 0 {
-        sizes
-    } else {
-        format!("{sizes}; {slivers} sliver cavity/cavities < 0.01 mm")
+    let summary = format!("{slivers} sliver cavity/cavities < 0.01 mm");
+    match (slivers, sizes.as_str()) {
+        (0, _) => sizes,
+        (_, "[]") => summary,
+        _ => format!("{sizes}; {summary}"),
     }
 }
 
@@ -143,7 +144,11 @@ fn evaluate(
         if degenerate > 0 {
             lines.push(format!("  - NOTE: {degenerate} further component(s) are degenerate (zero or undefined volume) -- usually an unbounded pattern or a failed boolean, not separate printable pieces; prefer fixing the geometry over declaring EXPECTED_BODIES)"));
         }
-        lines.push(format!("  -> Hint: if this is intentional, declare it: // EXPECTED_BODIES: {actual}. If not, something doesn't physically touch what it should -- check the geometry that changed most recently."));
+        if source_available {
+            lines.push(format!("  -> Hint: if this is intentional, declare it: // EXPECTED_BODIES: {actual}. If not, something doesn't physically touch what it should -- check the geometry that changed most recently."));
+        } else {
+            lines.push("  -> Hint: this mesh has no source file in which to declare expected bodies; if the pieces should touch, fix the mesh where they meet.".into());
+        }
         return Outcome::new(Verdict::Fail, lines);
     }
 
@@ -260,6 +265,10 @@ mod tests {
             "[(1.0, 0.5, 0.25)]; 1 sliver cavity/cavities < 0.01 mm"
         );
         assert!(!rendered.contains("0.009"));
+        assert_eq!(
+            cavity_sizes(&voids[..1]),
+            "1 sliver cavity/cavities < 0.01 mm"
+        );
     }
 
     #[test]

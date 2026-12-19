@@ -35,7 +35,7 @@ check_collisions	--near-miss-tolerance		near_miss_tolerance	float	_StoreAction	n
 check_connectivity	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
 check_connectivity	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
 check_connectivity	--stl		stl		_StoreAction	null	null	true	null
-check_connectivity	--scad		scad		_StoreAction	null	null	true	null
+check_connectivity	--scad		scad		_StoreAction	null	null	false	null
 check_dependencies	-h		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
 check_dependencies	--help		help		_HelpAction	0	"""==SUPPRESS=="""	false	null
 check_dependencies	--scad		scad		_StoreAction	null	null	true	null

@@ -70,8 +70,9 @@ fn imported_stl_without_scad_passes_solid_and_fails_on_enclosed_void() {
     assert_eq!(solid_output.status.code(), Some(0));
 
     let cavity = temp.0.join("cavity.stl");
-    tetrahedron(&cavity, 0.0, 10.0, true, false);
-    tetrahedron(&cavity, 1.0, 1.0, false, true);
+    // Outward winding for the solid, inward for the void inside it.
+    tetrahedron(&cavity, 0.0, 10.0, false, false);
+    tetrahedron(&cavity, 1.0, 1.0, true, true);
     let imported = check(&cavity, None);
     let source = temp.0.join("model.scad");
     std::fs::write(&source, "cube(1);\n").unwrap();
@@ -82,4 +83,22 @@ fn imported_stl_without_scad_passes_solid_and_fails_on_enclosed_void() {
     assert!(imported_stdout.contains("has 1 enclosed internal cavity"));
     assert!(imported_stdout.contains("mesh has no source file"));
     assert!(!imported_stdout.contains("declare // EXPECTED_CAVITIES"));
+    assert!(
+        String::from_utf8_lossy(&with_source.stdout)
+            .contains("Hint: declare // EXPECTED_CAVITIES: 1.")
+    );
+}
+
+#[test]
+fn imported_stl_with_two_bodies_does_not_ask_for_a_source_declaration() {
+    let temp = Temp::new();
+    let two = temp.0.join("two.stl");
+    tetrahedron(&two, 0.0, 1.0, false, false);
+    tetrahedron(&two, 5.0, 1.0, false, true);
+    let output = check(&two, None);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(3), "{stdout}");
+    assert!(stdout.contains("has 2 disconnected bodies"), "{stdout}");
+    assert!(stdout.contains("no source file in which to declare expected bodies"));
+    assert!(!stdout.contains("// EXPECTED_BODIES"));
 }
