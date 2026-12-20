@@ -860,5 +860,11 @@
  ],
  "AC-R30.3": [
   "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::release_requires_a_hidden_benchmark_run_for_its_version"
+ ],
+ "AC-R100.1": [
+  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::variant_approval_round_trip_waivers_tamper_and_refusals",
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::freshness_manifest_collects_material_files_from_run_records_and_requirements",
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::freshness_tracks_nested_external_openscad_libraries",
+  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::freshness_manifest_detects_changed_external_input_and_names_dependents"
  ]
 }

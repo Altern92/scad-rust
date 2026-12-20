@@ -69,9 +69,17 @@ impl Approval {
             profile,
             project_dir,
         } = self;
+        let requested_profile = profile
+            .clone()
+            .or_else(|| std::env::var("SCAD_REQUIREMENTS_PROFILE").ok());
+        let selected_profile = requested_profile.as_deref().unwrap_or("all");
         if action == "verify" {
             let approved = file.unwrap_or_else(|| PathBuf::from("approved.json"));
-            return match super::variants::verify_approved(&project_dir, &approved) {
+            return match super::variants::verify_approved(
+                &project_dir,
+                &approved,
+                requested_profile.as_deref(),
+            ) {
                 Ok(()) => CliOutput {
                     stdout: "APPROVED_VARIANT: VERIFIED\n".into(),
                     exit_code: 0,
@@ -99,6 +107,7 @@ impl Approval {
                 &project_dir,
                 &variant,
                 quote.as_deref().unwrap_or(""),
+                selected_profile,
             ) {
                 Ok(()) => CliOutput {
                     stdout: format!("APPROVED_VARIANT: {variant}\n"),
@@ -121,18 +130,38 @@ impl Approval {
             };
         }
         let file = file.unwrap_or_else(|| project_dir.join(requirements::DEFAULT_FILE));
-        let env_profile =
-            std::env::var("SCAD_REQUIREMENTS_PROFILE").unwrap_or_else(|_| "all".into());
-        CliOutput::from_outcome(
+        let mut output = CliOutput::from_outcome(
             requirements::approval(
                 &action,
                 &project_dir,
                 &file,
-                profile.as_deref().unwrap_or(&env_profile),
+                selected_profile,
                 quote.as_deref(),
             ),
             requirements::EXIT_MAP,
-        )
+        );
+        if action == "status" {
+            let approved_path = project_dir.join("approved.json");
+            if let Ok(bytes) = std::fs::read(approved_path)
+                && let Ok(approved) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            {
+                let stale = super::variants::stale_freshness(
+                    &approved,
+                    super::variants::freshness_profile(&approved, requested_profile.as_deref()),
+                );
+                if stale.len() == 1 && stale[0].starts_with("no freshness manifest") {
+                    output
+                        .stdout
+                        .push_str("APPROVAL_STATUS: no freshness manifest (approved before 2.2)\n");
+                } else if !stale.is_empty() {
+                    output.stdout.push_str(&format!(
+                        "APPROVAL_STATUS: STALE (stale evidence: {})\n",
+                        stale.join("; ")
+                    ));
+                }
+            }
+        }
+        output
     }
 }
 
