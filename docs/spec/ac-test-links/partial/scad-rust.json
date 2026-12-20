@@ -68,10 +68,6 @@
  "AC-R62.1": [
   "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::ci_fast_excludes_slow_drain_tests_and_full_ci_runs_them"
  ],
- "AC-R78.1": [
-  "scad-modeler/rust/crates/scad-core/src/materials.rs::missing_doi_is_rejected_at_load_boundary",
-  "scad-modeler/rust/crates/scad-core/src/materials.rs::unknown_evidence_is_rejected_at_load_boundary"
- ],
  "AC-R86.1": [
   "scad-modeler/rust/crates/scad-check/tests/step_cli.rs::l1_l2_fixtures_have_explicit_truck_exit_codes",
   "scad-modeler/rust/crates/scad-check/tests/step_cli.rs::import_step_json_reports_parts_in_assembly_coordinates_and_rejects_missing_product",
