@@ -1,0 +1,3 @@
+# pin_d5_l6
+
+This agent-loop task uses a 5 mm × 6 mm pin and an independently rendered mating bore. The declared 0.4 mm diametral clearance is checked from meshes by the project fit check. This checks the round fit only; it does not establish material, load capacity, or print tolerances.

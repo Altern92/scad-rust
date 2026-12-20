@@ -2,7 +2,7 @@
 
 This example shows a small loop in which a model writes one OpenSCAD part, `scad-check validate --all` checks the resulting project, and the next model request receives only compact failure, inconclusive, or unverified lines and checker hints. It is an example workflow; it does not add a `scad-check` command.
 
-The current 11 tasks are all cylindrical pin and bore fit exercises based on the repository's `minimal_fit` contract. Different diameters and lengths do not make them different mechanical categories: they do not check gear meshing, bearing standards, snap retention, screw strength, box walls, or bracket hole placement. Five hand-written sources (`shaft_guide.scad`, `screw_pilot.scad`, `hinge_pin.scad`, `bracket_boss.scad`, and `alignment_dowel.scad`) are checked against the fit contract; each must pass, and its 99 mm broken variant must fail. This task set is too repetitive to support a broad benchmark claim.
+The current 11 tasks are all cylindrical pin and bore fit exercises based on the repository's `minimal_fit` contract. Different diameters and lengths do not make them different mechanical categories: they do not check gear meshing, bearing standards, snap retention, screw strength, box walls, or bracket hole placement. Five hand-written sources (`pin_d8_l12.scad`, `pin_d4_l8.scad`, `pin_d6_l20.scad`, `pin_d5_l6.scad`, and `pin_d10_l18.scad`) are checked against the fit contract; each must pass, and its 99 mm broken variant must fail. This task set is too repetitive to support a broad benchmark claim.
 
 ## Run one task
 
@@ -13,7 +13,7 @@ export SCAD_CHECK_BIN=/path/to/scad-check
 export LLM_API_KEY='...'
 export LLM_BASE_URL='https://your-openai-compatible-endpoint.example/v1'
 export LLM_MODEL='your-model-name'
-./agent-loop.sh tasks/shaft_guide
+./agent-loop.sh tasks/pin_d8_l12
 ```
 
 `LLM_BASE_URL` is the API base URL without `/chat/completions`. Nebius Token Factory is one example of an OpenAI-compatible endpoint; its base URL is intentionally a placeholder and no account details are included. The API key is read only from `LLM_API_KEY` and is not placed in prompts, output, or `run.json`.
