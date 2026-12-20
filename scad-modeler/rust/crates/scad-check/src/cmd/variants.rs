@@ -1856,7 +1856,8 @@ mod tests {
             entry["sha256"],
             format!("{:x}", Sha256::digest(fs::read(&material).unwrap()))
         );
-        let approved = json!({"freshness":manifest});
+        // Only the material entry: the OpenSCAD tool entry depends on whether OpenSCAD is installed here.
+        let approved = json!({"freshness":[entry.clone()]});
         assert!(stale_freshness(&approved, "all").is_empty());
         fs::write(&material, r#"{"PLA":{"hdT":60}}"#).unwrap();
         let stale = stale_freshness(&approved, "all").join("; ");
