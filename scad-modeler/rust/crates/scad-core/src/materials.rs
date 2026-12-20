@@ -180,6 +180,15 @@ pub fn load_materials(text: &str) -> Result<Vec<MaterialProfile>, String> {
         ) {
             return Err(format!("{id}: unknown symmetry {symmetry}"));
         }
+        let has_uncertainty = t.iter().any(|(key, value)| {
+            key.ends_with("_sd")
+                || (key == "uncertainty" && value.as_str().is_some_and(|s| !s.trim().is_empty()))
+        });
+        if !has_uncertainty {
+            return Err(format!(
+                "{id}: missing uncertainty (give *_sd values or an uncertainty note)"
+            ));
+        }
         let profile = MaterialProfile {
             id: id.clone(),
             material: required("material")?,
@@ -258,7 +267,7 @@ mod tests {
             .iter()
             .find(|profile| profile.id == "pla_issabayeva_2023_cte")
             .unwrap();
-        assert_eq!(issabayeva.alpha_1_per_k, Some(69.9e-6));
+        assert_eq!(issabayeva.alpha_1_per_k, Some(71.37e-6));
         assert_eq!(issabayeva.alpha_2_per_k, Some(69.9e-6));
         assert_eq!(issabayeva.alpha_3_per_k, Some(74.36e-6));
         assert_eq!(
@@ -315,6 +324,35 @@ mod tests {
         let bad = DATA.replace("alpha_1_per_k = 0.000096", "alpha_1_per_k = -0.000096");
         assert!(load_materials(&bad).unwrap_err().contains("alpha_1_per_k"));
     }
+
+    #[test]
+    fn every_loaded_material_value_has_uncertainty_or_states_it_is_unknown() {
+        let src = DATA.replace(
+            "uncertainty = \"computed RVE model; the source reports no uncertainty\"\n",
+            "",
+        );
+        assert_ne!(src, DATA);
+        let err = load_materials(&src).unwrap_err();
+        assert!(
+            err.contains("pla_bartosiak2023_rve") && err.contains("missing uncertainty"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn measured_profile_without_sd_values_is_rejected_at_load_boundary() {
+        let src = DATA
+            .replace("E1_sd = 80.0\n", "")
+            .replace("E2_sd = 130.0\n", "")
+            .replace("strength_tension_sd = { dir1 = 8.0, dir2 = 8.0 }\n", "");
+        assert_ne!(src, DATA);
+        let err = load_materials(&src).unwrap_err();
+        assert!(
+            err.contains("pla_bartosiak2023_flat_asprinted") && err.contains("missing uncertainty"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn non_pd_rve_is_rejected_by_loader() {
         let bad = DATA.replace("nu12 = 0.28", "nu12 = 0.9");

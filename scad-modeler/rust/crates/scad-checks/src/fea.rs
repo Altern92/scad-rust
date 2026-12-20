@@ -1717,7 +1717,7 @@ mod verdict_tests {
         });
         let parsed = Case::parse(&project, &project, &base).unwrap();
         let thermal = parsed.thermal.unwrap();
-        assert_eq!(thermal.alpha, [69.9e-6, 69.9e-6, 74.36e-6]);
+        assert_eq!(thermal.alpha, [71.37e-6, 69.9e-6, 74.36e-6]);
         assert_eq!(thermal.tg_c, Some(55.0));
         assert_eq!(thermal.profile.as_deref(), Some("pla_issabayeva_2023_cte"));
         let record_json = serde_json::json!({
@@ -1735,7 +1735,7 @@ mod verdict_tests {
         )
         .assumptions;
         assert!(assumptions.iter().any(|text| {
-            text.contains("thermal alpha [1/K] = [6.99e-5, 6.99e-5, 7.436e-5]")
+            text.contains("thermal alpha [1/K] = [7.137e-5, 6.99e-5, 7.436e-5]")
                 && text.contains("Tg = Some(55.0) C")
                 && text.contains("material profile pla_issabayeva_2023_cte")
         }));
