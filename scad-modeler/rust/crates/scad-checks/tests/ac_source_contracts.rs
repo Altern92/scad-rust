@@ -425,7 +425,7 @@ fn validator_container_enforces_runtime_isolation() {
     );
     let project = root.join("scad-modeler/examples/minimal_fit");
     let mount = format!("{}:/in:ro", project.display());
-    let command = "set -eu; test \"$(id -u)\" -ne 0; for c in cc gcc clang rustc; do if command -v \"$c\" >/dev/null 2>&1; then echo \"compiler present: $c\" >&2; exit 1; fi; done; if timeout 3 bash -c 'echo > /dev/tcp/1.1.1.1/80' >/dev/null 2>&1; then echo 'network connect succeeded' >&2; exit 1; fi; if touch /in/.validator-write-test 2>/dev/null; then echo 'project mount is writable' >&2; exit 1; fi; mkdir -p /scratch/project/build; validator-copy-project /in /scratch/project; cd /scratch/project; xvfb-run -a scad-check validate --all";
+    let command = "set -eu; test \"$(id -u)\" -ne 0; for c in cc gcc clang rustc; do if command -v \"$c\" >/dev/null 2>&1; then echo \"compiler present: $c\" >&2; exit 1; fi; done; if timeout 3 bash -c 'echo > /dev/tcp/1.1.1.1/80' >/dev/null 2>&1; then echo 'network connect succeeded' >&2; exit 1; fi; if touch /in/.validator-write-test 2>/dev/null; then echo 'project mount is writable' >&2; exit 1; fi; echo 'step: copy' >&2; mkdir -p /scratch/project/build; timeout -k 10 120 validator-copy-project /in /scratch/project; cd /scratch/project; echo 'step: validate' >&2; timeout -k 10 900 xvfb-run -a scad-check validate --all";
     // Same isolation flags as scripts/validator/run.sh: host uid, uid-owned /scratch tmpfs.
     let id = |flag: &str| {
         let out = Command::new("id").arg(flag).output().expect("id");
@@ -445,10 +445,18 @@ fn validator_container_enforces_runtime_isolation() {
             "ALL",
             "--security-opt",
             "no-new-privileges",
+            "--pids-limit",
+            "256",
+            "--memory",
+            "4g",
+            "--cpus",
+            "2",
             "--user",
             &user,
             "--env",
             "HOME=/scratch",
+            "--workdir",
+            "/scratch",
             "--tmpfs",
             "/tmp:rw,noexec,nosuid,size=64m,mode=1777",
             "--tmpfs",
