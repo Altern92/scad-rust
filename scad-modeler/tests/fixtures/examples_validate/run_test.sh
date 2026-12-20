@@ -13,7 +13,11 @@ examples="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../examples" && pwd)"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0; count=0
 for dir in "$examples"/*/; do
-    name=$(basename "$dir"); count=$((count + 1))
+    name=$(basename "$dir")
+    # Workflow examples exercise scad-check projects in their task subdirectories;
+    # the parent is not itself a project root.
+    [ "$name" != agent-loop ] || continue
+    count=$((count + 1))
     cp -R "$dir" "$tmp/$name"
     out=$(cd "$tmp/$name" && "$SCAD_CHECK_BIN" validate --all 2>&1); r=$?
     if [ $r -ne 0 ] || ! grep -q "All executed checks passed" <<< "$out"; then
