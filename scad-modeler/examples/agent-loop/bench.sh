@@ -25,22 +25,19 @@ json='[]'
 printf '| task | baseline verdict | loop verdict | rounds |\n|---|---:|---:|---:|\n' > "$out/summary.md"
 for task in "$here"/tasks/*; do
     name=$(basename "$task")
-    baseline_dir=$(mktemp -d "${TMPDIR:-/tmp}/agent-loop-base.XXXXXX")
-    loop_dir=$(mktemp -d "${TMPDIR:-/tmp}/agent-loop-loop.XXXXXX")
-    cp -R "$task"/. "$baseline_dir"/
-    cp -R "$task"/. "$loop_dir"/
     base_rc=0; loop_rc=0
-    "$here/agent-loop.sh" --no-feedback "$baseline_dir" > "$out/$name.baseline.log" 2>&1 || base_rc=$?
-    "$here/agent-loop.sh" "$loop_dir" > "$out/$name.loop.log" 2>&1 || loop_rc=$?
-    base=$(jq -r '.final_verdict' "$baseline_dir/run.json")
-    loop=$(jq -r '.final_verdict' "$loop_dir/run.json")
-    rounds=$(jq -r '.rounds' "$loop_dir/run.json")
+    baseline_out="$out/$name-baseline"
+    loop_out="$out/$name-loop"
+    AGENT_LOOP_OUT_DIR="$baseline_out" "$here/agent-loop.sh" --no-feedback "$task" > "$out/$name.baseline.log" 2>&1 || base_rc=$?
+    AGENT_LOOP_OUT_DIR="$loop_out" "$here/agent-loop.sh" "$task" > "$out/$name.loop.log" 2>&1 || loop_rc=$?
+    base=$(jq -r '.final_verdict' "$baseline_out/$name/run.json")
+    loop=$(jq -r '.final_verdict' "$loop_out/$name/run.json")
+    rounds=$(jq -r '.rounds' "$loop_out/$name/run.json")
     printf '| %s | %s | %s | %s |\n' "$name" "$base" "$loop" "$rounds" >> "$out/summary.md"
     row=$(jq -n --arg task "$name" --arg baseline "$base" --arg loop "$loop" --argjson rounds "$rounds" '{task:$task,baseline_verdict:$baseline,loop_verdict:$loop,rounds:$rounds}')
     json=$(printf '%s' "$json" | jq --argjson row "$row" '. + [$row]')
-    cp "$baseline_dir/run.json" "$out/$name.baseline.json"
-    cp "$loop_dir/run.json" "$out/$name.loop.json"
-    rm -rf "$baseline_dir" "$loop_dir"
+    cp "$baseline_out/$name/run.json" "$out/$name.baseline.json"
+    cp "$loop_out/$name/run.json" "$out/$name.loop.json"
     [ "$base_rc" -eq 0 ] || :
     [ "$loop_rc" -eq 0 ] || :
 done

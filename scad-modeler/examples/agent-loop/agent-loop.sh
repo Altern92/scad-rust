@@ -24,12 +24,14 @@ max_requests=${AGENT_LOOP_MAX_REQUESTS:-8}
 case "$max_requests" in ''|*[!0-9]*) usage ;; esac
 [ "$max_requests" -ge "$max_rounds" ] && [ "$max_requests" -le 16 ] || { echo "request cap must be >= rounds and <= 16" >&2; exit 4; }
 
-run_json="$task_dir/run.json"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agent-loop.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-task_text=$(cat "$task_dir/task.md")
+project_dir="$tmp/project"
+mkdir "$project_dir"
+cp -R "$task_dir"/. "$project_dir"/
+task_text=$(cat "$project_dir/task.md")
 system_text=$(cat "$here/prompt.md")
-project_context=$(find "$task_dir" -type f \( -name '*.json' -o -name '*.scad' \) ! -name run.json ! -path "$task_dir/build/*" -print | sort | while IFS= read -r f; do printf '\n--- %s ---\n' "${f#"$task_dir"/}"; cat "$f"; done)
+project_context=$(find "$project_dir" -type f \( -name '*.json' -o -name '*.scad' \) ! -name run.json ! -path "$project_dir/build/*" -print | sort | while IFS= read -r f; do printf '\n--- %s ---\n' "${f#"$project_dir"/}"; cat "$f"; done)
 feedback=''
 rounds=0 requests=0 total_tokens=0 final=INCONCLUSIVE
 round_json='[]'
@@ -37,8 +39,8 @@ start=$(date +%s)
 
 while [ "$rounds" -lt "$max_rounds" ] && [ "$requests" -lt "$max_requests" ]; do
     rounds=$((rounds + 1))
-    user_text="TASK:\n$task_text\n\nPROJECT FILES:\n$project_context\n"
-    if [ -n "$feedback" ]; then user_text="$user_text\nSCAD-CHECK FEEDBACK (repair these findings):\n$feedback"; fi
+    user_text=$(printf 'TASK:\n%s\n\nPROJECT FILES:\n%s\n' "$task_text" "$project_context")
+    if [ -n "$feedback" ]; then user_text=$(printf '%s\nSCAD-CHECK FEEDBACK (repair these findings):\n%s' "$user_text" "$feedback"); fi
     jq -n --arg model "${LLM_MODEL:-offline-stub}" --arg system "$system_text" --arg user "$user_text" \
       '{model:$model,messages:[{role:"system",content:$system},{role:"user",content:$user}]}' > "$tmp/request.json"
     response_ok=0 attempt=0
@@ -49,8 +51,9 @@ while [ "$rounds" -lt "$max_rounds" ] && [ "$requests" -lt "$max_requests" ]; do
         if [ -n "${LLM_CMD:-}" ]; then
             if sh -c "$LLM_CMD" < "$tmp/request.json" > "$tmp/response.json" 2>/dev/null; then response_ok=1; break; fi
         else
+            (umask 077; printf 'header = "Content-Type: application/json"\nheader = "Authorization: Bearer %s"\n' "$LLM_API_KEY" > "$tmp/curl.conf")
             status=$(curl --silent --show-error --max-time 45 -o "$tmp/response.json" -w '%{http_code}' \
-              -H 'Content-Type: application/json' -H "Authorization: Bearer $LLM_API_KEY" \
+              --config "$tmp/curl.conf" \
               --data-binary "@$tmp/request.json" "${LLM_BASE_URL%/}/chat/completions" 2>/dev/null || true)
             case "$status" in 2*) response_ok=1; break ;; 429|5*|000|'') ;; *) break ;; esac
         fi
@@ -68,8 +71,8 @@ while [ "$rounds" -lt "$max_rounds" ] && [ "$requests" -lt "$max_requests" ]; do
         break
     fi
     # This demo accepts one source file per task and keeps the checker contract files intact.
-    target_rel=$(jq -r '.target // empty' "$task_dir/agent-loop.json" 2>/dev/null || true)
-    if [ -n "$target_rel" ]; then target="$task_dir/$target_rel"; else target=$(find "$task_dir" -type f -name '*.scad' | sort | head -n 1); fi
+    target_rel=$(jq -r '.target // empty' "$project_dir/agent-loop.json" 2>/dev/null || true)
+    if [ -n "$target_rel" ]; then target="$project_dir/$target_rel"; else target=$(find "$project_dir" -type f -name '*.scad' | sort | head -n 1); fi
     if [ -z "$target" ]; then
         final=INCONCLUSIVE
         round_json=$(printf '%s' "$round_json" | jq --arg verdict "$final" '. + [{verdict:$verdict,findings:"INCONCLUSIVE: project has no target SCAD file."}]')
@@ -78,12 +81,12 @@ while [ "$rounds" -lt "$max_rounds" ] && [ "$requests" -lt "$max_requests" ]; do
     printf '%s\n' "$scad" > "$target"
     check_out="$tmp/check.$rounds.log"
     check_rc=0
-    "$checker" validate --project-dir "$task_dir" --all > "$check_out" 2>&1 || check_rc=$?
+    "$checker" validate --project-dir "$project_dir" --all > "$check_out" 2>&1 || check_rc=$?
     test_file=''
-    if [ -f "$task_dir/scad_tests.json" ]; then test_file=scad_tests.json
-    elif [ -f "$task_dir/requirements/scad_tests.json" ]; then test_file=requirements/scad_tests.json
+    if [ -f "$project_dir/scad_tests.json" ]; then test_file=scad_tests.json
+    elif [ -f "$project_dir/requirements/scad_tests.json" ]; then test_file=requirements/scad_tests.json
     fi
-    if [ -n "$test_file" ]; then "$checker" test --project-dir "$task_dir" "$test_file" >> "$check_out" 2>&1 || check_rc=$?; fi
+    if [ -n "$test_file" ]; then "$checker" test --project-dir "$project_dir" "$test_file" >> "$check_out" 2>&1 || check_rc=$?; fi
     lines=$(awk '/FAIL|INCONCLUSIVE|UNVERIFIED|NOT CHECKED|NOT VERIFIED|[Hh]int:|^HINT:|^NEXT:/ {print; n++; if (n>=40) exit}' "$check_out" | head -c 4096)
     if grep -Eq '(^|[^A-Z])(FAIL|INCONCLUSIVE|UNVERIFIED|NOT CHECKED|NOT VERIFIED)([^A-Z]|$)' "$check_out"; then
         final=$(awk '/FAIL|INCONCLUSIVE|UNVERIFIED|NOT CHECKED|NOT VERIFIED/ { if ($0 ~ /FAIL/) f=1; if ($0 ~ /INCONCLUSIVE/) i=1; if ($0 ~ /UNVERIFIED|NOT CHECKED|NOT VERIFIED/) u=1 } END { if(f) print "FAIL"; else if(i) print "INCONCLUSIVE"; else if(u) print "UNVERIFIED" }' "$check_out")
@@ -99,8 +102,12 @@ while [ "$rounds" -lt "$max_rounds" ] && [ "$requests" -lt "$max_requests" ]; do
     feedback=$lines
 done
 elapsed=$(($(date +%s) - start))
+out_root=${AGENT_LOOP_OUT_DIR:-./agent-loop-out}
+task_name=$(basename "$task_dir")
+out_dir="$out_root/$task_name"
+mkdir -p "$out_dir"
 jq -n --argjson rounds "$rounds" --argjson results "$round_json" --arg final "$final" \
  --argjson tokens "$total_tokens" --argjson wall "$elapsed" --argjson requests "$requests" \
- '{rounds:$rounds,per_round:$results,final_verdict:$final,total_tokens:$tokens,wall_time_seconds:$wall,requests:$requests}' > "$run_json"
+ '{rounds:$rounds,per_round:$results,final_verdict:$final,total_tokens:$tokens,wall_time_seconds:$wall,requests:$requests}' > "$out_dir/run.json"
 printf 'final verdict: %s (%s rounds)\n' "$final" "$rounds"
 [ "$final" = PASS ]
