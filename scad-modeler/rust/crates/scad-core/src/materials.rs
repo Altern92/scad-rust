@@ -315,6 +315,25 @@ mod tests {
         let bad = DATA.replace("alpha_1_per_k = 0.000096", "alpha_1_per_k = -0.000096");
         assert!(load_materials(&bad).unwrap_err().contains("alpha_1_per_k"));
     }
+
+    #[test]
+    #[ignore = "defect: material profiles accept values without uncertainty or an explicit unknown-uncertainty state"]
+    fn every_loaded_material_value_has_uncertainty_or_states_it_is_unknown() {
+        let profiles = load_materials(DATA).unwrap();
+        for profile in profiles {
+            let uncertainty = profile.values.get("uncertainty");
+            let uncertainty_status = profile.values.get("uncertainty_status");
+            assert!(
+                uncertainty.is_some()
+                    || uncertainty_status
+                        .and_then(toml::Value::as_str)
+                        .is_some_and(|status| !status.trim().is_empty()),
+                "{} has sourced material values but no uncertainty or explicit uncertainty state",
+                profile.id
+            );
+        }
+    }
+
     #[test]
     fn non_pd_rve_is_rejected_by_loader() {
         let bad = DATA.replace("nu12 = 0.28", "nu12 = 0.9");
