@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **mcp with a closed stderr:** the `mcp` stdio server ignores errors writing its diagnostics to stderr, so a client
+  that closes or never reads the server's stderr no longer makes it crash; responses and exit codes are unchanged
+  (`--root` that is not a directory still exits 4) (#346).
+
+### Tests
+
+- The `BUILD_DIR` override used by tests is local to the test thread and restored on drop, so parallel
+  scad-checks tests no longer see another test's build directory; production behaviour is unchanged (#347).
+
 ## 2.1.0 — 2026-12-19
 
 No exit code, `list --exit-map` entry or `cli-surface.json` command changed; verdicts for existing inputs are the
