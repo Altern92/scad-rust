@@ -4,6 +4,11 @@
 
 ### New
 
+- **Agent repair loop example:** `scad-modeler/examples/agent-loop/` runs an LLM (any OpenAI-compatible endpoint,
+  or a local command) that writes `.scad`, feeds back only scad-check's FAIL/INCONCLUSIVE lines, and compares it
+  with a one-shot baseline (`bench.sh`, which refuses a real endpoint without `--i-accept-api-cost`). Tested offline
+  with a stub; no real model has been run. The 11 tasks are all pin-in-bore fit exercises, so they show the
+  mechanism, not a broad benchmark (#352).
 - **Approval freshness (D1, AC-R100.1):** `approval approve` writes a signed `freshness` manifest into
   `approved.json`: OpenSCAD libraries resolved outside the project (OPENSCADPATH, `libs.lock`), material files the
   records read, the requirements profile, the scad-check version and the OpenSCAD version (plus Gmsh, CalculiX or a
