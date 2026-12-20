@@ -645,7 +645,7 @@ fn keys(table: &Value) -> String {
     format!("[{}]", names.join(", "))
 }
 
-pub(crate) fn skill_root() -> Option<PathBuf> {
+pub fn skill_root() -> Option<PathBuf> {
     if let Some(root) = std::env::var_os("SCAD_MODELER_SKILL_ROOT") {
         return Some(PathBuf::from(root));
     }

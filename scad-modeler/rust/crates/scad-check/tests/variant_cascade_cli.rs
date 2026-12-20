@@ -1186,6 +1186,32 @@ fn variant_approval_round_trip_waivers_tamper_and_refusals() {
         &["approve", "--variant", &id, "--quote", QUOTE],
     );
     assert_eq!(ok.status.code(), Some(0), "{}", text(&ok));
+    let approved_document = read_json(&approved);
+    assert!(
+        approved_document["freshness"]
+            .as_array()
+            .is_some_and(|entries| {
+                !entries.is_empty()
+                    && entries.iter().all(|entry| {
+                        entry["identity"].is_string()
+                            && entry["used_by"].as_array().is_some()
+                            && (entry["version"].is_string() || entry["sha256"].is_string())
+                    })
+            }),
+        "approval must carry complete freshness entries: {approved_document}"
+    );
+    assert!(
+        !approved_document["freshness"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["identity"]
+                    .as_str()
+                    .is_some_and(|identity| identity.contains("material data ["))
+            }),
+        "a source label without a file was treated as a dependency: {approved_document}"
+    );
     let after = read_json(&lock);
     for (key, value) in before.as_object().unwrap() {
         if key != "variant_approval" {
@@ -1244,6 +1270,39 @@ fn variant_approval_round_trip_waivers_tamper_and_refusals() {
     fs::remove_dir_all(fixture.project.join("build")).unwrap();
     let verified = approval(&fixture, TODAY, &["verify"]);
     assert_eq!(verified.status.code(), Some(0), "{}", text(&verified));
+
+    // The freshness manifest is covered by the same signature as the approval record.
+    let approved_before_manifest_tamper = fs::read(&approved).unwrap();
+    let mut tampered: Value = serde_json::from_slice(&approved_before_manifest_tamper).unwrap();
+    tampered["freshness"][0]["version"] = json!("tampered");
+    fs::write(&approved, tampered.to_string()).unwrap();
+    let rejected = approval(&fixture, TODAY, &["verify"]);
+    assert_eq!(rejected.status.code(), Some(3), "{}", text(&rejected));
+    assert!(
+        text(&rejected).contains("signature is invalid"),
+        "{}",
+        text(&rejected)
+    );
+    fs::write(&approved, approved_before_manifest_tamper.clone()).unwrap();
+
+    // A correctly signed pre-2.2 approval remains verifiable without a freshness field.
+    let mut legacy: Value = serde_json::from_slice(&fs::read(&approved).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("freshness");
+    fs::write(&approved, legacy.to_string()).unwrap();
+    let signed = fixture
+        .command()
+        .args(["receipt-sign", "sign", "approved.json"])
+        .output()
+        .unwrap();
+    assert_eq!(signed.status.code(), Some(0), "{}", text(&signed));
+    let legacy_verified = approval(&fixture, TODAY, &["verify"]);
+    assert_eq!(
+        legacy_verified.status.code(),
+        Some(0),
+        "{}",
+        text(&legacy_verified)
+    );
+    fs::write(&approved, approved_before_manifest_tamper).unwrap();
 
     // Tampered parameter: verify fails and names the field.
     let original = fs::read(&approved).unwrap();
