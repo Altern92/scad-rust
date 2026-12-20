@@ -231,7 +231,11 @@ fn call(id: Value, params: &Value, root: &Path) -> Value {
     let result = match (tool.argv)(args, root) {
         Ok(argv) => run_child(tool.subcommand, argv, root),
         Err(message) => {
-            eprintln!("scad-check mcp: {}: rejected: {message}", tool.name);
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "scad-check mcp: {}: rejected: {message}",
+                tool.name
+            );
             let line = format!("invalid_argument: {message}");
             tool_result(failure(tool.subcommand, 4, "USAGE", &line), true)
         }
@@ -471,7 +475,10 @@ fn spawn(subcommand: &'static str, argv: Vec<OsString>, root: &Path, tmp: &Path)
     let started = (|| {
         let stdout = std::fs::File::create(tmp.join("stdout"))?;
         let stderr = std::fs::File::create(tmp.join("stderr"))?;
-        eprintln!("scad-check mcp: spawn {subcommand}");
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "scad-check mcp: spawn {subcommand}"
+        );
         let mut command = Command::new(std::env::current_exe()?);
         command
             .arg(subcommand)
@@ -589,11 +596,19 @@ pub(crate) fn serve(root: Option<&Path>) -> i32 {
     let root: PathBuf = match root.canonicalize() {
         Ok(path) if path.is_dir() => path,
         _ => {
-            eprintln!("ERROR: mcp: --root {} is not a directory", root.display());
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "ERROR: mcp: --root {} is not a directory",
+                root.display()
+            );
             return 4;
         }
     };
-    eprintln!("scad-check mcp: serving {} on stdio", root.display());
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "scad-check mcp: serving {} on stdio",
+        root.display()
+    );
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     let mut buf = Vec::new();

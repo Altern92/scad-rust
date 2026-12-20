@@ -80,6 +80,33 @@ fn session(root: &Path, requests: &[String], env: &[(&str, &Path)]) -> Session {
     }
 }
 
+/// Run the server with a stderr pipe whose reader has already closed.
+fn session_with_closed_stderr(root: &Path, requests: &[String]) -> (Option<i32>, Vec<Value>) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["mcp", "--root"])
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(writer)
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for request in requests {
+            writeln!(stdin, "{request}").unwrap();
+        }
+    }
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let responses = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    (output.status.code(), responses)
+}
+
 fn request(id: i64, method: &str, params: Value) -> String {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
 }
@@ -195,6 +222,37 @@ fn mcp_closed_stdout_exits_zero_without_crash() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     assert!(!stderr.contains("CRASH"), "stderr: {stderr}");
+}
+
+#[test]
+fn mcp_closed_stderr_serves_requests_and_exits_zero() {
+    let root = Root::new();
+    let (code, responses) = session_with_closed_stderr(
+        &root.0,
+        &[
+            request(1, "ping", json!({})),
+            call(2, "coverage", json!({"file": "-bad.json"})),
+            call(3, "coverage", json!({})),
+        ],
+    );
+    assert_eq!(code, Some(0));
+    assert_eq!(responses.len(), 3, "{responses:#?}");
+    assert_eq!(responses[0]["id"], 1);
+    assert_eq!(responses[0]["result"], json!({}));
+    assert_eq!(responses[1]["id"], 2);
+    assert_eq!(responses[1]["result"]["isError"], true);
+    assert_eq!(responses[2]["id"], 3);
+    assert!(responses[2]["result"]["structuredContent"].is_object());
+}
+
+#[test]
+fn mcp_closed_stderr_keeps_bad_root_usage_exit_code() {
+    let root = Root::new();
+    let not_a_directory = root.0.join("not-a-directory");
+    std::fs::write(&not_a_directory, "file").unwrap();
+    let (code, responses) = session_with_closed_stderr(&not_a_directory, &[]);
+    assert_eq!(code, Some(4));
+    assert!(responses.is_empty());
 }
 
 #[test]
