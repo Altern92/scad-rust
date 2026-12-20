@@ -9,7 +9,6 @@ the record; whoever has Hub access copies each line into the Hub as a waiver on 
 |---|---|
 | AC-R32.1, AC-R32.3 | GPU: no GPU code exists; deferred (VISION "Later"). |
 | AC-R98.1, AC-R98.2 | GPU backend `scad-compute`: deferred, needs R32 profile first. |
-| AC-R100.1 | Stale `approved.json` on any verdict-cache input change: post-v2.0 candidate (v2.0 job 134 covers `approval verify`). |
 | AC-R101.1 | Worst-case tolerance search: post-v2.0 candidate. |
 | AC-R102.1 | QIF (ISO 23952) export: post-v2.0 candidate. |
 | AC-R103.1 | Printer/material calibration profiles: post-v2.0 candidate. |

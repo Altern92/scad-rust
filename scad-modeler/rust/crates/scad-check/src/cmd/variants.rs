@@ -596,10 +596,385 @@ fn record_verdicts(run: &scad_core::Outcome) -> Value {
     Value::Object(map)
 }
 
+fn openscad_version_banner() -> Option<String> {
+    let executable = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+    let output = std::process::Command::new(executable)
+        .arg("--version")
+        .output()
+        .ok()?;
+    [
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    ]
+    .join("\n")
+    .lines()
+    .map(str::trim)
+    .find(|line| line.to_ascii_lowercase().contains("openscad"))
+    .map(str::to_owned)
+}
+
+fn external_tool_version(identity: &str) -> Option<String> {
+    let candidates: &[(&str, &[&str])] = match identity {
+        "OpenSCAD" => return openscad_version_banner(),
+        "Gmsh" => &[("gmsh", &["-version"])],
+        "CalculiX" => &[("ccx", &["-v"])],
+        "slicer" => &[("prusa-slicer", &["--version"]), ("slic3r", &["--version"])],
+        _ => return None,
+    };
+    for (program, args) in candidates {
+        let Ok(output) = std::process::Command::new(program).args(*args).output() else {
+            continue;
+        };
+        if let Some(line) = [
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        ]
+        .join("\n")
+        .lines()
+        .map(str::trim)
+        .find(|line| {
+            let line = line.to_ascii_lowercase();
+            line.contains("version")
+                || (identity == "Gmsh" && line.contains("gmsh"))
+                || (identity == "OpenSCAD" && line.contains("openscad"))
+        }) {
+            return Some(line.to_owned());
+        }
+    }
+    None
+}
+
+fn material_reference_root() -> Option<std::path::PathBuf> {
+    if let Some(root) = std::env::var_os("SCAD_MODELER_SKILL_ROOT") {
+        return Some(std::path::PathBuf::from(root));
+    }
+    let exe = std::env::current_exe().ok()?;
+    let installed = exe.parent()?.parent()?;
+    if installed.join("references/materials.json").is_file() {
+        Some(installed.to_path_buf())
+    } else {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .map(std::path::Path::to_owned)
+    }
+}
+
+fn openscad_library_paths(
+    sources: &[std::path::PathBuf],
+    roots: &[std::path::PathBuf],
+    project: &std::path::Path,
+) -> std::collections::BTreeSet<std::path::PathBuf> {
+    fn visit(
+        path: &std::path::Path,
+        roots: &[std::path::PathBuf],
+        project: &std::path::Path,
+        visited: &mut std::collections::BTreeSet<std::path::PathBuf>,
+        libraries: &mut std::collections::BTreeSet<std::path::PathBuf>,
+    ) {
+        let Ok(text) = fs::read_to_string(path) else {
+            return;
+        };
+        for line in text.lines() {
+            let Some((directive, target)) = line.split_once('<') else {
+                continue;
+            };
+            if !(directive.contains("include") || directive.contains("use")) {
+                continue;
+            }
+            let Some((target, _)) = target.split_once('>') else {
+                continue;
+            };
+            let rel = std::path::Path::new(target);
+            let candidate = path.parent().unwrap_or(project).join(rel);
+            let child = if candidate.is_file() {
+                candidate
+            } else {
+                roots
+                    .iter()
+                    .map(|root| root.join(rel))
+                    .find(|candidate| candidate.is_file())
+                    .unwrap_or_default()
+            };
+            if child.as_os_str().is_empty() {
+                continue;
+            }
+            let canonical = child.canonicalize().unwrap_or(child.clone());
+            if !visited.insert(canonical.clone()) {
+                continue;
+            }
+            if !canonical.starts_with(project) {
+                libraries.insert(canonical);
+            }
+            visit(&child, roots, project, visited, libraries);
+        }
+    }
+    let mut visited = std::collections::BTreeSet::new();
+    let mut libraries = std::collections::BTreeSet::new();
+    for source in sources {
+        visit(source, roots, project, &mut visited, &mut libraries);
+    }
+    // libs.lock may name a library even when the project source has no direct include
+    // (for example a checker or imported module resolves it). Lock targets therefore form
+    // part of the actual validation input set too.
+    if let Ok(lock) = fs::read_to_string(project.join("libs.lock")) {
+        fn collect_scad(
+            dir: &std::path::Path,
+            files: &mut std::collections::BTreeSet<std::path::PathBuf>,
+        ) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect_scad(&path, files);
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == "scad")
+                {
+                    files.insert(path.canonicalize().unwrap_or(path));
+                }
+            }
+        }
+        for line in lock.lines() {
+            let mut fields = line
+                .split('#')
+                .next()
+                .unwrap_or_default()
+                .split_whitespace();
+            let Some(name) = fields.next() else {
+                continue;
+            };
+            if fields.next().is_none() {
+                continue;
+            }
+            for root in roots {
+                collect_scad(&root.join(name), &mut libraries);
+            }
+        }
+    }
+    libraries
+}
+
+fn freshness_manifest(
+    project: &std::path::Path,
+    run: &scad_core::Outcome,
+    coverage: &[scad_checks::requirements::Row],
+    profile: &str,
+) -> Value {
+    let records = run
+        .json
+        .as_ref()
+        .and_then(|v| v["records"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut entries = Vec::<Value>::new();
+    let mut add_file = |kind: &str, path: &std::path::Path, used_by: Vec<String>| {
+        // A record's source name can be a citation, label or URL rather than a file the
+        // checker read. Only existing files are evidence inputs; absent sources remain
+        // represented by the record's own verdict and must not stale a clean approval.
+        let Ok(bytes) = fs::read(path) else {
+            return;
+        };
+        let identity = path
+            .canonicalize()
+            .unwrap_or_else(|_| path.to_path_buf())
+            .display()
+            .to_string();
+        entries.push(json!({"kind":kind,"identity":identity,"sha256":format!("{:x}", Sha256::digest(bytes)),"used_by":used_by}));
+    };
+    for record in &records {
+        let id = record["id"].as_str().unwrap_or("unknown").to_owned();
+        let mut used_by = vec![id.clone()];
+        used_by.extend(
+            coverage
+                .iter()
+                .filter(|row| row.records.contains(&id))
+                .map(|row| row.id.clone()),
+        );
+        for field in ["requirement_source", "material_source"] {
+            if let Some(source) = record["derived_from"][field].as_object()
+                && let Some(name) = source.get("name").and_then(Value::as_str)
+            {
+                let path = std::path::PathBuf::from(name);
+                let path = if path.is_absolute() {
+                    path
+                } else if field == "material_source"
+                    && let Some(root) = material_reference_root()
+                {
+                    root.join(path)
+                } else {
+                    project.join(path)
+                };
+                if !path.starts_with(project) {
+                    add_file(field, &path, used_by.clone());
+                }
+            }
+        }
+    }
+    // Include OpenSCAD library files resolved from OPENSCADPATH. Walk the same include/use
+    // syntax used by the render cache and retain exact file contents in the approval.
+    let roots = std::env::var_os("OPENSCADPATH")
+        .as_deref()
+        .map(std::env::split_paths)
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    let used_by = records
+        .iter()
+        .filter_map(|record| record["id"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    fn project_scad_files(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .file_name()
+                .is_some_and(|name| name == "build" || name == ".git")
+            {
+                continue;
+            }
+            if path.is_dir() {
+                project_scad_files(&path, files);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "scad")
+            {
+                files.push(path);
+            }
+        }
+    }
+    let mut sources = Vec::new();
+    project_scad_files(project, &mut sources);
+    for path in openscad_library_paths(&sources, &roots, project) {
+        add_file("openscad_library", &path, used_by.clone());
+    }
+    if entries
+        .iter()
+        .any(|entry| entry["kind"] == "openscad_library")
+    {
+        entries.push(json!({
+            "kind":"environment",
+            "identity":"OPENSCADPATH",
+            "version":std::env::var_os("OPENSCADPATH").map(|value| value.to_string_lossy().into_owned()).unwrap_or_default(),
+            "used_by":used_by,
+        }));
+    }
+    entries.push(json!({"kind":"checker","identity":"scad-check","version":scad_checks::checker_version(),"used_by":records.iter().filter_map(|r|r["id"].as_str()).collect::<Vec<_>>() }));
+    entries.push(json!({"kind":"profile","identity":"requirements profile","version":profile,"used_by":coverage.iter().map(|row|row.id.clone()).collect::<Vec<_>>() }));
+    let mut tool_users = std::collections::BTreeMap::<&str, Vec<String>>::new();
+    tool_users.insert(
+        "OpenSCAD",
+        records
+            .iter()
+            .filter_map(|record| record["id"].as_str().map(str::to_owned))
+            .collect(),
+    );
+    for record in &records {
+        let Some(id) = record["id"].as_str() else {
+            continue;
+        };
+        let solver = record["derived_from"]["solver"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        for (needle, name) in [
+            ("gmsh", "Gmsh"),
+            ("calculix", "CalculiX"),
+            ("ccx", "CalculiX"),
+            ("slicer", "slicer"),
+        ] {
+            if solver.contains(needle) {
+                tool_users.entry(name).or_default().push(id.to_owned());
+            }
+        }
+    }
+    for (identity, used_by) in tool_users {
+        if let Some(version) = external_tool_version(identity) {
+            entries.push(
+                json!({"kind":"tool","identity":identity,"version":version,"used_by":used_by}),
+            );
+        } else {
+            entries
+                .push(json!({"kind":"tool","identity":identity,"version":null,"used_by":used_by}));
+        }
+    }
+    Value::Array(entries)
+}
+
+/// The profile to compare: the one asked for (`--profile` or SCAD_REQUIREMENTS_PROFILE), else the one approved.
+pub(crate) fn freshness_profile<'a>(approved: &'a Value, requested: Option<&'a str>) -> &'a str {
+    requested
+        .or_else(|| {
+            approved["freshness"]
+                .as_array()?
+                .iter()
+                .find(|entry| entry["kind"] == "profile")?["version"]
+                .as_str()
+        })
+        .unwrap_or("all")
+}
+
+pub(crate) fn stale_freshness(approved: &Value, current_profile: &str) -> Vec<String> {
+    let Some(entries) = approved["freshness"].as_array() else {
+        return vec!["no freshness manifest (approved before 2.2)".into()];
+    };
+    let mut stale = Vec::new();
+    for entry in entries {
+        let kind = entry["kind"].as_str().unwrap_or("input");
+        let identity = entry["identity"].as_str().unwrap_or("unknown");
+        let ids = entry["used_by"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let reason = match kind {
+            "checker" => (entry["version"].as_str() != Some(scad_checks::checker_version()))
+                .then(|| "changed".to_owned()),
+            "profile" => {
+                (entry["version"].as_str() != Some(current_profile)).then(|| "changed".to_owned())
+            }
+            "environment" if identity == "OPENSCADPATH" => {
+                let current = std::env::var_os("OPENSCADPATH")
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                (entry["version"].as_str() != Some(&current)).then(|| "changed".to_owned())
+            }
+            "tool" => {
+                if entry["version"].as_str().is_none() {
+                    Some("UNVERIFIED (unavailable)".into())
+                } else {
+                    match external_tool_version(identity) {
+                        Some(version) => (entry["version"].as_str() != Some(&version))
+                            .then(|| "changed".to_owned()),
+                        None => Some("UNVERIFIED (unavailable)".into()),
+                    }
+                }
+            }
+            _ => match fs::read(identity) {
+                Ok(bytes) => (entry["sha256"].as_str()
+                    != Some(&format!("{:x}", Sha256::digest(bytes))))
+                .then(|| "changed".to_owned()),
+                Err(_) => Some("missing".to_owned()),
+            },
+        };
+        if let Some(reason) = reason {
+            stale.push(format!("{identity} {reason} (used by {ids})"));
+        }
+    }
+    stale
+}
+
 pub(crate) fn approve_variant(
     project: &std::path::Path,
     id: &str,
     quote: &str,
+    profile: &str,
 ) -> Result<(), (i32, String)> {
     if quote.trim().chars().count() < scad_core::MIN_QUOTE {
         return Err((4, "approve needs a sufficiently long --quote".into()));
@@ -755,7 +1130,8 @@ pub(crate) fn approve_variant(
             "requirements.lock has no current requirement approval".into(),
         ));
     }
-    let approved = json!({"schema":1,"variant":id,"model_hash":hash,"parameters":variant["overrides"],"sampler":report["sampler"],"seed":report["seed"],"budget":report["budget"],"tool_versions":{"openscad":run.json.as_ref().and_then(|v|v.get("openscad_version")).cloned().unwrap_or(Value::Null),"scad_check":scad_checks::checker_version()},"verdicts":verdicts,"quote":quote.trim()});
+    let freshness = freshness_manifest(&project, &run, &coverage_rows, profile);
+    let approved = json!({"schema":1,"variant":id,"model_hash":hash,"parameters":variant["overrides"],"sampler":report["sampler"],"seed":report["seed"],"budget":report["budget"],"tool_versions":{"openscad":run.json.as_ref().and_then(|v|v.get("openscad_version")).cloned().unwrap_or(Value::Null),"scad_check":scad_checks::checker_version()},"verdicts":verdicts,"freshness":freshness,"quote":quote.trim()});
     let coverage = Value::Array(
         coverage_rows
             .iter()
@@ -838,6 +1214,7 @@ pub(crate) fn approve_variant(
 pub(crate) fn verify_approved(
     project: &std::path::Path,
     file: &std::path::Path,
+    requested_profile: Option<&str>,
 ) -> Result<(), (i32, String)> {
     let project = fs::canonicalize(project).map_err(|e| (4, e.to_string()))?;
     let path = if file.is_absolute() {
@@ -878,6 +1255,15 @@ pub(crate) fn verify_approved(
     }
     if !scad_checks::receipt_sign::verify(&approved) {
         return Err((3, "verification failed: field signature is invalid".into()));
+    }
+    if approved.get("freshness").is_some() {
+        let stale = stale_freshness(&approved, freshness_profile(&approved, requested_profile));
+        if !stale.is_empty() {
+            return Err((
+                3,
+                format!("verification failed: stale evidence: {}", stale.join("; ")),
+            ));
+        }
     }
     let current_hash = model_hash(&project).map_err(|e| (4, e))?;
     if approved["model_hash"].as_str() != Some(&current_hash) {
@@ -1373,15 +1759,159 @@ mod tests {
             std::env::temp_dir().join(format!("variants-quote-{}", scad_core::unique_suffix()));
         fs::create_dir_all(&project).unwrap();
         let exactly_minimum = "x".repeat(scad_core::MIN_QUOTE);
-        let result = approve_variant(&project, "001", &exactly_minimum).unwrap_err();
+        let result = approve_variant(&project, "001", &exactly_minimum, "all").unwrap_err();
         assert_eq!(result.0, 2);
         assert_eq!(result.1, "variant exploration report is missing");
 
         let too_short = "x".repeat(scad_core::MIN_QUOTE - 1);
         assert_eq!(
-            approve_variant(&project, "001", &too_short).unwrap_err().0,
+            approve_variant(&project, "001", &too_short, "all")
+                .unwrap_err()
+                .0,
             4
         );
         fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn freshness_manifest_detects_changed_external_input_and_names_dependents() {
+        let path =
+            std::env::temp_dir().join(format!("approval-freshness-{}", scad_core::unique_suffix()));
+        fs::write(&path, "original").unwrap();
+        let approved = json!({"freshness":[{"kind":"material_source","identity":path,"sha256":format!("{:x}", Sha256::digest(b"original")),"used_by":["REQ-3","strength:part_a"]},{"kind":"profile","identity":"requirements profile","version":"all","used_by":["REQ-3"]}]});
+        assert!(stale_freshness(&approved, "all").is_empty());
+        assert!(stale_freshness(&approved, "print")[0].contains("requirements profile changed"));
+        let current_library_path = std::env::var_os("OPENSCADPATH")
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let path_manifest = json!({"freshness":[{"kind":"environment","identity":"OPENSCADPATH","version":current_library_path,"used_by":["REQ-3"]}]});
+        assert!(stale_freshness(&path_manifest, "all").is_empty());
+        let changed_path = json!({"freshness":[{"kind":"environment","identity":"OPENSCADPATH","version":"/different/library","used_by":["REQ-3"]}]});
+        assert!(stale_freshness(&changed_path, "all")[0].contains("OPENSCADPATH changed"));
+        let unavailable = json!({"freshness":[{"kind":"tool","identity":"CalculiX","version":null,"used_by":["fea:part_a"]}]});
+        assert!(stale_freshness(&unavailable, "all")[0].contains("UNVERIFIED (unavailable)"));
+        fs::write(&path, "changed").unwrap();
+        let stale = stale_freshness(&approved, "all").join("; ");
+        assert!(stale.contains("changed"), "{stale}");
+        assert!(stale.contains("REQ-3, strength:part_a"), "{stale}");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn verify_without_a_requested_profile_compares_against_the_approved_profile() {
+        let approved = json!({"freshness":[{"kind":"profile","identity":"requirements profile","version":"print","used_by":["REQ-3"]}]});
+        assert_eq!(freshness_profile(&approved, None), "print");
+        assert!(stale_freshness(&approved, freshness_profile(&approved, None)).is_empty());
+        assert!(
+            stale_freshness(&approved, freshness_profile(&approved, Some("all")))[0]
+                .contains("requirements profile changed")
+        );
+        assert_eq!(freshness_profile(&json!({}), None), "all");
+    }
+
+    #[test]
+    fn freshness_manifest_collects_material_files_from_run_records_and_requirements() {
+        let root = std::env::temp_dir().join(format!(
+            "approval-material-freshness-{}",
+            scad_core::unique_suffix()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let material = root.join("materials.json");
+        fs::write(&material, r#"{"PLA":{"hdT":55}}"#).unwrap();
+        let record_id = "strength:part_a";
+        let run = scad_core::Outcome {
+            verdict: scad_core::Verdict::Pass,
+            lines: Vec::new(),
+            stderr_lines: Vec::new(),
+            json: Some(json!({"records":[{
+                "id":record_id,
+                "derived_from":{"material_source":{"name":material,"sha256":"run-record-hash"}}
+            }]})),
+        };
+        let coverage = [scad_checks::requirements::Row {
+            id: "REQ-3".into(),
+            parent: None,
+            method: None,
+            status: None,
+            verdict: scad_checks::requirements::Covered::Pass,
+            evidence: None,
+            records: vec![record_id.into()],
+            subjects_passed: 1,
+            subjects_total: 1,
+            detail: None,
+        }];
+        let manifest = freshness_manifest(&root.join("project"), &run, &coverage, "all");
+        let entry = manifest
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["kind"] == "material_source")
+            .unwrap();
+        assert_eq!(
+            entry["identity"],
+            material.canonicalize().unwrap().display().to_string()
+        );
+        assert_eq!(entry["used_by"], json!([record_id, "REQ-3"]));
+        assert_eq!(
+            entry["sha256"],
+            format!("{:x}", Sha256::digest(fs::read(&material).unwrap()))
+        );
+        // Only the material entry: the OpenSCAD tool entry depends on whether OpenSCAD is installed here.
+        let approved = json!({"freshness":[entry.clone()]});
+        assert!(stale_freshness(&approved, "all").is_empty());
+        fs::write(&material, r#"{"PLA":{"hdT":60}}"#).unwrap();
+        let stale = stale_freshness(&approved, "all").join("; ");
+        assert!(stale.contains("materials.json changed"), "{stale}");
+        assert!(stale.contains("strength:part_a, REQ-3"), "{stale}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn freshness_tracks_nested_external_openscad_libraries() {
+        let root = std::env::temp_dir().join(format!(
+            "approval-library-freshness-{}",
+            scad_core::unique_suffix()
+        ));
+        let project = root.join("project");
+        let library_root = root.join("libraries");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(library_root.join("Example")).unwrap();
+        let source = project.join("part.scad");
+        let library = library_root.join("Example/main.scad");
+        let nested = library_root.join("Example/nested.scad");
+        fs::write(&source, "use <Example/main.scad>\n").unwrap();
+        fs::write(&library, "include <nested.scad>\n").unwrap();
+        fs::write(&nested, "function value() = 1;\n").unwrap();
+        fs::write(project.join("libs.lock"), "Example 1.0.0 # locked\n").unwrap();
+
+        let paths = openscad_library_paths(
+            std::slice::from_ref(&source),
+            std::slice::from_ref(&library_root),
+            &project,
+        );
+        assert_eq!(paths.len(), 2, "{paths:?}");
+        let approved = json!({"freshness":paths.iter().map(|path| json!({
+            "kind":"openscad_library",
+            "identity":path,
+            "sha256":format!("{:x}", Sha256::digest(fs::read(path).unwrap())),
+            "used_by":["render:part_a", "REQ-3"]
+        })).collect::<Vec<_>>()});
+        assert!(stale_freshness(&approved, "all").is_empty());
+        fs::write(&nested, "function value() = 2;\n").unwrap();
+        let stale = stale_freshness(&approved, "all").join("; ");
+        assert!(stale.contains("nested.scad changed"), "{stale}");
+        assert!(stale.contains("render:part_a, REQ-3"), "{stale}");
+        fs::write(&source, "// library is only declared by libs.lock\n").unwrap();
+        let locked_paths = openscad_library_paths(
+            std::slice::from_ref(&source),
+            std::slice::from_ref(&library_root),
+            &project,
+        );
+        assert_eq!(
+            locked_paths.len(),
+            2,
+            "libs.lock targets were missed: {locked_paths:?}"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -140,6 +140,8 @@ impl Fixture {
             .current_dir(&self.project)
             .env("OPENSCAD", &self.openscad)
             .env("SCAD_RECEIPT_KEY", self.root.join("receipt.key"))
+            .env("OPENSCADPATH", self.root.join("openscad-libs"))
+            .env("SCAD_MODELER_SKILL_ROOT", &self.root)
             .env("SCAD_MODELER_LOG_DIR", self.root.join("log"))
             .env("SCAD_PYTHON", self.root.join("missing-python"))
             .env("SCAD_NO_CACHE", "1")
@@ -1074,10 +1076,33 @@ fn variant_approval_round_trip_waivers_tamper_and_refusals() {
     const QUOTE: &str = "reviewed the fit requirement and the waived stress check";
     let lock = fixture.project.join("requirements.lock");
     let approved = fixture.project.join("approved.json");
+    let openscad_libs = fixture.root.join("openscad-libs");
+    fs::create_dir_all(&openscad_libs).unwrap();
+    let library = openscad_libs.join("freshness_lib.scad");
+    fs::write(&library, "module freshness_marker() {}\n").unwrap();
+    let peg = fixture.project.join("parts/peg.scad");
+    let peg_source = fs::read_to_string(&peg).unwrap();
+    fs::write(
+        &peg,
+        format!("use <freshness_lib.scad>\n{peg_source}\nfreshness_marker();\n"),
+    )
+    .unwrap();
+    let references = fixture.root.join("references");
+    fs::create_dir_all(&references).unwrap();
+    fs::write(references.join("inserts.json"), "{}\n").unwrap();
+    let materials = references.join("materials.json");
+    fs::write(&materials, r#"{"PLA Basic":{"hdt_c":57}}"#).unwrap();
+    fs::write(
+        fixture.project.join("loads.json"),
+        json!({"cases":[{"name":"housing","type":"thermal","material":"PLA Basic","env_temp_c":25}]})
+            .to_string(),
+    )
+    .unwrap();
     fs::write(
         fixture.project.join("scad_tests.json"),
         json!({"schema":1,"requirements":[
             {"id":"REQ-FIT","require":"the peg fits the hole","select":{"check":"fits"}},
+            {"id":"REQ-MATERIAL","require":"the case remains below material HDT","select":{"check":"strength"}},
             {"id":"REQ-FEA","require":"stress is checked","select":{"check":"fea"}}
         ]})
         .to_string(),
@@ -1186,6 +1211,61 @@ fn variant_approval_round_trip_waivers_tamper_and_refusals() {
         &["approve", "--variant", &id, "--quote", QUOTE],
     );
     assert_eq!(ok.status.code(), Some(0), "{}", text(&ok));
+    let approved_document = read_json(&approved);
+    assert!(
+        approved_document["freshness"]
+            .as_array()
+            .is_some_and(|entries| {
+                !entries.is_empty()
+                    && entries.iter().all(|entry| {
+                        entry["identity"].is_string()
+                            && entry["used_by"].as_array().is_some()
+                            && (entry["version"].is_string() || entry["sha256"].is_string())
+                    })
+            }),
+        "approval must carry complete freshness entries: {approved_document}"
+    );
+    assert!(
+        !approved_document["freshness"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["identity"]
+                    .as_str()
+                    .is_some_and(|identity| identity.contains("material data ["))
+            }),
+        "a source label without a file was treated as a dependency: {approved_document}"
+    );
+    assert!(
+        approved_document["freshness"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["kind"] == "material_source"
+                    && entry["identity"] == materials.canonicalize().unwrap().display().to_string()
+                    && entry["used_by"].as_array().is_some_and(|ids| {
+                        ids.iter().any(|id| id == "loads.json cases[housing]")
+                            && ids.iter().any(|id| id == "REQ-MATERIAL")
+                    })
+            }),
+        "used materials file was not collected from strength's run record: {approved_document}"
+    );
+    for (kind, identity) in [("checker", "scad-check"), ("tool", "OpenSCAD")] {
+        assert!(
+            approved_document["freshness"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| {
+                    entry["kind"] == kind
+                        && entry["identity"] == identity
+                        && entry["version"].is_string()
+                }),
+            "approval is missing {identity} version freshness: {approved_document}"
+        );
+    }
     let after = read_json(&lock);
     for (key, value) in before.as_object().unwrap() {
         if key != "variant_approval" {
@@ -1244,6 +1324,147 @@ fn variant_approval_round_trip_waivers_tamper_and_refusals() {
     fs::remove_dir_all(fixture.project.join("build")).unwrap();
     let verified = approval(&fixture, TODAY, &["verify"]);
     assert_eq!(verified.status.code(), Some(0), "{}", text(&verified));
+    let unchanged_bytes = fs::read(&approved).unwrap();
+    let library_entry = approved_document["freshness"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["identity"] == library.canonicalize().unwrap().display().to_string())
+        .unwrap_or_else(|| {
+            panic!("external OpenSCAD library missing from manifest: {approved_document}")
+        });
+    assert_eq!(library_entry["kind"], "openscad_library");
+    assert!(
+        library_entry["used_by"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty())
+    );
+
+    // The profile is an approval input and is checked before verification reruns the model.
+    let profile_stale = approval(&fixture, TODAY, &["verify", "--profile", "print"]);
+    assert_eq!(
+        profile_stale.status.code(),
+        Some(3),
+        "{}",
+        text(&profile_stale)
+    );
+    assert!(
+        text(&profile_stale).contains("requirements profile changed"),
+        "{}",
+        text(&profile_stale)
+    );
+    let saved_library = fs::read(&library).unwrap();
+    fs::write(&library, b"module freshness_marker() { sphere(1); }\n").unwrap();
+    let library_stale = approval(&fixture, TODAY, &["verify"]);
+    assert_eq!(
+        library_stale.status.code(),
+        Some(3),
+        "{}",
+        text(&library_stale)
+    );
+    assert!(
+        text(&library_stale).contains("freshness_lib.scad changed"),
+        "{}",
+        text(&library_stale)
+    );
+    assert!(
+        text(&library_stale).contains("used by"),
+        "{}",
+        text(&library_stale)
+    );
+    let stale_status = approval(&fixture, TODAY, &["status"]);
+    assert_eq!(
+        stale_status.status.code(),
+        Some(2),
+        "{}",
+        text(&stale_status)
+    );
+    assert!(
+        text(&stale_status).contains("STALE") && text(&stale_status).contains("freshness_lib.scad"),
+        "{}",
+        text(&stale_status)
+    );
+    assert_eq!(
+        fs::read(&approved).unwrap(),
+        unchanged_bytes,
+        "stale status rewrote the historical approval"
+    );
+    fs::write(&library, saved_library).unwrap();
+    let current_again = approval(&fixture, TODAY, &["verify"]);
+    assert_eq!(
+        current_again.status.code(),
+        Some(0),
+        "{}",
+        text(&current_again)
+    );
+
+    // This real strength record used the external materials.json during approval.
+    let saved_materials = fs::read(&materials).unwrap();
+    fs::write(&materials, r#"{"PLA Basic":{"hdt_c":58}}"#).unwrap();
+    let material_stale = approval(&fixture, TODAY, &["verify"]);
+    assert_eq!(
+        material_stale.status.code(),
+        Some(3),
+        "{}",
+        text(&material_stale)
+    );
+    assert!(
+        text(&material_stale).contains("materials.json changed"),
+        "{}",
+        text(&material_stale)
+    );
+    assert!(
+        text(&material_stale).contains("loads.json cases[housing]")
+            && text(&material_stale).contains("REQ-MATERIAL"),
+        "{}",
+        text(&material_stale)
+    );
+    fs::write(&materials, saved_materials).unwrap();
+
+    // The freshness manifest is covered by the same signature as the approval record.
+    let approved_before_manifest_tamper = fs::read(&approved).unwrap();
+    let mut tampered: Value = serde_json::from_slice(&approved_before_manifest_tamper).unwrap();
+    tampered["freshness"][0]["version"] = json!("tampered");
+    fs::write(&approved, tampered.to_string()).unwrap();
+    let rejected = approval(&fixture, TODAY, &["verify"]);
+    assert_eq!(rejected.status.code(), Some(3), "{}", text(&rejected));
+    assert!(
+        text(&rejected).contains("signature is invalid"),
+        "{}",
+        text(&rejected)
+    );
+    fs::write(&approved, approved_before_manifest_tamper.clone()).unwrap();
+
+    // A correctly signed pre-2.2 approval remains verifiable without a freshness field.
+    let mut legacy: Value = serde_json::from_slice(&fs::read(&approved).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("freshness");
+    fs::write(&approved, legacy.to_string()).unwrap();
+    let signed = fixture
+        .command()
+        .args(["receipt-sign", "sign", "approved.json"])
+        .output()
+        .unwrap();
+    assert_eq!(signed.status.code(), Some(0), "{}", text(&signed));
+    let legacy_verified = approval(&fixture, TODAY, &["verify"]);
+    assert_eq!(
+        legacy_verified.status.code(),
+        Some(0),
+        "{}",
+        text(&legacy_verified)
+    );
+    let legacy_status = approval(&fixture, TODAY, &["status"]);
+    assert_eq!(
+        legacy_status.status.code(),
+        Some(2),
+        "{}",
+        text(&legacy_status)
+    );
+    assert!(
+        text(&legacy_status).contains("no freshness manifest (approved before 2.2)"),
+        "{}",
+        text(&legacy_status)
+    );
+    fs::write(&approved, approved_before_manifest_tamper).unwrap();
 
     // Tampered parameter: verify fails and names the field.
     let original = fs::read(&approved).unwrap();

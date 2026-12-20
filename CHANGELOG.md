@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### New
+
+- **Approval freshness (D1, AC-R100.1):** `approval approve` writes a signed `freshness` manifest into
+  `approved.json`: OpenSCAD libraries resolved outside the project (OPENSCADPATH, `libs.lock`), material files the
+  records read, the requirements profile, the scad-check version and the OpenSCAD version (plus Gmsh, CalculiX or a
+  slicer when a record used them). `approval verify` checks it before the re-run and fails with exit 3 naming each
+  changed or unavailable input and the records and requirements that depend on it; `approval status` reports
+  STALE. Approvals written by 2.0/2.1 still verify, and status says they have no manifest. Upgrading scad-check
+  makes approvals written by the previous version stale by design: re-approve after checking the changes (#351).
+
 ### Fixed
 
 - **mcp with a closed stderr:** the `mcp` stdio server ignores errors writing its diagnostics to stderr, so a client
