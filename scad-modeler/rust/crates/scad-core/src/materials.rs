@@ -337,14 +337,19 @@ mod tests {
             err.contains("pla_bartosiak2023_rve") && err.contains("missing uncertainty"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn measured_profile_without_sd_values_is_rejected_at_load_boundary() {
         let src = DATA
             .replace("E1_sd = 80.0\n", "")
             .replace("E2_sd = 130.0\n", "")
             .replace("strength_tension_sd = { dir1 = 8.0, dir2 = 8.0 }\n", "");
+        assert_ne!(src, DATA);
+        let err = load_materials(&src).unwrap_err();
         assert!(
-            load_materials(&src)
-                .unwrap_err()
-                .contains("pla_bartosiak2023_flat_asprinted")
+            err.contains("pla_bartosiak2023_flat_asprinted") && err.contains("missing uncertainty"),
+            "{err}"
         );
     }
 
