@@ -159,33 +159,32 @@ fn reference_gate_fails_on_accepted_violation_and_reports(run_sh: &str) -> bool 
         && run_sh.contains(">>\"$GITHUB_STEP_SUMMARY\"")
 }
 
-/// AC-R23.1: Full CI runs the reference loop on its schedule (and for releases) with tools required.
+/// AC-R23.1/R45.2: Full CI runs the Rust integration test that executes the reference loop with tools required.
 fn full_ci_runs_reference_loop(workflow_text: &str) -> bool {
     let Ok(workflow) = serde_norway::from_str::<Value>(workflow_text) else {
         return false;
     };
     let scheduled = triggers(&workflow)
         .is_some_and(|on| on.get("schedule").is_some() && on.get("workflow_call").is_some());
-    let step_requires_tools = workflow
+    let rust = workflow
         .get("jobs")
         .and_then(|jobs| jobs.get("rust"))
-        .and_then(|job| job.get("steps"))
-        .and_then(Value::as_sequence)
-        .is_some_and(|steps| {
-            steps.iter().any(|step| {
-                step.get("run").and_then(Value::as_str).is_some_and(|run| {
-                    run.contains("bash bench/reference/run.sh") && !run.contains("||")
-                }) && step
-                    .get("env")
-                    .and_then(|env| env.get("SCAD_TEST_REQUIRE_TOOLS"))
-                    .and_then(Value::as_str)
-                    == Some("1")
-            })
-        });
+        .and_then(|job| Some((job.get("env")?, job.get("steps")?.as_sequence()?)));
+    let Some((env, steps)) = rust else {
+        return false;
+    };
+    let requires_tools = env.get("SCAD_TEST_REQUIRE_TOOLS").and_then(Value::as_str) == Some("1");
+    let tests_run = steps.iter().any(|step| {
+        step.get("run").and_then(Value::as_str).is_some_and(|run| {
+            run.contains("cargo test --workspace --release") && !run.contains("||")
+        }) && step.get("continue-on-error").is_none()
+    });
+    let integration = read("scad-modeler/rust/crates/scad-check/tests/reference_bench.rs");
     scheduled
-        && step_requires_tools
-        && job_runs_on_event(&workflow, "rust", "ubuntu-latest", "schedule")
-            .is_some_and(|runs| runs.contains("bash bench/reference/run.sh"))
+        && requires_tools
+        && tests_run
+        && integration.contains("full_reference_loop_catches_every_defect_and_keeps_clean_controls")
+        && integration.contains("bench/reference/run.sh")
 }
 
 #[test]
@@ -232,16 +231,96 @@ fn reference_loop_benchmark_lists_five_seeded_designs_and_full_ci_gates_it() {
         &format!("{run_sh}exit 0\n")
     ));
     assert!(!full_ci_runs_reference_loop(&workflow.replace(
-        "run: xvfb-run -a bash bench/reference/run.sh",
-        "continue-on-error: true\n        run: xvfb-run -a bash bench/reference/run.sh"
+        "run: cargo test --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml",
+        "continue-on-error: true\n        run: cargo test --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml"
     )));
     assert!(!full_ci_runs_reference_loop(&workflow.replace(
-        "run: xvfb-run -a bash bench/reference/run.sh",
-        "run: xvfb-run -a bash bench/reference/run.sh || true"
+        "run: cargo test --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml",
+        "run: cargo test --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml || true"
     )));
     assert!(!full_ci_runs_reference_loop(
         &workflow.replace("  schedule:\n", "  disabled_schedule:\n")
     ));
+}
+
+fn release_tag_requires_windows_verification(release: &str, full: &str) -> bool {
+    let Ok(release) = serde_norway::from_str::<Value>(release) else {
+        return false;
+    };
+    let Ok(full) = serde_norway::from_str::<Value>(full) else {
+        return false;
+    };
+    let Some(jobs) = release.get("jobs").and_then(Value::as_mapping) else {
+        return false;
+    };
+    let Some(verify) = jobs.get(Value::String("verify".into())) else {
+        return false;
+    };
+    let Some(draft) = jobs.get(Value::String("draft".into())) else {
+        return false;
+    };
+    let Some(build) = jobs.get(Value::String("build".into())) else {
+        return false;
+    };
+    let needs_contains = |job: &Value, required: &str| match job.get("needs") {
+        Some(Value::String(value)) => value == required,
+        Some(Value::Sequence(values)) => {
+            values.iter().any(|value| value.as_str() == Some(required))
+        }
+        _ => false,
+    };
+    let windows = full.get("jobs").and_then(|jobs| jobs.get("windows"));
+    let has_commands = windows
+        .and_then(|job| job.get("steps"))
+        .and_then(Value::as_sequence)
+        .is_some_and(|steps| {
+            let runs = steps
+                .iter()
+                .map(|step| {
+                    format!(
+                        "{} {}",
+                        step.get("name").and_then(Value::as_str).unwrap_or(""),
+                        step.get("run").and_then(Value::as_str).unwrap_or("")
+                    )
+                })
+                .collect::<String>();
+            runs.contains("cargo clippy --workspace")
+                && runs.contains("cargo test --workspace")
+                && runs.contains("scripts/package-release.sh")
+                && runs.contains("Install the zip with install.ps1")
+        });
+    let tag_only = release.get("on").or_else(|| release.get("\"on\""));
+    let tag_only =
+        tag_only.is_some_and(|on| on.get("push").and_then(|push| push.get("tags")).is_some());
+    tag_only
+        && needs_contains(draft, "verify")
+        && needs_contains(build, "draft")
+        && verify.get("uses").and_then(Value::as_str) == Some("./.github/workflows/ci-full.yml")
+        && full
+            .get("jobs")
+            .and_then(|jobs| jobs.get("windows"))
+            .is_some()
+        && has_commands
+}
+
+#[test]
+fn release_tag_publishing_is_gated_by_the_windows_job() {
+    let release = read(".github/workflows/release.yml");
+    let full = read(".github/workflows/ci-full.yml");
+    assert!(
+        release_tag_requires_windows_verification(&release, &full),
+        "release tag dependency chain does not require the Windows Clippy, tests and zip install smoke test"
+    );
+    let without_edge = release.replace("needs: [verify, deps]", "needs: [deps]");
+    assert!(
+        !release_tag_requires_windows_verification(&without_edge, &full),
+        "negative case accepted a release path with the verify edge removed"
+    );
+    let without_windows = full.replace("  windows:\n", "  windows_removed:\n");
+    assert!(
+        !release_tag_requires_windows_verification(&release, &without_windows),
+        "negative case accepted a missing Windows job"
+    );
 }
 
 /// AC-R31.2: a push to main runs fmt --check, workspace clippy -D warnings, release tests and the

@@ -437,6 +437,36 @@
  "AC-R57.2": [
   "scad-modeler/rust/crates/scad-checks/src/check_fits.rs::failing_fit_measures_gain_from_a_positioned_rerender_when_openscad_is_available"
  ],
+ "AC-R40.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::cargo_deny_check_runs_when_installed_and_required"
+ ],
+ "AC-R40.2": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::licence_audit_derives_native_dependencies_from_each_feature_set",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::licence_audit_lists_manifest_native_dependencies_and_external_programs",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::licence_audit_rejects_an_extra_unlicensed_name"
+ ],
+ "AC-R41.1": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::full_reference_loop_catches_every_defect_and_keeps_clean_controls",
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::pipeline_benchmark_seeds_every_confirmed_false_pass",
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_value_port_matches_hand_calculated_geometry"
+ ],
+ "AC-R41.2": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::full_reference_loop_catches_every_defect_and_keeps_clean_controls"
+ ],
+ "AC-R45.1": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::full_reference_loop_catches_every_defect_and_keeps_clean_controls",
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_value_port_matches_hand_calculated_geometry"
+ ],
+ "AC-R45.2": [
+  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::full_reference_loop_catches_every_defect_and_keeps_clean_controls"
+ ],
+ "AC-R58.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::validator_container_enforces_runtime_isolation",
+  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::ci_full_requires_the_validator_container_runtime_test"
+ ],
+ "AC-R65.1": [
+  "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::release_tag_publishing_is_gated_by_the_windows_job"
+ ],
  "AC-R58.2": [
   "scad-modeler/rust/crates/scad-check/tests/stop_gate_cli.rs::stale_scad_blocks_and_matching_receipt_allows_with_zero_exit",
   "scad-modeler/rust/crates/scad-check/tests/stop_gate_cli.rs::unsigned_and_tampered_project_receipts_block"

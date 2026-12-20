@@ -14,25 +14,6 @@
   "scad-modeler/rust/crates/scad-core/src/num.rs::parse_finite_rejects_nan_inf_and_garbage",
   "scad-modeler/rust/crates/scad-checks/src/wear.rs::record_schema_valid_and_invalid_numbers_are_usage_errors"
  ],
- "AC-R40.1": [
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::cargo_deny_config_and_ci_cover_all_three_checks"
- ],
- "AC-R40.2": [
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::licence_audit_lists_manifest_native_dependencies_and_external_programs",
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::licence_audit_rejects_an_extra_unlicensed_name"
- ],
- "AC-R41.1": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
- "AC-R41.2": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
- "AC-R45.1": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
- "AC-R45.2": [
-  "scad-modeler/rust/crates/scad-check/tests/reference_bench.rs::reference_loop_gate_accepts_control_and_rejects_weakened_seed"
- ],
  "AC-R46.1": [
   "scad-modeler/rust/crates/scad-core/src/units.rs::same_type_arithmetic_and_radians"
  ],
@@ -58,9 +39,6 @@
  ],
  "AC-R55.1": [
   "scad-modeler/rust/crates/scad-check/tests/all_subcommands_result_schema.rs::every_subcommand_in_help_writes_a_schema_valid_envelope"
- ],
- "AC-R58.1": [
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::validator_image_contract_has_runtime_isolation_and_no_compilers"
  ],
  "AC-R61.2": [
   "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::inconsistent_winding_is_degraded_not_pass"

@@ -68,6 +68,34 @@ fn full_ci_commands_cover_linux_and_macos(workflow_text: &str) -> bool {
         })
 }
 
+fn full_ci_requires_validator_container_test(workflow_text: &str) -> bool {
+    let Ok(workflow) = serde_norway::from_str::<serde_norway::Value>(workflow_text) else {
+        return false;
+    };
+    workflow
+        .get("jobs")
+        .and_then(|jobs| jobs.get("rust"))
+        .and_then(|job| job.get("steps"))
+        .and_then(serde_norway::Value::as_sequence)
+        .is_some_and(|steps| {
+            steps.iter().any(|step| {
+                step.get("name").and_then(serde_norway::Value::as_str)
+                    == Some("Run validator container isolation test")
+                    && step
+                        .get("run")
+                        .and_then(serde_norway::Value::as_str)
+                        .is_some_and(|run| {
+                            run.contains("validator_container_enforces_runtime_isolation")
+                        })
+                    && step
+                        .get("env")
+                        .and_then(|env| env.get("SCAD_TEST_REQUIRE_TOOLS"))
+                        .and_then(serde_norway::Value::as_str)
+                        == Some("1")
+            })
+        })
+}
+
 fn no_gpu_crates_and_no_unaccounted_f32(lock: &str, sources: &[(&str, &str)]) -> bool {
     let Ok(lock) = toml::from_str::<toml::Value>(lock) else {
         return false;
@@ -294,6 +322,250 @@ fn licence_audit_rejects_an_extra_unlicensed_name() {
     ));
 }
 
+fn native_rows_from_metadata(metadata: &serde_json::Value) -> Vec<String> {
+    let active = metadata["resolve"]["nodes"]
+        .as_array()
+        .expect("resolved metadata nodes")
+        .iter()
+        .filter_map(|node| node["id"].as_str())
+        .collect::<std::collections::HashSet<_>>();
+    let packages = metadata["packages"].as_array().expect("metadata packages");
+    packages
+        .iter()
+        .filter_map(|package| {
+            if !package["id"].as_str().is_some_and(|id| active.contains(id)) {
+                return None;
+            }
+            let name = package["name"].as_str()?;
+            let links = package["links"].as_str();
+            (links.is_some() || name.ends_with("-sys"))
+                .then(|| name.to_owned())
+                .filter(|name| {
+                    !matches!(
+                        name.as_str(),
+                        "core-foundation-sys"
+                            | "js-sys"
+                            | "windows-sys"
+                            | "rayon-core"
+                            | "wasm-bindgen-shared"
+                    )
+                })
+        })
+        .collect()
+}
+
+fn runtime_image_supports_native_arm64_openscad(dockerfile: &str) -> bool {
+    dockerfile.contains("dpkg --print-architecture")
+        && dockerfile.contains("= arm64")
+        && dockerfile.contains("apt-get install -y --no-install-recommends openscad")
+        && dockerfile.contains("${OPENSCAD_ASSET}")
+}
+
+#[test]
+fn validator_runtime_uses_native_openscad_on_arm64() {
+    let path = repo_root().join("scripts/linux-runner/Dockerfile");
+    let dockerfile = std::fs::read_to_string(path).unwrap();
+    assert!(runtime_image_supports_native_arm64_openscad(&dockerfile));
+    let without_native_path = dockerfile.replace(
+        "apt-get install -y --no-install-recommends openscad",
+        "echo unsupported",
+    );
+    assert!(!runtime_image_supports_native_arm64_openscad(
+        &without_native_path
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn validator_container_enforces_runtime_isolation() {
+    // The validator image is built for linux/amd64 (x86_64 OpenSCAD AppImage); other hosts cannot build it natively.
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        println!("SKIP validator runtime test: the validator image is linux/amd64 only");
+        return;
+    }
+    let runtime = std::env::var_os("DOCKER").unwrap_or_else(|| "docker".into());
+    let probe = Command::new(&runtime)
+        .args(["version", "--format", "{{.Server.Version}}"])
+        .output();
+    let available = probe.as_ref().is_ok_and(|out| {
+        let banner = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.status.success() && !banner.trim().is_empty()
+    });
+    if !available {
+        println!("SKIP validator runtime test: Docker-compatible runtime version unavailable");
+        assert_ne!(std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(), Ok("1"));
+        return;
+    }
+    let root = repo_root();
+    let runtime_base = Command::new(&runtime)
+        .current_dir(&root)
+        .args([
+            "build",
+            "--target",
+            "runtime",
+            "-t",
+            "scad-rust-validator-runtime",
+            "-f",
+            "scripts/linux-runner/Dockerfile",
+            "-t",
+            "scad-rust-validator-runtime",
+            ".",
+        ])
+        .output()
+        .expect("build validator runtime base image");
+    assert!(
+        runtime_base.status.success(),
+        "validator runtime base image build failed:\n{}\n{}",
+        String::from_utf8_lossy(&runtime_base.stdout),
+        String::from_utf8_lossy(&runtime_base.stderr)
+    );
+    let image = format!("scad-rust-validator-test:{}", std::process::id());
+    let build = Command::new(&runtime)
+        .current_dir(&root)
+        .args([
+            "build",
+            "--target",
+            "validator",
+            "-f",
+            "scripts/validator/Dockerfile",
+            "-t",
+            &image,
+            ".",
+        ])
+        .output()
+        .expect("build validator image");
+    assert!(
+        build.status.success(),
+        "validator image build failed:\n{}\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let project = root.join("scad-modeler/examples/minimal_fit");
+    let mount = format!("{}:/in:ro", project.display());
+    let command = "set -eu; test \"$(id -u)\" -ne 0; for c in cc gcc clang rustc; do if command -v \"$c\" >/dev/null 2>&1; then echo \"compiler present: $c\" >&2; exit 1; fi; done; if timeout 3 bash -c 'echo > /dev/tcp/1.1.1.1/80' >/dev/null 2>&1; then echo 'network connect succeeded' >&2; exit 1; fi; if touch /in/.validator-write-test 2>/dev/null; then echo 'project mount is writable' >&2; exit 1; fi; mkdir -p /scratch/project/build; validator-copy-project /in /scratch/project; cd /scratch/project; xvfb-run -a scad-check validate --all";
+    let run = Command::new(&runtime)
+        .args([
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--read-only",
+            "--tmpfs",
+            "/scratch:rw,noexec,nosuid,size=1g",
+            "--volume",
+            &mount,
+            "--entrypoint",
+            "/bin/bash",
+            &image,
+            "-c",
+            command,
+        ])
+        .output()
+        .expect("run validator isolation assertions");
+    assert!(
+        run.status.success(),
+        "validator runtime assertions failed:\n{}\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn licence_audit_derives_native_dependencies_from_each_feature_set() {
+    let manifest = repo_root().join("scad-modeler/rust/Cargo.toml");
+    let inventory = std::fs::read_to_string(repo_root().join("docs/licences.md")).unwrap();
+    for (label, feature_args) in [
+        ("default", vec!["--no-default-features"]),
+        ("occt", vec!["--all-features"]),
+    ] {
+        let output = Command::new("cargo")
+            .args(["metadata", "--format-version", "1", "--manifest-path"])
+            .arg(&manifest)
+            .args(feature_args)
+            .output()
+            .expect("cargo metadata");
+        assert!(
+            output.status.success(),
+            "cargo metadata {label}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let rows = native_rows_from_metadata(&metadata);
+        assert!(
+            !rows.is_empty(),
+            "no native dependencies discovered for {label}"
+        );
+        for crate_name in rows {
+            let documented = match crate_name.as_str() {
+                "manifold-csg-sys" => "Manifold",
+                "opencascade-sys" | "occt-sys" => "OpenCASCADE",
+                "cxx" | "cxxbridge-macro" | "cxx-build" => "cxx bridge",
+                "link-cplusplus" => "C++ standard library",
+                "rayon-core" | "wasm-bindgen-shared" => continue,
+                other => other,
+            };
+            assert!(
+                licence_inventory_covers(&[documented], &inventory),
+                "native dependency {crate_name} ({label}) lacks a licensed row"
+            );
+        }
+    }
+}
+
+#[test]
+fn cargo_deny_check_runs_when_installed_and_required() {
+    let probe = Command::new("cargo").args(["deny", "--version"]).output();
+    let has_banner = probe.as_ref().is_ok_and(|out| {
+        let banner = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        banner.contains("cargo-deny") || banner.contains("cargo deny")
+    });
+    if !has_banner {
+        println!("SKIP cargo-deny check: cargo-deny version banner unavailable");
+        assert_ne!(std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(), Ok("1"));
+        return;
+    }
+    let output = Command::new("cargo")
+        .args([
+            "deny",
+            "--all-features",
+            "--manifest-path",
+            "scad-modeler/rust/Cargo.toml",
+            "check",
+            "licenses",
+            "advisories",
+            "sources",
+        ])
+        .current_dir(repo_root())
+        .output()
+        .expect("run cargo deny");
+    let report = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if !output.status.success()
+        && (report.contains("failed to fetch advisory database")
+            || report.contains("Could not resolve host")
+            || report.contains("temporary failure in name resolution"))
+        && std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1")
+    {
+        println!("SKIP cargo-deny advisory database unavailable: {report}");
+        return;
+    }
+    assert!(
+        output.status.success(),
+        "cargo deny check licenses advisories sources failed (network/advisory DB errors are failures when tools are required):\n{report}"
+    );
+}
+
 #[test]
 fn tracked_repository_contains_no_python_files() {
     if !repo_root().join(".git").exists() {
@@ -362,6 +634,19 @@ fn ci_full_configures_required_checks_on_linux_and_macos() {
         "cargo test --workspace --release",
         "cargo test --workspace"
     )));
+}
+
+#[test]
+fn ci_full_requires_the_validator_container_runtime_test() {
+    let path = repo_root().join(".github/workflows/ci-full.yml");
+    let workflow = std::fs::read_to_string(path).unwrap();
+    assert!(full_ci_requires_validator_container_test(&workflow));
+    assert!(!full_ci_requires_validator_container_test(
+        &workflow.replace(
+            "validator_container_enforces_runtime_isolation",
+            "missing_validator_container_test",
+        )
+    ));
 }
 
 #[test]
