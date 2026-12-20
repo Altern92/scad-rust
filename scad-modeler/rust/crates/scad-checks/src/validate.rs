@@ -27,7 +27,12 @@ use std::{
 };
 
 static USER_VALIDATE_DEFINES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+#[cfg(not(test))]
 static USER_BUILD_OVERRIDE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    static TEST_BUILD_OVERRIDE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
 static USER_VARIANT_CASCADE: OnceLock<Mutex<bool>> = OnceLock::new();
 fn user_validate_defines() -> Vec<String> {
     USER_VALIDATE_DEFINES
@@ -5686,8 +5691,11 @@ pub fn run_with_options(
         let mut values = state.lock().map_err(|e| e.to_string())?;
         std::mem::replace(&mut *values, defines.to_vec())
     };
-    let build_state = USER_BUILD_OVERRIDE.get_or_init(|| Mutex::new(None));
+    #[cfg(test)]
+    let _build_override = set_build_dir_override_for_test(build_dir.map(Path::to_path_buf));
+    #[cfg(not(test))]
     let previous_build = {
+        let build_state = USER_BUILD_OVERRIDE.get_or_init(|| Mutex::new(None));
         let mut value = build_state.lock().map_err(|e| e.to_string())?;
         std::mem::replace(&mut *value, build_dir.map(Path::to_path_buf))
     };
@@ -5701,12 +5709,23 @@ pub fn run_with_options(
         Err(error) => Err(format!("invalid project directory: {error}")),
     };
     *state.lock().map_err(|e| e.to_string())? = previous;
-    *build_state.lock().map_err(|e| e.to_string())? = previous_build;
+    #[cfg(not(test))]
+    {
+        *USER_BUILD_OVERRIDE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .map_err(|e| e.to_string())? = previous_build;
+    }
     *cascade_state.lock().map_err(|e| e.to_string())? = previous_cascade;
     result
 }
 
 pub(crate) fn build_directory(project: &Path) -> PathBuf {
+    #[cfg(test)]
+    let path = TEST_BUILD_OVERRIDE
+        .with(|value| value.borrow().clone())
+        .unwrap_or_else(|| PathBuf::from(env_string("BUILD_DIR", "build")));
+    #[cfg(not(test))]
     let path = USER_BUILD_OVERRIDE
         .get()
         .and_then(|state| state.lock().ok().and_then(|value| value.clone()))
@@ -5719,13 +5738,35 @@ pub(crate) fn build_directory(project: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
-pub(crate) fn replace_build_dir_override_for_test(path: Option<PathBuf>) -> Option<PathBuf> {
-    let state = USER_BUILD_OVERRIDE.get_or_init(|| Mutex::new(None));
-    state
-        .lock()
-        .ok()
-        .map(|mut value| std::mem::replace(&mut *value, path))
-        .unwrap_or(None)
+pub(crate) struct TestBuildDirOverrideGuard(Option<PathBuf>);
+
+#[cfg(test)]
+impl Drop for TestBuildDirOverrideGuard {
+    fn drop(&mut self) {
+        TEST_BUILD_OVERRIDE.with(|value| *value.borrow_mut() = self.0.take());
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn set_build_dir_override_for_test(path: Option<PathBuf>) -> TestBuildDirOverrideGuard {
+    let previous = TEST_BUILD_OVERRIDE.with(|value| value.replace(path));
+    TestBuildDirOverrideGuard(previous)
+}
+
+#[cfg(test)]
+mod build_dir_override_tests {
+    use super::*;
+
+    #[test]
+    fn build_directory_override_is_local_to_the_test_thread() {
+        let project = std::env::temp_dir().join("scad-build-override-thread-local");
+        let _override = set_build_dir_override_for_test(Some(PathBuf::from("artifacts")));
+        assert_eq!(build_directory(&project), project.join("artifacts"));
+
+        let other_project = project.clone();
+        let other_thread = std::thread::spawn(move || build_directory(&other_project));
+        assert_eq!(other_thread.join().unwrap(), project.join("build"));
+    }
 }
 
 fn validate_build_directory(project: &Path) -> Result<(), String> {
