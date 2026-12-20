@@ -552,6 +552,11 @@
  "AC-R76.2": [
   "scad-modeler/rust/crates/scad-checks/src/fasteners/tests.rs::nut_size_missing_from_chosen_table_uses_the_other_sourced_table_then_1_8_d"
  ],
+ "AC-R78.1": [
+  "scad-modeler/rust/crates/scad-core/src/materials.rs::missing_doi_is_rejected_at_load_boundary",
+  "scad-modeler/rust/crates/scad-core/src/materials.rs::unknown_evidence_is_rejected_at_load_boundary",
+  "scad-modeler/rust/crates/scad-core/src/materials.rs::every_loaded_material_value_has_uncertainty_or_states_it_is_unknown"
+ ],
  "AC-R78.2": [
   "scad-modeler/rust/crates/scad-core/src/materials.rs::non_pd_rve_is_rejected_by_loader",
   "scad-modeler/rust/crates/scad-check/src/cmd/materials.rs::broken_database_is_a_usage_error_naming_non_pd_profile"
