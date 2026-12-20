@@ -7,6 +7,13 @@
 - **mcp with a closed stderr:** the `mcp` stdio server ignores errors writing its diagnostics to stderr, so a client
   that closes or never reads the server's stderr no longer makes it crash; responses and exit codes are unchanged
   (`--root` that is not a directory still exits 4) (#346).
+- **Material data:** `pla_issabayeva_2023_cte` used the across-raster CTE (69.9 ppm/K) for the raster
+  direction; it now uses the source's along-raster value, 71.37 ppm/K (Issabayeva & Shishkovsky 2023, second
+  heating, glassy state). Thermal FEA cases that use this profile get a 2 % larger axis-1 expansion.
+- **Material uncertainty is required (AC-R78.1):** the materials loader rejects a profile that has neither `*_sd`
+  values nor an `uncertainty` note. The Matsika-Klossa CTE profile now carries the source's ±5 ppm/K; the
+  Issabayeva and Bartosiak RVE profiles state that the source reports no uncertainty. A custom materials file
+  without uncertainty is now a usage error naming the profile.
 
 ### Tests
 
