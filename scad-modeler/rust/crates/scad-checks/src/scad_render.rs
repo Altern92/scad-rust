@@ -185,11 +185,9 @@ impl Scratch {
 #[cfg(test)]
 mod scratch_tests {
     use super::*;
-    static BUILD_OVERRIDE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn project_scratch_is_created_under_guarded_build_directory() {
-        let _guard = BUILD_OVERRIDE_TEST_LOCK.lock().unwrap();
         let root = env::temp_dir().join(format!("scad-scratch-{}", scad_core::unique_suffix()));
         fs::create_dir_all(&root).unwrap();
         let scratch = Scratch::new_under_project_build(&root).unwrap();
@@ -200,18 +198,16 @@ mod scratch_tests {
 
     #[test]
     fn project_scratch_honors_build_directory_override() {
-        let _guard = BUILD_OVERRIDE_TEST_LOCK.lock().unwrap();
         let root = env::temp_dir().join(format!(
             "scad-build-override-{}",
             scad_core::unique_suffix()
         ));
         fs::create_dir_all(&root).unwrap();
-        let previous =
-            crate::validate::replace_build_dir_override_for_test(Some(PathBuf::from("artifacts")));
+        let _override =
+            crate::validate::set_build_dir_override_for_test(Some(PathBuf::from("artifacts")));
         let scratch = Scratch::new_under_project_build(&root).unwrap();
         assert!(scratch.0.starts_with(root.join("artifacts")));
         drop(scratch);
-        crate::validate::replace_build_dir_override_for_test(previous);
         fs::remove_dir_all(root).unwrap();
     }
 
