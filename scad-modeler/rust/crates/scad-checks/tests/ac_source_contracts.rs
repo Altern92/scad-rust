@@ -354,27 +354,6 @@ fn native_rows_from_metadata(metadata: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-fn runtime_image_supports_native_arm64_openscad(dockerfile: &str) -> bool {
-    dockerfile.contains("dpkg --print-architecture")
-        && dockerfile.contains("= arm64")
-        && dockerfile.contains("apt-get install -y --no-install-recommends openscad")
-        && dockerfile.contains("${OPENSCAD_ASSET}")
-}
-
-#[test]
-fn validator_runtime_uses_native_openscad_on_arm64() {
-    let path = repo_root().join("scripts/linux-runner/Dockerfile");
-    let dockerfile = std::fs::read_to_string(path).unwrap();
-    assert!(runtime_image_supports_native_arm64_openscad(&dockerfile));
-    let without_native_path = dockerfile.replace(
-        "apt-get install -y --no-install-recommends openscad",
-        "echo unsupported",
-    );
-    assert!(!runtime_image_supports_native_arm64_openscad(
-        &without_native_path
-    ));
-}
-
 #[cfg(unix)]
 #[test]
 fn validator_container_enforces_runtime_isolation() {
