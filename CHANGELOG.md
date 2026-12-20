@@ -42,11 +42,6 @@ No exit code, `list --exit-map` entry or `cli-surface.json` command changed; ver
 
 ### New
 
-- **Agent repair loop example:** `scad-modeler/examples/agent-loop/` runs an LLM (any OpenAI-compatible endpoint,
-  or a local command) that writes `.scad`, feeds back only scad-check's FAIL/INCONCLUSIVE lines, and compares it
-  with a one-shot baseline (`bench.sh`, which refuses a real endpoint without `--i-accept-api-cost`). Tested offline
-  with a stub; no real model has been run. The 11 tasks are all pin-in-bore fit exercises, so they show the
-  mechanism, not a broad benchmark (#352).
 - **`check-connectivity` without a source:** `--scad` is now optional, so an imported mesh (for example a building
   STL converted from IFC or DWG) can be checked on its own. A solid mesh is PASS; a closed cavity or several bodies is
   FAIL, exit 3, and the hint asks to fix the mesh instead of declaring `EXPECTED_CAVITIES`/`EXPECTED_BODIES` in a
