@@ -644,6 +644,22 @@ fn external_tool_version(identity: &str) -> Option<String> {
     None
 }
 
+fn material_reference_root() -> Option<std::path::PathBuf> {
+    if let Some(root) = std::env::var_os("SCAD_MODELER_SKILL_ROOT") {
+        return Some(std::path::PathBuf::from(root));
+    }
+    let exe = std::env::current_exe().ok()?;
+    let installed = exe.parent()?.parent()?;
+    if installed.join("references/materials.json").is_file() {
+        Some(installed.to_path_buf())
+    } else {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .map(std::path::Path::to_owned)
+    }
+}
+
 fn openscad_library_paths(
     sources: &[std::path::PathBuf],
     roots: &[std::path::PathBuf],
@@ -698,6 +714,46 @@ fn openscad_library_paths(
     for source in sources {
         visit(source, roots, project, &mut visited, &mut libraries);
     }
+    // libs.lock may name a library even when the project source has no direct include
+    // (for example a checker or imported module resolves it). Lock targets therefore form
+    // part of the actual validation input set too.
+    if let Ok(lock) = fs::read_to_string(project.join("libs.lock")) {
+        fn collect_scad(
+            dir: &std::path::Path,
+            files: &mut std::collections::BTreeSet<std::path::PathBuf>,
+        ) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect_scad(&path, files);
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == "scad")
+                {
+                    files.insert(path.canonicalize().unwrap_or(path));
+                }
+            }
+        }
+        for line in lock.lines() {
+            let mut fields = line
+                .split('#')
+                .next()
+                .unwrap_or_default()
+                .split_whitespace();
+            let Some(name) = fields.next() else {
+                continue;
+            };
+            if fields.next().is_none() {
+                continue;
+            }
+            for root in roots {
+                collect_scad(&root.join(name), &mut libraries);
+            }
+        }
+    }
     libraries
 }
 
@@ -745,7 +801,7 @@ fn freshness_manifest(
                 let path = if path.is_absolute() {
                     path
                 } else if field == "material_source"
-                    && let Some(root) = scad_checks::strength::skill_root()
+                    && let Some(root) = material_reference_root()
                 {
                     root.join(path)
                 } else {
@@ -1729,6 +1785,62 @@ mod tests {
     }
 
     #[test]
+    fn freshness_manifest_collects_material_files_from_run_records_and_requirements() {
+        let root = std::env::temp_dir().join(format!(
+            "approval-material-freshness-{}",
+            scad_core::unique_suffix()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let material = root.join("materials.json");
+        fs::write(&material, r#"{"PLA":{"hdT":55}}"#).unwrap();
+        let record_id = "strength:part_a";
+        let run = scad_core::Outcome {
+            verdict: scad_core::Verdict::Pass,
+            lines: Vec::new(),
+            stderr_lines: Vec::new(),
+            json: Some(json!({"records":[{
+                "id":record_id,
+                "derived_from":{"material_source":{"name":material,"sha256":"run-record-hash"}}
+            }]})),
+        };
+        let coverage = [scad_checks::requirements::Row {
+            id: "REQ-3".into(),
+            parent: None,
+            method: None,
+            status: None,
+            verdict: scad_checks::requirements::Covered::Pass,
+            evidence: None,
+            records: vec![record_id.into()],
+            subjects_passed: 1,
+            subjects_total: 1,
+            detail: None,
+        }];
+        let manifest = freshness_manifest(&root.join("project"), &run, &coverage, "all");
+        let entry = manifest
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["kind"] == "material_source")
+            .unwrap();
+        assert_eq!(
+            entry["identity"],
+            material.canonicalize().unwrap().display().to_string()
+        );
+        assert_eq!(entry["used_by"], json!([record_id, "REQ-3"]));
+        assert_eq!(
+            entry["sha256"],
+            format!("{:x}", Sha256::digest(fs::read(&material).unwrap()))
+        );
+        let approved = json!({"freshness":manifest});
+        assert!(stale_freshness(&approved, "all").is_empty());
+        fs::write(&material, r#"{"PLA":{"hdT":60}}"#).unwrap();
+        let stale = stale_freshness(&approved, "all").join("; ");
+        assert!(stale.contains("materials.json changed"), "{stale}");
+        assert!(stale.contains("strength:part_a, REQ-3"), "{stale}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn freshness_tracks_nested_external_openscad_libraries() {
         let root = std::env::temp_dir().join(format!(
             "approval-library-freshness-{}",
@@ -1744,6 +1856,7 @@ mod tests {
         fs::write(&source, "use <Example/main.scad>\n").unwrap();
         fs::write(&library, "include <nested.scad>\n").unwrap();
         fs::write(&nested, "function value() = 1;\n").unwrap();
+        fs::write(project.join("libs.lock"), "Example 1.0.0 # locked\n").unwrap();
 
         let paths = openscad_library_paths(
             std::slice::from_ref(&source),
@@ -1762,6 +1875,17 @@ mod tests {
         let stale = stale_freshness(&approved, "all").join("; ");
         assert!(stale.contains("nested.scad changed"), "{stale}");
         assert!(stale.contains("render:part_a, REQ-3"), "{stale}");
+        fs::write(&source, "// library is only declared by libs.lock\n").unwrap();
+        let locked_paths = openscad_library_paths(
+            std::slice::from_ref(&source),
+            std::slice::from_ref(&library_root),
+            &project,
+        );
+        assert_eq!(
+            locked_paths.len(),
+            2,
+            "libs.lock targets were missed: {locked_paths:?}"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }
