@@ -1,0 +1,1 @@
+{"_comment":"clearance_mm is diametral: hole diameter minus peg diameter; the fit is checked from rendered meshes.","contacts":[{"pair":["peg","hole"],"fit":{"peg":"peg","hole":"hole","clearance_mm":0.4,"param":"fit_gap","gain":2.0,"axis":[0,0,1],"at":[0,0,10]}}]}
