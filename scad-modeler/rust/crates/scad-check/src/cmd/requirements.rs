@@ -69,13 +69,17 @@ impl Approval {
             profile,
             project_dir,
         } = self;
-        let env_profile =
-            std::env::var("SCAD_REQUIREMENTS_PROFILE").unwrap_or_else(|_| "all".into());
-        let selected_profile = profile.as_deref().unwrap_or(&env_profile);
+        let requested_profile = profile
+            .clone()
+            .or_else(|| std::env::var("SCAD_REQUIREMENTS_PROFILE").ok());
+        let selected_profile = requested_profile.as_deref().unwrap_or("all");
         if action == "verify" {
             let approved = file.unwrap_or_else(|| PathBuf::from("approved.json"));
-            return match super::variants::verify_approved(&project_dir, &approved, selected_profile)
-            {
+            return match super::variants::verify_approved(
+                &project_dir,
+                &approved,
+                requested_profile.as_deref(),
+            ) {
                 Ok(()) => CliOutput {
                     stdout: "APPROVED_VARIANT: VERIFIED\n".into(),
                     exit_code: 0,
@@ -141,7 +145,10 @@ impl Approval {
             if let Ok(bytes) = std::fs::read(approved_path)
                 && let Ok(approved) = serde_json::from_slice::<serde_json::Value>(&bytes)
             {
-                let stale = super::variants::stale_freshness(&approved, selected_profile);
+                let stale = super::variants::stale_freshness(
+                    &approved,
+                    super::variants::freshness_profile(&approved, requested_profile.as_deref()),
+                );
                 if stale.len() == 1 && stale[0].starts_with("no freshness manifest") {
                     output
                         .stdout

@@ -905,6 +905,19 @@ fn freshness_manifest(
     Value::Array(entries)
 }
 
+/// The profile to compare: the one asked for (`--profile` or SCAD_REQUIREMENTS_PROFILE), else the one approved.
+pub(crate) fn freshness_profile<'a>(approved: &'a Value, requested: Option<&'a str>) -> &'a str {
+    requested
+        .or_else(|| {
+            approved["freshness"]
+                .as_array()?
+                .iter()
+                .find(|entry| entry["kind"] == "profile")?["version"]
+                .as_str()
+        })
+        .unwrap_or("all")
+}
+
 pub(crate) fn stale_freshness(approved: &Value, current_profile: &str) -> Vec<String> {
     let Some(entries) = approved["freshness"].as_array() else {
         return vec!["no freshness manifest (approved before 2.2)".into()];
@@ -1201,7 +1214,7 @@ pub(crate) fn approve_variant(
 pub(crate) fn verify_approved(
     project: &std::path::Path,
     file: &std::path::Path,
-    current_profile: &str,
+    requested_profile: Option<&str>,
 ) -> Result<(), (i32, String)> {
     let project = fs::canonicalize(project).map_err(|e| (4, e.to_string()))?;
     let path = if file.is_absolute() {
@@ -1244,7 +1257,7 @@ pub(crate) fn verify_approved(
         return Err((3, "verification failed: field signature is invalid".into()));
     }
     if approved.get("freshness").is_some() {
-        let stale = stale_freshness(&approved, current_profile);
+        let stale = stale_freshness(&approved, freshness_profile(&approved, requested_profile));
         if !stale.is_empty() {
             return Err((
                 3,
@@ -1782,6 +1795,18 @@ mod tests {
         assert!(stale.contains("changed"), "{stale}");
         assert!(stale.contains("REQ-3, strength:part_a"), "{stale}");
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn verify_without_a_requested_profile_compares_against_the_approved_profile() {
+        let approved = json!({"freshness":[{"kind":"profile","identity":"requirements profile","version":"print","used_by":["REQ-3"]}]});
+        assert_eq!(freshness_profile(&approved, None), "print");
+        assert!(stale_freshness(&approved, freshness_profile(&approved, None)).is_empty());
+        assert!(
+            stale_freshness(&approved, freshness_profile(&approved, Some("all")))[0]
+                .contains("requirements profile changed")
+        );
+        assert_eq!(freshness_profile(&json!({}), None), "all");
     }
 
     #[test]
