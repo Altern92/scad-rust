@@ -32,6 +32,8 @@ jobs:
       - name: Install cargo-deny for the integration check
         run: cargo install cargo-deny --locked --version 0.22.3
       - name: Exercise cargo-deny integration check
+        env:
+          SCAD_TEST_REQUIRE_CARGO_DENY: "1"
         run: cargo test --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-checks --test ac_source_contracts cargo_deny_check_runs_when_installed_and_required
 
   msrv:

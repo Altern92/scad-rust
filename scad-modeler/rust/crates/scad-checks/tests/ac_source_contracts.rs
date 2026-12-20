@@ -527,9 +527,13 @@ fn cargo_deny_check_runs_when_installed_and_required() {
             banner.contains("cargo-deny") || banner.contains("cargo deny")
         }
     });
+    // Only ci-deps installs cargo-deny, so only it sets SCAD_TEST_REQUIRE_CARGO_DENY=1.
     if !has_banner {
         println!("SKIP cargo-deny check: cargo-deny version banner unavailable");
-        assert_ne!(std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(), Ok("1"));
+        assert_ne!(
+            std::env::var("SCAD_TEST_REQUIRE_CARGO_DENY").as_deref(),
+            Ok("1")
+        );
         return;
     }
     let output = Command::new("cargo")
@@ -555,7 +559,7 @@ fn cargo_deny_check_runs_when_installed_and_required() {
         && (report.contains("failed to fetch advisory database")
             || report.contains("Could not resolve host")
             || report.contains("temporary failure in name resolution"))
-        && std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1")
+        && std::env::var("SCAD_TEST_REQUIRE_CARGO_DENY").as_deref() != Ok("1")
     {
         println!("SKIP cargo-deny advisory database unavailable: {report}");
         return;
