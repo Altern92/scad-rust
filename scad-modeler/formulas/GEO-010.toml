@@ -1,6 +1,6 @@
 id = "GEO-010"
 equation = "d = |n·p + b_plane| / ||n||"
-source = "E. W. Weisstein, “Point-Plane Distance,” eq. (9). Here b_plane is the scalar plane constant (MathWorld d), distinct from any point/vector b."
+source = "E. W. Weisstein, “Point-Plane Distance,” MathWorld (site last updated 2026-12-16; page seen 2026-12-21), eq. (9). Here b_plane is the scalar plane constant (MathWorld d), distinct from any point/vector b."
 source_status = "verified"
 source_url = "https://mathworld.wolfram.com/Point-PlaneDistance.html"
 assumptions = ["n != 0; b_plane denotes the scalar plane constant, not a vector"]

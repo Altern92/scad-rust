@@ -1,6 +1,6 @@
 id = "COL-003"
 equation = "VΔ = Vol(A △ B) = V_A + V_B - 2 V_(A∩B)"
-source = "E. W. Weisstein, “Symmetric Difference,” MathWorld; derived volume identity using finite additivity (source does not state volume form verbatim)."
+source = "E. W. Weisstein, “Symmetric Difference,” MathWorld (site last updated 2026-12-16; page seen 2026-12-21), opening definition: the elements in one but not both sets. The volume identity is derived here using finite additivity (the source does not state a volume form)."
 source_status = "secondary"
 source_url = "https://mathworld.wolfram.com/SymmetricDifference.html"
 assumptions = ["finite-volume measurable solids"]

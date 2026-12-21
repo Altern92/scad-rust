@@ -19,6 +19,9 @@
 
 ### Fixed
 
+- **Formula citations:** every formula registry entry now names an edition, version or date and a clause, and the
+  check runs in CI. 16 entries were rechecked against their primary sources; GEAR-013 now cites the KHK equation for
+  bevel virtual teeth, and NUM-007 says its three-zone decision rule combines two JCGM 106 clauses.
 - **mcp with a closed stderr:** the `mcp` stdio server ignores errors writing its diagnostics to stderr, so a client
   that closes or never reads the server's stderr no longer makes it crash; responses and exit codes are unchanged
   (`--root` that is not a directory still exits 4) (#346).

@@ -21,12 +21,6 @@
   "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::registry_gate_names_the_id_of_a_missing_file_or_a_missing_source",
   "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::every_formula_id_named_in_the_workspace_has_a_registry_entry"
  ],
- "AC-R48.3": [
-  "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::every_registered_formula_has_a_complete_entry_and_existing_tests",
-  "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::registry_gate_rejects_a_verified_source_without_url_or_an_unknown_status",
-  "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::registry_gate_requires_edition_and_clause_except_for_unavailable_sources",
-  "scad-modeler/rust/crates/scad-core/tests/formula_registry.rs::every_registered_formula_source_names_edition_and_clause"
- ],
  "AC-R50.1": [
   "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_record_contains_measurement_limit_source_and_hash",
   "scad-modeler/rust/crates/scad-checks/tests/result_schema.rs::a_built_record_validates_against_the_schema",

@@ -1,6 +1,6 @@
 id = "NUM-004"
 equation = "e_a=|x-x_ref|; e_r=|x-x_ref|/|x_ref|"
-source = "E. W. Weisstein, “Absolute Error” and “Relative Error,” MathWorld. Repository relative error is the modulus of MathWorld’s signed relative error."
+source = "E. W. Weisstein, “Absolute Error” (defining equation dx = |x0 - x|) and “Relative Error” (defining equation (x0 - x)/x), MathWorld (site last updated 2026-12-16; page seen 2026-12-21). Repository relative error is the modulus of MathWorld’s signed relative error."
 source_status = "verified"
 source_url = "https://mathworld.wolfram.com/AbsoluteError.html ; https://mathworld.wolfram.com/RelativeError.html"
 assumptions = ["x_ref != 0; repository takes the absolute value (modulus) of relative error"]

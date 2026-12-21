@@ -1,6 +1,6 @@
 id = "GEO-006"
 equation = "θ = atan2(||a×b||, a·b)"
-source = "E. W. Weisstein, “Dot Product,” eq. (1), and “Cross Product,” eq. (12); angle follows by atan2 of sine and cosine terms."
+source = "E. W. Weisstein, “Dot Product,” eq. (1), and “Cross Product,” eq. (12), MathWorld (site last updated 2026-12-16; page seen 2026-12-21); angle follows by atan2 of sine and cosine terms."
 source_status = "verified"
 source_url = "https://mathworld.wolfram.com/DotProduct.html ; https://mathworld.wolfram.com/CrossProduct.html"
 assumptions = ["non-zero vectors; overhang angle is evaluated between face normal and downward build direction"]

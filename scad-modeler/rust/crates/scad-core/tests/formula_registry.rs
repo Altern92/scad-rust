@@ -104,11 +104,38 @@ fn source_has_edition(source: &str) -> bool {
 
 fn source_has_clause(source: &str) -> bool {
     let lower = source.to_ascii_lowercase();
-    [
-        "clause", "section", "chapter", "§", " eq.", "equation", "table",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
+    let numbered_clause = source
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .any(|word| {
+            let parts: Vec<&str> = word
+                .trim_matches(|c: char| !c.is_ascii_digit())
+                .split('.')
+                .collect();
+            parts.len() >= 2
+                && parts
+                    .iter()
+                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        });
+    numbered_clause
+        || [
+            "clause",
+            "section",
+            "chapter",
+            "ch. ",
+            "sec. ",
+            "§",
+            "eq.",
+            "eqs.",
+            "equation",
+            "table",
+            "slide",
+            "example",
+            "definition",
+            "lines ",
+            "p. ",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
 }
 
 fn citation_problems(ids: &[String], formulas: &Path) -> Vec<String> {
@@ -178,7 +205,23 @@ fn registry_gate_requires_edition_and_clause_except_for_unavailable_sources() {
 }
 
 #[test]
-#[ignore = "defect: existing formula registry entries lack edition and/or clause citations; see R48.3 report"]
+fn citation_gate_accepts_common_clause_forms_and_rejects_a_bare_page_title() {
+    for source in [
+        "Shigley's Mechanical Engineering Design, 10th ed., Eqs. 6-13 through 6-16.",
+        "JCGM 106:2012 (BIPM, October 2012): 5.1.3",
+        "Cornell CS 569 (Spring 2008), slide 2",
+    ] {
+        assert!(
+            source_has_edition(source) && source_has_clause(source),
+            "{source}"
+        );
+    }
+    assert!(!source_has_clause(
+        "E. W. Weisstein, Symmetric Difference, MathWorld, an outline"
+    ));
+}
+
+#[test]
 fn every_registered_formula_source_names_edition_and_clause() {
     let ids: Vec<String> = scad_core::formula::ALL
         .iter()
