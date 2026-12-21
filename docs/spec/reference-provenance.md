@@ -95,7 +95,7 @@ Paths below are relative to `scad-modeler/rust/crates/`.
 | BOLT-010 | `scad-checks/src/strength.rs::formula_bolt_010_reference_m3_pullout` | NBS Handbook H28 | verified | no |
 | COL-001 | `scad-checks/src/fasteners.rs::formula_col_001_reference_unit_spheres` | Wikipedia, “Distance | secondary | no |
 | COL-003 | `scad-mesh/src/boolean_cpp.rs::symmetric_difference_of_cubes_notched_at_different_corners_is_16_mm3` | E. W. Weisstein, “Symmetric Difference,” MathWorld | secondary | no |
-| COL-007 | `scad-checks/src/collisions.rs::formula_col_007_reference_aabb_gap` | Eigen AlignedBox::squaredExteriorDistance implementation | secondary | no |
+| COL-007 | `scad-checks/src/collisions.rs::formula_col_007_reference_aabb_gap` | Eigen 5.0.1 AlignedBox::squaredExteriorDistance, AlignedBox.h | secondary | no |
 | FAT-004 | `scad-checks/src/metal_strength.rs::formula_fat_004_reference` | University of Anbar, “3.1 Characterizing Fluctuating Stresses,” p. 6, eq. 3-23 | secondary | no |
 | FAT-006 | `scad-checks/src/metal_strength.rs::formula_fat_006_reference` | University of Anbar, “3.1 Characterizing Fluctuating Stresses,” p. 6, eq. 3-24 | secondary | no |
 | FAT-007 | `scad-checks/src/metal_strength.rs::formula_fat_007_reference` | University of Anbar, “3.1 Characterizing Fluctuating Stresses,” p. 6, eq. 3-25 | secondary | no |

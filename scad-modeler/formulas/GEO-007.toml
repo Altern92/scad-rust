@@ -1,6 +1,6 @@
 id = "GEO-007"
 equation = "s = v·û"
-source = "E. W. Weisstein, “Dot Product,” eq. (2): scalar projection onto a unit vector."
+source = "E. W. Weisstein, “Dot Product,” MathWorld (site last updated 2026-12-16; page seen 2026-12-21), eq. (2): scalar projection onto a unit vector."
 source_status = "verified"
 source_url = "https://mathworld.wolfram.com/DotProduct.html"
 assumptions = ["axis direction is normalized; directional travel uses projected bounds"]

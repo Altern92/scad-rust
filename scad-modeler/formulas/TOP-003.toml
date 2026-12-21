@@ -1,6 +1,6 @@
 id = "TOP-003"
 equation = "Each edge of a closed manifold surface belongs to exactly two faces."
-source = "S. Marschner, Cornell CS 569 Lecture 14 “Triangle meshes,” p. 2; CGAL Polygon Mesh Processing User Manual, Polygon Mesh definition."
+source = "S. Marschner, Cornell CS 569 (Spring 2008) Lecture 14 “Triangle meshes,” slide 2 “Topological validity” (PDF p. 1): each edge has exactly 2 triangles; CGAL 6.2.1 Polygon Mesh Processing User Manual, Introduction, “Polygon Mesh” definition: each edge is shared by two faces (null face for boundary edges); page seen 2026-12-21."
 source_status = "secondary"
 source_url = "https://www.cs.cornell.edu/courses/cs569/2008sp/slides/14meshes.pdf ; https://doc.cgal.org/latest/Polygon_mesh_processing/index.html"
 assumptions = ["closed manifold triangle mesh; edge endpoints are vertex index pairs after welding"]

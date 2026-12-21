@@ -1,6 +1,6 @@
 id = "GEO-002"
 equation = "d = ||a-b||"
-source = "E. W. Weisstein, “Distance,” MathWorld, eq. (2)."
+source = "E. W. Weisstein, “Distance,” MathWorld (site last updated 2026-12-16; page seen 2026-12-21), eqs. (2)–(3)."
 source_status = "verified"
 source_url = "https://mathworld.wolfram.com/Distance.html"
 assumptions = ["finite coordinates"]

@@ -1,6 +1,6 @@
 id = "COL-007"
 equation = "δ_i=max(0,A_min,i-B_max,i,B_min,i-A_max,i); d_AABB=sqrt(Σδ_i²)"
-source = "Eigen AlignedBox::squaredExteriorDistance implementation; per-axis gap and Euclidean norm."
+source = "Eigen 5.0.1 (docs build 5.0.1-dev+7c7d8473), AlignedBox::squaredExteriorDistance(const AlignedBox&), Eigen/src/Geometry/AlignedBox.h (about lines 433-443 at tag 5.0.1): per-axis gap summed as squares; exteriorDistance() is its square root. Page seen 2026-12-21."
 source_status = "secondary"
 source_url = "https://eigen.googlesource.com/mirror/+/2828c995c55891b0769b6a4cf3a9e99fe53b01d3/Eigen/src/Geometry/AlignedBox.h"
 assumptions = ["valid axis-aligned boxes with min <= max"]

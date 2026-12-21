@@ -1,6 +1,6 @@
 id = "COL-001"
 equation = "d(A,B) = min(||a-b||)"
-source = "Wikipedia, “Distance (mathematics),” section “Distance between sets”: distance is the infimum of point-pair distances; for non-empty compact solids the minimum is attained."
+source = "Wikipedia, “Distance” (redirect from “Distance (mathematics)”), revision oldid=1391249449 (2026-12-13), page seen 2026-12-21, section “Distance between sets”: d(A,B) = inf over x in A, y in B of d(x,y). That the minimum is attained for non-empty compact solids is our addition, not stated in the source."
 source_status = "secondary"
 source_url = "https://en.wikipedia.org/wiki/Distance_(mathematics)"
 assumptions = ["non-empty compact sets in R^3; distance is nonnegative and does not encode penetration"]
