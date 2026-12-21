@@ -25,6 +25,8 @@ not ((package(scad-checks) & (
       | test(=motion_sweep_cache_misses_when_the_resolved_bosl2_changes)
     ))
   | (package(scad-checks) & test(=fasteners::tests::submillimetre_hole_samples_remain_distinct_under_large_plate))
+  | (package(scad-check) & test(=full_reference_loop_catches_every_defect_and_keeps_clean_controls))
+  | (package(scad-checks) & test(=validator_container_enforces_runtime_isolation))
 )
 """
 
@@ -47,4 +49,6 @@ default-filter = """
       | test(=motion_sweep_cache_misses_when_the_resolved_bosl2_changes)
     ))
   | (package(scad-checks) & test(=fasteners::tests::submillimetre_hole_samples_remain_distinct_under_large_plate))
+  | (package(scad-check) & test(=full_reference_loop_catches_every_defect_and_keeps_clean_controls))
+  | (package(scad-checks) & test(=validator_container_enforces_runtime_isolation))
 """

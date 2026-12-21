@@ -116,6 +116,13 @@ jobs:
           ref: 8bf2408c2a5f5e10abfac93f9fb00d01739618ca
           path: .ci-openscad-libraries/BOSL2
           persist-credentials: false
+      - name: Install cargo-deny and run dependency checks
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: scad-modeler/rust/Cargo.toml
+          arguments: --all-features
+          command: check
+          command-arguments: licenses advisories sources
       - name: Check Rust formatting
         run: cargo fmt --all --check --manifest-path scad-modeler/rust/Cargo.toml
       - name: Run Clippy gates
@@ -124,6 +131,10 @@ jobs:
         env:
           SCAD_CHECK_EXIT_LOG: ${{ github.workspace }}/exit-map.log
         run: cargo test --workspace --release --locked --manifest-path scad-modeler/rust/Cargo.toml
+      - name: Run validator container isolation test
+        env:
+          SCAD_TEST_REQUIRE_TOOLS: "1"
+        run: cargo test --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-checks --test ac_source_contracts validator_container_enforces_runtime_isolation
       - name: Check CLI release build
         run: cargo build --release --locked --manifest-path scad-modeler/rust/Cargo.toml -p scad-check && bash scripts/check-links.sh scad-modeler/rust/target/release/scad-check
       - name: Install from the checkout ships tracked files only
