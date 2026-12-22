@@ -1251,6 +1251,45 @@ fn h4_a_one_millimetre_hole_is_found() {
 }
 
 #[test]
+fn h4_a_one_millimetre_hole_on_a_sparse_contact_face_is_found() {
+    let mut frame = revolved(&[(35.0, 0.0), (35.0, 10.0), (0.6, 10.0), (0.6, 0.0)], 64);
+    for v in &mut frame.vertices {
+        v[0] += 40.0;
+        v[1] += 40.0;
+    }
+    let bracket = cuboid([0.0, 0.0, 10.0], [80.0, 80.0, 13.0]);
+    let screw = json!({"name":"s1", "start":[45,45,13], "axis":[0,0,-1], "d":3,
+        "length":8, "into":"frame"});
+    let (dir, out) = mount_project_with(
+        frame,
+        bracket,
+        &json!({"fasteners":[screw], "mounts":[{"part":"bracket", "on":"frame", "min":0}]}),
+    );
+    let _ = fs::remove_dir_all(dir);
+    assert!(out.lines.join("\n").contains("covers host hole"), "{out:?}");
+}
+
+#[test]
+#[ignore = "defect: surface sampling misses a covered host hole on a large contact face"]
+fn h4_a_one_millimetre_hole_on_a_large_contact_face_is_found() {
+    let mut frame = revolved(&[(190.0, 0.0), (190.0, 10.0), (0.6, 10.0), (0.6, 0.0)], 64);
+    for v in &mut frame.vertices {
+        v[0] += 200.0;
+        v[1] += 200.0;
+    }
+    let bracket = cuboid([0.0, 0.0, 10.0], [400.0, 400.0, 13.0]);
+    let screw = json!({"name":"s1", "start":[205,205,13], "axis":[0,0,-1], "d":3,
+        "length":8, "into":"frame"});
+    let (dir, out) = mount_project_with(
+        frame,
+        bracket,
+        &json!({"fasteners":[screw], "mounts":[{"part":"bracket", "on":"frame", "min":0}]}),
+    );
+    let _ = fs::remove_dir_all(dir);
+    assert!(out.lines.join("\n").contains("covers host hole"), "{out:?}");
+}
+
+#[test]
 fn h4_unknown_into_material_is_inconclusive() {
     let dir = std::env::temp_dir().join(format!(
         "scad-fasteners-h4-material-{}",
