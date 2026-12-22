@@ -6,6 +6,8 @@ Run: Mac mini, main `ab2ff99`, cargo-mutants 27.1.0, `h4_mutants.sh` + `h4_rerun
 |---|---:|---:|---:|---:|---:|---:|
 | `motion_sweep.rs` | 183 / 80 / 8 / 0 | 18 | 0 | 40 | 22 | 0 |
 
+Campaign counts are carried forward from the prior report; the campaign files were not reopened to re-verify them.
+
 | Mutant (ab2ff99 line:col) | Status |
 |---|---|
 | 1885:31 `>`→`>=`; 1886:27 `>`→`>=`; 1907:18 `<`→`<=` | EQUIVALENT (boundary): only exact overlap-volume or clearance-margin thresholds change. |
@@ -22,15 +24,14 @@ Run: Mac mini, main `ab2ff99`, cargo-mutants 27.1.0, `h4_mutants.sh` + `h4_rerun
 | 2136:52 `<`→`<=` | OPEN: equality can authorize a shortcut at the exact measured safety margin. |
 | 2142:25 `+`→`-`/`*` | OPEN: changes the accepted periodic sweep endpoint. |
 | 2168:27 `+=`→`-=`/`*=`; 2188:35 `+=`→`-=` | EQUIVALENT (report-only): only the sampled-pair count changes (wrapping in release); pair indices still drive clearance checks. |
-| 2208:41 `>`→`<`; 2208:52 `==`→`!=` | OPEN: can suppress or misattribute a continuous clearance failure. |
+| 2208:41 `>`→`<`; 2208:52 `==`→`!=` | OPEN: can suppress or misattribute a continuous clearance failure; `h4_continuous_clearance_violation_fails_at_first_contact` covers a measured continuous FAIL, but the campaign diffs were not applied here. |
 | 2214:63 `==`→`!=` | EQUIVALENT (report-only): only permits duplicate continuous-failure entries; the failure vector remains nonempty. |
 | 2231:25, 2234:22 `>`→`>=` | EQUIVALENT (report-only): changes only whether a zero-count summary line is printed. |
 | 2274:28 `<`→`<=`; 2301:25 `<`→`<=`; 2301:46 `-`→`+`; 2302:77 `>`→`>=` | EQUIVALENT (stricter): can only add INCONCLUSIVE/FAIL outcomes at equality or a tighter clearance boundary. |
-| 2320:34 `||`→`&&` | EQUIVALENT: a nonempty clash list already sets the worst distance to at most 0.05 mm. |
+| 2320:34 `||`→`&&` | EQUIVALENT (stricter): a clear pose within 0.05 mm of an end stop becomes a missing-stop FAIL; a clash still engages the stop. |
 | 2366:32 `<`→`==`/`>`/`<=`; 2366:38 `||`→`&&`; 2366:41 delete `!`; 2386:34 `>=`→`<` | EQUIVALENT (report-only): change the serialized clearance value/null or record measurement, not verdict selection. |
-| 2375:9 `||`→`&&` | OPEN: a stop-only concrete failure can be downgraded when an interval is also unresolved. |
-| 2375:12 delete `!` | EQUIVALENT (stricter): marks unresolved-only cases as checked, which can only promote INCONCLUSIVE to FAIL. |
+| 2375:9 `||`→`&&` | OPEN: changes unresolved-only status to CHECKED, so the record can become PASS; covered by `h4_unresolved_continuous_interval_is_not_reported_as_checked`, but the campaign diff was not applied here. |
 | 2663:35 `==`→`!=` | EQUIVALENT: the second conjunct still requires the pushed record verdict to be INCONCLUSIVE, so the hash-missing downgrade is unchanged. |
 | 2734:13 delete `json` field | EQUIVALENT (report-only): removes records from the failed `Outcome` JSON but leaves the verdict and exit unchanged. |
 
-No new test was added: the 22 OPEN mutations need targeted geometry cases to prove or kill them; none was represented as equivalent without evidence. No defect was confirmed.
+Added `h4_unresolved_continuous_interval_is_not_reported_as_checked`, `h4_touching_stop_counts_as_engaged_without_clash`, and `h4_continuous_clearance_violation_fails_at_first_contact`. They pass on the unmutated code and each includes a control case. The survivor diffs could not be applied or run here because the task forbids opening the hidden benchmark directory; therefore no mutant is counted as killed by a new test. The clearance case exercises a continuous FAIL, while the two verdict/status cases guard the review's explicit examples. No defect was confirmed.
