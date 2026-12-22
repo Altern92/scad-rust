@@ -1182,6 +1182,33 @@ fn h4_a_one_millimetre_hole_is_found() {
     assert!(out.lines.join("\n").contains("covers host hole"), "{out:?}");
 }
 
+#[test]
+fn h4_unknown_into_material_is_inconclusive() {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-fasteners-h4-material-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let plate = dir.join("plate.stl");
+    let mesh = revolved(&[(10., 7.), (10., 10.), (2., 10.), (2., 7.)], 64);
+    scad_mesh::write_stl(&mut fs::File::create(&plate).unwrap(), &mesh).unwrap();
+    let fastener = json!({"name":"bolt A", "start":[0,0,10], "axis":[0,0,-1],
+        "d":4, "length":15, "head_d":8, "head_h":3, "drive_type":"hex_key",
+        "into_material":"steel"});
+    fs::write(
+        dir.join("fasteners.json"),
+        json!({"fasteners":[fastener]}).to_string(),
+    )
+    .unwrap();
+    let out = run(
+        &dir,
+        Path::new("fasteners.json"),
+        std::slice::from_ref(&plate),
+    );
+    let _ = fs::remove_dir_all(dir);
+    assert!(matches!(out.verdict, Verdict::Inconclusive(_)), "{out:?}");
+}
+
 fn run_mount_case(frame: Mesh, bracket: Mesh, mounts: serde_json::Value) -> Outcome {
     let dir = std::env::temp_dir().join(format!(
         "scad-fasteners-mount-{}",
