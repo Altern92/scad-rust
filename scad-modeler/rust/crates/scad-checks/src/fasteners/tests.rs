@@ -1142,6 +1142,74 @@ fn h4_a_mount_naming_no_positioned_part_fails() {
 }
 
 #[test]
+fn h4_unmatched_mount_part_does_not_index_empty_matches() {
+    let meshes = [positioned(
+        "plate",
+        revolved(&[(10., 7.), (10., 10.), (2., 10.), (2., 7.)], 64),
+    )];
+    assert!(covered_host_holes(&json!({"part":"missing_part", "on":"plate"}), &meshes).is_empty());
+    let dir = std::env::temp_dir().join(format!(
+        "scad-fasteners-h4-unmatched-mount-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let plate = dir.join("plate.stl");
+    let mesh = revolved(&[(10., 7.), (10., 10.), (2., 10.), (2., 7.)], 64);
+    scad_mesh::write_stl(&mut fs::File::create(&plate).unwrap(), &mesh).unwrap();
+    fs::write(
+        dir.join("fasteners.json"),
+        json!({
+            "fasteners": [{"name":"bolt", "start":[0,0,10], "axis":[0,0,-1],
+                "d":4, "length":12, "into":"missing_host"}],
+            "mounts": [{"part":"missing_part", "on":"plate", "min":0}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let out = run(
+        &dir,
+        Path::new("fasteners.json"),
+        std::slice::from_ref(&plate),
+    );
+    let _ = fs::remove_dir_all(dir);
+    assert_eq!(EXIT_MAP.code_for(&out.verdict), 3, "{out:?}");
+    assert!(
+        out.lines
+            .join("\n")
+            .contains("part matches no positioned STL"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn h4_existing_positioned_stl_is_used_without_declared_instances() {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-fasteners-h4-positioned-stl-{}",
+        scad_core::unique_suffix()
+    ));
+    let positioned_dir = dir.join("build/positioned");
+    fs::create_dir_all(&positioned_dir).unwrap();
+    let plate = positioned_dir.join("plate.stl");
+    let mesh = revolved(&[(10., 7.), (10., 10.), (2., 10.), (2., 7.)], 64);
+    scad_mesh::write_stl(&mut fs::File::create(&plate).unwrap(), &mesh).unwrap();
+    fs::write(
+        dir.join("fasteners.json"),
+        json!({
+            "instances": [],
+            "fasteners": [{"name":"bolt", "start":[0,0,10], "axis":[0,0,-1],
+                "d":4, "length":12, "into":"missing_host", "head_d":8, "head_h":3,
+                "drive_type":"hex_key"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let out = run(&dir, Path::new("fasteners.json"), &[]);
+    let _ = fs::remove_dir_all(dir);
+    assert_eq!(EXIT_MAP.code_for(&out.verdict), 3, "{out:?}");
+    assert!(out.lines.join("\n").contains("FAIL"), "{out:?}");
+}
+
+#[test]
 fn h4_no_fasteners_is_never_a_pass() {
     let (dir, out) = mount_project(&json!({"fasteners": []}));
     let _ = fs::remove_dir_all(dir);
