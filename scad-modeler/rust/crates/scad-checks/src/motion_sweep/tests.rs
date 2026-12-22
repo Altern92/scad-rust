@@ -1628,14 +1628,37 @@ fn h4_unresolved_continuous_interval_is_not_reported_as_checked() {
 }
 
 #[test]
+fn h4_stop_failure_keeps_unresolved_motion_at_fail() {
+    let outcome = h4_run(
+        &[
+            ("moving", cube([999.5, -0.5, -0.5], [1000.5, 0.5, 0.5])),
+            ("fixed", cube([1001.5, -0.5, -0.5], [1002.5, 0.5, 0.5])),
+        ],
+        r#"{"motion":[{"id":"stopped-unresolved","range_deg":[0,100],"step_deg":100,"stops":{"ends":["high"],"within_deg":1},"drivers":[{"part":"moving","type":"revolute","axis":[0,0,1]},{"part":"fixed","type":"revolute","axis":[0,0,1]}]}]}"#,
+    );
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(
+        text.contains("nothing stops 'stopped-unresolved'"),
+        "{text}"
+    );
+    assert!(text.contains("unresolved intervals"), "{text}");
+    let records = outcome.json.as_ref().unwrap()["records"]
+        .as_array()
+        .unwrap();
+    assert_eq!(records[0]["verdict"], "FAIL", "{records:?}");
+}
+
+#[test]
 fn h4_touching_stop_counts_as_engaged_without_clash() {
-    // At the high end the cubes are 0.03 mm apart: a stop may touch within 0.05 mm without overlap.
+    // At the high end the cubes are 0.03 mm apart; a 0.01 mm clear probe must
+    // count within the 0.05 mm stop tolerance.
     let near = cube([11.03, 0.0, 0.0], [12.03, 1.0, 1.0]);
-    let outcome = h4_slide(near, "10", "1", "high", "1");
+    let outcome = h4_slide(near, "10", "1", "high", "0.01");
     assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
 
     let far = cube([12.06, 0.0, 0.0], [13.06, 1.0, 1.0]);
-    let outcome = h4_slide(far, "10", "1", "high", "1");
+    let outcome = h4_slide(far, "10", "1", "high", "0.01");
     assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
     assert!(format!("{outcome:?}").contains("nothing stops 'slide'"));
 }
