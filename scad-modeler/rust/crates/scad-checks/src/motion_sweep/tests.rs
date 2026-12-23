@@ -624,6 +624,27 @@ fn declared_press_fit_with_surface_interference_passes_motion_sweep() {
     assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
 }
 
+// F-05 (audit 08): the 25 % declared-overlap limit decides these two. After the 90 deg turn the
+// pin spans y 1.15..1.25 (0.1 mm), so a block from y 1.22 holds 30 % of it and one from 1.23
+// holds 20 %. Both depths (0.03 and 0.02 mm) lie inside the declared 0..0.15 mm, so only the
+// fraction limit can make the first FAIL; a limit of 0.9 would pass it.
+#[test]
+fn declared_press_fit_fails_when_rotating_pin_is_thirty_percent_inside() {
+    let outcome = rotating_pin_run(1.22);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(text.contains("IMPLAUSIBLE DECLARED OVERLAP"), "{text}");
+    assert!(text.contains("t=90.00deg"), "{text}");
+}
+
+#[test]
+fn declared_press_fit_passes_when_rotating_pin_is_twenty_percent_inside() {
+    let outcome = rotating_pin_run(1.23);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(!text.contains("IMPLAUSIBLE DECLARED OVERLAP"), "{text}");
+}
+
 fn vertical_cylinder(center_x: f64, radius: f64, height: f64) -> Mesh {
     let segments = 48_u32;
     let mut vertices = Vec::new();
