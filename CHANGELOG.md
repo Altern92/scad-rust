@@ -19,6 +19,10 @@
 
 ### Fixed
 
+- **Covered host holes:** `check-fasteners` missed a host hole covered by a mounted part when the contact face was large
+  (a 1.2 mm hole under a 600 mm bracket) or was a small foot of a large part, and exited 0. It now follows the host's
+  own hole edges, so the result no longer depends on the size of the face or of the part. A project that passed with
+  such a hole now fails with exit 3; list the hole in `covered_ok` if it is intended.
 - **Formula citations:** every formula registry entry now names an edition, version or date and a clause, and the
   check runs in CI. 16 entries were rechecked against their primary sources; GEAR-013 now cites the KHK equation for
   bevel virtual teeth, and NUM-007 says its three-zone decision rule combines two JCGM 106 clauses.

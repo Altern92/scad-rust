@@ -104,6 +104,11 @@ for blocked access. It is not derived from thread pitch or voxel sampling. The i
 intersection-volume calculation on the supplied mesh; it does not bound the location error of a hidden feature or
 the upstream tessellation error.
 
+The mount check for covered host holes (`covered_host_holes`) does discretise: it follows the host's own mesh edges in
+the contact plane in steps of at most 1 mm, so a hole is found at any face size, and adds up to 400 000 surface samples.
+Points within 1.5 mm form one group; a group wider than 20 mm is dropped, and a hole whose surroundings are not host
+material at 3, 6 or 10 mm is not reported. Flat face groups below 1 mm² are not examined.
+
 ### `metal_strength`
 
 `scad-checks/src/metal_strength.rs:456-470` reads `pitch_mm` as a thread dimension in a formula-based bolted-joint
