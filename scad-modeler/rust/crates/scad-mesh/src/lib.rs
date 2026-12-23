@@ -234,9 +234,39 @@ fn load_ascii(mut file: File) -> io::Result<Mesh> {
 /// Read binary f32 or ASCII f64 STL coordinates. Default processing welds
 /// vertices and removes non-finite coordinates. Degenerate and duplicate faces
 /// are retained, matching the unvalidated trimesh load.
+/// Whether `path` names something that exists and is not a regular file (a FIFO, a socket, a
+/// device, a directory). Links are followed, so a redirected `/dev/stdin` that leads to a regular
+/// file is a regular file. A missing path is not "irregular": opening it reports its own error.
+#[must_use]
+pub fn is_irregular_input(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| !meta.is_file())
+}
+
+/// The error for an input that is not a regular file; its kind is `InvalidInput`.
+#[must_use]
+pub fn irregular_input_error(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("{} is not a regular file", path.display()),
+    )
+}
+
+/// Open a project input. A path that exists but is not a regular file is refused before it is
+/// opened (opening a FIFO blocks until a writer appears); a missing file keeps its own error.
+///
+/// # Errors
+/// `InvalidInput` for an irregular input, otherwise whatever `File::open` reports.
+pub fn open_regular(path: impl AsRef<Path>) -> io::Result<File> {
+    let path = path.as_ref();
+    if is_irregular_input(path) {
+        return Err(irregular_input_error(path));
+    }
+    File::open(path)
+}
+
 pub fn load(path: impl AsRef<Path>) -> io::Result<Mesh> {
     let path = path.as_ref();
-    let mut file = File::open(path)?;
+    let mut file = open_regular(path)?;
     let mesh = if binary_header_matches(&mut file)? {
         load_binary(file)
     } else {
@@ -260,6 +290,27 @@ mod tests {
         let result = file.write_all(text.as_bytes()).and_then(|_| load(&path));
         let _ = std::fs::remove_file(path);
         result
+    }
+
+    #[test]
+    fn open_regular_refuses_a_directory_and_keeps_missing_and_regular_files() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("scad-open-regular-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let refused = open_regular(&dir).err().map(|e| e.kind());
+        assert_eq!(refused, Some(io::ErrorKind::InvalidInput));
+        assert_eq!(
+            load(&dir).err().map(|e| e.kind()),
+            Some(io::ErrorKind::InvalidInput)
+        );
+        // Negative controls: a missing file keeps its own error, a regular file opens.
+        let missing = open_regular(dir.join("missing.stl"))
+            .err()
+            .map(|e| e.kind());
+        assert_eq!(missing, Some(io::ErrorKind::NotFound));
+        std::fs::write(dir.join("a.stl"), "x")?;
+        assert!(open_regular(dir.join("a.stl")).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[test]

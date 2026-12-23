@@ -174,6 +174,14 @@ pub fn run(paths: &[PathBuf]) -> Outcome {
         ..outcome
     };
     for path in paths {
+        if scad_mesh::is_irregular_input(path) {
+            let outcome =
+                Outcome::new(Verdict::Usage(String::new()), lines).with_stderr(vec![format!(
+                    "ERROR: cannot read {}: not a regular file",
+                    path.display()
+                )]);
+            return with_data(outcome, extents);
+        }
         match File::open(path).and_then(|file| extent(BufReader::new(file))) {
             Ok(bounds) => {
                 lines.push(bounds.map(display_extent).join(" "));

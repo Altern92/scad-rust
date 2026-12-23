@@ -3457,6 +3457,46 @@ fn dynamic_primitive(text: &str) -> Option<bool> {
 
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
+mod lock_boundary_tests {
+    use super::lock_project;
+    use std::fs;
+    use std::io::ErrorKind;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_lock_file_is_refused_and_nothing_is_created_through_it() {
+        let base = std::env::temp_dir().join(format!(
+            "scad-lock-boundary-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        let project = base.join("project");
+        assert!(fs::create_dir_all(&project).is_ok());
+        let target = base.join("created_through_link");
+        assert!(std::os::unix::fs::symlink(&target, project.join(".scad-check.lock")).is_ok());
+        let refused = lock_project(&project).err().map(|e| e.kind());
+        assert_eq!(refused, Some(ErrorKind::InvalidInput));
+        assert!(!target.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    // Negative control: without a link the lock is taken and the file is created inside.
+    #[test]
+    fn a_regular_lock_file_is_created_and_locked() {
+        let project = std::env::temp_dir().join(format!(
+            "scad-lock-regular-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        assert!(fs::create_dir_all(&project).is_ok());
+        assert!(lock_project(&project).is_ok());
+        assert!(project.join(".scad-check.lock").is_file());
+        let _ = fs::remove_dir_all(&project);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod render_cache_tests {
     use super::{
         Rendered, assembly_verdict_cache_key_for_version, cacheable_outcome,
@@ -5623,13 +5663,23 @@ pub fn current_receipt(project: &Path) -> Result<Value, String> {
 }
 
 /// Serialize validation and approval operations that read or replace project receipts.
+///
+/// A symlinked lock file (dangling or not) is refused with `ErrorKind::InvalidInput`: opening it
+/// would create or lock a file outside the project.
 pub fn lock_project(project: &Path) -> io::Result<File> {
+    let path = project.join(".scad-check.lock");
+    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is a symlink", path.display()),
+        ));
+    }
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(project.join(".scad-check.lock"))?;
+        .open(&path)?;
     lock.lock()?;
     Ok(lock)
 }
@@ -5936,6 +5986,10 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
     }
     let _project_lock = match lock_project(&project) {
         Ok(lock) => lock,
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+            return Outcome::new(Verdict::Usage("invalid lock file".into()), Vec::new())
+                .with_stderr(vec![format!("ERROR: cannot lock project: {error}")]);
+        }
         Err(error) => {
             return Outcome::new(
                 Verdict::NotApplicable("not-checked".into()),
@@ -5957,6 +6011,22 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
     } else {
         full_render_sources(&project, &parts)
     };
+    let json_files = [
+        "joints.json",
+        "behavior.json",
+        "attachments.json",
+        "scad_tests.json",
+        "acceptance.json",
+        "budget.json",
+    ];
+    // A declaration that is a FIFO or a device would block the first read: usage error.
+    if let Some(name) = json_files
+        .iter()
+        .find(|name| scad_mesh::is_irregular_input(&project.join(name)))
+    {
+        return Outcome::new(Verdict::Usage(format!("invalid {name}")), Vec::new())
+            .with_stderr(vec![format!("ERROR: {name} is not a regular file")]);
+    }
     let budget_path = project.join("budget.json");
     let budget: crate::budget::Budget = if budget_path.exists() {
         match fs::read(&budget_path)
@@ -5980,14 +6050,6 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
     } else {
         crate::budget::Budget::default()
     };
-    let json_files = [
-        "joints.json",
-        "behavior.json",
-        "attachments.json",
-        "scad_tests.json",
-        "acceptance.json",
-        "budget.json",
-    ];
     let json_depth = json_files
         .iter()
         .filter_map(|name| fs::read(project.join(name)).ok())
