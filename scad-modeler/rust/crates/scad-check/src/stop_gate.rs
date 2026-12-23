@@ -107,12 +107,12 @@ fn run_inner() -> Result<Option<String>, Box<dyn std::error::Error>> {
     if !bad_locks.is_empty() {
         return Ok(Some(format!(
             "SCAD stop gate: acceptance.lock / limits.lock was approved with words that are in no user message of this session:\n{}\nOnly the user approves acceptance numbers and limits. Show them the numbers, wait for their answer, and run approve --quote with one whole message (or one whole line) they typed, at least {} characters.",
-            scad_core::MIN_QUOTE,
             bad_locks
                 .iter()
                 .map(|p| format!("- {}", display_path(p)))
                 .collect::<Vec<_>>()
-                .join("\n")
+                .join("\n"),
+            scad_core::MIN_QUOTE
         )));
     }
 
@@ -399,12 +399,24 @@ fn signer_touched(records: &[Value]) -> Vec<String> {
                     if words.is_empty() {
                         continue;
                     }
-                    let raw_prog = Path::new(&words[0])
+                    let mut command_index = 0;
+                    while command_index < words.len() {
+                        let word = &words[command_index];
+                        if word == "env" || (word.contains('=') && !word.starts_with('=')) {
+                            command_index += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if command_index >= words.len() {
+                        continue;
+                    }
+                    let raw_prog = Path::new(&words[command_index])
                         .file_name()
                         .and_then(|s| s.to_str())
-                        .unwrap_or(&words[0]);
+                        .unwrap_or(&words[command_index]);
                     let prog = raw_prog.strip_suffix(".exe").unwrap_or(raw_prog);
-                    let args = &words[1..];
+                    let args = &words[command_index + 1..];
                     let python = prog.strip_prefix("python").is_some_and(|suffix| {
                         suffix.chars().all(|c| c.is_ascii_digit() || c == '.')
                     });

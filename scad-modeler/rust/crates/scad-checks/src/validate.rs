@@ -1541,7 +1541,7 @@ impl Validation<'_> {
         other_failure: bool,
         rendered: Option<&[PathBuf]>,
     ) -> Outcome {
-        let [skip, skipped, pass, advisory, inconclusive, fail] = self.coverage;
+        let [skip, skipped, _, advisory, inconclusive, fail] = self.coverage;
         let suffix = if self.mode == "--all" {
             ""
         } else {
@@ -1564,6 +1564,7 @@ impl Validation<'_> {
             // The receipt check is part of the signed gate state on every successful run.
             self.announce("receipt", Status::Pass, "signed validation receipt written");
         }
+        let pass = self.coverage[Status::Pass as usize];
         let libraries = env_gate::run(
             self.project,
             Some(self.openscad.clone()),
