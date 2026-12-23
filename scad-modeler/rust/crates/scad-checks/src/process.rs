@@ -245,8 +245,14 @@ fn descendants_of(root: u32, table: &[(u32, u32)]) -> Vec<u32> {
 /// `ps` only the direct child is killed and `CHILDREN_MAY_RUN` is set.
 #[cfg(unix)]
 fn kill_tree(child: &mut Child) {
-    let listed = kill_tree_with(child, process_table);
-    // Reset on every timeout, so an old `ps` failure does not mark later timeouts.
+    kill_tree_and_record(child, process_table);
+}
+
+/// Kills the tree and records whether `timeout_message` must warn about surviving children.
+/// Reset on every timeout, so an old `ps` failure does not mark later timeouts.
+#[cfg(unix)]
+fn kill_tree_and_record(child: &mut Child, list: impl Fn() -> Option<Vec<(u32, u32)>>) {
+    let listed = kill_tree_with(child, list);
     CHILDREN_MAY_RUN.store(!listed, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -476,18 +482,34 @@ mod tests {
         assert!(children_note(!listed).contains("may still be running"));
     }
 
+    // One test, so the process-wide flag is not raced by a parallel test in the same process.
     #[cfg(unix)]
     #[test]
-    fn with_a_process_listing_the_note_stays_empty() {
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", "exec sleep 30"])
-            .spawn()
-            .unwrap();
-        let pid = child.id();
-        let listed = kill_tree_with(&mut child, || Some(vec![(pid, 1)]));
-        assert!(listed);
+    fn timeout_message_carries_the_children_note_only_after_a_failed_listing() {
+        let spawn = || {
+            Command::new("/bin/sh")
+                .args(["-c", "exec sleep 30"])
+                .spawn()
+                .unwrap()
+        };
+        let mut child = spawn();
+        kill_tree_and_record(&mut child, || None);
         assert!(child.try_wait().unwrap().is_some());
-        assert_eq!(children_note(!listed), "");
+        assert!(
+            timeout_message().contains("may still be running"),
+            "{}",
+            timeout_message()
+        );
+        // Negative control: a successful listing on the next timeout clears the note.
+        let mut child = spawn();
+        let pid = child.id();
+        kill_tree_and_record(&mut child, || Some(vec![(pid, 1)]));
+        assert!(child.try_wait().unwrap().is_some());
+        assert!(
+            !timeout_message().contains("may still be running"),
+            "{}",
+            timeout_message()
+        );
     }
 
     #[cfg(unix)]
