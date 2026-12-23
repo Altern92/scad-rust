@@ -39,7 +39,7 @@ fn conformance_cli_reports_pass_fail_and_usage() {
         "--u",
         "scanner=0.02",
     ]);
-    assert_eq!(fail.status.code(), Some(1));
+    assert_eq!(fail.status.code(), Some(3));
     let usage = run(&[
         "conformance",
         "--value",
@@ -73,6 +73,25 @@ fn conformance_cli_reports_pass_fail_and_usage() {
     ]);
     assert_eq!(malformed_component.status.code(), Some(4));
     assert!(String::from_utf8_lossy(&malformed_component.stderr).contains("NAME=VALUE"));
+}
+
+#[test]
+fn conformance_cli_rejects_p_reject_at_exactly_one_half() {
+    let output = run(&[
+        "conformance",
+        "--value",
+        "0",
+        "--lower",
+        "-0.1",
+        "--upper",
+        "0.1",
+        "--u",
+        "scanner=0.02",
+        "--p-reject",
+        "0.5",
+    ]);
+    assert_eq!(output.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("probability limits"));
 }
 
 #[test]

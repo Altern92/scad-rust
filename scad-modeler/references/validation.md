@@ -1158,7 +1158,9 @@ the old default `w=2u` guard band with a 95% default conformance probability.
 Both `p_acc` and `p_rej` remain explicit parameters, each defaulting to 0.95;
 the ISO nonconformance limit value and the text of clauses 4–6 were not read or
 verified. The exact JCGM 106 probability determines the verdict; no `w=2u`
-default is used.
+default is used. The command uses the common exit codes: PASS 0, FAIL 3,
+usage error 4, and INCONCLUSIVE (the uncertainty zone) 5. Probability limits
+must be strictly between 0.5 and 1.
 ## Point-to-plane scan registration (v1.9 item 7)
 
 `scad-check scan-register --scan <file> --nominal <stl> [--max-match-mm d] [--overlap-fraction f] [--json]`

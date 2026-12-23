@@ -65,7 +65,7 @@ pub fn assess(
                 .into(),
         );
     }
-    if !(0.5..1.).contains(&p_accept) || !(0.5..1.).contains(&p_reject) {
+    if p_accept <= 0.5 || p_accept >= 1. || p_reject <= 0.5 || p_reject >= 1. {
         return Err("probability limits must be in (0.5, 1)".into());
     }
     let combined = components.iter().map(|(_, x)| x * x).sum::<f64>().sqrt();

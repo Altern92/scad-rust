@@ -16,8 +16,8 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     degraded: Some(2),
     usage: 4,
     extra: &[
-        ("no-positioned", 0),
-        ("none", 0),
+        ("no-positioned", 2),
+        ("none", 2),
         ("unknown insertion sweep", 5),
         ("unknown insertion order", 5),
         ("unknown blocking sweep", 5),

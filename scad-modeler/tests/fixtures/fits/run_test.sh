@@ -41,9 +41,9 @@ out=$("$C" check-fits --project-dir "$t/near" --strict 2>&1); rc=$?
 [ $rc -eq 0 ] && ! grep -q "WARN" <<< "$out" || die "(f) declared pair must not WARN, rc=$rc"
 rm "$t/near/joints.json"; rm -rf "$t/far"; mkdir -p "$t/far/build/positioned"; sh "$here/make_stls.sh" "$t/far/build/positioned" near 2.0
 out=$("$C" check-fits --project-dir "$t/far" --strict 2>&1); rc=$?
-[ $rc -eq 0 ] && grep -q "^SKIP" <<< "$out" || die "(f) 2 mm gap, no fits: expected SKIP, rc=$rc"
+[ $rc -eq 2 ] && grep -q "^SKIP" <<< "$out" || die "(f) 2 mm gap, no fits: expected SKIP, rc=$rc"
 mkdir "$t/none"; out=$("$C" check-fits --project-dir "$t/none" 2>&1); rc=$?
-[ $rc -eq 0 ] && grep -q "^SKIP" <<< "$out" || die "(f) no positioned STLs: expected SKIP, rc=$rc"
+[ $rc -eq 2 ] && grep -q "^SKIP" <<< "$out" || die "(f) no positioned STLs: expected SKIP, rc=$rc"
 fit '"clearance_mm": 0.2' none; echo '{"contacts": [{"pair": ["peg","nosuch"], "fit": {"peg": "peg", "hole": "nosuch", "clearance_mm": 0.2}}]}' > "$t/clr/joints.json"
 "$C" check-fits --project-dir "$t/clr" >/dev/null 2>&1; [ $? -eq 4 ] || die "unknown part name: expected exit 4"
 # (g) AC-F1: frozen Python-reference meshes for the mate() peg and its cutter.

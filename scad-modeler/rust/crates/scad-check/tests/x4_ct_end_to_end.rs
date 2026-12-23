@@ -152,7 +152,7 @@ fn nist_ammt_x4_surface_registers_and_compares_to_cad() {
         .output()
         .unwrap();
     assert!(
-        matches!(conformance.status.code(), Some(0..=2)),
+        matches!(conformance.status.code(), Some(0 | 3 | 5)),
         "{}",
         String::from_utf8_lossy(&conformance.stderr)
     );
