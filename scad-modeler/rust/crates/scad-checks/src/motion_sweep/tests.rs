@@ -1596,6 +1596,101 @@ fn h4_gear_period_shortcut_sweeps_one_whole_period() {
     );
 }
 
+#[test]
+fn h4_unresolved_continuous_interval_is_not_reported_as_checked() {
+    let outcome = h4_run(
+        &[
+            ("a", cube([999.5, -0.5, -0.5], [1000.5, 0.5, 0.5])),
+            ("b", cube([1001.5, -0.5, -0.5], [1002.5, 0.5, 0.5])),
+        ],
+        r#"{"motion":[{"id":"unresolved","range_deg":[0,100],"step_deg":100,"drivers":[{"part":"a","type":"revolute","axis":[0,0,1]},{"part":"b","type":"revolute","axis":[0,0,1]}]}]}"#,
+    );
+    let text = format!("{outcome:?}");
+    assert!(matches!(outcome.verdict, Verdict::Degraded(_)), "{text}");
+    let records = outcome.json.as_ref().unwrap()["records"]
+        .as_array()
+        .unwrap();
+    assert_eq!(records[0]["verdict"], "INCONCLUSIVE", "{records:?}");
+    assert!(
+        text.contains("continuous advancement left unresolved intervals"),
+        "{text}"
+    );
+
+    // A wide, stationary clearance is certified and remains PASS.
+    let clear = h4_run(
+        &[
+            ("moving", cube([0.0; 3], [1.0; 3])),
+            ("fixed", cube([3.0, 0.0, 0.0], [4.0, 1.0, 1.0])),
+        ],
+        r#"{"static":["fixed"],"motion":[{"id":"clear","range_deg":[0,1],"step_deg":1,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":0}]}]}"#,
+    );
+    assert_eq!(clear.verdict, Verdict::Pass, "{clear:?}");
+}
+
+#[test]
+fn h4_stop_failure_keeps_unresolved_motion_at_fail() {
+    let outcome = h4_run(
+        &[
+            ("moving", cube([999.5, -0.5, -0.5], [1000.5, 0.5, 0.5])),
+            ("fixed", cube([1001.5, -0.5, -0.5], [1002.5, 0.5, 0.5])),
+        ],
+        r#"{"motion":[{"id":"stopped-unresolved","range_deg":[0,100],"step_deg":100,"stops":{"ends":["high"],"within_deg":1},"drivers":[{"part":"moving","type":"revolute","axis":[0,0,1]},{"part":"fixed","type":"revolute","axis":[0,0,1]}]}]}"#,
+    );
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(
+        text.contains("nothing stops 'stopped-unresolved'"),
+        "{text}"
+    );
+    assert!(text.contains("unresolved intervals"), "{text}");
+    let records = outcome.json.as_ref().unwrap()["records"]
+        .as_array()
+        .unwrap();
+    assert_eq!(records[0]["verdict"], "FAIL", "{records:?}");
+}
+
+#[test]
+fn h4_touching_stop_counts_as_engaged_without_clash() {
+    // At the high end the cubes are 0.03 mm apart; a 0.01 mm clear probe must
+    // count within the 0.05 mm stop tolerance.
+    let near = cube([11.03, 0.0, 0.0], [12.03, 1.0, 1.0]);
+    let outcome = h4_slide(near, "10", "1", "high", "0.01");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+
+    let far = cube([12.06, 0.0, 0.0], [13.06, 1.0, 1.0]);
+    let outcome = h4_slide(far, "10", "1", "high", "0.01");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+    assert!(format!("{outcome:?}").contains("nothing stops 'slide'"));
+}
+
+#[test]
+fn h4_continuous_clearance_violation_fails_at_first_contact() {
+    let required = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])),
+            ("fixed", cube([1.5, 0.0, 0.0], [2.5, 1.0, 1.0])),
+        ],
+        r#"{"static":["fixed"],"motion":[{"id":"clearance","range_deg":[0,0.4],"step_deg":0.4,"min_clearance_mm":0.5,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0]}]}]}"#,
+    );
+    let text = format!("{required:?}");
+    assert_eq!(required.verdict, Verdict::Fail, "{text}");
+    assert!(
+        text.contains("continuous collision found")
+            || text.contains("continuous clearance violation"),
+        "{text}"
+    );
+
+    // Increasing the initial gap above the required 0.5 mm keeps the same sweep clear.
+    let clear = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])),
+            ("fixed", cube([1.6, 0.0, 0.0], [2.6, 1.0, 1.0])),
+        ],
+        r#"{"static":["fixed"],"motion":[{"id":"clearance","range_deg":[0,1],"step_deg":1,"min_clearance_mm":0.5,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":0}]}]}"#,
+    );
+    assert_eq!(clear.verdict, Verdict::Pass, "{clear:?}");
+}
+
 fn h4_rotary(joints_extra: &str, range: &str, step: &str, arm: Mesh, fixed: Mesh) -> Outcome {
     // "rotary" turns like a revolute but has no continuous advancement, so only the samples decide.
     let joints = format!(
