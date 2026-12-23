@@ -984,7 +984,23 @@ mod tests {
             eprintln!("skipping: OpenSCAD is unavailable");
             return;
         }
-        let dir = project();
+        let dir = if std::env::var_os("SCAD_AUDIT_FMEA_CHILD").is_some() {
+            PathBuf::from(std::env::var_os("SCAD_AUDIT_TEST_DIR").unwrap())
+        } else {
+            let dir = project();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("audit::tests::fmea_requires_fresh_signed_receipt_for_pass_and_rejects_edited_sources")
+                .env("SCAD_AUDIT_FMEA_CHILD", "1")
+                .env("SCAD_AUDIT_TEST_DIR", &dir)
+                .env("SCAD_RECEIPT_KEY", dir.join("test-state/receipt.key"))
+                .env("SCAD_MODELER_LOG_DIR", dir.join("test-state/logs"))
+                .status()
+                .unwrap();
+            assert!(status.success(), "isolated receipt test failed");
+            return;
+        };
+        std::fs::create_dir_all(dir.join("test-state")).unwrap();
         std::fs::create_dir_all(dir.join("parts")).unwrap();
         std::fs::write(dir.join("parts/gear.scad"), "cube(10);\n").unwrap();
         std::fs::create_dir_all(dir.join("build")).unwrap();
@@ -1405,7 +1421,23 @@ mod tests {
         }
         // stress = F * 50 mm * 2 mm / (10 * 4^3 / 12 mm^4): 5 N -> 9.4 MPa, 8 N -> 15.0 MPa, 20 N -> 37.5 MPa;
         // PETG X-Y allowable 21.5 MPa at safety 2 (strength.rs); hand-checked against the CHECK lines.
-        let dir = project();
+        let dir = if std::env::var_os("SCAD_AUDIT_SCENARIO_CHILD").is_some() {
+            PathBuf::from(std::env::var_os("SCAD_AUDIT_TEST_DIR").unwrap())
+        } else {
+            let dir = project();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("audit::tests::scenario_worst_case_and_verdict_come_from_a_fresh_signed_receipt")
+                .env("SCAD_AUDIT_SCENARIO_CHILD", "1")
+                .env("SCAD_AUDIT_TEST_DIR", &dir)
+                .env("SCAD_RECEIPT_KEY", dir.join("test-state/receipt.key"))
+                .env("SCAD_MODELER_LOG_DIR", dir.join("test-state/logs"))
+                .status()
+                .unwrap();
+            assert!(status.success(), "isolated scenario receipt test failed");
+            return;
+        };
+        std::fs::create_dir_all(dir.join("test-state")).unwrap();
         std::fs::create_dir_all(dir.join("parts")).unwrap();
         std::fs::write(dir.join("params.scad"), "bar_t = 4;\n").unwrap();
         std::fs::write(
