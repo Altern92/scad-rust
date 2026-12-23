@@ -870,6 +870,8 @@ fn swallowed_contact_angles(swallowed: &[(f64, usize, f64, f64, f64)]) -> Vec<f6
 
 const CA_MAX_ITERATIONS: usize = 64;
 const CA_MIN_RANGE_FRACTION: f64 = 1e-6;
+const RESTING_PROBE_DISTANCE_MM: f64 = 0.025;
+const RESTING_PROBE_BUDGET: usize = 20_000;
 
 /// Returns all supported drivers for every moving member of the pair.
 fn pair_drivers<'a>(
@@ -2231,6 +2233,8 @@ fn run_one(
     let mut sampled_pairs = 0usize;
     let mut sampled_pair_indices = BTreeSet::new();
     let mut declared_contact_fallbacks: Vec<String> = Vec::new();
+    let mut resting_probe_count = 0usize;
+    let mut resting_probe_bound_reached = false;
     for (pair_index, pair) in pairs.iter().enumerate() {
         // A measured failure already decides this pair; never let a later
         // unresolved interval downgrade it to INCONCLUSIVE.
@@ -2261,6 +2265,62 @@ fn run_one(
                     sampled_pairs += 1;
                     sampled_pair_indices.insert(pair_index);
                     declared_contact_fallbacks.push(interval);
+                    if pair.declared_joint_type.as_deref() == Some("resting") {
+                        let moving: Vec<_> = drivers
+                            .iter()
+                            .filter(|(_, ix)| *ix == pair.a || *ix == pair.b)
+                            .copied()
+                            .collect();
+                        let speed = [pair.a, pair.b]
+                            .into_iter()
+                            .filter_map(|member| {
+                                let member_drivers: Vec<_> = moving
+                                    .iter()
+                                    .filter(|(_, ix)| *ix == member)
+                                    .copied()
+                                    .collect();
+                                (!member_drivers.is_empty()).then(|| {
+                                    composed_speed_bound(&member_drivers, &parts[member], lo, hi)
+                                })
+                            })
+                            .collect::<Option<Vec<_>>>();
+                        let speed = speed
+                            .map(|values| values.into_iter().sum::<f64>())
+                            .unwrap_or(0.0);
+                        if speed > 0.0 {
+                            let step = (RESTING_PROBE_DISTANCE_MM / speed)
+                                .max((hi - lo) * CA_MIN_RANGE_FRACTION);
+                            let mut t = lo + step;
+                            while t < hi {
+                                if resting_probe_count >= RESTING_PROBE_BUDGET {
+                                    resting_probe_bound_reached = true;
+                                    break;
+                                }
+                                resting_probe_count += 1;
+                                let transforms = make_transforms(t)?;
+                                let pose_a =
+                                    transforms.get(&pair.a).unwrap_or(&QueryPose::IDENTITY);
+                                let pose_b =
+                                    transforms.get(&pair.b).unwrap_or(&QueryPose::IDENTITY);
+                                let (depth, hit, _) =
+                                    pair_measure(&parts[pair.a], pose_a, &parts[pair.b], pose_b)
+                                        .map_err(|error| {
+                                            SweepError::Geometry(format!("motion '{id}': {error}"))
+                                        })?;
+                                if hit && pair.allow.is_none_or(|allowed| depth > allowed) {
+                                    results.push((
+                                        t,
+                                        -1.0,
+                                        Some(pair_index),
+                                        vec![pair_index],
+                                        Vec::new(),
+                                    ));
+                                    break;
+                                }
+                                t += step;
+                            }
+                        }
+                    }
                     break;
                 }
                 Err(interval) => {
@@ -2300,6 +2360,11 @@ fn run_one(
         }
         results.sort_by(|a, b| a.0.total_cmp(&b.0));
         results.dedup_by(|a, b| a.0.to_bits() == b.0.to_bits());
+    }
+    if resting_probe_bound_reached {
+        lines.push(format!(
+            "  resting-pair interval search reached its work bound ({RESTING_PROBE_BUDGET} probes)"
+        ));
     }
     if continuous_pairs > 0 {
         lines.push(format!("  continuous conservative advancement: {continuous_pairs} pair(s), {} measured positions", results.len()));
