@@ -407,3 +407,94 @@ fn solid_rectangle_shear_stays_one_and_a_half_v_over_a() {
     assert!(text.contains("shear 22.5 MPa (allow 25.0)"), "{text}");
     let _ = fs::remove_dir_all(dir);
 }
+
+/// A closed prism along +x from x = 0 to `length` over a (y, z) outline, with an optional hole of as many corners.
+fn prism_stl(outline: &[[f64; 2]], hole: &[[f64; 2]], length: f64) -> String {
+    let mut text = String::from("solid prism\n");
+    let at = |x: f64, [y, z]: [f64; 2]| [x, y, z];
+    for (ring, sign) in [(outline, 1.0), (hole, -1.0)] {
+        for (k, &a) in ring.iter().enumerate() {
+            let b = ring[(k + 1) % ring.len()];
+            quad(
+                &mut text,
+                [at(0.0, a), at(length, a), at(length, b), at(0.0, b)],
+                [0.0, sign * (b[1] - a[1]), sign * (a[0] - b[0])],
+            );
+        }
+    }
+    for (x, sign) in [(0.0, -1.0), (length, 1.0)] {
+        for (k, &a) in hole.iter().enumerate() {
+            let next = (k + 1) % hole.len();
+            quad(
+                &mut text,
+                [
+                    at(x, outline[k]),
+                    at(x, outline[next]),
+                    at(x, hole[next]),
+                    at(x, a),
+                ],
+                [sign, 0.0, 0.0],
+            );
+        }
+    }
+    text.push_str("endsolid prism\n");
+    text
+}
+
+/// 20 x 20 box with an 18 wide, 10 high hole, 2 mm long, 1000 N along the height, `shear_mpa` 20 (allow 10.0).
+/// A = 400 - 180 = 220 mm2, I = (20^4 - 18 x 10^3) / 12 = 11833 mm4, Q = 20 x 5 x 7.5 + 2 x 5 x 2.5 = 775 mm3,
+/// b = 2 x 1 = 2 mm: tau = 1000 x 775 / (11833 x 2) = 32.7 MPa > 10.0, FAIL, exit 3. The fixed factor 2.0 V/A gave
+/// 9.1 MPa and exit 0. Bending: 2000 x 10 / 11833 = 1.7 MPa.
+#[test]
+fn box_with_thin_webs_is_judged_by_its_web_shear_and_fails_exit_3() {
+    let square = [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
+    let hole = [[-9.0, -5.0], [9.0, -5.0], [9.0, 5.0], [-9.0, 5.0]];
+    let dir = scratch("box-shear");
+    positioned(&dir, "box", &prism_stl(&square, &hole, 2.0));
+    let case = |force: u32| {
+        format!(
+            r#"{{"name":"box","part":"box","support":[0,0,0],"at":[2,0,0],"force_N":[0,0,-{force}],"shear_mpa":20}}"#
+        )
+    };
+    let (code, text) = run_strength(&dir, &case(1000));
+    assert_eq!(code, Some(3), "{text}");
+    assert!(text.contains("shear 32.7 MPa (allow 10.0)"), "{text}");
+    // Control: 300 N gives 9.8 MPa, under the limit.
+    let (code, text) = run_strength(&dir, &case(300));
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("shear 9.8 MPa (allow 10.0)"), "{text}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Two triangles joined by a neck of 0.0001 mm at the neutral axis: Q / b has no usable value there, so the case
+/// is INCONCLUSIVE, exit 5, although 1.5 V/A = 1.5 x 10 / 100 = 0.15 MPa is far under the limit (old code: exit 0).
+#[test]
+fn section_without_a_usable_shear_width_is_inconclusive_exit_5() {
+    let neck = 0.000_05;
+    let outline = [
+        [-5.0, -10.0],
+        [5.0, -10.0],
+        [neck, 0.0],
+        [5.0, 10.0],
+        [-5.0, 10.0],
+        [-neck, 0.0],
+    ];
+    let dir = scratch("neck-shear");
+    let mut stl = prism_stl(&outline, &[], 2.0);
+    let mut caps = String::new();
+    for (x, sign) in [(0.0, -1.0), (2.0, 1.0)] {
+        let p = |i: usize| [x, outline[i][0], outline[i][1]];
+        for [a, b, c] in [[0, 1, 2], [0, 2, 5], [5, 2, 3], [5, 3, 4]] {
+            facet(&mut caps, p(a), p(b), p(c), [sign, 0.0, 0.0]);
+        }
+    }
+    stl = stl.replace("endsolid prism\n", &format!("{caps}endsolid prism\n"));
+    positioned(&dir, "neck", &stl);
+    let (code, text) = run_strength(
+        &dir,
+        r#"{"name":"neck","part":"neck","support":[0,0,5],"at":[2,0,5],"force_N":[0,0,-10],"shear_mpa":20}"#,
+    );
+    assert_eq!(code, Some(5), "{text}");
+    assert!(text.contains("could not be computed"), "{text}");
+    let _ = fs::remove_dir_all(dir);
+}

@@ -303,13 +303,137 @@ impl SectionPiece<'_> {
     }
 }
 
+/// Largest `|Q| / b` of a section cut across `axis`: Q is the first moment of the area on one side of the cut about
+/// the centroid, b the material width there. Every height where the width changes is judged with the width on both
+/// sides of it, so the narrower one governs a step; the neutral axis is a cut too. `None`: no usable width.
+fn peak_moment_per_width(
+    piece: &SectionPiece,
+    centre: PlanePoint,
+    axis: PlanePoint,
+) -> Option<f64> {
+    struct Edge {
+        from: PlanePoint,
+        to: PlanePoint,
+        sign: f64,
+    }
+    // shortcut: the peak between two such heights is sampled at 8 points, raise if a verdict turns on under 1 %.
+    const STEPS: u32 = 8;
+    // (width, height) in a right-handed frame, so an edge's direction tells which side is solid.
+    let place = |&[x, y]: &PlanePoint| {
+        let [x, y] = [x - centre[0], y - centre[1]];
+        [x * axis[1] - y * axis[0], x * axis[0] + y * axis[1]]
+    };
+    let mut edges = Vec::new();
+    let mut heights = vec![0.0];
+    for (contour, solid) in
+        std::iter::once((piece.exterior, 1.0)).chain(piece.holes.iter().map(|hole| (*hole, -1.0)))
+    {
+        let points: Vec<_> = contour.points.iter().map(place).collect();
+        let pairs = || points.iter().zip(points.iter().skip(1));
+        let turn = pairs()
+            .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
+            .sum::<f64>()
+            .signum();
+        for (&a, &b) in pairs().filter(|(a, b)| (b[1] - a[1]).abs() > 0.0) {
+            let (from, to, up) = if a[1] < b[1] {
+                (a, b, 1.0)
+            } else {
+                (b, a, -1.0)
+            };
+            edges.push(Edge {
+                from,
+                to,
+                sign: solid * turn * up,
+            });
+        }
+        heights.extend(points.iter().map(|point| point[1]));
+    }
+    edges.sort_by(|a, b| a.from[1].total_cmp(&b.from[1]));
+    heights.sort_by(f64::total_cmp);
+    heights.dedup();
+    let no_width = 1e-5 * (heights.last()? - heights.first()?);
+    let mut edges = edges.into_iter().peekable();
+    let mut active: Vec<Edge> = Vec::new();
+    let (mut moment, mut largest, mut pinched, mut peak) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    for (&low, &high) in heights.iter().zip(heights.iter().skip(1)) {
+        active.retain(|edge| edge.to[1] > low);
+        while let Some(edge) = edges.next_if(|edge| edge.from[1] <= low) {
+            active.push(edge);
+        }
+        let width = |height: f64| {
+            active
+                .iter()
+                .map(|Edge { from, to, sign }| {
+                    let part = (height - from[1]) / (to[1] - from[1]);
+                    sign * (from[0] + part * (to[0] - from[0]))
+                })
+                .sum::<f64>()
+        };
+        let mut judge = |moment: f64, width: f64| {
+            largest = largest.max(moment.abs());
+            if width > no_width {
+                peak = peak.max(moment.abs() / width);
+            } else {
+                pinched = pinched.max(moment.abs());
+            }
+        };
+        let step = (high - low) / f64::from(STEPS);
+        for index in 0..STEPS {
+            let [a, b] = [index, index + 1].map(|i| low + f64::from(i) * step);
+            let [at_a, at_b] = [width(a), width(b)];
+            judge(moment, at_a);
+            // Simpson's rule is exact here: height times a linear width.
+            moment += step / 6.0 * (a * at_a + (a + b) * (at_a + at_b) + b * at_b);
+            judge(moment, at_b);
+        }
+    }
+    // The whole section has no first moment about its centroid; a rest means the contours do not describe it.
+    (peak.is_finite() && pinched <= 1e-6 * largest && moment.abs() <= 1e-6 * largest)
+        .then_some(peak)
+}
+
+/// Peak transverse shear stress `V Q / (I b)`; the load is split along the principal axes.
+fn section_shear(
+    piece: &SectionPiece,
+    centre: PlanePoint,
+    [sxx, syy, sxy]: [f64; 3],
+    force: PlanePoint,
+) -> Option<f64> {
+    let spread = ((sxx - syy) / 2.0).hypot(sxy);
+    let angle = if spread > 1e-4 * (sxx + syy) {
+        0.5 * (2.0 * sxy).atan2(sxx - syy)
+    } else {
+        // Every axis is principal (square, round): take the longest edge, so that the cuts cross flat walls squarely.
+        let points = &piece.exterior.points;
+        points
+            .iter()
+            .zip(points.iter().skip(1))
+            .map(|(a, b)| [b[0] - a[0], b[1] - a[1]])
+            .max_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])))
+            .map(|[x, y]| y.atan2(x))?
+    };
+    let (sin, cos) = angle.sin_cos();
+    let load = force[0].hypot(force[1]);
+    let mut stress = 0.0_f64;
+    for axis in [[cos, sin], [-sin, cos]] {
+        let part = (force[0] * axis[0] + force[1] * axis[1]).abs();
+        if part > 1e-9 * load {
+            let inertia =
+                axis[0] * axis[0] * sxx + 2.0 * axis[0] * axis[1] * sxy + axis[1] * axis[1] * syy;
+            stress = stress.hypot(part * peak_moment_per_width(piece, centre, axis)? / inertia);
+        }
+    }
+    stress.is_finite().then_some(stress)
+}
+
+/// Normal stress, area, weaker second moment and peak `V Q / (I b)` (`None`: the contours do not give it).
 fn section_stress(
     mesh: &Mesh,
     plane: &Plane,
     at: Point,
     force: Point,
     reach: f64,
-) -> Option<(f64, f64, f64, bool)> {
+) -> Option<(f64, f64, f64, Option<f64>)> {
     let section = mesh.section(plane.centre, plane.normal)?;
     let contours: Vec<_> = section
         .closed
@@ -376,8 +500,14 @@ fn section_stress(
     let syy = iyy - area * cy * cy;
     let sxy = ixy - area * cx * cy;
     let weaker = (sxx + syy) / 2.0 - ((sxx - syy) / 2.0).hypot(sxy);
+    let shear = section_shear(
+        &selected.0,
+        [cx, cy],
+        [sxx, syy, sxy],
+        [dot(force, plane.u), dot(force, plane.v)],
+    );
     if mx.hypot(my) <= 1e-9 {
-        return Some((axial, area, weaker, !selected.0.holes.is_empty()));
+        return Some((axial, area, weaker, shear));
     }
     let determinant = sxy * sxy - sxx * syy;
     if !determinant.is_finite() || determinant == 0.0 {
@@ -397,7 +527,7 @@ fn section_stress(
         .flat_map(|(piece, _)| &piece.exterior.points)
         .map(|[x, y]| ((x - cx) * a + (y - cy) * b).abs())
         .fold(0.0, f64::max);
-    Some((axial + bending, area, weaker, !selected.0.holes.is_empty()))
+    Some((axial + bending, area, weaker, shear))
 }
 
 const OPTIONAL_NUMBERS: [&str; 10] = [
@@ -451,15 +581,20 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
     let mut first_gap = None;
     let transverse = norm(minus(force, scale(axis, dot(force, axis))));
     let mut shear: f64 = 0.0;
+    let mut shear_unresolved = 0;
     for station in 0..nst {
         let fraction = inset + station as f64 * ((1.0 - inset) - inset) / (nst - 1) as f64;
         let centre = add(support, scale(span, fraction));
         let measured = Plane::new(centre, axis)
             .and_then(|plane| section_stress(mesh, &plane, at, force, case.reach));
-        if let Some((stress, area, _, hollow)) = measured {
-            // Hollow sections can reach 2 V/A at the neutral axis; use this
-            // conservative factor because the contour model does not resolve web shear.
-            shear = shear.max((if hollow { 2.0 } else { 1.5 }) * transverse / area);
+        if let Some((stress, area, _, section_shear)) = measured {
+            // 1.5 V/A is the floor: a cut across a rotated solid section averages below its real peak.
+            shear = shear.max(1.5 * transverse / area);
+            if let Some(peak) = section_shear {
+                shear = shear.max(peak);
+            } else {
+                shear_unresolved += 1;
+            }
             if worst.is_none_or(|row| stress > row.0) {
                 worst = Some((stress, station + 1, area));
             }
@@ -502,6 +637,10 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
     report.failures = failures;
     if let Some((stress, _, _)) = worst {
         report.governing = Some((stress, allow, "MPa"));
+    }
+    if shear_unresolved > 0 {
+        report.inconclusive = true;
+        report.warnings.push(format!("shear V Q / (I b) could not be computed from the section contours at {shear_unresolved}/{nst} station(s) -- Hint: repair the mesh so every section is a clean closed outline"));
     }
     if shear > case.shear.get() {
         let rule = if let Some(given) = case.explicit_shear {
@@ -1361,6 +1500,116 @@ mod tests {
 
     // Formula registry reference and negative tests. Expected values are the hand-computed
     // references in the strength_formulas, strength_shaft_spring and strength_snap_column fixtures.
+    /// Peak `V Q / (I b)` for 1 N along `load` degrees, in units of V / A, with the section turned by `turn` degrees.
+    fn shear_factor(rings: &[&[[f64; 2]]], load: f64, turn: f64) -> Option<f64> {
+        let contours: Vec<_> = rings
+            .iter()
+            .map(|ring| transformed_contour(ring, turn * PI / 180.0, [3.0, -7.0]))
+            .collect();
+        let piece = SectionPiece {
+            exterior: &contours[0],
+            holes: contours[1..].iter().collect(),
+        };
+        let [area, mx, my, ixx, iyy, ixy] = piece.terms();
+        let centre = [mx / area, my / area];
+        let inertia = [
+            ixx - mx * centre[0],
+            iyy - my * centre[1],
+            ixy - mx * centre[1],
+        ];
+        let (sin, cos) = ((load + turn) * PI / 180.0).sin_cos();
+        super::section_shear(&piece, centre, inertia, [cos, sin]).map(|stress| stress * area)
+    }
+
+    fn rectangle(width: f64, height: f64) -> [[f64; 2]; 4] {
+        let [x, y] = [width / 2.0, height / 2.0];
+        [[-x, -y], [x, -y], [x, y], [-x, y]]
+    }
+
+    fn polygon(radius: f64) -> Vec<[f64; 2]> {
+        (0..360)
+            .map(|i| (f64::from(i) * PI / 180.0).sin_cos())
+            .map(|(sin, cos)| [radius * cos, radius * sin])
+            .collect()
+    }
+
+    #[test]
+    fn peak_shear_factor_matches_hand_values_in_every_pose() {
+        let near = |got: Option<f64>, hand: f64| {
+            assert!(
+                got.is_some_and(|got| (got / hand - 1.0).abs() < 2e-3),
+                "{got:?} against {hand}"
+            );
+        };
+        for turn in [0.0, 17.0, 45.0, 90.0] {
+            // Solid rectangle: Q / (I b) = (b h^2 / 8) / (b h^3 / 12 x b) = 1.5 / A, along either side.
+            near(shear_factor(&[&rectangle(6.0, 15.0)], 90.0, turn), 1.5);
+            near(shear_factor(&[&rectangle(6.0, 15.0)], 0.0, turn), 1.5);
+            // 20 x 20 with an 18 wide, 10 high hole, load along the height: A = 220,
+            // I = (20^4 - 18 x 10^3) / 12 = 11833.3, Q = 20 x 5 x 7.5 + 2 x 5 x 2.5 = 775, b = 2:
+            // 775 x 220 / (11833.3 x 2) = 7.204.
+            near(
+                shear_factor(
+                    &[&rectangle(20.0, 20.0), &rectangle(18.0, 10.0)],
+                    90.0,
+                    turn,
+                ),
+                7.204,
+            );
+            // Square tube 20 / 18 (equal principal moments): A = 76, I = (20^4 - 18^4) / 12 = 4585.33,
+            // Q = 20 x 10 x 5 - 18 x 9 x 4.5 = 271, b = 2: 271 x 76 / (4585.33 x 2) = 2.2458.
+            near(
+                shear_factor(
+                    &[&rectangle(20.0, 20.0), &rectangle(18.0, 18.0)],
+                    90.0,
+                    turn,
+                ),
+                2.2458,
+            );
+            // Thin round tube, R 10, r 9.9: (4 / 3)(R^2 + R r + r^2) / (R^2 + r^2) = 1.99997, tends to 2.
+            near(
+                shear_factor(&[&polygon(10.0), &polygon(9.9)], 90.0, turn),
+                2.0,
+            );
+        }
+    }
+
+    #[test]
+    fn peak_shear_is_judged_at_a_width_step_away_from_the_neutral_axis() {
+        // T section, load along its height: web 2 x 10 (y 0..10) on a flange 20 x 10 (y -10..0). A = 220,
+        // centroid y = (20 x 5 - 200 x 5) / 220 = -4.0909, inside the flange, so the neutral axis has b = 20.
+        // I = 2 x 10^3 / 12 + 20 x 9.0909^2 + 20 x 10^3 / 12 + 200 x 0.90909^2 = 3651.52.
+        // Neutral axis: Q = 20 x 5.9091^2 / 2 = 349.17, Q / b = 17.46. Step at y = 0: Q = 20 x 9.0909 = 181.82,
+        // narrower b = 2, Q / b = 90.91. Peak: 90.91 x 220 / 3651.52 = 5.477 V / A.
+        let tee = [
+            [-10.0, -10.0],
+            [10.0, -10.0],
+            [10.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 10.0],
+            [-1.0, 10.0],
+            [-1.0, 0.0],
+            [-10.0, 0.0],
+        ];
+        let got = shear_factor(&[&tee], 90.0, 0.0).expect("shear");
+        assert!((got - 5.477).abs() < 0.005, "{got}");
+    }
+
+    #[test]
+    fn peak_shear_is_unknown_where_the_contour_has_no_width() {
+        // Two halves that touch in a point: V Q / (I b) has no value at the neck.
+        let neck = 1e-7;
+        let pinched = [
+            [-5.0, -10.0],
+            [5.0, -10.0],
+            [neck, 0.0],
+            [5.0, 10.0],
+            [-5.0, 10.0],
+            [-neck, 0.0],
+        ];
+        assert_eq!(shear_factor(&[&pinched], 90.0, 0.0), None);
+    }
+
     fn described(report: &Result<super::CaseReport, String>, text: &str) -> bool {
         report.as_ref().is_ok_and(|r| r.description.contains(text))
     }

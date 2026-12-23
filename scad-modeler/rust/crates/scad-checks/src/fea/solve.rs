@@ -31,6 +31,8 @@ pub(super) struct Level {
     pub stress_at: Point,
     pub excluded_peak: f64,
     pub singular_mm: f64,
+    /// Highest stress extrapolated to a support from outside the excluded zone; `None` when it was not found.
+    pub support_stress: Option<f64>,
     pub stress_probe: Option<f64>,
     pub displacement: f64,
     pub displacement_at: Point,
@@ -648,6 +650,65 @@ fn stress_at_probe(nodes: &[(Point, f64)], probe: Point) -> Option<f64> {
     (count > 0).then(|| sum / count as f64)
 }
 
+/// Where stresses may be singular: the nodes of each support, and the loaded nodes.
+#[derive(Default)]
+pub(super) struct Near {
+    pub supports: Vec<Vec<Point>>,
+    pub loads: Vec<Point>,
+}
+
+impl Near {
+    pub fn distance(&self, point: Point) -> f64 {
+        self.supports
+            .iter()
+            .flatten()
+            .chain(&self.loads)
+            .map(|near| distance(point, *near))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Extrapolate the judged stresses (outside the excluded zone) to each support and return the highest. The peaks
+    /// of two bands, each at most `singular_mm` deep, give a line to distance 0; a stress that does not rise toward
+    /// the support is taken as it is. `None`: a support has no two bands.
+    pub fn support_stress(&self, samples: &[(Point, f64)], singular_mm: f64) -> Option<f64> {
+        let mut highest = 0.0_f64;
+        for support in &self.supports {
+            let rows: Vec<_> = samples
+                .iter()
+                .map(|&(point, stress)| {
+                    let near = support.iter().map(|node| distance(point, *node));
+                    (near.fold(f64::INFINITY, f64::min), stress)
+                })
+                .collect();
+            let nearest = |from: f64| {
+                rows.iter()
+                    .map(|row| row.0)
+                    .filter(|distance| *distance >= from)
+                    .reduce(f64::min)
+            };
+            let first = nearest(0.0)?;
+            let farthest = rows.iter().map(|row| row.0).fold(first, f64::max);
+            let depth = singular_mm.min((farthest - first) / 2.0);
+            if depth <= 1e-9 {
+                return None;
+            }
+            let second = nearest(first + depth)?;
+            let peak = |from: f64, to: f64| {
+                rows.iter()
+                    .filter(|row| (from..to).contains(&row.0))
+                    .copied()
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+            };
+            let (near, near_stress) = peak(first, first + depth)?;
+            let (far, far_stress) = peak(second, second + depth)?;
+            // Two peaks on either side of the band limit are no base for a slope: at least half a band.
+            let slope = (near_stress - far_stress).max(0.0) / (far - near).max(depth / 2.0);
+            highest = highest.max(near_stress + slope * near);
+        }
+        Some(highest)
+    }
+}
+
 /// Solve one static, linear-elastic P2 tetrahedral level (units mm, N, MPa).
 pub(super) fn level(
     mesh: &QuadraticMesh,
@@ -688,14 +749,15 @@ pub(super) fn level(
         return Err("FEA mesh must have positive finite volume and elements".into());
     }
     let mut constrained = BTreeSet::<(usize, usize)>::new();
-    let mut near = Vec::<Point>::new();
+    let mut near = Near::default();
     for selector in fixed {
         let region = Selector::parse(selector)?;
         let components = selected_components(selector)?;
         let mut count = 0;
+        let mut support = Vec::new();
         for (node, &point) in mesh.points.iter().enumerate() {
             if region.contains(point) {
-                near.push(point);
+                support.push(point);
                 for (axis, on) in components.iter().enumerate() {
                     if *on {
                         constrained.insert((node, axis));
@@ -707,6 +769,7 @@ pub(super) fn level(
         if count == 0 {
             return Err("fixed selector selects no displacement DOF".into());
         }
+        near.supports.push(support);
     }
     let mut rhs = vec![[0.0; 3]; n];
     let mut applied_force_n = [0.0; 3];
@@ -745,7 +808,7 @@ pub(super) fn level(
                 }
                 area += face_area;
                 selected += 1;
-                near.extend(corners);
+                near.loads.extend(corners);
             }
         }
         if selected == 0 || area <= 0.0 {
@@ -789,9 +852,6 @@ pub(super) fn level(
             }
         }
     }
-    if near.is_empty() {
-        return Err("FEA singular exclusion has no fixed or loaded region".into());
-    }
     for &(node, axis) in &constrained {
         rhs[node][axis] = 0.0;
     }
@@ -815,6 +875,7 @@ pub(super) fn level(
     let mut stress_probe_distance = f64::INFINITY;
     let mut stress_probe_nodes = Vec::new();
     let mut eligible = 0usize;
+    let mut judged = BTreeMap::<usize, (Point, f64)>::new();
     for cell in &mesh.cells {
         let corners = [
             mesh.points[cell[0]],
@@ -830,11 +891,9 @@ pub(super) fn level(
             let gradients = element::shape_gradients(bary, bary_at);
             let stress = element::von_mises(gradients, local_displacement, lambda, mu);
             let point = corners[corner];
-            let distance_to_singularity = near
-                .iter()
-                .map(|p| distance(point, *p))
-                .fold(f64::INFINITY, f64::min);
-            if distance_to_singularity >= singular_mm {
+            if near.distance(point) >= singular_mm {
+                let highest = judged.entry(cell[corner]).or_insert((point, stress));
+                highest.1 = highest.1.max(stress);
                 if let Some(StressProbe::Point(_, component)) = probe_selector {
                     let sampled = if matches!(component, element::StressComponent::VonMises) {
                         stress
@@ -889,6 +948,7 @@ pub(super) fn level(
     if !peak.is_finite() || !displacement_max.is_finite() {
         return Err("FEA solution contains non-finite stress or displacement".into());
     }
+    let judged: Vec<_> = judged.into_values().collect();
     Ok(Level {
         dofs: n * 3,
         element_count: mesh.cells.len(),
@@ -897,6 +957,7 @@ pub(super) fn level(
         stress_at,
         excluded_peak,
         singular_mm,
+        support_stress: near.support_stress(&judged, singular_mm),
         stress_probe: stress_probe_value,
         displacement: displacement_max,
         displacement_at,
@@ -979,6 +1040,32 @@ mod tests {
         ];
         assert_eq!(stress_at_probe(&shared, [2.1, 0.0, 0.0]), Some(40.0));
         assert_eq!(stress_at_probe(&[], probe), None);
+    }
+
+    #[test]
+    fn stress_is_extrapolated_to_the_support_from_outside_the_zone() {
+        // Cantilever, 39.12 MPa at the root, falling linearly to 0 at x = 100; 16 mm excluded at both ends.
+        // Judged peak at x = 16: 0.84 x 39.12 = 32.86; at x = 32: 26.60. Line to 0: 32.86 + 16 x 6.26 / 16 = 39.12.
+        let bending = |x: f64| ([x, 0.0, 0.0], 39.12 * (1.0 - x / 100.0));
+        let samples: Vec<_> = (4..=21).map(|i| bending(f64::from(i) * 4.0)).collect();
+        let near = Near {
+            supports: vec![vec![[0.0; 3]]],
+            loads: vec![[100.0, 0.0, 0.0]],
+        };
+        let at_root = near.support_stress(&samples, 16.0).expect("root stress");
+        assert!((at_root - 39.12).abs() < 1e-9, "{at_root}");
+        // A second support at the unloaded end does not rise (peak of its band x 68..84: 12.52) and hides nothing.
+        let two = Near {
+            supports: vec![vec![[100.0, 0.0, 0.0]], vec![[0.0; 3]]],
+            loads: vec![],
+        };
+        let highest = two.support_stress(&samples, 16.0).expect("both supports");
+        assert!((highest - 39.12).abs() < 1e-9, "{highest}");
+        let flat: Vec<_> = samples.iter().map(|&(point, _)| (point, 5.0)).collect();
+        assert_eq!(near.support_stress(&flat, 16.0), Some(5.0));
+        // One distance only gives no slope, so the support stress is unknown.
+        assert_eq!(near.support_stress(&samples[..1], 16.0), None);
+        assert_eq!(near.support_stress(&[], 16.0), None);
     }
 
     #[test]

@@ -660,10 +660,29 @@ fn judge_verdict(
         return Verdict::Fail;
     }
     let excluded_allow = case.yield_mpa / case.safety;
-    if case.benchmark.is_none() && fin.excluded_peak > excluded_allow {
+    let hidden = if fin.excluded_peak > excluded_allow {
+        Some(format!(
+            "support/load exclusion reaches {:.2} MPa > allowable {excluded_allow:.2} MPa",
+            fin.excluded_peak
+        ))
+    } else if fin.singular_mm > 0.0 {
+        match fin.support_stress {
+            Some(stress) if stress <= excluded_allow => None,
+            Some(stress) => Some(format!(
+                "stress extrapolated to the support from outside the exclusion reaches {stress:.2} MPa > allowable {excluded_allow:.2} MPa"
+            )),
+            None => Some(
+                "stress at the support could not be extrapolated from outside the exclusion".into(),
+            ),
+        }
+    } else {
+        None
+    };
+    if case.benchmark.is_none()
+        && let Some(hidden) = hidden
+    {
         lines.push(format!(
-            "INCONCLUSIVE {head}; support/load exclusion reaches {:.2} MPa > allowable {:.2} MPa; singular_mm must not hide this stress",
-            fin.excluded_peak, excluded_allow
+            "INCONCLUSIVE {head}; {hidden}; singular_mm must not hide this stress"
         ));
         return Verdict::Inconclusive("singular_mm".into());
     }
@@ -2306,6 +2325,7 @@ mod verdict_tests {
                 stress_at: [10.0, 0.0, 10.0],
                 excluded_peak: 0.0,
                 singular_mm: 0.0,
+                support_stress: None,
                 stress_probe: None,
                 displacement: u[i],
                 displacement_at: [100.0, 5.0, 0.0],
@@ -2313,6 +2333,74 @@ mod verdict_tests {
                 displacements: Default::default(),
             })
             .collect()
+    }
+
+    /// Judged peak 32.9 MPa on every level, yield 72 / safety 2 = 36 MPa allowable, zone of 16 mm.
+    fn zone_verdict(
+        excluded_peak: f64,
+        support_stress: Option<f64>,
+        change: fn(&mut Case<'_>),
+    ) -> (Verdict, String) {
+        let mut c = case("zone", 72.0, None);
+        change(&mut c);
+        let mut measured = levels([32.0, 32.7, 32.9], [1.0, 1.01, 1.013], [100, 800, 6400]);
+        for level in &mut measured {
+            level.singular_mm = 16.0;
+            level.excluded_peak = excluded_peak;
+            level.support_stress = support_stress;
+        }
+        let mut lines = Vec::new();
+        let verdict = judge_verdict(&c, &measured, &mut lines);
+        (verdict, lines.join("\n"))
+    }
+
+    #[test]
+    fn excluded_zone_hiding_a_stress_over_the_allowable_is_inconclusive() {
+        for (excluded, support, reason) in [
+            (
+                39.1,
+                Some(35.0),
+                "exclusion reaches 39.10 MPa > allowable 36.00",
+            ),
+            (
+                30.0,
+                Some(39.1),
+                "extrapolated to the support from outside the exclusion reaches 39.10 MPa > allowable 36.00",
+            ),
+            (30.0, None, "could not be extrapolated"),
+        ] {
+            let (verdict, text) = zone_verdict(excluded, support, |_| {});
+            assert_eq!(
+                verdict,
+                Verdict::Inconclusive("singular_mm".into()),
+                "{text}"
+            );
+            assert!(text.contains(reason), "{text}");
+            assert!(text.contains("singular_mm 16.000"), "{text}");
+        }
+    }
+
+    #[test]
+    fn excluded_zone_under_the_allowable_passes() {
+        let (verdict, text) = zone_verdict(35.0, Some(35.9), |_| {});
+        assert_eq!(verdict, Verdict::Pass, "{text}");
+    }
+
+    #[test]
+    fn failure_and_benchmark_keep_their_path_with_an_over_stressed_zone() {
+        let (verdict, text) = zone_verdict(39.1, Some(39.1), |c| c.max_disp = Some(0.5));
+        assert_eq!(verdict, Verdict::Fail, "{text}");
+        let (verdict, text) = zone_verdict(39.1, Some(39.1), |c| {
+            c.benchmark = Some(BenchmarkTargets {
+                displacement_mm: Some(1.0145),
+                stress_mpa: None,
+                stress_at_mm: None,
+                stress_at_point_mm: None,
+                stress_component: element::StressComponent::VonMises,
+                tolerance_rel: 0.01,
+            });
+        });
+        assert_eq!(verdict, Verdict::Pass, "{text}");
     }
 
     #[test]

@@ -654,9 +654,15 @@ Maximum at the extreme fiber:
 \tau=\frac{VQ}{Ib}
 ```
 
-For beam load cases, the checker uses `1.5 V/A` for solid sections and the conservative `2.0 V/A` factor when the
-selected cross-section has holes. The latter is a screening approximation for unresolved web shear, not a contour
-integration of `Q/(Ib)`.
+For beam load cases, the checker takes the peak of $VQ/(Ib)$ over the height of each section, from the section
+contours: $Q$ is the first moment about the centroid of the area on one side of the cut, $b$ the total material width
+at the cut. It judges every height where the width changes, with the width on both sides of a step (the narrower one
+governs), and the neutral axis. The load is split along the principal axes and the two peaks are combined as a root
+sum of squares. The result is never below `1.5 V/A`. A solid rectangle gives `1.5 V/A`, a thin round tube tends to
+`2 V/A`, and a thin web gives more. When the contours do not give the value, the case is INCONCLUSIVE.
+
+Validity: the stress is the mean over the width $b$. It is below the real peak where walls of different thickness
+share one cut, or where a thin wall is oblique to the principal axes.
 
 ### BEAM-008–011. Standard beam deflections
 

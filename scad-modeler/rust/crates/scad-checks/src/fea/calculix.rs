@@ -43,7 +43,7 @@ fn write_input(
     fixed: &[Value],
     loads: &[Value],
     thermal: Option<super::ThermalLoad>,
-) -> Result<(String, Vec<Point>, Point), String> {
+) -> Result<(String, solve::Near, Point), String> {
     let mut out = String::from("*HEADING\nscad-check CalculiX adapter\n*NODE\n");
     for (i, p) in mesh.points.iter().enumerate() {
         use std::fmt::Write as _;
@@ -114,14 +114,15 @@ fn write_input(
     }
     out.push_str("*SOLID SECTION, ELSET=EALL, MATERIAL=MAT\n,\n*BOUNDARY\n");
     let mut boundary = BTreeMap::<(usize, usize), ()>::new();
-    let mut near = Vec::new();
+    let mut near = solve::Near::default();
     for selector in fixed {
         let region = Selector::parse(selector)?;
         let dofs = solve::selected_components(selector)?;
         let mut count = 0;
+        let mut support = Vec::new();
         for (node, &point) in mesh.points.iter().enumerate() {
             if region.contains(point) {
-                near.push(point);
+                support.push(point);
                 for (axis, selected) in dofs.iter().enumerate() {
                     if *selected {
                         boundary.insert((node, axis), ());
@@ -133,6 +134,7 @@ fn write_input(
         if count == 0 {
             return Err("fixed selector selects no displacement DOF".into());
         }
+        near.supports.push(support);
     }
     for ((node, axis), ()) in boundary {
         writeln!(&mut out, "{}, {}, {}", node + 1, axis + 1, axis + 1)
@@ -173,7 +175,7 @@ fn write_input(
         if selected.is_empty() {
             return Err("load selector selects no boundary face".into());
         }
-        near.extend(
+        near.loads.extend(
             selected
                 .iter()
                 .flat_map(|(_, face, _)| face[..3].iter().map(|node| mesh.points[*node])),
@@ -279,7 +281,7 @@ fn parse_frd(
     path: &Path,
     mesh: &QuadraticMesh,
     singular: f64,
-    near: &[Point],
+    near: &solve::Near,
     applied_force: Point,
     probe: Option<StressProbe>,
 ) -> Result<Level, String> {
@@ -333,20 +335,18 @@ fn parse_frd(
     let mut excluded_peak = 0.0_f64;
     let mut s_at = [0.0; 3];
     let mut eligible = 0;
+    let mut judged = Vec::new();
     for (id, s) in stress.iter().filter(|(id, _)| **id < mesh.corner_count) {
         let p = *mesh
             .points
             .get(*id)
             .ok_or("CalculiX FRD references an unknown node")?;
-        let distance = near
-            .iter()
-            .map(|q| element::dot(element::subtract(p, *q), element::subtract(p, *q)).sqrt())
-            .fold(f64::INFINITY, f64::min);
-        if distance < singular {
+        if near.distance(p) < singular {
             excluded_peak = excluded_peak.max(vm(*s));
             continue;
         }
         let value = vm(*s);
+        judged.push((p, value));
         if value > max_s {
             max_s = value;
             s_at = p;
@@ -364,15 +364,7 @@ fn parse_frd(
         let eligible_stress = stress
             .iter()
             .filter(|(id, _)| **id < mesh.corner_count)
-            .filter(|(id, _)| {
-                let p = mesh.points[**id];
-                near.iter()
-                    .map(|q| {
-                        element::dot(element::subtract(p, *q), element::subtract(p, *q)).sqrt()
-                    })
-                    .fold(f64::INFINITY, f64::min)
-                    >= singular
-            })
+            .filter(|(id, _)| near.distance(mesh.points[**id]) >= singular)
             .collect::<Vec<_>>();
         let closest = eligible_stress
             .iter()
@@ -437,6 +429,7 @@ fn parse_frd(
         stress_at: s_at,
         excluded_peak,
         singular_mm: singular,
+        support_stress: near.support_stress(&judged, singular),
         stress_probe,
         displacement: max_u,
         displacement_at: u_at,
@@ -912,6 +905,45 @@ mod tests {
         assert_eq!(stress.len(), 6);
         assert!((stress[0] + 9.84798).abs() < 1e-8);
         assert!((stress[5] + 0.495211).abs() < 1e-8);
+    }
+
+    #[test]
+    fn frd_stress_is_extrapolated_to_the_support_from_outside_the_zone() {
+        use std::fmt::Write as _;
+        // A bar of 26 nodes, 4 mm apart, with sigma_xx = 39.12 (1 - x / 100): root 39.12, judged 32.86 at x = 16.
+        let points: Vec<Point> = (0..26)
+            .map(|i| (f64::from(i) * 4.0, f64::from(i) * 2.0))
+            .map(|(x, turn)| [x, turn.cos(), turn.sin()])
+            .collect();
+        let mut linear = Tetrahedra {
+            cells: (0..23).map(|i| [i, i + 1, i + 2, i + 3]).collect(),
+            points: points.clone(),
+        };
+        orient_positive(&mut linear);
+        let mesh = QuadraticMesh::from_linear(linear, 10_000).unwrap();
+        let mut frd = String::from(" -4  DISP        4    1\n");
+        for id in 1..=points.len() {
+            writeln!(frd, " -1{id:10}{:12.5E}{:12.5E}{:12.5E}", 0.0, 0.0, 0.1).unwrap();
+        }
+        frd.push_str(" -4  STRESS      6    1\n");
+        for (i, [x, ..]) in points.iter().enumerate() {
+            let zero = format!("{:12.5E}", 0.0).repeat(5);
+            let stress = 39.12 * (1.0 - x / 100.0);
+            writeln!(frd, " -1{:10}{stress:12.5E}{zero}", i + 1).unwrap();
+        }
+        let scratch = crate::scad_render::Scratch::new().unwrap();
+        let path = scratch.join("model.frd");
+        fs::write(&path, frd).unwrap();
+        // The support plane x = 0 is sampled under every node, so the distance to it is x.
+        let near = solve::Near {
+            supports: vec![points.iter().map(|p| [0.0, p[1], p[2]]).collect()],
+            loads: vec![],
+        };
+        let level = parse_frd(&path, &mesh, 16.0, &near, [0.0; 3], None).unwrap();
+        assert!((level.stress - 32.86).abs() < 0.01, "{}", level.stress);
+        assert!((level.excluded_peak - 39.12).abs() < 0.01);
+        let root = level.support_stress.unwrap();
+        assert!((root - 39.12).abs() < 0.01, "{root}");
     }
 
     #[test]
