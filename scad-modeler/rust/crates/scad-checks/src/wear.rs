@@ -1355,6 +1355,15 @@ mod tests {
     }
 
     #[test]
+    fn h4_test_temperature_window_is_open_at_ten_degrees() {
+        let mut item = igus(40.0, 0.5);
+        item["ambient_C"] = json!(30.0); // exactly 10 C above the cited 20 C test temperature
+        assert_eq!(judged(&item), Judged::Pass);
+        item["ambient_C"] = json!(30.01);
+        assert_eq!(judged(&item), Judged::Inconclusive);
+    }
+
+    #[test]
     fn h4_igus_row_against_another_counterface_is_inconclusive() {
         // PV 0.2 is under the limit, but the row was tested against a steel shaft only.
         let mut item = igus(40.0, 0.5);
