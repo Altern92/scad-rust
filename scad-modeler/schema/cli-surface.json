@@ -752,6 +752,7 @@
         "tolerance-band": true,
         "sampling-radius": true,
         "sample-points": true,
+        "max-uncovered-percent": true,
         "out": true,
         "json": false,
         "help": false
