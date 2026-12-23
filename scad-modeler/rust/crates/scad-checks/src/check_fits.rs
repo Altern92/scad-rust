@@ -281,8 +281,15 @@ fn rerender_gain(
                 _ => {}
             }
         }
-        let pd = section_dia(changed_peg.as_ref().unwrap_or(peg), centre, axis).ok()??;
-        let hd = section_dia(changed_hole.as_ref().unwrap_or(hole), centre, axis).ok()??;
+        let pd =
+            section_dia(changed_peg.as_ref().unwrap_or(peg), centre, axis, Side::Peg).ok()??;
+        let hd = section_dia(
+            changed_hole.as_ref().unwrap_or(hole),
+            centre,
+            axis,
+            Side::Hole,
+        )
+        .ok()??;
         Some(hd - pd)
     };
     let c0 = clearance_at(value, "base")?;
@@ -418,8 +425,14 @@ fn section_centre(mesh: &Mesh, at: Point, ax: Point) -> Option<Point> {
     }
     Some(scale(add(lo, hi), 0.5))
 }
-fn section_dia(part: &Part, c: Point, ax: Point) -> Result<Option<f64>, String> {
-    Ok(section_radii(part, c, ax)?.map(|distances| {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Hole,
+    Peg,
+}
+
+fn section_dia(part: &Part, c: Point, ax: Point, side: Side) -> Result<Option<f64>, String> {
+    Ok(section_radii(part, c, ax, side)?.map(|distances| {
         let mid = distances.len() / 2;
         let median = if distances.len() % 2 == 0 {
             (distances[mid - 1] + distances[mid]) / 2.0
@@ -429,14 +442,17 @@ fn section_dia(part: &Part, c: Point, ax: Point) -> Result<Option<f64>, String> 
         2.0 * median
     }))
 }
+
 /// Across-corners minus across-flats spread of the section diameter: twice the range of the
 /// ray radii. An empirical estimate, not a proven bound (P64).
-fn section_spread(part: &Part, c: Point, ax: Point) -> Option<f64> {
-    let radii = section_radii(part, c, ax).ok().flatten()?;
+fn section_spread(part: &Part, c: Point, ax: Point, side: Side) -> Option<f64> {
+    let radii = section_radii(part, c, ax, side).ok().flatten()?;
     Some(2.0 * (radii.last()? - radii.first()?))
 }
-/// Sorted hit distances of RAYS radial rays, or None when fewer than 3/4 hit.
-fn section_radii(part: &Part, c: Point, ax: Point) -> Result<Option<Vec<f64>>, String> {
+/// Sorted wall radii of RAYS radial rays, or None when fewer than 3/4 hit. A hole is measured
+/// from its centre; a peg with a bore from outside, so its bore is never taken for its diameter.
+fn section_radii(part: &Part, c: Point, ax: Point, side: Side) -> Result<Option<Vec<f64>>, String> {
+    let inward = side == Side::Peg && cavity_at(&part.mesh, c, ax).is_ok();
     let ax = unit(ax).ok_or("axis must be nonzero")?;
     let guide = if ax[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
@@ -452,12 +468,21 @@ fn section_radii(part: &Part, c: Point, ax: Point) -> Result<Option<Vec<f64>>, S
     for i in 0..RAYS {
         let angle = (i as f64) * std::f64::consts::TAU / (RAYS as f64) + 0.1;
         let direction = add(scale(u, angle.cos()), scale(v, angle.sin()));
+        let (origin, direction) = if inward {
+            (add(c, scale(direction, reach)), scale(direction, -1.0))
+        } else {
+            (c, direction)
+        };
         if let Some(hit) = part
             .query
-            .cast_ray(&pose, c, direction, reach)
+            .cast_ray(&pose, origin, direction, reach)
             .map_err(|e| e.to_string())?
         {
-            distances.push(hit.distance);
+            distances.push(if inward {
+                reach - hit.distance
+            } else {
+                hit.distance
+            });
         }
     }
     if distances.len() < (RAYS * 3) / 4 {
@@ -581,9 +606,9 @@ fn seat_extent(hole: &Part, cen: Point, axis: Point, diameter: f64) -> Result<(f
             // The oracle accepts triangles hit along the opening's boundary
             // despite rounding in the step accumulator. Resolve a missed ray
             // there by moving its origin a numerical tolerance toward the seat.
-            let d = match section_dia(hole, at, axis)? {
+            let d = match section_dia(hole, at, axis, Side::Hole)? {
                 value @ Some(_) => value,
-                None => section_dia(hole, add(at, scale(axis, -sign * 1.0e-8)), axis)?,
+                None => section_dia(hole, add(at, scale(axis, -sign * 1.0e-8)), axis, Side::Hole)?,
             };
             if d.is_none_or(|diameter_at_step| (diameter_at_step - diameter).abs() > 0.1) {
                 break;
@@ -619,6 +644,14 @@ fn parse_contacts(value: Value, path: &Path) -> Result<Vec<Value>, String> {
             path.display()
         ));
     };
+    if contacts.iter().any(|contact| {
+        contact.is_object() && contact.get("fit").is_some() && contact.get("pair").is_none()
+    }) {
+        return Err(format!(
+            "{}: a contact with fit must declare pair",
+            path.display()
+        ));
+    }
     Ok(contacts
         .into_iter()
         .filter(|c| c.is_object() && c.get("pair").is_some())
@@ -672,13 +705,13 @@ fn measure_fit(
             return Ok((fails, oks));
         }
         let pd = if let Some(c) = cen {
-            section_dia(peg, c, ax)
+            section_dia(peg, c, ax, Side::Peg)
         } else {
             Ok(None)
         }
         .map_err(|e| format!("fits, cannot measure: {e}"))?;
         let hd = if let Some(c) = cen {
-            section_dia(hole, c, ax)
+            section_dia(hole, c, ax, Side::Hole)
         } else {
             Ok(None)
         }
@@ -855,8 +888,8 @@ fn measure_fit(
             // spread of both sections as an empirical interval.
             let centre = cen.unwrap_or(at);
             if let (Some(hole_spread), Some(peg_spread)) = (
-                section_spread(hole, centre, ax),
-                section_spread(peg, centre, ax),
+                section_spread(hole, centre, ax, Side::Hole),
+                section_spread(peg, centre, ax, Side::Peg),
             ) {
                 let u = hole_spread + peg_spread;
                 spread = Some(u);
@@ -957,6 +990,15 @@ pub fn run(
     joints: Option<&Path>,
     options: FitOptions,
 ) -> Outcome {
+    if let Some(path) = positioned.filter(|path| !path.is_dir()) {
+        return usage(format!(
+            "positioned path does not exist or is not a directory: {}",
+            path.display()
+        ));
+    }
+    if let Some(path) = joints.filter(|path| !path.exists()) {
+        return usage(format!("joints file does not exist: {}", path.display()));
+    }
     run_with_assets(project_dir, positioned, joints, options, None)
 }
 
@@ -1289,6 +1331,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fit_contact_without_pair_is_usage_error() {
+        let error = parse_contacts(
+            serde_json::json!({"contacts":[{"fit":{"peg":"peg","hole":"hole"}}]}),
+            Path::new("joints.json"),
+        )
+        .unwrap_err();
+        assert!(error.contains("fit must declare pair"));
+        assert!(
+            parse_contacts(
+                serde_json::json!({"contacts":[{"pair":["peg","hole"],"fit":{}}]}),
+                Path::new("joints.json"),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn section_diameter_uses_outer_wall_of_hollow_peg() {
+        let mesh = std::rc::Rc::new(prism(11.0, Some(10.0), 96));
+        let part = Part {
+            query: std::rc::Rc::new(QueryMesh::new(&mesh).unwrap()),
+            mesh,
+            path: "tube.stl".into(),
+            sha256: None,
+        };
+        let diameter = section_dia(&part, [0.0, 0.0, 5.0], [0.0, 0.0, 1.0], Side::Peg)
+            .unwrap()
+            .unwrap();
+        assert!((diameter - 22.0).abs() < 0.1, "{diameter}");
+        assert!(diameter > 21.9); // fails if the bore is measured as the peg diameter
+    }
+
+    #[test]
     fn fit_verdict_without_requirement_source_is_never_pass_or_fail() {
         let unhashed = Source {
             name: "joints.json".into(),
@@ -1485,11 +1560,45 @@ mod tests {
         fit_case_with(n, hole_d, peg_d, fit, tol, &[])
     }
 
+    fn fit_case_with_bore(
+        n: usize,
+        hole_d: f64,
+        peg_outer_d: f64,
+        peg_inner_d: Option<f64>,
+        fit: &str,
+        tol: f64,
+        files: &[(&str, &str)],
+    ) -> Outcome {
+        fit_case_meshes(
+            prism(20.0, Some(hole_d / 2.0), n),
+            prism(peg_outer_d / 2.0, peg_inner_d.map(|d| d / 2.0), n),
+            fit,
+            tol,
+            files,
+        )
+    }
+
     /// `fit_case` with extra project files (e.g. params.scad, parts/*.scad).
     fn fit_case_with(
         n: usize,
         hole_d: f64,
         peg_d: f64,
+        fit: &str,
+        tol: f64,
+        files: &[(&str, &str)],
+    ) -> Outcome {
+        fit_case_meshes(
+            prism(hole_d / 2.0, Some(10.0), n),
+            prism(peg_d / 2.0, None, n),
+            fit,
+            tol,
+            files,
+        )
+    }
+
+    fn fit_case_meshes(
+        hole_mesh: Mesh,
+        peg_mesh: Mesh,
         fit: &str,
         tol: f64,
         files: &[(&str, &str)],
@@ -1500,17 +1609,14 @@ mod tests {
         for (name, text) in files {
             fs::write(root.join(name), text).unwrap();
         }
-        let stls: Vec<PathBuf> = [
-            ("hole", prism(hole_d / 2.0, Some(10.0), n)),
-            ("peg", prism(peg_d / 2.0, None, n)),
-        ]
-        .into_iter()
-        .map(|(name, mesh)| {
-            let path = root.join(format!("{name}.stl"));
-            scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
-            path
-        })
-        .collect();
+        let stls: Vec<PathBuf> = [("hole", hole_mesh), ("peg", peg_mesh)]
+            .into_iter()
+            .map(|(name, mesh)| {
+                let path = root.join(format!("{name}.stl"));
+                scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+                path
+            })
+            .collect();
         let joints = root.join("joints.json");
         fs::write(&joints, format!(r#"{{"contacts":[{{"pair":["peg","hole"],"fit":{{"peg":"peg","hole":"hole",{fit},"axis":[0,0,1],"at":[0,0,5]}}}}]}}"#)).unwrap();
         let options = FitOptions {
@@ -1523,6 +1629,34 @@ mod tests {
         let outcome = run_stls(&root, &stls, Some(&joints), options, None);
         let _ = fs::remove_dir_all(&root);
         outcome
+    }
+
+    #[test]
+    fn check_fits_measures_hollow_pegs_at_the_outer_wall() {
+        let fit = r#""clearance_mm":0.2"#;
+        let ring = fit_case_with_bore(96, 22.2, 24.0, Some(22.0), fit, 0.05, &[]);
+        let tube = fit_case_with_bore(96, 22.2, 22.0, Some(20.0), fit, 0.05, &[]);
+        let solid = fit_case_with_bore(96, 22.2, 24.0, None, fit, 0.05, &[]);
+        assert_eq!(ring.verdict, Verdict::Fail, "ring OD 24 / ID 22: {ring:?}");
+        assert_eq!(tube.verdict, Verdict::Pass, "tube OD 22 / ID 20: {tube:?}");
+        assert_eq!(solid.verdict, Verdict::Fail, "solid OD 24: {solid:?}");
+    }
+
+    #[test]
+    fn bearing_peg_is_measured_on_its_outermost_ring() {
+        // Three nested rings: six walls on every ray; only the last one is the peg's diameter.
+        let mut mesh = prism(11.0, Some(9.0), 96);
+        for (outer, inner) in [(8.0, 7.0), (6.0, 5.0)] {
+            let ring = prism(outer, Some(inner), 96);
+            let base = u32::try_from(mesh.vertices.len()).unwrap();
+            mesh.vertices.extend(ring.vertices);
+            mesh.faces
+                .extend(ring.faces.iter().map(|face| face.map(|index| index + base)));
+        }
+        let fit = r#""clearance_mm":0.2"#;
+        let bore = || prism(20.0, Some(11.1), 96);
+        let good = fit_case_meshes(bore(), mesh, fit, 0.05, &[]);
+        assert_eq!(good.verdict, Verdict::Pass, "{good:?}");
     }
 
     fn record(outcome: &Outcome) -> Value {

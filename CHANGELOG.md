@@ -19,6 +19,13 @@
 
 ### Fixed
 
+- **Press fits in the assembly sequence:** a declared `press_fit` opens a path only while the overlap stays at the
+  static interference. A rivet with two heads is now trapped (exit 3), and a headed pin is
+  no longer said to leave head first through its hole.
+- **`check-fits` on hollow pegs:** a bushing, bearing or sleeve is measured on its outermost wall, not on its bore. A
+  ring too big for its hole now fails (exit 3) and a tube that fits now passes.
+- **Broken input of `check-fits` and `check-assembly-sequence`:** a `--joints` or `--positioned` path that does not
+  exist, and a `fit` without `pair`, are usage errors (exit 4) instead of a pass over nothing.
 - **Covered host holes:** `check-fasteners` missed a host hole covered by a mounted part when the contact face was large
   (a 1.2 mm hole under a 600 mm bracket) or was a small foot of a large part, and exited 0. It now follows the host's
   own hole edges, so the result no longer depends on the size of the face or of the part. A project that passed with
