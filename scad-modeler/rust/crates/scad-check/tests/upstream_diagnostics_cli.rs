@@ -462,6 +462,79 @@ fn printability_closed_round_meshes_retry_centroid_edge_ray_misses() {
 }
 
 #[test]
+fn printability_exact_in_place_gap_cli_fails_close_pair_and_passes_clear_pair() {
+    fn box_mesh(x0: f64, x1: f64) -> scad_mesh::Mesh {
+        let vertices = vec![
+            [x0, 0.0, 0.0],
+            [x1, 0.0, 0.0],
+            [x1, 10.0, 0.0],
+            [x0, 10.0, 0.0],
+            [x0, 0.0, 10.0],
+            [x1, 0.0, 10.0],
+            [x1, 10.0, 10.0],
+            [x0, 10.0, 10.0],
+        ];
+        let faces = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        scad_mesh::Mesh { vertices, faces }
+    }
+    let scratch = Scratch::new("printability-exact-gap");
+    for (name, x0, expected, code) in [("near", 10.05, "0.05 mm", 3), ("clear", 12.0, "", 0)] {
+        let mut mesh = box_mesh(0.0, 10.0);
+        let other = box_mesh(x0, x0 + 10.0);
+        let offset = u32::try_from(mesh.vertices.len()).unwrap();
+        mesh.vertices.extend(other.vertices);
+        mesh.faces.extend(
+            other
+                .faces
+                .into_iter()
+                .map(|face| face.map(|id| id + offset)),
+        );
+        let stl = scratch.0.join(format!("{name}.stl"));
+        fs::File::create(&stl)
+            .and_then(|mut file| scad_mesh::write_stl(&mut file, &mesh))
+            .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args([
+                "check-printability",
+                "--stl",
+                stl.to_str().unwrap(),
+                "--min-wall",
+                "0",
+                "--inplace-gap",
+                "0.5",
+                "--overhang-deg",
+                "90",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(expected),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+}
+
+#[test]
 fn relations_coplanar_failure_names_the_part_to_move_and_measured_offset() {
     if !openscad_available() {
         return;
