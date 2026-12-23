@@ -711,6 +711,12 @@ pub fn run(
     clearance: f64,
     time_budget: f64,
 ) -> Outcome {
+    if let Some(path) = positioned.filter(|path| !path.as_os_str().is_empty() && !path.is_dir()) {
+        return usage(format!(
+            "positioned path does not exist or is not a directory: {}",
+            path.display()
+        ));
+    }
     run_with_assets(
         project,
         positioned,
@@ -1161,6 +1167,16 @@ mod formula_registry_tests {
         let positioned = root.join("positioned");
         fs::create_dir_all(&positioned).unwrap();
         (root, positioned)
+    }
+
+    #[test]
+    fn explicitly_missing_positioned_directory_is_usage_error() {
+        let (root, positioned) = temp_project();
+        fs::remove_dir_all(&positioned).unwrap();
+        let missing = root.join("positoned");
+        let outcome = super::run(&root, Some(&missing), None, 0.0, 30.0);
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 4, "{outcome:?}");
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn matrix_state(
