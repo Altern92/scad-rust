@@ -7,10 +7,7 @@ mod weld;
 
 use scad_core::{ExitMap, Outcome, Verdict};
 use serde_json::Value;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 pub const EXIT_MAP: ExitMap = ExitMap {
     pass: 0,
@@ -82,7 +79,11 @@ pub(crate) fn run_with_artifacts(
     build: &Path,
     rendered: Option<&[PathBuf]>,
 ) -> Outcome {
-    let data = match fs::read(dfm) {
+    let read = scad_mesh::open_regular(dfm).and_then(|mut file| {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut bytes).map(|_| bytes)
+    });
+    let data = match read {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return nothing("no dfm.json (no metal process declared)");
@@ -162,4 +163,48 @@ pub(crate) fn run_with_artifacts(
     }
     lines.push(summary);
     Outcome::new(verdict, lines)
+}
+
+#[cfg(all(test, unix))]
+mod fifo_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "scad-dfm-{tag}-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        dir
+    }
+
+    // F-06: a `dfm.json` that is a FIFO must be a usage error, not a blocked read.
+    #[test]
+    fn a_fifo_dfm_json_is_a_usage_error_and_does_not_block() {
+        let dir = scratch("fifo");
+        let fifo = dir.join("dfm.json");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.is_ok_and(|s| s.success()));
+        let (tx, rx) = mpsc::channel();
+        let build = dir.clone();
+        std::thread::spawn(move || {
+            let outcome = run_with_artifacts(&fifo, &build, None);
+            let _ = tx.send(matches!(outcome.verdict, Verdict::Usage(_)));
+        });
+        let got = rx.recv_timeout(Duration::from_secs(8));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got, Ok(true), "a FIFO dfm.json must give a usage verdict");
+    }
+
+    // Negative control: a missing dfm.json keeps its "nothing declared" result.
+    #[test]
+    fn a_missing_dfm_json_is_still_not_a_usage_error() {
+        let dir = scratch("missing");
+        let outcome = run_with_artifacts(&dir.join("dfm.json"), &dir, None);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!matches!(outcome.verdict, Verdict::Usage(_)));
+    }
 }

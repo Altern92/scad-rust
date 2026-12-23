@@ -24,11 +24,38 @@ max_requests=${AGENT_LOOP_MAX_REQUESTS:-8}
 case "$max_requests" in ''|*[!0-9]*) usage ;; esac
 [ "$max_requests" -ge "$max_rounds" ] && [ "$max_requests" -le 16 ] || { echo "request cap must be >= rounds and <= 16" >&2; exit 4; }
 
+refuse() { echo "agent-loop: $1" >&2; exit 4; }
+# A symlink in the task would be copied into the project copy and followed by the writes below.
+if [ -n "$(find "$task_dir" -type l -print 2>/dev/null | head -n 1)" ]; then
+    refuse "the task directory contains a symlink"
+fi
+
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agent-loop.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 project_dir="$tmp/project"
 mkdir "$project_dir"
 cp -R "$task_dir"/. "$project_dir"/
+project_real=$(CDPATH= cd -- "$project_dir" && pwd -P)
+
+# The file the model's answer overwrites must be a regular .scad path inside the project copy.
+check_target() {
+    case "$1" in *.scad) ;; *) refuse "target does not end in .scad: $1" ;; esac
+    [ ! -L "$1" ] || refuse "target is a symlink: $1"
+    parent_real=$(CDPATH= cd -- "$(dirname -- "$1")" 2>/dev/null && pwd -P) || refuse "target directory does not exist: $1"
+    case "$parent_real" in
+        "$project_real"|"$project_real"/*) ;;
+        *) refuse "target resolves outside the project: $1" ;;
+    esac
+}
+target_rel=$(jq -r '.target // empty' "$project_dir/agent-loop.json" 2>/dev/null || true)
+if [ -n "$target_rel" ]; then
+    case "$target_rel" in /*) refuse "target is absolute: $target_rel" ;; esac
+    case "/$target_rel/" in */../*) refuse "target has a .. part: $target_rel" ;; esac
+    target="$project_dir/$target_rel"
+else
+    target=$(find "$project_dir" -type f -name '*.scad' | sort | head -n 1)
+fi
+if [ -n "$target" ]; then check_target "$target"; fi
 task_text=$(cat "$project_dir/task.md")
 system_text=$(cat "$here/prompt.md")
 project_context=$(find "$project_dir" -type f \( -name '*.json' -o -name '*.scad' \) ! -name run.json ! -path "$project_dir/build/*" -print | sort | while IFS= read -r f; do printf '\n--- %s ---\n' "${f#"$project_dir"/}"; cat "$f"; done)
@@ -71,8 +98,6 @@ while [ "$rounds" -lt "$max_rounds" ] && [ "$requests" -lt "$max_requests" ]; do
         break
     fi
     # This demo accepts one source file per task and keeps the checker contract files intact.
-    target_rel=$(jq -r '.target // empty' "$project_dir/agent-loop.json" 2>/dev/null || true)
-    if [ -n "$target_rel" ]; then target="$project_dir/$target_rel"; else target=$(find "$project_dir" -type f -name '*.scad' | sort | head -n 1); fi
     if [ -z "$target" ]; then
         final=INCONCLUSIVE
         round_json=$(printf '%s' "$round_json" | jq --arg verdict "$final" '. + [{verdict:$verdict,findings:"INCONCLUSIVE: project has no target SCAD file."}]')
