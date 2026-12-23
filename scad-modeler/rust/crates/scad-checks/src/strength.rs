@@ -1200,6 +1200,19 @@ pub(crate) fn run_positioned_with_model(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn shaft_over_default_shear_rule_is_inconclusive() {
+        use super::analytic;
+        // PETG Basic has 43 MPa in-plane strength; at safety 2 the 20.3 MPa
+        // von Mises stress is below 21.5 MPa, while tau=11.71 MPa exceeds
+        // the default shear screen of 10.8 MPa.
+        let material = serde_json::json!({"xy_mpa":43.0,"z_mpa":36.0});
+        let entry = serde_json::json!({"od_mm":10.0,"torque_Nmm":2300.0,"axis":[1,0,0]});
+        let report = analytic::shaft(&entry, &material).expect("valid shaft");
+        assert!(report.inconclusive);
+        assert!(report.failures.is_empty());
+    }
+
+    #[test]
     fn case_record_carries_governing_stress_and_limit_including_failures() {
         use super::*;
         let entry = serde_json::json!({"name":"known"});
