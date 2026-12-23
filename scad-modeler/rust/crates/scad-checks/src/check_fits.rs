@@ -1389,7 +1389,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!((diameter - 22.0).abs() < 0.1, "{diameter}");
-        assert!(diameter > 20.0); // inner-wall negative control
+        assert!(diameter > 21.9); // fails if the bore is measured as the peg diameter
     }
 
     #[test]

@@ -92,6 +92,77 @@ fn explicitly_missing_check_fits_paths_are_usage_errors() {
 }
 
 #[test]
+fn explicit_assembly_positioned_path_and_fit_without_pair_are_usage_errors() {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-explicit-usage-{}",
+        scad_core::unique_suffix()
+    ));
+    std::fs::create_dir_all(dir.join("build/positioned")).unwrap();
+    let mesh = scad_mesh::Mesh {
+        vertices: vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ],
+        faces: vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ],
+    };
+    scad_mesh::write_stl(
+        &mut std::fs::File::create(dir.join("build/positioned/peg.stl")).unwrap(),
+        &mesh,
+    )
+    .unwrap();
+    let missing = dir.join("build/positoned");
+    assert_eq!(
+        run(&[
+            "check-assembly-sequence",
+            "--project-dir",
+            dir.to_str().unwrap(),
+            "--positioned",
+            missing.to_str().unwrap()
+        ])
+        .status
+        .code(),
+        Some(4)
+    );
+    std::fs::write(
+        dir.join("joints.json"),
+        r#"{"contacts":[{"fit":{"peg":"peg","hole":"hole"}}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&[
+            "check-fits",
+            "--project-dir",
+            dir.to_str().unwrap(),
+            "--joints",
+            dir.join("joints.json").to_str().unwrap()
+        ])
+        .status
+        .code(),
+        Some(4)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn printability_wall_subsampling_reaches_inconclusive_exit() {
     let dir = std::env::temp_dir().join(format!(
         "scad-wall-subsample-{}",

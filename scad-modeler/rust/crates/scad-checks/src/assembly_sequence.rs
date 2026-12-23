@@ -710,9 +710,16 @@ pub(crate) fn run_with_assets(
     mut assets: Option<&mut crate::mesh_assets::MeshAssets>,
 ) -> Outcome {
     let default_positioned = project.join("build/positioned");
+    let explicit_positioned = positioned.is_some_and(|path| !path.as_os_str().is_empty());
     let positioned = positioned
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(&default_positioned);
+    if explicit_positioned && !positioned.is_dir() {
+        return usage(format!(
+            "positioned path does not exist or is not a directory: {}",
+            positioned.display()
+        ));
+    }
     let stls: BTreeMap<String, PathBuf> = fs::read_dir(positioned)
         .into_iter()
         .flatten()
@@ -1135,6 +1142,16 @@ mod formula_registry_tests {
         let positioned = root.join("positioned");
         fs::create_dir_all(&positioned).unwrap();
         (root, positioned)
+    }
+
+    #[test]
+    fn explicitly_missing_positioned_directory_is_usage_error() {
+        let (root, positioned) = temp_project();
+        fs::remove_dir_all(&positioned).unwrap();
+        let missing = root.join("positoned");
+        let outcome = run_with_assets(&root, Some(&missing), None, 0.0, 30.0, None);
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 4, "{outcome:?}");
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn matrix_state(
