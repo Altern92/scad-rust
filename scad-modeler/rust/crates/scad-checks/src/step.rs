@@ -35,13 +35,18 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[("step-inconclusive", 2), ("step-occt-failure", 5)],
+    extra: &[
+        ("step-inconclusive", 2),
+        ("step-gvp-inconclusive", 5),
+        ("step-occt-failure", 5),
+    ],
 };
 
 const STL_TOLERANCE_MM: f64 = 0.01;
 const IMPORT_TESSELLATION_TOLERANCE_MM: f64 = 0.001;
 const REFINED_TESSELLATION_TOLERANCE_MM: f64 = IMPORT_TESSELLATION_TOLERANCE_MM * 0.5;
 const MAX_REFINED_AREA_RELATIVE_CHANGE: f64 = 0.001;
+const MAX_STEP_STL_AREA_RELATIVE_CHANGE: f64 = 0.01;
 static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 type Metrics = scad_mesh::Metrics;
@@ -1906,9 +1911,12 @@ pub fn export_brep_step(_input: &Path, _output: &Path) -> io::Result<()> {
     ))
 }
 
-fn inspect_step(path: &Path) -> Result<(usize, usize, bool, Metrics, String), String> {
+fn inspect_step(
+    path: &Path,
+) -> Result<(usize, usize, bool, Metrics, scad_mesh::Topology, String), String> {
     let (solids, faces, proven, mesh, details) = imported_step_mesh(path)?;
     let metrics = mesh.metrics();
+    let topology = mesh.topology();
     #[cfg(feature = "occt")]
     let metrics = if details.starts_with("OpenCASCADE triangulated STEP solid;volume=") {
         let mut metrics = metrics;
@@ -1920,7 +1928,7 @@ fn inspect_step(path: &Path) -> Result<(usize, usize, bool, Metrics, String), St
     } else {
         metrics
     };
-    Ok((solids, faces, proven, metrics, details))
+    Ok((solids, faces, proven, metrics, topology, details))
 }
 
 /// Re-import a STEP file, compare its geometry with the corresponding STL,
@@ -1936,7 +1944,9 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("<step>");
-    let (solids, faces, proven, brep_metrics, proof_details) = match inspect_step(step) {
+    let (solids, faces, proven, brep_metrics, step_topology, proof_details) = match inspect_step(
+        step,
+    ) {
         Ok(metrics) => metrics,
         Err(error) => {
             if error.starts_with("INCONCLUSIVE:") {
@@ -1978,6 +1988,8 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
             .fold(0.0_f64, f64::max),
         _ => f64::INFINITY,
     };
+    let area_relative_error = (brep_metrics.area - stl_metrics.area).abs()
+        / brep_metrics.area.abs().max(stl_metrics.area.abs());
     if !brep_metrics.volume.is_finite()
         || !stl_metrics.volume.is_finite()
         || brep_metrics.volume <= 0.0
@@ -2006,6 +2018,13 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
             "FAIL {head} -- Hint: the STEP and STL bounds or volume centroid differ by more than {STL_TOLERANCE_MM:.2} mm"
         ));
     }
+    if !area_relative_error.is_finite() || area_relative_error > MAX_STEP_STL_AREA_RELATIVE_CHANGE {
+        return fail(format!(
+            "FAIL {head}, surface area relative error {:.3}% -- Hint: the STEP and STL surface areas differ by more than {:.1}%",
+            area_relative_error * 100.0,
+            MAX_STEP_STL_AREA_RELATIVE_CHANGE * 100.0
+        ));
+    }
     if stl_topology.body_count != solids || stl_topology.split_count != solids {
         return fail(format!(
             "FAIL {head} -- Hint: STEP has {solids} disjoint solid(s), but STL has {} body component(s) and {} face component(s)",
@@ -2020,9 +2039,27 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
             )],
         );
     }
+    let step_genus =
+        (2 * step_topology.split_count as i64 - step_topology.euler_number).div_euclid(2);
+    let stl_genus = (2 * stl_topology.split_count as i64 - stl_topology.euler_number).div_euclid(2);
+    if step_topology.is_volume && stl_is_volume && step_genus != stl_genus {
+        return fail(format!(
+            "FAIL {head} -- through-hole count differs: STEP {step_genus}, STL {stl_genus}"
+        ));
+    }
     match check_geometric_validation_properties(step) {
         Ok(lines) if lines.iter().any(|line| line.starts_with("FAIL gvp ")) => {
             return fail(lines.join("\n"));
+        }
+        Ok(lines)
+            if lines
+                .iter()
+                .any(|line| line.starts_with("NOT CHECKED gvp:")) =>
+        {
+            return Outcome::new(
+                Verdict::Inconclusive("step-gvp-inconclusive".to_owned()),
+                lines,
+            );
         }
         Ok(_) => {}
         Err(error) if error.starts_with("FAIL gvp ") => return fail(error),
@@ -2840,7 +2877,7 @@ mod tests {
     fn exports_a_native_step_box() -> io::Result<()> {
         let path = std::env::temp_dir().join(format!("scad-step-box-{}.step", std::process::id()));
         export_box_step(&path, [10.0, 10.0, 10.0])?;
-        let (solids, faces, proven, metrics, _proof_details) =
+        let (solids, faces, proven, metrics, _, _proof_details) =
             inspect_step(&path).map_err(|error| io::Error::other(error.to_string()))?;
         assert_eq!(solids, 1);
         assert_eq!(faces, 6);
@@ -2988,7 +3025,7 @@ mod tests {
         ];
         write_solids_step(&source, &solids)?;
 
-        let (solid_count, face_count, proven, metrics, _proof_details) =
+        let (solid_count, face_count, proven, metrics, _, _proof_details) =
             inspect_step(&source).map_err(|error| io::Error::other(error.to_string()))?;
         assert_eq!(solid_count, 2);
         assert_eq!(face_count, 12);
@@ -3004,7 +3041,7 @@ mod tests {
         let stl_mesh = scad_mesh::load(&stl)?;
         assert_eq!(stl_mesh.topology().body_count, 2);
         export_stl_step(&stl, &roundtrip, 0.01)?;
-        let (roundtrip_solids, _, roundtrip_proven, _, _proof_details) =
+        let (roundtrip_solids, _, roundtrip_proven, _, _, _proof_details) =
             inspect_step(&roundtrip).map_err(|error| io::Error::other(error.to_string()))?;
         assert_eq!(roundtrip_solids, 2);
         assert!(roundtrip_proven);
@@ -3027,7 +3064,7 @@ mod tests {
             &source,
             include_str!("../tests/fixtures/step/analytic-compound.step"),
         )?;
-        let (solids, faces, proven, metrics, proof_details) =
+        let (solids, faces, proven, metrics, _, proof_details) =
             inspect_step(&source).map_err(|error| io::Error::other(error.to_string()))?;
         assert_eq!(solids, 2);
         assert_eq!(faces, 9);
@@ -3049,7 +3086,7 @@ mod tests {
             "fixture placement anchor changed"
         );
         fs::write(&translated, translated_source)?;
-        let (translated_solids, _, translated_proven, translated_metrics, details) =
+        let (translated_solids, _, translated_proven, translated_metrics, _, details) =
             inspect_step(&translated).map_err(|error| io::Error::other(error.to_string()))?;
         assert_eq!(translated_solids, 2);
         assert!(translated_proven, "{details}");
@@ -3067,7 +3104,7 @@ mod tests {
             "fixture placement direction changed"
         );
         fs::write(&rotated, rotated_source)?;
-        let (rotated_solids, _, rotated_proven, rotated_metrics, details) =
+        let (rotated_solids, _, rotated_proven, rotated_metrics, _, details) =
             inspect_step(&rotated).map_err(|error| io::Error::other(error.to_string()))?;
         assert_eq!(rotated_solids, 2);
         assert!(rotated_proven, "{details}");
@@ -3075,7 +3112,7 @@ mod tests {
         assert!((rotated_bounds[0][0] + 8.0).abs() < 1.0e-6);
         assert_eq!(run(&rotated, &stl).verdict, Verdict::Fail);
         export_stl_step(&stl, &roundtrip, 0.01)?;
-        let (roundtrip_solids, _, roundtrip_proven, _, roundtrip_details) =
+        let (roundtrip_solids, _, roundtrip_proven, _, _, roundtrip_details) =
             inspect_step(&roundtrip).map_err(|error| io::Error::other(error.to_string()))?;
         assert_eq!(roundtrip_solids, 2);
         assert!(roundtrip_proven, "{roundtrip_details}");
@@ -3116,7 +3153,7 @@ mod tests {
             &path,
             include_str!("../tests/fixtures/step/analytic-cylinder.step"),
         )?;
-        let (solids, faces, proven, metrics, proof_details) =
+        let (solids, faces, proven, metrics, _, proof_details) =
             inspect_step(&path).map_err(|error| io::Error::other(error.to_string()))?;
         assert_eq!(solids, 1);
         assert_eq!(faces, 3);
@@ -3129,7 +3166,7 @@ mod tests {
         // cylinder incurs a small, expected quantization error.
         assert!((imported_mesh.metrics().volume - metrics.volume).abs() < 1.0e-3);
         export_stl_step(&stl, &roundtrip, 0.01)?;
-        let (_, _, roundtrip_proven, roundtrip_metrics, _) =
+        let (_, _, roundtrip_proven, roundtrip_metrics, _, _) =
             inspect_step(&roundtrip).map_err(|error| io::Error::other(error.to_string()))?;
         assert!(roundtrip_proven);
         assert!((roundtrip_metrics.volume - metrics.volume).abs() < 0.1);
