@@ -870,8 +870,10 @@ fn swallowed_contact_angles(swallowed: &[(f64, usize, f64, f64, f64)]) -> Vec<f6
 
 const CA_MAX_ITERATIONS: usize = 64;
 const CA_MIN_RANGE_FRACTION: f64 = 1e-6;
-const RESTING_PROBE_DISTANCE_MM: f64 = 0.025;
-const RESTING_PROBE_BUDGET: usize = 20_000;
+/// Every probe of a touching pair is a full boolean, so the step sets the run time: a clash that lasts less than
+/// 0.1 mm of travel can still be missed.
+const RESTING_PROBE_DISTANCE_MM: f64 = 0.1;
+const RESTING_PROBE_BUDGET: usize = 5_000;
 
 /// Returns all supported drivers for every moving member of the pair.
 fn pair_drivers<'a>(
