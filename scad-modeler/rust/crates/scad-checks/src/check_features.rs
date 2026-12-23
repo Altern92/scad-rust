@@ -486,10 +486,34 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
                     }
                     let inset = 1.0e-4_f64.min(depth / 4.0);
                     let count = (((depth.min(50.0) / 0.5).ceil() as usize) + 1).clamp(3, 101);
-                    for step in 0..count {
-                        let offset = -depth / 2.0
-                            + inset
-                            + (depth - 2.0 * inset) * step as f64 / (count - 1) as f64;
+                    let mut offsets = (0..count)
+                        .map(|step| {
+                            -depth / 2.0
+                                + inset
+                                + (depth - 2.0 * inset) * step as f64 / (count - 1) as f64
+                        })
+                        .collect::<Vec<_>>();
+                    let mut levels = mesh
+                        .vertices
+                        .iter()
+                        .map(|point| point[hole.axis] - hole.xyz[hole.axis])
+                        .filter(|offset| *offset > -depth / 2.0 && *offset < depth / 2.0)
+                        .collect::<Vec<_>>();
+                    levels.sort_by(f64::total_cmp);
+                    levels.dedup_by(|a, b| (*a - *b).abs() <= 1.0e-8);
+                    for level in levels.iter().copied() {
+                        for offset in [level - 1.0e-4, level + 1.0e-4] {
+                            if offset > -depth / 2.0 + inset && offset < depth / 2.0 - inset {
+                                offsets.push(offset);
+                            }
+                        }
+                    }
+                    offsets.sort_by(f64::total_cmp);
+                    offsets.dedup_by(|a, b| (*a - *b).abs() <= 1.0e-8);
+                    let section_cap = 2048;
+                    let omitted_sections = offsets.len() > section_cap;
+                    offsets.truncate(section_cap);
+                    for offset in offsets {
                         let mut sample = Hole {
                             xyz: hole.xyz,
                             axis: hole.axis,
@@ -514,6 +538,12 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
                         }
                     }
                     if failures.len() > failure_count {
+                        break 'hole;
+                    }
+                    if omitted_sections {
+                        inconclusive.push(format!(
+                            "INCONCLUSIVE: {label}: section limit ({section_cap}) omitted mesh vertex levels within declared depth"
+                        ));
                         break 'hole;
                     }
                 }
