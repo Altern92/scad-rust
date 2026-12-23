@@ -312,6 +312,9 @@ enum SearchError {
     Time,
 }
 
+/// Blocking-matrix state of a path that is open only because a press fit is declared along it.
+const PRESSED: &str = "pressed";
+
 impl Search<'_> {
     // Numeric values are bounded by the validated geometry and sampling limits in this routine.
     fn can_leave(
@@ -407,19 +410,13 @@ impl Search<'_> {
                 };
                 let mut blockers = Vec::new();
                 let mut direction_unknown = false;
-                // Same rule as removal: a declared press fit along this path is not a blocker.
-                let pressed = self
-                    .exceptions
-                    .declared(part, self.directions[matrix_direction]);
                 for obstacle in prior {
-                    if pressed.contains(obstacle.to_lowercase().as_str()) {
-                        continue;
-                    }
                     match self
                         .matrix
                         .get(&(part.clone(), obstacle.clone(), matrix_direction))
                     {
-                        Some(&"free") => {}
+                        // Same rule as removal: a declared press fit whose overlap never grows is no blocker.
+                        Some(&("free" | PRESSED)) => {}
                         Some(&"blocked") => blockers.push(obstacle.clone()),
                         _ => direction_unknown = true,
                     }
@@ -571,9 +568,20 @@ impl Search<'_> {
                     continue;
                 }
                 match self.can_leave(name, &remaining, |direction, other| {
-                    self.exceptions
+                    let declared = self
+                        .exceptions
                         .declared(name, direction)
-                        .contains(other.to_lowercase().as_str())
+                        .contains(other.to_lowercase().as_str());
+                    let direction_index = self
+                        .directions
+                        .iter()
+                        .position(|candidate| dot(*candidate, direction) > 0.999_999);
+                    declared
+                        && direction_index.is_some_and(|index| {
+                            self.matrix
+                                .get(&(name.to_owned(), other.to_owned(), index))
+                                .is_some_and(|state| matches!(*state, "free" | PRESSED))
+                        })
                 }) {
                     Ok(Some(direction)) => {
                         let declared = self.exceptions.declared(name, direction);
@@ -587,9 +595,21 @@ impl Search<'_> {
                     Ok(None) => {}
                     Err(error) => return outcome(error),
                 }
-                match self.can_leave(name, &remaining, |_, other| contacts.contains(other)) {
+                match self.can_leave(name, &remaining, |_, other| {
+                    let press_fit_pair_declared = self
+                        .exceptions
+                        .press_fit
+                        .get(&name.to_lowercase())
+                        .is_some_and(|pairs| pairs.contains_key(&other.to_lowercase()));
+                    contacts.contains(other) && !press_fit_pair_declared
+                }) {
                     Ok(Some(direction)) => {
-                        for other in contacts.intersection(&remaining) {
+                        for other in contacts.intersection(&remaining).filter(|other| {
+                            self.exceptions
+                                .press_fit
+                                .get(&name.to_lowercase())
+                                .is_none_or(|pairs| !pairs.contains_key(&other.to_lowercase()))
+                        }) {
                             unverified.push(format!("NOT VERIFIED: removal of {name} needs overlap {name} <-> {other} to separate (press fit / snap); declare it under \"press_fit\" in assembly.json or fix the overlap"));
                         }
                         found = Some((name, direction));
@@ -691,6 +711,12 @@ pub fn run(
     clearance: f64,
     time_budget: f64,
 ) -> Outcome {
+    if let Some(path) = positioned.filter(|path| !path.as_os_str().is_empty() && !path.is_dir()) {
+        return usage(format!(
+            "positioned path does not exist or is not a directory: {}",
+            path.display()
+        ));
+    }
     run_with_assets(
         project,
         positioned,
@@ -845,6 +871,9 @@ pub(crate) fn run_with_assets(
             }
             for (direction_index, &direction) in search_directions.iter().enumerate() {
                 let swept = travel(moving.bounds, stationary.bounds, direction);
+                let declared_press_fit = exceptions
+                    .declared(a, direction)
+                    .contains(b.to_lowercase().as_str());
                 let state = if swept <= 0.0 {
                     "free"
                 } else {
@@ -935,6 +964,9 @@ pub(crate) fn run_with_assets(
                         "blocked"
                     } else if proven_free {
                         "free"
+                    } else if declared_press_fit {
+                        // The overlap never grew past the static interference: open by declaration only.
+                        PRESSED
                     } else {
                         "unknown"
                     }
@@ -1137,6 +1169,16 @@ mod formula_registry_tests {
         (root, positioned)
     }
 
+    #[test]
+    fn explicitly_missing_positioned_directory_is_usage_error() {
+        let (root, positioned) = temp_project();
+        fs::remove_dir_all(&positioned).unwrap();
+        let missing = root.join("positoned");
+        let outcome = super::run(&root, Some(&missing), None, 0.0, 30.0);
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 4, "{outcome:?}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn matrix_state(
         outcome: &scad_core::Outcome,
         moving: &str,
@@ -1330,9 +1372,8 @@ mod formula_registry_tests {
 
     #[test]
     fn declared_press_fit_opens_the_insertion_path_only_along_its_axis() {
-        let dirs = directions();
-        let all: Vec<_> = (0..dirs.len()).collect();
-        let mut search = insertion_search(None, &all);
+        // The declared path is measured open; without the declaration it would stay unknown.
+        let mut search = insertion_search(None, &[0, 1, 2, 3, 5]);
         let mut exceptions = Box::new(Exceptions::default());
         // Removal of part along +Z through the press fit means insertion along -Z.
         exceptions
@@ -1350,6 +1391,22 @@ mod formula_registry_tests {
                 .any(|line| line.contains("part can be inserted along [0.0, 0.0, -1.0]")),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn declared_press_fit_does_not_hide_a_blocked_head_first_path() {
+        let all: Vec<_> = (0..directions().len()).collect();
+        let mut search = insertion_search(None, &all);
+        let mut exceptions = Box::new(Exceptions::default());
+        exceptions
+            .press_fit
+            .entry("part".into())
+            .or_default()
+            .insert("cage".into(), [0., 0., 1.]);
+        search.exceptions = Box::leak(exceptions);
+        let mut lines = Vec::new();
+        let (verdict, _) = search.check_insertion(&["cage".into(), "part".into()], &mut lines);
+        assert_eq!(verdict, Verdict::Fail, "{lines:?}");
     }
 
     #[test]
