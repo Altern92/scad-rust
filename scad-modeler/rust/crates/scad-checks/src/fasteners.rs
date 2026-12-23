@@ -1563,6 +1563,7 @@ pub(crate) fn run_with_assets(
     if paths.is_empty() || fs.is_empty() {
         return unverified_geometry("no positioned STLs or no fasteners -- nothing checked");
     }
+    let measured_paths = paths.clone();
     if !purchased.is_empty() {
         let names = purchased.keys().cloned().collect::<Vec<_>>();
         let defs = Value::Object(purchased.clone());
@@ -1618,9 +1619,10 @@ pub(crate) fn run_with_assets(
     let mut pending_tool_records = Vec::new();
     let spec = project.join(fasteners_path);
     let mut record = |id: String, passed: bool| {
-        if let Err(message) =
-            scad_core::record::push(&sampled_record(id, passed, stls, &spec), &mut records)
-        {
+        if let Err(message) = scad_core::record::push(
+            &sampled_record(id, passed, &measured_paths, &spec),
+            &mut records,
+        ) {
             untraceable.push(message);
         }
     };
@@ -1665,7 +1667,7 @@ pub(crate) fn run_with_assets(
                 ));
                 pending_tool_records.push(tool_record(
                     format!("fasteners tool access {name}"),
-                    stls,
+                    &measured_paths,
                     &spec,
                     access.overlap_mm3,
                     access.uncertainty_mm3,
@@ -1680,7 +1682,7 @@ pub(crate) fn run_with_assets(
                 lines.push(format!("INCONCLUSIVE tool access {name}: {message}"));
                 pending_tool_records.push(inconclusive_tool_record(
                     format!("fasteners tool access {name}"),
-                    stls,
+                    &measured_paths,
                     &spec,
                 ));
             }

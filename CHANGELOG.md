@@ -40,6 +40,26 @@
 - **motion-sweep:** two parts of a driver group are skipped only when all their drivers are the same; parts driven by
   more than one motion are also checked on a grid of combined positions; a driver `type` other than `revolute` or
   `prismatic`, `"motion": null` and a top-level `"motions"` are usage errors (exit 4) instead of a silent PASS.
+- **Validation cache:** cached verdicts and render records in `build/.cache` are signed with the receipt key, so an
+  edited entry or a swapped mesh is measured again instead of ending in a signed PASS. Entries written by older
+  versions are measured once more. Warm runs take the same time.
+- **Imported files behind a computed name:** when an `import()` or `surface()` name is not a plain string, the receipt
+  covers every importable file in the project, so a changed mesh blocks release-gate (exit 2). Such projects must be
+  validated again after a new STL, PNG or similar file is added. With plain names nothing changes.
+- **Fastener records:** `check-fasteners` hashes the meshes it measured, not same-named files in the working directory.
+- **Stop hook:** a receipt signed by hand behind `env` or variable assignments is seen, and the approval message shows
+  the lock and the minimum quote length in the right places.
+- **FMEA cover:** `env`, `receipt`, `declarations` and `limits` no longer count as a check that covers a failure mode; an
+  entry covered only by them is UNVERIFIED.
+- **Approval freshness:** the model hash follows symlinks inside the project, and the manifest searches the same library
+  folders as `validate`.
+- **release-gate:** a FAIL record that no requirement of the specification selects blocks the release (exit 3) and is
+  named; a stale `approved.json`, a changed material table or a `SCAD_CHECK_TODAY` earlier than the receipt gives exit 2.
+  `approval approve` names such records too, and `approval status` exits 2 when the evidence is stale.
+- **Weld and fatigue strength:** electrode names such as E7018 read as class 70 (unknown classes are exit 4); a weld line
+  loaded along its length carries the bending; a moment about a line's own axis is FAIL; fatigue keeps
+  the mean torsion when the normal mean stress is compressive; a notch factor below 1, a notch sensitivity outside 0-1
+  or a minimum bolt load above the maximum is exit 4.
 - **Formula citations:** every formula registry entry now names an edition, version or date and a clause, and the
   check runs in CI. 16 entries were rechecked against their primary sources; GEAR-013 now cites the KHK equation for
   bevel virtual teeth, and NUM-007 says its three-zone decision rule combines two JCGM 106 clauses.

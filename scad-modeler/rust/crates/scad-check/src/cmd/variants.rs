@@ -544,7 +544,14 @@ fn model_hash(project: &std::path::Path) -> Result<String, String> {
         dir: &std::path::Path,
         root: &std::path::Path,
         files: &mut Vec<std::path::PathBuf>,
+        visited: &mut std::collections::BTreeSet<std::path::PathBuf>,
     ) -> std::io::Result<()> {
+        let Ok(real_dir) = dir.canonicalize() else {
+            return Ok(());
+        };
+        if !real_dir.starts_with(root) || !visited.insert(real_dir.clone()) {
+            return Ok(());
+        }
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let path = entry.path();
@@ -554,9 +561,15 @@ fn model_hash(project: &std::path::Path) -> Result<String, String> {
             {
                 continue;
             }
-            let kind = entry.file_type()?;
+            let Ok(real_path) = path.canonicalize() else {
+                continue;
+            };
+            if !real_path.starts_with(root) {
+                continue;
+            }
+            let kind = fs::metadata(&path)?.file_type();
             if kind.is_dir() {
-                visit(&path, root, files)?;
+                visit(&path, root, files, visited)?;
             } else if kind.is_file()
                 && !path.file_name().is_some_and(|n| {
                     n == "requirements.lock"
@@ -565,16 +578,29 @@ fn model_hash(project: &std::path::Path) -> Result<String, String> {
                         || n == ".scad-check.lock"
                 })
             {
-                files.push(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
+                files.push(
+                    real_path
+                        .strip_prefix(root)
+                        .unwrap_or(&real_path)
+                        .to_path_buf(),
+                );
             }
         }
+        visited.remove(&real_dir);
         Ok(())
     }
-    visit(project, project, &mut files).map_err(|e| e.to_string())?;
+    let root = project.canonicalize().map_err(|e| e.to_string())?;
+    visit(
+        project,
+        &root,
+        &mut files,
+        &mut std::collections::BTreeSet::new(),
+    )
+    .map_err(|e| e.to_string())?;
     files.sort();
     let mut hash = Sha256::new();
     for relative in files {
-        let bytes = fs::read(project.join(&relative)).map_err(|e| e.to_string())?;
+        let bytes = fs::read(root.join(&relative)).map_err(|e| e.to_string())?;
         hash.update(relative.to_string_lossy().as_bytes());
         hash.update([0]);
         hash.update(bytes);
@@ -815,12 +841,10 @@ fn freshness_manifest(
     }
     // Include OpenSCAD library files resolved from OPENSCADPATH. Walk the same include/use
     // syntax used by the render cache and retain exact file contents in the approval.
-    let roots = std::env::var_os("OPENSCADPATH")
-        .as_deref()
-        .map(std::env::split_paths)
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
+    let roots = scad_checks::env_gate::library_roots(
+        std::env::var_os("OPENSCADPATH").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    );
     let used_by = records
         .iter()
         .filter_map(|record| record["id"].as_str().map(str::to_owned))

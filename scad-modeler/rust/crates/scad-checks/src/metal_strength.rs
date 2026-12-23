@@ -95,7 +95,7 @@ fn opt(c: &Value, k: &str, default: f64) -> Result<f64, String> {
 struct Checked {
     head: String,
     out: Vec<String>,
-    measured: Measured,
+    measured: Option<Measured>,
     rule: Option<String>,
 }
 
@@ -172,10 +172,17 @@ fn marin_endurance(
 #[allow(clippy::float_cmp)]
 fn kf(c: &Value, tk: &str, qk: &str) -> Result<f64, String> {
     let kt = num(c, tk, true)?;
+    if kt < 1.0 {
+        return Err(format!("case {}: {tk} must be >= 1", nm(c)));
+    }
     Ok(if kt == 1.0 {
         1.0
     } else {
-        1.0 + num(c, qk, true)? * (kt - 1.0)
+        let q = num(c, qk, false)?;
+        if !(0.0..=1.0).contains(&q) {
+            return Err(format!("case {}: {qk} must be between 0 and 1", nm(c)));
+        }
+        1.0 + q * (kt - 1.0)
     })
 }
 #[allow(clippy::float_cmp)]
@@ -210,15 +217,14 @@ fn fatigue(c: &Value) -> Result<Checked, String> {
     let siga = num(c, "sigma_a_mpa", false)?;
     let sigm = num(c, "sigma_m_mpa", false)?;
     let sa = (k * siga).hypot(3f64.sqrt() * ks * ta);
-    let sm = (k * sigm)
-        .hypot(3f64.sqrt() * ks * tm)
-        .copysign(if sigm == 0. { 1. } else { sigm });
+    let sm = (k * sigm.max(0.)).hypot(3f64.sqrt() * ks * tm);
+    let sm_yield = (k * sigm).hypot(3f64.sqrt() * ks * tm);
     if sa <= 0. {
         return Err(format!(
             "case {n}: no alternating stress (sigma_a_mpa / tau_a_mpa): not a fatigue case"
         ));
     }
-    let s = sm.max(0.);
+    let s = sm;
     let good = 1. / (sa / se + s / sut);
     let ger = if s != 0. {
         0.5 * (sut / s).powi(2)
@@ -228,7 +234,7 @@ fn fatigue(c: &Value) -> Result<Checked, String> {
         se / sa
     };
     let asme = 1. / (sa / se).hypot(s / sy);
-    let ny = sy / (sa + sm.abs());
+    let ny = sy / (sa + sm_yield);
     let crit = sv(c, "criterion", "None");
     let chosen = match crit {
         "goodman" => good,
@@ -259,7 +265,7 @@ fn fatigue(c: &Value) -> Result<Checked, String> {
         head,
         out,
         // Fails exactly when the chosen criterion or first-cycle yield is below the safety.
-        measured: ratio(chosen.min(ny), safety),
+        measured: Some(ratio(chosen.min(ny), safety)),
         rule: (!given).then(|| "Se' = 0.5 Sut (Sut <= 1400 MPa), else 700 MPa".to_owned()),
     })
 }
@@ -445,13 +451,13 @@ fn fatigue_life(c: &Value) -> Result<Checked, String> {
     Ok(Checked {
         head,
         out: failures,
-        measured: Measured {
+        measured: Some(Measured {
             value: damage,
             unit: "1".into(),
             uncertainty: None,
             limit: 1. / life_factor,
             sense: Sense::AtMost,
-        },
+        }),
         rule: haibach.then(|| "Miner-Haibach (k2 = 2k-1) below Se".to_owned()),
     })
 }
@@ -487,6 +493,13 @@ fn bolted(c: &Value) -> Result<Checked, String> {
     let em = num(c, "member_E_mpa", true)?;
     let load = num(c, "load_N", true)?;
     let pmin = opt(c, "load_min_N", 0.)?;
+    if pmin > load {
+        return Err(format!(
+            "case {n}: load_min_N {} > load_N {}",
+            g(pmin),
+            g(load)
+        ));
+    }
     if lt < 0. {
         return Err(format!("case {n}: threaded_in_grip_mm must be >= 0"));
     }
@@ -555,7 +568,7 @@ fn bolted(c: &Value) -> Result<Checked, String> {
         head,
         out,
         // Fails exactly when n0, nL or nf < safety, or np < 1: the smallest of those ratios < 1.
-        measured: ratio((n0 / sf).min(nl / sf).min(nf / sf).min(np), 1.0),
+        measured: Some(ratio((n0 / sf).min(nl / sf).min(nf / sf).min(np), 1.0)),
         rule: cls.map(|cl| format!("property class {cl} table (Sp, Sut)")),
     })
 }
@@ -574,11 +587,21 @@ fn weld(c: &Value) -> Result<Checked, String> {
     } else {
         let e = sv(c, "electrode", "");
         if e.len() > 1 && e.starts_with('E') && e[1..].chars().all(|x| x.is_ascii_digit()) {
-            rule = Some(format!("allowable 0.30 x {e} electrode strength"));
-            0.30 * e[1..]
-                .parse::<f64>()
-                .map_err(|x| format!("case {n}: bad electrode ({x})"))?
-                * KSI
+            let digits = &e[1..];
+            let class_text = if digits.len() == 4 || digits.len() == 5 {
+                &digits[..digits.len() - 2]
+            } else {
+                digits
+            };
+            let class = class_text.parse::<u32>().ok();
+            if !matches!(class, Some(60 | 70 | 80 | 90 | 100 | 110 | 120)) {
+                return Err(format!(
+                    "case {n}: unsupported electrode strength class '{e}'"
+                ));
+            }
+            let class = class.unwrap_or_default();
+            rule = Some(format!("allowable 0.30 x E{class} electrode strength"));
+            0.30 * f64::from(class) * KSI
         } else {
             return Err(format!(
                 "case {n}: give allow_mpa or electrode (e.g. \"E70\")"
@@ -645,7 +668,43 @@ fn weld(c: &Value) -> Result<Checked, String> {
     let [ax, ay] =
         finite_array::<2>(&c["at"], "at").map_err(|e| format!("case {n}: bad at: {e}"))?;
     let tq = (ax - xc) * fy - (ay - yc) * fx;
-    let det = sxx * syy - sxy * sxy;
+    let trace = sxx + syy;
+    let gap = (sxx - syy).hypot(2. * sxy);
+    let eig1 = (trace + gap) / 2.;
+    let eig2 = (trace - gap) / 2.;
+    let (u1x, u1y) = if gap > 0. {
+        let (x, y) = (sxy, eig1 - sxx);
+        let norm = x.hypot(y);
+        if norm > 0. {
+            (x / norm, y / norm)
+        } else {
+            (1., 0.)
+        }
+    } else {
+        (1., 0.)
+    };
+    let (u2x, u2y) = (-u1y, u1x);
+    // Coordinates typed to 3-4 decimals miss an angled line by up to 1e-3 mm. The moment ignored then adds
+    // 6e/t of the direct stress across the throat: 0.2 % at t = 3 mm.
+    let lever_tol = 1e-3;
+    let off1 = (ax - xc) * u1x + (ay - yc) * u1y;
+    let off2 = (ax - xc) * u2x + (ay - yc) * u2y;
+    let no_inertia = 1e-12 * lsum.powi(3); // an axis below this has only rounding noise to divide by
+    if fz != 0.
+        && ((eig1 <= no_inertia && off1.abs() > lever_tol)
+            || (eig2 <= no_inertia && off2.abs() > lever_tol))
+    {
+        return Ok(Checked {
+            head: format!(
+                "weld {n} ({joint}): moment about a weld line's own axis cannot be resisted by this line model"
+            ),
+            out: vec![
+                "moment about a weld line's own axis cannot be resisted by this line model".into(),
+            ],
+            measured: None,
+            rule,
+        });
+    }
     let mut worst: f64 = 0.;
     for (p1, p2) in &segs {
         for (x, y) in [*p1, *p2] {
@@ -653,14 +712,16 @@ fn weld(c: &Value) -> Result<Checked, String> {
             let ry = y - yc;
             let vx = fx / area - tq * ry / j;
             let vy = fy / area + tq * rx / j;
-            let a1 = ax - xc;
-            let a2 = ay - yc;
-            let vz = fz / area
-                + if det > 1e-12 && fz != 0. {
-                    fz * (a1 * (syy * rx - sxy * ry) + a2 * (sxx * ry - sxy * rx)) / (t * det)
-                } else {
-                    0.
-                };
+            let r1 = rx * u1x + ry * u1y;
+            let r2 = rx * u2x + ry * u2y;
+            let mut bend = 0.;
+            if eig1 > no_inertia {
+                bend += fz / t * off1 * r1 / eig1;
+            }
+            if eig2 > no_inertia {
+                bend += fz / t * off2 * r2 / eig2;
+            }
+            let vz = fz / area + bend;
             worst = worst.max((vx * vx + vy * vy + vz * vz).sqrt())
         }
     }
@@ -677,13 +738,13 @@ fn weld(c: &Value) -> Result<Checked, String> {
     Ok(Checked {
         head,
         out,
-        measured: Measured {
+        measured: Some(Measured {
             value: worst,
             unit: "MPa".into(),
             uncertainty: None,
             limit: allow,
             sense: Sense::AtMost,
-        },
+        }),
         rule,
     })
 }
@@ -769,7 +830,7 @@ fn case_record(typ: &str, case: &Value, checked: &Checked, loads: &Source) -> Re
             .assumptions
             .push("Se given; Marin corrections skipped".into());
     }
-    record.measured = Some(checked.measured.clone());
+    record.measured = checked.measured.clone();
     record.derived_from.solver = Some("analytic".into());
     record.derived_from.requirement_source = Some(loads.clone());
     record.derived_from.material_source = Some(Source {
@@ -932,7 +993,7 @@ mod tests {
         let c = life_case(50., 1.);
         let r = fatigue_life(&c).unwrap();
         assert!(r.out.is_empty());
-        assert!((r.measured.value - 0.7026).abs() < 0.002);
+        assert!((r.measured.as_ref().unwrap().value - 0.7026).abs() < 0.002);
         assert!(r.head.contains("life_repetitions 71.2"));
         assert!(r.head.contains("a 1166.4"));
     }
@@ -940,9 +1001,9 @@ mod tests {
     #[test]
     fn formula_fat_011_reference() {
         let r = fatigue_life(&life_case(50., 1.)).unwrap();
-        assert_eq!(r.measured.unit, "1");
-        assert_eq!(r.measured.sense, Sense::AtMost);
-        assert!((r.measured.limit - 1.).abs() < f64::EPSILON);
+        assert_eq!(r.measured.as_ref().unwrap().unit, "1");
+        assert_eq!(r.measured.as_ref().unwrap().sense, Sense::AtMost);
+        assert!((r.measured.as_ref().unwrap().limit - 1.).abs() < f64::EPSILON);
         let outcome = run_cases(&json!([life_case(50., 1.)]));
         assert_eq!(outcome.verdict, Verdict::Pass);
         assert!(outcome.lines[0].contains("D 0.703"));
@@ -1003,7 +1064,7 @@ mod tests {
         );
         // Book value 77 500 uses rounded a and b; unrounded gives 77 614 (0.15 %).
         assert!(
-            (1. / r.measured.value / expected_n - 1.).abs() < 0.005,
+            (1. / r.measured.as_ref().unwrap().value / expected_n - 1.).abs() < 0.005,
             "{}",
             r.head
         );
@@ -1040,10 +1101,16 @@ mod tests {
         let n_below_se = 43_815_377.6;
         let expected_block_2_damage = 1_000_000. / n_below_se;
         assert!(
-            (full.measured.value - without_below_se.measured.value - expected_block_2_damage).abs()
+            (full.measured.as_ref().unwrap().value
+                - without_below_se.measured.as_ref().unwrap().value
+                - expected_block_2_damage)
+                .abs()
                 < 1e-7
         );
-        assert!(full.measured.value > without_below_se.measured.value);
+        assert!(
+            full.measured.as_ref().unwrap().value
+                > without_below_se.measured.as_ref().unwrap().value
+        );
         assert!((n_below_se - 1.0e6 * (250.0_f64 / 200.0).powf(2. * k - 1.)).abs() < 1.0);
         assert!(
             full.rule
@@ -1054,7 +1121,7 @@ mod tests {
 
         c["blocks"] = json!([{"sigma_a_mpa":200,"sigma_m_mpa":0,"cycles":1000000}]);
         let only_below = fatigue_life(&c).unwrap();
-        assert_eq!(only_below.measured.value, 0.);
+        assert_eq!(only_below.measured.as_ref().unwrap().value, 0.);
         assert!(only_below.head.contains("life_repetitions inf"));
     }
 
@@ -1065,7 +1132,7 @@ mod tests {
         assert!(r.head.contains("kc 1"), "{}", r.head);
         assert!(r.head.contains("sigma_a 173.2"), "{}", r.head);
         assert!(
-            (r.measured.value - 235.5 / (3.0_f64.sqrt() * 100.)).abs() < 0.01,
+            (r.measured.as_ref().unwrap().value - 235.5 / (3.0_f64.sqrt() * 100.)).abs() < 0.01,
             "{}",
             r.head
         );
@@ -1078,7 +1145,7 @@ mod tests {
         fail["blocks"][0]["cycles"] = json!(3000);
         assert!(fatigue_life(&pass).unwrap().out.is_empty());
         let failed = fatigue_life(&fail).unwrap();
-        assert!(failed.measured.value > 1.0);
+        assert!(failed.measured.as_ref().unwrap().value > 1.0);
         assert!(!failed.out.is_empty());
         pass["blocks"][0]["cycles"] = json!(1000);
     }
@@ -1108,7 +1175,11 @@ mod tests {
             fields.remove("Se_mpa");
         }
         let r = fatigue_life(&c).unwrap();
-        assert!((r.measured.value - 0.7026).abs() < 0.001, "{}", r.head);
+        assert!(
+            (r.measured.as_ref().unwrap().value - 0.7026).abs() < 0.001,
+            "{}",
+            r.head
+        );
         assert!(r.head.contains("Se none"), "{}", r.head);
     }
 
@@ -1284,6 +1355,33 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_weld_line_axis_moment_has_schema_valid_fail_record() {
+        let case = json!({"name":"axis_moment","type":"weld","joint":"fillet","h_mm":5,"lines":[[[0,0],[100,0]]],"force_N":[0,0,20000],"electrode":"E70","at":[50,10]});
+        let checked = weld_case(&case);
+        assert!(
+            checked
+                .out
+                .iter()
+                .any(|message| message.contains("cannot be resisted"))
+        );
+        assert!(checked.measured.is_none());
+        let record = case_record(
+            "weld",
+            &case,
+            &checked,
+            &Source {
+                name: "metal_loads.json".into(),
+                sha256: None,
+            },
+        );
+        assert_eq!(record.verdict, Judged::Fail);
+        let mut values = Vec::new();
+        scad_core::record::push(&record, &mut values).unwrap();
+        assert_eq!(values[0]["verdict"], "FAIL");
+        assert!(values[0]["measured"].is_null());
+    }
+
+    #[test]
     fn pass_record_without_source_hash_is_inconclusive() {
         let case = json!({"name":"fatigue_ok","type":"fatigue","material":"steel","Sut_mpa":690,"Sy_mpa":580,"surface":"machined","loading":"bending","d_mm":32,"reliability":50,"kt":1.7,"q":0.8,"safety":2,"sigma_a_mpa":60,"sigma_m_mpa":40,"criterion":"goodman"});
         let checked = fatigue(&case).unwrap();
@@ -1334,7 +1432,10 @@ mod tests {
             let checked = bolted(&c).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(
                 checked.out.is_empty(),
-                checked.measured.value >= 1.0,
+                checked
+                    .measured
+                    .as_ref()
+                    .is_some_and(|measured| measured.value >= 1.0),
                 "{load}"
             );
             assert_eq!(
