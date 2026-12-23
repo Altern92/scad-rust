@@ -96,6 +96,42 @@ fn motion_joints_reject_non_objects_null_and_motions_typo() {
 }
 
 #[test]
+fn motion_joints_reject_any_case_motion_prefix_key_without_motion() {
+    let dir = std::env::temp_dir().join(format!("scad-motion-typo-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("joints.json");
+    let motion = r#"[{"id":"m","drivers":[{"part":"a"}]}]"#;
+    for key in [
+        "Motion",
+        "MOTIONS",
+        "motion_cases",
+        "Motions",
+        "MotionCases",
+    ] {
+        fs::write(&path, format!(r#"{{"contacts":[],"{key}":{motion}}}"#)).unwrap();
+        let error = read_joints(&path).expect_err(key);
+        assert!(error.contains(&format!("\"{key}\"")), "{key}: {error}");
+        assert!(error.contains("\"motion\""), "{key}: {error}");
+    }
+    // Comment keys, other unknown keys and a correctly spelled "motion" next to a
+    // look-alike keep today's behaviour.
+    for input in [
+        format!(r#"{{"_motion":{motion}}}"#),
+        format!(r#"{{"$motion":{motion}}}"#),
+        format!(r#"{{"_Motions":{motion},"notes":"x","kinematics":{motion}}}"#),
+        format!(r#"{{"motion":{motion},"Motion":{motion}}}"#),
+        format!(r#"{{"motion":[],"motion_cases":{motion}}}"#),
+    ] {
+        fs::write(&path, &input).unwrap();
+        assert!(read_joints(&path).is_ok(), "rejected {input}");
+    }
+    fs::write(&path, format!(r#"{{"motion":{motion},"Motion":[]}}"#)).unwrap();
+    let (_, motions, _) = read_joints(&path).unwrap();
+    assert_eq!(motions.len(), 1);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn one_driver_per_part_keeps_the_legacy_pose_bytes() {
     let drivers = vec![
         (
