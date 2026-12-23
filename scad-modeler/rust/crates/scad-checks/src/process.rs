@@ -245,15 +245,19 @@ fn descendants_of(root: u32, table: &[(u32, u32)]) -> Vec<u32> {
 /// `ps` only the direct child is killed and `CHILDREN_MAY_RUN` is set.
 #[cfg(unix)]
 fn kill_tree(child: &mut Child) {
-    kill_tree_and_record(child, process_table);
+    kill_tree_and_record(child, process_table, &CHILDREN_MAY_RUN);
 }
 
 /// Kills the tree and records whether `timeout_message` must warn about surviving children.
 /// Reset on every timeout, so an old `ps` failure does not mark later timeouts.
 #[cfg(unix)]
-fn kill_tree_and_record(child: &mut Child, list: impl Fn() -> Option<Vec<(u32, u32)>>) {
+fn kill_tree_and_record(
+    child: &mut Child,
+    list: impl Fn() -> Option<Vec<(u32, u32)>>,
+    may_run: &std::sync::atomic::AtomicBool,
+) {
     let listed = kill_tree_with(child, list);
-    CHILDREN_MAY_RUN.store(!listed, std::sync::atomic::Ordering::Relaxed);
+    may_run.store(!listed, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Returns false when the process table could not be listed.
@@ -351,7 +355,11 @@ fn children_note(children_may_run: bool) -> &'static str {
 }
 
 pub(crate) fn timeout_message() -> String {
-    let note = children_note(CHILDREN_MAY_RUN.load(std::sync::atomic::Ordering::Relaxed));
+    timeout_message_for(&CHILDREN_MAY_RUN)
+}
+
+fn timeout_message_for(may_run: &std::sync::atomic::AtomicBool) -> String {
+    let note = children_note(may_run.load(std::sync::atomic::Ordering::Relaxed));
     format!(
         "OpenSCAD timed out after {} seconds{note}",
         render_timeout().as_secs()
@@ -482,7 +490,7 @@ mod tests {
         assert!(children_note(!listed).contains("may still be running"));
     }
 
-    // One test, so the process-wide flag is not raced by a parallel test in the same process.
+    // Its own flag: other tests that time out in the same process set the shared one.
     #[cfg(unix)]
     #[test]
     fn timeout_message_carries_the_children_note_only_after_a_failed_listing() {
@@ -492,23 +500,24 @@ mod tests {
                 .spawn()
                 .unwrap()
         };
+        let flag = std::sync::atomic::AtomicBool::new(false);
         let mut child = spawn();
-        kill_tree_and_record(&mut child, || None);
+        kill_tree_and_record(&mut child, || None, &flag);
         assert!(child.try_wait().unwrap().is_some());
         assert!(
-            timeout_message().contains("may still be running"),
+            timeout_message_for(&flag).contains("may still be running"),
             "{}",
-            timeout_message()
+            timeout_message_for(&flag)
         );
         // Negative control: a successful listing on the next timeout clears the note.
         let mut child = spawn();
         let pid = child.id();
-        kill_tree_and_record(&mut child, || Some(vec![(pid, 1)]));
+        kill_tree_and_record(&mut child, || Some(vec![(pid, 1)]), &flag);
         assert!(child.try_wait().unwrap().is_some());
         assert!(
-            !timeout_message().contains("may still be running"),
+            !timeout_message_for(&flag).contains("may still be running"),
             "{}",
-            timeout_message()
+            timeout_message_for(&flag)
         );
     }
 
