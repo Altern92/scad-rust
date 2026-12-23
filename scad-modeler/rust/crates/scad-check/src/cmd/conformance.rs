@@ -3,12 +3,12 @@ use clap::Args;
 use scad_checks::metrology::conformance::{assess, outcome};
 use scad_core::{ExitMap, Verdict};
 
-const EXIT: ExitMap = ExitMap {
+pub(crate) const EXIT: ExitMap = ExitMap {
     pass: 0,
-    fail: 1,
+    fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("uncertainty zone", 2)],
+    extra: &[("uncertainty zone", 5)],
 };
 
 #[derive(Clone, Debug, Args)]

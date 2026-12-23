@@ -375,9 +375,10 @@
       },
       "exit_map": {
         "pass": 0,
-        "fail": 1,
+        "fail": 3,
         "degraded": null,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "mcp": {

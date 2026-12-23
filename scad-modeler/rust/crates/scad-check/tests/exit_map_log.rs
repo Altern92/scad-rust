@@ -23,12 +23,8 @@ const INCONCLUSIVE_CODE_ALLOWLIST: &[(&str, i64, &str)] = &[
         4,
         "unknown insert remains a usage-class legacy result",
     ),
-    (
-        "check-assembly-sequence",
-        0,
-        "no-positioned remains not applicable",
-    ),
-    ("check-fits", 0, "no-positioned remains not applicable"),
+    ("check-assembly-sequence", 2, "no-positioned is not checked"),
+    ("check-fits", 2, "no-positioned is not checked"),
     ("check-step", 2, "legacy degraded STEP import result"),
     ("export-step", 2, "legacy degraded STEP export result"),
     ("import-step", 2, "legacy degraded STEP import result"),
@@ -268,7 +264,7 @@ fn exit_map_log_checker_flags_a_wrong_code_and_a_missing_pair() {
     );
     assert!(report.violations.is_empty() && report.missing.is_empty());
     let legacy = serde_json::json!({"commands":{"check-fits":{"exit_map":{"pass":0,"fail":3,"inconclusive":5}}}});
-    let report = check_log(&legacy, "check-fits\tINCONCLUSIVE\t0\n", &[]);
+    let report = check_log(&legacy, "check-fits\tINCONCLUSIVE\t2\n", &[]);
     assert!(report.violations.is_empty(), "{:#?}", report.violations);
 }
 

@@ -17,7 +17,7 @@ out=$("$C" check-assembly-sequence --project-dir "$t/closed" 2>&1); rc=$?
 [ $rc -eq 0 ] && grep -q "^PASS" <<< "$out" && grep -q "pin skipped (inserted_before): moulded" <<< "$out" || die "(c) exception: expected PASS naming pin, rc=$rc"
 mkdir "$t/none"
 out=$("$C" check-assembly-sequence --project-dir "$t/none" 2>&1); rc=$?
-[ $rc -eq 0 ] && grep -q "^SKIP" <<< "$out" && ! grep -q "^PASS" <<< "$out" || die "(d) no positioned STLs: expected SKIP, rc=$rc"
+[ $rc -eq 2 ] && grep -q "^SKIP" <<< "$out" && ! grep -q "^PASS" <<< "$out" || die "(d) no positioned STLs: expected SKIP, rc=$rc"
 out=$("$C" check-assembly-sequence --project-dir "$t/slide" 2>&1); rc=$?
 [ $rc -eq 0 ] && grep -q "^PASS: assembly_sequence, 2 part" <<< "$out" || die "(e) touching plates: expected PASS, rc=$rc"
 # (f) press fit: undeclared -> exit 2 NOT VERIFIED (never PASS); declared along +-Z -> PASS + INFO
@@ -35,7 +35,7 @@ out=$("$C" check-assembly-sequence --project-dir "$t/thinwall" 2>&1); rc=$?
 # exceptions: all parts excepted -> SKIP; unknown name -> exit 4
 echo '{"flex": [{"part": "block", "reason": "x"}, {"part": "pin", "reason": "y"}]}' > "$t/press/assembly.json"
 out=$("$C" check-assembly-sequence --project-dir "$t/press" 2>&1); rc=$?
-[ $rc -eq 0 ] && grep -q "^SKIP" <<< "$out" && ! grep -q "^PASS" <<< "$out" || die "all parts excepted: expected SKIP, rc=$rc"
+[ $rc -eq 2 ] && grep -q "^SKIP" <<< "$out" && ! grep -q "^PASS" <<< "$out" || die "all parts excepted: expected SKIP, rc=$rc"
 echo '{"flex": [{"part": "nosuch", "reason": "x"}]}' > "$t/press/assembly.json"
 "$C" check-assembly-sequence --project-dir "$t/press" >/dev/null 2>&1; [ $? -eq 4 ] || die "unknown exception name: expected exit 4"
 # --positioned: a non-default build dir is honoured

@@ -25,7 +25,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("no-positioned", 0), ("none", 0), ("gauge", 5)],
+    extra: &[("no-positioned", 2), ("none", 2), ("gauge", 5)],
 };
 const RAYS: usize = 24;
 const SEAT_STEP: f64 = 0.1;
@@ -1426,10 +1426,10 @@ mod tests {
         assert_eq!(EXIT_MAP.fail, 3);
         assert_eq!(EXIT_MAP.usage, 4);
         assert_eq!(EXIT_MAP.degraded, None);
-        assert_eq!(EXIT_MAP.code_for(&Verdict::NotApplicable("none".into())), 0);
+        assert_eq!(EXIT_MAP.code_for(&Verdict::NotApplicable("none".into())), 2);
         assert_eq!(
             EXIT_MAP.code_for(&Verdict::Inconclusive("no-positioned".into())),
-            0
+            2
         );
         assert_eq!(EXIT_MAP.code_for(&Verdict::Inconclusive("gauge".into())), 5);
         let h7 = iso_range("H7", 10.0).unwrap_or_default();
