@@ -6040,6 +6040,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         "acceptance.json",
         "budget.json",
         "loads.json",
+        "dfm.json",
     ];
     // A declaration that is a FIFO or a device would block the first read: usage error.
     if let Some(name) = json_files

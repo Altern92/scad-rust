@@ -231,9 +231,6 @@ fn load_ascii(mut file: File) -> io::Result<Mesh> {
     Ok(mesh)
 }
 
-/// Read binary f32 or ASCII f64 STL coordinates. Default processing welds
-/// vertices and removes non-finite coordinates. Degenerate and duplicate faces
-/// are retained, matching the unvalidated trimesh load.
 /// Whether `path` names something that exists and is not a regular file (a FIFO, a socket, a
 /// device, a directory). Links are followed, so a redirected `/dev/stdin` that leads to a regular
 /// file is a regular file. A missing path is not "irregular": opening it reports its own error.
@@ -264,6 +261,12 @@ pub fn open_regular(path: impl AsRef<Path>) -> io::Result<File> {
     File::open(path)
 }
 
+/// Read binary f32 or ASCII f64 STL coordinates. Default processing welds
+/// vertices and removes non-finite coordinates. Degenerate and duplicate faces
+/// are retained, matching the unvalidated trimesh load.
+///
+/// # Errors
+/// `InvalidInput` for an input that is not a regular file, otherwise the read or parse error.
 pub fn load(path: impl AsRef<Path>) -> io::Result<Mesh> {
     let path = path.as_ref();
     let mut file = open_regular(path)?;
