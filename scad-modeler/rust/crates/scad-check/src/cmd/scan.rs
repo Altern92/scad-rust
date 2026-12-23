@@ -9,6 +9,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 const MINIMUM_MATCH_FRACTION: f64 = 0.5;
+#[cfg(test)]
 const STL_COARSE_START_POINTS: usize = 5_000;
 const DEFAULT_MAX_UNCOVERED_PERCENT: f64 = 1.0;
 const MAX_REJECTED_SCAN_PERCENT: f64 = 1.0;
@@ -138,6 +139,7 @@ fn diagonal(min: [f64; 3], max: [f64; 3]) -> f64 {
         .hypot(max[2] - min[2])
 }
 
+#[cfg(test)]
 fn stl_registration_sample(cloud: &scan::PointCloud) -> scan::PointCloud {
     let stride = cloud.points.len().div_ceil(STL_COARSE_START_POINTS);
     scan::PointCloud {
@@ -629,9 +631,8 @@ impl ScanRegister {
                 ..Default::default()
             };
             let result = if cloud.source_format == "STL" {
-                let coarse_cloud = stl_registration_sample(&cloud);
                 icp::register(
-                    &coarse_cloud,
+                    &cloud,
                     &mesh,
                     &IcpOptions {
                         multi_start: true,
@@ -655,11 +656,11 @@ impl ScanRegister {
             match run() {
                 Ok(v) => v,
                 Err(e)
-                    if self
-                        .scan
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("stl"))
-                        && e.starts_with("ICP did not converge:") =>
+                    if e.starts_with("ICP did not converge:")
+                        && !self
+                            .scan
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("xyz")) =>
                 {
                     let nominal_hash = match hash_file(&self.nominal) {
                         Ok(hash) => hash,
@@ -725,8 +726,13 @@ impl ScanRegister {
         } else {
             rejected_count as f64 / denominator as f64
         };
-        let unresolved_direction = result.weak_direction.is_some()
-            && !(cloud.source_format == "STL" && result.unmatched_points == 0);
+        let unresolved_direction = result.weak_direction.is_some_and(|direction| {
+            !(cloud.source_format == "STL"
+                && result.unmatched_points == 0
+                && direction[..3]
+                    .iter()
+                    .all(|component| component.abs() < 1e-8))
+        });
         let verdict = registration_verdict(
             false,
             unresolved_direction
