@@ -3398,6 +3398,11 @@ fn matching_delimiter(text: &str, start: usize, open: u8, close: u8) -> Option<u
     }
     None
 }
+pub(crate) static FILE_CALL: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| crate::static_regex(r"\b(?:import|surface)\s*\("));
+/// Like `FILE_CALL`, but also matches a comment between the name and the bracket.
+pub(crate) static MAYBE_CALL: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| crate::static_regex(r"\b(?:import|surface)\s*[(/]"));
 pub(crate) static SCAD_CALL: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| crate::static_regex(r"\b([A-Za-z0-9_]+)\s*\("));
 pub(crate) static SCAD_DYNAMIC: std::sync::LazyLock<Regex> =
@@ -5339,11 +5344,6 @@ fn input_sources(project: &Path, chosen: &[PathBuf]) -> BTreeSet<PathBuf> {
 /// True when an `import()` or `surface()` in `closure` reads a file that `closure` does not list:
 /// its name is computed, the file is missing, or the source cannot be parsed.
 fn reads_unlisted_file(closure: &BTreeSet<PathBuf>) -> bool {
-    static FILE_CALL: std::sync::LazyLock<Regex> =
-        std::sync::LazyLock::new(|| crate::static_regex(r"\b(?:import|surface)\s*\("));
-    // Also matches a comment between the name and the bracket.
-    static MAYBE_CALL: std::sync::LazyLock<Regex> =
-        std::sync::LazyLock::new(|| crate::static_regex(r"\b(?:import|surface)\s*[(/]"));
     closure
         .iter()
         .filter(|path| {
