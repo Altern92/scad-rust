@@ -400,13 +400,18 @@ fn signer_touched(records: &[Value]) -> Vec<String> {
                         continue;
                     }
                     let mut command_index = 0;
-                    while command_index < words.len() {
-                        let word = &words[command_index];
-                        if word == "env" || (word.contains('=') && !word.starts_with('=')) {
-                            command_index += 1;
-                        } else {
+                    let mut after_env = false;
+                    while let Some(word) = words.get(command_index) {
+                        if word == "env" || word.ends_with("/env") {
+                            after_env = true;
+                        } else if after_env && matches!(word.as_str(), "-u" | "-C" | "-P") {
+                            command_index += 1; // the option's value
+                        } else if !(after_env && word.starts_with('-')
+                            || word.contains('=') && !word.starts_with('='))
+                        {
                             break;
                         }
+                        command_index += 1;
                     }
                     if command_index >= words.len() {
                         continue;

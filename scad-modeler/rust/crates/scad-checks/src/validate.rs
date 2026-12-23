@@ -5341,6 +5341,9 @@ fn input_sources(project: &Path, chosen: &[PathBuf]) -> BTreeSet<PathBuf> {
 fn reads_unlisted_file(closure: &BTreeSet<PathBuf>) -> bool {
     static FILE_CALL: std::sync::LazyLock<Regex> =
         std::sync::LazyLock::new(|| crate::static_regex(r"\b(?:import|surface)\s*\("));
+    // Also matches a comment between the name and the bracket.
+    static MAYBE_CALL: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| crate::static_regex(r"\b(?:import|surface)\s*[(/]"));
     closure
         .iter()
         .filter(|path| {
@@ -5348,10 +5351,13 @@ fn reads_unlisted_file(closure: &BTreeSet<PathBuf>) -> bool {
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("scad"))
         })
         .any(|path| {
-            let Some(code) = fs::read_to_string(path)
-                .ok()
-                .and_then(|text| strip_scad_comments_and_strings(&text))
-            else {
+            let Ok(text) = fs::read_to_string(path) else {
+                return true;
+            };
+            if !MAYBE_CALL.is_match(&text) {
+                return false; // parsing a whole library on every run is slow
+            }
+            let Some(code) = strip_scad_comments_and_strings(&text) else {
                 return true;
             };
             FILE_CALL.find_iter(&code).any(|call| {

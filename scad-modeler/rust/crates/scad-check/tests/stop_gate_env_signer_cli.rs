@@ -119,6 +119,8 @@ fn stop_gate_blocks_the_receipt_signer_behind_env_or_variable_assignments() {
         "SCAD_RECEIPT_KEY=/tmp/other.key",
         "FOO=1 BAR=2",
         "env SCAD_RECEIPT_KEY=/tmp/other.key",
+        "env -i",
+        "/usr/bin/env -u HOME FOO=1",
     ] {
         let root = sandbox();
         let key = key_file(&root.0);
