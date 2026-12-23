@@ -33,5 +33,5 @@ fresh "verdict files garbage" 'for f in "$B"/.cache/verdict/*.json; do printf "\
 # F-01: keep the current cache key, edit only the verdict, and leave the old MAC in place.
 fresh "current-key edited outcome" 'f=$(find "$B/.cache/verdict" -name "check_dimensions_*.json" -print -quit); sed -i.bak "s/\\\"fail\\\"/\\\"pass\\\"/" "$f"; rm -f "$f.bak"' '^VERDICT CACHED: check_dimensions'
 # F-01: swap in the PASS-era mesh and edit the signed record hash to match it. The MAC is stale.
-fresh "current-key swapped mesh with matching hash" 'cp "$t/pass/plate.stl" "$B/plate.stl"; f="$B/.cache/plate.stl"; old=$(shasum -a 256 "$t/pass/plate.stl" | cut -d" " -f1); new=$(shasum -a 256 "$B/plate.stl" | cut -d" " -f1); sed -i.bak "s/$old/$new/" "$f"; rm -f "$f.bak"' '^CACHED: build/plate.stl'
+fresh "current-key swapped mesh with matching hash" 'old=$(shasum -a 256 "$B/plate.stl" | cut -d" " -f1); cp "$t/pass/plate.stl" "$B/plate.stl"; f="$B/.cache/plate.stl"; new=$(shasum -a 256 "$B/plate.stl" | cut -d" " -f1); sed -i.bak "s/$old/$new/" "$f"; rm -f "$f.bak"' '^CACHED: build/plate.stl'
 echo "cache_attack_corrupt_entry: replaced, truncated and garbage cache entries are misses"

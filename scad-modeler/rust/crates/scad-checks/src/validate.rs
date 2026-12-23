@@ -76,7 +76,7 @@ const PART_CHECKS: [&str; 7] = [
 ];
 
 const OPENSCAD_IMPORT_EXTENSIONS: &[&str] = &[
-    "scad", "stl", "off", "obj", "amf", "3mf", "svg", "dxf", "dat", "png",
+    "scad", "csg", "stl", "off", "obj", "amf", "3mf", "svg", "dxf", "dat", "png",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1854,7 +1854,9 @@ fn tree_files(dir: &Path, extension: &str) -> Vec<PathBuf> {
             } else if path
                 .file_name()
                 .is_none_or(|name| !is_scad_check_output(name))
-                && path.extension().is_some_and(|ext| ext == extension)
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case(extension))
             {
                 paths.push(path);
             }
@@ -4767,6 +4769,18 @@ mod render_cache_tests {
         .unwrap();
         for file in ["helper.scad", "mesh.stl", "slice.dat"] {
             fs::write(root.join("parts").join(file), "input\n").unwrap();
+        }
+        for file in ["UPPER.STL", "model.CSG"] {
+            fs::write(root.join("parts").join(file), "input\n").unwrap();
+        }
+        for extension in ["stl", "csg"] {
+            let files = super::tree_files(&root, extension);
+            assert!(files.iter().any(|path| path.file_name().unwrap()
+                == if extension == "stl" {
+                    "UPPER.STL"
+                } else {
+                    "model.CSG"
+                }));
         }
         let closure = super::input_sources(&root, std::slice::from_ref(&main));
         assert_eq!(closure.len(), 4);
