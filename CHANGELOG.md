@@ -30,6 +30,9 @@
   oversize band shorter than the section step FAILs. More than 2048 sections is INCONCLUSIVE.
 - **Coarse holes:** feature discovery finds holes of 8 to 18 facets, so `audit` lists undeclared bolt holes of about
   5 mm and up at OpenSCAD's default resolution. A 6-facet hole still looks like a nut pocket and is not listed.
+- **motion-sweep:** two parts of a driver group are skipped only when all their drivers are the same; parts driven by
+  more than one motion are also checked on a grid of combined positions; a driver `type` other than `revolute` or
+  `prismatic`, `"motion": null` and a top-level `"motions"` are usage errors (exit 4) instead of a silent PASS.
 - **Formula citations:** every formula registry entry now names an edition, version or date and a clause, and the
   check runs in CI. 16 entries were rechecked against their primary sources; GEAR-013 now cites the KHK equation for
   bevel virtual teeth, and NUM-007 says its three-zone decision rule combines two JCGM 106 clauses.
