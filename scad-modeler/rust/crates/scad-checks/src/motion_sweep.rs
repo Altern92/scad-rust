@@ -525,6 +525,24 @@ fn py_num(v: f64) -> String {
     s
 }
 
+/// A joints.json object with no "motion" and a top-level key that starts with "motion" in any
+/// letter case ("Motion", "motion_cases") almost certainly mis-spells it. Keys starting with
+/// "_" or "$" are comments and never match. Shared by motion-sweep and validate.
+pub(crate) fn misspelled_motion_key(path: &Path, value: &Value) -> Option<String> {
+    let obj = value.as_object()?;
+    if obj.contains_key("motion") {
+        return None;
+    }
+    let key = obj.keys().find(|key| {
+        key.get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("motion"))
+    })?;
+    Some(format!(
+        "ERROR: {} uses top-level \"{key}\"; expected \"motion\"",
+        path.display()
+    ))
+}
+
 type JointData = (Vec<Value>, Vec<Value>, Option<Vec<String>>);
 
 fn read_joints(path: &Path) -> Result<JointData, String> {
@@ -553,6 +571,9 @@ fn read_joints(path: &Path) -> Result<JointData, String> {
             "ERROR: {} uses top-level \"motions\"; expected \"motion\"",
             path.display()
         ));
+    }
+    if let Some(message) = misspelled_motion_key(path, &value) {
+        return Err(message);
     }
     if obj.contains_key("motion") && obj.get("motion").is_none_or(Value::is_null) {
         return Err(format!(

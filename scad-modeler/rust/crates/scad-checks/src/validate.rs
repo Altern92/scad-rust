@@ -57,6 +57,15 @@ fn motion_declared(project: &Path) -> bool {
         })
 }
 
+/// Text of the misspelled-motion-key error for `joints.json`, if it has one.
+fn motion_key_error(project: &Path) -> Option<String> {
+    let path = project.join("joints.json");
+    let value = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())?;
+    crate::motion_sweep::misspelled_motion_key(&path, &value)
+}
+
 pub const EXIT_MAP: ExitMap = ExitMap {
     pass: 0,
     fail: 1,
@@ -943,19 +952,23 @@ impl Validation<'_> {
         let assembly = project.join("assembly.scad");
         if !assembly.is_file() {
             if !self.checks.contains_key("mechanics") {
-                self.announce(
-                    "mechanics",
-                    if motion {
-                        Status::Inconclusive
-                    } else {
-                        Status::Skip
-                    },
-                    if motion {
-                        "motion is declared, but assembly.scad is missing"
-                    } else {
-                        "no motion declared"
-                    },
-                );
+                if let Some(error) = motion_key_error(project) {
+                    self.announce("mechanics", Status::Fail, &error);
+                } else {
+                    self.announce(
+                        "mechanics",
+                        if motion {
+                            Status::Inconclusive
+                        } else {
+                            Status::Skip
+                        },
+                        if motion {
+                            "motion is declared, but assembly.scad is missing"
+                        } else {
+                            "no motion declared"
+                        },
+                    );
+                }
             }
             // Parts exported straight to build/positioned (no assembly.scad) are the fastener input,
             // as in Python; meshes an earlier validate run rendered from a now-removed assembly are not.
@@ -1255,6 +1268,8 @@ impl Validation<'_> {
                     sweep(&mut self.meshes)
                 };
                 self.check("mechanics", motion_outcome, Status::Inconclusive);
+            } else if let Some(error) = motion_key_error(project) {
+                self.announce("mechanics", Status::Fail, &error);
             } else {
                 self.announce("mechanics", Status::Skip, "no motion declared");
             }
