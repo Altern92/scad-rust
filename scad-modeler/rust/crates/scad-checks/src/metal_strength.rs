@@ -689,9 +689,10 @@ fn weld(c: &Value) -> Result<Checked, String> {
     let lever_tol = 1e-3;
     let off1 = (ax - xc) * u1x + (ay - yc) * u1y;
     let off2 = (ax - xc) * u2x + (ay - yc) * u2y;
+    let no_inertia = 1e-12 * lsum.powi(3); // an axis below this has only rounding noise to divide by
     if fz != 0.
-        && ((eig1 <= 1e-12 * lsum.powi(3) && off1.abs() > lever_tol)
-            || (eig2 <= 1e-12 * lsum.powi(3) && off2.abs() > lever_tol))
+        && ((eig1 <= no_inertia && off1.abs() > lever_tol)
+            || (eig2 <= no_inertia && off2.abs() > lever_tol))
     {
         return Ok(Checked {
             head: format!(
@@ -713,11 +714,13 @@ fn weld(c: &Value) -> Result<Checked, String> {
             let vy = fy / area + tq * rx / j;
             let r1 = rx * u1x + ry * u1y;
             let r2 = rx * u2x + ry * u2y;
-            let bend = if fz != 0. {
-                fz / t * ((off1 * r1 / eig1.max(1e-300)) + (off2 * r2 / eig2.max(1e-300)))
-            } else {
-                0.
-            };
+            let mut bend = 0.;
+            if eig1 > no_inertia {
+                bend += fz / t * off1 * r1 / eig1;
+            }
+            if eig2 > no_inertia {
+                bend += fz / t * off2 * r2 / eig2;
+            }
             let vz = fz / area + bend;
             worst = worst.max((vx * vx + vy * vy + vz * vz).sqrt())
         }
