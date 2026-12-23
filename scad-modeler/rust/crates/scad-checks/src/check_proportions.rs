@@ -147,6 +147,10 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
         let (Ok(value), Ok(tolerance)) = (value.parse::<f64>(), tolerance.parse::<f64>()) else {
             return input_error("invalid numeric value in ratio declaration");
         };
+        // 400 digits parse as infinity, and an infinite tolerance would pass every ratio.
+        if !(value.is_finite() && tolerance.is_finite()) {
+            return input_error("a value in the ratio declaration is too large");
+        }
         let ratio = numerator / denominator;
         let line = format!("{label}: measured {ratio:.3}");
         if (ratio - value).abs() <= tolerance {
@@ -183,5 +187,45 @@ mod tests {
             output.stderr_lines,
             ["ERROR: file not found: unavailable/proportions.scad"]
         );
+    }
+
+    #[test]
+    fn a_tolerance_that_overflows_to_infinity_is_an_input_error_not_a_pass() {
+        // A box 10 x 20 x 10 mm: x/y = 0.5.
+        let at = |i: usize| [i & 1, (i >> 1) & 1, i >> 2].map(|bit| bit as f64 * 10.0);
+        let mut stl = String::from("solid box\n");
+        for quad in [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ] {
+            for corners in [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]] {
+                stl.push_str("facet normal 0 0 0\nouter loop\n");
+                for [x, y, z] in corners.map(at) {
+                    stl.push_str(&format!("vertex {x} {} {z}\n", y * 2.0));
+                }
+                stl.push_str("endloop\nendfacet\n");
+            }
+        }
+        stl.push_str("endsolid box\n");
+        let dir = std::env::temp_dir().join(format!("proportions-overflow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (scad, mesh) = (dir.join("box.scad"), dir.join("box.stl"));
+        std::fs::write(&mesh, stl).unwrap();
+        for (tolerance, exit) in [("0.01".to_owned(), 0), ("9".repeat(400), 1)] {
+            std::fs::write(&scad, format!("// PROPORTION: x/y = 0.5 +- {tolerance}\n")).unwrap();
+            let output = run(&scad, &mesh);
+            assert_eq!(EXIT_MAP.code_for(&output.verdict), exit, "{output:?}");
+        }
+        std::fs::write(
+            &scad,
+            format!("// PROPORTION: x/y = 9 +- {}\n", "9".repeat(400)),
+        )
+        .unwrap();
+        assert_eq!(EXIT_MAP.code_for(&run(&scad, &mesh).verdict), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

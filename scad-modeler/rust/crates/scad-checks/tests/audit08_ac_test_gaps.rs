@@ -206,8 +206,6 @@ fn conformance_lower_limit_cases_are_inconclusive_and_fail() {
 // inferred type or `f64::from_str`.
 // ---------------------------------------------------------------------------------------------
 
-const PROJECT: &str = "project text";
-
 /// (crate-relative path, trimmed line, reason). A line listed twice occurs twice in the file.
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
@@ -228,12 +226,12 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "scad-checks/src/acceptance.rs",
         ".map(|s| s.trim().parse::<f64>().ok())",
-        PROJECT,
+        "OpenSCAD ECHO bounding-box vector; compared componentwise against measured bounds",
     ),
     (
         "scad-checks/src/behavior.rs",
         "let numeric = |value: &str| value.trim().parse::<f64>().is_ok_and(f64::is_finite);",
-        PROJECT,
+        "declared behaviour parameter; finite check classifies numeric arguments",
     ),
     (
         "scad-checks/src/behavior.rs",
@@ -253,32 +251,32 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "scad-checks/src/check_limits.rs",
         "vec![json!(cap[1].parse::<f64>().unwrap_or(f64::NAN)); 3]",
-        PROJECT,
+        "EXPECTED_BBOX axis limit; numeric regex capture parsed into validation bounds",
     ),
     (
         "scad-checks/src/check_limits.rs",
         ".parse::<f64>()",
-        PROJECT,
+        "EXPECTED_VOLUME numeric limit; capture parsed into validation volume bounds",
     ),
     (
         "scad-checks/src/check_limits.rs",
         "if let Ok(value) = cap[2].parse::<f64>() {",
-        PROJECT,
+        "EXPECTED_RESOLUTION numeric limit; capture parsed into resolution bounds",
     ),
     (
         "scad-checks/src/check_proportions.rs",
         "let (Ok(value), Ok(tolerance)) = (value.parse::<f64>(), tolerance.parse::<f64>()) else {",
-        PROJECT,
+        "PROPORTION expected ratio and tolerance; infinity is rejected right after the parse",
     ),
     (
         "scad-checks/src/check_silhouette.rs",
         ".parse::<f64>()",
-        PROJECT,
+        "silhouette threshold declaration; regex captures decimal digits only",
     ),
     (
         "scad-checks/src/check_stackup.rs",
         ".parse::<f64>()",
-        "project samples_file, one value per line",
+        "project samples file token; explicit finite check rejects infinity and NaN",
     ),
     (
         "scad-checks/src/check_stackup.rs",
@@ -298,27 +296,27 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "scad-checks/src/dimensions.rs",
         ".map(|v| v.trim().parse::<f64>().ok())",
-        PROJECT,
+        "EXPECTED_BBOX comma-separated dimensions; feeds declared bounds comparison",
     ),
     (
         "scad-checks/src/dimensions.rs",
         "c.get(2).and_then(|m| m.as_str().parse::<f64>().ok()),",
-        PROJECT,
+        "EXPECTED_THROUGH_HOLES numeric declaration captured by a numeric regex",
     ),
     (
         "scad-checks/src/dimensions.rs",
         "if let Ok(v) = t.parse::<f64>() {",
-        PROJECT,
+        "dimension annotation numeric token; feeds expected dimension comparison",
     ),
     (
         "scad-checks/src/dimensions.rs",
         "Ok(value.parse::<f64>().ok().map(|x| [x; 3]))",
-        PROJECT,
+        "dimension label numeric declaration; feeds drawing text comparison",
     ),
     (
         "scad-checks/src/drawing.rs",
         ".and_then(|m| m.as_str().parse::<f64>().ok())",
-        PROJECT,
+        "EXPECTED_HOLE numeric declaration; finite filter rejects infinity and NaN",
     ),
     (
         "scad-checks/src/drawing.rs",
@@ -370,11 +368,15 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "let Ok(value) = spelling.parse::<f64>() else {",
         "canonical spelling of a JSON number for the receipt signature",
     ),
-    ("scad-checks/src/scad_lint.rs", ".parse::<f64>()", PROJECT),
+    (
+        "scad-checks/src/scad_lint.rs",
+        ".parse::<f64>()",
+        "SCAD lint numeric keyword argument; numeric regex excludes inf and nan spellings",
+    ),
     (
         "scad-checks/src/scad_lint.rs",
         "let val = cap[2].parse::<f64>().unwrap_or(f64::NAN);",
-        PROJECT,
+        "SCAD lint standard dimension declaration; huge digit strings cannot match finite standard values",
     ),
     (
         "scad-checks/src/step.rs",
@@ -424,22 +426,22 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "scad-checks/src/volume_formula.rs",
         ".parse::<f64>()",
-        PROJECT,
+        "volume formula numeric literal; parser tokenizes decimal digits before parsing",
     ),
     (
         "scad-checks/src/volume_formula.rs",
         "&& let Ok(value) = c[2].parse::<f64>()",
-        PROJECT,
+        "volume formula expected volume declaration; numeric capture parsed for comparison",
     ),
     (
         "scad-checks/src/volume_formula.rs",
         "c[3].parse::<f64>().unwrap_or(f64::NAN),",
-        PROJECT,
+        "volume formula mass declaration; invalid numeric values become NaN and are reported malformed",
     ),
     (
         "scad-checks/src/volume_formula.rs",
         "let grams = declared.parse::<f64>().unwrap_or(f64::NAN);",
-        PROJECT,
+        "volume formula expected mass declaration; malformed values are rejected before comparison",
     ),
     (
         "scad-mesh/src/lib.rs",
