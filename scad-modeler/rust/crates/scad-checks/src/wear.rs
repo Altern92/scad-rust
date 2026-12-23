@@ -1408,4 +1408,30 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn h4_pom_above_the_igus_pv_limit_is_not_judged_by_the_igus_row() {
+        // 2.4 MPa * 0.25 m/s = PV 0.6: over the igus 0.5 limit, outside the POM tested window.
+        let item = base("rtp_800_pom_1018_steel_pv175", "1018 C steel", 240.0, 0.25);
+        assert_eq!(judged(&item), Judged::Inconclusive);
+    }
+
+    #[test]
+    fn h4_mixed_pass_and_inconclusive_keeps_the_wear_reason() {
+        let dir = std::env::temp_dir().join(format!("scad-wear-h4-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut unsure = igus(40.0, 0.5);
+        unsure["counterface"] = json!("aluminium shaft");
+        fs::write(
+            dir.join("wear.json"),
+            json!({ "items": [igus(40.0, 0.5), unsure] }).to_string(),
+        )
+        .unwrap();
+        let verdict = run(&dir, Path::new("wear.json")).verdict;
+        let _ = fs::remove_dir_all(dir);
+        assert_eq!(
+            verdict,
+            Verdict::Inconclusive("wear-data-insufficient".into())
+        );
+    }
 }

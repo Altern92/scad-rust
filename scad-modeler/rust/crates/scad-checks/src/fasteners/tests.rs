@@ -1494,3 +1494,168 @@ fn sampled_fastener_record_carries_its_sampling_step_in_mm() {
     assert_eq!(value["resolve"]["sampling_step_mm"], STEP);
     assert_eq!(value["resolve"]["ring_points"], 12);
 }
+
+fn h4_plate_run(extra: serde_json::Value, bolt_extra: serde_json::Value) -> Outcome {
+    let dir =
+        std::env::temp_dir().join(format!("scad-fasteners-h4-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&dir).unwrap();
+    let plate = dir.join("plate.stl");
+    let mesh = revolved(&[(10., 7.), (10., 10.), (2., 10.), (2., 7.)], 64);
+    scad_mesh::write_stl(&mut fs::File::create(&plate).unwrap(), &mesh).unwrap();
+    let mut bolt = json!({"name":"bolt A", "start":[0,0,10], "axis":[0,0,-1],
+        "d":4, "length":15, "head_d":8, "head_h":3, "drive_type":"hex_key"});
+    for (k, v) in bolt_extra.as_object().unwrap() {
+        bolt[k] = v.clone();
+    }
+    let mut data = json!({"fasteners":[bolt]});
+    for (k, v) in extra.as_object().unwrap() {
+        data[k] = v.clone();
+    }
+    fs::write(dir.join("fasteners.json"), data.to_string()).unwrap();
+    let out = run(
+        &dir,
+        Path::new("fasteners.json"),
+        std::slice::from_ref(&plate),
+    );
+    let _ = fs::remove_dir_all(dir);
+    out
+}
+
+#[test]
+fn h4_position_tol_into_a_part_without_thread_from_is_usage() {
+    let out = h4_plate_run(json!({}), json!({"into":"plate", "position_tol":0.5}));
+    assert!(matches!(out.verdict, Verdict::Usage(_)), "{out:?}");
+}
+
+#[test]
+fn h4_position_tol_with_thread_from_is_judged() {
+    let out = h4_plate_run(
+        json!({}),
+        json!({"into":"plate", "position_tol":0.5, "thread_from":3}),
+    );
+    assert!(!matches!(out.verdict, Verdict::Usage(_)), "{out:?}");
+    assert!(out.lines.join("\n").contains("position_tol 0.5"), "{out:?}");
+}
+
+#[test]
+fn h4_mount_without_on_is_usage() {
+    let out = h4_plate_run(json!({"mounts":[{"part":"plate"}]}), json!({}));
+    assert!(matches!(out.verdict, Verdict::Usage(_)), "{out:?}");
+}
+
+#[test]
+fn h4_purchased_name_must_be_an_identifier() {
+    let out = h4_plate_run(json!({"purchased":{"a-b":{"A":1}}}), json!({}));
+    assert!(matches!(out.verdict, Verdict::Usage(_)), "{out:?}");
+}
+
+#[test]
+fn h4_a_covered_slot_longer_than_20_mm_is_not_reported_as_a_hole() {
+    // 32 x 2 mm elliptical slot through a 640 x 40 mm host (turned 15 deg), under a 50 x 16 mm bracket.
+    let mut frame = revolved(&[(20.0, 0.0), (20.0, 10.0), (1.0, 10.0), (1.0, 0.0)], 64);
+    // The slot runs at 15 deg, between the directions of the 12 ring probe points.
+    let (sin, cos) = 15.0_f64.to_radians().sin_cos();
+    for v in &mut frame.vertices {
+        let (x, y) = (v[0] * 16.0, v[1]);
+        v[0] = x * cos - y * sin;
+        v[1] = x * sin + y * cos;
+    }
+    let bracket = cuboid([-25.0, -8.0, 10.0], [25.0, 8.0, 13.0]);
+    let meshes = [positioned("frame", frame), positioned("bracket", bracket)];
+    let holes = covered_host_holes(&json!({"part":"bracket", "on":"frame"}), &meshes);
+    assert!(holes.is_empty(), "{holes:?}");
+}
+
+fn h4_merge(a: Mesh, b: Mesh) -> Mesh {
+    let n = a.vertices.len() as u32;
+    let mut m = a;
+    m.vertices.extend(b.vertices);
+    m.faces
+        .extend(b.faces.into_iter().map(|f| f.map(|i| i + n)));
+    m
+}
+
+fn h4_foot_holes(s: f64) -> Vec<Point> {
+    // 2.5 x 2.5 mm foot under a 2s x 2s x 3 mm cap, standing on a host with a 1.2 mm hole under the foot.
+    let frame = revolved(&[(20.0, 0.0), (20.0, 10.0), (0.6, 10.0), (0.6, 0.0)], 64);
+    let bracket = h4_merge(
+        cuboid([-1.25, -1.25, 10.0], [1.25, 1.25, 12.0]),
+        cuboid([-s, -s, 12.0], [s, s, 15.0]),
+    );
+    let meshes = [positioned("frame", frame), positioned("bracket", bracket)];
+    covered_host_holes(&json!({"part":"bracket", "on":"frame"}), &meshes)
+}
+
+#[test]
+fn h4_a_contact_plane_with_three_touching_samples_is_examined() {
+    // At this size exactly three of the 20 000 base samples touch the host.
+    let holes = h4_foot_holes(52.0);
+    assert_eq!(holes.len(), 1, "{holes:?}");
+}
+
+#[test]
+fn h4_a_hole_with_three_candidate_samples_is_reported() {
+    // A 0.18 mm hole leaves exactly three samples in its group: the smallest group that counts.
+    let mut frame = revolved(&[(20.0, 0.0), (20.0, 10.0), (0.09, 10.0), (0.09, 0.0)], 64);
+    for v in &mut frame.vertices {
+        v[0] += 15.0;
+        v[1] += 15.0;
+    }
+    let bracket = cuboid([7.0, 7.0, 10.0], [23.0, 23.0, 13.0]);
+    let meshes = [positioned("frame", frame), positioned("bracket", bracket)];
+    let holes = covered_host_holes(&json!({"part":"bracket", "on":"frame"}), &meshes);
+    assert_eq!(holes.len(), 1, "{holes:?}");
+}
+
+fn h4_lid_on_base(bolt_extra: serde_json::Value) -> Outcome {
+    // Fixture of screw_rules_each_fail_on_their_defect_and_pass_when_fixed, through run():
+    // lid with a 3.7 mm clearance hole (z -3..0) on a base with a 2.3 mm pilot (z -12..-3).
+    let dir = std::env::temp_dir().join(format!(
+        "scad-fasteners-h4-lid-{}",
+        scad_core::unique_suffix()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let mut stls = Vec::new();
+    for (name, hole, bottom, top) in [("lid", 1.85, -3., 0.), ("base", 1.15, -12., -3.)] {
+        let path = dir.join(format!("{name}.stl"));
+        let mesh = revolved(
+            &[(15., bottom), (15., top), (hole, top), (hole, bottom)],
+            64,
+        );
+        scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+        stls.push(path);
+    }
+    let mut bolt = json!({"name": "s", "start": [0, 0, 0], "axis": [0, 0, -1],
+        "d": 3, "head_d": 6, "head_h": 2, "length": 10, "into": "base"});
+    for (k, v) in bolt_extra.as_object().unwrap() {
+        bolt[k] = v.clone();
+    }
+    fs::write(
+        dir.join("fasteners.json"),
+        json!({"fasteners":[bolt]}).to_string(),
+    )
+    .unwrap();
+    let out = run(&dir, Path::new("fasteners.json"), &stls);
+    let _ = fs::remove_dir_all(dir);
+    out
+}
+
+#[test]
+fn h4_too_small_clearance_hole_is_never_a_pass_without_thread_from() {
+    // 0.4 mm position tolerance needs a 3.8 mm clearance hole; the lid has 3.7 mm.
+    let declared = h4_lid_on_base(json!({"position_tol": 0.4, "thread_from": 3}));
+    assert_eq!(declared.verdict, Verdict::Fail, "{declared:?}");
+    assert!(
+        declared
+            .lines
+            .join("\n")
+            .contains("clearance hole under F + 2T = 3.800"),
+        "{declared:?}"
+    );
+    // Same screw, thread start given only as bite_from: the clearance check has no range to run on.
+    let undeclared = h4_lid_on_base(json!({"position_tol": 0.4, "bite_from": 3}));
+    assert!(
+        matches!(undeclared.verdict, Verdict::Usage(_)),
+        "{undeclared:?}"
+    );
+}

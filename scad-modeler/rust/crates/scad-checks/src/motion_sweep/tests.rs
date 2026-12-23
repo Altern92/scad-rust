@@ -1538,14 +1538,14 @@ fn h4_a_stop_must_be_met_past_the_declared_end_not_the_other_one() {
 #[test]
 fn h4_samples_reach_the_high_end_when_the_closest_approach_is_at_the_low_end() {
     // 0.1 mm clear of a block at t = 0, then a clash only for t > 9.5 of [0, 10]: the refinement
-    // centres on t = 0, so the plain samples themselves must reach t = 10.
+    // centres on t = 0 and ends at t = 2, so the plain samples themselves must reach t = 10.
     let outcome = h4_run(
         &[
             ("m", cube([0.0; 3], [1.0; 3])),
             ("near", cube([-1.1, 0.0, 0.0], [-0.1, 1.0, 1.0])),
             ("far", cube([10.5, 0.0, 0.0], [11.5, 1.0, 1.0])),
         ],
-        r#"{"static":["near","far"],"motion":[{"id":"slide","range_deg":[0,10],"step_deg":5,"drivers":[{"part":"m","type":"prismatic","axis":[1,0,0]}]}]}"#,
+        r#"{"static":["near","far"],"motion":[{"id":"slide","range_deg":[0,10],"step_deg":1,"drivers":[{"part":"m","type":"prismatic","axis":[1,0,0]}]}]}"#,
     );
     assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
 }
@@ -2120,4 +2120,120 @@ fn sampled_record_keeps_the_overall_worst_clearance_when_another_pair_is_sampled
         "record must preserve the overall worst clearance: {record}"
     );
     assert!(record["measured"]["uncertainty"].is_null());
+}
+
+fn h4_refine(range: &str) -> Outcome {
+    // decoy: 0.004 mm near miss at t=0 draws the refinement; the only clash is around t=18.
+    h4_run(
+        &[
+            ("arm", cube([1.975, -0.025, -0.025], [2.025, 0.025, 0.025])),
+            (
+                "decoy",
+                cube([2.029, -0.025, -0.025], [2.079, 0.025, 0.025]),
+            ),
+            ("fixed", small_rotating_target(18.0)),
+        ],
+        &format!(
+            r#"{{"static":["fixed","decoy"],"motion":[{{"id":"arm","range_deg":{range},"step_deg":10,"drivers":[{{"part":"arm","type":"rotary","axis":[0,0,1]}}]}}]}}"#
+        ),
+    )
+}
+
+#[test]
+fn h4_refinement_window_reaches_two_steps_past_the_worst_sample() {
+    let outcome = h4_refine("[0,40]");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+}
+
+#[test]
+fn h4_refinement_window_is_sized_by_the_range_width_not_its_ends() {
+    let outcome = h4_refine("[-40,40]");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+}
+
+fn h4_square(range: &str, square: Mesh) -> Outcome {
+    h4_run(
+        &[
+            ("square", square),
+            ("block", cube([1.2, -0.2, -1.0], [2.0, 0.2, 1.0])),
+        ],
+        &format!(
+            r#"{{"static":["block"],"motion":[{{"id":"square","range_deg":{range},"step_deg":2,"drivers":[{{"part":"square","type":"revolute","axis":[0,0,1],"teeth":4}}]}}]}}"#
+        ),
+    )
+}
+
+#[test]
+fn h4_range_shorter_than_a_tooth_pitch_is_not_widened_from_zero() {
+    // Corners reach the block from t = 13.1 deg on; [0, 10] is clear by 0.04 mm.
+    let outcome = h4_square("[0,10]", cube([-1.0; 3], [1.0; 3]));
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(!text.contains("gear periodicity"), "{text}");
+}
+
+#[test]
+fn h4_range_shorter_than_a_tooth_pitch_is_not_widened_from_a_full_turn() {
+    let outcome = h4_square("[360,370]", cube([-1.0; 3], [1.0; 3]));
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(!text.contains("gear periodicity"), "{text}");
+}
+
+#[test]
+fn h4_gear_shortcut_records_the_swept_period() {
+    let outcome = h4_square("[0,360]", cube([-1.0; 3], [1.0; 3]));
+    let records = outcome.json.as_ref().unwrap()["records"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        records[0]["resolve"]["swept_deg"],
+        json!([0.0, 90.0]),
+        "{records:?}"
+    );
+}
+
+#[test]
+fn h4_slightly_asymmetric_gear_gets_no_shortcut() {
+    // 2.000 x 2.002 mm: one tooth pitch on, the part is 0.001 mm off itself.
+    let outcome = h4_square("[0,360]", cube([-1.0, -1.001, -1.0], [1.0, 1.001, 1.0]));
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(text.contains("gear periodicity refused"), "{text}");
+}
+
+fn h4_stops(range: &str, stops: &str) -> Outcome {
+    h4_run(
+        &[
+            ("m", cube([0.0; 3], [1.0; 3])),
+            ("s", cube([12.5, 0.0, 0.0], [13.5, 1.0, 1.0])),
+        ],
+        &format!(
+            r#"{{"static":["s"],"motion":[{{"id":"slide","range_deg":{range},"step_deg":1{stops},"drivers":[{{"part":"m","type":"prismatic","axis":[1,0,0]}}]}}]}}"#
+        ),
+    )
+}
+
+#[test]
+fn h4_stops_with_empty_ends_is_usage() {
+    let outcome = h4_stops("[0,10]", r#","stops":{"ends":[],"within_deg":3}"#);
+    assert!(matches!(outcome.verdict, Verdict::Usage(_)), "{outcome:?}");
+}
+
+#[test]
+fn h4_stops_without_ends_is_usage() {
+    let outcome = h4_stops("[0,10]", r#","stops":{"within_deg":3}"#);
+    assert!(matches!(outcome.verdict, Verdict::Usage(_)), "{outcome:?}");
+}
+
+#[test]
+fn h4_stops_with_zero_within_is_usage() {
+    let outcome = h4_stops("[0,10]", r#","stops":{"ends":["high"],"within_deg":0}"#);
+    assert!(matches!(outcome.verdict, Verdict::Usage(_)), "{outcome:?}");
+}
+
+#[test]
+fn h4_a_range_far_from_zero_is_not_a_step_count_error() {
+    let outcome = h4_stops("[1000000,1000001]", "");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
 }
