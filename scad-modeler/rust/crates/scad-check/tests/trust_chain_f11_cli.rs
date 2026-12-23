@@ -16,6 +16,8 @@
 //!
 //! Exit maps (schema/cli-surface.json): validate 0 PASS / 1 FAIL; variants and approval use the
 //! common map 0 PASS, 2 not checked, 3 FAIL, 4 usage, 5 inconclusive.
+// The symlink tests are Unix only; elsewhere their helpers have no caller.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use serde_json::{Value, json};
