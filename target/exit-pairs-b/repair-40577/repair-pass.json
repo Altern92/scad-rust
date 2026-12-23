@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.3",
+  "command": "repair",
+  "exit_code": 3,
+  "verdict": "FAIL",
+  "records": [],
+  "data": {
+    "repair": [
+      {
+        "param": "gap",
+        "accepted": false,
+        "tries": 0,
+        "reason": "not repairable: no allowed range; declare \"gain\" or run with measured gain"
+      }
+    ]
+  }
+}

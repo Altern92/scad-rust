@@ -429,6 +429,13 @@ fn section_dia(part: &Part, c: Point, ax: Point) -> Result<Option<f64>, String> 
         2.0 * median
     }))
 }
+
+fn section_dia_outer(part: &Part, c: Point, ax: Point) -> Result<Option<f64>, String> {
+    let Some(radii) = section_radii_outer(part, c, ax)? else {
+        return Ok(None);
+    };
+    Ok(Some(radii.iter().sum::<f64>() * 2.0 / radii.len() as f64))
+}
 /// Across-corners minus across-flats spread of the section diameter: twice the range of the
 /// ray radii. An empirical estimate, not a proven bound (P64).
 fn section_spread(part: &Part, c: Point, ax: Point) -> Option<f64> {
@@ -458,6 +465,46 @@ fn section_radii(part: &Part, c: Point, ax: Point) -> Result<Option<Vec<f64>>, S
             .map_err(|e| e.to_string())?
         {
             distances.push(hit.distance);
+        }
+    }
+    if distances.len() < (RAYS * 3) / 4 {
+        return Ok(None);
+    }
+    distances.sort_by(f64::total_cmp);
+    Ok(Some(distances))
+}
+
+fn section_radii_outer(part: &Part, c: Point, ax: Point) -> Result<Option<Vec<f64>>, String> {
+    let ax = unit(ax).ok_or("axis must be nonzero")?;
+    let guide = if ax[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let u = unit(cross(ax, guide)).ok_or("cannot construct radial section basis")?;
+    let v = cross(ax, u);
+    let b = bounds(&part.mesh).ok_or("mesh has no bounds")?;
+    let reach = norm(sub(b[1], b[0])) * 2.0 + 1.0;
+    let pose = QueryPose::identity();
+    let mut distances = Vec::new();
+    for i in 0..RAYS {
+        let angle = (i as f64) * std::f64::consts::TAU / (RAYS as f64) + 0.1;
+        let direction = add(scale(u, angle.cos()), scale(v, angle.sin()));
+        let mut origin = c;
+        let mut last_hit = None;
+        for _ in 0..4 {
+            let Some(hit) = part
+                .query
+                .cast_ray(&pose, origin, direction, reach)
+                .map_err(|e| e.to_string())?
+            else {
+                break;
+            };
+            last_hit = Some(norm(sub(hit.point, c)));
+            origin = add(hit.point, scale(direction, 1.0e-6));
+        }
+        if let Some(distance) = last_hit {
+            distances.push(distance);
         }
     }
     if distances.len() < (RAYS * 3) / 4 {
@@ -619,6 +666,14 @@ fn parse_contacts(value: Value, path: &Path) -> Result<Vec<Value>, String> {
             path.display()
         ));
     };
+    if contacts.iter().any(|contact| {
+        contact.is_object() && contact.get("fit").is_some() && contact.get("pair").is_none()
+    }) {
+        return Err(format!(
+            "{}: a contact with fit must declare pair",
+            path.display()
+        ));
+    }
     Ok(contacts
         .into_iter()
         .filter(|c| c.is_object() && c.get("pair").is_some())
@@ -672,7 +727,11 @@ fn measure_fit(
             return Ok((fails, oks));
         }
         let pd = if let Some(c) = cen {
-            section_dia(peg, c, ax)
+            if cavity_at(&peg.mesh, c, ax).is_ok() {
+                section_dia_outer(peg, c, ax)
+            } else {
+                section_dia(peg, c, ax)
+            }
         } else {
             Ok(None)
         }
@@ -978,6 +1037,18 @@ pub(crate) fn run_with_model(
     assets: Option<&mut crate::mesh_assets::MeshAssets>,
     shared_model: Option<&scad_core::model::Model>,
 ) -> Outcome {
+    if let Some(path) = positioned.filter(|path| !path.is_dir()) {
+        return usage(format!(
+            "positioned path does not exist or is not a directory: {}",
+            path.display()
+        ));
+    }
+    if let Some(path) = joints.filter(|path| !path.is_file()) {
+        return usage(format!(
+            "joints file does not exist or is not a file: {}",
+            path.display()
+        ));
+    }
     let positioned = positioned
         .map(Path::to_path_buf)
         .unwrap_or_else(|| project_dir.join("build/positioned"));
@@ -1287,6 +1358,39 @@ fn run_stls_with_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fit_contact_without_pair_is_usage_error() {
+        let error = parse_contacts(
+            serde_json::json!({"contacts":[{"fit":{"peg":"peg","hole":"hole"}}]}),
+            Path::new("joints.json"),
+        )
+        .unwrap_err();
+        assert!(error.contains("fit must declare pair"));
+        assert!(
+            parse_contacts(
+                serde_json::json!({"contacts":[{"pair":["peg","hole"],"fit":{}}]}),
+                Path::new("joints.json"),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn section_diameter_uses_outer_wall_of_hollow_peg() {
+        let mesh = std::rc::Rc::new(prism(11.0, Some(10.0), 96));
+        let part = Part {
+            query: std::rc::Rc::new(QueryMesh::new(&mesh).unwrap()),
+            mesh,
+            path: "tube.stl".into(),
+            sha256: None,
+        };
+        let diameter = section_dia_outer(&part, [0.0, 0.0, 5.0], [0.0, 0.0, 1.0])
+            .unwrap()
+            .unwrap();
+        assert!((diameter - 22.0).abs() < 0.1, "{diameter}");
+        assert!(diameter > 20.0); // inner-wall negative control
+    }
 
     #[test]
     fn fit_verdict_without_requirement_source_is_never_pass_or_fail() {

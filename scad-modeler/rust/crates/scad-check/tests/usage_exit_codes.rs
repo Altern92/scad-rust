@@ -57,6 +57,41 @@ fn unwritable_result_json_path_is_a_usage_error() {
 }
 
 #[test]
+fn explicitly_missing_check_fits_paths_are_usage_errors() {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-missing-fit-paths-{}",
+        scad_core::unique_suffix()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = dir.join("absent.json");
+    assert_eq!(
+        run(&[
+            "check-fits",
+            "--project-dir",
+            dir.to_str().unwrap(),
+            "--joints",
+            missing.to_str().unwrap()
+        ])
+        .status
+        .code(),
+        Some(4)
+    );
+    assert_eq!(
+        run(&[
+            "check-fits",
+            "--project-dir",
+            dir.to_str().unwrap(),
+            "--positioned",
+            missing.to_str().unwrap()
+        ])
+        .status
+        .code(),
+        Some(4)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn printability_wall_subsampling_reaches_inconclusive_exit() {
     let dir = std::env::temp_dir().join(format!(
         "scad-wall-subsample-{}",
