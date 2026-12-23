@@ -971,9 +971,17 @@ mod tests {
 
     #[test]
     fn fmea_requires_fresh_signed_receipt_for_pass_and_rejects_edited_sources() {
-        // validate --all writes a receipt only after rendering; the OCCT CI job has no OpenSCAD (v1.3.0 Full CI)
-        if std::env::var_os("OPENSCAD").is_none() {
-            eprintln!("skipping: OPENSCAD is not set");
+        // validate --all writes a receipt only after rendering; probe the configured binary or PATH.
+        let openscad_ok = std::process::Command::new(crate::process::openscad())
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !openscad_ok {
+            assert!(
+                std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+                "OpenSCAD is required"
+            );
+            eprintln!("skipping: OpenSCAD is unavailable");
             return;
         }
         let dir = project();
@@ -1383,8 +1391,16 @@ mod tests {
     }
     #[test]
     fn scenario_worst_case_and_verdict_come_from_a_fresh_signed_receipt() {
-        if std::env::var_os("OPENSCAD").is_none() {
-            eprintln!("skipping: OPENSCAD is not set");
+        let openscad_ok = std::process::Command::new(crate::process::openscad())
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !openscad_ok {
+            assert!(
+                std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+                "OpenSCAD is required"
+            );
+            eprintln!("skipping: OpenSCAD is unavailable");
             return;
         }
         // stress = F * 50 mm * 2 mm / (10 * 4^3 / 12 mm^4): 5 N -> 9.4 MPa, 8 N -> 15.0 MPa, 20 N -> 37.5 MPa;

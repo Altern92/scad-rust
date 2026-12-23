@@ -974,7 +974,25 @@ fn measure_fit(
         }
         push_record(&record, ctx.records)?;
         if judged == Judged::Fail {
-            fails.push(format!("hole {hn} vs peg {pn} at ({:.1}, {:.1}, {:.1}): clearance {c:.2} mm (hole Ø{hd:.3}, peg Ø{pd:.3}) is outside the declared {want:.2} +- {tol:.2} mm -- Hint: resize the hole or the peg, or correct clearance_mm in the fit in joints.json",at[0],at[1],at[2]));
+            let missing_parameter = fit
+                .get("param")
+                .and_then(Value::as_str)
+                .filter(|name| {
+                    name.chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                })
+                .filter(|name| !scad_parameter_assigned(name, ctx));
+            fails.push(format!(
+                "hole {hn} vs peg {pn} at ({:.1}, {:.1}, {:.1}): clearance {c:.2} mm (hole Ø{hd:.3}, peg Ø{pd:.3}) is outside the declared {want:.2} +- {tol:.2} mm -- Hint: resize the hole or the peg, or correct clearance_mm in the fit in joints.json",
+                at[0], at[1], at[2]
+            ));
+            if let Some(name) = missing_parameter {
+                fails.push(format!(
+                    "fit parameter {name} does not exist in params.scad or parts/*.scad"
+                ));
+            }
         } else {
             oks.push(format!(
                 "{tag}: clearance {c:.2} (hole Ø{hd:.3}, peg Ø{pd:.3}), declared {want:.2}"
@@ -982,6 +1000,18 @@ fn measure_fit(
         }
     }
     Ok((fails, oks))
+}
+
+fn scad_parameter_assigned(name: &str, ctx: &RecordContext) -> bool {
+    let escaped = regex::escape(name);
+    let Ok(assignment) = regex::Regex::new(&format!(r"\b{escaped}\s*=")) else {
+        return false;
+    };
+    std::iter::once(ctx.project.join("params.scad"))
+        .chain(ctx.model.parts.iter().map(|part| part.scad.clone()))
+        .filter(|path| path.is_file())
+        .filter_map(|path| fs::read_to_string(path).ok())
+        .any(|text| assignment.is_match(&text))
 }
 
 pub fn run(
@@ -1953,6 +1983,10 @@ mod tests {
             .output()
         {
             if !output.status.success() {
+                assert!(
+                    std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+                    "OpenSCAD is required for measured fit gain"
+                );
                 eprintln!(
                     "SKIP: measured fit gain needs working OpenSCAD; --version failed: {}",
                     String::from_utf8_lossy(&output.stderr).trim()
@@ -1960,6 +1994,10 @@ mod tests {
                 return;
             }
         } else {
+            assert!(
+                std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+                "OpenSCAD is required for measured fit gain"
+            );
             eprintln!("SKIP: measured fit gain needs OpenSCAD, but it is unavailable");
             return;
         }
