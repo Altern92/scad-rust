@@ -1270,7 +1270,6 @@ fn h4_a_one_millimetre_hole_on_a_sparse_contact_face_is_found() {
 }
 
 #[test]
-#[ignore = "defect: surface sampling misses a covered host hole on a large contact face"]
 fn h4_a_one_millimetre_hole_on_a_large_contact_face_is_found() {
     let mut frame = revolved(&[(190.0, 0.0), (190.0, 10.0), (0.6, 10.0), (0.6, 0.0)], 64);
     for v in &mut frame.vertices {
@@ -1575,9 +1574,9 @@ fn h4_merge(a: Mesh, b: Mesh) -> Mesh {
     m
 }
 
-fn h4_foot_holes(s: f64) -> Vec<Point> {
-    // 2.5 x 2.5 mm foot under a 2s x 2s x 3 mm cap, standing on a host with a 1.2 mm hole under the foot.
-    let frame = revolved(&[(20.0, 0.0), (20.0, 10.0), (0.6, 10.0), (0.6, 0.0)], 64);
+fn h4_foot_holes(s: f64, r: f64) -> Vec<Point> {
+    // 2.5 x 2.5 mm foot under a 2s x 2s x 3 mm cap, standing on a host with a hole of radius r under the foot.
+    let frame = revolved(&[(20.0, 0.0), (20.0, 10.0), (r, 10.0), (r, 0.0)], 64);
     let bracket = h4_merge(
         cuboid([-1.25, -1.25, 10.0], [1.25, 1.25, 12.0]),
         cuboid([-s, -s, 12.0], [s, s, 15.0]),
@@ -1587,15 +1586,66 @@ fn h4_foot_holes(s: f64) -> Vec<Point> {
 }
 
 #[test]
-fn h4_a_contact_plane_with_three_touching_samples_is_examined() {
-    // At this size exactly three of the 20 000 base samples touch the host.
-    let holes = h4_foot_holes(52.0);
-    assert_eq!(holes.len(), 1, "{holes:?}");
+fn a_covered_hole_under_a_small_foot_is_found_at_any_part_size() {
+    for s in [52.0, 70.0, 200.0, 1000.0] {
+        let holes = h4_foot_holes(s, 0.6);
+        assert_eq!(holes.len(), 1, "s = {s}: {holes:?}");
+    }
+    // Control: a solid host has nothing to cover.
+    assert!(h4_foot_holes(200.0, 0.0).is_empty());
+}
+
+fn plate_over_hole(size: f64, hole: f64, facets: usize, own_hole: Option<f64>) -> Vec<Point> {
+    let host = size / 2.0 - 10.0;
+    let ring = |bottom: f64, top: f64, outer: f64, inner: f64, n: usize| {
+        revolved(
+            &[(outer, bottom), (outer, top), (inner, top), (inner, bottom)],
+            n,
+        )
+    };
+    let bracket = match own_hole {
+        Some(r) => ring(10.0, 13.0, size / 2.0, r, facets),
+        None => cuboid(
+            [-size / 2.0, -size / 2.0, 10.0],
+            [size / 2.0, size / 2.0, 13.0],
+        ),
+    };
+    let meshes = [
+        positioned("frame", ring(0.0, 10.0, host, hole, facets)),
+        positioned("bracket", bracket),
+    ];
+    covered_host_holes(&json!({"part":"bracket", "on":"frame"}), &meshes)
+}
+
+#[test]
+fn a_covered_hole_is_found_whatever_the_face_size_and_facet_count() {
+    for (size, hole, facets) in [
+        (80.0, 0.6, 64),
+        (1000.0, 0.6, 64),
+        (4000.0, 3.0, 12),
+        (4000.0, 3.0, 6),
+    ] {
+        let holes = plate_over_hole(size, hole, facets, None);
+        assert_eq!(
+            holes.len(),
+            1,
+            "size {size}, r {hole}, {facets} facets: {holes:?}"
+        );
+    }
+}
+
+#[test]
+fn a_hole_the_part_leaves_open_is_not_covered() {
+    // The part's own hole has the same size as the host's, or is larger: a bolt pattern, not a covered hole.
+    for own in [1.7, 2.0] {
+        let holes = plate_over_hole(80.0, 1.7, 64, Some(own));
+        assert!(holes.is_empty(), "own hole r {own}: {holes:?}");
+    }
 }
 
 #[test]
 fn h4_a_hole_with_three_candidate_samples_is_reported() {
-    // A 0.18 mm hole leaves exactly three samples in its group: the smallest group that counts.
+    // A 0.18 mm hole is far below the sampling distance.
     let mut frame = revolved(&[(20.0, 0.0), (20.0, 10.0), (0.09, 10.0), (0.09, 0.0)], 64);
     for v in &mut frame.vertices {
         v[0] += 15.0;

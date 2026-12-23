@@ -13,6 +13,8 @@ mutant's diff applied to this tree. No production code was changed.
 `h4_a_one_millimetre_hole_on_a_large_contact_face_is_found` is ignored as a defect: with the 400 mm square bracket over a host with a 1.2 mm hole, measured mesh sampling misses the hole and the mount check passes.
 Second defect, no test yet: a hole under a small contact pad of a large part is missed for the same kind of reason (the
 base samples are spread over the whole part). Both need a production change.
+Both are fixed since: `covered_host_holes` was rewritten, the first test is no longer ignored, and
+`h4_a_contact_plane_with_three_touching_samples_is_examined` was replaced because the gate at 1048 no longer exists.
 
 | Mutant (ab2ff99 line:col) | Status |
 |---|---|

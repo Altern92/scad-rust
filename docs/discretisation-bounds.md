@@ -46,18 +46,22 @@ sampling pitch.
 
 ### `printability`
 
-* Wall thickness uses face samples and ray casts, not a uniform spatial pitch: `scad-checks/src/printability.rs:155-205`
-  and `1390-1439`. At a ray hit, the reported thickness is for the mesh. There is no surface-location or thickness
-  enclosure. Since 2.0.0 `--wall-samples` defaults to 0 (every face) and a run that sampled only some faces, or whose
-  rays still miss after re-casts, is INCONCLUSIVE; with an explicit sample count a thin region between sample faces
-  can be missed. There is no universal minimum detectable wall feature in mm from a count alone.
+* Wall thickness is measured by inward rays (`thickness` in `scad-checks/src/printability.rs`): one from the centroid
+  of every sampled face, and, on a face with an edge longer than the wall limit, one next to each corner and a fixed
+  grid of 21 points between them. Two flat faces are closest above a corner of one of them, so a taper is measured at
+  its thin end. The extra rays ignore a far face more than 30 degrees off parallel: there the ray measures the
+  distance to a sharp edge, which the knife-edge warning covers. The measured thickness has no enclosure. Not seen: a
+  thin spot between two edges that cross inside large faces and fall between the grid points. Since 2.0.0
+  `--wall-samples` defaults to 0 (every face); a run that sampled only some faces, or whose centroid rays still miss
+  after re-casts, is INCONCLUSIVE.
 * Maximum thick section tests voxel centres and measures twice the nearest mesh-surface distance at each interior
-  centre: `scad-checks/src/printability.rs:600-652`. Distance-to-surface is 1-Lipschitz, so moving to the nearest
-  centre (at most `sqrt(3)*pitch/2`) changes the inscribed-ball diameter by at most `sqrt(3)*pitch`. The sampled
-  maximum is a lower bound; a solid core thinner than the grid-centre coverage diameter `sqrt(3)*pitch` can contain
-  no centre. The max-thickness gate now fails only on a sampled value above the limit, passes only when the sampled
-  maximum plus `sqrt(3)*pitch` is at or below it, and otherwise returns INCONCLUSIVE (exit 5). Its record stores
-  the one-sided proven interval `[sampled maximum, sampled maximum + sqrt(3)*pitch]` and the sampling minimum.
+  centre: `scad-checks/src/printability.rs:650-710`. The pitch starts at `max(limit/20, cbrt(bounding-box volume / 2,000,000))`
+  and grows by 3% steps until the grid fits the two-million-centre budget. Distance-to-surface is 1-Lipschitz, so
+  moving to the nearest centre (at most `sqrt(3)*pitch/2`) changes the inscribed-ball diameter by at most
+  `sqrt(3)*pitch`. The sampled maximum is a lower bound; a solid core thinner than the grid-centre coverage diameter
+  `sqrt(3)*pitch` can contain no centre. The gate fails on a sampled value above the limit, passes only when the
+  sampled maximum plus `sqrt(3)*pitch` is at or below it, and otherwise returns INCONCLUSIVE (exit 5). Its record
+  stores the one-sided proven interval `[sampled maximum, sampled maximum + sqrt(3)*pitch]`.
 * Drain-path voxel checks use centre classification and a conservative `2*sqrt(3)*pitch` interval at
   `scad-checks/src/printability.rs:779-880,1490-1537`. The centre coverage error is `sqrt(3)*pitch/2` per surface;
   a two-surface width can therefore move by `sqrt(3)*pitch`. The current two-times wider record is conservative for
@@ -65,8 +69,10 @@ sampling pitch.
   than the grid coverage size can be missed or marked undecided. The code records a sampled/inconclusive result for
   undecided routes; a trapped-core failure remains FAIL. Drain requirement decisions below the recorded sampling
   resolution are not a pass claim.
-* The in-place gap routine samples mesh surfaces (`sampled_gap`, around lines 537-555). It has no pitch-based
-  enclosure; a small gap can be missed between face samples. It reports no minimum detectable feature.
+* The in-place gap uses `scad_mesh::query::distance` on each candidate pair of component meshes
+  (`sampled_gap`, around lines 607-650). This is the exact minimum separation for the supplied triangle meshes,
+  or zero when they intersect; the printed location is found by projecting between the surfaces. A containment check remains for one body inside another. It does not bound any
+  difference between the STL and the intended CAD surfaces.
 * Overhang uses supplied face normals (`p38_overhang` call around lines 1260-1270), not a voxel pitch. It measures
   the tessellated mesh faces and cannot account for upstream surface tessellation error.
 
@@ -103,6 +109,11 @@ The only record interval in this checker (`57-90,583-662`) is a separate empiric
 for blocked access. It is not derived from thread pitch or voxel sampling. The interval applies only to the
 intersection-volume calculation on the supplied mesh; it does not bound the location error of a hidden feature or
 the upstream tessellation error.
+
+The mount check for covered host holes (`covered_host_holes`) does discretise: it follows the host's own mesh edges in
+the contact plane in steps of at most 1 mm, so a hole is found at any face size, and adds up to 400 000 surface samples.
+Points within 1.5 mm form one group; a group wider than 20 mm is dropped, and a hole whose surroundings are not host
+material at 3, 6 or 10 mm is not reported. Flat face groups below 1 mm² are not examined.
 
 ### `metal_strength`
 

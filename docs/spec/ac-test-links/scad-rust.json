@@ -240,15 +240,6 @@
  "AC-R25.1": [
   "scad-modeler/rust/crates/scad-check/tests/x4_ct_end_to_end.rs::nist_ammt_x4_surface_registers_and_compares_to_cad"
  ],
- "AC-R25.2": [
-  "scad-modeler/rust/crates/scad-check/tests/x4_ct_end_to_end.rs::missing_x4_data_is_an_error_when_tools_are_required",
-  "scad-modeler/rust/crates/scad-check/tests/x4_ct_end_to_end.rs::nist_ammt_x4_surface_registers_and_compares_to_cad"
- ],
- "AC-R26.1": [
-  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::matrix_ranks_fail_over_inconclusive_over_unverified_and_passes_only_with_a_pass_record",
-  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes",
-  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::skipped_expensive_check_makes_its_requirement_unverified_never_pass"
- ],
  "AC-R26.2": [
   "scad-modeler/rust/crates/scad-core/src/record.rs::pass_with_interval_not_wholly_within_limit_is_inconclusive",
   "scad-modeler/rust/crates/scad-checks/src/requirements.rs::pass_with_uncertainty_crossing_its_limit_is_inconclusive",
@@ -403,9 +394,6 @@
  "AC-R52.2": [
   "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes"
  ],
- "AC-R53.1": [
-  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes"
- ],
  "AC-R53.2": [
   "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes",
   "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::coverage_matrix_exits_by_the_worst_requirement"
@@ -437,12 +425,6 @@
  "AC-R56.3": [
   "scad-modeler/rust/crates/scad-check/tests/mcp_stdio.rs::input_text_only_in_untrusted_fields_and_without_control_characters",
   "scad-modeler/rust/crates/scad-checks/tests/result_schema.rs::every_free_string_in_the_schema_is_marked_untrusted"
- ],
- "AC-R57.1": [
-  "scad-modeler/rust/crates/scad-checks/src/check_fits.rs::fit_fail_names_parameter_parts_and_gain_range_without_changing_the_verdict"
- ],
- "AC-R57.2": [
-  "scad-modeler/rust/crates/scad-checks/src/check_fits.rs::failing_fit_measures_gain_from_a_positioned_rerender_when_openscad_is_available"
  ],
  "AC-R40.1": [
   "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::cargo_deny_check_runs_when_installed_and_required"
@@ -506,9 +488,6 @@
  "AC-R65.3": [
   "scad-modeler/rust/crates/scad-core/src/record.rs::geometry_paths_use_forward_slashes_and_project_relative_components"
  ],
- "AC-R66.1": [
-  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::ccd_miss_table_matches_current_motion_sweep"
- ],
  "AC-R66.2": [
   "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::close_linear_pass_is_certified_without_inventing_contact",
   "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::coupled_revolute_pair_with_half_millimetre_margin_is_certified",
@@ -526,17 +505,6 @@
  "AC-R67.2": [
   "scad-modeler/rust/crates/scad-checks/src/check_joint_graph.rs::over_constrained_loop_and_redundant_drivers_are_flagged",
   "scad-modeler/rust/crates/scad-checks/src/check_joint_graph.rs::undriven_slider_is_under_constrained_and_unknown_never_passes"
- ],
- "AC-R68.1": [
-  "scad-modeler/rust/crates/scad-checks/src/assembly_sequence.rs::insertion_reports_free_negative_z_for_lid_order",
-  "scad-modeler/rust/crates/scad-checks/src/assembly_sequence.rs::insertion_fail_names_cage_as_blocker_in_each_direction"
- ],
- "AC-R68.2": [
-  "scad-modeler/rust/crates/scad-checks/src/fasteners/tests.rs::hex_key_envelope_follows_the_iso_4762_key_size",
-  "scad-modeler/rust/crates/scad-checks/src/fasteners/tests.rs::tool_access_passes_open_plate_and_names_lid_ten_mm_above_head"
- ],
- "AC-R69.1": [
-  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::declared_press_fit_fails_when_rotating_pin_is_swallowed_at_a_sample"
  ],
  "AC-R69.2": [
   "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::declared_press_fit_with_surface_interference_passes_motion_sweep"
@@ -726,12 +694,6 @@
   "scad-modeler/rust/crates/scad-mesh/src/voxel.rs::narrow_bridge_gap_is_reported_and_two_mm_gap_is_not",
   "scad-modeler/rust/crates/scad-check/tests/voxel_audit_cli.rs::voxel_audit_cli_emits_sampled_record_and_optional_data"
  ],
- "AC-R10.1": [
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mutant_ledger_has_no_open_false_pass_mutants_in_required_checkers"
- ],
- "AC-R6.1": [
-  "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mutant_ledger_has_no_open_false_pass_mutants_in_required_checkers"
- ],
  "AC-R8.3": [
   "scad-modeler/rust/crates/scad-checks/tests/validate_timings.rs::gear_reduction_timings_cover_announced_gates_and_do_not_change_receipts"
  ],
@@ -867,11 +829,5 @@
  ],
  "AC-R30.3": [
   "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::release_requires_a_hidden_benchmark_run_for_its_version"
- ],
- "AC-R100.1": [
-  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::variant_approval_round_trip_waivers_tamper_and_refusals",
-  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::freshness_manifest_collects_material_files_from_run_records_and_requirements",
-  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::freshness_tracks_nested_external_openscad_libraries",
-  "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::freshness_manifest_detects_changed_external_input_and_names_dependents"
  ]
 }

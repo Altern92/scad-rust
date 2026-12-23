@@ -25,6 +25,77 @@ fn swallowed_contact_json_keeps_rounded_angle_list_shape() {
 }
 
 #[test]
+fn motion_driver_type_is_exact_and_missing_type_defaults_to_revolute() {
+    let contacts: [Value; 0] = [];
+    let valid = vec![json!({"id":"m","drivers":[{"part":"a"}]})];
+    assert!(typed_fields(&contacts, &valid).is_ok());
+    for kind in [
+        Value::Null,
+        json!("slider"),
+        json!("linear"),
+        json!("Prismatic"),
+        json!(7),
+    ] {
+        let motions = vec![json!({"id":"m","drivers":[{"part":"a","type":kind}]})];
+        let error = typed_fields(&contacts, &motions).unwrap_err();
+        assert!(error.contains("revolute") && error.contains("prismatic"));
+    }
+    for kind in ["revolute", "prismatic"] {
+        let motions = vec![json!({"id":"m","drivers":[{"part":"a","type":kind}]})];
+        assert!(typed_fields(&contacts, &motions).is_ok());
+    }
+}
+
+#[test]
+fn driver_group_pair_is_skipped_only_for_identical_ordered_driver_lists() {
+    let resolved = vec![
+        (json!({"part":"a","_driver_id":"g0"}), 0),
+        (json!({"part":"b","_driver_id":"g0"}), 1),
+        (json!({"part":"a","_driver_id":"g1"}), 0),
+        (json!({"part":"c","_driver_id":"g1"}), 2),
+        (json!({"part":"b"}), 1),
+    ];
+    assert!(!same_ordered_drivers(&resolved, 0, 1));
+    let one_group = vec![
+        (json!({"part":"a","_driver_id":"g0"}), 0),
+        (json!({"part":"b","_driver_id":"g0"}), 1),
+    ];
+    assert!(same_ordered_drivers(&one_group, 0, 1));
+}
+
+#[test]
+fn combined_motion_grid_is_bounded_and_keeps_the_corners() {
+    let two = combined_motion_positions(&vec![json!({"range_deg":[0,50]}); 2]);
+    assert_eq!(two.len(), 256);
+    for corner in [[0., 0.], [50., 0.], [0., 50.], [50., 50.]] {
+        assert!(two.iter().any(|p| p == &corner), "{corner:?}");
+    }
+    for count in [3, 8, 9, 40] {
+        let grid = combined_motion_positions(&vec![json!({"range_deg":[0,1]}); count]);
+        assert!(grid.len() > 200 && grid.len() <= MAX_COMBINED_POSITIONS);
+        assert!(grid.iter().all(|p| p.len() == count));
+    }
+}
+
+#[test]
+fn motion_joints_reject_non_objects_null_and_motions_typo() {
+    let dir =
+        std::env::temp_dir().join(format!("scad-motion-reader-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("joints.json");
+    for input in ["7", r#"{"motion":null}"#, r#"{"motions":[]}"#] {
+        fs::write(&path, input).unwrap();
+        assert!(read_joints(&path).is_err(), "accepted {input}");
+    }
+    // A bare list of contacts is the documented short form.
+    for input in ["{}", "[]"] {
+        fs::write(&path, input).unwrap();
+        assert!(read_joints(&path).is_ok(), "rejected {input}");
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn one_driver_per_part_keeps_the_legacy_pose_bytes() {
     let drivers = vec![
         (
@@ -1209,8 +1280,8 @@ fn driver_transform_rotates_about_declared_origin_and_handles_groups() {
         expand(&[json!({"drivers":[{"parts":["a","b"],"type":"prismatic","axis":[1,0,0]}]})]);
     assert_eq!(grouped[0]["drivers"].as_array().map(Vec::len), Some(2));
     assert_eq!(
-        grouped[0]["drivers"][0]["_group"],
-        grouped[0]["drivers"][1]["_group"]
+        grouped[0]["drivers"][0]["_driver_id"],
+        grouped[0]["drivers"][1]["_driver_id"]
     );
 }
 
