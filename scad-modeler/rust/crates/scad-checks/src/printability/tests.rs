@@ -485,6 +485,35 @@ fn cube(lo: [f64; 3], hi: [f64; 3], reverse: bool) -> Mesh {
     Mesh { vertices, faces }
 }
 
+#[test]
+fn exact_in_place_gap_finds_edge_to_edge_distance_and_clear_control() {
+    let a = cube([0.0, 0.0, 0.0], [10.0, 10.0, 10.0], false);
+    let near = cube([10.05, 2.0, 0.0], [20.05, 8.0, 10.0], false);
+    let clear = cube([12.0, 2.0, 0.0], [22.0, 8.0, 10.0], false);
+    let (gap, _) = super::sampled_gap(&a, &near).unwrap();
+    assert!((gap - 0.05).abs() < 1e-8, "gap={gap}");
+    let (gap, _) = super::sampled_gap(&a, &clear).unwrap();
+    assert!((gap - 2.0).abs() < 1e-8);
+}
+
+#[test]
+fn thick_section_grows_pitch_to_budget_and_preserves_coarse_inconclusive() {
+    let cube = cube([0.0; 3], [60.0; 3], false);
+    let (thick, _, pitch) = super::thickest_section_with_mode(&cube, 4.0, false).unwrap();
+    assert!(thick > 4.0);
+    assert!(pitch > 4.0 / 20.0);
+    assert_eq!(
+        super::thick_section_verdict(thick, pitch, 4.0),
+        scad_core::record::Judged::Fail
+    );
+
+    let (thick, _, pitch) = super::thickest_section_with_mode(&cube, 59.9, false).unwrap();
+    assert_eq!(
+        super::thick_section_verdict(thick, pitch, 59.9),
+        scad_core::record::Judged::Inconclusive
+    );
+}
+
 fn subdivided_cube_with_reversed_component() -> Mesh {
     let divisions = 6usize;
     let mut mesh = Mesh::default();

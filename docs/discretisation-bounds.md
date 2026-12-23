@@ -46,18 +46,18 @@ sampling pitch.
 
 ### `printability`
 
-* Wall thickness uses face samples and ray casts, not a uniform spatial pitch: `scad-checks/src/printability.rs:155-205`
-  and `1390-1439`. At a ray hit, the reported thickness is for the mesh. There is no surface-location or thickness
-  enclosure. Since 2.0.0 `--wall-samples` defaults to 0 (every face) and a run that sampled only some faces, or whose
-  rays still miss after re-casts, is INCONCLUSIVE; with an explicit sample count a thin region between sample faces
-  can be missed. There is no universal minimum detectable wall feature in mm from a count alone.
+* Wall thickness is measured by inward rays from face samples: `scad-checks/src/printability.rs:155-205` and
+  `1390-1439`. At a ray hit, the reported thickness is for the mesh, without a surface-location or thickness
+  enclosure. A large face can contain a thin region between tested rays; the current one-centroid-per-face method
+  does not guarantee coverage of its area, and a complete set of face rays can therefore miss a defect.
 * Maximum thick section tests voxel centres and measures twice the nearest mesh-surface distance at each interior
-  centre: `scad-checks/src/printability.rs:600-652`. Distance-to-surface is 1-Lipschitz, so moving to the nearest
-  centre (at most `sqrt(3)*pitch/2`) changes the inscribed-ball diameter by at most `sqrt(3)*pitch`. The sampled
-  maximum is a lower bound; a solid core thinner than the grid-centre coverage diameter `sqrt(3)*pitch` can contain
-  no centre. The max-thickness gate now fails only on a sampled value above the limit, passes only when the sampled
-  maximum plus `sqrt(3)*pitch` is at or below it, and otherwise returns INCONCLUSIVE (exit 5). Its record stores
-  the one-sided proven interval `[sampled maximum, sampled maximum + sqrt(3)*pitch]` and the sampling minimum.
+  centre: `scad-checks/src/printability.rs:650-710`. The pitch starts at `max(limit/20, cbrt(bounding-box volume / 2,000,000))`
+  and grows by 3% steps until the grid fits the two-million-centre budget. Distance-to-surface is 1-Lipschitz, so
+  moving to the nearest centre (at most `sqrt(3)*pitch/2`) changes the inscribed-ball diameter by at most
+  `sqrt(3)*pitch`. The sampled maximum is a lower bound; a solid core thinner than the grid-centre coverage diameter
+  `sqrt(3)*pitch` can contain no centre. The gate fails on a sampled value above the limit, passes only when the
+  sampled maximum plus `sqrt(3)*pitch` is at or below it, and otherwise returns INCONCLUSIVE (exit 5). Its record
+  stores the one-sided proven interval `[sampled maximum, sampled maximum + sqrt(3)*pitch]`.
 * Drain-path voxel checks use centre classification and a conservative `2*sqrt(3)*pitch` interval at
   `scad-checks/src/printability.rs:779-880,1490-1537`. The centre coverage error is `sqrt(3)*pitch/2` per surface;
   a two-surface width can therefore move by `sqrt(3)*pitch`. The current two-times wider record is conservative for
@@ -65,8 +65,10 @@ sampling pitch.
   than the grid coverage size can be missed or marked undecided. The code records a sampled/inconclusive result for
   undecided routes; a trapped-core failure remains FAIL. Drain requirement decisions below the recorded sampling
   resolution are not a pass claim.
-* The in-place gap routine samples mesh surfaces (`sampled_gap`, around lines 537-555). It has no pitch-based
-  enclosure; a small gap can be missed between face samples. It reports no minimum detectable feature.
+* The in-place gap uses `scad_mesh::query::distance` on each candidate pair of component meshes
+  (`sampled_gap`, around lines 607-631). This is the exact minimum separation for the supplied triangle meshes,
+  or zero when they intersect. A containment check remains for one body inside another. It does not bound any
+  difference between the STL and the intended CAD surfaces.
 * Overhang uses supplied face normals (`p38_overhang` call around lines 1260-1270), not a voxel pitch. It measures
   the tessellated mesh faces and cannot account for upstream surface tessellation error.
 

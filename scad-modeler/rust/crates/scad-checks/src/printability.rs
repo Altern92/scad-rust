@@ -5,7 +5,7 @@ use scad_core::record::{
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
     Containment, Mesh, Point,
-    query::{QueryMesh, QueryPose},
+    query::{QueryMesh, QueryPose, distance},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -609,22 +609,25 @@ fn sampled_gap(a: &Mesh, b: &Mesh) -> Option<(f64, Point)> {
     let qb = QueryMesh::new(b).ok()?;
     let ca = Containment::new(a)?;
     let cb = Containment::new(b)?;
-    let mut best: Option<(f64, Point)> = None;
-    for (source, query, containment) in [(&a, &qb, &cb), (&b, &qa, &ca)] {
-        for point in surface_samples(source) {
-            if containment.contains(point) {
-                return Some((0.0, point));
-            }
-            let hit = query
-                .closest_point(&QueryPose::IDENTITY, point, false, None)
-                .ok()??;
-            let distance = norm(sub(hit.point, point));
-            if best.is_none_or(|(current, _)| distance < current) {
-                best = Some((distance, scale(add(point, hit.point), 0.5)));
-            }
-        }
+    if let Some(point) = surface_samples(a)
+        .into_iter()
+        .find(|point| cb.contains(*point))
+    {
+        return Some((0.0, point));
     }
-    best
+    if let Some(point) = surface_samples(b)
+        .into_iter()
+        .find(|point| ca.contains(*point))
+    {
+        return Some((0.0, point));
+    }
+    let gap = distance(&qa, &QueryPose::IDENTITY, &qb, &QueryPose::IDENTITY).ok()?;
+    let [a_lo, a_hi] = bounds(a)?;
+    let [b_lo, b_hi] = bounds(b)?;
+    let point = std::array::from_fn(|axis| {
+        ((a_lo[axis] + a_hi[axis]) * 0.5 + (b_lo[axis] + b_hi[axis]) * 0.5) * 0.5
+    });
+    Some((gap, point))
 }
 
 fn add(a: Point, b: Point) -> Point {
@@ -675,14 +678,20 @@ fn thickest_section_with_mode(
     let [lo, hi] = bounds(mesh)?;
     let extents = sub(hi, lo);
     let volume = extents.into_iter().product::<f64>();
-    let pitch = (max_thick / 20.0).max((volume / MAX_THICK_SAMPLES as f64).cbrt());
+    let mut pitch = (max_thick / 20.0).max((volume / MAX_THICK_SAMPLES as f64).cbrt());
     if !pitch.is_finite() || pitch <= 0.0 {
         return None;
     }
-    let dims = extents.map(|span| ((span / pitch).ceil() as usize).max(1));
-    if dims.into_iter().try_fold(1usize, usize::checked_mul)? > MAX_THICK_SAMPLES {
-        return None;
-    }
+    let dims = loop {
+        let dims = extents.map(|span| ((span / pitch).ceil() as usize).max(1));
+        if dims.into_iter().try_fold(1usize, usize::checked_mul)? <= MAX_THICK_SAMPLES {
+            break dims;
+        }
+        pitch *= 1.03;
+        if !pitch.is_finite() {
+            return None;
+        }
+    };
     let containment = Containment::new(mesh)?;
     let query = QueryMesh::new(mesh).ok()?;
     let count = dims[0] * dims[1] * dims[2];
