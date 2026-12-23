@@ -10,6 +10,9 @@ use sha2::{Digest, Sha256};
 
 const MINIMUM_MATCH_FRACTION: f64 = 0.5;
 const STL_COARSE_START_POINTS: usize = 5_000;
+const DEFAULT_MAX_UNCOVERED_PERCENT: f64 = 1.0;
+const MAX_REJECTED_SCAN_PERCENT: f64 = 1.0;
+const MAX_REGISTRATION_UNMATCHED_PERCENT: f64 = 5.0;
 use std::{
     io::{BufWriter, Read, Write},
     path::PathBuf,
@@ -171,6 +174,15 @@ fn registration_verdict(failed: bool, weak_direction: bool, rejected_fraction: f
     }
 }
 
+fn rejected_share(loaded: usize, rejected: u64) -> f64 {
+    let total = loaded as u64 + rejected;
+    if total == 0 {
+        0.0
+    } else {
+        rejected as f64 / total as f64
+    }
+}
+
 fn usage(message: String) -> CliOutput {
     CliOutput {
         stderr: format!("{message}\n"),
@@ -236,11 +248,25 @@ pub(crate) struct ScanDeviation {
     /// Deterministically sample at most this many scan points for deviation analysis.
     #[arg(long)]
     sample_points: Option<usize>,
+    /// Maximum nominal surface area that may be uncovered before the result is inconclusive.
+    #[arg(long, default_value_t = DEFAULT_MAX_UNCOVERED_PERCENT, value_parser = super::finite_arg)]
+    max_uncovered_percent: f64,
     #[arg(long, required = true)]
     out: PathBuf,
     #[arg(long)]
     json: bool,
 }
+
+type DeviationRun = (
+    deviation::DeviationStats,
+    String,
+    String,
+    usize,
+    u64,
+    u64,
+    bool,
+);
+
 impl ScanDeviation {
     pub(crate) fn run(self) -> CliOutput {
         if self.max_match <= self.tolerance_band {
@@ -249,9 +275,14 @@ impl ScanDeviation {
         if self.sample_points == Some(0) {
             return usage("--sample-points must be greater than zero".into());
         }
-        let run = || -> Result<(deviation::DeviationStats, String, String, usize), String> {
+        if !(0.0..=100.0).contains(&self.max_uncovered_percent) {
+            return usage("--max-uncovered-percent must be in [0, 100]".into());
+        }
+        let run = || -> Result<DeviationRun, String> {
             let mut cloud = scan::load(&self.scan).map_err(|e| e.to_string())?;
             let loaded_points = cloud.points.len();
+            let rejected_count = cloud.rejected_non_finite + cloud.invalid_e57_points;
+            let rejected_non_finite = cloud.rejected_non_finite;
             if let Some(max_points) = self.sample_points {
                 sample_cloud_points(&mut cloud, max_points);
             }
@@ -261,13 +292,53 @@ impl ScanDeviation {
                 hash_file(&self.nominal).map_err(|e| format!("cannot hash nominal STL: {e}"))?;
             let scan_hash =
                 hash_file(&self.scan).map_err(|e| format!("cannot hash scan input: {e}"))?;
+            let mut registration_pass = true;
             let transform = if let Some(path) = &self.transform {
                 let v: serde_json::Value = serde_json::from_slice(
                     &std::fs::read(path).map_err(|e| format!("cannot read transform: {e}"))?,
                 )
                 .map_err(|e| format!("invalid transform JSON: {e}"))?;
-                let t = v.get("transform").unwrap_or(&v);
-                icp::Transform {
+                let t = v
+                    .pointer("/records/0/resolve/transform")
+                    .or_else(|| v.get("transform"))
+                    .unwrap_or(&v);
+                if let Some(verdict) = v
+                    .get("verdict")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| {
+                        v.pointer("/records/0/verdict")
+                            .and_then(serde_json::Value::as_str)
+                    })
+                {
+                    registration_pass = verdict == "PASS";
+                }
+                if let Some(hashes) = v
+                    .pointer("/records/0/derived_from/geometry")
+                    .and_then(serde_json::Value::as_array)
+                {
+                    for (index, expected) in [(0, &hash), (1, &scan_hash)] {
+                        if let Some(actual) = hashes
+                            .get(index)
+                            .and_then(|g| g.get("sha256"))
+                            .and_then(serde_json::Value::as_str)
+                        {
+                            if actual != expected {
+                                return Err(format!(
+                                    "transform {name} hash does not match the supplied file",
+                                    name = if index == 0 { "nominal" } else { "scan" }
+                                ));
+                            }
+                        } else {
+                            eprintln!(
+                                "NOTE: transform file has no {} hash to verify",
+                                if index == 0 { "nominal" } else { "scan" }
+                            );
+                        }
+                    }
+                } else {
+                    eprintln!("NOTE: transform file has no input hashes to verify");
+                }
+                let transform = icp::Transform {
                     rotation: serde_json::from_value(
                         t.get("rotation")
                             .cloned()
@@ -280,7 +351,26 @@ impl ScanDeviation {
                             .ok_or("transform missing translation_mm")?,
                     )
                     .map_err(|e| e.to_string())?,
+                };
+                let gram = std::array::from_fn::<_, 3, _>(|i| {
+                    std::array::from_fn::<_, 3, _>(|j| {
+                        (0..3)
+                            .map(|k| transform.rotation[k][i] * transform.rotation[k][j])
+                            .sum::<f64>()
+                    })
+                });
+                let max_error = (0..3)
+                    .flat_map(|i| (0..3).map(move |j| (i, j)))
+                    .map(|(i, j)| (gram[i][j] - if i == j { 1.0 } else { 0.0 }).abs())
+                    .fold(0.0, f64::max);
+                let m = transform.rotation;
+                let determinant = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+                    - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                    + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+                if max_error > 1e-6 || determinant <= 0.0 {
+                    return Err("transform rotation must be a proper rotation (max |R^T R - I| <= 1e-6 and determinant > 0)".into());
                 }
+                transform
             } else {
                 icp::Transform::IDENTITY
             };
@@ -296,9 +386,20 @@ impl ScanDeviation {
                 hash,
                 scan_hash,
                 loaded_points,
+                rejected_non_finite,
+                rejected_count,
+                registration_pass,
             ))
         };
-        let (r, hash, scan_hash, loaded_points) = match run() {
+        let (
+            r,
+            hash,
+            scan_hash,
+            loaded_points,
+            rejected_non_finite,
+            rejected_count,
+            registration_pass,
+        ) = match run() {
             Ok(x) => x,
             Err(e) => return usage(format!("scan-deviation: {e}")),
         };
@@ -307,6 +408,9 @@ impl ScanDeviation {
         } else if r.unmatched > 0
             || r.matched == 0
             || r.matched as f64 / (r.points.len() as f64) < MINIMUM_MATCH_FRACTION
+            || r.uncovered_percent > self.max_uncovered_percent
+            || rejected_share(loaded_points, rejected_count) > MAX_REJECTED_SCAN_PERCENT / 100.0
+            || !registration_pass
         {
             Judged::Inconclusive
         } else {
@@ -340,8 +444,8 @@ impl ScanDeviation {
                 .into(),
         );
         record.assumptions.push(format!(
-            "flag tolerance band: ±{} mm; nominal face coverage sampling radius: {} mm",
-            self.tolerance_band, self.sampling_radius
+            "flag tolerance band: ±{} mm; nominal face coverage sampling radius: {} mm; maximum uncovered area: {}%",
+            self.tolerance_band, self.sampling_radius, self.max_uncovered_percent
         ));
         if r.points.len() < loaded_points {
             record.assumptions.push(format!(
@@ -409,7 +513,7 @@ impl ScanDeviation {
         record
             .assumptions
             .push("population standard deviation; nearest-rank percentiles".into());
-        record.resolve = serde_json::json!({"matched":r.matched,"unmatched":r.unmatched,"loaded_points":loaded_points,"analyzed_points":r.points.len(),"sampling_resolution":{"sample_count":r.points.len(),"unit":"points","population_count":loaded_points},"minimum_match_fraction":MINIMUM_MATCH_FRACTION,"mean_mm":r.mean_mm,"std_mm":r.std_mm,"min_mm":r.min_mm,"max_mm":r.max_mm,"p1_mm":r.percentiles_mm[0],"p5_mm":r.percentiles_mm[1],"p50_mm":r.percentiles_mm[2],"p95_mm":r.percentiles_mm[3],"p99_mm":r.percentiles_mm[4],"uncovered_area_mm2":r.uncovered_area_mm2,"uncovered_percent":r.uncovered_percent,"warnings":r.orientation_warning,"clusters":clusters,"sidecar":{"path":self.out,"sha256":ply_hash},"colour_scale":{"min_mm":-colour_range,"max_mm":colour_range,"tolerance_mm":self.tolerance_band}});
+        record.resolve = serde_json::json!({"matched":r.matched,"unmatched":r.unmatched,"loaded_points":loaded_points,"rejected_non_finite":rejected_non_finite,"max_uncovered_percent":self.max_uncovered_percent,"analyzed_points":r.points.len(),"sampling_resolution":{"sample_count":r.points.len(),"unit":"points","population_count":loaded_points},"minimum_match_fraction":MINIMUM_MATCH_FRACTION,"mean_mm":r.mean_mm,"std_mm":r.std_mm,"min_mm":r.min_mm,"max_mm":r.max_mm,"p1_mm":r.percentiles_mm[0],"p5_mm":r.percentiles_mm[1],"p50_mm":r.percentiles_mm[2],"p95_mm":r.percentiles_mm[3],"p99_mm":r.percentiles_mm[4],"uncovered_area_mm2":r.uncovered_area_mm2,"uncovered_percent":r.uncovered_percent,"warnings":r.orientation_warning,"clusters":clusters,"sidecar":{"path":self.out,"sha256":ply_hash},"colour_scale":{"min_mm":-colour_range,"max_mm":colour_range,"tolerance_mm":self.tolerance_band}});
         let mut records = Vec::new();
         if let Err(e) = record::push(&record, &mut records) {
             return usage(e);
@@ -419,7 +523,7 @@ impl ScanDeviation {
             format!("{data:#}\n")
         } else {
             format!(
-                "matched: {}\nunmatched: {}\nminimum match fraction: 0.500\nmean/std: {:?} / {:?} mm\nmin/max: {:?} / {:?} mm\nP1/P5/P50/P95/P99: {:?}\nuncovered nominal area: {:.6} mm² ({:.3}%)\nflagged points: {}\nflagged clusters: {:?}\nwarning: {:?}\n",
+                "matched: {}\nunmatched: {}\nminimum match fraction: 0.500\nmean/std: {:?} / {:?} mm\nmin/max: {:?} / {:?} mm\nP1/P5/P50/P95/P99: {:?}\nuncovered nominal area: {:.6} mm² ({:.3}%)\n{}flagged points: {}\nflagged clusters: {:?}\nwarning: {:?}\n",
                 r.matched,
                 r.unmatched,
                 r.mean_mm,
@@ -429,6 +533,16 @@ impl ScanDeviation {
                 r.percentiles_mm,
                 r.uncovered_area_mm2,
                 r.uncovered_percent,
+                if verdict == Judged::Inconclusive
+                    && r.uncovered_percent > self.max_uncovered_percent
+                {
+                    format!(
+                        "INCONCLUSIVE: uncovered nominal area {:.3}% exceeds --max-uncovered-percent {:.3}%\n",
+                        r.uncovered_percent, self.max_uncovered_percent
+                    )
+                } else {
+                    String::new()
+                },
                 r.points.iter().filter(|p| p.flagged).count(),
                 r.clusters,
                 r.orientation_warning
@@ -611,8 +725,15 @@ impl ScanRegister {
         } else {
             rejected_count as f64 / denominator as f64
         };
-        let verdict =
-            registration_verdict(false, result.weak_direction.is_some(), rejected_fraction);
+        let unresolved_direction = result.weak_direction.is_some()
+            && !(cloud.source_format == "STL" && result.unmatched_points == 0);
+        let verdict = registration_verdict(
+            false,
+            unresolved_direction
+                || result.unmatched_points as f64 / loaded_count.max(1) as f64
+                    > MAX_REGISTRATION_UNMATCHED_PERCENT / 100.0,
+            rejected_fraction,
+        );
         let mut record = Record::new(
             "metrology.icp",
             "point-to-plane ICP registration",
@@ -672,6 +793,7 @@ impl ScanRegister {
             "rejected_non_finite": cloud.rejected_non_finite,
             "invalid_e57_points": cloud.invalid_e57_points,
             "rejected_fraction": rejected_fraction,
+            "unmatched_percent": result.unmatched_points as f64 / loaded_count.max(1) as f64 * 100.0,
             "transform": {
                 "rotation": result.transform.rotation,
                 "translation_mm": result.transform.translation_mm,
@@ -725,6 +847,14 @@ impl ScanRegister {
                     (Some(v), Judged::Inconclusive) => format!(
                         "INCONCLUSIVE: unobservable direction (rot x/y/z rad, trans x/y/z mm) {v:?}\n"
                     ),
+                    (_, Judged::Inconclusive)
+                        if result.unmatched_points as f64 / loaded_count.max(1) as f64
+                            > MAX_REGISTRATION_UNMATCHED_PERCENT / 100.0 =>
+                        format!(
+                            "INCONCLUSIVE: unmatched point share {:.1}% exceeds {:.1}%\n",
+                            result.unmatched_points as f64 / loaded_count.max(1) as f64 * 100.0,
+                            MAX_REGISTRATION_UNMATCHED_PERCENT
+                        ),
                     (_, Judged::Pass) =>
                         "PASS: registration converged and is well conditioned\n".into(),
                     (None, Judged::Inconclusive) => "INCONCLUSIVE\n".into(),
@@ -753,11 +883,21 @@ impl ScanRegister {
 
 #[cfg(test)]
 mod scan_register_tests {
-    use super::{Judged, registration_verdict, sample_cloud_points, scan, stl_registration_sample};
+    use super::{
+        Judged, registration_verdict, rejected_share, sample_cloud_points, scan,
+        stl_registration_sample,
+    };
 
     #[test]
     fn registration_failure_takes_precedence_over_dropped_point_inconclusive() {
         assert_eq!(registration_verdict(true, false, 0.9), Judged::Fail);
+    }
+
+    #[test]
+    fn scan_deviation_rejected_share_includes_all_rejected_points() {
+        assert!(rejected_share(99, 2) > 0.01);
+        assert!(rejected_share(100, 1) <= 0.01);
+        assert_eq!(rejected_share(0, 0), 0.0);
     }
 
     #[test]

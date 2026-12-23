@@ -492,6 +492,8 @@ fn register_then_compare(
             "0.05",
             "--sampling-radius",
             "1.0",
+            "--max-uncovered-percent",
+            "100",
             "--json",
             "--out",
         ])

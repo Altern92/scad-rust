@@ -122,7 +122,9 @@ pub fn register(
     let starts = if let Some(t) = options.initial {
         vec![t]
     } else if options.multi_start {
-        axis_starts(&sample, nominal)
+        let mut starts = vec![Transform::IDENTITY];
+        starts.extend(axis_starts(&sample, nominal));
+        starts
     } else {
         vec![Transform::IDENTITY]
     };
@@ -132,7 +134,15 @@ pub fn register(
         let result = iterate(&sample, &surface, start, options)
             .and_then(|(t, iterations)| diagnose(&scan.points, &surface, t, iterations, options));
         match result {
-            Ok(r) if best.as_ref().is_none_or(|b| r.rms_mm < b.rms_mm) => best = Some(r),
+            Ok(r)
+                if best.as_ref().is_none_or(|b| {
+                    (r.matched_points, -r.rms_mm)
+                        .partial_cmp(&(b.matched_points, -b.rms_mm))
+                        .is_some_and(|order| order.is_gt())
+                }) =>
+            {
+                best = Some(r)
+            }
             Ok(_) => {}
             Err(e) => errors.push(e),
         }
@@ -404,7 +414,7 @@ pub(crate) fn barycentric(a: Point, b: Point, c: Point, q: Point) -> [f64; 3] {
 
 fn axis_starts(points: &[Point], mesh: &Mesh) -> Vec<Transform> {
     let sc = centroid(points);
-    let mc = centroid(&mesh.vertices);
+    let mc = area_centroid(mesh);
     let mut out = Vec::new();
     for perm in [
         [0, 1, 2],
@@ -433,6 +443,23 @@ fn axis_starts(points: &[Point], mesh: &Mesh) -> Vec<Transform> {
         }
     }
     out
+}
+
+fn area_centroid(mesh: &Mesh) -> Point {
+    let mut weighted = [0.0; 3];
+    let mut total = 0.0;
+    for face in &mesh.faces {
+        let [a, b, c] = face.map(|i| mesh.vertices[i as usize]);
+        let area = norm(cross(sub(b, a), sub(c, a))) * 0.5;
+        let centre = mulv(add(add(a, b), c), 1.0 / 3.0);
+        weighted = add(weighted, mulv(centre, area));
+        total += area;
+    }
+    if total > 0.0 {
+        mulv(weighted, 1.0 / total)
+    } else {
+        centroid(&mesh.vertices)
+    }
 }
 
 /// Apply rotation `w` (rad) about `centre`, then translation `v`, after `t`.
