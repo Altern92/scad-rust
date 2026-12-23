@@ -3493,6 +3493,26 @@ mod lock_boundary_tests {
         assert!(project.join(".scad-check.lock").is_file());
         let _ = fs::remove_dir_all(&project);
     }
+
+    // F-06: hashing a FIFO (for example a `loads.json` made with mkfifo) must not block.
+    #[cfg(unix)]
+    #[test]
+    fn hash_of_a_fifo_is_none_and_does_not_block_while_a_regular_file_is_hashed() {
+        let dir = std::env::temp_dir().join(format!(
+            "scad-hash-fifo-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        assert!(fs::create_dir_all(&dir).is_ok());
+        let fifo = dir.join("loads.json");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.is_ok_and(|s| s.success()));
+        assert_eq!(super::hash(&fifo), None);
+        let regular = dir.join("plain.json");
+        assert!(fs::write(&regular, b"{}").is_ok());
+        assert!(super::hash(&regular).is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
@@ -5279,7 +5299,8 @@ fn same_assembly_geometry(
 }
 
 pub(crate) fn hash(path: &Path) -> Option<String> {
-    let mut file = File::open(path).ok()?;
+    // A FIFO or device would block here: it has no hash.
+    let mut file = scad_mesh::open_regular(path).ok()?;
     let mut digest = Sha256::new();
     let mut buffer = [0; 32768];
     loop {
@@ -6018,6 +6039,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
         "scad_tests.json",
         "acceptance.json",
         "budget.json",
+        "loads.json",
     ];
     // A declaration that is a FIFO or a device would block the first read: usage error.
     if let Some(name) = json_files

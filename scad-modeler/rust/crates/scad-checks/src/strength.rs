@@ -579,7 +579,10 @@ fn column(entry: &Value, material: &Value, mesh: &Mesh) -> Result<CaseReport, St
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {
-    let body = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut body = Vec::new();
+    scad_mesh::open_regular(path)
+        .and_then(|mut file| std::io::Read::read_to_end(&mut file, &mut body))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     serde_json::from_slice(&body).map_err(|error| format!("{}: {error}", path.display()))
 }
 
