@@ -11,14 +11,27 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("no-lock", 2)],
+    extra: &[("no-lock", 2), ("relock", 2)],
 };
-const SCHEMA: i64 = 2;
+/// 3: `$fn`/`$fa`/`$fs` come from the parser `check-dimensions` uses; `stackup.json` limits are locked.
+const SCHEMA: i64 = 3;
 const LOCK: &str = "limits.lock";
 type Inventory = BTreeMap<String, (f64, String)>;
 
+fn resolution_direction(field: &str) -> &'static str {
+    if field == "fn" { "min" } else { "max" }
+}
+
+fn is_resolution_key(key: &str) -> bool {
+    key.contains(".scad $")
+        && (key.ends_with(" $fn") || key.ends_with(" $fa") || key.ends_with(" $fs"))
+}
+
 #[derive(Default)]
 struct InventoryResult {
+    /// `$fn`/`$fa`/`$fs` as the schema-2 parser saw them (column 0 of the file itself): used to judge
+    /// a lock written before the shared parser.
+    legacy: Inventory,
     limits: Inventory,
     questions: Vec<(String, f64, String)>,
 }
@@ -200,6 +213,85 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 pub(crate) fn inventory_keys(project: &Path) -> Result<Vec<String>, String> {
     inventory(project).map(|result| result.limits.keys().cloned().collect())
+}
+
+/// `<project>/stackup.json` (check-stackup itself takes its path on the command line; only this file
+/// is locked): per chain the gap limits, scrap rate and method, per link its tolerance band.
+/// A link's `tol_mm` counts by its absolute value, as check-stackup uses it.
+fn stackup_inventory(project: &Path, out: &mut InventoryResult) -> Result<(), String> {
+    let stackup = load(project, "stackup.json")?.unwrap_or(Value::Null);
+    let label = |v: &Value| {
+        get(v, "name")
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+            .to_owned()
+    };
+    for chain in rows(&stackup, "chains") {
+        let key = format!("stackup.json chain[{}]", label(chain));
+        let mut limit = |suffix: &str, value: Option<&Value>, default: Option<Value>, dir: &str| {
+            put(
+                &mut out.limits,
+                &mut out.questions,
+                format!("{key}.{suffix}"),
+                value,
+                default,
+                dir,
+                "",
+            );
+        };
+        limit(
+            "min_gap_mm",
+            get(chain, "min_gap_mm"),
+            Some(json!(0.0)),
+            "min",
+        );
+        limit("max_gap_mm", get(chain, "max_gap_mm"), None, "max");
+        limit("max_scrap_rate", get(chain, "max_scrap_rate"), None, "max");
+        let method = get(chain, "method").filter(|v| !v.is_null());
+        let rank = match method.map_or(Some("worst"), Value::as_str) {
+            Some("worst") => Some(0.0),
+            Some("rss") => Some(1.0),
+            Some("monte_carlo") => Some(2.0),
+            _ => None,
+        };
+        match rank {
+            Some(r) => limit("method", Some(&json!(r)), None, "max"),
+            // Unknown method: pinned, so any other value (even a valid one) is a mismatch.
+            None => put_eq(&mut out.limits, format!("{key}.method"), method, None),
+        }
+        for link in rows(chain, "links") {
+            let lk = format!("{key} link[{}]", label(link));
+            if let Some(tol) = get(link, "tol_mm").and_then(num) {
+                put(
+                    &mut out.limits,
+                    &mut out.questions,
+                    format!("{lk}.tol_mm"),
+                    Some(&json!(tol.abs())),
+                    None,
+                    "max",
+                    "",
+                );
+            }
+            if let Some([lo, hi]) = get(link, "dev_mm")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+            {
+                for (suffix, v, dir) in [("dev_mm[lo]", lo, "min"), ("dev_mm[hi]", hi, "max")] {
+                    put(
+                        &mut out.limits,
+                        &mut out.questions,
+                        format!("{lk}.{suffix}"),
+                        Some(v),
+                        None,
+                        dir,
+                        "",
+                    );
+                }
+            }
+            put_eq(&mut out.limits, format!("{lk}.iso"), get(link, "iso"), None);
+        }
+    }
+    Ok(())
 }
 
 fn inventory(project: &Path) -> Result<InventoryResult, String> {
@@ -546,6 +638,7 @@ fn inventory(project: &Path) -> Result<InventoryResult, String> {
             "",
         );
     }
+    stackup_inventory(project, &mut out)?;
     let bbox_re = Regex::new(r"(?m)^\s*//\s*EXPECTED_BBOX_TOL\s*:\s*(\[[^\]]*\]|[-0-9.eE]+)")
         .map_err(|e| e.to_string())?;
     let volume_re = Regex::new(r"(?m)^\s*//\s*EXPECTED_(VOLUME|MASS)_TOL\s*:\s*([0-9.]+)\s*%")
@@ -598,16 +691,27 @@ fn inventory(project: &Path) -> Result<InventoryResult, String> {
                 "",
             );
         }
+        // What a schema-2 lock was written from: column 0 only, own file only (last wins).
         for cap in resolution_re.captures_iter(&text) {
             let field = &cap[1];
             if let Ok(value) = cap[2].parse::<f64>() {
+                out.legacy.insert(
+                    format!("{rel} ${field}"),
+                    (value, resolution_direction(field).into()),
+                );
+            }
+        }
+        // The values `check-dimensions` uses: one shared parser, last assignment wins.
+        let found = crate::dimensions::found_resolution_vars(&path);
+        for field in ["fn", "fa", "fs"] {
+            if let Some((_, value)) = found.iter().rfind(|(k, _)| k == field) {
                 put(
                     &mut out.limits,
                     &mut out.questions,
                     format!("{rel} ${field}"),
                     Some(&json!(value)),
                     None,
-                    if field == "fn" { "min" } else { "max" },
+                    resolution_direction(field),
                     "",
                 );
             }
@@ -724,7 +828,7 @@ fn value_display(v: f64, dir: &str) -> String {
 
 #[allow(clippy::float_cmp)]
 pub fn check(project: &Path, brief: bool) -> Outcome {
-    let inv = match inventory(project) {
+    let mut inv = match inventory(project) {
         Ok(v) => v,
         Err(e) => return usage(e),
     };
@@ -784,6 +888,38 @@ pub fn check(project: &Path, brief: bool) -> Outcome {
         let dr = a[1].as_str().unwrap_or("").to_owned();
         locked.insert(k.clone(), (v, dr));
     }
+    // A lock of an older schema was written from column-0 assignments of the file itself. A value
+    // that parser saw is judged as before; a value only the shared parser sees (an indented or
+    // included assignment) that is looser than the lock (or the default) cannot be judged: relock.
+    let mut relock = Vec::new();
+    if schema < SCHEMA {
+        let current: Vec<(String, (f64, String))> = inv
+            .limits
+            .iter()
+            .filter(|(k, _)| is_resolution_key(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (k, (v, dir)) in current {
+            let seen = inv.legacy.get(&k).map(|l| l.0);
+            if seen != Some(v)
+                && let Some(base) = locked
+                    .get(&k)
+                    .map(|l| l.0)
+                    .or_else(|| default_for(&k, &locked))
+                && ((dir == "max" && v > base + 1e-9) || (dir == "min" && v < base - 1e-9))
+            {
+                relock.push(format!("{k}: {} is looser than {} but {LOCK} was written by an older parser that did not read this assignment -- approve the limits again (approve --quote) so it is locked", py_g(v), py_g(base)));
+            }
+            match seen {
+                Some(old) => {
+                    inv.limits.insert(k, (old, dir));
+                }
+                None => {
+                    inv.limits.remove(&k);
+                }
+            }
+        }
+    }
     let mut bad = Vec::new();
     let mut tight = Vec::new();
     for (k, (v0, dir)) in &locked {
@@ -836,6 +972,9 @@ pub fn check(project: &Path, brief: bool) -> Outcome {
     for x in &bad {
         lines.push(format!("FAIL limits: {x}"));
     }
+    for x in &relock {
+        lines.push(format!("NOT CHECKED limits: {x}"));
+    }
     let new = inv
         .limits
         .iter()
@@ -845,6 +984,8 @@ pub fn check(project: &Path, brief: bool) -> Outcome {
     if !bad.is_empty() {
         lines.push("Never edit a limit to pass a gate: fix the geometry, or show the user the change and re-approve with their words.".into());
         Outcome::new(Verdict::Fail, lines)
+    } else if !relock.is_empty() {
+        Outcome::new(Verdict::NotApplicable("relock".into()), lines)
     } else {
         Outcome::new(Verdict::Pass, lines)
     }
