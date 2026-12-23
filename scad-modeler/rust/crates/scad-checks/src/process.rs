@@ -245,12 +245,20 @@ fn descendants_of(root: u32, table: &[(u32, u32)]) -> Vec<u32> {
 /// `ps` only the direct child is killed and `CHILDREN_MAY_RUN` is set.
 #[cfg(unix)]
 fn kill_tree(child: &mut Child) {
+    let listed = kill_tree_with(child, process_table);
+    // Reset on every timeout, so an old `ps` failure does not mark later timeouts.
+    CHILDREN_MAY_RUN.store(!listed, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Returns false when the process table could not be listed.
+#[cfg(unix)]
+fn kill_tree_with(child: &mut Child, list: impl Fn() -> Option<Vec<(u32, u32)>>) -> bool {
     let root = child.id();
     signal("STOP", root);
     let mut known: Vec<u32> = Vec::new();
     let mut listed = true;
     for _ in 0..64 {
-        let Some(table) = process_table() else {
+        let Some(table) = list() else {
             listed = false;
             break;
         };
@@ -269,11 +277,9 @@ fn kill_tree(child: &mut Child) {
     for &pid in &known {
         signal("KILL", pid);
     }
-    if !listed {
-        CHILDREN_MAY_RUN.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
     let _ = child.kill();
     let _ = child.wait();
+    listed
 }
 
 #[cfg(not(unix))]
@@ -330,12 +336,16 @@ pub(crate) fn occt_timeout() -> Duration {
         .map_or(Duration::from_secs(120), Duration::from_secs)
 }
 
-pub(crate) fn timeout_message() -> String {
-    let note = if CHILDREN_MAY_RUN.load(std::sync::atomic::Ordering::Relaxed) {
+fn children_note(children_may_run: bool) -> &'static str {
+    if children_may_run {
         " (ps unavailable: child processes of the render may still be running)"
     } else {
         ""
-    };
+    }
+}
+
+pub(crate) fn timeout_message() -> String {
+    let note = children_note(CHILDREN_MAY_RUN.load(std::sync::atomic::Ordering::Relaxed));
     format!(
         "OpenSCAD timed out after {} seconds{note}",
         render_timeout().as_secs()
@@ -448,6 +458,36 @@ mod tests {
         assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
         assert!(!pid.is_empty(), "script did not record the sleep pid");
         assert!(!alive, "background sleep {pid} survived the timeout");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_a_process_listing_only_the_direct_child_is_killed_and_the_note_is_set() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exec sleep 30"])
+            .spawn()
+            .unwrap();
+        let listed = kill_tree_with(&mut child, || None);
+        assert!(!listed, "a missing ps must be reported");
+        assert!(
+            child.try_wait().unwrap().is_some(),
+            "direct child must be dead and reaped"
+        );
+        assert!(children_note(!listed).contains("may still be running"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_a_process_listing_the_note_stays_empty() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exec sleep 30"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let listed = kill_tree_with(&mut child, || Some(vec![(pid, 1)]));
+        assert!(listed);
+        assert!(child.try_wait().unwrap().is_some());
+        assert_eq!(children_note(!listed), "");
     }
 
     #[cfg(unix)]
