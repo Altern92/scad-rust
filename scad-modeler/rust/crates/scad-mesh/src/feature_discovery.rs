@@ -200,7 +200,7 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
         while let Some(i) = q.pop_front() {
             region.push(i);
             for &j in &adjacent[i] {
-                if !seen[j] && dot(fs[i].n, fs[j].n).abs() >= 0.94 {
+                if !seen[j] && dot(fs[i].n, fs[j].n).abs() >= 0.85 {
                     seen[j] = true;
                     q.push_back(j);
                 }
@@ -1204,6 +1204,14 @@ mod tests {
         assert!(hole.diameter_mm >= polygon_inscribed && hole.diameter_mm <= polygon_circumscribed);
         assert!(hole.through);
         assert!((hole.depth_mm - 10.0).abs() <= 0.01);
+    }
+
+    #[test]
+    fn mesh_only_box_discovers_a_coarse_twelve_facet_through_hole() {
+        let mesh = box_with_hole([40.0, 40.0, 6.0], 3.4, None, 12);
+        let hole = find_hole(&mesh, 3.4);
+        assert!(hole.through);
+        assert!((hole.depth_mm - 6.0).abs() <= 0.01);
     }
 
     #[test]
