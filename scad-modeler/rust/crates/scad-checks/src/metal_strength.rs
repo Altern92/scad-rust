@@ -172,10 +172,17 @@ fn marin_endurance(
 #[allow(clippy::float_cmp)]
 fn kf(c: &Value, tk: &str, qk: &str) -> Result<f64, String> {
     let kt = num(c, tk, true)?;
+    if kt < 1.0 {
+        return Err(format!("case {}: {tk} must be >= 1", nm(c)));
+    }
     Ok(if kt == 1.0 {
         1.0
     } else {
-        1.0 + num(c, qk, true)? * (kt - 1.0)
+        let q = num(c, qk, false)?;
+        if !(0.0..=1.0).contains(&q) {
+            return Err(format!("case {}: {qk} must be between 0 and 1", nm(c)));
+        }
+        1.0 + q * (kt - 1.0)
     })
 }
 #[allow(clippy::float_cmp)]
@@ -210,15 +217,14 @@ fn fatigue(c: &Value) -> Result<Checked, String> {
     let siga = num(c, "sigma_a_mpa", false)?;
     let sigm = num(c, "sigma_m_mpa", false)?;
     let sa = (k * siga).hypot(3f64.sqrt() * ks * ta);
-    let sm = (k * sigm)
-        .hypot(3f64.sqrt() * ks * tm)
-        .copysign(if sigm == 0. { 1. } else { sigm });
+    let sm = (k * sigm.max(0.)).hypot(3f64.sqrt() * ks * tm);
+    let sm_yield = (k * sigm).hypot(3f64.sqrt() * ks * tm);
     if sa <= 0. {
         return Err(format!(
             "case {n}: no alternating stress (sigma_a_mpa / tau_a_mpa): not a fatigue case"
         ));
     }
-    let s = sm.max(0.);
+    let s = sm;
     let good = 1. / (sa / se + s / sut);
     let ger = if s != 0. {
         0.5 * (sut / s).powi(2)
@@ -228,7 +234,7 @@ fn fatigue(c: &Value) -> Result<Checked, String> {
         se / sa
     };
     let asme = 1. / (sa / se).hypot(s / sy);
-    let ny = sy / (sa + sm.abs());
+    let ny = sy / (sa + sm_yield);
     let crit = sv(c, "criterion", "None");
     let chosen = match crit {
         "goodman" => good,
@@ -487,6 +493,13 @@ fn bolted(c: &Value) -> Result<Checked, String> {
     let em = num(c, "member_E_mpa", true)?;
     let load = num(c, "load_N", true)?;
     let pmin = opt(c, "load_min_N", 0.)?;
+    if pmin > load {
+        return Err(format!(
+            "case {n}: load_min_N {} > load_N {}",
+            g(pmin),
+            g(load)
+        ));
+    }
     if lt < 0. {
         return Err(format!("case {n}: threaded_in_grip_mm must be >= 0"));
     }
@@ -574,11 +587,21 @@ fn weld(c: &Value) -> Result<Checked, String> {
     } else {
         let e = sv(c, "electrode", "");
         if e.len() > 1 && e.starts_with('E') && e[1..].chars().all(|x| x.is_ascii_digit()) {
-            rule = Some(format!("allowable 0.30 x {e} electrode strength"));
-            0.30 * e[1..]
-                .parse::<f64>()
-                .map_err(|x| format!("case {n}: bad electrode ({x})"))?
-                * KSI
+            let digits = &e[1..];
+            let class_text = if digits.len() == 4 || digits.len() == 5 {
+                &digits[..digits.len() - 2]
+            } else {
+                digits
+            };
+            let class = class_text.parse::<u32>().ok();
+            if !matches!(class, Some(60 | 70 | 80 | 90 | 100 | 110 | 120)) {
+                return Err(format!(
+                    "case {n}: unsupported electrode strength class '{e}'"
+                ));
+            }
+            let class = class.unwrap_or_default();
+            rule = Some(format!("allowable 0.30 x E{class} electrode strength"));
+            0.30 * f64::from(class) * KSI
         } else {
             return Err(format!(
                 "case {n}: give allow_mpa or electrode (e.g. \"E70\")"
@@ -645,7 +668,46 @@ fn weld(c: &Value) -> Result<Checked, String> {
     let [ax, ay] =
         finite_array::<2>(&c["at"], "at").map_err(|e| format!("case {n}: bad at: {e}"))?;
     let tq = (ax - xc) * fy - (ay - yc) * fx;
-    let det = sxx * syy - sxy * sxy;
+    let trace = sxx + syy;
+    let gap = (sxx - syy).hypot(2. * sxy);
+    let eig1 = (trace + gap) / 2.;
+    let eig2 = (trace - gap) / 2.;
+    let (u1x, u1y) = if gap > 0. {
+        let (x, y) = (sxy, eig1 - sxx);
+        let norm = x.hypot(y);
+        if norm > 0. {
+            (x / norm, y / norm)
+        } else {
+            (1., 0.)
+        }
+    } else {
+        (1., 0.)
+    };
+    let (u2x, u2y) = (-u1y, u1x);
+    let lever_tol = 1e-8 * lsum.max(1.);
+    let off1 = (ax - xc) * u1x + (ay - yc) * u1y;
+    let off2 = (ax - xc) * u2x + (ay - yc) * u2y;
+    if fz != 0.
+        && ((eig1 <= 1e-12 * lsum.powi(3) && off1.abs() > lever_tol)
+            || (eig2 <= 1e-12 * lsum.powi(3) && off2.abs() > lever_tol))
+    {
+        return Ok(Checked {
+            head: format!(
+                "weld {n} ({joint}): FAIL moment about a weld line's own axis cannot be resisted by this line model"
+            ),
+            out: vec![
+                "moment about a weld line's own axis cannot be resisted by this line model".into(),
+            ],
+            measured: Measured {
+                value: f64::INFINITY,
+                unit: "MPa".into(),
+                uncertainty: None,
+                limit: 0.,
+                sense: Sense::AtMost,
+            },
+            rule,
+        });
+    }
     let mut worst: f64 = 0.;
     for (p1, p2) in &segs {
         for (x, y) in [*p1, *p2] {
@@ -653,14 +715,14 @@ fn weld(c: &Value) -> Result<Checked, String> {
             let ry = y - yc;
             let vx = fx / area - tq * ry / j;
             let vy = fy / area + tq * rx / j;
-            let a1 = ax - xc;
-            let a2 = ay - yc;
-            let vz = fz / area
-                + if det > 1e-12 && fz != 0. {
-                    fz * (a1 * (syy * rx - sxy * ry) + a2 * (sxx * ry - sxy * rx)) / (t * det)
-                } else {
-                    0.
-                };
+            let r1 = rx * u1x + ry * u1y;
+            let r2 = rx * u2x + ry * u2y;
+            let bend = if fz != 0. {
+                fz / t * ((off1 * r1 / eig1.max(1e-300)) + (off2 * r2 / eig2.max(1e-300)))
+            } else {
+                0.
+            };
+            let vz = fz / area + bend;
             worst = worst.max((vx * vx + vy * vy + vz * vz).sqrt())
         }
     }
