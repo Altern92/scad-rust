@@ -34,7 +34,10 @@ include/import/surface closures, resolved SCAD library files, JSON and Markdown 
 STLs; changing one makes coverage NOT CHECKED until validation runs again.
 
 The release gate also blocks on failed or inconclusive `limits`, `env`, `declarations`, and `receipt` checks, even
-when a profile omits those checks. Validation receipts produced with user `--define` values cannot support coverage.
+when a profile omits those checks. A FAIL record not selected by any requirement in the specification blocks release,
+even when the active profile omits its requirement. A receipt material table hash is checked against the current
+checker table when the record names a file under the skill root. Validation receipts produced with user `--define`
+values cannot support coverage.
 Human approval is profile-specific and bound to the source/declaration snapshot as well as the spec, geometry and
 checker build; existing `requirements.lock` approvals without those bindings are VOID and must be renewed. Set
 `SCAD_REQUIREMENTS_PROFILE` while approving (default `all`), and use a quote of at least eight characters.

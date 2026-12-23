@@ -1382,6 +1382,11 @@ R=\frac{\sigma_{\min}}{\sigma_{\max}}
 \frac{\sigma_a}{S_e}+\frac{\sigma_m}{S_u}\le\frac1n
 ```
 
+For fatigue cases with normal and shear mean stress, the implementation uses the equivalent mean
+`hypot(Kf * max(sigma_m, 0), sqrt(3) * Kfs * tau_m)`. Thus compressive normal mean is dropped,
+while mean shear always contributes. The first-cycle yield check retains the full equivalent mean
+`hypot(Kf * sigma_m, sqrt(3) * Kfs * tau_m)`.
+
 ### FAT-005. Soderberg criterion
 
 ```math
@@ -1787,6 +1792,10 @@ A_w=aL_{\mathrm{eff}}
 ```math
 \sigma=\frac{Mc}{I_w}
 ```
+
+The line-group implementation resolves out-of-plane bending in the principal axes of the line
+second-moment matrix. A collinear group can resist bending along its line, but a moment about the
+line's own axis has no resistance in this model and is reported as FAIL.
 
 ### WELD-005. Combined nominal stress
 

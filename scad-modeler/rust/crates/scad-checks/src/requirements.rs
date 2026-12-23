@@ -1015,7 +1015,29 @@ pub fn receipt_records(project: &Path) -> Result<(Value, Vec<Value>), String> {
         .as_array()
         .cloned()
         .ok_or("the receipt has no validation records")?;
+    if let Some(name) = stale_material_source(&records, crate::strength::skill_root().as_deref()) {
+        return Err(format!("material source changed: {name}"));
+    }
     Ok((receipt, records))
+}
+
+fn stale_material_source(records: &[Value], root: Option<&Path>) -> Option<String> {
+    let root = root?;
+    records.iter().find_map(|record| {
+        let source = &record["derived_from"]["material_source"];
+        let name = source["name"].as_str()?;
+        let expected = source["sha256"].as_str()?;
+        let path = root.join(name);
+        let resolved_root = root.canonicalize().ok()?;
+        let resolved = path.canonicalize().ok()?;
+        if resolved.starts_with(resolved_root)
+            && crate::validate::hash(&resolved).as_deref() != Some(expected)
+        {
+            Some(name.to_owned())
+        } else {
+            None
+        }
+    })
 }
 
 fn not_checked(reason: &str) -> Outcome {
@@ -1699,6 +1721,15 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
             );
         }
     };
+    let unselected_failures = unselected_checks(&spec, &records, "FAIL");
+    let unselected_inconclusives = unselected_checks(&spec, &records, "INCONCLUSIVE");
+    if !unselected_failures.is_empty() {
+        let lines = unselected_failures
+            .iter()
+            .map(|check| format!("CHECK_RESULT {check}=FAIL (no requirement covers it)"))
+            .collect();
+        return blocked(Verdict::Fail, lines, "uncovered validation failure", None);
+    }
     for check in ["limits", "env", "declarations", "receipt"] {
         match receipt["checks"][check]["status"].as_str() {
             Some("FAIL") => {
@@ -1736,7 +1767,23 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
             }
         }
     }
-    let waivers = match load_waivers(project, &spec, &today()) {
+    let current_day = today();
+    let mut date_lines = Vec::new();
+    if std::env::var_os("SCAD_CHECK_TODAY").is_some() {
+        date_lines.push(format!("TODAY {current_day} (from SCAD_CHECK_TODAY)"));
+        if receipt["when"]
+            .as_str()
+            .is_some_and(|date| date.get(..10).is_some_and(|d| d > current_day.as_str()))
+        {
+            return blocked(
+                Verdict::NotApplicable("not-checked".into()),
+                date_lines,
+                "date precedes receipt",
+                None,
+            );
+        }
+    }
+    let waivers = match load_waivers(project, &spec, &current_day) {
         Ok(waivers) => waivers,
         Err(error) => return usage(&error),
     };
@@ -1805,6 +1852,12 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
         );
     }
     let state = approval_state(project, &spec, profile);
+    lines.extend(
+        unselected_inconclusives
+            .iter()
+            .map(|check| format!("CHECK_RESULT {check}=INCONCLUSIVE (no requirement covers it)")),
+    );
+    lines.extend(date_lines);
     lines.extend(state.lines);
     let geometry = state.geometry.as_deref().and_then(|g| g.get(..12));
     let (true, Some(geometry)) = (state.approved, geometry) else {
@@ -1824,10 +1877,74 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
     outcome
 }
 
+/// Checks with a `verdict` record that no requirement of the specification selects. The
+/// administrative checks are left out: release-gate always looks at them.
+fn unselected_checks(spec: &Spec, records: &[Value], verdict: &str) -> BTreeSet<String> {
+    records
+        .iter()
+        .filter(|record| effective_verdict(record) == verdict)
+        .filter(|record| {
+            !matches!(
+                record["check"].as_str(),
+                Some("limits" | "env" | "declarations" | "receipt")
+            )
+        })
+        .filter(|record| {
+            let id = record["id"].as_str().unwrap_or_default();
+            !spec.requirements.iter().any(|requirement| {
+                matrix(&[requirement], std::slice::from_ref(record))
+                    .iter()
+                    .any(|row| row.records.iter().any(|row_id| row_id == id))
+            })
+        })
+        .filter_map(|record| record["check"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Failed receipt checks that no requirement in the specification selects.
+pub fn unselected_failed_checks(project: &Path, file: &Path) -> BTreeSet<String> {
+    let (Ok((_, records)), Ok(spec)) = (receipt_records(project), load(project, file)) else {
+        return BTreeSet::new();
+    };
+    unselected_checks(&spec, &records, "FAIL")
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn stale_material_source_only_checks_files_beneath_skill_root() {
+        let root =
+            std::env::temp_dir().join(format!("scad-material-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(root.join("references")).unwrap();
+        let file = root.join("references/materials.json");
+        fs::write(&file, "current").unwrap();
+        let mut record = scad_core::record::Record::new(
+            "strength",
+            "strength",
+            crate::validate::checker_identity(),
+            Judged::Pass,
+            EvidenceClass::Estimated,
+        );
+        record.derived_from.material_source = Some(scad_core::record::Source {
+            name: "references/materials.json".into(),
+            sha256: Some(format!("{:x}", Sha256::digest(b"old"))),
+        });
+        let mut records = Vec::new();
+        scad_core::record::push(&record, &mut records).unwrap();
+        assert_eq!(
+            stale_material_source(&records, Some(&root)).as_deref(),
+            Some("references/materials.json")
+        );
+        records[0]["derived_from"]["material_source"]["sha256"] =
+            format!("{:x}", Sha256::digest(b"current")).into();
+        assert_eq!(stale_material_source(&records, Some(&root)), None);
+        records[0]["derived_from"]["material_source"]["name"] = "../../outside.json".into();
+        assert_eq!(stale_material_source(&records, Some(&root)), None);
+        let _ = fs::remove_dir_all(root);
+    }
 
     fn hole_declarations(xs: &[f64]) -> String {
         let declarations = xs
