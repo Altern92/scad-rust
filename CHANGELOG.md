@@ -23,6 +23,9 @@
   (a 1.2 mm hole under a 600 mm bracket) or was a small foot of a large part, and exited 0. It now follows the host's
   own hole edges, so the result no longer depends on the size of the face or of the part. A project that passed with
   such a hole now fails with exit 3; list the hole in `covered_ok` if it is intended.
+- **Printability:** wall thickness is also measured next to the corners of large faces, so a tapered blade FAILs at
+  its thin end; the in-place gap is the exact distance between the meshes, so two crossing edges are seen; and
+  `--max-thick` coarsens its grid instead of giving up on parts just over the sample budget.
 - **Formula citations:** every formula registry entry now names an edition, version or date and a clause, and the
   check runs in CI. 16 entries were rechecked against their primary sources; GEAR-013 now cites the KHK equation for
   bevel virtual teeth, and NUM-007 says its three-zone decision rule combines two JCGM 106 clauses.

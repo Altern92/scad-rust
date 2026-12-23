@@ -490,10 +490,24 @@ fn printability_exact_in_place_gap_cli_fails_close_pair_and_passes_clear_pair() 
         ];
         scad_mesh::Mesh { vertices, faces }
     }
+    // Two square bars on their edges cross at 90 degrees; the gap is between two edges, 20 mm from any vertex.
+    fn bar(along_x: bool, z: f64) -> scad_mesh::Mesh {
+        let mut mesh = box_mesh(-20.0, 20.0);
+        for v in &mut mesh.vertices {
+            let [x, y, h] = [v[0], v[1] - 5.0, v[2] - 5.0];
+            let (side, up) = (y + h, h - y + z);
+            *v = if along_x {
+                [x, side, up]
+            } else {
+                [-side, x, up]
+            };
+        }
+        mesh
+    }
     let scratch = Scratch::new("printability-exact-gap");
-    for (name, x0, expected, code) in [("near", 10.05, "0.05 mm", 3), ("clear", 12.0, "", 0)] {
-        let mut mesh = box_mesh(0.0, 10.0);
-        let other = box_mesh(x0, x0 + 10.0);
+    for (name, gap, expected, code) in [("near", 0.05, "0.05 mm", 3), ("clear", 2.0, "", 0)] {
+        let mut mesh = bar(true, 10.0);
+        let other = bar(false, 30.0 + gap);
         let offset = u32::try_from(mesh.vertices.len()).unwrap();
         mesh.vertices.extend(other.vertices);
         mesh.faces.extend(
@@ -528,6 +542,94 @@ fn printability_exact_in_place_gap_cli_fails_close_pair_and_passes_clear_pair() 
         );
         assert!(
             String::from_utf8_lossy(&output.stdout).contains(expected),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+}
+
+#[test]
+fn printability_tapered_blade_cli_exits_three_and_uniform_slab_passes() {
+    let scratch = Scratch::new("printability-wall-grid");
+    let vertices = vec![
+        [0.0, 0.0, 0.0],
+        [60.0, 0.0, 0.0],
+        [60.0, 20.0, 0.0],
+        [0.0, 20.0, 0.0],
+        [0.0, 0.0, 3.0],
+        [60.0, 0.0, 0.2],
+        [60.0, 20.0, 0.2],
+        [0.0, 20.0, 3.0],
+    ];
+    let faces = vec![
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    for (name, mesh, code) in [
+        ("blade", scad_mesh::Mesh { vertices, faces }, 3),
+        (
+            "slab",
+            {
+                let v = vec![
+                    [0., 0., 0.],
+                    [60., 0., 0.],
+                    [60., 20., 0.],
+                    [0., 20., 0.],
+                    [0., 0., 3.],
+                    [60., 0., 3.],
+                    [60., 20., 3.],
+                    [0., 20., 3.],
+                ];
+                scad_mesh::Mesh {
+                    vertices: v,
+                    faces: vec![
+                        [0, 2, 1],
+                        [0, 3, 2],
+                        [4, 5, 6],
+                        [4, 6, 7],
+                        [0, 1, 5],
+                        [0, 5, 4],
+                        [1, 2, 6],
+                        [1, 6, 5],
+                        [2, 3, 7],
+                        [2, 7, 6],
+                        [3, 0, 4],
+                        [3, 4, 7],
+                    ],
+                }
+            },
+            0,
+        ),
+    ] {
+        let stl = scratch.0.join(format!("{name}.stl"));
+        fs::File::create(&stl)
+            .and_then(|mut file| scad_mesh::write_stl(&mut file, &mesh))
+            .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args([
+                "check-printability",
+                "--stl",
+                stl.to_str().unwrap(),
+                "--min-wall",
+                "0.8",
+                "--overhang-deg",
+                "90",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(code),
             "{name}: {}",
             String::from_utf8_lossy(&output.stdout)
         );

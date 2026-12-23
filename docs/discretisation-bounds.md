@@ -46,10 +46,14 @@ sampling pitch.
 
 ### `printability`
 
-* Wall thickness is measured by inward rays from face samples: `scad-checks/src/printability.rs:155-205` and
-  `1390-1439`. At a ray hit, the reported thickness is for the mesh, without a surface-location or thickness
-  enclosure. A large face can contain a thin region between tested rays; the current one-centroid-per-face method
-  does not guarantee coverage of its area, and a complete set of face rays can therefore miss a defect.
+* Wall thickness is measured by inward rays (`thickness` in `scad-checks/src/printability.rs`): one from the centroid
+  of every sampled face, and, on a face with an edge longer than the wall limit, one next to each corner and a fixed
+  grid of 21 points between them. Two flat faces are closest above a corner of one of them, so a taper is measured at
+  its thin end. The extra rays ignore a far face more than 30 degrees off parallel: there the ray measures the
+  distance to a sharp edge, which the knife-edge warning covers. The measured thickness has no enclosure. Not seen: a
+  thin spot between two edges that cross inside large faces and fall between the grid points. Since 2.0.0
+  `--wall-samples` defaults to 0 (every face); a run that sampled only some faces, or whose centroid rays still miss
+  after re-casts, is INCONCLUSIVE.
 * Maximum thick section tests voxel centres and measures twice the nearest mesh-surface distance at each interior
   centre: `scad-checks/src/printability.rs:650-710`. The pitch starts at `max(limit/20, cbrt(bounding-box volume / 2,000,000))`
   and grows by 3% steps until the grid fits the two-million-centre budget. Distance-to-surface is 1-Lipschitz, so
@@ -66,8 +70,8 @@ sampling pitch.
   undecided routes; a trapped-core failure remains FAIL. Drain requirement decisions below the recorded sampling
   resolution are not a pass claim.
 * The in-place gap uses `scad_mesh::query::distance` on each candidate pair of component meshes
-  (`sampled_gap`, around lines 607-631). This is the exact minimum separation for the supplied triangle meshes,
-  or zero when they intersect. A containment check remains for one body inside another. It does not bound any
+  (`sampled_gap`, around lines 607-650). This is the exact minimum separation for the supplied triangle meshes,
+  or zero when they intersect; the printed location is found by projecting between the surfaces. A containment check remains for one body inside another. It does not bound any
   difference between the STL and the intended CAD surfaces.
 * Overhang uses supplied face normals (`p38_overhang` call around lines 1260-1270), not a voxel pitch. It measures
   the tessellated mesh faces and cannot account for upstream surface tessellation error.

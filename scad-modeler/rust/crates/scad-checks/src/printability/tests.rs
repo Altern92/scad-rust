@@ -485,15 +485,92 @@ fn cube(lo: [f64; 3], hi: [f64; 3], reverse: bool) -> Mesh {
     Mesh { vertices, faces }
 }
 
+/// A square bar turned 45 degrees about its long axis, 2 mm half diagonal, along x or y, centred on (0, 0, z).
+fn diamond_bar(along_x: bool, z: f64) -> Mesh {
+    let mut mesh = cube([-10.0, -1.0, -1.0], [10.0, 1.0, 1.0], false);
+    for v in &mut mesh.vertices {
+        let [x, y, h] = *v;
+        let (side, up) = (y + h, h - y);
+        *v = if along_x {
+            [x, side, up + z]
+        } else {
+            [-side, x, up + z]
+        };
+    }
+    mesh
+}
+
 #[test]
-fn exact_in_place_gap_finds_edge_to_edge_distance_and_clear_control() {
-    let a = cube([0.0, 0.0, 0.0], [10.0, 10.0, 10.0], false);
-    let near = cube([10.05, 2.0, 0.0], [20.05, 8.0, 10.0], false);
-    let clear = cube([12.0, 2.0, 0.0], [22.0, 8.0, 10.0], false);
-    let (gap, _) = super::sampled_gap(&a, &near).unwrap();
-    assert!((gap - 0.05).abs() < 1e-8, "gap={gap}");
-    let (gap, _) = super::sampled_gap(&a, &clear).unwrap();
-    assert!((gap - 2.0).abs() < 1e-8);
+fn in_place_gap_between_two_crossing_edges_is_exact() {
+    // The upper edge of one bar and the lower edge of the other cross at the origin, 10 mm from any vertex.
+    let lower = diamond_bar(true, -2.0);
+    for expected in [0.05, 2.0] {
+        let upper = diamond_bar(false, 2.0 + expected);
+        let (gap, at) = super::sampled_gap(&lower, &upper).unwrap();
+        assert!((gap - expected).abs() < 1e-6, "gap={gap}");
+        let off = [at[0], at[1], at[2] - expected / 2.0];
+        assert!(super::norm(off) < 1e-3, "at={at:?}");
+    }
+}
+
+#[test]
+fn wall_rays_find_a_tapered_blade_and_accept_thick_parts_with_sharp_edges() {
+    let vertices = vec![
+        [0.0, 0.0, 0.0],
+        [60.0, 0.0, 0.0],
+        [60.0, 20.0, 0.0],
+        [0.0, 20.0, 0.0],
+        [0.0, 0.0, 3.0],
+        [60.0, 0.0, 0.2],
+        [60.0, 20.0, 0.2],
+        [0.0, 20.0, 3.0],
+    ];
+    let faces = vec![
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let blade = Mesh { vertices, faces };
+    let query = super::QueryMesh::new(&blade).unwrap();
+    let result = super::thickness(Some(&query), &super::faces(&blade), 0.8, 0);
+    assert!(result.2 > 0, "tapered blade missed: {result:?}");
+    let slab = cube([0.0; 3], [60.0, 20.0, 3.0], false);
+    let query = super::QueryMesh::new(&slab).unwrap();
+    let result = super::thickness(Some(&query), &super::faces(&slab), 0.8, 0);
+    assert_eq!(result.2, 0, "uniform slab: {result:?}");
+    // A 45 degree wedge and a 45 degree cone are thin only next to their sharp edges.
+    let mut wedge = cube([0.0; 3], [20.0; 3], false);
+    for v in &mut wedge.vertices {
+        if v[2] > 0.0 {
+            v[2] = v[0];
+        }
+    }
+    let mut cone = Mesh {
+        vertices: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]],
+        faces: vec![],
+    };
+    for i in 0..32u32 {
+        let angle = f64::from(i) * std::f64::consts::TAU / 32.0;
+        cone.vertices
+            .push([10.0 * angle.cos(), 10.0 * angle.sin(), 0.0]);
+        let (a, b) = (2 + i, 2 + (i + 1) % 32);
+        cone.faces.extend([[a, b, 1], [b, a, 0]]);
+    }
+    for (name, mesh) in [("wedge", wedge), ("cone", cone)] {
+        let query = super::QueryMesh::new(&mesh).unwrap();
+        let result = super::thickness(Some(&query), &super::faces(&mesh), 0.8, 0);
+        assert_eq!(result.2, 0, "{name}: {result:?}");
+        assert!(result.0.unwrap() > 0.8, "{name}: {result:?}");
+    }
 }
 
 #[test]
