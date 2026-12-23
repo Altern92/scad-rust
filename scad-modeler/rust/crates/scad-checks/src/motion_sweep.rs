@@ -818,7 +818,11 @@ fn pair_measure(
             Some(bb),
         )
         .filter(|depth| depth.is_finite())
-        .ok_or("cannot measure penetration depth")?;
+        .ok_or("cannot measure penetration depth")?
+        .max(
+            crate::collisions::buried_depth(Some(&inter), [(&a.query, pose_a), (&b.query, pose_b)])
+                .unwrap_or(0.0),
+        );
         let overlap_volume = (a.watertight && b.watertight)
             .then(|| crate::collisions::overlap_volume(Some(&inter)))
             .flatten();

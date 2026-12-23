@@ -44,6 +44,15 @@ struct FaceGroup {
     faces: Vec<(usize, f64)>,
 }
 
+/// The longest inward ray of one face group: where it starts and the face it ends on.
+struct Span {
+    thickness: f64,
+    ends: [[f64; 3]; 2],
+}
+
+/// The surface of a part at the pose the overlap was measured in.
+pub(crate) type PosedPart<'a> = (&'a QueryMesh, &'a QueryPose);
+
 fn usage(message: String) -> Outcome {
     Outcome::new(Verdict::Usage(message.clone()), Vec::new()).with_stderr(vec![message])
 }
@@ -320,6 +329,7 @@ fn collision_records(
                         &a.mesh,
                         &b.mesh,
                     )
+                    .map(|depth| depth.max(buried(a, b, Some(intersection))))
                 });
             let (value, limit, sense, unit, source) = if let Some(decl) = declaration {
                 let (lo, _) = range(decl);
@@ -454,8 +464,21 @@ fn collision_records(
 }
 
 fn piece_depth(mesh: &Mesh) -> Option<f64> {
+    let best = least_extent(mesh)?;
+    let spans = piece_spans(mesh, 0.1)?;
+    let best = spans.iter().map(|span| span.thickness).fold(best, f64::min);
+    best.is_finite().then_some(best)
+}
+
+fn least_extent(mesh: &Mesh) -> Option<f64> {
+    let extents = extents(mesh.metrics().bounds?);
+    Some(extents.into_iter().fold(f64::INFINITY, f64::min))
+}
+
+/// One span per group of same-facing faces that has at least `min_share` of the largest group's area.
+fn piece_spans(mesh: &Mesh, min_share: f64) -> Option<Vec<Span>> {
     let bounds = mesh.metrics().bounds?;
-    let mut best = extents(bounds).into_iter().fold(f64::INFINITY, f64::min);
+    let mut spans = Vec::new();
     let query = QueryMesh::new(mesh).ok()?;
     let mut groups: Vec<FaceGroup> = Vec::new();
     for (index, face) in mesh.faces.iter().enumerate() {
@@ -494,12 +517,12 @@ fn piece_depth(mesh: &Mesh) -> Option<f64> {
         mut faces,
     } in groups
     {
-        if area < 0.1 * largest {
+        if area < min_share * largest {
             continue;
         }
         faces.sort_by(|left, right| right.1.total_cmp(&left.1));
         faces.truncate(64);
-        let mut thickness = 0.0_f64;
+        let mut longest: Option<Span> = None;
         for (index, _) in faces {
             let face = mesh.faces[index];
             let [a, b, c] = face.map(|vertex| mesh.vertices[vertex as usize]);
@@ -516,15 +539,73 @@ fn piece_depth(mesh: &Mesh) -> Option<f64> {
                     .sum::<f64>()
                     .sqrt(),
             ) && hit.distance > 1e-4
+                && longest
+                    .as_ref()
+                    .is_none_or(|span| hit.distance > span.thickness)
             {
-                thickness = thickness.max(hit.distance);
+                longest = Some(Span {
+                    thickness: hit.distance,
+                    ends: [origin, hit.point],
+                });
             }
         }
-        if thickness > 0.0 {
-            best = best.min(thickness);
-        }
+        spans.extend(longest);
     }
-    best.is_finite().then_some(best)
+    Some(spans)
+}
+
+/// A second look at pieces whose thin direction runs between two faces of the same part: that is
+/// the part's own thickness (a fin buried in a block), not a penetration. Returns the least span
+/// that does separate the parts there; `None` when no piece is like that.
+pub(crate) fn buried_depth(inter: Option<&Mesh>, parts: [PosedPart; 2]) -> Option<f64> {
+    inter?
+        .split()
+        .iter()
+        .filter(|piece| {
+            // the same slivers `bounded_depth_geometry` leaves out
+            let metrics = piece.metrics();
+            let volume = metrics.volume.abs();
+            volume > 1e-6 && 2.0 * volume / metrics.area.max(1e-9) >= 0.01
+        })
+        .filter_map(|piece| {
+            let thin = piece_spans(piece, 0.1)?
+                .into_iter()
+                .min_by(|left, right| left.thickness.total_cmp(&right.thickness))
+                .filter(|span| least_extent(piece).is_some_and(|least| span.thickness <= least))?;
+            let owner = same_part(&thin, parts)?;
+            // The tip of a long fin is a small face, so every group counts here. Spans between the
+            // two parts come first; a fin that goes right through has only the other part's own.
+            piece_spans(piece, 0.0)?
+                .into_iter()
+                .map(|span| (same_part(&span, parts), span.thickness))
+                .filter(|(part, _)| *part != Some(owner))
+                .min_by(|left, right| {
+                    (left.0.is_some().cmp(&right.0.is_some())).then(left.1.total_cmp(&right.1))
+                })
+                .map(|(_, thickness)| thickness)
+        })
+        .reduce(f64::max)
+}
+
+fn buried(a: &Part, b: &Part, inter: Option<&Mesh>) -> f64 {
+    let identity = QueryPose::IDENTITY;
+    buried_depth(inter, [(&a.query, &identity), (&b.query, &identity)]).unwrap_or(0.0)
+}
+
+/// The part that alone owns both ends of the span. `None` when the ends can belong to different
+/// parts, which includes a face that lies on both surfaces.
+fn same_part(span: &Span, parts: [PosedPart; 2]) -> Option<usize> {
+    // Ray origins sit 1e-5 mm inside the face; STL coordinates are single precision.
+    const ON_SURFACE_MM: f64 = 1e-4;
+    let [from, to] = span.ends.map(|point| {
+        parts.map(|(query, pose)| {
+            matches!(
+                query.closest_point(pose, point, false, Some(ON_SURFACE_MM)),
+                Ok(Some(_))
+            )
+        })
+    });
+    (0..2).find(|&part| from[part] && to[part] && !from[1 - part] && !to[1 - part])
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -742,7 +823,8 @@ fn evaluate_pairs(
             let hit_depth = hit.map(|hit| -hit.signed_distance);
             let depth = (hit_depth.is_some() || inter.is_some())
                 .then(|| bounded_depth(hit_depth, inter.as_ref(), &a.mesh, &b.mesh))
-                .flatten();
+                .flatten()
+                .map(|depth| depth.max(buried(a, b, inter.as_ref())));
             // Parry reports exact face contact as a zero-depth contact. The pinned
             // FCL oracle distinguishes that from overlap; a positive-volume
             // manifold result supplies the missing distinction when available.
@@ -1765,6 +1847,71 @@ mod tests {
             });
             let depth = piece_depth(&block).unwrap();
             assert!((depth - least).abs() < 1e-3, "{dims:?}: depth {depth}");
+        }
+    }
+
+    fn cuboid(lo: [f64; 3], hi: [f64; 3]) -> Mesh {
+        box_mesh(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], |p| {
+            std::array::from_fn(|axis| p[axis] + lo[axis])
+        })
+    }
+
+    /// The thickness-based depth and the second look for a pair of parts.
+    fn depths(a: &Mesh, b: &Mesh) -> (f64, Option<f64>) {
+        let inter = boolean::intersection(a, b).unwrap();
+        let (qa, qb) = (QueryMesh::new(a).unwrap(), QueryMesh::new(b).unwrap());
+        let id = QueryPose::IDENTITY;
+        (
+            bounded_depth(None, Some(&inter), a, b).unwrap(),
+            buried_depth(Some(&inter), [(&qa, &id), (&qb, &id)]),
+        )
+    }
+
+    #[test]
+    fn buried_depth_measures_past_the_thickness_of_one_part() {
+        let block = cuboid([0.0; 3], [20.0; 3]);
+        for (name, part, thin, buried) in [
+            (
+                "fin",
+                cuboid([8.0, 9.8, 2.0], [30.0, 10.2, 18.0]),
+                0.4,
+                12.0,
+            ),
+            // the 0.4 x 0.4 mm tip is under a tenth of the prong's side faces
+            (
+                "prong",
+                cuboid([8.0, 9.8, 9.8], [30.0, 10.2, 10.2]),
+                0.4,
+                12.0,
+            ),
+            // right through: only the block's own 20 mm is left to measure
+            (
+                "through",
+                cuboid([-5.0, 9.8, 2.0], [25.0, 10.2, 18.0]),
+                0.4,
+                20.0,
+            ),
+        ] {
+            let (depth, second) = depths(&block, &part);
+            assert!((depth - thin).abs() < 1e-3, "{name}: {depth}");
+            let second = second.unwrap();
+            assert!((second - buried).abs() < 1e-3, "{name}: {second}");
+        }
+    }
+
+    #[test]
+    fn buried_depth_leaves_spans_between_two_parts_alone() {
+        let block = cuboid([0.0; 3], [20.0; 3]);
+        // flush with the block's side y = 0, so 0.4 mm along y does separate them
+        let flush = cuboid([8.0, 0.0, 2.0], [30.0, 0.4, 18.0]);
+        let slab = cuboid([19.6, 0.0, 0.0], [39.6, 20.0, 20.0]);
+        for (name, a, b, thin) in [
+            ("flush", &block, &flush, 0.4),
+            ("slab04", &block, &slab, 0.4),
+        ] {
+            let (depth, second) = depths(a, b);
+            assert!((depth - thin).abs() < 1e-3, "{name}: {depth}");
+            assert_eq!(second, None, "{name}");
         }
     }
 
