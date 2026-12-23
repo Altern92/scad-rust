@@ -151,6 +151,9 @@ fn circle_fit(points: &[Point], axis: Point) -> Option<(Point, f64, f64, Point, 
     Some((center, radius, residual, u, v))
 }
 
+/// Cosine of the largest turn between neighbouring facets of a circle: 45 degrees (8 facets), with a margin.
+const COARSE_TURN_COS: f64 = 0.70;
+
 /// Find cylindrical patches from mesh facet normals and vertex distances.
 /// Planar facets are excluded by requiring their normals to be perpendicular to the fitted axis.
 #[allow(
@@ -189,7 +192,7 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
     // Region grow across smooth normal transitions. Cylinder facets are
     // connected even though their normals rotate around the fitted axis.
     let mut seen = vec![false; fs.len()];
-    let mut regions = Vec::<Vec<usize>>::new();
+    let mut regions = Vec::<(Vec<usize>, bool)>::new();
     for seed in 0..fs.len() {
         if seen[seed] {
             continue;
@@ -207,11 +210,51 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
             }
         }
         if region.len() >= 6 {
-            regions.push(region);
+            regions.push((region, false));
+        }
+    }
+    // Circles of 8 to 18 facets turn 20 to 45 degrees per facet, as much as a chamfer does. Two such facets
+    // already fix the axis, so grow only over faces parallel to it: a countersink or a chamfer stays out.
+    let mut coarse_axes = vec![Vec::<Point>::new(); fs.len()];
+    for seed in 0..fs.len() {
+        for &next in &adjacent[seed] {
+            let turn = dot(fs[seed].n, fs[next].n);
+            if !(COARSE_TURN_COS..0.94).contains(&turn) {
+                continue;
+            }
+            let Some(axis) = unit(cross(fs[seed].n, fs[next].n)) else {
+                continue;
+            };
+            if coarse_axes[seed]
+                .iter()
+                .any(|a| dot(*a, axis).abs() > 0.999)
+            {
+                continue;
+            }
+            coarse_axes[seed].push(axis);
+            let mut inside = std::collections::HashSet::from([seed]);
+            let mut region = vec![seed];
+            let mut at = 0;
+            while at < region.len() {
+                let i = region[at];
+                at += 1;
+                for &j in &adjacent[i] {
+                    if dot(fs[j].n, axis).abs() < 0.02
+                        && dot(fs[i].n, fs[j].n) >= COARSE_TURN_COS
+                        && inside.insert(j)
+                    {
+                        coarse_axes[j].push(axis);
+                        region.push(j);
+                    }
+                }
+            }
+            if region.len() >= 16 {
+                regions.push((region, true));
+            }
         }
     }
     let mut out = Vec::new();
-    for region in regions {
+    for (region, coarse) in regions {
         // The smallest eigenvector of sum(n*n^T), found by inverse iteration
         // on a positive shift of the covariance matrix.
         let mut cov = [[0.0; 3]; 3];
@@ -274,7 +317,9 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
             let q = sub(f.center, center);
             let radial = sub(q, mul(axis, dot(q, axis)));
             let d = dot(radial, radial).sqrt();
-            if (d - radius).abs() <= residual.max(radius * 0.025) + 0.02 {
+            // The middle of a facet lies inside the circle through its corners, by up to 7.6 % for 8 facets.
+            let sagitta = if coarse { 0.08 } else { 0.025 };
+            if (d - radius).abs() <= residual.max(radius * sagitta) + 0.02 {
                 group.push(*f);
                 signs.push(dot(f.n, radial));
             }
@@ -320,6 +365,10 @@ pub fn discover(mesh: &Mesh) -> Vec<FeatureCandidate> {
                 next - angles[i]
             })
             .fold(0.0, f64::max);
+        // Only a full, evenly divided inner wall counts as a coarse circle, not a pocket with chamfered corners.
+        if coarse && (inward == 0 || largest > 46.0_f64.to_radians()) {
+            continue;
+        }
         let coverage = (360.0 - largest.to_degrees()).clamp(0.0, 360.0);
         let direction = if axis
             .iter()
@@ -1204,6 +1253,72 @@ mod tests {
         assert!(hole.diameter_mm >= polygon_inscribed && hole.diameter_mm <= polygon_circumscribed);
         assert!(hole.through);
         assert!((hole.depth_mm - 10.0).abs() <= 0.01);
+    }
+
+    #[test]
+    fn mesh_only_box_discovers_coarse_eight_to_eighteen_facet_holes() {
+        for facets in 8..=18 {
+            for diameter in [3.4, 11.0] {
+                let mesh = box_with_hole([40.0, 40.0, 6.0], diameter, None, facets);
+                let hole = find_hole(&mesh, diameter);
+                assert!(hole.through, "facets={facets}");
+                assert!((hole.depth_mm - 6.0).abs() <= 0.01, "facets={facets}");
+                assert_eq!(discover(&mesh).len(), 1, "facets={facets}");
+            }
+        }
+    }
+
+    #[test]
+    fn square_and_hexagon_holes_are_not_circular_holes() {
+        for facets in [4, 6] {
+            let mesh = box_with_hole([40.0, 40.0, 6.0], 8.0, None, facets);
+            assert!(discover(&mesh).iter().all(|f| f.kind != "hole"));
+        }
+    }
+
+    #[test]
+    fn rectangles_with_chamfered_corners_are_not_circular_holes() {
+        // Corners of a square with 45 degree chamfers lie on one circle, but not evenly.
+        let ring = [
+            [5.0, -3.0],
+            [5.0, 3.0],
+            [3.0, 5.0],
+            [-3.0, 5.0],
+            [-5.0, 3.0],
+            [-5.0, -3.0],
+            [-3.0, -5.0],
+            [3.0, -5.0],
+        ];
+        let pocket = closed_wall(&ring, 6.0);
+        let mut boss = pocket.clone();
+        for face in &mut boss.faces {
+            face.swap(0, 1);
+        }
+        for mesh in [boss, pocket] {
+            assert!(discover(&mesh).iter().all(|f| f.kind != "hole"));
+        }
+    }
+
+    #[test]
+    fn a_countersink_does_not_hide_a_hole() {
+        // A 45 degree countersink turns as much at the rim of the hole as an 8-facet hole does per facet.
+        for facets in [8, 12, 32] {
+            let mut mesh = box_with_hole([40.0, 40.0, 6.0], 4.0, None, facets);
+            let ring = |r: f64, z: f64, i: usize| {
+                let a = std::f64::consts::TAU * (i % facets) as f64 / facets as f64;
+                [r * a.cos(), r * a.sin(), z]
+            };
+            for i in 0..facets {
+                quad(
+                    &mut mesh,
+                    ring(2.0, 3.0, i),
+                    ring(4.0, 5.0, i),
+                    ring(4.0, 5.0, i + 1),
+                    ring(2.0, 3.0, i + 1),
+                );
+            }
+            assert!((find_hole(&mesh, 4.0).depth_mm - 6.0).abs() <= 0.01);
+        }
     }
 
     #[test]

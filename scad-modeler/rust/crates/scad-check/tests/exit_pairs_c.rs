@@ -145,15 +145,19 @@ fn approval_of_a_provisional_variant_is_inconclusive() {
 #[test]
 fn motion_sweep_with_a_sampled_clearance_bound_across_the_limit_is_inconclusive() {
     let dir = scratch("motion");
-    fs::write(dir.join("moving.stl"), box_stl([0.0; 3], [1.0, 1.0, 1.0])).unwrap();
+    fs::write(
+        dir.join("moving.stl"),
+        box_stl([-95.0, -1.0, 0.0], [95.0, 1.0, 1.0]),
+    )
+    .unwrap();
     fs::write(
         dir.join("fixed.stl"),
-        box_stl([1.12, 0.0, 0.0], [2.12, 1.0, 1.0]),
+        box_stl([-99.0, -99.0, -1.0], [99.0, 99.0, 0.0]),
     )
     .unwrap();
     fs::write(
         dir.join("joints.json"),
-        r#"{"static":["fixed"],"motion":[{"id":"sampled","range_deg":[0,20],"step_deg":20,"min_clearance_mm":0.1,"drivers":[{"part":"moving","type":"unsupported","axis":[0,0,1]}]}]}"#,
+        r#"{"static":["fixed"],"contacts":[{"pair":["fixed","moving"],"joint_type":"sliding"}],"motion":[{"id":"sampled","range_deg":[0,20],"step_deg":2,"drivers":[{"part":"moving","type":"revolute","axis":[0,0,1]}]}]}"#,
     )
     .unwrap();
     let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
