@@ -1606,7 +1606,14 @@ fn h4_unresolved_continuous_interval_is_not_reported_as_checked() {
         r#"{"motion":[{"id":"unresolved","range_deg":[0,100],"step_deg":100,"drivers":[{"part":"a","type":"revolute","axis":[0,0,1]},{"part":"b","type":"revolute","axis":[0,0,1]}]}]}"#,
     );
     let text = format!("{outcome:?}");
-    assert!(matches!(outcome.verdict, Verdict::Degraded(_)), "{text}");
+    // The pure-Rust mesh engine reports the same condition as Inconclusive (`motion_verdict`).
+    assert!(
+        matches!(
+            outcome.verdict,
+            Verdict::Degraded(_) | Verdict::Inconclusive(_)
+        ),
+        "{text}"
+    );
     let records = outcome.json.as_ref().unwrap()["records"]
         .as_array()
         .unwrap();
