@@ -264,6 +264,29 @@ fn mac(rec: &Value, key: &[u8]) -> Option<ReceiptMac> {
     Some(mac)
 }
 
+/// Attach the configured receipt-key MAC to an in-memory cache record.
+pub fn sign_value(rec: &mut Value, create_key: bool) -> bool {
+    let Ok(key) = key_path().and_then(|path| key_bytes(&path, create_key)) else {
+        return false;
+    };
+    let Some(tag) = mac(rec, &key) else {
+        return false;
+    };
+    rec["hmac"] = Value::String(hex(&tag.finalize().into_bytes()));
+    true
+}
+
+/// Verify an in-memory cache record without creating a key.
+pub fn verify_value(rec: &Value) -> bool {
+    let Some(tag) = rec.get("hmac").and_then(Value::as_str).and_then(decode_mac) else {
+        return false;
+    };
+    let Ok(key) = key_path().and_then(|path| key_bytes(&path, false)) else {
+        return false;
+    };
+    mac(rec, &key).is_some_and(|mac| mac.verify_slice(&tag).is_ok())
+}
+
 /// Verify a parsed receipt against the configured machine key.
 pub fn verify(rec: &Value) -> bool {
     let Some(tag) = rec.get("hmac").and_then(Value::as_str).and_then(decode_mac) else {

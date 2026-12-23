@@ -158,7 +158,20 @@ impl Approval {
                         "APPROVAL_STATUS: STALE (stale evidence: {})\n",
                         stale.join("; ")
                     ));
+                    output.exit_code = 2;
+                    output.verdict = Some("NOT_CHECKED");
+                    if let Some(data) = &mut output.data {
+                        data["verdict"] = serde_json::Value::String("NOT_CHECKED".into());
+                    }
                 }
+            }
+        }
+        if action == "approve" {
+            let failed = requirements::unselected_failed_checks(&project_dir, &file);
+            for check in failed {
+                output.stdout.push_str(&format!(
+                    "CHECK_RESULT {check}=FAIL (no requirement covers it)\n"
+                ));
             }
         }
         output
@@ -193,9 +206,36 @@ impl ReleaseGate {
             project_dir,
         } = self;
         let file = file.unwrap_or_else(|| project_dir.join(requirements::DEFAULT_FILE));
-        CliOutput::from_outcome(
+        let mut output = CliOutput::from_outcome(
             requirements::release_gate(&project_dir, &file, &profile),
             requirements::EXIT_MAP,
-        )
+        );
+        if output.exit_code == 0 {
+            let approved_path = project_dir.join("approved.json");
+            if let Ok(bytes) = std::fs::read(approved_path)
+                && let Ok(approved) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            {
+                let stale = super::variants::stale_freshness(
+                    &approved,
+                    super::variants::freshness_profile(&approved, Some(&profile)),
+                );
+                if !(stale.len() == 1 && stale[0].starts_with("no freshness manifest"))
+                    && stale
+                        .iter()
+                        .any(|entry| !entry.contains("UNVERIFIED (unavailable)"))
+                {
+                    output.stdout = format!(
+                        "APPROVAL_STATUS: STALE (stale evidence: {})\nRELEASE_STATUS: BLOCKED (approval stale)\n",
+                        stale.join("; ")
+                    );
+                    output.exit_code = 2;
+                    output.verdict = Some("NOT_CHECKED");
+                    if let Some(data) = &mut output.data {
+                        data["verdict"] = serde_json::Value::String("NOT_CHECKED".into());
+                    }
+                }
+            }
+        }
+        output
     }
 }
