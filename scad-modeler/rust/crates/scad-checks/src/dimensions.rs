@@ -212,7 +212,38 @@ fn parsed_vars(path: &Path) -> (f64, f64, f64, String) {
 }
 
 /// Primitives that never produce a curve.
-const STRAIGHT_PRIMITIVES: &[&str] = &["cube", "square", "polyhedron", "polygon"];
+const STRAIGHT_PRIMITIVES: &[&str] = &["cube", "square", "polyhedron"];
+
+/// Is the argument text `rest` (just after a call's `(`) a numeric literal, with no variables, calls or
+/// loops? Only `points=`, `paths=` and `convexity=` may appear as argument names.
+fn literal_arguments(rest: &str) -> bool {
+    let mut depth = 1usize;
+    let mut end = None;
+    for (i, ch) in rest.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(end) = end else {
+        return false;
+    };
+    let mut args = rest[..end].to_string();
+    for name in ["points", "paths", "convexity"] {
+        args = args
+            .replace(&format!("{name}="), "")
+            .replace(&format!("{name} ="), "");
+    }
+    args.chars()
+        .all(|c| c.is_ascii_digit() || c.is_whitespace() || "[],.+-eE".contains(c))
+}
 /// Calls that neither create a curve nor hide one: transforms, booleans, control flow, math builtins.
 const NEUTRAL_CALLS: &[&str] = &[
     "translate",
@@ -316,6 +347,11 @@ fn straight_primitive_count(path: &Path, depth: u8) -> Option<usize> {
         };
         let name = name.as_str();
         if STRAIGHT_PRIMITIVES.contains(&name) {
+            count += 1;
+        } else if name == "polygon" {
+            if !literal_arguments(&txt[whole.end()..]) {
+                return None;
+            }
             count += 1;
         } else if name == "offset" {
             if !txt[whole.end()..].trim_start().starts_with("delta") {
@@ -1142,6 +1178,35 @@ mod tests {
         );
         let _ = fs::remove_dir_all(d);
         Ok(())
+    }
+
+    #[test]
+    fn only_a_literal_polygon_rules_curves_out() {
+        let d = temp();
+        let check = |name: &str, src: &str| {
+            let p = d.join(name);
+            fs::write(&p, src).unwrap();
+            may_have_curve(&p)
+        };
+        // computed polygon: points sampled from a circle, so the allowance stays
+        assert!(check(
+            "computed.scad",
+            "linear_extrude(10) polygon([for (a=[0:7:359]) 50*[cos(a), sin(a)]]);"
+        ));
+        assert!(check(
+            "named.scad",
+            "pts=[[0,0],[1,0],[0,1]]; polygon(pts);"
+        ));
+        // negative control: a literal polygon is straight
+        assert!(!check(
+            "literal.scad",
+            "linear_extrude(10) polygon([[0,0],[10,0],[0,10.5]]);"
+        ));
+        assert!(!check(
+            "literal_named.scad",
+            "polygon(points=[[0,0],[10,0],[0,-1e1]], paths=[[0,1,2]]);"
+        ));
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]
