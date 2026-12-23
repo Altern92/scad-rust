@@ -19,6 +19,9 @@
 
 ### Fixed
 
+- **Press fits in the assembly sequence:** a declared `press_fit` opens a path only while the overlap stays at the
+  static interference. A rivet with two heads is now trapped (exit 3), and a headed pin is
+  no longer said to leave head first through its hole.
 - **Formula citations:** every formula registry entry now names an edition, version or date and a clause, and the
   check runs in CI. 16 entries were rechecked against their primary sources; GEAR-013 now cites the KHK equation for
   bevel virtual teeth, and NUM-007 says its three-zone decision rule combines two JCGM 106 clauses.
