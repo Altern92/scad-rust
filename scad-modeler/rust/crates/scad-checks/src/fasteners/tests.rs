@@ -1567,7 +1567,7 @@ fn h4_a_covered_slot_longer_than_20_mm_is_not_reported_as_a_hole() {
 }
 
 fn h4_merge(a: Mesh, b: Mesh) -> Mesh {
-    let n = a.vertices.len() as u32;
+    let n = u32::try_from(a.vertices.len()).unwrap();
     let mut m = a;
     m.vertices.extend(b.vertices);
     m.faces
