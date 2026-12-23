@@ -921,6 +921,34 @@ fn h4_drain_grid_too_coarse_for_the_drain_is_unresolved_not_clear() {
 }
 
 #[test]
+fn h4_large_convex_mesh_does_not_skip_unresolved_drain_check() {
+    // Keep vertices * faces above the 20M convexity work cap. This cone's drain grid
+    // cannot fit the sample budget, so it must remain unresolved rather than clear.
+    let segments = 4_000usize;
+    let mut vertices = Vec::with_capacity(segments + 2);
+    vertices.push([0.0, 0.0, 0.0]);
+    for i in 0..segments {
+        let angle = std::f64::consts::TAU * i as f64 / segments as f64;
+        vertices.push([60.0 * angle.cos(), 60.0 * angle.sin(), 0.0]);
+    }
+    let apex = u32::try_from(vertices.len()).unwrap();
+    vertices.push([0.0, 0.0, 100.0]);
+    let mut faces = Vec::with_capacity(segments * 2);
+    for i in 0..segments {
+        let current = u32::try_from(i + 1).unwrap();
+        let next = u32::try_from((i + 1) % segments + 1).unwrap();
+        faces.push([current, next, apex]);
+        faces.push([0, next, current]);
+    }
+    let mesh = Mesh { vertices, faces };
+    assert!(mesh.vertices.len().saturating_mul(mesh.faces.len()) > 20_000_000);
+
+    let drain = super::restricted_drain(&mesh, 3.5, None);
+    assert!(drain.unresolved);
+    assert!(drain.trapped.is_none() && drain.undecided.is_none());
+}
+
+#[test]
 fn h4_thick_section_bound_uses_root_three_times_the_pitch() {
     // pitch 3: bound 9 + sqrt(3) * 3 = 14.196 > 14, so undecided; sqrt(3) + 3 would give 13.73.
     assert_eq!(
