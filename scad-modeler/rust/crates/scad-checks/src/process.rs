@@ -171,11 +171,115 @@ fn run_once(command: &mut Command, timeout: Duration, cap: usize) -> Result<RunO
             })
         }
         Err(error) => {
-            let _ = out_thread.join();
-            let _ = err_thread.join();
+            // A descendant that could not be stopped may still hold the pipes open: wait for
+            // the readers only for a short, bounded time and then let them go.
+            join_bounded(out_thread);
+            join_bounded(err_thread);
             Err(error)
         }
     }
+}
+
+fn join_bounded<T>(handle: thread::JoinHandle<T>) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !handle.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    if handle.is_finished() {
+        let _ = handle.join();
+    }
+}
+
+/// Set when a timed-out render's descendants could not be listed (no usable `ps`).
+static CHILDREN_MAY_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(unix)]
+fn signal(signal: &str, pid: u32) {
+    let _ = Command::new("/bin/kill")
+        .args(["-s", signal, &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// `(pid, ppid)` of every process, or None when `ps` is missing or fails.
+#[cfg(unix)]
+fn process_table() -> Option<Vec<(u32, u32)>> {
+    let output = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let rows: Vec<(u32, u32)> = text
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+        })
+        .collect();
+    (!rows.is_empty()).then_some(rows)
+}
+
+/// Every pid whose parent chain reaches `root` (not `root` itself).
+#[cfg(unix)]
+fn descendants_of(root: u32, table: &[(u32, u32)]) -> Vec<u32> {
+    let mut found: Vec<u32> = Vec::new();
+    let mut frontier = vec![root];
+    while let Some(parent) = frontier.pop() {
+        for &(pid, ppid) in table {
+            if ppid == parent && pid != root && !found.contains(&pid) {
+                found.push(pid);
+                frontier.push(pid);
+            }
+        }
+    }
+    found
+}
+
+/// Stops (SIGSTOP, so nothing can fork any more), then kills the render's descendants and then
+/// the render itself. Only pids found below the render's own pid are signalled. Without a usable
+/// `ps` only the direct child is killed and `CHILDREN_MAY_RUN` is set.
+#[cfg(unix)]
+fn kill_tree(child: &mut Child) {
+    let root = child.id();
+    signal("STOP", root);
+    let mut known: Vec<u32> = Vec::new();
+    let mut listed = true;
+    for _ in 0..64 {
+        let Some(table) = process_table() else {
+            listed = false;
+            break;
+        };
+        let fresh: Vec<u32> = descendants_of(root, &table)
+            .into_iter()
+            .filter(|pid| !known.contains(pid))
+            .collect();
+        if fresh.is_empty() {
+            break;
+        }
+        for &pid in &fresh {
+            signal("STOP", pid);
+        }
+        known.extend(fresh);
+    }
+    for &pid in &known {
+        signal("KILL", pid);
+    }
+    if !listed {
+        CHILDREN_MAY_RUN.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(not(unix))]
+fn kill_tree(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn append_truncation_marker(bytes: &mut Vec<u8>, marker: &str, cap: usize) {
@@ -191,8 +295,7 @@ fn wait_child(child: &mut Child, timeout: Duration) -> Result<ExitStatus, RunErr
             return Ok(status);
         }
         if start.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_tree(child);
             return Err(RunError::TimedOut);
         }
         thread::sleep(Duration::from_millis(20));
@@ -228,8 +331,13 @@ pub(crate) fn occt_timeout() -> Duration {
 }
 
 pub(crate) fn timeout_message() -> String {
+    let note = if CHILDREN_MAY_RUN.load(std::sync::atomic::Ordering::Relaxed) {
+        " (ps unavailable: child processes of the render may still be running)"
+    } else {
+        ""
+    };
     format!(
-        "OpenSCAD timed out after {} seconds",
+        "OpenSCAD timed out after {} seconds{note}",
         render_timeout().as_secs()
     )
 }
@@ -274,6 +382,82 @@ mod tests {
         let result = run_with_timeout(&mut Command::new(&path), Duration::from_millis(100));
         let _ = fs::remove_file(path);
         assert!(matches!(result, Err(RunError::TimedOut)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn descendants_are_found_through_the_parent_chain_only() {
+        // 10 -> 11 -> 12, 10 -> 13; 20 -> 21 is unrelated; 30 is an orphan under pid 1.
+        let table = [
+            (10, 1),
+            (11, 10),
+            (12, 11),
+            (13, 10),
+            (20, 1),
+            (21, 20),
+            (30, 1),
+        ];
+        let mut found = descendants_of(10, &table);
+        found.sort_unstable();
+        assert_eq!(found, vec![11, 12, 13]);
+        assert!(descendants_of(99, &table).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_stops_a_background_sleep_that_holds_the_pipes_open() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let dir = env::temp_dir().join(format!("scad-tree-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("pid");
+        let script = dir.join("tree");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let started = Instant::now();
+        let result = run_with_timeout(&mut Command::new(&script), Duration::from_millis(100));
+        let elapsed = started.elapsed();
+        let pid = fs::read_to_string(&pid_file).unwrap_or_default();
+        let pid = pid.trim().to_owned();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let alive = loop {
+            let up = !pid.is_empty()
+                && Command::new("ps")
+                    .args(["-o", "stat=", "-p", &pid])
+                    .output()
+                    .is_ok_and(|out| {
+                        let state = String::from_utf8_lossy(&out.stdout);
+                        !state.trim().is_empty() && !state.trim().starts_with('Z')
+                    });
+            if !up || Instant::now() >= deadline {
+                break up;
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        if alive {
+            signal("KILL", pid.parse().unwrap());
+        }
+        let _ = fs::remove_dir_all(&dir);
+        assert!(matches!(result, Err(RunError::TimedOut)));
+        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+        assert!(!pid.is_empty(), "script did not record the sleep pid");
+        assert!(!alive, "background sleep {pid} survived the timeout");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_that_finishes_in_time_is_not_a_timeout() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 0.1 & wait; echo done"]);
+        let output = run_with_timeout(&mut command, Duration::from_secs(5)).unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"done\n");
     }
 
     #[cfg(unix)]

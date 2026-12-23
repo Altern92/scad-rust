@@ -12,6 +12,9 @@ env:
   MANIFOLD_CSG_NO_SCCACHE: "1"
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
+permissions:
+  contents: read
+
 jobs:
   nightly:
     runs-on: ubuntu-latest
