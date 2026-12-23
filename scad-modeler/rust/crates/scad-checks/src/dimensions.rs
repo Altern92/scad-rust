@@ -241,9 +241,21 @@ fn literal_arguments(rest: &str) -> bool {
             .replace(&format!("{name}="), "")
             .replace(&format!("{name} ="), "");
     }
-    args.chars()
-        .all(|c| c.is_ascii_digit() || c.is_whitespace() || "[],.+-eE".contains(c))
+    let chars: Vec<char> = args.chars().collect();
+    chars.iter().enumerate().all(|(i, &c)| {
+        if c == 'e' || c == 'E' {
+            // an exponent sits between a digit (or '.') and a digit or sign; a bare `e` is a variable
+            let before = i > 0 && (chars[i - 1].is_ascii_digit() || chars[i - 1] == '.');
+            let after = chars
+                .get(i + 1)
+                .is_some_and(|n| n.is_ascii_digit() || *n == '+' || *n == '-');
+            before && after
+        } else {
+            c.is_ascii_digit() || c.is_whitespace() || "[],.+-".contains(c)
+        }
+    })
 }
+
 /// Calls that neither create a curve nor hide one: transforms, booleans, control flow, math builtins.
 const NEUTRAL_CALLS: &[&str] = &[
     "translate",
@@ -1197,6 +1209,12 @@ mod tests {
             "named.scad",
             "pts=[[0,0],[1,0],[0,1]]; polygon(pts);"
         ));
+        // a variable named e or E is not an exponent
+        assert!(check(
+            "var_e.scad",
+            "for (e = rings) linear_extrude(10) polygon(e);"
+        ));
+        assert!(check("var_big_e.scad", "polygon(E);"));
         // negative control: a literal polygon is straight
         assert!(!check(
             "literal.scad",
