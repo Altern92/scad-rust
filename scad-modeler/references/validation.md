@@ -1164,15 +1164,18 @@ default is used.
 `scad-check scan-register --scan <file> --nominal <stl> [--max-match-mm d] [--overlap-fraction f] [--json]`
 aligns an XYZ, PLY or E57 scan (coordinates in mm) to the nominal STL and reports the rigid scan-to-nominal
 transform, RMS, overlap, iterations, convergence and the condition number. Exit codes: 0 converged, well conditioned
-and at most 5% unmatched (PASS), 5 for an unobservable direction, too many unmatched points, or no convergence
-(INCONCLUSIVE), and 4 for usage error or unreadable input.
+and at most 5% unmatched (PASS), 5 for an unobservable direction, too many unmatched points, or a PLY, E57 or STL
+scan that does not converge (INCONCLUSIVE), and 4 for usage error, unreadable input, or an XYZ scan that does not
+converge.
 
 Each iteration projects scan points to the nominal surface with the Parry mesh query (points farther than
 `--max-match-mm`, default 2 mm, are unmatched and unused), keeps the closest `overlap_fraction x N` matches (trimmed
 ICP, N = all scan points, default 0.8) and solves the point-to-plane least-squares system for a small rotation about
 the matched centroid plus a translation (faer thin SVD). Iteration stops when the update moves points by less than
 1e-9 mm or the RMS stops changing; 100 iterations without that is an error. Scans above 50 000 points are subsampled
-with a fixed stride for the iterations; the final statistics use every point. The default start is identity, so the
+with a fixed stride for the iterations; the final statistics use every point. For STL, a deterministic 5,000-point
+sample selects the multi-start pose, then ICP refines it against the full scan. This bounds multi-start cost while
+retaining full-scan final statistics. The default start is identity, so the
 scan must already be within roughly `--max-match-mm` of the nominal; the library API also accepts an initial
 transform or searches identity plus the 24 proper axis-aligned rotations. Starts align the scan centroid to the
 nominal's area-weighted surface centroid. The winning start has the most matches, then the lowest trimmed RMS.

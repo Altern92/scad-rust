@@ -9,7 +9,6 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 const MINIMUM_MATCH_FRACTION: f64 = 0.5;
-#[cfg(test)]
 const STL_COARSE_START_POINTS: usize = 5_000;
 const DEFAULT_MAX_UNCOVERED_PERCENT: f64 = 1.0;
 const MAX_REJECTED_SCAN_PERCENT: f64 = 1.0;
@@ -139,7 +138,6 @@ fn diagonal(min: [f64; 3], max: [f64; 3]) -> f64 {
         .hypot(max[2] - min[2])
 }
 
-#[cfg(test)]
 fn stl_registration_sample(cloud: &scan::PointCloud) -> scan::PointCloud {
     let stride = cloud.points.len().div_ceil(STL_COARSE_START_POINTS);
     scan::PointCloud {
@@ -631,11 +629,20 @@ impl ScanRegister {
                 ..Default::default()
             };
             let result = if cloud.source_format == "STL" {
+                let coarse = stl_registration_sample(&cloud);
+                let start = icp::register(
+                    &coarse,
+                    &mesh,
+                    &IcpOptions {
+                        multi_start: true,
+                        ..base_options.clone()
+                    },
+                )?;
                 icp::register(
                     &cloud,
                     &mesh,
                     &IcpOptions {
-                        multi_start: true,
+                        initial: Some(start.transform),
                         ..base_options.clone()
                     },
                 )?
@@ -726,13 +733,7 @@ impl ScanRegister {
         } else {
             rejected_count as f64 / denominator as f64
         };
-        let unresolved_direction = result.weak_direction.is_some_and(|direction| {
-            !(cloud.source_format == "STL"
-                && result.unmatched_points == 0
-                && direction[..3]
-                    .iter()
-                    .all(|component| component.abs() < 1e-8))
-        });
+        let unresolved_direction = result.weak_direction.is_some();
         let verdict = registration_verdict(
             false,
             unresolved_direction
@@ -897,6 +898,12 @@ mod scan_register_tests {
     #[test]
     fn registration_failure_takes_precedence_over_dropped_point_inconclusive() {
         assert_eq!(registration_verdict(true, false, 0.9), Judged::Fail);
+    }
+
+    #[test]
+    fn registration_with_an_unobservable_translation_is_inconclusive() {
+        assert_eq!(registration_verdict(false, true, 0.0), Judged::Inconclusive);
+        assert_eq!(registration_verdict(false, false, 0.0), Judged::Pass);
     }
 
     #[test]
