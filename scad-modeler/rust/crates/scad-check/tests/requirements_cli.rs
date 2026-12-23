@@ -1238,6 +1238,70 @@ fn release_gate_completes_only_when_every_step_passes() {
 }
 
 #[test]
+fn release_gate_selected_failure_wins_over_uncovered_inconclusive() {
+    let p = Project::new();
+    let spec = p.spec(&tests_file(
+        &[RENDER, JOINTS],
+        r#", "profiles":{"print":{"requirements":["REQ-003"]}}"#,
+    ));
+    p.validate();
+    p.resign(|receipt| {
+        for (_, check) in receipt["checks"].as_object_mut().unwrap() {
+            check["status"] = "PASS".into();
+        }
+        for record in receipt["records"].as_array_mut().unwrap() {
+            record["verdict"] = if record["check"] == "render" {
+                "FAIL".into()
+            } else if record["check"] == "joints" {
+                "INCONCLUSIVE".into()
+            } else {
+                "PASS".into()
+            };
+        }
+    });
+    // The chosen profile includes a failing selected check and an uncovered inconclusive record.
+    let out = gate(&p, &spec, "print");
+    assert_eq!(code(&out), 3, "{}", stdout(&out));
+    assert!(stdout(&out).contains("RELEASE_STATUS: BLOCKED"));
+}
+
+#[test]
+fn approval_approve_reports_uncovered_status_only_fail_and_inconclusive() {
+    let p = Project::new();
+    let spec = p.spec(&tests_file(
+        &[RENDER],
+        r#", "profiles":{"print":{"requirements":["REQ-003"]}}"#,
+    ));
+    p.validate();
+    p.resign(|receipt| {
+        receipt["checks"]["behavior"]["status"] = "FAIL".into();
+        receipt["checks"]["joints"]["status"] = "INCONCLUSIVE".into();
+    });
+    let out = p
+        .binary()
+        .args([
+            "approval",
+            "approve",
+            &spec,
+            "--quote",
+            "patvirtinu pakeitima",
+            "--profile",
+            "print",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        code(&out),
+        0,
+        "{} {}",
+        stdout(&out),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout(&out).contains("CHECK_RESULT behavior=FAIL (no requirement covers it)"));
+    assert!(stdout(&out).contains("CHECK_RESULT joints=INCONCLUSIVE (no requirement covers it)"));
+}
+
+#[test]
 fn release_gate_blocks_unselected_fail_record_and_passes_without_it() {
     let p = Project::new();
     use_minimal_fit(&p);
