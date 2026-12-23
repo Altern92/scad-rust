@@ -309,7 +309,7 @@ fn section_stress(
     at: Point,
     force: Point,
     reach: f64,
-) -> Option<(f64, f64, f64)> {
+) -> Option<(f64, f64, f64, bool)> {
     let section = mesh.section(plane.centre, plane.normal)?;
     let contours: Vec<_> = section
         .closed
@@ -377,7 +377,7 @@ fn section_stress(
     let sxy = ixy - area * cx * cy;
     let weaker = (sxx + syy) / 2.0 - ((sxx - syy) / 2.0).hypot(sxy);
     if mx.hypot(my) <= 1e-9 {
-        return Some((axial, area, weaker));
+        return Some((axial, area, weaker, !selected.0.holes.is_empty()));
     }
     let determinant = sxy * sxy - sxx * syy;
     if !determinant.is_finite() || determinant == 0.0 {
@@ -397,7 +397,7 @@ fn section_stress(
         .flat_map(|(piece, _)| &piece.exterior.points)
         .map(|[x, y]| ((x - cx) * a + (y - cy) * b).abs())
         .fold(0.0, f64::max);
-    Some((axial + bending, area, weaker))
+    Some((axial + bending, area, weaker, !selected.0.holes.is_empty()))
 }
 
 const OPTIONAL_NUMBERS: [&str; 10] = [
@@ -456,8 +456,10 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
         let centre = add(support, scale(span, fraction));
         let measured = Plane::new(centre, axis)
             .and_then(|plane| section_stress(mesh, &plane, at, force, case.reach));
-        if let Some((stress, area, _)) = measured {
-            shear = shear.max(1.5 * transverse / area);
+        if let Some((stress, area, _, hollow)) = measured {
+            // Hollow sections can reach 2 V/A at the neutral axis; use this
+            // conservative factor because the contour model does not resolve web shear.
+            shear = shear.max((if hollow { 2.0 } else { 1.5 }) * transverse / area);
             if worst.is_none_or(|row| stress > row.0) {
                 worst = Some((stress, station + 1, area));
             }
@@ -505,13 +507,18 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
         let rule = if let Some(given) = case.explicit_shear {
             format!("shear_mpa {given} / safety {:?}", case.safety)
         } else {
+            report.inconclusive = true;
             format!(
-                "{} / safety {:?}, not a datasheet value (WARN only)",
+                "{} / safety {:?}, not a datasheet value",
                 analytic::SHEAR_RULE,
                 case.safety
             )
         };
-        report.add(case.explicit_shear.is_some(), format!("shear {shear:.1} MPa > {:.1} MPa = {rule} -- Hint: enlarge the web/section, or lower the shear load in loads.json", case.shear.get()));
+        if case.explicit_shear.is_some() {
+            report.add(true, format!("shear {shear:.1} MPa > {:.1} MPa = {rule} -- Hint: enlarge the web/section, or lower the shear load in loads.json", case.shear.get()));
+        } else {
+            report.warnings.push(format!("shear {shear:.1} MPa exceeds default allowable {:.1} MPa = {rule} -- Hint: enlarge the web/section, or lower the shear load in loads.json", case.shear.get()));
+        }
     }
     Ok(report)
 }
@@ -540,7 +547,7 @@ fn column(entry: &Value, material: &Value, mesh: &Mesh) -> Result<CaseReport, St
         let centre = add(start, scale(span, fraction));
         let measured = Plane::new(centre, axis)
             .and_then(|plane| section_stress(mesh, &plane, centre, [0.0; 3], reach));
-        if let Some((_, area, inertia)) = measured {
+        if let Some((_, area, inertia, _)) = measured {
             if weakest.is_none_or(|(weak, _)| inertia < weak) {
                 weakest = Some((inertia, area));
             }
@@ -711,6 +718,8 @@ struct CaseReport {
     failures: Vec<String>,
     warnings: Vec<String>,
     governing: Option<(f64, f64, &'static str)>,
+    unjudged: bool,
+    inconclusive: bool,
 }
 
 impl CaseReport {
@@ -720,6 +729,8 @@ impl CaseReport {
             failures: Vec::new(),
             warnings: Vec::new(),
             governing: None,
+            unjudged: false,
+            inconclusive: false,
         }
     }
 
@@ -761,6 +772,10 @@ fn case_record(
 ) -> Record {
     let verdict = if !report.failures.is_empty() {
         Judged::Fail
+    } else if report.inconclusive {
+        Judged::Inconclusive
+    } else if report.unjudged {
+        Judged::NotApplicable
     } else if !report.warnings.is_empty() {
         Judged::Advisory
     } else {
@@ -921,6 +936,8 @@ fn measure(
         sha256: crate::validate::hash(&skill.join("references/materials.json")),
     };
     let mut total = 0;
+    let mut inconclusive = false;
+    let mut unjudged = false;
     let mut indices = BTreeMap::new();
     for entry in &insert_entries {
         let id = entry["insert"].as_str().unwrap_or_default();
@@ -1093,6 +1110,8 @@ fn measure(
                 &materials_source,
             ));
         }
+        inconclusive |= report.inconclusive;
+        unjudged |= report.unjudged;
         total += report.append(lines, &label);
     }
     lines.push(format!(
@@ -1100,10 +1119,14 @@ fn measure(
         insert_entries.len(),
         cases.len()
     ));
-    Ok(if total == 0 {
-        Verdict::Pass
-    } else {
+    Ok(if total != 0 {
         Verdict::Fail
+    } else if inconclusive {
+        Verdict::Inconclusive("record-inconclusive".into())
+    } else if unjudged {
+        Verdict::NotApplicable("none".into())
+    } else {
+        Verdict::Pass
     })
 }
 

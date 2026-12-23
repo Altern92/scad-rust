@@ -654,6 +654,10 @@ Maximum at the extreme fiber:
 \tau=\frac{VQ}{Ib}
 ```
 
+For beam load cases, the checker uses `1.5 V/A` for solid sections and the conservative `2.0 V/A` factor when the
+selected cross-section has holes. The latter is a screening approximation for unresolved web shear, not a contour
+integration of `Q/(Ib)`.
+
 ### BEAM-008–011. Standard beam deflections
 
 | #   | Case                                 | Maximum deflection                    |

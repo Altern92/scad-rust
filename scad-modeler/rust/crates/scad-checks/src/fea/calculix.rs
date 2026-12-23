@@ -330,6 +330,7 @@ fn parse_frd(
         }
     }
     let mut max_s = 0.0;
+    let mut excluded_peak = 0.0_f64;
     let mut s_at = [0.0; 3];
     let mut eligible = 0;
     for (id, s) in stress.iter().filter(|(id, _)| **id < mesh.corner_count) {
@@ -342,6 +343,7 @@ fn parse_frd(
             .map(|q| element::dot(element::subtract(p, *q), element::subtract(p, *q)).sqrt())
             .fold(f64::INFINITY, f64::min);
         if distance < singular {
+            excluded_peak = excluded_peak.max(vm(*s));
             continue;
         }
         let value = vm(*s);
@@ -433,6 +435,8 @@ fn parse_frd(
         mesh_volume,
         stress: max_s,
         stress_at: s_at,
+        excluded_peak,
+        singular_mm: singular,
         stress_probe,
         displacement: max_u,
         displacement_at: u_at,

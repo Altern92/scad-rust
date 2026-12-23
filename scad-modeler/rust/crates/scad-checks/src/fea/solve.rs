@@ -29,6 +29,8 @@ pub(super) struct Level {
     pub mesh_volume: f64,
     pub stress: f64,
     pub stress_at: Point,
+    pub excluded_peak: f64,
+    pub singular_mm: f64,
     pub stress_probe: Option<f64>,
     pub displacement: f64,
     pub displacement_at: Point,
@@ -807,6 +809,7 @@ pub(super) fn level(
         }
     }
     let mut peak = 0.0;
+    let mut excluded_peak = 0.0_f64;
     let mut stress_at = [0.0; 3];
     let mut stress_probe_value = None;
     let mut stress_probe_distance = f64::INFINITY;
@@ -870,6 +873,8 @@ pub(super) fn level(
                     peak = stress;
                     stress_at = point;
                 }
+            } else {
+                excluded_peak = excluded_peak.max(stress);
             }
         }
     }
@@ -890,6 +895,8 @@ pub(super) fn level(
         mesh_volume,
         stress: peak,
         stress_at,
+        excluded_peak,
+        singular_mm,
         stress_probe: stress_probe_value,
         displacement: displacement_max,
         displacement_at,

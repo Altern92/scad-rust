@@ -118,7 +118,15 @@ pub(super) fn pullout(entry: &Value, material: &Value) -> Result<CaseReport, Str
         allowance_note(given)
     ));
     if tau > allow {
-        report.add(given, format!("tau {tau:.2} MPa > {allow:.1} (shear area {area:.1} mm2) -- Hint: lengthen the engagement or use a larger thread, or lower the load in loads.json"));
+        if given {
+            report.add(true, format!("tau {tau:.2} MPa > {allow:.1} (shear area {area:.1} mm2) -- Hint: lengthen the engagement or use a larger thread, or lower the load in loads.json"));
+        } else {
+            report.inconclusive = true;
+            report.warnings.push(format!("tau {tau:.2} MPa exceeds default {SHEAR_RULE} {allow:.1} MPa; default rule cannot establish a material limit"));
+        }
+    } else if !given {
+        report.unjudged = true;
+        report.warnings.push(format!("screw pullout not checked: no shear_mpa limit; default {SHEAR_RULE} is only a screening rule"));
     }
     Ok(report)
 }

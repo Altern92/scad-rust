@@ -51,7 +51,7 @@ fn point(value: &Value) -> Option<Point> {
 fn thermal_temperature_guard(load: ThermalLoad) -> bool {
     load.tg_c
         .map(|tg| load.initial_c >= tg - 5.0 || load.final_c >= tg - 5.0)
-        .unwrap_or(load.final_c > 50.0)
+        .unwrap_or(load.initial_c.max(load.final_c) > 50.0)
 }
 
 fn thermal_is_orthotropic(load: &ThermalLoad) -> bool {
@@ -617,14 +617,16 @@ fn judge_verdict(
         .collect::<Vec<_>>();
     let convergence_result = convergence::analyze(&convergence_pairs);
     let head = format!(
-        "fea {}: {} levels, DOFs {dofs}; peak von Mises {:.2} MPa at {} (changes {}), max |u| {:.4} mm{limit} (changes {})",
+        "fea {}: {} levels, DOFs {dofs}; peak von Mises {:.2} MPa at {} (changes {}), max |u| {:.4} mm{limit} (changes {}); singular_mm {:.3}, highest excluded stress {:.2} MPa",
         case.name,
         measurements.len(),
         fin.stress,
         location(fin.stress_at),
         change_text(stress_changes),
         fin.displacement,
-        change_text(displacement_changes)
+        change_text(displacement_changes),
+        fin.singular_mm,
+        fin.excluded_peak
     );
     let factor = if fin.stress == 0.0 {
         f64::INFINITY
@@ -656,6 +658,14 @@ fn judge_verdict(
         ));
         lines.extend(failures.iter().map(|message| format!("       {message}")));
         return Verdict::Fail;
+    }
+    let excluded_allow = case.yield_mpa / case.safety;
+    if case.benchmark.is_none() && fin.excluded_peak > excluded_allow {
+        lines.push(format!(
+            "INCONCLUSIVE {head}; support/load exclusion reaches {:.2} MPa > allowable {:.2} MPa; singular_mm must not hide this stress",
+            fin.excluded_peak, excluded_allow
+        ));
+        return Verdict::Inconclusive("singular_mm".into());
     }
     if let Some(targets) = case.benchmark {
         let convergence_for = |get: fn(&solve::Level) -> f64| {
@@ -2294,6 +2304,8 @@ mod verdict_tests {
                 mesh_volume: 1.0,
                 stress: vm[i],
                 stress_at: [10.0, 0.0, 10.0],
+                excluded_peak: 0.0,
+                singular_mm: 0.0,
                 stress_probe: None,
                 displacement: u[i],
                 displacement_at: [100.0, 5.0, 0.0],
