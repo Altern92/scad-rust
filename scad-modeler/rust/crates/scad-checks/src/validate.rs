@@ -3460,7 +3460,6 @@ fn dynamic_primitive(text: &str) -> Option<bool> {
 mod lock_boundary_tests {
     use super::lock_project;
     use std::fs;
-    use std::io::ErrorKind;
 
     #[cfg(unix)]
     #[test]
@@ -3475,7 +3474,7 @@ mod lock_boundary_tests {
         let target = base.join("created_through_link");
         assert!(std::os::unix::fs::symlink(&target, project.join(".scad-check.lock")).is_ok());
         let refused = lock_project(&project).err().map(|e| e.kind());
-        assert_eq!(refused, Some(ErrorKind::InvalidInput));
+        assert_eq!(refused, Some(std::io::ErrorKind::InvalidInput));
         assert!(!target.exists());
         let _ = fs::remove_dir_all(&base);
     }

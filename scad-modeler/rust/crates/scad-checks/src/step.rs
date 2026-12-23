@@ -2051,11 +2051,12 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
         Ok(lines) if lines.iter().any(|line| line.starts_with("FAIL gvp ")) => {
             return fail(lines.join("\n"));
         }
-        Ok(lines)
+        Ok(mut lines)
             if lines
                 .iter()
                 .any(|line| line.starts_with("NOT CHECKED gvp:")) =>
         {
+            lines.insert(0, format!("NOT CHECKED {head}"));
             return Outcome::new(
                 Verdict::Inconclusive("step-gvp-inconclusive".to_owned()),
                 lines,

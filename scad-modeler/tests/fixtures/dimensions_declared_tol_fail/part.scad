@@ -9,3 +9,6 @@ $fn = 64;
 
 // the bug: 179.8 instead of the declared 180
 cube([179.8, 60, 6]);
+// inside the plate, changes nothing: a source with only straight parts gets no tessellation allowance (3.0), and the
+// control needs one
+translate([90, 30, 1]) cylinder(h = 4, r = 5);
