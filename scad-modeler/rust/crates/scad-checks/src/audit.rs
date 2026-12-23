@@ -349,6 +349,21 @@ const FMEA_MODES: &[&str] = &[
 ];
 
 fn fmea_verdict(names: &[&str], checks: &Value) -> (&'static str, Option<String>, Option<String>) {
+    // A named failed check remains a failure even when another named check is administrative
+    // or was not run. Missing/administrative coverage must never mask FAIL.
+    if let Some(name) = names.iter().find(|name| {
+        checks
+            .get(**name)
+            .and_then(|value| value["status"].as_str())
+            == Some("FAIL")
+    }) {
+        return ("FAIL", Some((*name).to_owned()), None);
+    }
+    let names = names
+        .iter()
+        .copied()
+        .filter(|name| !matches!(*name, "env" | "receipt" | "declarations" | "limits"))
+        .collect::<Vec<_>>();
     let statuses = names
         .iter()
         .map(|name| {
@@ -939,6 +954,22 @@ mod tests {
     }
 
     #[test]
+    fn fmea_administrative_checks_do_not_cover_and_cannot_mask_failures() {
+        let checks = json!({"receipt":{"status":"PASS"},"fits":{"status":"FAIL"}});
+        assert_eq!(fmea_verdict(&["receipt"], &checks).0, "UNVERIFIED");
+        assert_eq!(
+            fmea_verdict(&["receipt", "fits", "missing"], &checks).0,
+            "FAIL"
+        );
+        assert_eq!(
+            fmea_verdict(&["receipt", "fits", "missing"], &checks)
+                .1
+                .as_deref(),
+            Some("fits")
+        );
+    }
+
+    #[test]
     fn fmea_requires_fresh_signed_receipt_for_pass_and_rejects_edited_sources() {
         // validate --all writes a receipt only after rendering; the OCCT CI job has no OpenSCAD (v1.3.0 Full CI)
         if std::env::var_os("OPENSCAD").is_none() {
@@ -951,7 +982,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("build")).unwrap();
         std::fs::write(
             dir.join("fmea.json"),
-            r#"[{"id":"FM-1","failure_mode":"gear jam","part":"gear","effect":"jam","covered_by":["env"],"severity":8}]"#,
+            r#"[{"id":"FM-1","failure_mode":"gear jam","part":"gear","effect":"jam","covered_by":["connectivity"],"severity":8}]"#,
         )
         .unwrap();
         std::fs::write(
@@ -970,7 +1001,7 @@ mod tests {
             .expect("validate --all should create a current signed receipt");
         let (entries, _, _) = fmea(&dir, &[]).unwrap();
         assert_eq!(entries[0]["verdict"], "PASS");
-        assert_eq!(entries[0]["check"], "env");
+        assert_eq!(entries[0]["check"], "connectivity");
 
         let part = dir.join("parts/gear.scad");
         let mut source = std::fs::read_to_string(&part).unwrap();
