@@ -1723,27 +1723,25 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
     };
     let mut unselected_failures = unselected_checks(&spec, &records, "FAIL");
     let mut unselected_inconclusives = unselected_checks(&spec, &records, "INCONCLUSIVE");
-    for (check, entry) in receipt["checks"].as_object().into_iter().flatten() {
-        if matches!(
-            check.as_str(),
-            "limits" | "env" | "declarations" | "receipt"
-        ) || spec
-            .requirements
+    add_unselected_status_checks(&mut unselected_failures, &spec, &receipt, "FAIL");
+    add_unselected_status_checks(
+        &mut unselected_inconclusives,
+        &spec,
+        &receipt,
+        "INCONCLUSIVE",
+    );
+    let uncovered_inconclusive = || {
+        let lines = unselected_inconclusives
             .iter()
-            .any(|requirement| requirement.check == *check)
-        {
-            continue;
-        }
-        match entry["status"].as_str() {
-            Some("FAIL") => {
-                unselected_failures.insert(check.clone());
-            }
-            Some("INCONCLUSIVE") => {
-                unselected_inconclusives.insert(check.clone());
-            }
-            _ => {}
-        }
-    }
+            .map(|check| format!("CHECK_RESULT {check}=INCONCLUSIVE (no requirement covers it)"))
+            .collect();
+        blocked(
+            Verdict::Inconclusive("inconclusive".into()),
+            lines,
+            "uncovered inconclusive check",
+            None,
+        )
+    };
     if !unselected_failures.is_empty() {
         let lines = unselected_failures
             .iter()
@@ -1822,6 +1820,9 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
         if matches!(all_verdict, Verdict::Fail | Verdict::Inconclusive(_)) {
             return blocked(all_verdict, lines, "coverage", None);
         }
+        if !unselected_inconclusives.is_empty() {
+            return uncovered_inconclusive();
+        }
         for requirement in tbr {
             lines.push(format!("REQUIREMENT {} status=tbr", requirement.id));
         }
@@ -1849,16 +1850,7 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
         return blocked(gate_verdict, lines, "coverage", Some(json));
     }
     if !unselected_inconclusives.is_empty() {
-        let lines = unselected_inconclusives
-            .iter()
-            .map(|check| format!("CHECK_RESULT {check}=INCONCLUSIVE (no requirement covers it)"))
-            .collect();
-        return blocked(
-            Verdict::Inconclusive("inconclusive".into()),
-            lines,
-            "uncovered inconclusive check",
-            None,
-        );
+        return uncovered_inconclusive();
     }
     if gate_verdict != Verdict::Pass && gate_verdict != Verdict::NotApplicable("evidence".into()) {
         return blocked(gate_verdict, lines, "coverage", Some(json));
