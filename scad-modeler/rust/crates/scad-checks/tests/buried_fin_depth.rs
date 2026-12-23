@@ -81,7 +81,7 @@ fn buried_fin_fixture_meshes_are_watertight_with_the_audit_volumes() {
     assert!(fin.topology().is_watertight, "fin mesh is not watertight");
     // base 10 x 20 x 20 plus fin 12 x 0.4 x 16 (the audit's overlap volume is 76.80 mm^3)
     assert!(
-        (fin.metrics().volume.abs() - 2076.8).abs() < 1e-6,
+        (fin.metrics().volume.abs() - 4076.8).abs() < 1e-6,
         "{}",
         fin.metrics().volume
     );
