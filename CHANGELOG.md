@@ -26,6 +26,20 @@
   ring too big for its hole now fails (exit 3) and a tube that fits now passes.
 - **Broken input of `check-fits` and `check-assembly-sequence`:** a `--joints` or `--positioned` path that does not
   exist, and a `fit` without `pair`, are usage errors (exit 4) instead of a pass over nothing.
+- **Covered host holes:** `check-fasteners` missed a host hole covered by a mounted part when the contact face was large
+  (a 1.2 mm hole under a 600 mm bracket) or was a small foot of a large part, and exited 0. It now follows the host's
+  own hole edges, so the result no longer depends on the size of the face or of the part. A project that passed with
+  such a hole now fails with exit 3; list the hole in `covered_ok` if it is intended.
+- **Printability:** wall thickness is also measured next to the corners of large faces, so a tapered blade FAILs at
+  its thin end; the in-place gap is the exact distance between the meshes, so two crossing edges are seen; and
+  `--max-thick` coarsens its grid instead of giving up on parts just over the sample budget.
+- **Hole depth:** `check-features` also sections the bore just above and below every vertex level on its wall, so an
+  oversize band shorter than the section step FAILs. More than 2048 sections is INCONCLUSIVE.
+- **Coarse holes:** feature discovery finds holes of 8 to 18 facets, so `audit` lists undeclared bolt holes of about
+  5 mm and up at OpenSCAD's default resolution. A 6-facet hole still looks like a nut pocket and is not listed.
+- **motion-sweep:** two parts of a driver group are skipped only when all their drivers are the same; parts driven by
+  more than one motion are also checked on a grid of combined positions; a driver `type` other than `revolute` or
+  `prismatic`, `"motion": null` and a top-level `"motions"` are usage errors (exit 4) instead of a silent PASS.
 - **Formula citations:** every formula registry entry now names an edition, version or date and a clause, and the
   check runs in CI. 16 entries were rechecked against their primary sources; GEAR-013 now cites the KHK equation for
   bevel virtual teeth, and NUM-007 says its three-zone decision rule combines two JCGM 106 clauses.

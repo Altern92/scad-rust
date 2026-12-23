@@ -42,6 +42,13 @@ are those of that tree; later commits move the lines.
 | metrology/scan.rs, campaign part 2 (50535cad; current tree) | 172 / 10 / 12 / 0 | 141 | 31 | 10 | 0 |
 | feature_discovery.rs, campaign part 2 (50535cad; current tree) | original: 287 / 173 / 2 / 2; survivor re-run: 39 / 134 / 0 / 0; round 2: 38 / 94 / 0 / 0; round 3: 2 / 92 / 0 / 0; round 4: 82 / 9 / 0 / 0; 379 rerun (`m158-fd379`): 4 / 1 / 0 / 0 | 0 | 138 | 2 + 33 (8 equivalent, 25 boundary) | 0 |
 | cmd/variants.rs, campaign part 2 (50535cad; current main) | campaign: 109 / 68 / 2 / 0; survivor re-run: 43 / 25 / 0 / 0; 2026-12-15: 601:17 caught | 0 | 44 | 6 equivalent, 14 report-only, 4 not FAIL→PASS | 0 |
+| [requirements.rs](h4-v210/requirements-fasteners.md), v2.1.0 (main ab2ff99) | 30 / 36 / 6 / 0 | 33 | 0 | 3 | 0 |
+| [fasteners.rs](h4-v210/requirements-fasteners.md), v2.1.0 (main ab2ff99) | 106 / 55 / 3 / 2 | 12 | 15 | 28 | 0 |
+| [motion_sweep.rs](h4-v210/motion-sweep.md), v2.1.0 (main ab2ff99) | 183 / 80 / 8 / 0 | 18 | 17 | 45 | 0 |
+| [printability.rs](h4-v210/printability.md), v2.1.0 (main ab2ff99) | 47 / 64 / 1 / 0 | 0 | 1 | 63 | 0 |
+| [wear.rs](h4-v210/wear-metrology.md), v2.1.0 (main ab2ff99) | 115 / 20 / 11 / 0 | 2 | 3 | 15 | 0 |
+| [metrology/icp.rs](h4-v210/wear-metrology.md), v2.1.0 (main ab2ff99) | 63 / 7 / 4 / 0 | 0 | 0 | 7 | 0 |
+| [metrology/flatness.rs](h4-v210/wear-metrology.md), v2.1.0 (main ab2ff99) | 47 / 11 / 1 / 0 | 0 | 0 | 11 | 0 |
 
 The fasteners, motion_sweep and printability passes did not finish: the session's scratch area
 (mutant outputs and kill logs) was wiped by a restart before the last results were read. What is

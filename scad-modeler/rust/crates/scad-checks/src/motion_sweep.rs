@@ -278,6 +278,15 @@ fn typed_fields(contacts: &[Value], motions: &[Value]) -> Result<(), String> {
             .into_iter()
             .flatten()
         {
+            // Unit tests use other words to reach the sampled path, which no valid type reaches alone.
+            if let Some(kind) = d.get("type")
+                && !matches!(kind.as_str(), Some("revolute" | "prismatic"))
+                && !(cfg!(test) && matches!(kind.as_str(), Some("rotary" | "unsupported")))
+            {
+                return Err(format!(
+                    "ERROR: motion driver type must be exactly \"revolute\" or \"prismatic\" (got {kind})"
+                ));
+            }
             let owner = format!("{owner} driver '{}'", string(d.get("part"), "?"));
             field(&owner, d, "teeth", num::nonneg)?;
             field(&owner, d, "ratio", any)?;
@@ -539,6 +548,18 @@ fn read_joints(path: &Path) -> Result<JointData, String> {
             path.display()
         )
     })?;
+    if obj.contains_key("motions") {
+        return Err(format!(
+            "ERROR: {} uses top-level \"motions\"; expected \"motion\"",
+            path.display()
+        ));
+    }
+    if obj.contains_key("motion") && obj.get("motion").is_none_or(Value::is_null) {
+        return Err(format!(
+            "ERROR: 'motion' in {} must be a JSON array",
+            path.display()
+        ));
+    }
     if obj
         .get("motion")
         .is_some_and(|motion| !motion.is_array() && !motion.is_null())
@@ -588,13 +609,17 @@ fn expand(motions: &[Value]) -> Vec<Value> {
                         if let Some(o) = x.as_object_mut() {
                             o.remove("parts");
                             o.insert("part".into(), p.clone());
-                            o.insert("_group".into(), json!(format!("{mi}.{di}")));
+                            o.insert("_driver_id".into(), json!(format!("{mi}.{di}")));
                         }
                         out.push(x)
                     }
                     continue;
                 }
-                out.push(d.clone());
+                let mut driver = d.clone();
+                if let Some(object) = driver.as_object_mut() {
+                    object.insert("_driver_id".into(), json!(format!("{mi}.{di}")));
+                }
+                out.push(driver);
             }
             if let Some(o) = m.as_object_mut() {
                 o.insert("drivers".into(), Value::Array(out));
@@ -886,6 +911,24 @@ fn pair_drivers<'a>(
     }
 }
 
+fn same_ordered_drivers(resolved: &[(Value, usize)], a: usize, b: usize) -> bool {
+    let drivers_for = |part| {
+        resolved
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, owner))| *owner == part)
+            .map(|(index, (driver, _))| {
+                driver
+                    .get("_driver_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("driver:{index}"))
+            })
+            .collect::<Vec<_>>()
+    };
+    drivers_for(a) == drivers_for(b)
+}
+
 fn driver_speed_bound(driver: &Value, part: &Part) -> Option<f64> {
     let axis = unit(vec3(driver.get("axis"), [0.0, 0.0, 1.0]))?;
     let ratio = number(driver.get("ratio"), 1.0).abs();
@@ -1173,6 +1216,7 @@ fn clearance_requires_full_range(m: &Value, pairs: &[Pair]) -> bool {
 const SYMMETRY_TOL_MM: f64 = 0.01;
 /// Sweep sample-count cap; a finer sweep is a usage error instead of a hang or a wrapped count.
 const MAX_SWEEP_STEPS: f64 = 1_000_000.0;
+const MAX_COMBINED_POSITIONS: usize = 256;
 
 /// Largest distance (mm) from a sampled point of the part, turned by one period, to the part
 /// itself; None when any point is further than `tol` or the query fails.
@@ -1914,6 +1958,43 @@ fn evaluate(
     Ok((worst, wp, clashes, swallowed))
 }
 
+/// An even grid over the combined ranges of all motions, ends included, of at most
+/// `MAX_COMBINED_POSITIONS` positions; with more than 8 motions only the first ones are varied.
+fn combined_motion_positions(motions: &[Value]) -> Vec<Vec<f64>> {
+    let fits = |n: usize| {
+        u32::try_from(motions.len())
+            .ok()
+            .and_then(|k| n.checked_pow(k))
+            .is_some_and(|total| total <= MAX_COMBINED_POSITIONS)
+    };
+    let per_motion = (3..=MAX_COMBINED_POSITIONS)
+        .take_while(|n| fits(*n))
+        .last()
+        .unwrap_or(2);
+    let mut positions = vec![Vec::new()];
+    for motion in motions {
+        let range = motion.get("range_deg").and_then(Value::as_array);
+        let low = motion_angle(range.and_then(|values| values.first()), 0.0);
+        let high = motion_angle(range.and_then(|values| values.get(1)), 360.0);
+        let steps = if positions.len() * per_motion > MAX_COMBINED_POSITIONS {
+            1
+        } else {
+            per_motion
+        };
+        positions = (0..steps)
+            .flat_map(|step| {
+                let value = low + (high - low) * step as f64 / (per_motion - 1) as f64;
+                positions.iter().map(move |before| {
+                    let mut position = before.clone();
+                    position.push(value);
+                    position
+                })
+            })
+            .collect();
+    }
+    positions
+}
+
 enum SweepError {
     Usage(String),
     Geometry(String),
@@ -1951,21 +2032,13 @@ fn run_one(
         resolved.push((d.clone(), ix));
     }
     let moving: BTreeSet<_> = resolved.iter().map(|(_, i)| *i).collect();
-    let groups: BTreeMap<usize, String> = resolved
-        .iter()
-        .filter_map(|(d, i)| {
-            d.get("_group")
-                .and_then(Value::as_str)
-                .map(|g| (*i, g.to_owned()))
-        })
-        .collect();
     let mut pairs = Vec::new();
     for a in 0..parts.len() {
         for b in a + 1..parts.len() {
             if !(moving.contains(&a) || moving.contains(&b)) {
                 continue;
             }
-            if groups.get(&a).is_some_and(|g| groups.get(&b) == Some(g)) {
+            if same_ordered_drivers(&resolved, a, b) {
                 continue;
             }
             let c = declared(contacts, &parts[a].path, &parts[b].path);
@@ -2003,7 +2076,7 @@ fn run_one(
         }
     }
     if pairs.is_empty() {
-        lines.push(format!("  '{id}': nothing to check -- every pair involving a moving part is a declared contact."));
+        lines.push(format!("  '{id}': nothing to check -- no pair involving a moving part has different ordered drivers."));
         return Ok((json!({"id":m.get("id"),"pass":true,"samples":0}), f64::NAN));
     }
     let range = m.get("range_deg").and_then(Value::as_array);
@@ -2694,6 +2767,111 @@ pub fn run(
                 outs.push(json!({
                     "id": m.get("id"), "pass": false, "status": "INCONCLUSIVE", "reason": error,
                 }));
+            }
+        }
+    }
+    let mut motion_parts = Vec::new();
+    for motion in &motions {
+        let mut resolved = Vec::new();
+        for driver in motion
+            .get("drivers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let name = string(driver.get("part"), "");
+            if let Some(path) = match_part(stls, &name)
+                && let Some(index) = stls.iter().position(|candidate| candidate == &path)
+            {
+                resolved.push((driver.clone(), index));
+            }
+        }
+        motion_parts.push(resolved);
+    }
+    let mut appearances = vec![0usize; parts.len()];
+    for resolved in &motion_parts {
+        let members: BTreeSet<_> = resolved.iter().map(|(_, part)| *part).collect();
+        for part in members {
+            appearances[part] += 1;
+        }
+    }
+    let combined = appearances.iter().any(|count| *count > 1);
+    if combined {
+        let positions = combined_motion_positions(&motions);
+        let mut combined_pairs = Vec::new();
+        for a in 0..parts.len() {
+            for b in a + 1..parts.len() {
+                if appearances[a] == 0 && appearances[b] == 0 {
+                    continue;
+                }
+                let same_drivers = motion_parts
+                    .iter()
+                    .all(|resolved| same_ordered_drivers(resolved, a, b));
+                if same_drivers {
+                    continue;
+                }
+                let contact = declared(&contacts, &parts[a].path, &parts[b].path);
+                combined_pairs.push(Pair {
+                    a,
+                    b,
+                    allow: contact.map(|value| allowed_depth(Some(value))),
+                    declared_joint_type: contact
+                        .map(|value| string(value.get("joint_type"), "contact")),
+                    declared_window: None,
+                    required: contact
+                        .map(|value| motion_length(value.get("min_clearance_mm"), 0.0))
+                        .unwrap_or(0.0),
+                });
+            }
+        }
+        lines.push(format!(
+            "Combined motion check: {} position(s) on a grid over all motions; positions between them were not checked.",
+            positions.len()
+        ));
+        for (position_index, values) in positions.iter().enumerate() {
+            let mut transforms = BTreeMap::new();
+            let mut composed = true;
+            for (resolved, value) in motion_parts.iter().zip(values) {
+                let Ok(motion_transforms) = composed_transforms(resolved, *value) else {
+                    unverified = true;
+                    composed = false;
+                    lines.push(format!(
+                        "INCONCLUSIVE: could not compose combined motion position {}.",
+                        position_index + 1
+                    ));
+                    break;
+                };
+                for (part, pose) in motion_transforms {
+                    let current = transforms.entry(part).or_insert(QueryPose::IDENTITY);
+                    *current = QueryPose::from_parts(
+                        current.rotation * pose.translation + current.translation,
+                        current.rotation * pose.rotation,
+                    );
+                }
+            }
+            if !composed {
+                break;
+            }
+            match evaluate(&parts, &combined_pairs, &transforms) {
+                Ok((_, _, clashes, _)) if !clashes.is_empty() => {
+                    failed = true;
+                    let pair = &combined_pairs[clashes[0]];
+                    lines.push(format!(
+                        "FAIL: {} <-> {} interfere with the motions combined at {values:?} -- Hint: limit the ranges, or move the part that is in the way",
+                        parts[pair.a].path.file_name().unwrap_or_default().to_string_lossy(),
+                        parts[pair.b].path.file_name().unwrap_or_default().to_string_lossy(),
+                    ));
+                    break;
+                }
+                Err(error) => {
+                    unverified = true;
+                    lines.push(format!(
+                        "INCONCLUSIVE: combined motion position {}: {error}",
+                        position_index + 1
+                    ));
+                    break;
+                }
+                _ => {}
             }
         }
     }

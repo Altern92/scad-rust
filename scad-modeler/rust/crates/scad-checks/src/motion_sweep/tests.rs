@@ -25,6 +25,77 @@ fn swallowed_contact_json_keeps_rounded_angle_list_shape() {
 }
 
 #[test]
+fn motion_driver_type_is_exact_and_missing_type_defaults_to_revolute() {
+    let contacts: [Value; 0] = [];
+    let valid = vec![json!({"id":"m","drivers":[{"part":"a"}]})];
+    assert!(typed_fields(&contacts, &valid).is_ok());
+    for kind in [
+        Value::Null,
+        json!("slider"),
+        json!("linear"),
+        json!("Prismatic"),
+        json!(7),
+    ] {
+        let motions = vec![json!({"id":"m","drivers":[{"part":"a","type":kind}]})];
+        let error = typed_fields(&contacts, &motions).unwrap_err();
+        assert!(error.contains("revolute") && error.contains("prismatic"));
+    }
+    for kind in ["revolute", "prismatic"] {
+        let motions = vec![json!({"id":"m","drivers":[{"part":"a","type":kind}]})];
+        assert!(typed_fields(&contacts, &motions).is_ok());
+    }
+}
+
+#[test]
+fn driver_group_pair_is_skipped_only_for_identical_ordered_driver_lists() {
+    let resolved = vec![
+        (json!({"part":"a","_driver_id":"g0"}), 0),
+        (json!({"part":"b","_driver_id":"g0"}), 1),
+        (json!({"part":"a","_driver_id":"g1"}), 0),
+        (json!({"part":"c","_driver_id":"g1"}), 2),
+        (json!({"part":"b"}), 1),
+    ];
+    assert!(!same_ordered_drivers(&resolved, 0, 1));
+    let one_group = vec![
+        (json!({"part":"a","_driver_id":"g0"}), 0),
+        (json!({"part":"b","_driver_id":"g0"}), 1),
+    ];
+    assert!(same_ordered_drivers(&one_group, 0, 1));
+}
+
+#[test]
+fn combined_motion_grid_is_bounded_and_keeps_the_corners() {
+    let two = combined_motion_positions(&vec![json!({"range_deg":[0,50]}); 2]);
+    assert_eq!(two.len(), 256);
+    for corner in [[0., 0.], [50., 0.], [0., 50.], [50., 50.]] {
+        assert!(two.iter().any(|p| p == &corner), "{corner:?}");
+    }
+    for count in [3, 8, 9, 40] {
+        let grid = combined_motion_positions(&vec![json!({"range_deg":[0,1]}); count]);
+        assert!(grid.len() > 200 && grid.len() <= MAX_COMBINED_POSITIONS);
+        assert!(grid.iter().all(|p| p.len() == count));
+    }
+}
+
+#[test]
+fn motion_joints_reject_non_objects_null_and_motions_typo() {
+    let dir =
+        std::env::temp_dir().join(format!("scad-motion-reader-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("joints.json");
+    for input in ["7", r#"{"motion":null}"#, r#"{"motions":[]}"#] {
+        fs::write(&path, input).unwrap();
+        assert!(read_joints(&path).is_err(), "accepted {input}");
+    }
+    // A bare list of contacts is the documented short form.
+    for input in ["{}", "[]"] {
+        fs::write(&path, input).unwrap();
+        assert!(read_joints(&path).is_ok(), "rejected {input}");
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn one_driver_per_part_keeps_the_legacy_pose_bytes() {
     let drivers = vec![
         (
@@ -1209,8 +1280,8 @@ fn driver_transform_rotates_about_declared_origin_and_handles_groups() {
         expand(&[json!({"drivers":[{"parts":["a","b"],"type":"prismatic","axis":[1,0,0]}]})]);
     assert_eq!(grouped[0]["drivers"].as_array().map(Vec::len), Some(2));
     assert_eq!(
-        grouped[0]["drivers"][0]["_group"],
-        grouped[0]["drivers"][1]["_group"]
+        grouped[0]["drivers"][0]["_driver_id"],
+        grouped[0]["drivers"][1]["_driver_id"]
     );
 }
 
@@ -1538,14 +1609,14 @@ fn h4_a_stop_must_be_met_past_the_declared_end_not_the_other_one() {
 #[test]
 fn h4_samples_reach_the_high_end_when_the_closest_approach_is_at_the_low_end() {
     // 0.1 mm clear of a block at t = 0, then a clash only for t > 9.5 of [0, 10]: the refinement
-    // centres on t = 0, so the plain samples themselves must reach t = 10.
+    // centres on t = 0 and ends at t = 2, so the plain samples themselves must reach t = 10.
     let outcome = h4_run(
         &[
             ("m", cube([0.0; 3], [1.0; 3])),
             ("near", cube([-1.1, 0.0, 0.0], [-0.1, 1.0, 1.0])),
             ("far", cube([10.5, 0.0, 0.0], [11.5, 1.0, 1.0])),
         ],
-        r#"{"static":["near","far"],"motion":[{"id":"slide","range_deg":[0,10],"step_deg":5,"drivers":[{"part":"m","type":"prismatic","axis":[1,0,0]}]}]}"#,
+        r#"{"static":["near","far"],"motion":[{"id":"slide","range_deg":[0,10],"step_deg":1,"drivers":[{"part":"m","type":"prismatic","axis":[1,0,0]}]}]}"#,
     );
     assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
 }
@@ -1594,6 +1665,108 @@ fn h4_gear_period_shortcut_sweeps_one_whole_period() {
         text.contains("gear periodicity: sweeping 90.000deg"),
         "{text}"
     );
+}
+
+#[test]
+fn h4_unresolved_continuous_interval_is_not_reported_as_checked() {
+    let outcome = h4_run(
+        &[
+            ("a", cube([999.5, -0.5, -0.5], [1000.5, 0.5, 0.5])),
+            ("b", cube([1001.5, -0.5, -0.5], [1002.5, 0.5, 0.5])),
+        ],
+        r#"{"motion":[{"id":"unresolved","range_deg":[0,100],"step_deg":100,"drivers":[{"part":"a","type":"revolute","axis":[0,0,1]},{"part":"b","type":"revolute","axis":[0,0,1]}]}]}"#,
+    );
+    let text = format!("{outcome:?}");
+    // The pure-Rust mesh engine reports the same condition as Inconclusive (`motion_verdict`).
+    assert!(
+        matches!(
+            outcome.verdict,
+            Verdict::Degraded(_) | Verdict::Inconclusive(_)
+        ),
+        "{text}"
+    );
+    let records = outcome.json.as_ref().unwrap()["records"]
+        .as_array()
+        .unwrap();
+    assert_eq!(records[0]["verdict"], "INCONCLUSIVE", "{records:?}");
+    assert!(
+        text.contains("continuous advancement left unresolved intervals"),
+        "{text}"
+    );
+
+    // A wide, stationary clearance is certified and remains PASS.
+    let clear = h4_run(
+        &[
+            ("moving", cube([0.0; 3], [1.0; 3])),
+            ("fixed", cube([3.0, 0.0, 0.0], [4.0, 1.0, 1.0])),
+        ],
+        r#"{"static":["fixed"],"motion":[{"id":"clear","range_deg":[0,1],"step_deg":1,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":0}]}]}"#,
+    );
+    assert_eq!(clear.verdict, Verdict::Pass, "{clear:?}");
+}
+
+#[test]
+fn h4_stop_failure_keeps_unresolved_motion_at_fail() {
+    let outcome = h4_run(
+        &[
+            ("moving", cube([999.5, -0.5, -0.5], [1000.5, 0.5, 0.5])),
+            ("fixed", cube([1001.5, -0.5, -0.5], [1002.5, 0.5, 0.5])),
+        ],
+        r#"{"motion":[{"id":"stopped-unresolved","range_deg":[0,100],"step_deg":100,"stops":{"ends":["high"],"within_deg":1},"drivers":[{"part":"moving","type":"revolute","axis":[0,0,1]},{"part":"fixed","type":"revolute","axis":[0,0,1]}]}]}"#,
+    );
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(
+        text.contains("nothing stops 'stopped-unresolved'"),
+        "{text}"
+    );
+    assert!(text.contains("unresolved intervals"), "{text}");
+    let records = outcome.json.as_ref().unwrap()["records"]
+        .as_array()
+        .unwrap();
+    assert_eq!(records[0]["verdict"], "FAIL", "{records:?}");
+}
+
+#[test]
+fn h4_touching_stop_counts_as_engaged_without_clash() {
+    // At the high end the cubes are 0.03 mm apart; a 0.01 mm clear probe must
+    // count within the 0.05 mm stop tolerance.
+    let near = cube([11.03, 0.0, 0.0], [12.03, 1.0, 1.0]);
+    let outcome = h4_slide(near, "10", "1", "high", "0.01");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+
+    let far = cube([12.06, 0.0, 0.0], [13.06, 1.0, 1.0]);
+    let outcome = h4_slide(far, "10", "1", "high", "0.01");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+    assert!(format!("{outcome:?}").contains("nothing stops 'slide'"));
+}
+
+#[test]
+fn h4_continuous_clearance_violation_fails_at_first_contact() {
+    let required = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])),
+            ("fixed", cube([1.5, 0.0, 0.0], [2.5, 1.0, 1.0])),
+        ],
+        r#"{"static":["fixed"],"motion":[{"id":"clearance","range_deg":[0,0.4],"step_deg":0.4,"min_clearance_mm":0.5,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0]}]}]}"#,
+    );
+    let text = format!("{required:?}");
+    assert_eq!(required.verdict, Verdict::Fail, "{text}");
+    assert!(
+        text.contains("continuous collision found")
+            || text.contains("continuous clearance violation"),
+        "{text}"
+    );
+
+    // Increasing the initial gap above the required 0.5 mm keeps the same sweep clear.
+    let clear = h4_run(
+        &[
+            ("moving", cube([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])),
+            ("fixed", cube([1.6, 0.0, 0.0], [2.6, 1.0, 1.0])),
+        ],
+        r#"{"static":["fixed"],"motion":[{"id":"clearance","range_deg":[0,1],"step_deg":1,"min_clearance_mm":0.5,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":0}]}]}"#,
+    );
+    assert_eq!(clear.verdict, Verdict::Pass, "{clear:?}");
 }
 
 fn h4_rotary(joints_extra: &str, range: &str, step: &str, arm: Mesh, fixed: Mesh) -> Outcome {
@@ -2025,4 +2198,120 @@ fn sampled_record_keeps_the_overall_worst_clearance_when_another_pair_is_sampled
         "record must preserve the overall worst clearance: {record}"
     );
     assert!(record["measured"]["uncertainty"].is_null());
+}
+
+fn h4_refine(range: &str) -> Outcome {
+    // decoy: 0.004 mm near miss at t=0 draws the refinement; the only clash is around t=18.
+    h4_run(
+        &[
+            ("arm", cube([1.975, -0.025, -0.025], [2.025, 0.025, 0.025])),
+            (
+                "decoy",
+                cube([2.029, -0.025, -0.025], [2.079, 0.025, 0.025]),
+            ),
+            ("fixed", small_rotating_target(18.0)),
+        ],
+        &format!(
+            r#"{{"static":["fixed","decoy"],"motion":[{{"id":"arm","range_deg":{range},"step_deg":10,"drivers":[{{"part":"arm","type":"rotary","axis":[0,0,1]}}]}}]}}"#
+        ),
+    )
+}
+
+#[test]
+fn h4_refinement_window_reaches_two_steps_past_the_worst_sample() {
+    let outcome = h4_refine("[0,40]");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+}
+
+#[test]
+fn h4_refinement_window_is_sized_by_the_range_width_not_its_ends() {
+    let outcome = h4_refine("[-40,40]");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+}
+
+fn h4_square(range: &str, square: Mesh) -> Outcome {
+    h4_run(
+        &[
+            ("square", square),
+            ("block", cube([1.2, -0.2, -1.0], [2.0, 0.2, 1.0])),
+        ],
+        &format!(
+            r#"{{"static":["block"],"motion":[{{"id":"square","range_deg":{range},"step_deg":2,"drivers":[{{"part":"square","type":"revolute","axis":[0,0,1],"teeth":4}}]}}]}}"#
+        ),
+    )
+}
+
+#[test]
+fn h4_range_shorter_than_a_tooth_pitch_is_not_widened_from_zero() {
+    // Corners reach the block from t = 13.1 deg on; [0, 10] is clear by 0.04 mm.
+    let outcome = h4_square("[0,10]", cube([-1.0; 3], [1.0; 3]));
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(!text.contains("gear periodicity"), "{text}");
+}
+
+#[test]
+fn h4_range_shorter_than_a_tooth_pitch_is_not_widened_from_a_full_turn() {
+    let outcome = h4_square("[360,370]", cube([-1.0; 3], [1.0; 3]));
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(!text.contains("gear periodicity"), "{text}");
+}
+
+#[test]
+fn h4_gear_shortcut_records_the_swept_period() {
+    let outcome = h4_square("[0,360]", cube([-1.0; 3], [1.0; 3]));
+    let records = outcome.json.as_ref().unwrap()["records"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        records[0]["resolve"]["swept_deg"],
+        json!([0.0, 90.0]),
+        "{records:?}"
+    );
+}
+
+#[test]
+fn h4_slightly_asymmetric_gear_gets_no_shortcut() {
+    // 2.000 x 2.002 mm: one tooth pitch on, the part is 0.001 mm off itself.
+    let outcome = h4_square("[0,360]", cube([-1.0, -1.001, -1.0], [1.0, 1.001, 1.0]));
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(text.contains("gear periodicity refused"), "{text}");
+}
+
+fn h4_stops(range: &str, stops: &str) -> Outcome {
+    h4_run(
+        &[
+            ("m", cube([0.0; 3], [1.0; 3])),
+            ("s", cube([12.5, 0.0, 0.0], [13.5, 1.0, 1.0])),
+        ],
+        &format!(
+            r#"{{"static":["s"],"motion":[{{"id":"slide","range_deg":{range},"step_deg":1{stops},"drivers":[{{"part":"m","type":"prismatic","axis":[1,0,0]}}]}}]}}"#
+        ),
+    )
+}
+
+#[test]
+fn h4_stops_with_empty_ends_is_usage() {
+    let outcome = h4_stops("[0,10]", r#","stops":{"ends":[],"within_deg":3}"#);
+    assert!(matches!(outcome.verdict, Verdict::Usage(_)), "{outcome:?}");
+}
+
+#[test]
+fn h4_stops_without_ends_is_usage() {
+    let outcome = h4_stops("[0,10]", r#","stops":{"within_deg":3}"#);
+    assert!(matches!(outcome.verdict, Verdict::Usage(_)), "{outcome:?}");
+}
+
+#[test]
+fn h4_stops_with_zero_within_is_usage() {
+    let outcome = h4_stops("[0,10]", r#","stops":{"ends":["high"],"within_deg":0}"#);
+    assert!(matches!(outcome.verdict, Verdict::Usage(_)), "{outcome:?}");
+}
+
+#[test]
+fn h4_a_range_far_from_zero_is_not_a_step_count_error() {
+    let outcome = h4_stops("[1000000,1000001]", "");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
 }

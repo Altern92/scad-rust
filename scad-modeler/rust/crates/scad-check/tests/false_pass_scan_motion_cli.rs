@@ -253,3 +253,148 @@ fn motion_sweep_empty_motion_array_still_passes() {
     let output = run_motion("motion-empty-array", r#"{"contacts":[],"motion":[]}"#);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output));
 }
+
+#[test]
+fn motion_sweep_unknown_driver_type_is_usage_and_exact_prismatic_fails_on_collision() {
+    let bad = run_motion(
+        "motion-driver-type",
+        r#"{"contacts":[],"motion":[{"id":"push","range_deg":[0,30],"drivers":[{"part":"a","type":"slider","axis":[1,0,0]}]}]}"#,
+    );
+    assert_eq!(bad.status.code(), Some(4), "{}", text(&bad));
+    let accepted_words = format!(
+        "{}{}",
+        String::from_utf8_lossy(&bad.stdout),
+        String::from_utf8_lossy(&bad.stderr)
+    );
+    assert!(
+        accepted_words.contains("revolute") && accepted_words.contains("prismatic"),
+        "{accepted_words}"
+    );
+    let valid = run_motion(
+        "motion-prismatic-control",
+        r#"{"contacts":[],"motion":[{"id":"push","range_deg":[0,30],"drivers":[{"part":"a","type":"prismatic","axis":[1,0,0]}]}]}"#,
+    );
+    assert_eq!(valid.status.code(), Some(3), "{}", text(&valid));
+}
+
+#[test]
+fn motion_sweep_checks_combined_xy_corners_and_keeps_single_axis_control_pass() {
+    let dir = temp_dir("motion-xy-corner");
+    fs::write(dir.join("a.stl"), box_stl([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])).unwrap();
+    fs::write(dir.join("b.stl"), box_stl([5.0, 5.0, 0.0], [6.0, 6.0, 1.0])).unwrap();
+    let two_axes = r#"{"static":["b"],"motion":[{"id":"x","range_deg":[0,5],"drivers":[{"part":"a","type":"prismatic","axis":[1,0,0]}]},{"id":"y","range_deg":[0,5],"drivers":[{"part":"a","type":"prismatic","axis":[0,1,0]}]}]}"#;
+    fs::write(dir.join("joints.json"), two_axes).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .current_dir(&dir)
+        .env("OPENSCAD", dir.join("no-openscad-here"))
+        .args(["motion-sweep", "--joints", "joints.json", "a.stl", "b.stl"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3), "{}", text(&output));
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        report.contains("a.stl <-> b.stl interfere with the motions combined at")
+            && report.contains("positions between them were not checked"),
+        "{report}"
+    );
+    // A post inside the workspace, which no corner of the ranges reaches.
+    fs::write(dir.join("a.stl"), box_stl([0.0; 3], [10.0; 3])).unwrap();
+    fs::write(
+        dir.join("b.stl"),
+        box_stl([42.0, 42.0, 0.0], [48.0, 48.0, 10.0]),
+    )
+    .unwrap();
+    fs::write(dir.join("joints.json"), two_axes.replace("[0,5]", "[0,50]")).unwrap();
+    let inside = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .current_dir(&dir)
+        .env("OPENSCAD", dir.join("no-openscad-here"))
+        .args(["motion-sweep", "--joints", "joints.json", "a.stl", "b.stl"])
+        .output()
+        .unwrap();
+    assert_eq!(inside.status.code(), Some(3), "{}", text(&inside));
+    fs::write(dir.join("a.stl"), box_stl([0.0; 3], [1.0; 3])).unwrap();
+    fs::write(dir.join("b.stl"), box_stl([5.0, 5.0, 0.0], [6.0, 6.0, 1.0])).unwrap();
+    fs::write(dir.join("joints.json"), r#"{"static":["b"],"motion":[{"id":"x","range_deg":[0,5],"drivers":[{"part":"a","type":"prismatic","axis":[1,0,0]}]}]}"#).unwrap();
+    let control = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .current_dir(&dir)
+        .env("OPENSCAD", dir.join("no-openscad-here"))
+        .args(["motion-sweep", "--joints", "joints.json", "a.stl", "b.stl"])
+        .output()
+        .unwrap();
+    assert_eq!(control.status.code(), Some(0), "{}", text(&control));
+    fs::write(
+        dir.join("b.stl"),
+        box_stl([100.0, 100.0, 0.0], [101.0, 101.0, 1.0]),
+    )
+    .unwrap();
+    fs::write(dir.join("joints.json"), two_axes).unwrap();
+    let clear_corners = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .current_dir(&dir)
+        .env("OPENSCAD", dir.join("no-openscad-here"))
+        .args(["motion-sweep", "--joints", "joints.json", "a.stl", "b.stl"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        clear_corners.status.code(),
+        Some(0),
+        "{}",
+        text(&clear_corners)
+    );
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&clear_corners.stdout),
+        String::from_utf8_lossy(&clear_corners.stderr)
+    );
+    assert!(
+        report.contains("positions between them were not checked"),
+        "{report}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn motion_sweep_checks_group_members_when_one_has_an_extra_driver() {
+    let dir = temp_dir("motion-group-relative");
+    fs::write(dir.join("a.stl"), box_stl([0.0, 3.8, 0.0], [0.5, 4.3, 1.0])).unwrap();
+    fs::write(dir.join("b.stl"), box_stl([0.0, 0.0, 0.0], [4.0, 0.3, 1.0])).unwrap();
+    let grouped = r#"{"static":[],"motion":[{"id":"slide-spin","range_deg":[0,90],"drivers":[{"parts":["a","b"],"type":"prismatic","axis":[1,0,0]},{"part":"b","type":"revolute","axis":[0,0,1]}]}]}"#;
+    fs::write(dir.join("joints.json"), grouped).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .current_dir(&dir)
+        .env("OPENSCAD", dir.join("no-openscad-here"))
+        .args(["motion-sweep", "--joints", "joints.json", "a.stl", "b.stl"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3), "{}", text(&output));
+
+    // Both members of the group with no extra driver still move together and
+    // retain the established no-relative-motion result.
+    let together = r#"{"static":[],"motion":[{"id":"slide","range_deg":[0,0],"drivers":[{"parts":["a","b"],"type":"prismatic","axis":[1,0,0]}]}]}"#;
+    fs::write(dir.join("joints.json"), together).unwrap();
+    let control = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .current_dir(&dir)
+        .env("OPENSCAD", dir.join("no-openscad-here"))
+        .args(["motion-sweep", "--joints", "joints.json", "a.stl", "b.stl"])
+        .output()
+        .unwrap();
+    assert_eq!(control.status.code(), Some(0), "{}", text(&control));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn motion_sweep_rejects_malformed_motion_declarations() {
+    for (tag, joints) in [
+        ("number", "7"),
+        ("null", r#"{"motion":null}"#),
+        ("typo", r#"{"motions":[]}"#),
+    ] {
+        let output = run_motion(tag, joints);
+        assert_eq!(output.status.code(), Some(4), "{}", text(&output));
+    }
+    let absent = run_motion("absent", "{}");
+    assert_eq!(absent.status.code(), Some(0), "{}", text(&absent));
+}

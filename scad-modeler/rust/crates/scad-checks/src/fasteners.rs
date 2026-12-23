@@ -1019,35 +1019,20 @@ fn covered_host_holes(
     }
     let mesh = &ps[0].1;
     let faces = face_data(mesh);
-    let base = sampling::sample_surface_even_seed_zero(mesh, 20_000);
-    if base.is_empty() {
-        return vec![];
-    }
-    let touch = base
+    let rims = hs
         .iter()
-        .map(|sample| {
-            hs.iter()
-                .any(|(_, _, q)| q.contains(add(sample.point, scale(faces[sample.face].1, 0.3))))
-        })
+        .flat_map(|(_, host, _)| mesh_edges(host))
         .collect::<Vec<_>>();
-    if !touch.iter().any(|x| *x) {
-        return vec![];
+    // Every flat face group of the part is a possible contact plane, however small a share of the part it is.
+    let mut planes = BTreeSet::new();
+    for (c, n, _) in &faces {
+        let off = (dot(*n, *c) * 10.).round() as i64;
+        planes.insert((n.map(|x| (x * 1000.).round() as i64), off));
     }
-    let mut planes: BTreeMap<([i64; 3], i64), Vec<usize>> = BTreeMap::new();
-    for (i, sample) in base.iter().enumerate() {
-        if !touch[i] {
-            continue;
-        }
-        let n = faces[sample.face].1;
-        let off = (dot(n, sample.point) * 10.).round() as i64;
-        let key = (n.map(|x| (x * 1000.).round() as i64), off);
-        planes.entry(key).or_default().push(i);
-    }
+    // A curved part has thousands of small planes: share the sampling effort between them.
+    let least = (2_000_000 / planes.len().max(1)).clamp(200, 20_000);
     let mut result = Vec::new();
-    for ((nv_i, off_i), idx) in planes {
-        if idx.len() < 3 {
-            continue;
-        }
+    for (nv_i, off_i) in planes {
         let nv = nv_i.map(|x| x as f64 / 1000.);
         let off = off_i as f64 / 10.;
         let selected: Vec<usize> = faces
@@ -1062,26 +1047,48 @@ fn covered_host_holes(
             continue;
         }
         let submesh = mesh_from_faces(mesh, &selected);
-        // Keep the linear sample spacing bounded as host faces grow; tiny holes vanish
-        // when a fixed number of samples is spread over a large contact face.
-        let count = 20_000usize.max((16. * area) as usize).min(400_000);
-        let extra = sampling::sample_surface_seed_zero(&submesh, count);
+        // The host's own edges mark a hole at any face size; samples alone get too sparse on a large face.
         let mut candidates = Vec::new();
-        for (i, sample) in base.iter().enumerate() {
-            if dot(faces[sample.face].1, nv) > 1. - 1e-3
-                && (dot(sample.point, nv) - off).abs() < 0.1
-                && !touch[i]
-            {
-                candidates.push(sample.point);
+        let touches = |p: Point| {
+            hs.iter()
+                .any(|(_, _, q)| q.contains(add(p, scale(nv, 0.3))))
+        };
+        for (from, to, normals) in &rims {
+            let depth = |p: &Point| dot(*p, nv) - off;
+            let near = |p: &Point| depth(p) > -0.1 && depth(p) < 0.3;
+            let top = |n: &Point| dot(*n, nv) < -1. + 1e-3;
+            if !near(from) || !near(to) || !normals.iter().any(top) || normals.iter().all(top) {
+                continue;
+            }
+            // Step 0.05 mm off the host's wall into the opening: a hole of the same size in the part is no cover.
+            let wall = normals
+                .iter()
+                .find(|n| !top(n))
+                .copied()
+                .unwrap_or_default();
+            let out = sub(wall, scale(nv, dot(wall, nv)));
+            let out = scale(out, 0.05 / norm(out).max(1e-9));
+            // 1 mm steps stay linked under the 1.5 mm grouping distance below.
+            let steps = norm(sub(*to, *from)).ceil().max(1.) as usize;
+            for i in 0..steps {
+                let p = add(*from, scale(sub(*to, *from), i as f64 / steps as f64));
+                let p = add(sub(p, scale(nv, depth(&p))), out);
+                if ps[0].2.contains(sub(p, scale(nv, 0.3))) && !touches(p) {
+                    candidates.push(p);
+                }
             }
         }
-        for p in extra {
-            let is_touch = hs
-                .iter()
-                .any(|(_, _, q)| q.contains(add(p, scale(nv, 0.3))));
-            if !is_touch {
+        let count = ((16. * area) as usize).clamp(least, 400_000);
+        let mut touching = !candidates.is_empty();
+        for p in sampling::sample_surface_seed_zero(&submesh, count) {
+            if touches(p) {
+                touching = true;
+            } else {
                 candidates.push(p);
             }
+        }
+        if !touching {
+            continue;
         }
         // Keep sub-millimetre holes distinct; half-millimetre quantization merges them.
         candidates.sort_by_key(|p| p.map(|x| (x * 20.).round() as i64));
@@ -1176,6 +1183,19 @@ fn covered_host_holes(
         }
     }
     result
+}
+/// Every edge once, with the unit normals of the faces that share it (matched by position: STL faces share no indices).
+fn mesh_edges(mesh: &Mesh) -> Vec<(Point, Point, Vec<Point>)> {
+    let mut edges: BTreeMap<[[u64; 3]; 2], (Point, Point, Vec<Point>)> = BTreeMap::new();
+    for (face, (_, n, _)) in mesh.faces.iter().zip(face_data(mesh)) {
+        let v = face.map(|i| mesh.vertices[i as usize]);
+        for (a, b) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])] {
+            let mut key = [a, b].map(|p| p.map(|x| (x + 0.).to_bits()));
+            key.sort_unstable();
+            edges.entry(key).or_insert((a, b, vec![])).2.push(n);
+        }
+    }
+    edges.into_values().collect()
 }
 // Numeric values are bounded by the validated geometry and sampling limits in this routine.
 #[allow(clippy::cast_possible_truncation)]

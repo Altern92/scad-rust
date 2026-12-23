@@ -5,7 +5,7 @@ use scad_core::record::{
 use scad_core::{ExitMap, Outcome, Verdict, num};
 use scad_mesh::{
     Containment, Mesh, Point,
-    query::{QueryMesh, QueryPose},
+    query::{QueryMesh, QueryPose, distance},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -176,6 +176,36 @@ fn samples(n: usize, cap: usize) -> Vec<usize> {
     }
 }
 
+/// Extra ray origins on a face longer than the wall limit: next to each corner, and a grid in between.
+/// Two flat faces are closest above a corner of one of them, so the corners catch a taper that the centroid misses.
+fn taper_points(face: &Face, min_wall: f64) -> impl Iterator<Item = Point> {
+    const DIVISIONS: u32 = 8;
+    let [a, b, c] = face.vertices;
+    let longest = norm(sub(b, a)).max(norm(sub(c, b))).max(norm(sub(a, c)));
+    let at = move |u: f64, v: f64, w: f64| add(add(scale(a, u), scale(b, v)), scale(c, w));
+    let corners = [(0.98, 0.01, 0.01), (0.01, 0.98, 0.01), (0.01, 0.01, 0.98)];
+    let grid = (1..DIVISIONS - 1).flat_map(|i| (1..DIVISIONS - i).map(move |j| (i, j)));
+    let grid = grid.map(|(i, j)| {
+        let [u, v] = [i, j].map(|k| f64::from(k) / f64::from(DIVISIONS));
+        (u, v, 1.0 - u - v)
+    });
+    corners
+        .into_iter()
+        .chain(grid)
+        .filter(move |_| longest > min_wall)
+        .map(move |(u, v, w)| at(u, v, w))
+}
+
+/// Thickness at a point, or None when the far face is over 30 degrees off parallel: there the ray measures the
+/// distance to a sharp edge (a wedge, a chamfer), not a wall.
+fn facing_thickness(query: &QueryMesh, point: Point, normal: Point) -> Option<f64> {
+    let origin = sub(point, scale(normal, 1e-4));
+    let hit = query
+        .cast_ray(&QueryPose::IDENTITY, origin, scale(normal, -1.0), f64::MAX)
+        .ok()??;
+    (dot(hit.normal, normal).abs() >= 30.0_f64.to_radians().cos()).then_some(hit.distance)
+}
+
 fn thickness(
     query: Option<&QueryMesh>,
     fs: &[Face],
@@ -232,7 +262,12 @@ fn thickness(
             }
         }
         if let Some(distance) = hit {
-            ts.push(distance);
+            // A taper is thinnest at the ends of a face, away from its centroid.
+            ts.push(
+                taper_points(&f, min_wall)
+                    .filter_map(|point| facing_thickness(query, point, f.normal))
+                    .fold(distance, f64::min),
+            );
         } else {
             misses += 1;
         }
@@ -609,22 +644,32 @@ fn sampled_gap(a: &Mesh, b: &Mesh) -> Option<(f64, Point)> {
     let qb = QueryMesh::new(b).ok()?;
     let ca = Containment::new(a)?;
     let cb = Containment::new(b)?;
+    let project = |query: &QueryMesh, point: Point| {
+        let hit = query.closest_point(&QueryPose::IDENTITY, point, false, None);
+        Some(hit.ok()??.point)
+    };
     let mut best: Option<(f64, Point)> = None;
     for (source, query, containment) in [(&a, &qb, &cb), (&b, &qa, &ca)] {
         for point in surface_samples(source) {
             if containment.contains(point) {
                 return Some((0.0, point));
             }
-            let hit = query
-                .closest_point(&QueryPose::IDENTITY, point, false, None)
-                .ok()??;
-            let distance = norm(sub(hit.point, point));
+            let hit = project(query, point)?;
+            let distance = norm(sub(hit, point));
             if best.is_none_or(|(current, _)| distance < current) {
-                best = Some((distance, scale(add(point, hit.point), 0.5)));
+                best = Some((distance, hit));
             }
         }
     }
-    best
+    // The samples miss an edge-to-edge gap: the distance is exact, and projecting to and fro only finds where it is.
+    let gap = distance(&qa, &QueryPose::IDENTITY, &qb, &QueryPose::IDENTITY).ok()?;
+    let mut on_b = best?.1;
+    let mut on_a = on_b;
+    for _ in 0..50 {
+        on_a = project(&qa, on_b)?;
+        on_b = project(&qb, on_a)?;
+    }
+    Some((gap, scale(add(on_a, on_b), 0.5)))
 }
 
 fn add(a: Point, b: Point) -> Point {
@@ -675,14 +720,20 @@ fn thickest_section_with_mode(
     let [lo, hi] = bounds(mesh)?;
     let extents = sub(hi, lo);
     let volume = extents.into_iter().product::<f64>();
-    let pitch = (max_thick / 20.0).max((volume / MAX_THICK_SAMPLES as f64).cbrt());
+    let mut pitch = (max_thick / 20.0).max((volume / MAX_THICK_SAMPLES as f64).cbrt());
     if !pitch.is_finite() || pitch <= 0.0 {
         return None;
     }
-    let dims = extents.map(|span| ((span / pitch).ceil() as usize).max(1));
-    if dims.into_iter().try_fold(1usize, usize::checked_mul)? > MAX_THICK_SAMPLES {
-        return None;
-    }
+    let dims = loop {
+        let dims = extents.map(|span| ((span / pitch).ceil() as usize).max(1));
+        if dims.into_iter().try_fold(1usize, usize::checked_mul)? <= MAX_THICK_SAMPLES {
+            break dims;
+        }
+        pitch *= 1.03;
+        if !pitch.is_finite() {
+            return None;
+        }
+    };
     let containment = Containment::new(mesh)?;
     let query = QueryMesh::new(mesh).ok()?;
     let count = dims[0] * dims[1] * dims[2];
