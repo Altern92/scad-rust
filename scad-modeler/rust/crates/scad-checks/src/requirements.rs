@@ -1676,7 +1676,7 @@ fn blocked(verdict: Verdict, mut lines: Vec<String>, reason: &str, rows: Option<
 }
 
 /// `scad-check release-gate <file> --profile <name>`, fail closed, first failing step wins:
-/// 1 file and profile (usage 4); 2 current signed receipt (2); 3 profile requirements all PASS
+/// 1 file and profile (usage 4); 2 current signed receipt (2); 3 uncovered checks and profile requirements
 /// (FAIL 3, INCONCLUSIVE 5, UNVERIFIED 2); 4 evidence at least the profile's and each
 /// requirement's minimum (2); 5 human approval APPROVED, not VOID (2). Only then COMPLETE: the
 /// one place that word is printed.
@@ -1721,8 +1721,29 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
             );
         }
     };
-    let unselected_failures = unselected_checks(&spec, &records, "FAIL");
-    let unselected_inconclusives = unselected_checks(&spec, &records, "INCONCLUSIVE");
+    let mut unselected_failures = unselected_checks(&spec, &records, "FAIL");
+    let mut unselected_inconclusives = unselected_checks(&spec, &records, "INCONCLUSIVE");
+    for (check, entry) in receipt["checks"].as_object().into_iter().flatten() {
+        if matches!(
+            check.as_str(),
+            "limits" | "env" | "declarations" | "receipt"
+        ) || spec
+            .requirements
+            .iter()
+            .any(|requirement| requirement.check == *check)
+        {
+            continue;
+        }
+        match entry["status"].as_str() {
+            Some("FAIL") => {
+                unselected_failures.insert(check.clone());
+            }
+            Some("INCONCLUSIVE") => {
+                unselected_inconclusives.insert(check.clone());
+            }
+            _ => {}
+        }
+    }
     if !unselected_failures.is_empty() {
         let lines = unselected_failures
             .iter()
@@ -1766,6 +1787,18 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
                 );
             }
         }
+    }
+    if !unselected_inconclusives.is_empty() {
+        let lines = unselected_inconclusives
+            .iter()
+            .map(|check| format!("CHECK_RESULT {check}=INCONCLUSIVE (no requirement covers it)"))
+            .collect();
+        return blocked(
+            Verdict::Inconclusive("inconclusive".into()),
+            lines,
+            "uncovered inconclusive check",
+            None,
+        );
     }
     let current_day = today();
     let mut date_lines = Vec::new();
@@ -1852,11 +1885,6 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
         );
     }
     let state = approval_state(project, &spec, profile);
-    lines.extend(
-        unselected_inconclusives
-            .iter()
-            .map(|check| format!("CHECK_RESULT {check}=INCONCLUSIVE (no requirement covers it)")),
-    );
     lines.extend(date_lines);
     lines.extend(state.lines);
     let geometry = state.geometry.as_deref().and_then(|g| g.get(..12));
@@ -1907,6 +1935,31 @@ pub fn unselected_failed_checks(project: &Path, file: &Path) -> BTreeSet<String>
         return BTreeSet::new();
     };
     unselected_checks(&spec, &records, "FAIL")
+}
+
+/// Inconclusive receipt checks that no requirement in the specification selects.
+pub fn unselected_inconclusive_checks(project: &Path, file: &Path) -> BTreeSet<String> {
+    let (Ok((receipt, records)), Ok(spec)) = (receipt_records(project), load(project, file)) else {
+        return BTreeSet::new();
+    };
+    let mut checks = unselected_checks(&spec, &records, "INCONCLUSIVE");
+    if let Some(statuses) = receipt["checks"].as_object() {
+        for (check, entry) in statuses {
+            if entry["status"] == "INCONCLUSIVE"
+                && !matches!(
+                    check.as_str(),
+                    "limits" | "env" | "declarations" | "receipt"
+                )
+                && !spec
+                    .requirements
+                    .iter()
+                    .any(|requirement| requirement.check == *check)
+            {
+                checks.insert(check.clone());
+            }
+        }
+    }
+    checks
 }
 
 #[cfg(test)]

@@ -1132,11 +1132,12 @@ fn release_gate_completes_only_when_every_step_passes() {
     assert!(stdout(&out).contains("RELEASE_STATUS: BLOCKED"));
     // With every global check passing, approval and the profile rows control completion.
     p.resign(|receipt| {
-        for check in ["limits", "env", "declarations", "receipt"] {
-            receipt["checks"][check]["status"] = "PASS".into();
+        for check in receipt["checks"].as_object_mut().unwrap().values_mut() {
+            check["status"] = "PASS".into();
         }
         for record in receipt["records"].as_array_mut().unwrap() {
             record["verdict"] = "PASS".into();
+            record.as_object_mut().unwrap().remove("measured");
         }
     });
     assert_eq!(gate_code(&p, &spec, "print"), 2);
@@ -1246,13 +1247,12 @@ fn release_gate_blocks_unselected_fail_record_and_passes_without_it() {
     ));
     p.validate();
     p.resign(|receipt| {
-        for check in ["limits", "env", "declarations", "receipt"] {
-            receipt["checks"][check]["status"] = "PASS".into();
+        for check in receipt["checks"].as_object_mut().unwrap().values_mut() {
+            check["status"] = "PASS".into();
         }
         for record in receipt["records"].as_array_mut().unwrap() {
-            if record["verdict"] == "FAIL" {
-                record["verdict"] = "PASS".into();
-            }
+            record["verdict"] = "PASS".into();
+            record.as_object_mut().unwrap().remove("measured");
         }
     });
     let approval = p.run(&[
@@ -1302,13 +1302,12 @@ fn release_gate_reports_override_date_and_rejects_date_before_receipt() {
     ));
     p.validate();
     p.resign(|receipt| {
-        for check in ["limits", "env", "declarations", "receipt"] {
-            receipt["checks"][check]["status"] = "PASS".into();
+        for check in receipt["checks"].as_object_mut().unwrap().values_mut() {
+            check["status"] = "PASS".into();
         }
         for record in receipt["records"].as_array_mut().unwrap() {
-            if record["verdict"] == "FAIL" {
-                record["verdict"] = "PASS".into();
-            }
+            record["verdict"] = "PASS".into();
+            record.as_object_mut().unwrap().remove("measured");
         }
     });
     let approval = p.run(&[
@@ -1348,13 +1347,12 @@ fn stale_approval_status_and_release_gate_return_not_checked_but_legacy_manifest
     ));
     p.validate();
     p.resign(|receipt| {
-        for check in ["limits", "env", "declarations", "receipt"] {
-            receipt["checks"][check]["status"] = "PASS".into();
+        for check in receipt["checks"].as_object_mut().unwrap().values_mut() {
+            check["status"] = "PASS".into();
         }
         for record in receipt["records"].as_array_mut().unwrap() {
-            if record["verdict"] == "FAIL" {
-                record["verdict"] = "PASS".into();
-            }
+            record["verdict"] = "PASS".into();
+            record.as_object_mut().unwrap().remove("measured");
         }
     });
     let approved = p.run(&[
@@ -1441,13 +1439,12 @@ fn release_gate_checks_named_material_table_hash_and_keeps_unchanged_table_compl
     ));
     p.validate();
     p.resign(|receipt| {
-        for check in ["limits", "env", "declarations", "receipt"] {
-            receipt["checks"][check]["status"] = "PASS".into();
+        for check in receipt["checks"].as_object_mut().unwrap().values_mut() {
+            check["status"] = "PASS".into();
         }
         for record in receipt["records"].as_array_mut().unwrap() {
-            if record["verdict"] == "FAIL" {
-                record["verdict"] = "PASS".into();
-            }
+            record["verdict"] = "PASS".into();
+            record.as_object_mut().unwrap().remove("measured");
         }
     });
     let skill_root = p.root.join("skill");
