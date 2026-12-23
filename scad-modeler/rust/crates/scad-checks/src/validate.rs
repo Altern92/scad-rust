@@ -75,6 +75,11 @@ const PART_CHECKS: [&str; 7] = [
     "silhouette",
 ];
 
+/// Files `import()` and `surface()` can read; a receipt covers all of them when a name is computed.
+const OPENSCAD_IMPORT_EXTENSIONS: &[&str] = &[
+    "csg", "stl", "off", "obj", "amf", "3mf", "svg", "dxf", "dat", "png",
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GateCost {
     Cheap,
@@ -278,6 +283,7 @@ impl Validation<'_> {
             }
             if let Ok(bytes) = fs::read(&cache)
                 && let Ok(record) = serde_json::from_slice::<Value>(&bytes)
+                && crate::receipt_sign::verify_value(&record)
                 && record.get("key").and_then(Value::as_str) == Some(&key)
                 && let Some(outcome) = outcome_from_json(record.get("outcome"))
                 && cacheable_outcome(&outcome)
@@ -294,8 +300,9 @@ impl Validation<'_> {
             // Store only a settled verdict, and only if no input changed while the checker ran.
             if cacheable_outcome(&outcome)
                 && verdict_cache_key(name, stl, source).as_deref() == Some(key.as_str())
-                && let Ok(value) =
-                    serde_json::to_vec(&json!({"key": key, "outcome": outcome_to_json(&outcome)}))
+                && let mut value = json!({"key": key, "outcome": outcome_to_json(&outcome)})
+                && crate::receipt_sign::sign_value(&mut value, true)
+                && let Ok(value) = serde_json::to_vec(&value)
             {
                 if let Some(parent) = cache.parent() {
                     let _ = fs::create_dir_all(parent);
@@ -330,6 +337,7 @@ impl Validation<'_> {
             }
             if let Ok(bytes) = fs::read(&cache)
                 && let Ok(record) = serde_json::from_slice::<Value>(&bytes)
+                && crate::receipt_sign::verify_value(&record)
                 && record.get("key").and_then(Value::as_str) == Some(&key)
                 && let Some(outcome) = outcome_from_json(record.get("outcome"))
                 && cacheable_outcome(&outcome)
@@ -344,10 +352,12 @@ impl Validation<'_> {
             if cacheable_outcome(&outcome)
                 && assembly_verdict_cache_key(name, stls, inputs, knobs).as_deref()
                     == Some(key.as_str())
-                && let Ok(value) = serde_json::to_vec(&json!({
+                && let mut value = json!({
                     "key": key,
                     "outcome": outcome_to_json(&outcome)
-                }))
+                })
+                && crate::receipt_sign::sign_value(&mut value, true)
+                && let Ok(value) = serde_json::to_vec(&value)
             {
                 if let Some(parent) = cache.parent() {
                     let _ = fs::create_dir_all(parent);
@@ -1845,7 +1855,9 @@ fn tree_files(dir: &Path, extension: &str) -> Vec<PathBuf> {
             } else if path
                 .file_name()
                 .is_none_or(|name| !is_scad_check_output(name))
-                && path.extension().is_some_and(|ext| ext == extension)
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case(extension))
             {
                 paths.push(path);
             }
@@ -2165,11 +2177,15 @@ pub(crate) fn render_record_matches(record: &Path, key: &str, dest: &Path) -> bo
     let Ok(saved) = fs::read_to_string(record) else {
         return false;
     };
-    let mut lines = saved.lines();
-    lines.next() == Some(key)
+    let Ok(value) = serde_json::from_str::<Value>(&saved) else {
+        return false;
+    };
+    crate::receipt_sign::verify_value(&value)
+        && value["key"].as_str() == Some(key)
         && fs::read(dest).is_ok_and(|bytes| {
             !bytes.is_empty()
-                && lines.next() == Some(format!("{:x}", Sha256::digest(bytes)).as_str())
+                && value["mesh_hash"].as_str()
+                    == Some(format!("{:x}", Sha256::digest(bytes)).as_str())
         })
 }
 
@@ -2178,7 +2194,10 @@ pub(crate) fn write_render_record(record: &Path, key: &str, dest: &Path) -> bool
         let _ = fs::create_dir_all(parent);
     }
     fs::read(dest).is_ok_and(|bytes| {
-        fs::write(record, format!("{key}\n{:x}\n", Sha256::digest(bytes))).is_ok()
+        let mut value = json!({"key": key, "mesh_hash": format!("{:x}", Sha256::digest(bytes))});
+        crate::receipt_sign::sign_value(&mut value, true)
+            && serde_json::to_vec(&value)
+                .is_ok_and(|serialized| fs::write(record, serialized).is_ok())
     })
 }
 
@@ -4752,6 +4771,18 @@ mod render_cache_tests {
         for file in ["helper.scad", "mesh.stl", "slice.dat"] {
             fs::write(root.join("parts").join(file), "input\n").unwrap();
         }
+        for file in ["UPPER.STL", "model.CSG"] {
+            fs::write(root.join("parts").join(file), "input\n").unwrap();
+        }
+        for extension in ["stl", "csg"] {
+            let files = super::tree_files(&root, extension);
+            assert!(files.iter().any(|path| path.file_name().unwrap()
+                == if extension == "stl" {
+                    "UPPER.STL"
+                } else {
+                    "model.CSG"
+                }));
+        }
         let closure = super::input_sources(&root, std::slice::from_ref(&main));
         assert_eq!(closure.len(), 4);
         assert!(closure.contains(&main.canonicalize().unwrap()));
@@ -5304,6 +5335,48 @@ fn input_sources(project: &Path, chosen: &[PathBuf]) -> BTreeSet<PathBuf> {
     visited
 }
 
+/// True when an `import()` or `surface()` in `closure` reads a file that `closure` does not list:
+/// its name is computed, the file is missing, or the source cannot be parsed.
+fn reads_unlisted_file(closure: &BTreeSet<PathBuf>) -> bool {
+    static FILE_CALL: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| crate::static_regex(r"\b(?:import|surface)\s*\("));
+    closure
+        .iter()
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("scad"))
+        })
+        .any(|path| {
+            let Some(code) = fs::read_to_string(path)
+                .ok()
+                .and_then(|text| strip_scad_comments_and_strings(&text))
+            else {
+                return true;
+            };
+            FILE_CALL.find_iter(&code).any(|call| {
+                let open = call.end() - 1;
+                let listed = matching_delimiter(&code, open, b'(', b')').and_then(|close| {
+                    let args = top_level_args(&code[open + 1..close]);
+                    let named = args.iter().find_map(|arg| {
+                        let value = arg.strip_prefix("file")?.trim_start().strip_prefix('=')?;
+                        Some(value.trim())
+                    });
+                    let hex = named
+                        .or_else(|| args.first().copied())?
+                        .strip_prefix("__SCAD_STRING_")?
+                        .strip_suffix("__")?;
+                    let bytes: Option<Vec<u8>> = (0..hex.len())
+                        .step_by(2)
+                        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+                        .collect();
+                    let file = path.parent()?.join(String::from_utf8(bytes?).ok()?);
+                    canonical(&file).ok().filter(|file| closure.contains(file))
+                });
+                listed.is_none()
+            })
+        })
+}
+
 fn string_literal(value: &str) -> Option<&str> {
     let value = value.trim();
     let quote = value.as_bytes().first().copied()?;
@@ -5373,8 +5446,16 @@ fn full_source_snapshot(
     );
     let libraries = library_sources(project);
     let roots = library_roots();
-    let mut result = snapshot(project, input_sources(project, &candidates))?;
     let library_paths = input_sources(project, &libraries);
+    let mut sources = input_sources(project, &candidates);
+    // Only then: a preview or an export written next to the sources must not void the receipt.
+    if reads_unlisted_file(&sources) || reads_unlisted_file(&library_paths) {
+        for extension in OPENSCAD_IMPORT_EXTENSIONS {
+            candidates.extend(tree_files(project, extension));
+        }
+        sources = input_sources(project, &candidates);
+    }
+    let mut result = snapshot(project, sources)?;
     for path in library_paths {
         let relative = roots
             .iter()
