@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -130,6 +131,21 @@ impl Project {
                 }
             }
         });
+    }
+}
+
+fn use_minimal_fit(p: &Project) {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/minimal_fit");
+    fs::remove_dir_all(p.dir.join("parts")).unwrap();
+    fs::create_dir_all(p.dir.join("parts")).unwrap();
+    for path in [
+        "assembly.scad",
+        "behavior.json",
+        "joints.json",
+        "params.scad",
+        "parts/peg.scad",
+    ] {
+        fs::copy(example.join(path), p.dir.join(path)).unwrap();
     }
 }
 
@@ -1221,6 +1237,289 @@ fn release_gate_completes_only_when_every_step_passes() {
 }
 
 #[test]
+fn release_gate_blocks_unselected_fail_record_and_passes_without_it() {
+    let p = Project::new();
+    use_minimal_fit(&p);
+    let spec = p.spec(&tests_file(
+        &[RENDER],
+        r#", "profiles":{"print":{"requirements":["REQ-003"]}}"#,
+    ));
+    p.validate();
+    p.resign(|receipt| {
+        for check in ["limits", "env", "declarations", "receipt"] {
+            receipt["checks"][check]["status"] = "PASS".into();
+        }
+        for record in receipt["records"].as_array_mut().unwrap() {
+            if record["verdict"] == "FAIL" {
+                record["verdict"] = "PASS".into();
+            }
+        }
+    });
+    let approval = p.run(&[
+        "approval",
+        "approve",
+        &spec,
+        "--profile",
+        "print",
+        "--quote",
+        "render reviewed",
+    ]);
+    assert_eq!(code(&approval), 0, "{}", stdout(&approval));
+    p.resign(|receipt| {
+        let record = receipt["records"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|record| record["check"] == "render")
+            .unwrap();
+        record["check"] = "behavior".into();
+        record["verdict"] = "FAIL".into();
+    });
+    let failed = gate(&p, &spec, "print");
+    assert_eq!(code(&failed), 3, "{}", stdout(&failed));
+    assert!(stdout(&failed).contains("CHECK_RESULT behavior=FAIL (no requirement covers it)"));
+    p.resign(|receipt| {
+        let record = receipt["records"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|record| record["check"] == "behavior")
+            .unwrap();
+        record["check"] = "render".into();
+        record["verdict"] = "PASS".into();
+    });
+    let control = gate(&p, &spec, "print");
+    assert_eq!(code(&control), 0, "{}", stdout(&control));
+}
+
+#[test]
+fn release_gate_reports_override_date_and_rejects_date_before_receipt() {
+    let p = Project::new();
+    use_minimal_fit(&p);
+    let spec = p.spec(&tests_file(
+        &[RENDER],
+        r#", "profiles":{"print":{"requirements":["REQ-003"]}}"#,
+    ));
+    p.validate();
+    p.resign(|receipt| {
+        for check in ["limits", "env", "declarations", "receipt"] {
+            receipt["checks"][check]["status"] = "PASS".into();
+        }
+        for record in receipt["records"].as_array_mut().unwrap() {
+            if record["verdict"] == "FAIL" {
+                record["verdict"] = "PASS".into();
+            }
+        }
+    });
+    let approval = p.run(&[
+        "approval",
+        "approve",
+        &spec,
+        "--profile",
+        "print",
+        "--quote",
+        "render reviewed",
+    ]);
+    assert_eq!(code(&approval), 0, "{}", stdout(&approval));
+    let stale = p
+        .binary()
+        .env("SCAD_CHECK_TODAY", "2000-01-01")
+        .args(["release-gate", &spec, "--profile", "print"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&stale), 2, "{}", stdout(&stale));
+    assert!(stdout(&stale).contains("TODAY 2000-01-01 (from SCAD_CHECK_TODAY)"));
+    let current = p
+        .binary()
+        .env("SCAD_CHECK_TODAY", "2099-01-01")
+        .args(["release-gate", &spec, "--profile", "print"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&current), 0, "{}", stdout(&current));
+    assert!(stdout(&current).contains("TODAY 2099-01-01 (from SCAD_CHECK_TODAY)"));
+}
+
+#[test]
+fn stale_approval_status_and_release_gate_return_not_checked_but_legacy_manifest_passes() {
+    let p = Project::new();
+    let spec = p.spec(&tests_file(
+        &[LINT],
+        r#", "profiles":{"print":{"requirements":"all"}}"#,
+    ));
+    p.validate();
+    p.resign(|receipt| {
+        for check in ["limits", "env", "declarations", "receipt"] {
+            receipt["checks"][check]["status"] = "PASS".into();
+        }
+        for record in receipt["records"].as_array_mut().unwrap() {
+            if record["verdict"] == "FAIL" {
+                record["verdict"] = "PASS".into();
+            }
+        }
+    });
+    let approved = p.run(&[
+        "approval",
+        "approve",
+        &spec,
+        "--profile",
+        "print",
+        "--quote",
+        "reviewed inputs approved",
+    ]);
+    assert_eq!(code(&approved), 0, "{}", stdout(&approved));
+    let approved_path = p.dir.join("approved.json");
+    fs::write(
+        &approved_path,
+        serde_json::json!({"freshness": []}).to_string(),
+    )
+    .unwrap();
+    let result = p.root.join("status.json");
+    let fresh_status = p
+        .binary()
+        .args([
+            "approval",
+            "status",
+            &spec,
+            "--profile",
+            "print",
+            "--result-json",
+        ])
+        .arg(&result)
+        .output()
+        .unwrap();
+    assert_eq!(code(&fresh_status), 0, "{}", stdout(&fresh_status));
+    let fresh_gate = p.run(&["release-gate", &spec, "--profile", "print"]);
+    assert_eq!(code(&fresh_gate), 0, "{}", stdout(&fresh_gate));
+    let fresh_approval = fs::read(&approved_path).unwrap();
+    let missing = p
+        .root
+        .join("gone-materials.json")
+        .to_string_lossy()
+        .to_string();
+    fs::write(&approved_path, serde_json::json!({"freshness":[{"kind":"input","identity":missing,"used_by":["REQ-001"]}]}).to_string()).unwrap();
+    let status = p
+        .binary()
+        .args([
+            "approval",
+            "status",
+            &spec,
+            "--profile",
+            "print",
+            "--result-json",
+        ])
+        .arg(&result)
+        .output()
+        .unwrap();
+    assert_eq!(code(&status), 2, "{}", stdout(&status));
+    let status_json: Value = serde_json::from_slice(&fs::read(&result).unwrap()).unwrap();
+    assert_ne!(status_json["verdict"], "PASS");
+    let stale_gate = p.run(&["release-gate", &spec, "--profile", "print"]);
+    assert_eq!(code(&stale_gate), 2, "{}", stdout(&stale_gate));
+    assert!(stdout(&stale_gate).contains("STALE"));
+    assert!(stdout(&stale_gate).contains("RELEASE_STATUS: BLOCKED"));
+    assert!(!says_complete(&stale_gate));
+
+    fs::write(&approved_path, fresh_approval).unwrap();
+    let restored_gate = p.run(&["release-gate", &spec, "--profile", "print"]);
+    assert_eq!(code(&restored_gate), 0, "{}", stdout(&restored_gate));
+    fs::remove_file(&approved_path).unwrap();
+    fs::write(
+        &approved_path,
+        serde_json::json!({"approved":true}).to_string(),
+    )
+    .unwrap();
+    let legacy_gate = p.run(&["release-gate", &spec, "--profile", "print"]);
+    assert_eq!(code(&legacy_gate), 0, "{}", stdout(&legacy_gate));
+}
+
+#[test]
+fn release_gate_checks_named_material_table_hash_and_keeps_unchanged_table_complete() {
+    let p = Project::new();
+    let spec = p.spec(&tests_file(
+        &[LINT],
+        r#", "profiles":{"print":{"requirements":"all"}}"#,
+    ));
+    p.validate();
+    p.resign(|receipt| {
+        for check in ["limits", "env", "declarations", "receipt"] {
+            receipt["checks"][check]["status"] = "PASS".into();
+        }
+        for record in receipt["records"].as_array_mut().unwrap() {
+            if record["verdict"] == "FAIL" {
+                record["verdict"] = "PASS".into();
+            }
+        }
+    });
+    let skill_root = p.root.join("skill");
+    fs::create_dir_all(skill_root.join("references")).unwrap();
+    let material = skill_root.join("references/materials.json");
+    fs::write(&material, "original material table").unwrap();
+    let hash = format!("{:x}", Sha256::digest(fs::read(&material).unwrap()));
+    p.resign(|receipt| {
+        let checker = receipt["records"][0]["checker_version"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let record = scad_core::record::Record::new(
+            "strength material source",
+            "strength",
+            checker,
+            scad_core::record::Judged::Pass,
+            scad_core::record::EvidenceClass::Estimated,
+        );
+        let mut record = record;
+        record.derived_from.material_source = Some(scad_core::record::Source {
+            name: "references/materials.json".into(),
+            sha256: Some(hash),
+        });
+        let mut records = receipt["records"].as_array().unwrap().clone();
+        scad_core::record::push(&record, &mut records).unwrap();
+        receipt["records"] = serde_json::Value::Array(records);
+    });
+    let approval = p
+        .binary()
+        .env("SCAD_MODELER_SKILL_ROOT", &skill_root)
+        .args([
+            "approval",
+            "approve",
+            &spec,
+            "--profile",
+            "print",
+            "--quote",
+            "material table reviewed",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        code(&approval),
+        0,
+        "{}{}",
+        stdout(&approval),
+        String::from_utf8_lossy(&approval.stderr)
+    );
+    let unchanged = p
+        .binary()
+        .env("SCAD_MODELER_SKILL_ROOT", &skill_root)
+        .args(["release-gate", &spec, "--profile", "print"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&unchanged), 0, "{}", stdout(&unchanged));
+    fs::write(&material, "changed material table").unwrap();
+    let changed = p
+        .binary()
+        .env("SCAD_MODELER_SKILL_ROOT", &skill_root)
+        .args(["release-gate", &spec, "--profile", "print"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&changed), 2, "{}", stdout(&changed));
+    assert!(
+        stdout(&changed).contains("references/materials.json"),
+        "{}",
+        stdout(&changed)
+    );
+}
+
+#[test]
 fn release_gate_does_not_apply_evidence_minimum_to_a_waived_row() {
     // Owner decision 2026-12-15: a waived row skips the evidence minimum in release-gate,
     // as it already does in gate_status; the gate then waits for human approval.
@@ -1304,13 +1603,8 @@ fn validate_approval_release_gate_uses_unmodified_real_receipt() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/minimal_fit");
     fs::remove_dir_all(p.dir.join("parts")).unwrap();
     fs::create_dir_all(p.dir.join("parts")).unwrap();
-    for path in [
-        "assembly.scad",
-        "behavior.json",
-        "joints.json",
-        "params.scad",
-        "parts/peg.scad",
-    ] {
+    // Not behavior.json or joints.json: the stub renders cubes, so those checks FAIL and block the gate.
+    for path in ["assembly.scad", "params.scad", "parts/peg.scad"] {
         fs::copy(example.join(path), p.dir.join(path)).unwrap();
     }
     let requirement = r#"{"id":"REQ-CLI","require":"parts render","select":{"check":"render"}}"#;
@@ -1346,12 +1640,8 @@ fn real_dimensions_records_resolve_the_part_subject() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/minimal_fit");
     fs::remove_dir_all(p.dir.join("parts")).unwrap();
     fs::create_dir_all(p.dir.join("parts")).unwrap();
-    for path in [
-        "assembly.scad",
-        "behavior.json",
-        "joints.json",
-        "params.scad",
-    ] {
+    // Not behavior.json or joints.json: the stub renders cubes, so those checks FAIL and block the gate.
+    for path in ["assembly.scad", "params.scad"] {
         fs::copy(example.join(path), p.dir.join(path)).unwrap();
     }
     fs::write(
