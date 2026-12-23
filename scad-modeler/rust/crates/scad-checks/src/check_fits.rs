@@ -1586,7 +1586,25 @@ mod tests {
 
     /// check-fits on a peg of `peg_d` in a tube of `hole_d`, both with `n` facets.
     fn fit_case(n: usize, hole_d: f64, peg_d: f64, fit: &str, tol: f64) -> Outcome {
-        fit_case_with(n, hole_d, peg_d, fit, tol, &[])
+        fit_case_with_bore(n, hole_d, peg_d, None, fit, tol, &[])
+    }
+
+    fn fit_case_with_bore(
+        n: usize,
+        hole_d: f64,
+        peg_outer_d: f64,
+        peg_inner_d: Option<f64>,
+        fit: &str,
+        tol: f64,
+        files: &[(&str, &str)],
+    ) -> Outcome {
+        fit_case_meshes(
+            prism(20.0, Some(hole_d / 2.0), n),
+            prism(peg_outer_d / 2.0, peg_inner_d.map(|d| d / 2.0), n),
+            fit,
+            tol,
+            files,
+        )
     }
 
     /// `fit_case` with extra project files (e.g. params.scad, parts/*.scad).
@@ -1598,23 +1616,36 @@ mod tests {
         tol: f64,
         files: &[(&str, &str)],
     ) -> Outcome {
+        fit_case_meshes(
+            prism(hole_d / 2.0, Some(10.0), n),
+            prism(peg_d / 2.0, None, n),
+            fit,
+            tol,
+            files,
+        )
+    }
+
+    fn fit_case_meshes(
+        hole_mesh: Mesh,
+        peg_mesh: Mesh,
+        fit: &str,
+        tol: f64,
+        files: &[(&str, &str)],
+    ) -> Outcome {
         let root =
             std::env::temp_dir().join(format!("scad-fit-rec-{}", scad_core::unique_suffix()));
         fs::create_dir_all(root.join("parts")).unwrap();
         for (name, text) in files {
             fs::write(root.join(name), text).unwrap();
         }
-        let stls: Vec<PathBuf> = [
-            ("hole", prism(hole_d / 2.0, Some(10.0), n)),
-            ("peg", prism(peg_d / 2.0, None, n)),
-        ]
-        .into_iter()
-        .map(|(name, mesh)| {
-            let path = root.join(format!("{name}.stl"));
-            scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
-            path
-        })
-        .collect();
+        let stls: Vec<PathBuf> = [("hole", hole_mesh), ("peg", peg_mesh)]
+            .into_iter()
+            .map(|(name, mesh)| {
+                let path = root.join(format!("{name}.stl"));
+                scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+                path
+            })
+            .collect();
         let joints = root.join("joints.json");
         fs::write(&joints, format!(r#"{{"contacts":[{{"pair":["peg","hole"],"fit":{{"peg":"peg","hole":"hole",{fit},"axis":[0,0,1],"at":[0,0,5]}}}}]}}"#)).unwrap();
         let options = FitOptions {
@@ -1627,6 +1658,17 @@ mod tests {
         let outcome = run_stls(&root, &stls, Some(&joints), options, None);
         let _ = fs::remove_dir_all(&root);
         outcome
+    }
+
+    #[test]
+    fn check_fits_measures_hollow_pegs_at_the_outer_wall() {
+        let fit = r#""clearance_mm":0.2"#;
+        let ring = fit_case_with_bore(96, 22.2, 24.0, Some(22.0), fit, 0.05, &[]);
+        let tube = fit_case_with_bore(96, 22.2, 22.0, Some(20.0), fit, 0.05, &[]);
+        let solid = fit_case_with_bore(96, 22.2, 24.0, None, fit, 0.05, &[]);
+        assert_eq!(ring.verdict, Verdict::Fail, "ring OD 24 / ID 22: {ring:?}");
+        assert_eq!(tube.verdict, Verdict::Pass, "tube OD 22 / ID 20: {tube:?}");
+        assert_eq!(solid.verdict, Verdict::Fail, "solid OD 24: {solid:?}");
     }
 
     fn record(outcome: &Outcome) -> Value {

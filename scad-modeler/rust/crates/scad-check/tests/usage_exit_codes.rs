@@ -9,6 +9,34 @@ fn run(args: &[&str]) -> std::process::Output {
         .expect("run scad-check")
 }
 
+fn tube(outer: f64, inner: Option<f64>, n: usize) -> scad_mesh::Mesh {
+    let radii: Vec<f64> = inner.map_or_else(|| vec![outer], |r| vec![outer, r]);
+    let rings = radii.len();
+    let mut vertices = Vec::new();
+    for z in [0.0, 10.0] {
+        for radius in &radii {
+            for i in 0..n {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                vertices.push([radius * a.cos(), radius * a.sin(), z]);
+            }
+        }
+    }
+    let mut faces = Vec::new();
+    for ring in 0..rings {
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let idx = |level: usize, k: usize| {
+                u32::try_from(level * rings * n + ring * n + k).unwrap_or(0)
+            };
+            faces.extend([
+                [idx(0, i), idx(0, j), idx(1, j)],
+                [idx(0, i), idx(1, j), idx(1, i)],
+            ]);
+        }
+    }
+    scad_mesh::Mesh { vertices, faces }
+}
+
 #[test]
 fn clap_usage_exit_codes_match_contract() {
     assert_eq!(run(&["--help"]).status.code(), Some(0));
@@ -87,6 +115,73 @@ fn explicitly_missing_check_fits_paths_are_usage_errors() {
         .status
         .code(),
         Some(4)
+    );
+    // A missing implicit project default keeps the historical no-fits exit code.
+    std::fs::create_dir_all(dir.join("build/positioned")).unwrap();
+    let mesh = scad_mesh::Mesh {
+        vertices: vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ],
+        faces: vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ],
+    };
+    scad_mesh::write_stl(
+        &mut std::fs::File::create(dir.join("build/positioned/peg.stl")).unwrap(),
+        &mesh,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&["check-fits", "--project-dir", dir.to_str().unwrap()])
+            .status
+            .code(),
+        Some(0)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn check_fits_hollow_peg_cli_exit_is_three() {
+    let dir = std::env::temp_dir().join(format!(
+        "scad-fit-hollow-cli-{}",
+        scad_core::unique_suffix()
+    ));
+    let positioned = dir.join("build/positioned");
+    std::fs::create_dir_all(&positioned).unwrap();
+    for (name, mesh) in [
+        ("hole", tube(20.0, Some(11.1), 96)),
+        ("peg", tube(12.0, Some(11.0), 96)),
+    ] {
+        scad_mesh::write_stl(
+            &mut std::fs::File::create(positioned.join(format!("{name}.stl"))).unwrap(),
+            &mesh,
+        )
+        .unwrap();
+    }
+    std::fs::write(dir.join("joints.json"), r#"{"contacts":[{"pair":["peg","hole"],"fit":{"peg":"peg","hole":"hole","clearance_mm":0.2,"axis":[0,0,1],"at":[0,0,5]}}]}"#).unwrap();
+    assert_eq!(
+        run(&["check-fits", "--project-dir", dir.to_str().unwrap()])
+            .status
+            .code(),
+        Some(3)
     );
     let _ = std::fs::remove_dir_all(dir);
 }
