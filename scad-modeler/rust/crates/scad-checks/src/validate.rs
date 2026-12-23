@@ -75,6 +75,10 @@ const PART_CHECKS: [&str; 7] = [
     "silhouette",
 ];
 
+const OPENSCAD_IMPORT_EXTENSIONS: &[&str] = &[
+    "scad", "stl", "off", "obj", "amf", "3mf", "svg", "dxf", "dat", "png",
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GateCost {
     Cheap,
@@ -278,6 +282,7 @@ impl Validation<'_> {
             }
             if let Ok(bytes) = fs::read(&cache)
                 && let Ok(record) = serde_json::from_slice::<Value>(&bytes)
+                && crate::receipt_sign::verify_value(&record)
                 && record.get("key").and_then(Value::as_str) == Some(&key)
                 && let Some(outcome) = outcome_from_json(record.get("outcome"))
                 && cacheable_outcome(&outcome)
@@ -294,8 +299,9 @@ impl Validation<'_> {
             // Store only a settled verdict, and only if no input changed while the checker ran.
             if cacheable_outcome(&outcome)
                 && verdict_cache_key(name, stl, source).as_deref() == Some(key.as_str())
-                && let Ok(value) =
-                    serde_json::to_vec(&json!({"key": key, "outcome": outcome_to_json(&outcome)}))
+                && let mut value = json!({"key": key, "outcome": outcome_to_json(&outcome)})
+                && crate::receipt_sign::sign_value(&mut value, true)
+                && let Ok(value) = serde_json::to_vec(&value)
             {
                 if let Some(parent) = cache.parent() {
                     let _ = fs::create_dir_all(parent);
@@ -330,6 +336,7 @@ impl Validation<'_> {
             }
             if let Ok(bytes) = fs::read(&cache)
                 && let Ok(record) = serde_json::from_slice::<Value>(&bytes)
+                && crate::receipt_sign::verify_value(&record)
                 && record.get("key").and_then(Value::as_str) == Some(&key)
                 && let Some(outcome) = outcome_from_json(record.get("outcome"))
                 && cacheable_outcome(&outcome)
@@ -344,10 +351,12 @@ impl Validation<'_> {
             if cacheable_outcome(&outcome)
                 && assembly_verdict_cache_key(name, stls, inputs, knobs).as_deref()
                     == Some(key.as_str())
-                && let Ok(value) = serde_json::to_vec(&json!({
+                && let mut value = json!({
                     "key": key,
                     "outcome": outcome_to_json(&outcome)
-                }))
+                })
+                && crate::receipt_sign::sign_value(&mut value, true)
+                && let Ok(value) = serde_json::to_vec(&value)
             {
                 if let Some(parent) = cache.parent() {
                     let _ = fs::create_dir_all(parent);
@@ -2165,11 +2174,15 @@ pub(crate) fn render_record_matches(record: &Path, key: &str, dest: &Path) -> bo
     let Ok(saved) = fs::read_to_string(record) else {
         return false;
     };
-    let mut lines = saved.lines();
-    lines.next() == Some(key)
+    let Ok(value) = serde_json::from_str::<Value>(&saved) else {
+        return false;
+    };
+    crate::receipt_sign::verify_value(&value)
+        && value["key"].as_str() == Some(key)
         && fs::read(dest).is_ok_and(|bytes| {
             !bytes.is_empty()
-                && lines.next() == Some(format!("{:x}", Sha256::digest(bytes)).as_str())
+                && value["mesh_hash"].as_str()
+                    == Some(format!("{:x}", Sha256::digest(bytes)).as_str())
         })
 }
 
@@ -2178,7 +2191,10 @@ pub(crate) fn write_render_record(record: &Path, key: &str, dest: &Path) -> bool
         let _ = fs::create_dir_all(parent);
     }
     fs::read(dest).is_ok_and(|bytes| {
-        fs::write(record, format!("{key}\n{:x}\n", Sha256::digest(bytes))).is_ok()
+        let mut value = json!({"key": key, "mesh_hash": format!("{:x}", Sha256::digest(bytes))});
+        crate::receipt_sign::sign_value(&mut value, true)
+            && serde_json::to_vec(&value)
+                .is_ok_and(|serialized| fs::write(record, serialized).is_ok())
     })
 }
 
@@ -5363,7 +5379,9 @@ fn full_source_snapshot(
     rendered_sources: &[PathBuf],
 ) -> Result<Map<String, Value>, String> {
     let mut candidates = rendered_sources.to_vec();
-    candidates.extend(tree_files(project, "scad"));
+    for extension in OPENSCAD_IMPORT_EXTENSIONS {
+        candidates.extend(tree_files(project, extension));
+    }
     candidates.extend(tree_files(project, "md"));
     candidates.extend(
         ["libs.lock", "limits.lock"]

@@ -1,0 +1,7 @@
+{
+  "schema_version": "1.3",
+  "command": "check-gcode",
+  "exit_code": 3,
+  "verdict": "FAIL",
+  "records": []
+}
