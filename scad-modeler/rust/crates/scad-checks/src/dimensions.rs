@@ -369,6 +369,8 @@ fn straight_primitive_count(path: &Path, depth: u8) -> Option<usize> {
             if !txt[whole.end()..].trim_start().starts_with("delta") {
                 return None;
             }
+        } else if name == "linear_extrude" && txt.contains("twist") {
+            return None; // a twisted extrusion has curved sides
         } else if !NEUTRAL_CALLS.contains(&name) && !defined.contains(name) {
             return None;
         }
@@ -1359,6 +1361,7 @@ mod tests {
         assert!(curved("cube(1); sphere(1);\n")?);
         assert!(curved("rotate_extrude() translate([4,0]) square(1);\n")?);
         assert!(curved("linear_extrude(2) offset(r=1) square(3);\n")?);
+        assert!(curved("linear_extrude(9, twist=90) square(3);\n")?);
         assert!(curved("cube(1); mystery();\n")?);
         assert!(curved("cube(1); import(\"a.stl\");\n")?);
         assert!(!curved("// sphere(1);\ncube(1); // cylinder(1);\n")?);
