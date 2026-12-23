@@ -53,6 +53,12 @@
   entry covered only by them is UNVERIFIED.
 - **Approval freshness:** the model hash follows symlinks inside the project, and the manifest searches the same library
   folders as `validate`.
+- **release-gate:** a FAIL record that no requirement of the specification selects blocks the release (exit 3) and is
+  named; a stale `approved.json`, a changed material table or a `SCAD_CHECK_TODAY` earlier than the receipt gives exit 2.
+  `approval approve` names such records too, and `approval status` exits 2 when the evidence is stale.
+- **Weld and fatigue strength:** electrode names such as E7018 read as class 70 (unknown classes are exit 4); a weld line
+  loaded along its length carries the bending; a moment about a line's own axis is FAIL; fatigue uses the notch factor
+  on torsion and the full mean stress at yield; a notch factor below 1 or a minimum load above the maximum is exit 4.
 - **Formula citations:** every formula registry entry now names an edition, version or date and a clause, and the
   check runs in CI. 16 entries were rechecked against their primary sources; GEAR-013 now cites the KHK equation for
   bevel virtual teeth, and NUM-007 says its three-zone decision rule combines two JCGM 106 clauses.
