@@ -1,1 +1,0 @@
-[{"record_id":"stress","reference_key":"solver_stress","unit":"MPa","tol_abs":1,"tol_rel":0,"mode":"code_to_code","u_num":1,"u_input":0,"k":2,"reduction":"ip_vm_max"}]

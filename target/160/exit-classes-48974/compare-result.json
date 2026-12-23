@@ -1,1 +1,0 @@
-{"records":[{"id":"stress","verdict":"PASS","evidence_class":"MEASURED","measured":{"value":10.0,"unit":"MPa"},"resolve":{"reduction":"ip_vm_max","frame":"global"},"derived_from":{"geometry":[{"path":"part.stl","sha256":"abcdef","repaired":false}]}}]}
