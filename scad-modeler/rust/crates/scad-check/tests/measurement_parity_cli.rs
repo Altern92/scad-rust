@@ -387,3 +387,46 @@ fn rotated_plain_slab_is_not_accepted_as_attachment_feature() {
         "{text}"
     );
 }
+
+#[test]
+fn a_short_oversize_band_between_depth_sections_exits_three() {
+    if !openscad_available() {
+        return;
+    }
+    let scratch = scratch("depth-band");
+    let groove = "translate([0,0,30.15]) cylinder(d=14,h=0.3);";
+    for (name, band, expected) in [("band", groove, 3), ("plain", "", 0)] {
+        let scad = scratch.0.join(format!("{name}.scad"));
+        let source = format!(
+            "// EXPECTED_HOLE: [0, 0, 30, Z, 10, 60] tol 0.05\n$fn=96;\ndifference() {{ translate([-10,-10,0]) cube([20,20,60]); translate([0,0,-1]) cylinder(d=10/cos(180/96),h=62); {band} }}\n"
+        );
+        fs::write(&scad, source).unwrap();
+        let stl = render(&scad);
+        let result = cli(&[
+            Path::new("check-features"),
+            Path::new("--stl"),
+            &stl,
+            Path::new("--scad"),
+            &scad,
+        ]);
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert_eq!(result.status.code(), Some(expected), "{name}: {stdout}");
+    }
+}
+
+#[test]
+fn audit_lists_an_undeclared_hole_with_twelve_facets() {
+    if !openscad_available() {
+        return;
+    }
+    let scratch = scratch("audit-coarse-hole");
+    fs::create_dir_all(scratch.0.join("parts")).unwrap();
+    let source = "module plate() { difference() { cube([40,40,6]); translate([20,20,-1]) cylinder(d=3.4,h=8,$fn=12); } }\nplate();\n";
+    fs::write(scratch.0.join("parts/plate.scad"), source).unwrap();
+    let result = cli(&[Path::new("audit"), &scratch.0]);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        stdout.contains("UNVERIFIED: hole Ø3.4 at [20.00, 20.00, 3.00] in plate"),
+        "{stdout}"
+    );
+}

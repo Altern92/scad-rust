@@ -493,23 +493,28 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
                                 + (depth - 2.0 * inset) * step as f64 / (count - 1) as f64
                         })
                         .collect::<Vec<_>>();
+                    // The bore can change size only where its wall has a vertex: section just above and below each.
                     let mut levels = mesh
                         .vertices
                         .iter()
-                        .map(|point| point[hole.axis] - hole.xyz[hole.axis])
-                        .filter(|offset| *offset > -depth / 2.0 && *offset < depth / 2.0)
+                        .map(|point| -> [f64; 3] {
+                            std::array::from_fn(|i| point[i] - hole.xyz[i])
+                        })
+                        .filter(|d| {
+                            let radial = (0..3).filter(|i| *i != hole.axis).map(|i| d[i] * d[i]);
+                            radial.sum::<f64>().sqrt() <= 0.75 * expected
+                        })
+                        .map(|d| d[hole.axis])
                         .collect::<Vec<_>>();
                     levels.sort_by(f64::total_cmp);
                     levels.dedup_by(|a, b| (*a - *b).abs() <= 1.0e-8);
-                    for level in levels.iter().copied() {
-                        for offset in [level - 1.0e-4, level + 1.0e-4] {
-                            if offset > -depth / 2.0 + inset && offset < depth / 2.0 - inset {
-                                offsets.push(offset);
-                            }
-                        }
-                    }
-                    offsets.sort_by(f64::total_cmp);
-                    offsets.dedup_by(|a, b| (*a - *b).abs() <= 1.0e-8);
+                    let limit = depth / 2.0 - inset;
+                    offsets.extend(
+                        levels
+                            .iter()
+                            .flat_map(|level| [level - 1.0e-4, level + 1.0e-4])
+                            .filter(|offset| offset.abs() < limit),
+                    );
                     let section_cap = 2048;
                     let omitted_sections = offsets.len() > section_cap;
                     offsets.truncate(section_cap);
@@ -936,6 +941,33 @@ mod tests {
         )
     }
 
+    fn grooved_tube(depth: f64, band_start: f64, band_end: f64) -> Mesh {
+        let n = 128;
+        let r = |d: f64| d / 2.0 / (std::f64::consts::PI / n as f64).cos();
+        revolved(
+            &[
+                (10.0, 0.0),
+                (10.0, depth),
+                (r(10.0), depth),
+                (r(10.0), band_end),
+                (r(14.0), band_end),
+                (r(14.0), band_start),
+                (r(10.0), band_start),
+                (r(10.0), 0.0),
+            ],
+            n,
+        )
+    }
+
+    fn straight_tube(depth: f64) -> Mesh {
+        let n = 128;
+        let r = |d: f64| d / 2.0 / (std::f64::consts::PI / n as f64).cos();
+        revolved(
+            &[(10.0, 0.0), (10.0, depth), (r(10.0), depth), (r(10.0), 0.0)],
+            n,
+        )
+    }
+
     fn check_decl(decl: &str, tolerance: f64, mesh: &Mesh) -> Outcome {
         let tag = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let base =
@@ -977,6 +1009,26 @@ mod tests {
                 .any(|l| l.contains("depth gauge intersects material over 6 mm")),
             "{result:?}"
         );
+    }
+
+    #[test]
+    fn depth_sections_find_short_oversize_band_between_regular_planes() {
+        for (depth, center, start, end) in
+            [(60.0, 30.0, 30.15, 30.45), (200.0, 100.0, 100.05, 101.95)]
+        {
+            let result = check_decl(
+                &format!("[0, 0, {center}, Z, 10, {depth}]"),
+                0.05,
+                &grooved_tube(depth, start, end),
+            );
+            assert!(matches!(result.verdict, Verdict::Fail), "{result:?}");
+        }
+    }
+
+    #[test]
+    fn depth_sections_keep_plain_bore_passing() {
+        let result = check_decl("[0, 0, 30, Z, 10, 60]", 0.05, &straight_tube(60.0));
+        assert!(matches!(result.verdict, Verdict::Pass), "{result:?}");
     }
 
     #[test]
