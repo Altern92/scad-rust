@@ -169,7 +169,8 @@ fn seeded_three_axis_bruteforce_collisions_are_never_reported_as_pass() {
         ((state >> 32) % 1000) as f64 / 100.0
     };
     let mut collision_cases = 0;
-    for case in 0..2 {
+    // Fixed-seed configurations vary the three independent translations and clearances.
+    for case in 0..4 {
         let p = project(&format!("motion-random-{case}"));
         let spans = [next() + 1.0, next() + 1.0, next() + 1.0];
         let target = [next() + 2.0, next() + 2.0, next() + 2.0];
@@ -210,21 +211,53 @@ fn seeded_three_axis_bruteforce_collisions_are_never_reported_as_pass() {
             .unwrap();
         if brute_collision {
             collision_cases += 1;
-            assert_ne!(
+            assert_eq!(
+                out.status.code(),
+                Some(3),
+                "case {case}: {}",
+                output_text(&out)
+            );
+        } else {
+            assert_eq!(
                 out.status.code(),
                 Some(0),
                 "case {case}: {}",
                 output_text(&out)
             );
         }
-        assert!(
-            matches!(out.status.code(), Some(0 | 3 | 5)),
-            "case {case}: {}",
-            output_text(&out)
-        );
     }
     assert!(
         collision_cases > 0,
         "seed must exercise at least one collision"
     );
+}
+
+#[test]
+#[ignore = "defect: negative-ratio revolute over a nonzero range misses an actual collision"]
+fn offset_revolute_with_negative_ratio_is_checked_over_a_nonzero_range() {
+    let p = project("motion-offset-revolute-negative-ratio");
+    // The small moving cube is on a 10 mm arm. The target box is placed in the negative
+    // 73 degree arc, between coarse 40 degree sample points. Required clearance is 0.02 mm.
+    fs::write(
+        p.0.join("a.stl"),
+        box_stl([9.9, -0.1, -0.1], [10.1, 0.1, 0.1]),
+    )
+    .unwrap();
+    fs::write(
+        p.0.join("b.stl"),
+        box_stl([2.8, -9.9, -0.1], [3.2, -9.5, 0.1]),
+    )
+    .unwrap();
+    fs::write(
+        p.0.join("joints.json"),
+        r#"{"static":["b"],"motion":[{"id":"offset","range_deg":[10,190],"step_deg":40,"min_clearance_mm":0.02,"drivers":[{"part":"a","type":"revolute","axis":[0,0,1],"origin":[0,0,0],"ratio":-1}]}]}"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .current_dir(&p.0)
+        .env("OPENSCAD", p.0.join("no-openscad"))
+        .args(["motion-sweep", "--joints", "joints.json", "a.stl", "b.stl"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{}", output_text(&out));
 }
