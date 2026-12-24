@@ -335,7 +335,7 @@ fn collision_records(
                 let (lo, _) = range(decl);
                 let depth =
                     exact_contact_depth.or_else(|| signed.map(|distance| (-distance).max(0.0)));
-                (depth, lo, Sense::AtLeast, "mm interference", requirement)
+                (depth, lo, Sense::AtLeast, "mm", requirement)
             } else {
                 let gap = query_is_reliable
                     .then(|| {
@@ -350,7 +350,7 @@ fn collision_records(
                         })
                     })
                     .flatten();
-                (gap, min_clearance, Sense::AtLeast, "mm clearance", None)
+                (gap, min_clearance, Sense::AtLeast, "mm", None)
             };
             // Contact and distance queries operate directly on the input triangle meshes;
             // their reported values are exact for those meshes. STL-vs-design chord error
