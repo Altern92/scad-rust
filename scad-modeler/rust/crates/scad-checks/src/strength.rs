@@ -582,6 +582,26 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
     let transverse = norm(minus(force, scale(axis, dot(force, axis))));
     let mut shear: f64 = 0.0;
     let mut shear_unresolved = 0;
+    // Bending is largest at the support itself, so judge the root section (station 0). When the support
+    // plane cannot be cut (it is the end face of the part), use the nearest section and move the load
+    // point along the axis by that distance, which scales its moment to the root's.
+    let root = Plane::new(support, axis)
+        .and_then(|plane| section_stress(mesh, &plane, at, force, case.reach))
+        .or_else(|| {
+            let offset = inset * length;
+            Plane::new(add(support, scale(axis, offset)), axis).and_then(|plane| {
+                section_stress(
+                    mesh,
+                    &plane,
+                    add(at, scale(axis, offset)),
+                    force,
+                    case.reach,
+                )
+            })
+        });
+    if let Some((stress, area, _, _)) = root {
+        worst = Some((stress, 0, area));
+    }
     for station in 0..nst {
         let fraction = inset + station as f64 * ((1.0 - inset) - inset) / (nst - 1) as f64;
         let centre = add(support, scale(span, fraction));
@@ -621,8 +641,13 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
         } else {
             layer
         };
+        let place = if station == 0 {
+            "at the support".to_owned()
+        } else {
+            format!("at station {station}")
+        };
         failures.push(format!(
-            "stress {stress:.1} MPa at station {station} (section {area:.1} mm2) > {allow:.1} MPa = {direction} {strength} / safety {:?} -- Hint: enlarge the section at that station, or lower the load or change the material in loads.json",
+            "stress {stress:.1} MPa {place} (section {area:.1} mm2) > {allow:.1} MPa = {direction} {strength} / safety {:?} -- Hint: enlarge the section at that station, or lower the load or change the material in loads.json",
             case.safety
         ));
     }
@@ -1706,6 +1731,53 @@ mod tests {
     #[test]
     fn formula_spr_003_004_negative_stress_over_limit_fails() {
         assert!(failed(&spring(800)));
+    }
+
+    /// 10 total coils of 1 mm wire: solid 10 mm with ground ends, 11 mm with plain or closed ends.
+    fn spring_ends(ends: Option<&str>, working: f64) -> Result<super::CaseReport, String> {
+        let mut case = json!({"wire_d_mm":1,"mean_d_mm":8,"active_coils":8,"total_coils":10,"G_mpa":79300,"free_length_mm":30,"installed_length_mm":25,"working_length_mm":working,"max_shear_mpa":5000});
+        if let Some(ends) = ends {
+            case["ends"] = json!(ends);
+        }
+        super::analytic::spring(&case)
+    }
+
+    fn binds(report: &Result<super::CaseReport, String>) -> bool {
+        report
+            .as_ref()
+            .is_ok_and(|r| r.failures.iter().any(|f| f.starts_with("coil bind")))
+    }
+
+    #[test]
+    fn spring_ends_set_the_solid_length() {
+        // Working length 10.5 mm sits between N_t d = 10 and (N_t + 1) d = 11.
+        assert!(!binds(&spring_ends(Some("ground"), 10.5)));
+        assert!(binds(&spring_ends(Some("plain"), 10.5)));
+        assert!(binds(&spring_ends(Some("closed"), 10.5)));
+        // Control: above both solid lengths nothing binds, whatever the ends.
+        for ends in [Some("ground"), Some("plain"), Some("closed"), None] {
+            assert!(!binds(&spring_ends(ends, 12.0)), "{ends:?}");
+        }
+        // Ground ends still bind at or under N_t d.
+        assert!(binds(&spring_ends(Some("ground"), 9.5)));
+    }
+
+    #[test]
+    fn spring_without_ends_uses_the_longer_value_and_says_so() {
+        let report = spring_ends(None, 10.5);
+        assert!(binds(&report));
+        let text = report.unwrap().description;
+        assert!(text.contains("solid 11.00 mm"), "{text}");
+        assert!(text.contains("ends not declared"), "{text}");
+    }
+
+    #[test]
+    fn spring_with_an_unknown_ends_value_is_a_usage_error() {
+        let error = spring_ends(Some("squared"), 12.0).err().unwrap();
+        assert!(error.contains("'ends'"), "{error}");
+        let mut case = json!({"wire_d_mm":1,"mean_d_mm":8,"active_coils":8,"total_coils":10,"G_mpa":79300,"free_length_mm":30,"installed_length_mm":25,"working_length_mm":12,"max_shear_mpa":5000});
+        case["ends"] = json!(3);
+        assert!(super::analytic::spring(&case).is_err());
     }
 
     fn snap(length: f64) -> Result<super::CaseReport, String> {

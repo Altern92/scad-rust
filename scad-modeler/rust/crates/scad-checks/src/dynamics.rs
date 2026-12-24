@@ -400,10 +400,38 @@ fn modal_validate(c: &Value) -> Result<String, String> {
     Ok(part.to_owned())
 }
 
+/// Relative change of each mode over the last two refinements: the criterion that judges mode 1,
+/// applied to every mode. A mode missing at some level has no figure (infinite).
+fn mode_convergence(sets: &[Vec<f64>]) -> Vec<f64> {
+    let Some(last) = sets.last() else {
+        return Vec::new();
+    };
+    (0..last.len())
+        .map(|mode| {
+            let values: Option<Vec<f64>> = sets.iter().map(|set| set.get(mode).copied()).collect();
+            values
+                .filter(|values| values.len() >= 3)
+                .map_or(f64::INFINITY, |values| {
+                    values
+                        .windows(2)
+                        .rev()
+                        .take(2)
+                        .map(|pair| (pair[1] - pair[0]).abs() / pair[1].abs().max(1e-30))
+                        .fold(0.0, f64::max)
+                })
+        })
+        .collect()
+}
+
+/// Judge each mode against the excitations. `convergence[k]` is mode k+1's own figure (relative change
+/// over the last two refinements); the separation band is widened by it. A mode with a figure of 5 % or
+/// more whose widened band touches the excitation is not decided (second flag), unless the plain band
+/// is already touched (failure).
 fn judge_excitations(
     name: &str,
     excitations: &[Value],
     natural: &[f64],
+    convergence: &[f64],
     lines: &mut Vec<String>,
 ) -> (bool, bool) {
     let mut failed = false;
@@ -431,9 +459,19 @@ fn judge_excitations(
                 continue;
             }
             for (index, fn_hz) in natural.iter().enumerate() {
-                if (fn_hz - fe).abs() < separation * fe {
+                let figure = convergence.get(index).copied().unwrap_or(f64::INFINITY);
+                let gap = (fn_hz - fe).abs();
+                if gap < separation * fe {
                     lines.push(format!("FAIL modal {name}: mode {} f_n {fn_hz:.6} Hz conflicts with f_e {fe:.6} Hz, order {order}, scenario {scenario}", index + 1));
                     failed = true;
+                } else if gap < (separation + figure) * fe {
+                    if figure < 0.05 {
+                        lines.push(format!("FAIL modal {name}: mode {} f_n {fn_hz:.6} Hz conflicts with f_e {fe:.6} Hz, order {order}, scenario {scenario} (separation {separation} widened by this mode's convergence figure {:.2} %)", index + 1, 100.0 * figure));
+                        failed = true;
+                    } else {
+                        lines.push(format!("UNVERIFIED modal {name}: mode {} f_n {fn_hz:.6} Hz is not converged (changes {:.1} % over the last refinements); its widened band touches f_e {fe:.6} Hz, order {order}, scenario {scenario} -- Hint: a finer h_mm for this mode", index + 1, 100.0 * figure));
+                        unverified = true;
+                    }
                 }
             }
         }
@@ -1084,8 +1122,9 @@ pub(crate) fn run_with_artifacts(
         };
         if let Some(excitations) = case.get("excitations").and_then(Value::as_array) {
             let natural = frequency_sets.last().map(Vec::as_slice).unwrap_or(&[]);
+            let convergence = mode_convergence(&frequency_sets);
             let (excitation_failed, excitation_unverified) =
-                judge_excitations(name, excitations, natural, &mut lines);
+                judge_excitations(name, excitations, natural, &convergence, &mut lines);
             failed |= excitation_failed;
             warned |= excitation_unverified;
         }
@@ -1245,7 +1284,9 @@ mod tests {
         let close = serde_json::json!({"scenario":"run","rpm":2500.0,"orders":[1],"separation":0.2,"reason":"motor operating range","source":"motor datasheet"});
         let safe = serde_json::json!({"scenario":"run","rpm":600.0,"orders":[1,2],"separation":0.2,"reason":"motor operating range","source":"motor datasheet"});
         let mut lines = vec![];
-        let (failed, unverified) = judge_excitations("beam", &[close], &[41.8, 260.0], &mut lines);
+        let settled = [0.0, 0.0];
+        let (failed, unverified) =
+            judge_excitations("beam", &[close], &[41.8, 260.0], &settled, &mut lines);
         assert!(failed && !unverified);
         assert!(
             lines.join("\n").contains("mode 1")
@@ -1253,12 +1294,92 @@ mod tests {
                 && lines.join("\n").contains("scenario run")
         );
         lines.clear();
-        let (failed, unverified) = judge_excitations("beam", &[safe], &[41.8, 260.0], &mut lines);
+        let (failed, unverified) =
+            judge_excitations("beam", &[safe], &[41.8, 260.0], &settled, &mut lines);
         assert!(!failed && !unverified, "{}", lines.join("\n"));
         let high = serde_json::json!({"scenario":"run","hz":300.0,"separation":0.2,"reason":"range","source":"datasheet"});
-        let (failed, unverified) = judge_excitations("beam", &[high], &[41.8, 260.0], &mut lines);
+        let (failed, unverified) =
+            judge_excitations("beam", &[high], &[41.8, 260.0], &settled, &mut lines);
         assert!(!failed && unverified);
         assert!(lines.last().unwrap().contains("UNVERIFIED"));
+    }
+
+    fn excitation_at(hz: f64, separation: f64) -> Value {
+        serde_json::json!({"scenario":"run","hz":hz,"separation":separation,"reason":"range","source":"datasheet"})
+    }
+
+    #[test]
+    fn mode_convergence_is_the_last_two_changes_of_each_mode() {
+        let sets = vec![vec![100.0, 300.0], vec![101.0, 270.0], vec![101.0, 255.0]];
+        let figures = mode_convergence(&sets);
+        assert!((figures[0] - 0.01 / 1.01).abs() < 1e-12, "{figures:?}");
+        assert!((figures[1] - 30.0 / 270.0).abs() < 1e-12, "{figures:?}");
+        // A mode missing from one level has no figure.
+        let ragged = vec![vec![100.0, 300.0], vec![101.0], vec![101.0, 255.0]];
+        assert!(mode_convergence(&ragged)[1].is_infinite());
+    }
+
+    #[test]
+    fn an_unconverged_mode_near_the_excitation_is_inconclusive_not_pass() {
+        // Mode 2 sits 7 % above the excitation: outside the 2 % band, but it still moves 6 % per refinement.
+        let excitation = excitation_at(100.0, 0.02);
+        let natural = [300.0, 107.0];
+        let mut lines = vec![];
+        let (failed, unverified) = judge_excitations(
+            "m",
+            std::slice::from_ref(&excitation),
+            &natural,
+            &[0.01, 0.06],
+            &mut lines,
+        );
+        assert!(!failed && unverified, "{}", lines.join("\n"));
+        assert!(lines.join("\n").contains("mode 2"), "{lines:?}");
+        // Control: the same modes with mode 2 converged to 1 % stay PASS (7 % > 2 % + 1 %).
+        lines.clear();
+        let (failed, unverified) = judge_excitations(
+            "m",
+            std::slice::from_ref(&excitation),
+            &natural,
+            &[0.01, 0.01],
+            &mut lines,
+        );
+        assert!(!failed && !unverified, "{}", lines.join("\n"));
+        // Control: an unconverged mode whose widened band (2 % + 6 %) stays clear of the excitation passes.
+        lines.clear();
+        let (failed, unverified) = judge_excitations(
+            "m",
+            &[excitation],
+            &[300.0, 109.0],
+            &[0.01, 0.06],
+            &mut lines,
+        );
+        // (9 % clear of the excitation; widened band 2 % + 6 % = 8 %.)
+        assert!(!failed && !unverified, "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn a_converged_mode_widens_the_band_by_its_own_figure_and_fail_beats_inconclusive() {
+        let excitation = excitation_at(100.0, 0.02);
+        let mut lines = vec![];
+        // 3 % away, figure 2 %: widened band 4 % touches it, the mode is converged: conflict.
+        let (failed, unverified) = judge_excitations(
+            "m",
+            std::slice::from_ref(&excitation),
+            &[103.0],
+            &[0.02],
+            &mut lines,
+        );
+        assert!(failed && !unverified, "{}", lines.join("\n"));
+        // Plain band touched by one mode, an unconverged neighbour only widened: FAIL stays reported.
+        lines.clear();
+        let (failed, unverified) = judge_excitations(
+            "m",
+            &[excitation],
+            &[101.0, 107.0],
+            &[0.01, 0.06],
+            &mut lines,
+        );
+        assert!(failed && unverified, "{}", lines.join("\n"));
     }
 
     #[test]

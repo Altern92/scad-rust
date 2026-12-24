@@ -202,3 +202,62 @@ fn missing_ground_declaration_does_not_emit_stands_record() {
     record_for(&result, "holds");
     record_for(&result, "moves");
 }
+
+/// OpenSCAD on PATH or in `$OPENSCAD`; missing is a skip unless `SCAD_TEST_REQUIRE_TOOLS=1`.
+fn openscad_available(test: &str) -> bool {
+    let found = std::env::var_os("OPENSCAD").is_some()
+        || std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| dir.join("openscad").is_file())
+        });
+    if !found {
+        assert!(
+            std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+            "SCAD_TEST_REQUIRE_TOOLS=1 but OpenSCAD is missing ({test})"
+        );
+        eprintln!("skipping {test}: OpenSCAD is missing");
+    }
+    found
+}
+
+/// A 1 mm base cube on the ground and a motor cube beside it, 1 mm over the edge. 2.x took the motor for 1.0 g/cm3
+/// and exited 0; a steel motor tips the assembly over.
+#[test]
+fn tip_over_that_depends_on_an_unknown_density_exits_five() {
+    if !openscad_available("tip_over_that_depends_on_an_unknown_density_exits_five") {
+        return;
+    }
+    let run = |label: &str, base: &str, motor: &str| {
+        let project = Project::new(label);
+        fs::write(
+            project.0.join("assembly.scad"),
+            "PART = \"\";\nif (PART == \"base\") cube(1);\nif (PART == \"motor\") translate([1, 0, 0]) cube(1);\n",
+        )
+        .unwrap();
+        project.behavior(&format!(
+            r#"{{"bodies":{{"base":{{"render":[{{"PART":"base"}}]{base}}},"motor":{{"render":[{{"PART":"motor"}}]{motor}}}}},
+            "joints":[{{"a":"base","b":"motor","max_gap":0.1,"why":"glued"}}],"ground":{{"z":0,"bodies":["base"]}}}}"#
+        ));
+        let (output, json) = project.run();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.code(), text, json)
+    };
+    let (code, text, json) = run("tip-unknown", r#","density":2"#, "");
+    assert_eq!(code, Some(5), "{text}");
+    assert!(
+        text.contains("INCONCLUSIVE: behavior: gate stands")
+            && text.contains("for some densities")
+            && text.contains("motor"),
+        "{text}"
+    );
+    assert_eq!(record_for(&json, "stands")["verdict"], "INCONCLUSIVE");
+    // Controls: a declared light motor stands, and a base too light for any motor FAILs.
+    let (code, text, _) = run("tip-light", r#","density":2"#, r#","density":1"#);
+    assert_eq!(code, Some(0), "{text}");
+    let (code, text, json) = run("tip-always", r#","density":0.5"#, "");
+    assert_eq!(code, Some(3), "{text}");
+    assert_eq!(record_for(&json, "stands")["verdict"], "FAIL");
+}

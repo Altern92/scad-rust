@@ -64,6 +64,13 @@ These are elapsed wall-clock measurements and never affect a verdict or cache ke
 added to the `--result-json` output after the signed receipt is written, so receipts and their
 signatures do not include it. Validate's text output adds one `TIMINGS:` summary line.
 
+**MCP `isError` (3.0).** `scad-check mcp` returns the same envelope for every tool call; the field `exit_code`
+in it is the command's exit code. The MCP result flag `isError` is `true` only when the call itself went wrong:
+exit 4 (usage: a rejected or wrong argument), a child that crashed or wrote no envelope, or a timeout. It stays
+`false` for FAIL (3), not checked (2) and inconclusive (5), which are results of a check that ran, and for
+validate's own exit 1 (a FAIL of the project). A client reads `verdict` and `exit_code` for the result and uses
+`isError` only to tell a failed call from a finished check.
+
 Validate caches per-part checker verdicts and the assembly-level collision, contact geometry,
 assembly sequence and motion sweep verdicts under `build/.cache/verdict`. Both caches are keyed by
 the checker build identity: the git commit the `scad-check` binary was built from (a dirty tree or
@@ -731,8 +738,8 @@ Every declaration file says what SHOULD touch. INC-2026-11-18-01: a double-wishb
 every gate while its arms floated, because the rod ends that join arm and upright (purchased)
 were never modelled. `behavior.json` (copy `templates/behavior.json`) lists every **body**: one or
 more `-D` render sets of `assembly.scad` (parts via `MODE="part"`, vitamins via your own vitamin
-mode), `static` for bodies the motion does not move, and `mass_g` or `density` (g/cm³; default 1.0
-with a NOTE). The pose grid (`poses`, every combination passed as `-D`) replaces a project-made
+mode), `static` for bodies the motion does not move, and `mass_g` or `density` (g/cm³). A body with
+neither is judged for every density from 1.0 to 7.85: if only some tip the assembly over, STANDS is INCONCLUSIVE (exit 5). The pose grid (`poses`, every combination passed as `-D`) replaces a project-made
 sweep script for linkages `scad-check motion-sweep` cannot express (four-bars, steering plus bump).
 
 | Gate | FAIL when |

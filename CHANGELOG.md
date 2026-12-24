@@ -15,6 +15,14 @@ A check no longer passes on something it did not judge. `docs/migration-3.0.md` 
 - **Stackup Monte Carlo:** a sampled PASS whose worst case leaves the limits is INCONCLUSIVE, exit 5, unless every link
   uses measured `samples_file` data (was PASS).
 - **Nothing to check:** `check-fits` and `check-assembly-sequence` exit 2 when they checked nothing (was 0).
+- **Tip-over without a density:** `check-behavior` no longer takes 1.0 g/cm³ for a body with neither `mass_g` nor `density`.
+  It judges every density from 1.0 to 7.85: exit 5 when only some of them tip the assembly over (was PASS).
+- **Excused parts still block:** in `check-assembly-sequence` a part under `inserted_before` or `flex` is excused from its own
+  removal only. If it is in the way of another part, that part is trapped (exit 3, was 0). A part that one other part holds
+  on every side, such as a printed-in magnet, moves with that part as before.
+- **Spring ends:** the solid length of a spring is `(N_t + 1) d` unless the case says `"ends": "ground"`, so a spring near
+  coil bind can now FAIL.
+- **MCP:** `isError` is also `true` for exit 4 (a wrong call). FAIL, not checked and inconclusive are still results.
 - **`conformance` uses the common exit codes:** 3 on FAIL and 5 in the uncertainty zone (was 1 and 2).
 - **release-gate:** an INCONCLUSIVE or FAIL check that no requirement selects blocks the release and is named, also when it
   wrote no record. Select it with a requirement and an approved waiver to accept it.
@@ -36,6 +44,12 @@ A check no longer passes on something it did not judge. `docs/migration-3.0.md` 
 
 ### Fixed
 
+- **Modal check:** every mode is judged with its own mesh convergence, not with that of mode 1; an unconverged mode near an
+  excitation is inconclusive.
+- **Bending at the support:** `check-strength` judges a beam load at the support itself, not 0.2 mm from it.
+- **motion-sweep:** the gear-period shortcut is not used when a part turns about two different axes.
+- **Collision records:** a clean pair whose name ends like that of a failing pair (`arm`, `forearm`) is no longer marked FAIL.
+- **Wear:** a PV limit measured in a steel housing is named as such, because a printed housing removes heat worse.
 - **Press fits in the assembly sequence:** a declared `press_fit` opens a path only while the overlap stays at the
   static interference. A rivet with two heads is now trapped (exit 3), and a headed pin is
   no longer said to leave head first through its hole.

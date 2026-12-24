@@ -335,6 +335,21 @@ fn record(
     r
 }
 
+/// One informational line when the item's PV limit was measured in a named housing. No verdict change.
+fn housing_note(item: &Value, rows: &[Row]) -> Option<String> {
+    let material = item.get("material")?.as_str()?;
+    let row = rows
+        .iter()
+        .find(|row| row.id == material && row.kind == "pv_limit")?;
+    let housing = row.housing.as_deref()?;
+    let wall = row
+        .wall_mm
+        .map_or_else(String::new, |wall| format!("{wall} mm wall in a "));
+    Some(format!(
+        "NOTE wear {material}: the PV limit was measured with a {wall}{housing} housing; a printed housing removes heat worse, so the limit is optimistic for a bushing pressed into a printed part"
+    ))
+}
+
 fn judge_item(
     item: &Value,
     rows: &[Row],
@@ -818,6 +833,11 @@ pub fn run(project: &Path, declaration: &Path) -> Outcome {
         match judge_item(item, &rows, &path) {
             Ok((result, line, generated)) => {
                 lines.push(line);
+                if let Some(note) = housing_note(item, &rows)
+                    && !lines.contains(&note)
+                {
+                    lines.push(note);
+                }
                 records.extend(generated);
                 record_error |= scad_core::record::downgraded(&records);
                 verdict = match (verdict, result) {
@@ -1021,6 +1041,51 @@ mod tests {
         let (verdict, _, records) = judge_item(&item, &rows, Path::new("wear.json")).unwrap();
         assert_eq!(verdict, Judged::Fail);
         assert_eq!(records[0]["verdict"], "FAIL");
+    }
+
+    fn run_items(items: &[Value]) -> Outcome {
+        let dir =
+            std::env::temp_dir().join(format!("scad-wear-note-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("wear.json"), json!({ "items": items }).to_string()).unwrap();
+        let outcome = run(&dir, Path::new("wear.json"));
+        let _ = fs::remove_dir_all(&dir);
+        outcome
+    }
+
+    #[test]
+    fn steel_housing_note_is_printed_once_and_changes_no_verdict() {
+        let mut pass = base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 50.0, 0.5);
+        pass.as_object_mut().unwrap().remove("life_h");
+        pass.as_object_mut().unwrap().remove("max_wear_mm");
+        let fail = base("igus_iglidur_g_v0_steel_dry_20c", "steel shaft", 60.0, 1.0);
+        let notes = |outcome: &Outcome| {
+            outcome
+                .lines
+                .iter()
+                .filter(|line| {
+                    line.starts_with("NOTE wear")
+                        && line.contains("1 mm wall in a steel housing")
+                        && line.contains("printed housing removes heat worse")
+                })
+                .count()
+        };
+        let passed = run_items(&[pass.clone()]);
+        assert_eq!(passed.verdict, Verdict::Pass, "{:?}", passed.lines);
+        assert_eq!(notes(&passed), 1, "{:?}", passed.lines);
+        // Two items on the same row print the line once; a FAIL stays FAIL.
+        let mixed = run_items(&[pass, fail]);
+        assert_eq!(mixed.verdict, Verdict::Fail, "{:?}", mixed.lines);
+        assert_eq!(notes(&mixed), 1, "{:?}", mixed.lines);
+        // Control: a row without a housing prints no such line.
+        let rtp = run_items(&[base(
+            "rtp_800_pom_1018_steel_pv175",
+            "1018 C steel",
+            49.0,
+            0.25,
+        )]);
+        assert_eq!(rtp.verdict, Verdict::Pass, "{:?}", rtp.lines);
+        assert_eq!(notes(&rtp), 0, "{:?}", rtp.lines);
     }
 
     #[test]

@@ -2,8 +2,9 @@
 # P24 strength gate (INC-2026-11-18-07; P27: depth bisected, the 5.9 mm hole reads 5.9x not a rounded 6.00): insert hole at the knurl OD / too shallow / thin wall FAIL,
 # the datasheet hole PASSes; a beam over its X-Y strength FAILs, the same beam stressed across its
 # layers FAILs on the Z value where X-Y passes; a broken load path FAILs. Stress values are the hand
-# result at the root station (0.2 mm from the support, P26 / AC-8; was 5 % in): sigma = F (L - 0.2) c / I:
-# 15 N x 49.8 mm x 3 / 108 = 20.8 MPa (6x6), 15 x 49.8 x 1.5 / 6.75 = 166.0 MPa (3x3).
+# result at the support itself (3.0: the moment is scaled to the root when its plane cannot be cut;
+# before 3.0 the stations started 0.2 mm in): sigma = F L c / I:
+# 15 N x 50 mm x 3 / 108 = 20.8 MPa (6x6), 15 x 50 x 1.5 / 6.75 = 166.7 MPa (3x3).
 set -uo pipefail
 
 SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-${CARGO_TARGET_DIR:-$HOME/Github/Claude_Code_SCAD_Skill/target-tests2}/release/scad-check}
@@ -15,7 +16,7 @@ o=$("$SCAD_CHECK_BIN" check-strength --project-dir "$t" 2>&1); r=$?
 [ "$r" -eq 3 ] || { echo "expected exit 3, got $r"; echo "$o"; exit 1; }
 want=("OK   insert M3 good" "FAIL insert M3 knurl" "knurls nothing to grip" "FAIL insert M3 shallow"
       "blind depth 5.9" "FAIL insert M3 wall" "wall under 1.6 mm"
-      "OK   load x6_xy on bar_x6: 20.8 MPa (allow 21.5, X-Y)" "FAIL load x3_thin on bar_x3: 166.0 MPa"
+      "OK   load x6_xy on bar_x6: 20.8 MPa (allow 21.5, X-Y)" "FAIL load x3_thin on bar_x3: 166.7 MPa"
       "FAIL load z6_layers on bar_z6: 20.8 MPa (allow 18.0, Z)" "FAIL load gap" "does not connect the support"
       "FAIL insert M3 step" "at depth" "FAIL insert M3 slit" "wall is cut"
       "STRENGTH: 6 insert(s), 4 load case(s), 8 failure(s)")

@@ -271,7 +271,9 @@ fn collision_records(
         for right in left + 1..parts.len() {
             let (a, b) = (&parts[left], &parts[right]);
             let label = make_label(&a.path, &b.path);
-            let pair_failed = failures.iter().any(|failure| failure.contains(&label));
+            let pair_failed = failures
+                .iter()
+                .any(|failure| failure_names_pair(failure, &label));
             if match_contact(contacts, &a.path, &b.path).is_none()
                 && bounds_gap(a, b).is_some_and(|gap| gap > reach)
             {
@@ -773,6 +775,15 @@ fn value_bounds_checked(value: &Value, field: &str) -> Result<[[f64; 3]; 2], Str
 
 fn make_label(a: &Path, b: &Path) -> String {
     format!("{} <-> {}", basename(a), basename(b))
+}
+
+/// True when `failure` ("KIND: <label>, ..." or "KIND: <label> is ...") is about exactly this pair.
+/// A substring test would let `arm.stl <-> base.stl` match `forearm.stl <-> base.stl`.
+fn failure_names_pair(failure: &str, label: &str) -> bool {
+    failure
+        .split_once(": ")
+        .and_then(|(_, rest)| rest.strip_prefix(label))
+        .is_some_and(|after| after.is_empty() || after.starts_with([',', ' ']))
 }
 
 fn evaluate_pairs(
@@ -1437,6 +1448,63 @@ mod containment_tests {
             let _ = fs::remove_file(path);
         }
         let _ = fs::remove_file(requirement);
+    }
+
+    #[test]
+    fn failure_text_matches_its_pair_exactly_not_by_substring() {
+        let failure = "UNINTENDED INTERFERENCE: forearm.stl <-> base.stl, penetration depth 0.5 mm";
+        assert!(failure_names_pair(failure, "forearm.stl <-> base.stl"));
+        assert!(!failure_names_pair(failure, "arm.stl <-> base.stl"));
+        assert!(failure_names_pair(
+            "INSUFFICIENT CLEARANCE: arm.stl <-> base.stl gap 0.2 mm",
+            "arm.stl <-> base.stl"
+        ));
+        assert!(!failure_names_pair(
+            "UNVERIFIED overlap: arm.stl <-> base.stl.bak (x)",
+            "arm.stl <-> base.stl"
+        ));
+    }
+
+    #[test]
+    fn clean_pair_whose_label_is_a_suffix_of_a_failing_pair_stays_pass() {
+        let dir =
+            std::env::temp_dir().join(format!("collision-suffix-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, mesh: Mesh| {
+            let path = dir.join(name);
+            scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+            Part {
+                query: std::rc::Rc::new(QueryMesh::new(&mesh).unwrap()),
+                prepared: boolean::PreparedSolid::new(&mesh)
+                    .ok()
+                    .map(std::rc::Rc::new),
+                bounds: mesh.metrics().bounds,
+                watertight: mesh.topology().is_watertight,
+                mesh: std::rc::Rc::new(mesh),
+                path,
+            }
+        };
+        // arm only touches base; forearm digs into base (its failure text ends in "arm.stl <-> base.stl" too).
+        let parts = [
+            make("arm.stl", cube(1.0, 2.0)),
+            make("forearm.stl", cube(-1.0, 0.5)),
+            make("base.stl", cube(0.0, 1.0)),
+        ];
+        let failures = vec![
+            "UNINTENDED INTERFERENCE: forearm.stl <-> base.stl, penetration depth 0.500 mm"
+                .to_owned(),
+        ];
+        let (records, _) = collision_records(&parts, &[], &failures, 0.0, 0.05, 0.0, None);
+        let verdict_of = |id: &str| {
+            records
+                .iter()
+                .find(|record| record.to_string().contains(id))
+                .unwrap_or_else(|| panic!("no record {id}: {records:?}"))["verdict"]
+                .clone()
+        };
+        assert_eq!(verdict_of("collision:arm:base"), "PASS", "{records:?}");
+        assert_eq!(verdict_of("collision:forearm:base"), "FAIL", "{records:?}");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
