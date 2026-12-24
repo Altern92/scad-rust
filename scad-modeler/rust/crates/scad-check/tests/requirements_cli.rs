@@ -26,7 +26,8 @@ fn approval_pause_environment_read_is_behind_the_test_feature() {
     );
 }
 
-struct Project {
+#[allow(clippy::new_without_default)]
+pub struct Project {
     root: PathBuf,
     dir: PathBuf,
 }
@@ -52,7 +53,8 @@ fn tests_file(requirements: &[&str], profiles: &str) -> String {
 }
 
 impl Project {
-    fn new() -> Self {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
         let root = env::temp_dir().join(format!(
             "scad-req-cli-{}-{}",
             std::process::id(),
@@ -82,17 +84,17 @@ impl Project {
         command
     }
 
-    fn run(&self, args: &[&str]) -> Output {
+    pub fn run(&self, args: &[&str]) -> Output {
         self.binary().args(args).output().unwrap()
     }
 
-    fn validate(&self) {
+    pub fn validate(&self) {
         let out = self.run(&["validate", "--all"]);
         assert!(self.receipt_path().is_file(), "{}", stdout(&out));
     }
 
     /// A test file outside the project root, so rewriting it never stales the receipt.
-    fn spec(&self, body: &str) -> String {
+    pub fn spec(&self, body: &str) -> String {
         let path = self.root.join("tests.json");
         fs::write(&path, body).unwrap();
         path.to_string_lossy().into_owned()
@@ -103,7 +105,7 @@ impl Project {
     }
 
     /// Edit the receipt and re-sign it with the test key (a same-rights agent can do this too).
-    fn resign(&self, edit: impl FnOnce(&mut Value)) {
+    pub fn resign(&self, edit: impl FnOnce(&mut Value)) {
         let path = self.receipt_path();
         let mut receipt: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         receipt.as_object_mut().unwrap().remove("hmac");

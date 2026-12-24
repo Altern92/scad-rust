@@ -19,10 +19,12 @@ const MISSING: &str = "no_such_gap";
 const EXIT_PASS: i32 = 0;
 const EXIT_FAIL: i32 = 3;
 
-struct Project(PathBuf);
+#[allow(clippy::new_without_default)]
+pub struct Project(PathBuf);
 
 impl Project {
-    fn new() -> Self {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
         let dir = env::temp_dir().join(format!(
             "scad-fit-missing-param-{}-{}",
             std::process::id(),
@@ -54,7 +56,7 @@ impl Project {
     }
 
     /// Runs check-fits with this fit body (inside `"fit":{...}`) as the project's joints.json.
-    fn check_fits(&self, fit: &str) -> Output {
+    pub fn check_fits(&self, fit: &str) -> Output {
         fs::write(
             self.0.join("joints.json"),
             format!(
@@ -73,6 +75,35 @@ impl Project {
             .env_remove("SCAD_TEST_REQUIRE_TOOLS")
             .output()
             .unwrap()
+    }
+
+    pub fn check_fits_with_json(&self, fit: &str) -> (Output, serde_json::Value) {
+        let output_path = self.0.join("result.json");
+        fs::write(
+            self.0.join("joints.json"),
+            format!(
+                r#"{{"contacts":[{{"pair":["peg","hole"],"fit":{{"peg":"peg","hole":"hole",{fit},"axis":[0,0,1],"at":[0,0,5]}}}}]}}"#
+            ),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args(["check-fits", "--project-dir"])
+            .arg(&self.0)
+            .arg("--result-json")
+            .arg(&output_path)
+            .current_dir(&self.0)
+            .env("SCAD_RECEIPT_KEY", self.0.join("throwaway-receipt.key"))
+            .env("SCAD_MODELER_LOG_DIR", self.0.join("log"))
+            .env("OPENSCAD", self.0.join("no-openscad-here"))
+            .env_remove("BUILD_DIR")
+            .env_remove("SCAD_TEST_REQUIRE_TOOLS")
+            .output()
+            .unwrap();
+        let json = fs::read(output_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(serde_json::Value::Null);
+        (output, json)
     }
 }
 

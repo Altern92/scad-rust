@@ -645,6 +645,15 @@ fn rotating_pin_run(block_min_y: f64) -> Outcome {
 }
 
 #[test]
+fn declared_overlap_limit_is_strictly_greater_than_twenty_five_percent() {
+    let limit = crate::collisions::MAX_DECLARED_OVERLAP_FRACTION;
+    assert_eq!(limit, 0.25);
+    assert!(!super::exceeds_declared_overlap_limit(25.0, 100.0));
+    assert!(super::exceeds_declared_overlap_limit(25.000_1, 100.0));
+    assert!(!super::exceeds_declared_overlap_limit(25.000_1, 0.0));
+}
+
+#[test]
 fn declared_press_fit_fails_when_rotating_pin_is_swallowed_at_a_sample() {
     let outcome = rotating_pin_run(0.2);
     let text = format!("{outcome:?}");

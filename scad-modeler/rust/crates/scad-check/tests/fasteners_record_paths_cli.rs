@@ -19,7 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-struct Sandbox(PathBuf);
+pub struct Sandbox(pub PathBuf);
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
@@ -27,7 +27,7 @@ impl Drop for Sandbox {
     }
 }
 
-fn sandbox(tag: &str) -> Sandbox {
+pub fn sandbox(tag: &str) -> Sandbox {
     let root = std::env::temp_dir().join(format!(
         "scad-f05-{tag}-{}-{}",
         std::process::id(),
@@ -110,7 +110,7 @@ fn bolt(drive_type: &str) -> Value {
 }
 
 /// Writes `fasteners.json`, `plate.stl` and `block.stl` into `dir`; returns the two mesh paths.
-fn project(dir: &Path, drive_type: &str) -> [PathBuf; 2] {
+pub fn project(dir: &Path, drive_type: &str) -> [PathBuf; 2] {
     fs::create_dir_all(dir).unwrap();
     fs::write(
         dir.join("fasteners.json"),
@@ -136,7 +136,7 @@ fn decoys(dir: &Path) -> [PathBuf; 2] {
     [plate, block]
 }
 
-fn run(root: &Path, cwd: &Path, args: &[&str]) -> (Output, Value) {
+pub fn run(root: &Path, cwd: &Path, args: &[&str]) -> (Output, Value) {
     let result = root.join(format!("result-{}.json", scad_core::unique_suffix()));
     let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
         .current_dir(cwd)

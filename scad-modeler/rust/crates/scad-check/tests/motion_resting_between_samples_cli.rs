@@ -153,7 +153,7 @@ fn motion_sweep(dir: &Path, args: &[&str]) -> Output {
 /// F-05 main case: the 1 mm blade of a resting turntable runs into the base post between the 30 and 32 deg samples.
 /// The audit recorded PASS, exit 0; the clash is real, so motion-sweep must FAIL with exit 3.
 #[test]
-fn resting_turntable_clash_between_default_samples_fails() {
+pub fn resting_turntable_clash_between_default_samples_fails() {
     let dir = temp_dir("resting-post");
     write_mesh(&dir, "base.stl", &base(true));
     write_mesh(&dir, "turntable.stl", &turntable());

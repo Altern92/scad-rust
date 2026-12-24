@@ -1930,6 +1930,10 @@ fn sampled_pair_required_clearance(pair: &Pair) -> f64 {
     }
 }
 type SwallowedContact = (usize, f64, f64, f64);
+fn exceeds_declared_overlap_limit(overlap: f64, smaller_volume: f64) -> bool {
+    smaller_volume > 0.0
+        && overlap > crate::collisions::MAX_DECLARED_OVERLAP_FRACTION * smaller_volume
+}
 type SampleEvaluation = (f64, Option<usize>, Vec<usize>, Vec<SwallowedContact>);
 type SweepResult = (f64, f64, Option<usize>, Vec<usize>, Vec<SwallowedContact>);
 fn py_float_repr(value: f64) -> String {
@@ -1969,9 +1973,7 @@ fn evaluate(
             && let Some(volume) = volume
         {
             let min_own_volume = parts[p.a].volume.min(parts[p.b].volume);
-            if min_own_volume > 0.0
-                && volume > crate::collisions::MAX_DECLARED_OVERLAP_FRACTION * min_own_volume
-            {
+            if exceeds_declared_overlap_limit(volume, min_own_volume) {
                 swallowed.push((pi, volume, 100.0 * volume / min_own_volume, d));
             }
         }

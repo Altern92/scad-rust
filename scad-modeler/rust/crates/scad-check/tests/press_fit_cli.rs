@@ -1,7 +1,7 @@
 use scad_mesh::Mesh;
 use std::{fs, process::Command};
 
-fn box_mesh(min: [f64; 3], max: [f64; 3]) -> Mesh {
+pub fn box_mesh(min: [f64; 3], max: [f64; 3]) -> Mesh {
     let v = [
         [min[0], min[1], min[2]],
         [max[0], min[1], min[2]],
@@ -31,7 +31,7 @@ fn box_mesh(min: [f64; 3], max: [f64; 3]) -> Mesh {
     }
 }
 
-fn cylinder(radius: f64, z0: f64, z1: f64) -> Mesh {
+pub fn cylinder(radius: f64, z0: f64, z1: f64) -> Mesh {
     const SIDES: u32 = 96;
     let mut vertices = Vec::with_capacity(194);
     for z in [z0, z1] {
@@ -60,7 +60,7 @@ fn cylinder(radius: f64, z0: f64, z1: f64) -> Mesh {
 }
 
 #[test]
-fn declared_press_fit_does_not_make_a_blocked_cli_path_pass() {
+pub fn declared_press_fit_does_not_make_a_blocked_cli_path_pass() {
     let root = std::env::temp_dir().join(format!("press-fit-cli-{}", scad_core::unique_suffix()));
     let positioned = root.join("build/positioned");
     fs::create_dir_all(&positioned).unwrap();
@@ -94,7 +94,7 @@ fn declared_press_fit_does_not_make_a_blocked_cli_path_pass() {
 }
 
 #[test]
-fn declared_six_point_one_mm_pin_keeps_a_free_press_fit_path() {
+pub fn declared_six_point_one_mm_pin_keeps_a_free_press_fit_path() {
     let root =
         std::env::temp_dir().join(format!("press-fit-control-{}", scad_core::unique_suffix()));
     let positioned = root.join("build/positioned");
