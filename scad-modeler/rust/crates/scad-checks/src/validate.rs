@@ -1342,7 +1342,13 @@ impl Validation<'_> {
             Some(&positioned),
             &self.model,
         );
-        if inserts && matches!(outcome.verdict, Verdict::NotApplicable(_)) {
+        // Only when nothing is declared: a load case without its limit is "not checked", not missing insert evidence.
+        if inserts
+            && outcome
+                .lines
+                .iter()
+                .any(|line| line.starts_with("STRENGTH: nothing declared"))
+        {
             self.absorb(outcome, Status::Inconclusive);
             self.announce(
                 "strength",

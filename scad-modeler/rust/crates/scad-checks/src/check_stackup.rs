@@ -326,14 +326,6 @@ fn evaluate_monte_carlo(
         !sample_sources.is_empty() && links.iter().all(|link| link["dist"]["dist"] == "empirical");
     let worst_low = nominal - width;
     let worst_high = nominal + width;
-    let min = chain
-        .get("min_gap_mm")
-        .map_or(Some(0.0), number)
-        .ok_or_else(|| format!("chain {cn}: bad min_gap_mm"))?;
-    let max = match chain.get("max_gap_mm").filter(|value| !value.is_null()) {
-        None => None,
-        Some(value) => Some(number(value).ok_or_else(|| format!("chain {cn}: bad max_gap_mm"))?),
-    };
     if judged == Judged::Pass
         && !empirical_only
         && (worst_low < min - EPS || max.is_some_and(|limit| worst_high > limit + EPS))
@@ -390,11 +382,7 @@ fn evaluate_monte_carlo(
         "stackup",
         env!("CARGO_PKG_VERSION"),
         judged,
-        if empirical_only {
-            EvidenceClass::Measured
-        } else {
-            EvidenceClass::Estimated
-        },
+        EvidenceClass::Estimated,
     );
     r.formulas = vec![formula::TOL_010, formula::TOL_009, formula::NUM_007];
     r.assumptions = vec![
@@ -412,24 +400,7 @@ fn evaluate_monte_carlo(
                 .map(|(path, hash)| format!("samples_file {path} sha256={hash}")),
         );
     }
-    r.derived_from.requirement_source = Some(if empirical_only {
-        let sample_identity = sample_sources
-            .iter()
-            .map(|(path, hash)| format!("{path}:{hash}"))
-            .collect::<Vec<_>>()
-            .join("|");
-        let identity = format!(
-            "{}|{}",
-            source.sha256.as_deref().unwrap_or(""),
-            sample_identity
-        );
-        Source {
-            name: format!("{} + empirical samples", source.name),
-            sha256: Some(format!("{:x}", Sha256::digest(identity.as_bytes()))),
-        }
-    } else {
-        source.clone()
-    });
+    r.derived_from.requirement_source = Some(source.clone());
     r.derived_from.solver = Some("stackup Monte Carlo 1D".into());
     r.measured = Some(Measured {
         value: rate,
@@ -1050,13 +1021,15 @@ mod tests {
             "{out:?}"
         );
         let records = out.json.unwrap()["records"].as_array().unwrap().clone();
-        assert_eq!(records[0]["evidence_class"], "MEASURED");
-        assert_eq!(
-            records[0]["derived_from"]["requirement_source"]["sha256"]
-                .as_str()
-                .unwrap()
-                .len(),
-            64
+        assert_eq!(records[0]["evidence_class"], "ESTIMATED");
+        let assumptions = records[0]["assumptions"].to_string();
+        assert!(
+            assumptions.contains("samples_file a.txt sha256="),
+            "{assumptions}"
+        );
+        assert!(
+            assumptions.contains("samples_file b.txt sha256="),
+            "{assumptions}"
         );
         let _ = fs::remove_dir_all(project);
     }
