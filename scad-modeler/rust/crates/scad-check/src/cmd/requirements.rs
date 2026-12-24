@@ -173,6 +173,11 @@ impl Approval {
                     "CHECK_RESULT {check}=FAIL (no requirement covers it)\n"
                 ));
             }
+            for check in requirements::unselected_inconclusive_checks(&project_dir, &file) {
+                output.stdout.push_str(&format!(
+                    "CHECK_RESULT {check}=INCONCLUSIVE (no requirement covers it)\n"
+                ));
+            }
         }
         output
     }

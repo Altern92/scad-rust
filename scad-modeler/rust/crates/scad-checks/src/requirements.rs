@@ -1676,7 +1676,7 @@ fn blocked(verdict: Verdict, mut lines: Vec<String>, reason: &str, rows: Option<
 }
 
 /// `scad-check release-gate <file> --profile <name>`, fail closed, first failing step wins:
-/// 1 file and profile (usage 4); 2 current signed receipt (2); 3 profile requirements all PASS
+/// 1 file and profile (usage 4); 2 current signed receipt (2); 3 uncovered checks and profile requirements
 /// (FAIL 3, INCONCLUSIVE 5, UNVERIFIED 2); 4 evidence at least the profile's and each
 /// requirement's minimum (2); 5 human approval APPROVED, not VOID (2). Only then COMPLETE: the
 /// one place that word is printed.
@@ -1721,8 +1721,27 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
             );
         }
     };
-    let unselected_failures = unselected_checks(&spec, &records, "FAIL");
-    let unselected_inconclusives = unselected_checks(&spec, &records, "INCONCLUSIVE");
+    let mut unselected_failures = unselected_checks(&spec, &records, "FAIL");
+    let mut unselected_inconclusives = unselected_checks(&spec, &records, "INCONCLUSIVE");
+    add_unselected_status_checks(&mut unselected_failures, &spec, &receipt, "FAIL");
+    add_unselected_status_checks(
+        &mut unselected_inconclusives,
+        &spec,
+        &receipt,
+        "INCONCLUSIVE",
+    );
+    let uncovered_inconclusive = || {
+        let lines = unselected_inconclusives
+            .iter()
+            .map(|check| format!("CHECK_RESULT {check}=INCONCLUSIVE (no requirement covers it)"))
+            .collect();
+        blocked(
+            Verdict::Inconclusive("inconclusive".into()),
+            lines,
+            "uncovered inconclusive check",
+            None,
+        )
+    };
     if !unselected_failures.is_empty() {
         let lines = unselected_failures
             .iter()
@@ -1801,6 +1820,9 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
         if matches!(all_verdict, Verdict::Fail | Verdict::Inconclusive(_)) {
             return blocked(all_verdict, lines, "coverage", None);
         }
+        if !unselected_inconclusives.is_empty() {
+            return uncovered_inconclusive();
+        }
         for requirement in tbr {
             lines.push(format!("REQUIREMENT {} status=tbr", requirement.id));
         }
@@ -1823,6 +1845,13 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
     apply_feature_evolution(&mut rows, &spec, project);
     let (_, mut lines, json) = report(&rows);
     let gate_verdict = gate_status(&rows, &selected, chosen.min_evidence.as_deref());
+    // A selected requirement failure has higher priority than an uncovered inconclusive check.
+    if gate_verdict == Verdict::Fail {
+        return blocked(gate_verdict, lines, "coverage", Some(json));
+    }
+    if !unselected_inconclusives.is_empty() {
+        return uncovered_inconclusive();
+    }
     if gate_verdict != Verdict::Pass && gate_verdict != Verdict::NotApplicable("evidence".into()) {
         return blocked(gate_verdict, lines, "coverage", Some(json));
     }
@@ -1852,11 +1881,6 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
         );
     }
     let state = approval_state(project, &spec, profile);
-    lines.extend(
-        unselected_inconclusives
-            .iter()
-            .map(|check| format!("CHECK_RESULT {check}=INCONCLUSIVE (no requirement covers it)")),
-    );
     lines.extend(date_lines);
     lines.extend(state.lines);
     let geometry = state.geometry.as_deref().and_then(|g| g.get(..12));
@@ -1903,10 +1927,46 @@ fn unselected_checks(spec: &Spec, records: &[Value], verdict: &str) -> BTreeSet<
 
 /// Failed receipt checks that no requirement in the specification selects.
 pub fn unselected_failed_checks(project: &Path, file: &Path) -> BTreeSet<String> {
-    let (Ok((_, records)), Ok(spec)) = (receipt_records(project), load(project, file)) else {
+    let (Ok((receipt, records)), Ok(spec)) = (receipt_records(project), load(project, file)) else {
         return BTreeSet::new();
     };
-    unselected_checks(&spec, &records, "FAIL")
+    let mut checks = unselected_checks(&spec, &records, "FAIL");
+    add_unselected_status_checks(&mut checks, &spec, &receipt, "FAIL");
+    checks
+}
+
+/// Inconclusive receipt checks that no requirement in the specification selects.
+pub fn unselected_inconclusive_checks(project: &Path, file: &Path) -> BTreeSet<String> {
+    let (Ok((receipt, records)), Ok(spec)) = (receipt_records(project), load(project, file)) else {
+        return BTreeSet::new();
+    };
+    let mut checks = unselected_checks(&spec, &records, "INCONCLUSIVE");
+    add_unselected_status_checks(&mut checks, &spec, &receipt, "INCONCLUSIVE");
+    checks
+}
+
+fn add_unselected_status_checks(
+    checks: &mut BTreeSet<String>,
+    spec: &Spec,
+    receipt: &serde_json::Value,
+    status: &str,
+) {
+    if let Some(statuses) = receipt["checks"].as_object() {
+        for (check, entry) in statuses {
+            if entry["status"] == status
+                && !matches!(
+                    check.as_str(),
+                    "limits" | "env" | "declarations" | "receipt"
+                )
+                && !spec
+                    .requirements
+                    .iter()
+                    .any(|requirement| requirement.check == *check)
+            {
+                checks.insert(check.clone());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
