@@ -731,8 +731,8 @@ Every declaration file says what SHOULD touch. INC-2026-11-18-01: a double-wishb
 every gate while its arms floated, because the rod ends that join arm and upright (purchased)
 were never modelled. `behavior.json` (copy `templates/behavior.json`) lists every **body**: one or
 more `-D` render sets of `assembly.scad` (parts via `MODE="part"`, vitamins via your own vitamin
-mode), `static` for bodies the motion does not move, and `mass_g` or `density` (g/cm³; default 1.0
-with a NOTE). The pose grid (`poses`, every combination passed as `-D`) replaces a project-made
+mode), `static` for bodies the motion does not move, and `mass_g` or `density` (g/cm³). A body with
+neither is judged for every density from 1.0 to 7.85: if only some tip the assembly over, STANDS is INCONCLUSIVE (exit 5). The pose grid (`poses`, every combination passed as `-D`) replaces a project-made
 sweep script for linkages `scad-check motion-sweep` cannot express (four-bars, steering plus bump).
 
 | Gate | FAIL when |

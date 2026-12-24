@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-//! 3.0: a part listed under `inserted_before` or `flex` is excused only from its own removal. It still blocks
-//! every other part, so a sealed pin that can never leave makes the housing around it FAIL (exit 3) and is named.
-//! Before 3.0 the excused part was dropped from the search and the same project exited 0.
+//! 3.0: a part listed under `inserted_before` or `flex` is excused from its own removal, not dropped: unless a single
+//! other part holds it on every side, it still blocks the others.
 //!
 //! Every run gets its own throwaway SCAD_RECEIPT_KEY and SCAD_MODELER_LOG_DIR.
 
@@ -135,29 +134,40 @@ fn sealed_pin_project(label: &str) -> Scratch {
     project
 }
 
-/// Housing with a sealed pin inside. Without a declaration both parts are trapped: exit 3.
-/// With the pin under `inserted_before` (or `flex`) the pin is excused from its own removal but the housing
-/// still cannot leave around it: exit 3, and the output names the pin as the part that blocks. 2.x exited 0.
+/// A pin sealed in a housing and declared `inserted_before` or `flex` moves with the housing: exit 0, and it is named.
+/// Printing a magnet or nut into a part is common, so this must stay a PASS.
 #[test]
-fn an_excused_sealed_pin_still_blocks_the_housing_exit_3() {
+fn an_excused_pin_held_inside_one_part_moves_with_it_exit_0() {
     for kind in ["inserted_before", "flex"] {
         let project = sealed_pin_project(&format!("sealed-{kind}"));
         declare(&project.0, kind, "pin");
         let output = project.run();
         let all = text(&output);
-        assert_eq!(output.status.code(), Some(3), "{kind}: {all}");
+        assert_eq!(output.status.code(), Some(0), "{kind}: {all}");
         assert!(
-            all.contains(&format!(
-                "FAIL: part pin ({kind}) is excused from its own removal"
-            )) && all.contains("blocks housing"),
+            all.contains("pin is held inside housing on every side and moves with it"),
             "{kind}: {all}"
         );
-        assert!(
-            all.contains("FAIL: part housing is trapped"),
-            "{kind}: {all}"
-        );
-        assert!(!all.contains("PASS: assembly_sequence"), "{all}");
     }
+}
+
+/// Excusing the pin does not excuse a second, undeclared part sealed in beside it: exit 3, the ball is named.
+#[test]
+fn an_excused_pin_does_not_excuse_the_part_sealed_in_beside_it() {
+    let project = Scratch::new("sealed-ball");
+    write_positioned(
+        &project.0,
+        &[
+            ("housing", sealed_housing()),
+            ("pin", solid([3.5; 3], [4.5; 3])),
+            ("ball", solid([5.5; 3], [6.5; 3])),
+        ],
+    );
+    declare(&project.0, "inserted_before", "pin");
+    let output = project.run();
+    let all = text(&output);
+    assert_eq!(output.status.code(), Some(3), "{all}");
+    assert!(all.contains("FAIL: part ball is trapped"), "{all}");
 }
 
 /// Negative control: the same project without any declaration is trapped too (exit 3, pin named as trapped).

@@ -515,7 +515,15 @@ impl Search<'_> {
                 })
                 .cloned()
                 .collect();
-            full.extend(declared_order.iter().cloned());
+            // A part held inside another one is no longer in `parts`: it moves with its holder.
+            full.extend(
+                declared_order
+                    .iter()
+                    .filter(|name| {
+                        self.parts.contains_key(*name) || self.exceptions.excused(name).is_none()
+                    })
+                    .cloned(),
+            );
             let declared_order = full.as_slice();
             let unique: BTreeSet<_> = declared_order.iter().collect();
             if unique.len() != self.parts.len()
@@ -837,8 +845,7 @@ pub(crate) fn run_with_assets(
         ));
     }
     let mut parts = BTreeMap::new();
-    // An excused part is loaded like any other: it is excused only from its own removal and
-    // still blocks the others.
+    // An excused part is loaded like any other: it is excused from its own removal and may still block the others.
     for (name, path) in stls {
         let result = match if let Some(assets) = assets.as_deref_mut() {
             assets.load(&path)
@@ -883,11 +890,13 @@ pub(crate) fn run_with_assets(
             ],
         );
     }
-    let lines = exceptions
+    let mut lines: Vec<String> = exceptions
         .skipped
         .iter()
         .map(|(name, (kind, reason))| {
-            format!("INFO: assembly_sequence, {name} excused from its own removal ({kind}): {reason}; it still blocks the other parts")
+            format!(
+                "INFO: assembly_sequence, {name} excused from its own removal ({kind}): {reason}"
+            )
         })
         .collect();
     let mut search_directions = directions();
@@ -1030,6 +1039,28 @@ pub(crate) fn run_with_assets(
                 matrix.insert((a.clone(), b.clone(), direction_index), state);
             }
         }
+    }
+    // An excused part that a single other part holds from every side (a magnet printed in, a snapped-on lid) moves with
+    // that part, so it cannot trap it. Any other excused part stays an obstacle.
+    let held: Vec<(String, String)> = parts
+        .keys()
+        .filter(|name| exceptions.excused(name).is_some())
+        .filter_map(|name| {
+            let holder = parts.keys().find(|other| {
+                exceptions.excused(other).is_none()
+                    && (0..search_directions.len()).all(|direction| {
+                        matrix.get(&(name.clone(), (*other).clone(), direction)) == Some(&"blocked")
+                    })
+            })?;
+            Some((name.clone(), holder.clone()))
+        })
+        .collect();
+    for (name, holder) in held {
+        lines.push(format!(
+            "INFO: assembly_sequence, {name} is held inside {holder} on every side and moves with it: not checked as an obstacle"
+        ));
+        parts.remove(&name);
+        matrix.retain(|(a, b, _), _| *a != name && *b != name);
     }
     let search = Search {
         parts,
