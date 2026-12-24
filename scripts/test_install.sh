@@ -18,7 +18,7 @@ sums() { (cd "$1" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do s
 cat > "$t/scad-check" <<'EOF'
 #!/bin/sh
 echo ran >> "$MARKER"
-echo 'scad-check 2.1.0'
+echo 'scad-check 3.0.0'
 EOF
 chmod +x "$t/scad-check"
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }

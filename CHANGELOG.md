@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (3.0.0)
+## 3.0.0 — 2026-12-24
 
 A check no longer passes on something it did not judge. `docs/migration-3.0.md` lists each changed exit code and what to do.
 
@@ -29,6 +29,7 @@ A check no longer passes on something it did not judge. `docs/migration-3.0.md` 
 
 ### New
 
+- **What a PASS means:** `docs/trust.md` says what a PASS promises, what it takes on trust and which holes are known.
 - **Agent repair loop example:** `scad-modeler/examples/agent-loop/` runs an LLM (any OpenAI-compatible endpoint,
   or a local command) that writes `.scad`, feeds back only scad-check's FAIL/INCONCLUSIVE lines, and compares it
   with a one-shot baseline (`bench.sh`, which refuses a real endpoint without `--i-accept-api-cost`). Tested offline
