@@ -503,6 +503,8 @@ fn check_rules_and_emit_part_return_schema_valid_envelopes() {
     let usage = envelope(&s.responses[4]);
     assert_eq!(usage["command"], "emit-part");
     assert_eq!(usage["exit_code"], 4, "{usage:#}");
+    // 3.0: a usage error (exit 4) is a tool error; FAIL (3) above stays a result (isError false).
+    assert_eq!(s.responses[4]["result"]["isError"], true, "{usage:#}");
     assert!(
         root.0.join("build/mcp-proposals/plate.scad").is_file(),
         "{}",

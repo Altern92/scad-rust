@@ -2337,6 +2337,41 @@ fn h4_slightly_asymmetric_gear_gets_no_shortcut() {
     assert!(text.contains("gear periodicity refused"), "{text}");
 }
 
+fn h4_two_toothed_drivers(second_axis: &str) -> Outcome {
+    h4_run(
+        &[
+            ("square", cube([-1.0; 3], [1.0; 3])),
+            ("block", cube([1.2, -0.2, -1.0], [2.0, 0.2, 1.0])),
+        ],
+        &format!(
+            r#"{{"static":["block"],"motion":[{{"id":"square","range_deg":[0,360],"step_deg":2,"drivers":[{{"part":"square","type":"revolute","axis":[0,0,1],"teeth":4}},{{"part":"square","type":"revolute","axis":{second_axis},"teeth":4}}]}}]}}"#
+        ),
+    )
+}
+
+#[test]
+fn two_toothed_drivers_of_one_part_about_different_axes_get_no_period_shortcut() {
+    let text = format!("{:?}", h4_two_toothed_drivers("[1,0,0]"));
+    assert!(!text.contains("gear periodicity: sweeping"), "{text}");
+    assert!(
+        text.contains(
+            "gear periodicity refused: a part has two revolute drivers about different axes"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn two_toothed_drivers_of_one_part_about_one_axis_keep_the_period_shortcut() {
+    // Same line, opposite sense: the rotations commute, so the shortcut still holds.
+    let text = format!("{:?}", h4_two_toothed_drivers("[0,0,-1]"));
+    assert!(
+        text.contains("gear periodicity: sweeping 90.000deg"),
+        "{text}"
+    );
+    assert!(!text.contains("different axes"), "{text}");
+}
+
 fn h4_stops(range: &str, stops: &str) -> Outcome {
     h4_run(
         &[

@@ -352,10 +352,37 @@ fn spring_without_max_shear_keeps_todays_verdict() {
     let dir = scratch("spring-unchanged");
     let (code, text) = run_strength(
         &dir,
-        r#"{"name":"sp","type":"spring","wire_d_mm":1,"mean_d_mm":8,"active_coils":8,"total_coils":10,"G_mpa":79300,"free_length_mm":40,"installed_length_mm":30,"working_length_mm":10.5}"#,
+        r#"{"name":"sp","type":"spring","ends":"ground","wire_d_mm":1,"mean_d_mm":8,"active_coils":8,"total_coils":10,"G_mpa":79300,"free_length_mm":40,"installed_length_mm":30,"working_length_mm":10.5}"#,
     );
     assert_eq!(code, Some(0), "{text}");
     let _ = fs::remove_dir_all(dir);
+}
+
+fn spring_with_ends(label: &str, ends: &str) -> (Option<i32>, String) {
+    let dir = scratch(label);
+    let result = run_strength(
+        &dir,
+        &format!(
+            r#"{{"name":"sp","type":"spring"{ends},"wire_d_mm":1,"mean_d_mm":8,"active_coils":8,"total_coils":10,"G_mpa":79300,"free_length_mm":40,"installed_length_mm":30,"working_length_mm":10.5,"max_shear_mpa":5000}}"#
+        ),
+    );
+    let _ = fs::remove_dir_all(dir);
+    result
+}
+
+/// Working length 10.5 mm lies between ground-end solid (10 x 1 = 10 mm) and plain/closed (11 mm).
+/// 2.x passed it with no field; now the longer value binds (exit 3) unless the spring is declared ground.
+#[test]
+fn spring_ends_decide_coil_bind_exit_codes() {
+    let (code, text) = spring_with_ends("ends-none", "");
+    assert_eq!(code, Some(3), "{text}");
+    assert!(text.contains("ends not declared"), "{text}");
+    let (code, text) = spring_with_ends("ends-plain", r#","ends":"plain""#);
+    assert_eq!(code, Some(3), "{text}");
+    let (code, text) = spring_with_ends("ends-ground", r#","ends":"ground""#);
+    assert_eq!(code, Some(0), "{text}");
+    let (code, text) = spring_with_ends("ends-bad", r#","ends":"squared""#);
+    assert_eq!(code, Some(4), "{text}");
 }
 
 /// The repro snap without `max_strain` (strain 1.5 x 2 x 2 / 10^2 = 0.06, not judged) keeps today's exit 0.
@@ -367,6 +394,29 @@ fn snap_without_max_strain_keeps_todays_verdict() {
         r#"{"name":"sn","type":"snap","length_mm":10,"thickness_mm":2,"width_mm":5,"deflection_mm":2,"E_mpa":2000}"#,
     );
     assert_eq!(code, Some(0), "{text}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+// ---------------------------------------------------------------- F-09 item 2: bending judged at the support
+
+/// Stub 10 x 10 x 2 mm, `shear_mpa` 100, PETG X-Y allow 43 / 2 = 21.5 MPa. Root bending = 6 F L / (b h^2)
+/// = 6 x F x 2 / 1000 = 0.012 F. F 1850 N: 22.2 MPa at the support (FAIL, exit 3); the old first station
+/// 0.1 mm in gave 0.0114 F = 21.09 MPa (exit 0). Control F 1700 N: 20.4 MPa at the root, still exit 0.
+#[test]
+fn bending_is_judged_at_the_support_not_a_station_in_from_it() {
+    let dir = stub_project("beam-root");
+    let (code, text) = run_strength(
+        &dir,
+        r#"{"name":"stub","part":"stub","support":[0,0,0],"at":[2,0,0],"force_N":[0,0,-1850],"shear_mpa":100}"#,
+    );
+    assert_eq!(code, Some(3), "{text}");
+    assert!(text.contains("stress 22.2 MPa at the support"), "{text}");
+    let (code, text) = run_strength(
+        &dir,
+        r#"{"name":"stub","part":"stub","support":[0,0,0],"at":[2,0,0],"force_N":[0,0,-1700],"shear_mpa":100}"#,
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("OK   load stub on stub: 20.4 MPa"), "{text}");
     let _ = fs::remove_dir_all(dir);
 }
 

@@ -231,7 +231,22 @@ pub(super) fn spring(entry: &Value) -> Result<CaseReport, String> {
         return Err("need G_mpa > 0, wire_d > 0, mean_d > wire_d, total_coils >= active_coils > 0 and free >= installed >= working length > 0".into());
     }
     let stiffness = modulus * wire.powi(4) / (8.0 * mean.powi(3) * active);
-    let solid = total * wire;
+    // Solid length: ground ends N_t d; plain or closed (squared, not ground) ends (N_t + 1) d.
+    let (solid, ends_note) = match entry.get("ends") {
+        None => (
+            (total + 1.0) * wire,
+            ", ends not declared: the longer (N_t + 1) d is used -- add \"ends\": \"ground\" | \"plain\" | \"closed\"",
+        ),
+        Some(value) => match value.as_str() {
+            Some("ground") => (total * wire, ", ground ends"),
+            Some("plain" | "closed") => ((total + 1.0) * wire, ", plain/closed ends"),
+            _ => {
+                return Err(format!(
+                    "spring 'ends' must be \"ground\", \"plain\" or \"closed\", got {value}"
+                ));
+            }
+        },
+    };
     let installed_force = stiffness * (free - installed);
     let working_force = stiffness * (free - working);
     let ratio = mean / wire;
@@ -245,13 +260,13 @@ pub(super) fn spring(entry: &Value) -> Result<CaseReport, String> {
     let limit = real(entry, "max_shear_mpa");
     let limit_text = limit.map_or_else(String::new, |limit| format!(", allow {limit}"));
     let mut report = CaseReport::new(format!(
-        "k {stiffness:.3} N/mm, F {installed_force:.2} N at {installed}, {working_force:.2} N at {working}, solid {solid:.2} mm, tau {tau:.1} MPa (Wahl {wahl:.3}{limit_text})"
+        "k {stiffness:.3} N/mm, F {installed_force:.2} N at {installed}, {working_force:.2} N at {working}, solid {solid:.2} mm{ends_note}, tau {tau:.1} MPa (Wahl {wahl:.3}{limit_text})"
     ));
     if let Some(limit) = limit {
         report.governing = Some((tau, limit, "MPa"));
     }
     if working <= solid {
-        report.add(true, format!("coil bind: working length {working:.2} < solid length {solid:.2} mm ({total} coils x {wire} mm wire) -- Hint: a longer free length, fewer total coils or a thinner wire, or stop the travel earlier"));
+        report.add(true, format!("coil bind: working length {working:.2} < solid length {solid:.2} mm ({total} total coils, wire {wire} mm{ends_note}) -- Hint: a longer free length, fewer total coils or a thinner wire, or stop the travel earlier"));
     }
     match limit {
         Some(limit) if tau > limit => report.add(true, format!("tau {tau:.1} MPa > {limit} MPa (datasheet max_shear_mpa) at the working length -- Hint: a larger mean diameter ratio, thicker wire or less travel")),

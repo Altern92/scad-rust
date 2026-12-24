@@ -1237,6 +1237,29 @@ fn periodicity(m: &Value) -> Option<f64> {
         .then_some(first)
 }
 
+/// The period shortcut checks each driver's symmetry on its own, which only proves
+/// pose(t + period) = pose(t) when the rotations of one part commute: same axis line.
+fn revolute_drivers_share_one_axis_per_part(resolved: &[(Value, usize)]) -> bool {
+    let line = |d: &Value| {
+        unit(vec3(d.get("axis"), [0.0, 0.0, 1.0]))
+            .map(|axis| (axis, motion_origin(d.get("origin"))))
+    };
+    resolved.iter().enumerate().all(|(i, (first, part))| {
+        let Some((axis, origin)) = line(first) else {
+            return false;
+        };
+        resolved[i + 1..]
+            .iter()
+            .filter(|(_, other)| other == part)
+            .all(|(second, _)| {
+                line(second).is_some_and(|(axis2, origin2)| {
+                    norm(cross(axis, axis2)) < 1e-9
+                        && norm(cross(axis, sub(origin2, origin))) < 1e-6
+                })
+            })
+    })
+}
+
 fn clearance_requires_full_range(m: &Value, pairs: &[Pair]) -> bool {
     motion_length(m.get("min_clearance_mm"), 0.0) > 0.0
         || pairs.iter().any(|pair| pair.required > 0.0)
@@ -2212,9 +2235,13 @@ fn run_one(
         })
     });
     let mut results = None;
-    if let Some(period) =
-        periodicity(m).filter(|p| *p < hi - lo && !clearance_requires_full_range(m, &pairs))
-    {
+    let mut period =
+        periodicity(m).filter(|p| *p < hi - lo && !clearance_requires_full_range(m, &pairs));
+    if period.is_some() && !revolute_drivers_share_one_axis_per_part(&resolved) {
+        lines.push("  gear periodicity refused: a part has two revolute drivers about different axes, whose rotations do not commute -- full range swept".into());
+        period = None;
+    }
+    if let Some(period) = period {
         let deviation: Option<f64> = resolved
             .iter()
             .map(|(d, i)| {

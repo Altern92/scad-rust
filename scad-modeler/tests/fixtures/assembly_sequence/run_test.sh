@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # P35 (wave 1): check-assembly-sequence -- greedy straight-line disassembly of positioned meshes.
-# (a) open box+block+lid PASS  (b) sealed pin FAIL "trapped" exit 3  (c) same, pin in inserted_before PASS+named
+# (a) open box+block+lid PASS  (b) sealed pin FAIL "trapped" exit 3  (c) same, pin in inserted_before: FAIL exit 3 naming
+# the pin as the part that blocks the housing (3.0: an excused part is excused only from its own removal)
 # (d) no build/positioned SKIP  (e) two plates sharing a face slide apart PASS (contact is not collision)
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,7 +15,7 @@ out=$("$C" check-assembly-sequence --project-dir "$t/closed" 2>&1); rc=$?
 [ $rc -eq 3 ] && grep -q "part pin is trapped: no straight removal direction" <<< "$out" || die "(b) sealed pin: expected exit 3 'pin is trapped', rc=$rc"
 echo '{"inserted_before": [{"part": "pin", "reason": "moulded in before the cap is welded"}]}' > "$t/closed/assembly.json"
 out=$("$C" check-assembly-sequence --project-dir "$t/closed" 2>&1); rc=$?
-[ $rc -eq 0 ] && grep -q "^PASS" <<< "$out" && grep -q "pin skipped (inserted_before): moulded" <<< "$out" || die "(c) exception: expected PASS naming pin, rc=$rc"
+[ $rc -eq 3 ] && ! grep -q "^PASS" <<< "$out" && grep -q "pin excused from its own removal (inserted_before): moulded" <<< "$out" && grep -q "part pin (inserted_before) is excused from its own removal, but it can never be removed and it blocks housing" <<< "$out" || die "(c) exception: expected exit 3 naming pin as the blocker (3.0; 2.x exited 0), rc=$rc"
 mkdir "$t/none"
 out=$("$C" check-assembly-sequence --project-dir "$t/none" 2>&1); rc=$?
 [ $rc -eq 2 ] && grep -q "^SKIP" <<< "$out" && ! grep -q "^PASS" <<< "$out" || die "(d) no positioned STLs: expected SKIP, rc=$rc"
