@@ -8,16 +8,21 @@ jobs:
   occt:
     name: ${{ matrix.code }} ${{ matrix.n }}
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
+          - { code: fixed, n: 1, ref: "960992d70cf3a5b16e91c2ee01ead96fbdb14582" }
           - { code: old, n: 1, ref: "5f003c97ede9906c751d7b3cb56523e3b9674488" }
-          - { code: fixed, n: 1, ref: "${{ github.sha }}" }
-          - { code: fixed, n: 2, ref: "${{ github.sha }}" }
-          - { code: fixed, n: 3, ref: "${{ github.sha }}" }
-          - { code: fixed, n: 4, ref: "${{ github.sha }}" }
+          - { code: fixed, n: 2, ref: "960992d70cf3a5b16e91c2ee01ead96fbdb14582" }
+          - { code: old, n: 2, ref: "5f003c97ede9906c751d7b3cb56523e3b9674488" }
+          - { code: fixed, n: 3, ref: "960992d70cf3a5b16e91c2ee01ead96fbdb14582" }
+          - { code: old, n: 3, ref: "5f003c97ede9906c751d7b3cb56523e3b9674488" }
+          - { code: fixed, n: 4, ref: "960992d70cf3a5b16e91c2ee01ead96fbdb14582" }
+          - { code: old, n: 4, ref: "5f003c97ede9906c751d7b3cb56523e3b9674488" }
+          - { code: fixed, n: 5, ref: "960992d70cf3a5b16e91c2ee01ead96fbdb14582" }
+          - { code: fixed, n: 6, ref: "960992d70cf3a5b16e91c2ee01ead96fbdb14582" }
     env:
       CMAKE_POLICY_VERSION_MINIMUM: "3.5"
       F: --release --locked --no-fail-fast --features occt --manifest-path scad-modeler/rust/Cargo.toml
@@ -40,6 +45,3 @@ jobs:
       - name: Tree tests cold
         timeout-minutes: 5
         run: for i in $(seq 12); do cargo test $F -p scad-check --test render_timeout_tree_cli || exit 1; done
-      - name: CLI tests
-        timeout-minutes: 12
-        run: cargo test $F -p scad-check
