@@ -833,6 +833,12 @@ fn missing_drive_is_not_checked_but_explicit_unknown_drive_is_inconclusive() {
         text.contains("NOT CHECKED tool access s1: no drive_type"),
         "{text}"
     );
+    // The test geometry already fails its shank clearance; a missing drive type must not hide that FAIL.
+    assert!(matches!(unchecked.verdict, Verdict::Fail), "{unchecked:?}");
+    assert!(
+        text.contains("drive_type to hex_key, screwdriver, or wrench"),
+        "{text}"
+    );
     let _ = fs::remove_dir_all(dir);
 
     let mut screw = json!({"name": "s1", "start": [20, 20, 13], "axis": [0, 0, -1], "d": 3, "length": 8, "thread_from": 8, "head_d": 8, "head_h": 2});
@@ -876,6 +882,17 @@ fn untraceable_fastener_pass_is_inconclusive_and_fail_stays_fail() {
     assert!(records.is_empty());
     let fail = sampled_record("fasteners s1".into(), false, &[missing], spec);
     assert_eq!(scad_core::record::push(&fail, &mut records), Ok(()));
+}
+
+#[test]
+fn untraceable_fastener_wins_over_another_missing_drive_type() {
+    let mut untraceable = vec!["INCONCLUSIVE: fasteners: missing hash".to_owned()];
+    let mut lines = Vec::new();
+    let verdict = super::finish_verdict(false, false, true, &mut untraceable, &mut lines);
+    assert!(
+        matches!(verdict, Verdict::Inconclusive(ref reason) if reason == "fasteners-untraceable")
+    );
+    assert!(lines.iter().any(|line| line.contains("missing hash")));
 }
 
 #[test]

@@ -34,7 +34,7 @@ include <dims.scad>
 if (PART == "plate") translate([-20, -20, Z]) difference() { cube([40, 40, 5]); translate([20, 20, -1]) cylinder(d=4.4, h=10, $fn=32); }
 if (PART == "base") difference() { translate([-20, -20, -20]) cube([40, 40, 20]); translate([0, 0, -30]) cylinder(d=3.3, h=40, $fn=32); }
 S
-echo '{"instances":["plate","base"],"fasteners":[{"name":"s0","start":[0,0,5],"axis":[0,0,-1],"d":4,"length":16,"head_d":7,"head_h":3,"into":"base","thread_from":5}]}' > "$A/f.json"
+echo '{"instances":["plate","base"],"fasteners":[{"name":"s0","start":[0,0,5],"axis":[0,0,-1],"d":4,"length":16,"head_d":7,"head_h":3,"into":"base","thread_from":5,"drive_type":"hex_key"}]}' > "$A/f.json"
 fasten() { out=$(cd "$A" && "$SCAD_CHECK_BIN" check-fasteners --fasteners f.json 2>&1); r=$?; }
 for skew in past future; do
     rm -rf "$A/build"

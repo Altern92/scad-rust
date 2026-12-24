@@ -1168,7 +1168,7 @@ fn measure(
                 format!("case {name}: {error}")
             })
         };
-        let (label, report) = match kind {
+        let (label, mut report) = match kind {
             Some("screw_pullout") => (
                 format!("screw_pullout {name}"),
                 analytic(analytic::pullout(entry, spec()?))?,
@@ -1244,6 +1244,11 @@ fn measure(
             }
         };
         if kind != Some("column") {
+            if (kind == Some("spring") && analytic::real(entry, "max_shear_mpa").is_none())
+                || (kind == Some("snap") && analytic::real(entry, "max_strain").is_none())
+            {
+                report.unjudged = true;
+            }
             records.push(case_record(
                 kind.unwrap_or("beam"),
                 entry,

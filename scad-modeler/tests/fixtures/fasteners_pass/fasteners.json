@@ -14,7 +14,7 @@
   "d": 4,
   "length": 24,
   "head_d": 8,
-  "head_h": 3.1,
+  "head_h": 3.1, "drive_type": "hex_key",
   "into": "block",
   "thread_from": 0
  },
@@ -33,7 +33,7 @@
   "d": 4,
   "length": 24,
   "head_d": 8,
-  "head_h": 3.1,
+  "head_h": 3.1, "drive_type": "hex_key",
   "into": "block",
   "thread_from": 0
  }

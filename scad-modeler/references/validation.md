@@ -771,6 +771,9 @@ insert's top face. Measured on `build/positioned`: hole Ø within [D3 − 0.05, 
 TDS), Z strength when the stress runs within 30° of `print_up`; safety default 2. A station with
 no section = load path broken. Exit 0 / 2 (nothing declared: SKIP) / 3 / 4. `validate_scad.sh`
 turns exit 2 into FAIL when a part mentions inserts and `fasteners.json` declares none (R-25).
+Spring cases need `max_shear_mpa` and snap cases need `max_strain` to judge their computed stress or strain.
+Without that limit, the case is NOT CHECKED (exit 2), even if another declared limit in that case holds.
+Any failed limit in this or another case still returns FAIL (exit 3).
 
 ---
 
@@ -782,7 +785,10 @@ set `min_gap_mm` (default 0), `max_gap_mm`, and `method` (`worst`, the default, 
 signed link midpoints. Worst-case bands sum; RSS combines their squares. `worst` fails if any possible gap leaves the
 allowed interval. `rss` fails when the statistical interval leaves it and warns when only the worst-case interval does.
 Monte Carlo requires a reproducible integer `seed`, optional `samples` (100000 by default; 1000..10000000), and
-`max_scrap_rate` in (0,1). Each link must declare `dist`: normal with `mean_offset_mm`, positive `sd_mm`, and
+`max_scrap_rate` in (0,1). Monte Carlo can PASS only when its worst-case interval also fits; if its sampled
+scrap result passes but the worst-case interval leaves the limits, it is INCONCLUSIVE with the same warning as RSS.
+An empirical chain whose links all read hashed `samples_file` data treats those samples as measured input and keeps
+the sampled result. Each link must declare `dist`: normal with `mean_offset_mm`, positive `sd_mm`, and
 `source`; uniform over its own tolerance band; or empirical with a project-relative `samples_file`, at least 30
 deviations in mm, and `source`. An optional chain `correlated` list pairs two normal link names and a `rho` in (-1,1).
 The checker reports the scrap fraction with a 95% Wilson interval, gap percentiles, and three largest squared
@@ -909,6 +915,8 @@ no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, 
   requirement source = `fasteners.json` (sha256). No scalar or interval is claimed: the rules test
   12-point rings every 0.5 mm along each axis. A PASS whose inputs cannot be hashed is INCONCLUSIVE
   (exit 5); a FAIL stays FAIL.
+  Tool access needs an explicit or inferred `drive_type`; if none is available, the overall check is NOT CHECKED
+  (exit 2) unless another fastener, mount or crossing fails. Supported values are `hex_key`, `screwdriver` and `wrench`.
 
 **Two gates, opposite failure modes.** The stop hook (`hook stop-gate`) is **fail-open**: it is a
 reminder for the agent, exits 0 on its own errors and can be disabled (`SCAD_STOP_GATE=0`). The release

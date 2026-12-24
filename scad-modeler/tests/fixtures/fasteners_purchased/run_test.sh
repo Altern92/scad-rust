@@ -14,7 +14,7 @@ module tab() translate([0, 0, 20]) difference() { cube([20, 20, 3]); translate([
 if (MODE == "vit") { if (VIT == "tab") tab(); else assert(false, str("Unknown vitamin: ", VIT)); }
 S
 fail=0
-scr='"fasteners":[{"name":"tab M3","start":[10,10,23],"axis":[0,0,-1],"d":3,"length":12,"thread_from":3,"into":"block"}]'
+scr='"fasteners":[{"name":"tab M3","start":[10,10,23],"axis":[0,0,-1],"d":3,"length":12,"head_d":5.5,"head_h":2,"thread_from":3,"into":"block","drive_type":"hex_key"}]'
 run() { echo "$1" > fasteners.json; o=$("$SCAD_CHECK_BIN" check-fasteners --fasteners fasteners.json 2>&1); r=$?; }
 run '{"purchased":{"tab":{"MODE":"vit","VIT":"tab"}},'"$scr"'}'
 { [ $r -eq 0 ] && [ -s build/purchased/tab.stl ] && [ ! -e build/positioned/tab.stl ]; } \
