@@ -255,6 +255,11 @@ impl Exceptions {
         Ok(result)
     }
 
+    /// `(kind, reason)` when `part` is listed under `inserted_before` or `flex`.
+    fn excused(&self, part: &str) -> Option<&(&'static str, String)> {
+        self.skipped.get(&part.to_lowercase())
+    }
+
     fn declared(&self, part: &str, direction: Point) -> BTreeSet<&str> {
         self.press_fit
             .get(&part.to_lowercase())
@@ -498,6 +503,28 @@ impl Search<'_> {
             ));
         }
         if let Some(declared_order) = self.exceptions.order.as_deref() {
+            // An excused part the order leaves out goes in first: it is in place while the rest is inserted.
+            let mut full: Vec<String> = self
+                .parts
+                .keys()
+                .filter(|name| {
+                    self.exceptions.excused(name).is_some()
+                        && !declared_order
+                            .iter()
+                            .any(|listed| listed.eq_ignore_ascii_case(name))
+                })
+                .cloned()
+                .collect();
+            // A part held inside another one is no longer in `parts`: it moves with its holder.
+            full.extend(
+                declared_order
+                    .iter()
+                    .filter(|name| {
+                        self.parts.contains_key(*name) || self.exceptions.excused(name).is_none()
+                    })
+                    .cloned(),
+            );
+            let declared_order = full.as_slice();
             let unique: BTreeSet<_> = declared_order.iter().collect();
             if unique.len() != self.parts.len()
                 || declared_order.len() != self.parts.len()
@@ -542,7 +569,9 @@ impl Search<'_> {
         let mut order = Vec::new();
         let mut verified = Vec::new();
         let mut unverified = Vec::new();
-        while !remaining.is_empty() {
+        // Excused parts need not be removable, but they stay in `remaining` as obstacles until they leave.
+        let excused = |name: &str| self.exceptions.excused(name).is_some();
+        while remaining.iter().any(|name| !excused(name)) {
             let mut found = None;
             let outcome = |error| match error {
                 SearchError::Time => degraded(
@@ -595,6 +624,10 @@ impl Search<'_> {
                     Ok(None) => {}
                     Err(error) => return outcome(error),
                 }
+                // An excused part is never removed by pushing through an overlap: it just stays.
+                if excused(name) {
+                    continue;
+                }
                 match self.can_leave(name, &remaining, |_, other| {
                     let press_fit_pair_declared = self
                         .exceptions
@@ -634,12 +667,42 @@ impl Search<'_> {
                     "FAIL: assembly_sequence, trapped: no straight removal direction for {} -- Hint: open a path for the first part to leave (move or split the part that blocks it), or declare it in assembly.json",
                     remaining.iter().copied().collect::<Vec<_>>().join(", ")
                 ));
-                lines.extend(remaining.iter().map(|name| format!("FAIL: part {name} is trapped: no straight removal direction -- Hint: open a path for it, or declare it in assembly.json (\"inserted_before\" / \"flex\" / \"press_fit\") with a reason")));
+                for &name in &remaining {
+                    if let Some((kind, _)) = self.exceptions.excused(name) {
+                        // Which trapped parts would be free without this one?
+                        let without: BTreeSet<&str> = remaining
+                            .iter()
+                            .copied()
+                            .filter(|other| *other != name)
+                            .collect();
+                        let mut blocked = Vec::new();
+                        for &other in without.iter().filter(|other| !excused(other)) {
+                            if matches!(self.can_leave(other, &without, |_, _| false), Ok(Some(_)))
+                            {
+                                blocked.push(other);
+                            }
+                        }
+                        if !blocked.is_empty() {
+                            lines.push(format!("FAIL: part {name} ({kind}) is excused from its own removal, but it can never be removed and it blocks {} -- Hint: open a path for {name}, or for the parts it blocks; the exception does not excuse the parts around it", blocked.join(", ")));
+                        }
+                    } else {
+                        lines.push(format!("FAIL: part {name} is trapped: no straight removal direction -- Hint: open a path for it, or declare it in assembly.json (\"inserted_before\" / \"flex\" / \"press_fit\") with a reason"));
+                    }
+                }
                 lines.push("Fix: open a path, or declare the part in assembly.json (\"inserted_before\" / \"flex\" / \"press_fit\") with a reason.".into());
                 return Outcome::new(Verdict::Fail, lines);
             };
             remaining.remove(name);
             order.push((name, direction));
+        }
+        // What is left is excused and could not leave: it stays, and the others were removed around it.
+        let kept: Vec<&str> = remaining.iter().copied().collect();
+        for &name in &kept {
+            if let Some((kind, reason)) = self.exceptions.excused(name) {
+                verified.push(format!(
+                    "INFO: assembly_sequence, {name} stays in place ({kind}: {reason}); every other part leaves around it"
+                ));
+            }
         }
         lines.extend(verified);
         if !unverified.is_empty() {
@@ -651,10 +714,12 @@ impl Search<'_> {
         } else {
             format!(", {} excepted", self.exceptions.skipped.len())
         };
+        // Parts that stayed are the last "removed", so they come first in the insertion order.
         let insertion_order = self.exceptions.insertion_order(
             &order
                 .iter()
                 .map(|(name, _)| (*name).to_owned())
+                .chain(kept.iter().map(|name| (*name).to_owned()))
                 .collect::<Vec<_>>(),
             &self.parts,
         );
@@ -780,10 +845,8 @@ pub(crate) fn run_with_assets(
         ));
     }
     let mut parts = BTreeMap::new();
+    // An excused part is loaded like any other: it is excused from its own removal and may still block the others.
     for (name, path) in stls {
-        if exceptions.skipped.contains_key(&name.to_lowercase()) {
-            continue;
-        }
         let result = match if let Some(assets) = assets.as_deref_mut() {
             assets.load(&path)
         } else {
@@ -818,7 +881,7 @@ pub(crate) fn run_with_assets(
             }
         }
     }
-    if parts.is_empty() {
+    if parts.keys().all(|name| exceptions.excused(name).is_some()) {
         return Outcome::new(
             Verdict::NotApplicable("none".into()),
             vec![
@@ -827,11 +890,13 @@ pub(crate) fn run_with_assets(
             ],
         );
     }
-    let lines = exceptions
+    let mut lines: Vec<String> = exceptions
         .skipped
         .iter()
         .map(|(name, (kind, reason))| {
-            format!("INFO: assembly_sequence, {name} skipped ({kind}): {reason}")
+            format!(
+                "INFO: assembly_sequence, {name} excused from its own removal ({kind}): {reason}"
+            )
         })
         .collect();
     let mut search_directions = directions();
@@ -974,6 +1039,60 @@ pub(crate) fn run_with_assets(
                 matrix.insert((a.clone(), b.clone(), direction_index), state);
             }
         }
+    }
+    // An excused part that a single other part holds from every side does not trap its holder: an `inserted_before` part
+    // (a printed-in magnet) moves with it and passes its own obstacles on to it, a `flex` part bends out.
+    let held: Vec<(String, String)> = parts
+        .keys()
+        .filter(|name| exceptions.excused(name).is_some())
+        .filter_map(|name| {
+            let holder = parts.keys().find(|other| {
+                exceptions.excused(other).is_none()
+                    && (0..search_directions.len()).all(|direction| {
+                        matrix.get(&(name.clone(), (*other).clone(), direction)) == Some(&"blocked")
+                    })
+            })?;
+            Some((name.clone(), holder.clone()))
+        })
+        .collect();
+    let rank = |state: Option<&&'static str>| match state {
+        Some(&"free") => 0,
+        Some(&PRESSED) => 1,
+        Some(&"blocked") => 3,
+        _ => 2,
+    };
+    for (name, holder) in held {
+        if exceptions
+            .excused(&name)
+            .is_some_and(|(kind, _)| *kind == "flex")
+        {
+            lines.push(format!(
+                "INFO: assembly_sequence, {name} is held inside {holder} on every side and bends out (flex): not an obstacle"
+            ));
+        } else {
+            lines.push(format!(
+                "INFO: assembly_sequence, {name} is held inside {holder} on every side and moves with it: it still blocks the other parts"
+            ));
+            for other in parts
+                .keys()
+                .filter(|other| **other != name && **other != holder)
+            {
+                for direction in 0..search_directions.len() {
+                    for (from, to) in [
+                        ((&name, other), (&holder, other)),
+                        ((other, &name), (other, &holder)),
+                    ] {
+                        let key = |(a, b): (&String, &String)| (a.clone(), b.clone(), direction);
+                        let own = matrix.get(&key(from)).copied();
+                        if rank(own.as_ref()) > rank(matrix.get(&key(to))) {
+                            matrix.insert(key(to), own.unwrap_or("unknown"));
+                        }
+                    }
+                }
+            }
+        }
+        parts.remove(&name);
+        matrix.retain(|(a, b, _), _| *a != name && *b != name);
     }
     let search = Search {
         parts,
@@ -1489,6 +1608,88 @@ mod formula_registry_tests {
                 .any(|line| line.contains("alpha -> beta | +X"))
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Two boxes; `alpha` is excused (`inserted_before`). `alpha_to_beta` / `beta_to_alpha` are the blocking-matrix
+    /// state of that moving part against the other one in every direction.
+    fn excused_alpha(
+        alpha_to_beta: &'static str,
+        beta_to_alpha: &'static str,
+    ) -> scad_core::Outcome {
+        let (root, positioned) = temp_project();
+        write_box_stl(&positioned.join("alpha.stl"), [0., 0., 0.], [1., 1., 1.]);
+        write_box_stl(&positioned.join("beta.stl"), [3., 0., 0.], [4., 1., 1.]);
+        let mut parts = std::collections::BTreeMap::new();
+        for name in ["alpha", "beta"] {
+            let mesh = scad_mesh::load(positioned.join(format!("{name}.stl"))).unwrap();
+            let query = std::rc::Rc::new(QueryMesh::new(&mesh).unwrap());
+            parts.insert(name.to_owned(), Part::build(&mesh, 0.0, query).unwrap());
+        }
+        let dirs = directions();
+        let matrix = [
+            ("alpha", "beta", alpha_to_beta),
+            ("beta", "alpha", beta_to_alpha),
+        ]
+        .into_iter()
+        .flat_map(|(a, b, state)| {
+            (0..dirs.len()).map(move |d| ((a.to_owned(), b.to_owned(), d), state))
+        })
+        .collect();
+        let mut exceptions = Exceptions::default();
+        exceptions.skipped.insert(
+            "alpha".into(),
+            ("inserted_before", "moulded in first".into()),
+        );
+        let search = Search {
+            parts,
+            directions: dirs,
+            exceptions: &exceptions,
+            time_budget: 30.0,
+            started: std::time::Instant::now(),
+            matrix,
+        };
+        let outcome = search.find_order(Vec::new());
+        fs::remove_dir_all(root).unwrap();
+        outcome
+    }
+
+    #[test]
+    fn an_excused_part_that_can_never_leave_and_blocks_another_fails_and_is_named() {
+        let outcome = excused_alpha("blocked", "blocked");
+        assert_eq!(
+            outcome.verdict,
+            scad_core::Verdict::Fail,
+            "{:?}",
+            outcome.lines
+        );
+        assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 3);
+        let text = outcome.lines.join("\n");
+        assert!(
+            text.contains("FAIL: part alpha (inserted_before) is excused from its own removal")
+                && text.contains("blocks beta"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_excused_part_that_blocks_nobody_stays_pass_and_is_inserted_first() {
+        // beta leaves freely past alpha; alpha itself could not leave (blocked by beta) and is excused.
+        let outcome = excused_alpha("blocked", "free");
+        assert_eq!(
+            outcome.verdict,
+            scad_core::Verdict::Pass,
+            "{:?}",
+            outcome.lines
+        );
+        let text = outcome.lines.join("\n");
+        assert!(text.contains("alpha stays in place"), "{text}");
+        assert!(
+            text.contains("PASS: insertion, beta can be inserted"),
+            "{text}"
+        );
+        // Control: if alpha can also leave, it is simply removed in order.
+        let free = excused_alpha("free", "free");
+        assert_eq!(free.verdict, scad_core::Verdict::Pass, "{:?}", free.lines);
     }
 
     #[test]

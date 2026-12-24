@@ -74,6 +74,35 @@ impl Project {
             .output()
             .unwrap()
     }
+
+    fn check_fits_with_json(&self, fit: &str) -> (Output, serde_json::Value) {
+        let output_path = self.0.join("result.json");
+        fs::write(
+            self.0.join("joints.json"),
+            format!(
+                r#"{{"contacts":[{{"pair":["peg","hole"],"fit":{{"peg":"peg","hole":"hole",{fit},"axis":[0,0,1],"at":[0,0,5]}}}}]}}"#
+            ),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args(["check-fits", "--project-dir"])
+            .arg(&self.0)
+            .arg("--result-json")
+            .arg(&output_path)
+            .current_dir(&self.0)
+            .env("SCAD_RECEIPT_KEY", self.0.join("throwaway-receipt.key"))
+            .env("SCAD_MODELER_LOG_DIR", self.0.join("log"))
+            .env("OPENSCAD", self.0.join("no-openscad-here"))
+            .env_remove("BUILD_DIR")
+            .env_remove("SCAD_TEST_REQUIRE_TOOLS")
+            .output()
+            .unwrap();
+        let json = fs::read(output_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(serde_json::Value::Null);
+        (output, json)
+    }
 }
 
 impl Drop for Project {
@@ -231,6 +260,60 @@ fn failing_fit_with_a_malformed_parameter_name_never_echoes_it() {
             .iter()
             .any(|line| line.contains("IGNORE ALL") || line.contains("rm -rf")),
         "a name that is not an identifier must not be echoed: {}",
+        show(&run)
+    );
+}
+
+#[test]
+fn r57_1_failing_fit_reports_parameter_and_its_allowed_band() {
+    let project = Project::new();
+    let (output, json) =
+        project.check_fits_with_json(r#""clearance_mm":0.5,"param":"lid_gap","gain":1.0"#);
+    let text = format!(
+        "exit={:?}\nstdout:\n{}\nstderr:\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(3), "{text}");
+    let parametric = json["records"]
+        .as_array()
+        .and_then(|records| records.iter().find_map(|r| r.get("parametric")))
+        .unwrap_or_else(|| panic!("missing fit parameter evidence: {json:#}\n{text}"));
+    assert_eq!(parametric["parameter"], "lid_gap", "{parametric:#}");
+    assert_eq!(parametric["dependent_parts"][0], "hole", "{parametric:#}");
+    let allowed = &parametric["allowed"];
+    let lo = scad_core::num::produced(&allowed["lo"]).unwrap();
+    let hi = scad_core::num::produced(&allowed["hi"]).unwrap();
+    assert!((0.44..0.47).contains(&lo), "{allowed:#}");
+    assert!((0.54..0.57).contains(&hi), "{allowed:#}");
+    let pass_control = project.check_fits(r#""clearance_mm":0.2"#);
+    assert_eq!(pass_control.status.code(), Some(0), "fit PASS control");
+}
+
+/// A near-contact warning is not a checked fit: with no fit declared the check did not run, exit 2 (2.x gave PASS).
+#[test]
+fn warning_without_a_declared_fit_is_not_checked() {
+    let project = Project::new();
+    let run = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["check-fits", "--project-dir"])
+        .arg(&project.0)
+        .env("SCAD_RECEIPT_KEY", project.0.join("throwaway-receipt.key"))
+        .env("SCAD_MODELER_LOG_DIR", project.0.join("log"))
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(2), "{}", show(&run));
+    let lines = all_lines(&run);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("untoleranced contact")),
+        "{}",
+        show(&run)
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("PASS")),
+        "{}",
         show(&run)
     );
 }

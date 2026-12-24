@@ -130,3 +130,48 @@ fn declared_six_point_one_mm_pin_keeps_a_free_press_fit_path() {
         String::from_utf8_lossy(&output.stdout)
     );
 }
+
+#[test]
+fn r68_1_two_headed_press_fit_rivet_fails_insertion() {
+    let root = std::env::temp_dir().join(format!("ac-r68-1-{}", scad_core::unique_suffix()));
+    let positioned = root.join("build/positioned");
+    std::fs::create_dir_all(&positioned).unwrap();
+    let plate = scad_mesh::boolean::difference(
+        &box_mesh([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]),
+        &cylinder(2.0, -1.0, 11.0),
+    )
+    .unwrap();
+    let shaft = cylinder(1.5, 0.0, 10.0);
+    let lower_head = cylinder(4.0, 0.0, 1.0);
+    let upper_head = cylinder(4.0, 9.0, 10.0);
+    let rivet = scad_mesh::boolean::union(&shaft, &lower_head)
+        .and_then(|mesh| scad_mesh::boolean::union(&mesh, &upper_head))
+        .unwrap();
+    for (name, mesh) in [("plate", plate), ("rivet", rivet)] {
+        scad_mesh::write_stl(
+            &mut std::fs::File::create(positioned.join(format!("{name}.stl"))).unwrap(),
+            &mesh,
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        root.join("assembly.json"),
+        r#"{"press_fit":[{"pair":["rivet","plate"],"direction":[0,0,1]}]}"#,
+    )
+    .unwrap();
+    let blocked = std::process::Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["check-assembly-sequence", "--project-dir"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    let text = format!(
+        "exit={:?}\nstdout:\n{}\nstderr:\n{}",
+        blocked.status.code(),
+        String::from_utf8_lossy(&blocked.stdout),
+        String::from_utf8_lossy(&blocked.stderr)
+    );
+    assert_eq!(blocked.status.code(), Some(3), "{text}");
+    assert!(text.contains("rivet"), "{text}");
+
+    let _ = std::fs::remove_dir_all(root);
+}

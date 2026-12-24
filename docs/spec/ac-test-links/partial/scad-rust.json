@@ -12,7 +12,12 @@
  "AC-R35.1": [
   "scad-modeler/rust/crates/scad-core/src/num.rs::finite_accepts_only_finite_json_numbers",
   "scad-modeler/rust/crates/scad-core/src/num.rs::parse_finite_rejects_nan_inf_and_garbage",
-  "scad-modeler/rust/crates/scad-checks/src/wear.rs::record_schema_valid_and_invalid_numbers_are_usage_errors"
+  "scad-modeler/rust/crates/scad-checks/src/wear.rs::record_schema_valid_and_invalid_numbers_are_usage_errors",
+  "scad-modeler/rust/crates/scad-check/tests/ac_partial_v3_cli.rs::bores_reader_rejects_nan_inf_wrong_types_and_out_of_range_with_exit_4",
+  "scad-modeler/rust/crates/scad-check/tests/ac_partial_v3_cli.rs::emit_part_reader_rejects_nan_inf_and_wrong_types_with_exit_4",
+  "scad-modeler/rust/crates/scad-check/tests/ac_partial_v3_cli.rs::wear_record_reader_rejects_nan_inf_and_wrong_types_with_exit_4",
+  "scad-modeler/rust/crates/scad-check/tests/ac_partial_v3_cli.rs::cli_numeric_flags_reject_nan_inf_and_garbage_with_exit_4",
+  "scad-modeler/rust/crates/scad-check/tests/ac_partial_v3_cli.rs::joints_reader_rejects_nonfinite_and_wrong_typed_numbers_with_exit_4"
  ],
  "AC-R46.1": [
   "scad-modeler/rust/crates/scad-core/src/units.rs::same_type_arithmetic_and_radians"
@@ -24,17 +29,22 @@
  "AC-R50.1": [
   "scad-modeler/rust/crates/scad-checks/src/behavior.rs::behavior_sample_pass_record_contains_measurement_limit_source_and_hash",
   "scad-modeler/rust/crates/scad-checks/tests/result_schema.rs::a_built_record_validates_against_the_schema",
-  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::validate_result_json_has_one_record_per_check_result_line_and_same_stdout"
+  "scad-modeler/rust/crates/scad-check/tests/validate_cli.rs::validate_result_json_has_one_record_per_check_result_line_and_same_stdout",
+  "scad-modeler/rust/crates/scad-check/tests/ac_partial_v3_cli.rs::real_failing_runs_write_schema_valid_envelopes_with_the_p66_record_fields",
+  "scad-modeler/rust/crates/scad-check/tests/ac_partial_v3_cli.rs::record_rule_rejects_records_missing_a_p66_field"
  ],
  "AC-R50.3": [
   "scad-modeler/rust/crates/scad-core/src/record.rs::repaired_geometry_turns_pass_into_inconclusive_only"
  ],
  "AC-R54.3": [
   "scad-modeler/rust/crates/scad-check/tests/fail_hint_wording_cli.rs::representative_fail_lines_name_part_measured_required_and_fix",
-  "scad-modeler/rust/crates/scad-check/tests/fail_hint_wording_cli.rs::rule_rejects_lines_without_part_measurement_requirement_or_hint"
+  "scad-modeler/rust/crates/scad-check/tests/fail_hint_wording_cli.rs::rule_rejects_lines_without_part_measurement_requirement_or_hint",
+  "scad-modeler/rust/crates/scad-check/tests/ac_partial_v3_cli.rs::more_fail_kinds_name_part_measured_required_and_fix",
+  "scad-modeler/rust/crates/scad-check/tests/ac_partial_v3_cli.rs::fail_block_rule_rejects_a_fail_without_its_own_hint_or_measurement"
  ],
  "AC-R55.1": [
-  "scad-modeler/rust/crates/scad-check/tests/all_subcommands_result_schema.rs::every_subcommand_in_help_writes_a_schema_valid_envelope"
+  "scad-modeler/rust/crates/scad-check/tests/all_subcommands_result_schema.rs::every_subcommand_in_help_writes_a_schema_valid_envelope",
+  "scad-modeler/rust/crates/scad-check/tests/ac_partial_v3_cli.rs::other_commands_write_schema_valid_envelopes_on_their_real_paths"
  ],
  "AC-R61.2": [
   "scad-modeler/rust/crates/scad-checks/src/printability/tests.rs::inconsistent_winding_is_degraded_not_pass"
@@ -58,18 +68,6 @@
   "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::fix_without_a_new_test_is_rejected_and_pr_template_asks_for_failing_test_and_negative_case",
   "scad-modeler/rust/crates/scad-checks/tests/ac_ci_contracts.rs::no_gpu_code_path_exists_so_no_work_is_skipped_on_a_gpu"
  ],
- "AC-R53.1": [
-  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes"
- ],
- "AC-R26.1": [
-  "scad-modeler/rust/crates/scad-checks/src/requirements.rs::matrix_ranks_fail_over_inconclusive_over_unverified_and_passes_only_with_a_pass_record",
-  "scad-modeler/rust/crates/scad-check/tests/requirements_cli.rs::release_gate_completes_only_when_every_step_passes",
-  "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::skipped_expensive_check_makes_its_requirement_unverified_never_pass"
- ],
- "AC-R68.2": [
-  "scad-modeler/rust/crates/scad-checks/src/fasteners/tests.rs::hex_key_envelope_follows_the_iso_4762_key_size",
-  "scad-modeler/rust/crates/scad-checks/src/fasteners/tests.rs::tool_access_passes_open_plate_and_names_lid_ten_mm_above_head"
- ],
  "AC-R6.1": [
   "scad-modeler/rust/crates/scad-checks/tests/ac_source_contracts.rs::mutant_ledger_has_no_open_false_pass_mutants_in_required_checkers"
  ],
@@ -83,23 +81,10 @@
  "AC-R57.2": [
   "scad-modeler/rust/crates/scad-checks/src/check_fits.rs::failing_fit_measures_gain_from_a_positioned_rerender_when_openscad_is_available"
  ],
- "AC-R57.1": [
-  "scad-modeler/rust/crates/scad-checks/src/check_fits.rs::fit_fail_names_parameter_parts_and_gain_range_without_changing_the_verdict"
- ],
- "AC-R69.1": [
-  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::declared_press_fit_fails_when_rotating_pin_is_swallowed_at_a_sample"
- ],
  "AC-R100.1": [
   "scad-modeler/rust/crates/scad-check/tests/variant_cascade_cli.rs::variant_approval_round_trip_waivers_tamper_and_refusals",
   "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::freshness_manifest_collects_material_files_from_run_records_and_requirements",
   "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::freshness_tracks_nested_external_openscad_libraries",
   "scad-modeler/rust/crates/scad-check/src/cmd/variants.rs::freshness_manifest_detects_changed_external_input_and_names_dependents"
- ],
- "AC-R66.1": [
-  "scad-modeler/rust/crates/scad-checks/src/motion_sweep/tests.rs::ccd_miss_table_matches_current_motion_sweep"
- ],
- "AC-R68.1": [
-  "scad-modeler/rust/crates/scad-checks/src/assembly_sequence.rs::insertion_reports_free_negative_z_for_lid_order",
-  "scad-modeler/rust/crates/scad-checks/src/assembly_sequence.rs::insertion_fail_names_cage_as_blocker_in_each_direction"
  ]
 }

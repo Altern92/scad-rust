@@ -741,11 +741,13 @@ fn fasteners_nut_protrusion_diagnostic_is_tied_to_subject_measurements_and_hint(
     let spec_path = scratch.0.join("fasteners.json");
     let bolt = |length: u32, name: &str| {
         format!(
-            r#"[{{"name":"{name}","start":[0,0,10],"axis":[0,0,-1],"d":10,"pitch":1.5,"length":{length},"head_d":16,"nut_at":20,"nut_h":8}}]"#
+            r#"[{{"name":"{name}","start":[0,0,10],"axis":[0,0,-1],"d":10,"pitch":1.5,"length":{length},"head_d":16,"head_h":10,"nut_at":20,"nut_h":8,"drive_type":"hex_key"}}]"#
         )
     };
     let check = || {
         Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .env("SCAD_RECEIPT_KEY", scratch.0.join("throwaway-receipt.key"))
+            .env("SCAD_MODELER_LOG_DIR", scratch.0.join("log"))
             .args(["check-fasteners", "--project-dir"])
             .arg(&scratch.0)
             .arg("--fasteners")

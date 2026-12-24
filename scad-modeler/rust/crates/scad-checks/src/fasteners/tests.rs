@@ -805,7 +805,7 @@ fn fastener_and_mount_results_carry_sampled_records_with_hashed_inputs() {
         let tool = by_id("fasteners tool access s1");
         assert_eq!(tool["verdict"], "PASS", "{text}");
         assert_eq!(tool["evidence_class"], "MEASURED", "{tool:#}");
-        assert_eq!(tool["measured"]["unit"], "mm^3 tool/part intersection");
+        assert_eq!(tool["measured"]["unit"], "mm^3");
         assert!(tool["measured"]["uncertainty"].is_object());
         let mount = by_id("fasteners mount bracket -> frame");
         assert_eq!(
@@ -831,6 +831,12 @@ fn missing_drive_is_not_checked_but_explicit_unknown_drive_is_inconclusive() {
     );
     assert!(
         text.contains("NOT CHECKED tool access s1: no drive_type"),
+        "{text}"
+    );
+    // The test geometry already fails its shank clearance; a missing drive type must not hide that FAIL.
+    assert!(matches!(unchecked.verdict, Verdict::Fail), "{unchecked:?}");
+    assert!(
+        text.contains("drive_type to hex_key, screwdriver, or wrench"),
         "{text}"
     );
     let _ = fs::remove_dir_all(dir);
@@ -879,6 +885,17 @@ fn untraceable_fastener_pass_is_inconclusive_and_fail_stays_fail() {
 }
 
 #[test]
+fn untraceable_fastener_wins_over_another_missing_drive_type() {
+    let mut untraceable = vec!["INCONCLUSIVE: fasteners: missing hash".to_owned()];
+    let mut lines = Vec::new();
+    let verdict = super::finish_verdict(false, false, true, &mut untraceable, &mut lines);
+    assert!(
+        matches!(verdict, Verdict::Inconclusive(ref reason) if reason == "fasteners-untraceable")
+    );
+    assert!(lines.iter().any(|line| line.contains("missing hash")));
+}
+
+#[test]
 fn fastener_records_name_and_hash_the_requirement_and_missing_source_is_inconclusive() {
     let dir = std::env::temp_dir().join(format!(
         "scad-fasteners-source-{}",
@@ -924,6 +941,34 @@ fn fastener_records_name_and_hash_the_requirement_and_missing_source_is_inconclu
         );
     }
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn tool_access_skips_only_the_parts_declared_as_installed_later() {
+    let screw = |before: serde_json::Value| {
+        json!({"name":"bolt A", "start":[0,0,10], "axis":[0,0,-1], "d":4, "length":15, "head_d":8,
+            "head_h":3, "drive_type":"hex_key", "into":"base", "installed_before":before})
+    };
+    let parts = [
+        positioned("base", cube([-10., -10., -9.], [10., 10., 7.])),
+        positioned("leg", cube([-10., -10., 14.], [10., 10., 20.])),
+        positioned("lid", cube([-10., -10., 23.], [10., 10., 24.])),
+    ];
+    let blocked = |before| {
+        let access = tool_access(&screw(before), &parts).unwrap();
+        access.blocked.into_iter().map(|b| b.0).collect::<Vec<_>>()
+    };
+    assert_eq!(blocked(json!([])), ["leg", "lid"]);
+    assert_eq!(blocked(json!(["leg"])), ["lid"]);
+    assert!(blocked(json!(["leg", "lid"])).is_empty());
+    for (bad, message) in [
+        (json!("leg"), "list of part names"),
+        (json!(["legg"]), "matches no positioned STL"),
+        (json!(["base"]), "threads into"),
+    ] {
+        let error = tool_access(&screw(bad), &parts).unwrap_err();
+        assert!(error.contains(message), "{error}");
+    }
 }
 
 #[test]

@@ -20,9 +20,9 @@ cat > "$t/loads.json" <<'J'
  {"name": "hollow_ok", "type": "shaft", "od_mm": 10, "id_mm": 4, "torque_Nmm": 2000, "moment_Nmm": 1000, "axis": [1,0,0], "material": "PETG Basic", "safety": 2.0, "shear_mpa": 30},
  {"name": "solid_torsion", "type": "shaft", "od_mm": 10, "torque_Nmm": 2000, "axis": [1,0,0], "material": "PETG Basic", "safety": 2.0, "shear_mpa": 30},
  {"name": "upright", "type": "shaft", "od_mm": 10, "id_mm": 4, "torque_Nmm": 2000, "moment_Nmm": 1000, "axis": [0,0,1], "material": "PETG Basic", "safety": 2.0, "shear_mpa": 30},
- {"name": "spring_ok", "type": "spring", "wire_d_mm": 1, "mean_d_mm": 8, "active_coils": 8, "total_coils": 10, "free_length_mm": 30, "installed_length_mm": 25, "working_length_mm": 15, "G_mpa": 79300, "max_shear_mpa": 900},
- {"name": "spring_overstress", "type": "spring", "wire_d_mm": 1, "mean_d_mm": 8, "active_coils": 8, "total_coils": 10, "free_length_mm": 30, "installed_length_mm": 25, "working_length_mm": 15, "G_mpa": 79300, "max_shear_mpa": 800},
- {"name": "spring_bind", "type": "spring", "wire_d_mm": 1, "mean_d_mm": 8, "active_coils": 8, "total_coils": 10, "free_length_mm": 30, "installed_length_mm": 25, "working_length_mm": 9, "G_mpa": 79300, "max_shear_mpa": 900}
+ {"name": "spring_ok", "type": "spring", "ends": "ground", "wire_d_mm": 1, "mean_d_mm": 8, "active_coils": 8, "total_coils": 10, "free_length_mm": 30, "installed_length_mm": 25, "working_length_mm": 15, "G_mpa": 79300, "max_shear_mpa": 900},
+ {"name": "spring_overstress", "type": "spring", "ends": "ground", "wire_d_mm": 1, "mean_d_mm": 8, "active_coils": 8, "total_coils": 10, "free_length_mm": 30, "installed_length_mm": 25, "working_length_mm": 15, "G_mpa": 79300, "max_shear_mpa": 800},
+ {"name": "spring_bind", "type": "spring", "ends": "ground", "wire_d_mm": 1, "mean_d_mm": 8, "active_coils": 8, "total_coils": 10, "free_length_mm": 30, "installed_length_mm": 25, "working_length_mm": 9, "G_mpa": 79300, "max_shear_mpa": 900}
 ]}
 J
 o=$("$SCAD_CHECK_BIN" "$C" --project-dir "$t" 2>&1); r=$?
@@ -31,7 +31,7 @@ want=("FAIL shaft hollow_fail: D 10 d 6, tau 11.70 MPa, sigma 11.70 MPa, von Mis
       "OK   shaft hollow_ok: D 10 d 4, tau 10.45 MPa, sigma 10.45 MPa, von Mises 20.91 MPa (allow 21.5, X-Y"
       "OK   shaft solid_torsion: D 10 d 0, tau 10.19 MPa, sigma 0.00 MPa"
       "FAIL shaft upright: D 10 d 4, tau 10.45 MPa, sigma 10.45 MPa, von Mises 20.91 MPa (allow 18.0, Z"
-      "OK   spring spring_ok: k 2.420 N/mm, F 12.10 N at 25, 36.30 N at 15, solid 10.00 mm, tau 875.6 MPa (Wahl 1.184, allow 900)"
+      "OK   spring spring_ok: k 2.420 N/mm, F 12.10 N at 25, 36.30 N at 15, solid 10.00 mm, ground ends, tau 875.6 MPa (Wahl 1.184, allow 900)"
       "FAIL spring spring_overstress:" "tau 875.6 MPa > 800"
       "FAIL spring spring_bind:" "coil bind: working length 9.00 < solid length 10.00"
       "STRENGTH: 0 insert(s), 7 load case(s), 5 failure(s)")   # spring_bind: coil bind + overstress

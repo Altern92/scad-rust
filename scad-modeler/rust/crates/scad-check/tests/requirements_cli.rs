@@ -1114,6 +1114,26 @@ fn gate_code(p: &Project, spec: &str, profile: &str) -> i32 {
 }
 
 // AC-1, AC-3, AC-5 and the gate steps: the PASS path, then each blocking condition alone.
+/// The stub project fails or cannot decide several checks that no requirement covers, and each of
+/// them blocks the gate on its own. Tests of the later gate steps start from a receipt without them.
+fn pass_open_checks(p: &Project) {
+    fn pass(verdict: &mut Value) {
+        if *verdict == "FAIL" || *verdict == "INCONCLUSIVE" {
+            *verdict = "PASS".into();
+        }
+    }
+    p.resign(|receipt| {
+        for check in receipt["checks"].as_object_mut().unwrap().values_mut() {
+            pass(&mut check["status"]);
+        }
+        for record in receipt["records"].as_array_mut().unwrap() {
+            pass(&mut record["verdict"]);
+            // A PASS whose interval crosses its limit still counts as inconclusive.
+            record.as_object_mut().unwrap().remove("measured");
+        }
+    });
+}
+
 #[test]
 fn release_gate_completes_only_when_every_step_passes() {
     let p = Project::new();
@@ -1131,14 +1151,7 @@ fn release_gate_completes_only_when_every_step_passes() {
     assert!(stdout(&out).contains("CHECK_RESULT declarations=FAIL"));
     assert!(stdout(&out).contains("RELEASE_STATUS: BLOCKED"));
     // With every global check passing, approval and the profile rows control completion.
-    p.resign(|receipt| {
-        for check in ["limits", "env", "declarations", "receipt"] {
-            receipt["checks"][check]["status"] = "PASS".into();
-        }
-        for record in receipt["records"].as_array_mut().unwrap() {
-            record["verdict"] = "PASS".into();
-        }
-    });
+    pass_open_checks(&p);
     assert_eq!(gate_code(&p, &spec, "print"), 2);
     assert!(stdout(&gate(&p, &spec, "print")).contains("HUMAN_APPROVAL WAITING"));
     let ok = p
@@ -1237,6 +1250,86 @@ fn release_gate_completes_only_when_every_step_passes() {
 }
 
 #[test]
+fn release_gate_selected_failure_wins_over_uncovered_inconclusive() {
+    let p = Project::new();
+    let spec = p.spec(&tests_file(
+        &[RENDER],
+        r#", "profiles":{"print":{"requirements":["REQ-003"]}}"#,
+    ));
+    p.validate();
+    p.resign(|receipt| {
+        for (_, check) in receipt["checks"].as_object_mut().unwrap() {
+            check["status"] = "PASS".into();
+        }
+        for record in receipt["records"].as_array_mut().unwrap() {
+            record["verdict"] = if record["check"] == "render" {
+                "FAIL".into()
+            } else if record["check"] == "joints" {
+                "INCONCLUSIVE".into()
+            } else {
+                "PASS".into()
+            };
+        }
+    });
+    // The chosen profile includes a failing selected check and an uncovered inconclusive record.
+    let out = gate(&p, &spec, "print");
+    assert_eq!(code(&out), 3, "{}", stdout(&out));
+    assert!(stdout(&out).contains("RELEASE_STATUS: BLOCKED"));
+}
+
+#[test]
+fn release_gate_uncovered_inconclusive_wins_over_tbr_exit_2() {
+    let p = Project::new();
+    let spec = p.spec(
+        r#"{"schema":2,"requirements":[{"id":"REQ-TBR","require":"future","select":{"check":"render"},"status":"tbr"}],"profiles":{"print":{"requirements":"all"}}}"#,
+    );
+    p.validate();
+    pass_open_checks(&p);
+    p.resign(|receipt| {
+        receipt["checks"]["behavior"]["status"] = "INCONCLUSIVE".into();
+    });
+    let out = gate(&p, &spec, "print");
+    assert_eq!(code(&out), 5, "{}", stdout(&out));
+    assert!(stdout(&out).contains("CHECK_RESULT behavior=INCONCLUSIVE (no requirement covers it)"));
+}
+
+#[test]
+fn approval_approve_reports_uncovered_status_only_fail_and_inconclusive() {
+    let p = Project::new();
+    let spec = p.spec(&tests_file(
+        &[RENDER],
+        r#", "profiles":{"print":{"requirements":["REQ-003"]}}"#,
+    ));
+    p.validate();
+    p.resign(|receipt| {
+        receipt["checks"]["behavior"]["status"] = "FAIL".into();
+        receipt["checks"]["joints"]["status"] = "INCONCLUSIVE".into();
+    });
+    let out = p
+        .binary()
+        .args([
+            "approval",
+            "approve",
+            &spec,
+            "--quote",
+            "patvirtinu pakeitima",
+            "--profile",
+            "print",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        code(&out),
+        0,
+        "{} {}",
+        stdout(&out),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout(&out).contains("CHECK_RESULT behavior=FAIL (no requirement covers it)"));
+    assert!(stdout(&out).contains("CHECK_RESULT joints=INCONCLUSIVE (no requirement covers it)"));
+}
+
+#[test]
 fn release_gate_blocks_unselected_fail_record_and_passes_without_it() {
     let p = Project::new();
     use_minimal_fit(&p);
@@ -1245,16 +1338,7 @@ fn release_gate_blocks_unselected_fail_record_and_passes_without_it() {
         r#", "profiles":{"print":{"requirements":["REQ-003"]}}"#,
     ));
     p.validate();
-    p.resign(|receipt| {
-        for check in ["limits", "env", "declarations", "receipt"] {
-            receipt["checks"][check]["status"] = "PASS".into();
-        }
-        for record in receipt["records"].as_array_mut().unwrap() {
-            if record["verdict"] == "FAIL" {
-                record["verdict"] = "PASS".into();
-            }
-        }
-    });
+    pass_open_checks(&p);
     let approval = p.run(&[
         "approval",
         "approve",
@@ -1301,16 +1385,7 @@ fn release_gate_reports_override_date_and_rejects_date_before_receipt() {
         r#", "profiles":{"print":{"requirements":["REQ-003"]}}"#,
     ));
     p.validate();
-    p.resign(|receipt| {
-        for check in ["limits", "env", "declarations", "receipt"] {
-            receipt["checks"][check]["status"] = "PASS".into();
-        }
-        for record in receipt["records"].as_array_mut().unwrap() {
-            if record["verdict"] == "FAIL" {
-                record["verdict"] = "PASS".into();
-            }
-        }
-    });
+    pass_open_checks(&p);
     let approval = p.run(&[
         "approval",
         "approve",
@@ -1347,16 +1422,7 @@ fn stale_approval_status_and_release_gate_return_not_checked_but_legacy_manifest
         r#", "profiles":{"print":{"requirements":"all"}}"#,
     ));
     p.validate();
-    p.resign(|receipt| {
-        for check in ["limits", "env", "declarations", "receipt"] {
-            receipt["checks"][check]["status"] = "PASS".into();
-        }
-        for record in receipt["records"].as_array_mut().unwrap() {
-            if record["verdict"] == "FAIL" {
-                record["verdict"] = "PASS".into();
-            }
-        }
-    });
+    pass_open_checks(&p);
     let approved = p.run(&[
         "approval",
         "approve",
@@ -1441,13 +1507,12 @@ fn release_gate_checks_named_material_table_hash_and_keeps_unchanged_table_compl
     ));
     p.validate();
     p.resign(|receipt| {
-        for check in ["limits", "env", "declarations", "receipt"] {
-            receipt["checks"][check]["status"] = "PASS".into();
+        for check in receipt["checks"].as_object_mut().unwrap().values_mut() {
+            check["status"] = "PASS".into();
         }
         for record in receipt["records"].as_array_mut().unwrap() {
-            if record["verdict"] == "FAIL" {
-                record["verdict"] = "PASS".into();
-            }
+            record["verdict"] = "PASS".into();
+            record.as_object_mut().unwrap().remove("measured");
         }
     });
     let skill_root = p.root.join("skill");
@@ -1730,4 +1795,69 @@ fn release_gate_rejects_limit_keys_and_leaves_limits_lock_alone() {
         "{\"locked\": true}\n"
     );
     assert!(!p.dir.join("requirements.lock").exists());
+}
+
+#[test]
+fn r53_1_fail_receipt_blocks_release_gate_even_with_other_checks_passing() {
+    let project = Project::new();
+    project.validate();
+    let spec = project.spec(
+        r#"{"schema":1,"requirements":[{"id":"REQ-001","require":"source lint","select":{"check":"scad_lint"}}],"profiles":{"print":{"requirements":["REQ-001"]}}}"#,
+    );
+    let clean_coverage = project.run(&["coverage", &spec]);
+    assert_eq!(
+        clean_coverage.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&clean_coverage.stdout)
+    );
+    project.resign(|receipt| {
+        receipt["checks"]["collisions"]["status"] = "FAIL".into();
+        receipt["checks"]["joints"]["status"] = "PASS".into();
+        receipt["checks"]["declarations"]["status"] = "PASS".into();
+        if let Some(records) = receipt["records"].as_array_mut() {
+            for record in records {
+                if record["check"] == "collisions"
+                    || record["check"] == "joints"
+                    || record["check"] == "declarations"
+                {
+                    record["verdict"] = "PASS".into();
+                }
+            }
+        }
+    });
+    let blocked = project.run(&["release-gate", &spec, "--profile", "print"]);
+    let output = format!(
+        "exit={:?}\nstdout:\n{}\nstderr:\n{}",
+        blocked.status.code(),
+        String::from_utf8_lossy(&blocked.stdout),
+        String::from_utf8_lossy(&blocked.stderr)
+    );
+    assert_eq!(blocked.status.code(), Some(3), "{output}");
+    assert!(output.contains("CHECK_RESULT collisions=FAIL"), "{output}");
+    assert!(output.contains("uncovered validation failure"), "{output}");
+
+    project.resign(|receipt| {
+        receipt["checks"]["collisions"]["status"] = "PASS".into();
+        receipt["checks"]["joints"]["status"] = "PASS".into();
+        receipt["checks"]["declarations"]["status"] = "PASS".into();
+        if let Some(records) = receipt["records"].as_array_mut() {
+            for record in records {
+                if record["check"] == "joints" || record["check"] == "declarations" {
+                    record["verdict"] = "PASS".into();
+                }
+            }
+        }
+    });
+    let pass = project.run(&["release-gate", &spec, "--profile", "print"]);
+    let pass_output = String::from_utf8_lossy(&pass.stdout);
+    assert_eq!(pass.status.code(), Some(2), "{pass_output}");
+    assert!(
+        pass_output.contains("HUMAN_APPROVAL WAITING"),
+        "{pass_output}"
+    );
+    assert!(
+        !pass_output.contains("RELEASE_STATUS: BLOCKED (uncovered validation failure)"),
+        "{pass_output}"
+    );
 }

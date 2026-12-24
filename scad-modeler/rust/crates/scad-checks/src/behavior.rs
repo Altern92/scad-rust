@@ -891,7 +891,11 @@ fn pair_key(a: &str, b: &str) -> String {
         format!("{b}\0{a}")
     }
 }
-fn hull_margin(points: &[[f64; 2]], point: [f64; 2]) -> Option<f64> {
+/// An edge of the support polygon: a point on it and its inward unit normal.
+type SupportEdge = ([f64; 2], [f64; 2]);
+
+/// Edges of the convex hull of the ground contacts; `None` when they span no polygon.
+fn support_edges(points: &[[f64; 2]]) -> Option<Vec<SupportEdge>> {
     let mut p = points.to_vec();
     p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
     p.dedup_by(|a, b| (a[0] - b[0]).abs() < 0.00005 && (a[1] - b[1]).abs() < 0.00005);
@@ -919,19 +923,74 @@ fn hull_margin(points: &[[f64; 2]], point: [f64; 2]) -> Option<f64> {
         return None;
     }
     h.pop();
-    let mut margin = f64::INFINITY;
-    for i in 0..h.len() {
-        let a = h[i];
-        let b = h[(i + 1) % h.len()];
-        let dx = b[0] - a[0];
-        let dy = b[1] - a[1];
-        let len = (dx * dx + dy * dy).sqrt();
-        if len < 1e-10 {
-            return None;
+    (0..h.len())
+        .map(|i| {
+            let (a, b) = (h[i], h[(i + 1) % h.len()]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len = (dx * dx + dy * dy).sqrt();
+            (len >= 1e-10).then_some((a, [-dy / len, dx / len]))
+        })
+        .collect()
+}
+
+/// Density range (g/cm3) of a body that declares neither `mass_g` nor `density`: light plastic to steel.
+const DENSITY_LOW: f64 = 1.0;
+const DENSITY_HIGH: f64 = 7.85;
+
+/// Tip-over margin over every density from low to high of the `open` bodies.
+struct TipMargin {
+    /// Smallest distance of the mass centre inside the support polygon, and that mass centre.
+    worst: f64,
+    centre: Point,
+    /// The mass centre is outside the same edge whatever the densities.
+    always_tips: bool,
+}
+
+/// `open` bodies: name, volume in cm3, centre. `None` when the ground contacts give no support polygon.
+fn tip_margin(
+    fixed_mass: f64,
+    fixed_moment: Point,
+    open: &[(String, f64, Point)],
+    contacts: &[[f64; 2]],
+) -> Option<TipMargin> {
+    let mut result = TipMargin {
+        worst: f64::INFINITY,
+        centre: [0.0; 3],
+        always_tips: false,
+    };
+    for (on_edge, normal) in support_edges(contacts)? {
+        let inside = |p: Point| normal[0] * (p[0] - on_edge[0]) + normal[1] * (p[1] - on_edge[1]);
+        // The mass centre is nearest to an edge when the bodies on its far side, up to some body, are heavy and the
+        // rest light, and farthest the other way round: n + 1 cases per edge cover every combination.
+        let mut sorted: Vec<_> = open.iter().collect();
+        sorted.sort_by(|a, b| inside(a.2).total_cmp(&inside(b.2)));
+        let mut best = f64::NEG_INFINITY;
+        for split in 0..=sorted.len() {
+            for (first, rest) in [(DENSITY_HIGH, DENSITY_LOW), (DENSITY_LOW, DENSITY_HIGH)] {
+                let (mut total, mut moment) = (fixed_mass, fixed_moment);
+                for (k, (_, volume, centre)) in sorted.iter().enumerate() {
+                    let mass = volume * if k < split { first } else { rest };
+                    total += mass;
+                    for i in 0..3 {
+                        moment[i] += mass * centre[i];
+                    }
+                }
+                let centre = if total > 0.0 {
+                    moment.map(|x| x / total)
+                } else {
+                    moment
+                };
+                let margin = inside(centre);
+                best = best.max(margin);
+                if margin < result.worst {
+                    result.worst = margin;
+                    result.centre = centre;
+                }
+            }
         }
-        margin = margin.min((dx * (point[1] - a[1]) - dy * (point[0] - a[0])) / len);
+        result.always_tips |= best < 0.0;
     }
-    Some(margin)
+    Some(result)
 }
 fn validate_pose_at(poses: &[Map<String, Value>], at: &Value) -> Option<Map<String, Value>> {
     poses
@@ -1554,6 +1613,7 @@ fn run_inner(
     let mut worst_pair: BTreeMap<String, (f64, String)> = BTreeMap::new();
     let mut margin_best: Option<(f64, String, Point)> = None;
     let mut default_density = BTreeSet::new();
+    let mut tip_undecided = BTreeSet::<String>::new();
     let joint_pairs: BTreeSet<String> = joints
         .iter()
         .map(|j| pair_key(s(j, "a"), s(j, "b")))
@@ -1800,46 +1860,67 @@ fn run_inner(
                 }
                 let mut total = 0.0;
                 let mut moment = [0.0; 3];
+                // Bodies with neither mass_g nor density: their density is unknown, so the whole range is judged.
+                let mut open: Vec<(String, f64, [f64; 3])> = Vec::new();
                 for n in &names {
                     let m = &meshes[n];
                     let spec = &bodies[n];
+                    let undeclared = spec.get("mass_g").is_none() && spec.get("density").is_none();
+                    if undeclared {
+                        default_density.insert(n.clone());
+                    }
+                    let Some(c) = m.metrics.center_mass.or_else(|| {
+                        m.metrics
+                            .bounds
+                            .map(|[a, b]| std::array::from_fn(|i| (a[i] + b[i]) / 2.0))
+                    }) else {
+                        continue;
+                    };
+                    if undeclared {
+                        open.push((n.clone(), m.metrics.volume.abs() / 1000.0, c));
+                        continue;
+                    }
                     let mass = num(
                         spec.get("mass_g"),
                         m.metrics.volume.abs() / 1000.0 * num(spec.get("density"), 1.0),
                     );
-                    if spec.get("mass_g").is_none() && spec.get("density").is_none() {
-                        default_density.insert(n.clone());
-                    }
-                    if let Some(c) = m.metrics.center_mass.or_else(|| {
-                        m.metrics
-                            .bounds
-                            .map(|[a, b]| std::array::from_fn(|i| (a[i] + b[i]) / 2.0))
-                    }) {
-                        total += mass;
-                        for i in 0..3 {
-                            moment[i] += mass * c[i];
-                        }
+                    total += mass;
+                    for i in 0..3 {
+                        moment[i] += mass * c[i];
                     }
                 }
-                let com = if total > 0.0 {
-                    moment.map(|x| x / total)
-                } else {
-                    moment
-                };
-                if let Some(margin) = hull_margin(&contacts, [com[0], com[1]]) {
+                if let Some(tip) = tip_margin(total, moment, &open, &contacts) {
+                    let (margin, com) = (tip.worst, tip.centre);
                     if margin_best.as_ref().is_none_or(|x| margin < x.0) {
                         margin_best = Some((margin, ptxt.clone(), com));
                     }
-                    if margin < 0.0 {
+                    let bodies_text = open
+                        .iter()
+                        .map(|(name, _, _)| name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if tip.always_tips {
+                        let assumed = if open.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                " for every density from {DENSITY_LOW} to {DENSITY_HIGH} g/cm3 of {bodies_text}"
+                            )
+                        };
                         add(
                             "stands",
                             "com".into(),
                             -margin,
                             format!(
-                                "mass centre ({:.1}, {:.1}) lies outside the support polygon by {:.1} mm at {ptxt} -- it tips over -- Hint: widen the base or move the mass inside the support polygon (or correct mass_g / density in behavior.json)",
+                                "mass centre ({:.1}, {:.1}) lies outside the support polygon by {:.1} mm at {ptxt}{assumed} -- it tips over -- Hint: widen the base or move the mass inside the support polygon (or correct mass_g / density in behavior.json)",
                                 com[0], com[1], -margin
                             ),
                         );
+                    } else if margin < 0.0 {
+                        tip_undecided.insert(format!(
+                            "mass centre leaves the support polygon at {ptxt} for some densities between {DENSITY_LOW} and {DENSITY_HIGH} g/cm3 of {bodies_text} (worst {:.1} mm outside) -- Hint: set mass_g or density for these bodies",
+                            -margin
+                        ));
                     }
                 } else {
                     add(
@@ -2388,7 +2469,7 @@ fn run_inner(
     }
     if !default_density.is_empty() {
         lines.push(format!(
-            "NOTE: density 1.0 g/cm3 assumed for {} -- set mass_g or density",
+            "NOTE: no mass_g or density for {}: tip-over judged for every density from {DENSITY_LOW} to {DENSITY_HIGH} g/cm3 -- set mass_g or density",
             default_density
                 .iter()
                 .cloned()
@@ -2428,6 +2509,8 @@ fn run_inner(
             "SKIP (no ground declared)"
         } else if gate == "kinematics" && !typed && angle_names.is_empty() {
             "SKIP (no joint \"type\", no \"angle\")"
+        } else if list.is_empty() && gate == "stands" && !tip_undecided.is_empty() {
+            "INCONCLUSIVE (tip-over depends on the unknown density of some bodies)"
         } else if list.is_empty() {
             "PASS"
         } else {
@@ -2458,7 +2541,7 @@ fn run_inner(
             bound: Bound::Empirical,
             basis: format!("observed over {pose_count} sampled poses"),
         };
-        let record = sampled_gate_record(
+        let mut record = sampled_gate_record(
             gate,
             count,
             "failing sampled findings",
@@ -2467,6 +2550,13 @@ fn run_inner(
             geometry,
             requirement_source,
         );
+        // A tip-over that depends on an unknown density is not a PASS (a FAIL stays a FAIL).
+        if gate == "stands" && !tip_undecided.is_empty() && record.verdict == Judged::Pass {
+            record.verdict = Judged::Inconclusive;
+            record.assumptions.push(format!(
+                "density of bodies without mass_g or density unknown: from {DENSITY_LOW} to {DENSITY_HIGH} g/cm3 the mass centre leaves the support polygon for some"
+            ));
+        }
         // A FAIL stays reportable when its input geometry hash is unavailable.
         if record.verdict == Judged::Inconclusive {
             let reason = if passed {
@@ -2484,11 +2574,21 @@ fn run_inner(
     }
     let verdict = if total > 0 {
         Verdict::Fail
-    } else if untraceable.is_empty() {
+    } else if untraceable.is_empty() && tip_undecided.is_empty() {
         Verdict::Pass
     } else {
+        lines.extend(
+            tip_undecided
+                .iter()
+                .map(|finding| format!("INCONCLUSIVE: behavior: gate stands: {finding}")),
+        );
+        let reason = if untraceable.is_empty() {
+            "behavior-assumed-density"
+        } else {
+            "behavior-untraceable"
+        };
         lines.extend(untraceable);
-        Verdict::Inconclusive("behavior-untraceable".to_owned())
+        Verdict::Inconclusive(reason.to_owned())
     };
     Ok(Outcome {
         json: Some(json!({"records": records})),
@@ -2562,6 +2662,84 @@ mod behavior_declaration_tests {
             "{exact:?}"
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    const SQUARE: [[f64; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+
+    fn body(volume: f64, x: f64, y: f64) -> (String, f64, Point) {
+        ("body".to_owned(), volume, [x, y, 0.0])
+    }
+
+    #[test]
+    fn tip_over_with_unknown_densities_is_undecided_when_only_some_combinations_tip() {
+        // Equal densities stand (com x = 9.5, inside the 10 mm edge); a steel motor on a plastic base does not (12.98).
+        let open = [body(1.0, 5.0, 5.0), body(1.0, 14.0, 5.0)];
+        let tip = tip_margin(0.0, [0.0; 3], &open, &SQUARE).unwrap();
+        assert!(
+            (tip.worst - (10.0 - (5.0 + 7.85 * 14.0) / 8.85)).abs() < 1e-9,
+            "{}",
+            tip.worst
+        );
+        assert!(!tip.always_tips);
+        // The same with five tiny bodies on top: more than six open bodies are judged as strictly.
+        let mut many = open.to_vec();
+        many.extend((0..5).map(|_| body(1e-6, 5.0, 5.0)));
+        let tip = tip_margin(0.0, [0.0; 3], &many, &SQUARE).unwrap();
+        assert!(tip.worst < -2.9 && !tip.always_tips, "{}", tip.worst);
+    }
+
+    #[test]
+    fn tip_over_fails_only_when_every_density_tips() {
+        // 1000 g declared at x = 30 pulls the mass centre out whatever the motor weighs.
+        let open = [body(1.0, 14.0, 5.0)];
+        let tip = tip_margin(1000.0, [30_000.0, 5_000.0, 0.0], &open, &SQUARE).unwrap();
+        assert!(tip.worst < 0.0 && tip.always_tips);
+        // One body swings the mass centre from left of the square to right of it: both extremes tip, a density between
+        // them stands, so this is not a proven FAIL.
+        let swing = [body(1.0, 20.0, 5.0)];
+        let tip = tip_margin(3.0, [-24.0, 15.0, 0.0], &swing, &SQUARE).unwrap();
+        assert!(tip.worst < 0.0 && !tip.always_tips);
+    }
+
+    #[test]
+    fn tip_over_passes_when_no_density_tips_and_declared_masses_decide_alone() {
+        let open = [body(1.0, 5.0, 5.0), body(1.0, 6.0, 4.0)];
+        let tip = tip_margin(0.0, [0.0; 3], &open, &SQUARE).unwrap();
+        assert!(tip.worst > 0.0 && !tip.always_tips);
+        let tip = tip_margin(10.0, [140.0, 50.0, 0.0], &[], &SQUARE).unwrap();
+        assert!((tip.worst + 4.0).abs() < 1e-9 && tip.always_tips);
+        // Fewer than three ground points: no polygon, whatever the densities.
+        assert!(tip_margin(0.0, [0.0; 3], &open, &SQUARE[..2]).is_none());
+    }
+
+    /// Brute force over a density grid never finds a smaller margin than the judged one.
+    #[test]
+    fn tip_margin_bounds_every_density_on_a_grid() {
+        let open = [
+            body(1.0, 2.0, 9.0),
+            body(3.0, 12.0, 4.0),
+            body(0.5, -6.0, 3.0),
+            body(2.0, 7.0, 13.0),
+        ];
+        let tip = tip_margin(4.0, [20.0, 24.0, 0.0], &open, &SQUARE).unwrap();
+        let mut smallest = f64::INFINITY;
+        for n in 0..6_i32.pow(4) {
+            let (mut total, mut x, mut y) = (4.0, 20.0, 24.0);
+            for (k, (_, volume, centre)) in (0_u32..).zip(&open) {
+                let share = f64::from(n / 6_i32.pow(k) % 6) / 5.0;
+                let mass = volume * (DENSITY_LOW + share * (DENSITY_HIGH - DENSITY_LOW));
+                total += mass;
+                x += mass * centre[0];
+                y += mass * centre[1];
+            }
+            let (x, y) = (x / total, y / total);
+            smallest = smallest.min(x.min(10.0 - x).min(y).min(10.0 - y));
+        }
+        assert!(
+            (tip.worst - smallest).abs() < 1e-9,
+            "{} {smallest}",
+            tip.worst
+        );
     }
 
     fn temp_file(json: &str) -> PathBuf {

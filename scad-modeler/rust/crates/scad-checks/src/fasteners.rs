@@ -1,4 +1,5 @@
 //! Positioned fastener path, engagement, mounting, and host-hole checks.
+use crate::motion_sweep::aabb;
 use scad_core::components::{nuts, socket_head_cap_screws};
 use scad_core::model::{ResolveError, resolve_name};
 use scad_core::record::{
@@ -26,6 +27,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
         ("unknown into_material", 4),
         ("fasteners-untraceable", 5),
         ("fasteners-tool-access-unknown", 5),
+        ("none", 2),
     ],
 };
 
@@ -86,7 +88,7 @@ fn tool_record(
     );
     record.measured = Some(Measured {
         value: overlap_mm3,
-        unit: "mm^3 tool/part intersection".into(),
+        unit: "mm^3".into(),
         uncertainty: Some(interval),
         limit: uncertainty_mm3,
         sense: Sense::AtMost,
@@ -590,6 +592,35 @@ struct ToolAccess {
     uncertainty_mm3: f64,
 }
 
+/// Positioned parts that go on after this screw is driven, so its tool never meets them (`installed_before`).
+fn parts_added_later(
+    f: &Value,
+    meshes: &[(String, std::rc::Rc<Mesh>, Containment)],
+) -> Result<Vec<String>, String> {
+    let Some(value) = f.get("installed_before") else {
+        return Ok(Vec::new());
+    };
+    let names = value
+        .as_array()
+        .ok_or("installed_before must be a list of part names")?;
+    names
+        .iter()
+        .map(|name| {
+            let name = name
+                .as_str()
+                .ok_or("installed_before must be a list of part names")?;
+            let part = resolve_name(meshes.iter().map(|m| m.0.as_str()), name)
+                .map_err(|_| format!("installed_before {name:?} matches no positioned STL"))?;
+            if text(f, "into").is_some_and(|into| selects(meshes, into, part)) {
+                return Err(format!(
+                    "installed_before names {name:?}, the part the screw threads into"
+                ));
+            }
+            Ok(part.to_owned())
+        })
+        .collect()
+}
+
 fn tool_access(
     f: &Value,
     meshes: &[(String, std::rc::Rc<Mesh>, Containment)],
@@ -648,7 +679,15 @@ fn tool_access(
         * facet_deviation;
     let mut blocked = Vec::new();
     let mut overlap_mm3: f64 = 0.0;
+    let later = parts_added_later(f, meshes)?;
+    let tool_bounds = aabb(&tool);
     for (part, mesh, _) in meshes {
+        let apart = aabb(mesh)
+            .zip(tool_bounds)
+            .is_some_and(|(a, b)| (0..3).any(|k| a[1][k] < b[0][k] || b[1][k] < a[0][k]));
+        if apart || later.contains(part) {
+            continue;
+        }
         let overlap = intersection(mesh, &tool)
             .map_err(|error| format!("Boolean intersection failed for {part}: {error}"))?;
         let volume = overlap.metrics().volume.abs();
@@ -1628,6 +1667,7 @@ pub(crate) fn run_with_assets(
     };
     let mut nbad = 0;
     let mut ntool_unknown = 0;
+    let mut ntool_missing = 0;
     let mut ntool_blocked = 0;
     for f in &fs {
         let (errs, warns) = check_one(f, &meshes, &inserts);
@@ -1665,6 +1705,11 @@ pub(crate) fn run_with_assets(
                         "tool shank envelope"
                     }
                 ));
+                if let Some(later) = f.get("installed_before") {
+                    lines.push(format!(
+                        "       declared installed before {later}: tool access not checked against it"
+                    ));
+                }
                 pending_tool_records.push(tool_record(
                     format!("fasteners tool access {name}"),
                     &measured_paths,
@@ -1675,7 +1720,9 @@ pub(crate) fn run_with_assets(
                 ));
             }
             Err(message) if message == "no drive_type" => {
+                ntool_missing += 1;
                 lines.push(format!("NOT CHECKED tool access {name}: no drive_type"));
+                lines.push("       Hint: set drive_type to hex_key, screwdriver, or wrench".into());
             }
             Err(message) => {
                 ntool_unknown += 1;
@@ -1744,20 +1791,37 @@ pub(crate) fn run_with_assets(
         }
     }
     // FAIL first; a PASS that cannot be traced to hashed inputs is INCONCLUSIVE, never PASS.
-    let verdict =
-        if nbad > 0 || !cross.is_empty() || mount_failures.contains(&true) || ntool_blocked > 0 {
-            Verdict::Fail
-        } else if ntool_unknown > 0 {
-            Verdict::Inconclusive("fasteners-tool-access-unknown".to_owned())
-        } else if untraceable.is_empty() {
-            Verdict::Pass
-        } else {
-            lines.extend(untraceable);
-            Verdict::Inconclusive("fasteners-untraceable".to_owned())
-        };
+    let verdict = finish_verdict(
+        nbad > 0 || !cross.is_empty() || mount_failures.contains(&true) || ntool_blocked > 0,
+        ntool_unknown > 0,
+        ntool_missing > 0,
+        &mut untraceable,
+        &mut lines,
+    );
     Outcome {
         json: Some(serde_json::json!({ "records": records })),
         ..Outcome::new(verdict, lines)
+    }
+}
+
+fn finish_verdict(
+    failed: bool,
+    tool_unknown: bool,
+    tool_missing: bool,
+    untraceable: &mut Vec<String>,
+    lines: &mut Vec<String>,
+) -> Verdict {
+    if failed {
+        Verdict::Fail
+    } else if tool_unknown {
+        Verdict::Inconclusive("fasteners-tool-access-unknown".to_owned())
+    } else if !untraceable.is_empty() {
+        lines.append(untraceable);
+        Verdict::Inconclusive("fasteners-untraceable".to_owned())
+    } else if tool_missing {
+        Verdict::NotApplicable("none".to_owned())
+    } else {
+        Verdict::Pass
     }
 }
 

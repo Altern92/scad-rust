@@ -64,6 +64,13 @@ These are elapsed wall-clock measurements and never affect a verdict or cache ke
 added to the `--result-json` output after the signed receipt is written, so receipts and their
 signatures do not include it. Validate's text output adds one `TIMINGS:` summary line.
 
+**MCP `isError` (3.0).** `scad-check mcp` returns the same envelope for every tool call; the field `exit_code`
+in it is the command's exit code. The MCP result flag `isError` is `true` only when the call itself went wrong:
+exit 4 (usage: a rejected or wrong argument), a child that crashed or wrote no envelope, or a timeout. It stays
+`false` for FAIL (3), not checked (2) and inconclusive (5), which are results of a check that ran, and for
+validate's own exit 1 (a FAIL of the project). A client reads `verdict` and `exit_code` for the result and uses
+`isError` only to tell a failed call from a finished check.
+
 Validate caches per-part checker verdicts and the assembly-level collision, contact geometry,
 assembly sequence and motion sweep verdicts under `build/.cache/verdict`. Both caches are keyed by
 the checker build identity: the git commit the `scad-check` binary was built from (a dirty tree or
@@ -458,6 +465,13 @@ This is **one static pose**. For anything that moves, sweep it:
 scad-check motion-sweep --joints joints.json build/*.stl
 ```
 
+When one part is moved by two or more motions (an XY stage, a slide that also turns), the motions are also checked
+together. PASS then needs a proof for every combination, not only for sampled positions: cells of the combined range
+are halved until the measured clearance exceeds the most the parts can approach inside the cell. A real clash or a
+clearance below `min_clearance_mm` is FAIL (3); a gap too small to prove within the position limit is INCONCLUSIVE (5)
+and names the pair and the place. A declared contact without `min_clearance_mm` touches by design, so it is only
+sampled on a grid, and the report says so; with more than 8 motions that grid cannot vary them all: INCONCLUSIVE (5).
+
 Add a `motion` block to the same `joints.json` (see `templates/joints.json`):
 each driver gets an axis, an origin, and a `ratio` — its motion per unit of the
 sweep parameter. **Meshing external gears turn opposite ways, so one ratio is
@@ -724,8 +738,8 @@ Every declaration file says what SHOULD touch. INC-2026-11-18-01: a double-wishb
 every gate while its arms floated, because the rod ends that join arm and upright (purchased)
 were never modelled. `behavior.json` (copy `templates/behavior.json`) lists every **body**: one or
 more `-D` render sets of `assembly.scad` (parts via `MODE="part"`, vitamins via your own vitamin
-mode), `static` for bodies the motion does not move, and `mass_g` or `density` (g/cm³; default 1.0
-with a NOTE). The pose grid (`poses`, every combination passed as `-D`) replaces a project-made
+mode), `static` for bodies the motion does not move, and `mass_g` or `density` (g/cm³). A body with
+neither is judged for every density from 1.0 to 7.85: if only some tip the assembly over, STANDS is INCONCLUSIVE (exit 5). The pose grid (`poses`, every combination passed as `-D`) replaces a project-made
 sweep script for linkages `scad-check motion-sweep` cannot express (four-bars, steering plus bump).
 
 | Gate | FAIL when |
@@ -764,6 +778,9 @@ insert's top face. Measured on `build/positioned`: hole Ø within [D3 − 0.05, 
 TDS), Z strength when the stress runs within 30° of `print_up`; safety default 2. A station with
 no section = load path broken. Exit 0 / 2 (nothing declared: SKIP) / 3 / 4. `validate_scad.sh`
 turns exit 2 into FAIL when a part mentions inserts and `fasteners.json` declares none (R-25).
+Spring cases need `max_shear_mpa` and snap cases need `max_strain` to judge their computed stress or strain.
+Without that limit, the case is NOT CHECKED (exit 2), even if another declared limit in that case holds.
+Any failed limit in this or another case still returns FAIL (exit 3).
 
 ---
 
@@ -775,7 +792,10 @@ set `min_gap_mm` (default 0), `max_gap_mm`, and `method` (`worst`, the default, 
 signed link midpoints. Worst-case bands sum; RSS combines their squares. `worst` fails if any possible gap leaves the
 allowed interval. `rss` fails when the statistical interval leaves it and warns when only the worst-case interval does.
 Monte Carlo requires a reproducible integer `seed`, optional `samples` (100000 by default; 1000..10000000), and
-`max_scrap_rate` in (0,1). Each link must declare `dist`: normal with `mean_offset_mm`, positive `sd_mm`, and
+`max_scrap_rate` in (0,1). Monte Carlo can PASS only when its worst-case interval also fits; if its sampled
+scrap result passes but the worst-case interval leaves the limits, it is INCONCLUSIVE with the same warning as RSS.
+An empirical chain whose links all read hashed `samples_file` data treats those samples as measured input and keeps
+the sampled result. Each link must declare `dist`: normal with `mean_offset_mm`, positive `sd_mm`, and
 `source`; uniform over its own tolerance band; or empirical with a project-relative `samples_file`, at least 30
 deviations in mm, and `source`. An optional chain `correlated` list pairs two normal link names and a `rho` in (-1,1).
 The checker reports the scrap fraction with a 95% Wilson interval, gap percentiles, and three largest squared
@@ -902,6 +922,10 @@ no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, 
   requirement source = `fasteners.json` (sha256). No scalar or interval is claimed: the rules test
   12-point rings every 0.5 mm along each axis. A PASS whose inputs cannot be hashed is INCONCLUSIVE
   (exit 5); a FAIL stays FAIL.
+  Tool access needs an explicit or inferred `drive_type`; if none is available, the overall check is NOT CHECKED
+  (exit 2) unless another fastener, mount or crossing fails. Supported values are `hex_key`, `screwdriver` and `wrench`.
+  Parts that go on after the screw is driven are listed in its `installed_before` (e.g. `["leg"]`): tool access is not
+  checked against them, and the report says so. Head room is still checked against every part.
 
 **Two gates, opposite failure modes.** The stop hook (`hook stop-gate`) is **fail-open**: it is a
 reminder for the agent, exits 0 on its own errors and can be disabled (`SCAD_STOP_GATE=0`). The release

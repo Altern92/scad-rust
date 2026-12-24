@@ -82,4 +82,24 @@ if DOCKER="$TMP/docker" DOCKER_LOG="$TMP/docker.log" TEST_OUT="$TMP/out" FAKE_ST
   "$HERE/run.sh" "$TMP/project with spaces" --key "$TMP/key" --out "$TMP/out" >/dev/null 2>&1; then
   fail "a symlinked output validation state was silently accepted"
 fi
+
+# A run that fails (exit 3) is not signed and its exit code is passed on.
+cat > "$TMP/docker-fail" <<'DOCKER'
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$*" >> "$DOCKER_LOG"
+private=$(printf '%s\n' "$*" | sed -n 's/.*src=\([^,]*\),dst=\/private.*/\1/p')
+printf '{"mode":"--all"}\n' > "$private/.validation_state.json"
+exit 3
+DOCKER
+chmod +x "$TMP/docker-fail"
+: > "$TMP/docker.log"
+set +e
+DOCKER="$TMP/docker-fail" DOCKER_LOG="$TMP/docker.log" \
+  "$HERE/run.sh" "$TMP/project with spaces" --key "$TMP/key" --out "$TMP/out" >/dev/null 2>&1
+FAIL_RC=$?
+set -e
+[[ "$FAIL_RC" == 3 ]] || fail "failed run did not exit 3 (got $FAIL_RC)"
+[[ "$(wc -l < "$TMP/docker.log" | tr -d ' ')" == 1 ]] || fail "a failed run was followed by a signing call"
+! grep -q 'receipt-sign' "$TMP/docker.log" || fail "a failed run was signed"
 echo "validator run.sh isolation flags passed"

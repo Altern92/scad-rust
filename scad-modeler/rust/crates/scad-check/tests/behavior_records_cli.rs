@@ -34,16 +34,20 @@ impl Project {
         fs::write(self.0.join("behavior.json"), text).unwrap();
     }
 
+    /// Runs without `OPENSCAD`: the prebuilt meshes must be enough.
     fn run(&self) -> (Output, Value) {
+        self.run_command(|command| command.env_remove("OPENSCAD"))
+    }
+
+    fn run_command(&self, set: impl Fn(&mut Command) -> &mut Command) -> (Output, Value) {
         let result_path = self.0.join("result.json");
-        let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_scad-check"));
+        command
             .args(["check-behavior", "--project-dir"])
             .arg(&self.0)
             .args(["--result-json"])
-            .arg(&result_path)
-            .env_remove("OPENSCAD")
-            .output()
-            .unwrap();
+            .arg(&result_path);
+        let output = set(&mut command).output().unwrap();
         let json = fs::read(&result_path)
             .map(|bytes| serde_json::from_slice(&bytes).unwrap())
             .unwrap_or_else(|_| Value::Null);
@@ -201,4 +205,64 @@ fn missing_ground_declaration_does_not_emit_stands_record() {
     assert_eq!(result["records"].as_array().unwrap().len(), 2);
     record_for(&result, "holds");
     record_for(&result, "moves");
+}
+
+/// OpenSCAD on PATH or in `$OPENSCAD`; missing is a skip unless `SCAD_TEST_REQUIRE_TOOLS=1`.
+fn openscad_available(test: &str) -> bool {
+    let found = std::env::var_os("OPENSCAD").is_some()
+        || std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| dir.join("openscad").is_file())
+        });
+    if !found {
+        assert!(
+            std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+            "SCAD_TEST_REQUIRE_TOOLS=1 but OpenSCAD is missing ({test})"
+        );
+        eprintln!("skipping {test}: OpenSCAD is missing");
+    }
+    found
+}
+
+/// A 1 mm base cube on the ground and a motor cube beside it, 1 mm over the edge. 2.x took the motor for 1.0 g/cm3
+/// and exited 0; a steel motor tips the assembly over.
+#[test]
+fn tip_over_that_depends_on_an_unknown_density_exits_five() {
+    if !openscad_available("tip_over_that_depends_on_an_unknown_density_exits_five") {
+        return;
+    }
+    let run = |label: &str, base: &str, motor: &str| {
+        let project = Project::new(label);
+        fs::write(
+            project.0.join("assembly.scad"),
+            "PART = \"\";\nif (PART == \"base\") cube(1);\nif (PART == \"motor\") translate([1, 0, 0]) cube(1);\n",
+        )
+        .unwrap();
+        project.behavior(&format!(
+            r#"{{"bodies":{{"base":{{"render":[{{"PART":"base"}}]{base}}},"motor":{{"render":[{{"PART":"motor"}}]{motor}}}}},
+            "joints":[{{"a":"base","b":"motor","max_gap":0.1,"why":"glued"}}],"ground":{{"z":0,"bodies":["base"]}}}}"#
+        ));
+        // Rendered here, so the caller's `OPENSCAD` stays set: CI has no other OpenSCAD.
+        let (output, json) = project.run_command(|command| command);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.code(), text, json)
+    };
+    let (code, text, json) = run("tip-unknown", r#","density":2"#, "");
+    assert_eq!(code, Some(5), "{text}");
+    assert!(
+        text.contains("INCONCLUSIVE: behavior: gate stands")
+            && text.contains("for some densities")
+            && text.contains("motor"),
+        "{text}"
+    );
+    assert_eq!(record_for(&json, "stands")["verdict"], "INCONCLUSIVE");
+    // Controls: a declared light motor stands, and a base too light for any motor FAILs.
+    let (code, text, _) = run("tip-light", r#","density":2"#, r#","density":1"#);
+    assert_eq!(code, Some(0), "{text}");
+    let (code, text, json) = run("tip-always", r#","density":0.5"#, "");
+    assert_eq!(code, Some(3), "{text}");
+    assert_eq!(record_for(&json, "stands")["verdict"], "FAIL");
 }

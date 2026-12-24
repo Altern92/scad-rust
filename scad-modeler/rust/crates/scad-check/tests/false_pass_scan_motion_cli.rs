@@ -298,7 +298,7 @@ fn motion_sweep_checks_combined_xy_corners_and_keeps_single_axis_control_pass() 
     );
     assert!(
         report.contains("a.stl <-> b.stl interfere with the motions combined at")
-            && report.contains("positions between them were not checked"),
+            && report.contains("Combined motion check: 256 position(s)"),
         "{report}"
     );
     // A post inside the workspace, which no corner of the ranges reaches.
@@ -350,7 +350,7 @@ fn motion_sweep_checks_combined_xy_corners_and_keeps_single_axis_control_pass() 
         String::from_utf8_lossy(&clear_corners.stderr)
     );
     assert!(
-        report.contains("positions between them were not checked"),
+        report.contains("Combined motion check: 256 position(s)"),
         "{report}"
     );
     let _ = fs::remove_dir_all(dir);
@@ -397,4 +397,133 @@ fn motion_sweep_rejects_malformed_motion_declarations() {
     }
     let absent = run_motion("absent", "{}");
     assert_eq!(absent.status.code(), Some(0), "{}", text(&absent));
+}
+
+/// Runs motion-sweep on box parts named a.stl, b.stl, ... and returns (exit code, report).
+fn sweep_boxes(tag: &str, boxes: &[([f64; 3], [f64; 3])], joints: &str) -> (Option<i32>, String) {
+    let dir = temp_dir(tag);
+    let names: Vec<String> = ('a'..='z')
+        .take(boxes.len())
+        .map(|name| format!("{name}.stl"))
+        .collect();
+    for (name, (lo, hi)) in names.iter().zip(boxes) {
+        fs::write(dir.join(name), box_stl(*lo, *hi)).unwrap();
+    }
+    fs::write(dir.join("joints.json"), joints).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .current_dir(&dir)
+        .env("OPENSCAD", dir.join("no-openscad-here"))
+        .args(["motion-sweep", "--joints", "joints.json"])
+        .args(&names)
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(dir);
+    (output.status.code(), text(&output))
+}
+
+const XY_50: &str = r#""motion":[{"id":"x","range_deg":[0,50],"drivers":[{"part":"a","type":"prismatic","axis":[1,0,0]}]},{"id":"y","range_deg":[0,50],"drivers":[{"part":"a","type":"prismatic","axis":[0,1,0]}]}]"#;
+
+/// The grid steps 3.33 mm; a 1 mm cube at (1.5, 1.5) fits between its positions, so 2.x said PASS (exit 0).
+#[test]
+fn combined_motion_finds_a_post_between_the_grid_positions() {
+    let cube = ([0.0; 3], [1.0; 3]);
+    let post = ([1.5, 1.5, 0.0], [2.5, 2.5, 1.0]);
+    let joints = format!("{{\"static\":[\"b\"],{XY_50}}}");
+    let (code, report) = sweep_boxes("motion-xy-missed", &[cube, post], &joints);
+    assert_eq!(code, Some(3), "{report}");
+    assert!(
+        report.contains("FAIL: a.stl <-> b.stl interfere with the motions combined at"),
+        "{report}"
+    );
+    // Control: the same post 0.5 mm above the plane of motion never touches.
+    let above = ([1.5, 1.5, 1.5], [2.5, 2.5, 2.5]);
+    let (code, report) = sweep_boxes("motion-xy-above", &[cube, above], &joints);
+    assert_eq!(code, Some(0), "{report}");
+    assert!(
+        report.contains("proven clear at every combination of the motions: a.stl <-> b.stl"),
+        "{report}"
+    );
+}
+
+/// 0.0001 mm at the end of the range is not measurably a clash, and too little to prove clear. 2.x said PASS.
+#[test]
+fn combined_motion_with_an_unprovable_gap_is_inconclusive() {
+    let (code, report) = sweep_boxes(
+        "motion-xy-gap",
+        &[
+            ([0.0; 3], [1.0; 3]),
+            ([51.0001, 20.0, 0.0], [52.0, 21.0, 1.0]),
+        ],
+        &format!("{{\"static\":[\"b\"],{XY_50}}}"),
+    );
+    assert_eq!(code, Some(5), "{report}");
+    assert!(
+        report.contains("INCONCLUSIVE: a.stl <-> b.stl not proven clear after")
+            && report.contains("x ")
+            && report.contains("narrow the ranges"),
+        "{report}"
+    );
+}
+
+/// An arm that slides 0..30 mm and turns 0..90 degrees on the slide.
+#[test]
+fn combined_rotary_and_linear_motion_is_proven_or_fails() {
+    let arm = ([0.0, -0.5, 0.0], [20.0, 0.5, 1.0]);
+    let joints = r#"{"static":["b"],"motion":[{"id":"slide","range_deg":[0,30],"drivers":[{"part":"a","type":"prismatic","axis":[1,0,0]}]},{"id":"turn","range_deg":[0,90],"drivers":[{"part":"a","type":"revolute","axis":[0,0,1]}]}]}"#;
+    let (code, report) = sweep_boxes(
+        "motion-arm-clear",
+        &[arm, ([0.0, 21.5, 0.0], [50.0, 22.0, 1.0])],
+        joints,
+    );
+    assert_eq!(code, Some(0), "{report}");
+    let (code, report) = sweep_boxes(
+        "motion-arm-clash",
+        &[arm, ([40.0, 10.0, 0.0], [41.0, 11.0, 1.0])],
+        joints,
+    );
+    assert_eq!(code, Some(3), "{report}");
+}
+
+/// Nine motions: the proof covers all of them, the grid for a declared contact only the first eight.
+#[test]
+fn combined_motion_beyond_eight_motions_holds_only_declared_contacts_back() {
+    let motions: Vec<String> = (0..9)
+        .map(|n| {
+            format!(
+                r#"{{"id":"m{n}","range_deg":[0,1],"drivers":[{{"part":"a","type":"prismatic","axis":[1,0,0]}}]}}"#
+            )
+        })
+        .collect();
+    let motion = motions.join(",");
+    let slider = ([0.0; 3], [1.0; 3]);
+    let far = ([30.0, 0.0, 0.0], [31.0, 1.0, 1.0]);
+    let rail = ([-5.0, 0.0, -1.0], [20.0, 1.0, 0.0]);
+    let (code, report) = sweep_boxes(
+        "motion-nine-clear",
+        &[slider, far],
+        &format!(r#"{{"static":["b"],"motion":[{motion}]}}"#),
+    );
+    assert_eq!(code, Some(0), "{report}");
+    let contact = r#""contacts":[{"pair":["a","b"],"joint_type":"slide"}]"#;
+    let (code, report) = sweep_boxes(
+        "motion-nine-contact",
+        &[slider, rail],
+        &format!(r#"{{"static":["b"],{contact},"motion":[{motion}]}}"#),
+    );
+    assert_eq!(code, Some(5), "{report}");
+    assert!(report.contains("held still: m8"), "{report}");
+    // Control: two motions on the same rail are sampled, said so, and keep their PASS.
+    let (code, report) = sweep_boxes(
+        "motion-two-contact",
+        &[slider, rail],
+        &format!(
+            r#"{{"static":["b"],{contact},"motion":[{}]}}"#,
+            motions[..2].join(",")
+        ),
+    );
+    assert_eq!(code, Some(0), "{report}");
+    assert!(
+        report.contains("sampled only (declared contact") && report.contains("a.stl <-> b.stl"),
+        "{report}"
+    );
 }

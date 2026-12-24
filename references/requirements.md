@@ -34,8 +34,10 @@ include/import/surface closures, resolved SCAD library files, JSON and Markdown 
 STLs; changing one makes coverage NOT CHECKED until validation runs again.
 
 The release gate also blocks on failed or inconclusive `limits`, `env`, `declarations`, and `receipt` checks, even
-when a profile omits those checks. A FAIL record not selected by any requirement in the specification blocks release,
-even when the active profile omits its requirement. A receipt material table hash is checked against the current
+when a profile omits those checks. A FAIL or INCONCLUSIVE record not selected by any requirement in the specification blocks release,
+even when the active profile omits its requirement. The same applies to FAIL or INCONCLUSIVE check statuses when a check wrote no record;
+SKIP, SKIPPED and ADVISORY statuses do not block. To accept an inconclusive check deliberately, select it with a requirement and add an
+applicable waiver in `waivers.json`; after human approval, the gate can complete. A receipt material table hash is checked against the current
 checker table when the record names a file under the skill root. Validation receipts produced with user `--define`
 values cannot support coverage.
 Human approval is profile-specific and bound to the source/declaration snapshot as well as the spec, geometry and

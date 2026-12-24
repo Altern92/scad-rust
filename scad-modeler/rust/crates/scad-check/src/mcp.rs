@@ -561,7 +561,9 @@ fn spawn(subcommand: &'static str, argv: Vec<OsString>, root: &Path, tmp: &Path)
                 )
             });
             envelope["exit_code"] = code.into();
-            (envelope, crashed)
+            // Exit 4 is a usage error: the call was wrong, not a result. FAIL (3), not checked (2)
+            // and inconclusive (5) are results and stay isError false.
+            (envelope, crashed || code == 4)
         }
     };
     let mut stderr = captured(&tmp.join("stderr"));

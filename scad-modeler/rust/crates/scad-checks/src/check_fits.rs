@@ -1348,6 +1348,13 @@ fn run_stls_with_model(
     if fits.is_empty() && warns.is_empty() {
         return skip("SKIP: fits, no fit declared in joints.json and no undeclared near-contact -- nothing to check".into());
     }
+    if fits.is_empty() {
+        lines.push(format!(
+            "SKIP: fits, no fit declared in joints.json, {} undeclared near-contact(s) -- not checked",
+            warns.len()
+        ));
+        return with_records(Outcome::new(Verdict::NotApplicable("none".into()), lines));
+    }
     lines.push(format!(
         "PASS: fits, {} fit(s) checked, {} warning(s)",
         fits.len(),

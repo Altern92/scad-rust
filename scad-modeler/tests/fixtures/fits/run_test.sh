@@ -33,7 +33,7 @@ out=$("$C" check-fits --project-dir "$t/iso_int" 2>&1); rc=$?
 # (e) near contact
 mkdir -p "$t/near/build/positioned"; sh "$here/make_stls.sh" "$t/near/build/positioned" near 0.2
 out=$("$C" check-fits --project-dir "$t/near" 2>&1); rc=$?
-[ $rc -eq 0 ] && grep -q "^WARN: .*blk_a.*blk_b.*untoleranced" <<< "$out" && ! grep -q "^SKIP" <<< "$out" || die "(e) near contact: expected WARN exit 0, rc=$rc"
+[ $rc -eq 2 ] && grep -q "^WARN: .*blk_a.*blk_b.*untoleranced" <<< "$out" && ! grep -q "^PASS" <<< "$out" || die "(e) near contact, no fit declared: expected WARN and exit 2, rc=$rc"
 out=$("$C" check-fits --project-dir "$t/near" --strict 2>&1); rc=$?
 [ $rc -eq 3 ] && grep -q "^FAIL: .*untoleranced" <<< "$out" || die "(e) --strict: expected FAIL exit 3, rc=$rc"
 echo '{"contacts": [{"pair": ["blk_b", "blk_a"], "joint_type": "touch"}]}' > "$t/near/joints.json"

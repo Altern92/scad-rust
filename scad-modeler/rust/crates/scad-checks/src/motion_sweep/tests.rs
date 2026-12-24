@@ -2337,6 +2337,41 @@ fn h4_slightly_asymmetric_gear_gets_no_shortcut() {
     assert!(text.contains("gear periodicity refused"), "{text}");
 }
 
+fn h4_two_toothed_drivers(second_axis: &str) -> Outcome {
+    h4_run(
+        &[
+            ("square", cube([-1.0; 3], [1.0; 3])),
+            ("block", cube([1.2, -0.2, -1.0], [2.0, 0.2, 1.0])),
+        ],
+        &format!(
+            r#"{{"static":["block"],"motion":[{{"id":"square","range_deg":[0,360],"step_deg":2,"drivers":[{{"part":"square","type":"revolute","axis":[0,0,1],"teeth":4}},{{"part":"square","type":"revolute","axis":{second_axis},"teeth":4}}]}}]}}"#
+        ),
+    )
+}
+
+#[test]
+fn two_toothed_drivers_of_one_part_about_different_axes_get_no_period_shortcut() {
+    let text = format!("{:?}", h4_two_toothed_drivers("[1,0,0]"));
+    assert!(!text.contains("gear periodicity: sweeping"), "{text}");
+    assert!(
+        text.contains(
+            "gear periodicity refused: a part has two revolute drivers about different axes"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn two_toothed_drivers_of_one_part_about_one_axis_keep_the_period_shortcut() {
+    // Same line, opposite sense: the rotations commute, so the shortcut still holds.
+    let text = format!("{:?}", h4_two_toothed_drivers("[0,0,-1]"));
+    assert!(
+        text.contains("gear periodicity: sweeping 90.000deg"),
+        "{text}"
+    );
+    assert!(!text.contains("different axes"), "{text}");
+}
+
 fn h4_stops(range: &str, stops: &str) -> Outcome {
     h4_run(
         &[
@@ -2408,4 +2443,96 @@ fn slab04_face_overlap_pose_passes_a_0_4_mm_press_fit_window() {
         BURIED_FIN_JOINTS,
     );
     assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+}
+
+/// Brute force: inside random cells no vertex moves farther from its place at the cell's middle than the bound allows.
+/// The second revolute swings the part 200 mm away from the first one's axis, where a bound from the rest pose fails.
+#[test]
+fn combined_pair_speeds_cover_measured_movement_of_nested_motions() {
+    let parts = [
+        prepared_part("a.stl", cube([-0.5; 3], [0.5; 3])),
+        prepared_part("b.stl", cube([300.0; 3], [301.0; 3])),
+    ];
+    let motion_parts = vec![
+        vec![(json!({"type":"revolute","axis":[0,0,1]}), 0)],
+        vec![(json!({"type":"prismatic","axis":[0,1,0],"ratio":2.0}), 0)],
+        vec![(
+            json!({"type":"revolute","axis":[0,0,1],"origin":[100,0,0]}),
+            0,
+        )],
+    ];
+    let ranges = [(0.0, 90.0), (-5.0, 20.0), (0.0, 180.0)];
+    let pair = Pair {
+        a: 0,
+        b: 1,
+        allow: None,
+        required: 0.0,
+        declared_joint_type: None,
+        declared_window: None,
+    };
+    let speeds = combined_pair_speeds(&pair, &parts, &motion_parts, &ranges).unwrap();
+    assert!(speeds[0] > 200f64.to_radians(), "{speeds:?}");
+    let place = |values: &[f64]| -> Vec<_> {
+        let pose = combined_transforms(&motion_parts, values).unwrap()[&0];
+        parts[0]
+            .mesh
+            .vertices
+            .iter()
+            .map(|v| pose.transform_point(scad_mesh::query::QueryVector::new(v[0], v[1], v[2])))
+            .collect()
+    };
+    let mut tightest: f64 = 0.0;
+    for n in 0..12 * 12 * 12 {
+        let cell = [n % 12, n / 12 % 12, n / 144];
+        let half: [f64; 3] = std::array::from_fn(|i| (ranges[i].1 - ranges[i].0) / 24.0);
+        let middle: [f64; 3] =
+            std::array::from_fn(|i| ranges[i].0 + half[i] * f64::from(2 * cell[i] + 1));
+        let bound: f64 = speeds
+            .iter()
+            .zip(half)
+            .map(|(speed, half)| speed * half)
+            .sum();
+        let start = place(&middle);
+        for corner in 0..8 {
+            let end: [f64; 3] = std::array::from_fn(|i| {
+                middle[i]
+                    + if corner >> i & 1 == 1 {
+                        half[i]
+                    } else {
+                        -half[i]
+                    }
+            });
+            for (from, to) in start.iter().zip(place(&end)) {
+                let moved = (to - *from).length();
+                assert!(moved <= bound, "moved {moved} > bound {bound} at {end:?}");
+                tightest = tightest.max(moved / bound);
+            }
+        }
+    }
+    assert!(tightest > 0.3, "the bound is uselessly wide: {tightest}");
+}
+
+/// A carriage and the tool on it share the first motion; only the second one moves them against each other.
+#[test]
+fn combined_pair_speeds_ignore_a_shared_carriage() {
+    let parts = [
+        prepared_part("a.stl", cube([0.0; 3], [1.0; 3])),
+        prepared_part("b.stl", cube([0.0, 0.0, 5.0], [1.0, 1.0, 6.0])),
+    ];
+    let slide = |id: &str, axis: [i32; 3]| json!({"type":"prismatic","axis":axis,"_driver_id":id});
+    let motion_parts = vec![
+        vec![(slide("0.0", [1, 0, 0]), 0), (slide("0.0", [1, 0, 0]), 1)],
+        vec![(slide("1.0", [0, 1, 0]), 1)],
+    ];
+    let pair = Pair {
+        a: 0,
+        b: 1,
+        allow: None,
+        required: 0.0,
+        declared_joint_type: None,
+        declared_window: None,
+    };
+    let speeds =
+        combined_pair_speeds(&pair, &parts, &motion_parts, &[(0.0, 50.0), (0.0, 50.0)]).unwrap();
+    assert_eq!(speeds, [0.0, 1.0]);
 }

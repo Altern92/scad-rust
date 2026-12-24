@@ -11,6 +11,9 @@ on:
         description: "Mutate changes since this git revision (default: 8 days ago)"
         required: false
 
+permissions:
+  contents: read
+
 jobs:
   deps:
     uses: ./.github/workflows/ci-deps.yml
