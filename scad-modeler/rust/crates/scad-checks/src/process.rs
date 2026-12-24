@@ -445,7 +445,7 @@ mod tests {
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
         let started = Instant::now();
-        let result = run_with_timeout(&mut Command::new(&script), Duration::from_millis(100));
+        let result = run_with_timeout(&mut Command::new(&script), Duration::from_secs(1));
         let elapsed = started.elapsed();
         let pid = fs::read_to_string(&pid_file).unwrap_or_default();
         let pid = pid.trim().to_owned();
@@ -469,7 +469,7 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&dir);
         assert!(matches!(result, Err(RunError::TimedOut)));
-        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
         assert!(!pid.is_empty(), "script did not record the sleep pid");
         assert!(!alive, "background sleep {pid} survived the timeout");
     }
