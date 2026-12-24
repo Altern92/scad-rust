@@ -8,14 +8,13 @@ jobs:
   occt:
     name: ${{ matrix.code }} ${{ matrix.n }}
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        code: [main, pr384]
-        n: [1, 2]
+        code: [pr384]
+        n: [1, 2, 3, 4]
         include:
-          - { code: main, ref: 019a8be855774a9c1e1eb206e4216f5785424cd0 }
           - { code: pr384, ref: 5f003c97ede9906c751d7b3cb56523e3b9674488 }
     env:
       CMAKE_POLICY_VERSION_MINIMUM: "3.5"
@@ -33,22 +32,74 @@ jobs:
         with:
           workspaces: scad-modeler/rust
           save-if: false
-      - name: Machine
-        run: sysctl hw.memsize hw.ncpu; df -h /; vm_stat | head -5
       - name: Build tests
         timeout-minutes: 20
-        run: cargo test $F -p scad-checks -p scad-check --no-run
-      - name: CLI tests
-        timeout-minutes: 12
-        run: |
-          (while sleep 10; do date +%T; sysctl -n vm.swapusage; ps -Aro %cpu=,rss=,comm= | head -4; done) & trap "kill $!" EXIT
-          cargo test $F -p scad-check
-      - name: Library tests
-        if: always()
-        timeout-minutes: 12
-        run: |
-          (while sleep 10; do date +%T; sysctl -n vm.swapusage; ps -Aro %cpu=,rss=,comm= | head -4; done) & trap "kill $!" EXIT
-          cargo test $F -p scad-checks
-      - name: Disk after
-        if: always()
-        run: df -h /
+        run: cargo test $F -p scad-check --no-run
+      - name: "render_timeout_tree first"
+        if: matrix.n <= 2
+        timeout-minutes: 8
+        run: for i in $(seq 12); do cargo test $F -p scad-check --test render_timeout_tree_cli || exit 1; done
+      - name: "ac_partial_v3_cli"
+        if: success()
+        timeout-minutes: 8
+        run: for i in $(seq 4); do cargo test $F -p scad-check --test ac_partial_v3_cli || exit 1; done
+      - name: "assembly_sequence_excused_cli"
+        if: success()
+        timeout-minutes: 8
+        run: for i in $(seq 4); do cargo test $F -p scad-check --test assembly_sequence_excused_cli || exit 1; done
+      - name: "behavior_records_cli"
+        if: success()
+        timeout-minutes: 8
+        run: for i in $(seq 4); do cargo test $F -p scad-check --test behavior_records_cli || exit 1; done
+      - name: "false_pass_scan_motion_cli"
+        if: success()
+        timeout-minutes: 8
+        run: for i in $(seq 4); do cargo test $F -p scad-check --test false_pass_scan_motion_cli || exit 1; done
+      - name: "fasteners_record_paths_cli"
+        if: success()
+        timeout-minutes: 8
+        run: for i in $(seq 4); do cargo test $F -p scad-check --test fasteners_record_paths_cli || exit 1; done
+      - name: "fit_missing_param_cli"
+        if: success()
+        timeout-minutes: 8
+        run: for i in $(seq 4); do cargo test $F -p scad-check --test fit_missing_param_cli || exit 1; done
+      - name: "mcp_stdio"
+        if: success()
+        timeout-minutes: 8
+        run: for i in $(seq 4); do cargo test $F -p scad-check --test mcp_stdio || exit 1; done
+      - name: "press_fit_cli"
+        if: success()
+        timeout-minutes: 8
+        run: for i in $(seq 4); do cargo test $F -p scad-check --test press_fit_cli || exit 1; done
+      - name: "release_gate_uncovered_cli"
+        if: success()
+        timeout-minutes: 8
+        run: for i in $(seq 4); do cargo test $F -p scad-check --test release_gate_uncovered_cli || exit 1; done
+      - name: "requirements_cli"
+        if: success()
+        timeout-minutes: 8
+        run: for i in $(seq 4); do cargo test $F -p scad-check --test requirements_cli || exit 1; done
+      - name: "stackup_monte_carlo_cli"
+        if: success()
+        timeout-minutes: 8
+        run: for i in $(seq 4); do cargo test $F -p scad-check --test stackup_monte_carlo_cli || exit 1; done
+      - name: "strength_unjudged_limits_cli"
+        if: success()
+        timeout-minutes: 8
+        run: for i in $(seq 4); do cargo test $F -p scad-check --test strength_unjudged_limits_cli || exit 1; done
+      - name: "upstream_diagnostics_cli"
+        if: success()
+        timeout-minutes: 8
+        run: for i in $(seq 4); do cargo test $F -p scad-check --test upstream_diagnostics_cli || exit 1; done
+      - name: "v3_adversarial_cli"
+        if: success()
+        timeout-minutes: 8
+        run: for i in $(seq 4); do cargo test $F -p scad-check --test v3_adversarial_cli || exit 1; done
+      - name: "render_timeout_tree last"
+        if: matrix.n > 2
+        timeout-minutes: 8
+        run: for i in $(seq 12); do cargo test $F -p scad-check --test render_timeout_tree_cli || exit 1; done
+      - name: "all CLI tests"
+        if: success()
+        timeout-minutes: 8
+        run: for i in $(seq 2); do cargo test $F -p scad-check  || exit 1; done
