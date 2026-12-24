@@ -458,6 +458,13 @@ This is **one static pose**. For anything that moves, sweep it:
 scad-check motion-sweep --joints joints.json build/*.stl
 ```
 
+When one part is moved by two or more motions (an XY stage, a slide that also turns), the motions are also checked
+together. PASS then needs a proof for every combination, not only for sampled positions: cells of the combined range
+are halved until the measured clearance exceeds the most the parts can approach inside the cell. A real clash or a
+clearance below `min_clearance_mm` is FAIL (3); a gap too small to prove within the position limit is INCONCLUSIVE (5)
+and names the pair and the place. A declared contact without `min_clearance_mm` touches by design, so it is only
+sampled on a grid, and the report says so; with more than 8 motions that grid cannot vary them all: INCONCLUSIVE (5).
+
 Add a `motion` block to the same `joints.json` (see `templates/joints.json`):
 each driver gets an axis, an origin, and a `ratio` — its motion per unit of the
 sweep parameter. **Meshing external gears turn opposite ways, so one ratio is
