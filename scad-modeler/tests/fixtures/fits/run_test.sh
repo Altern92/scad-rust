@@ -38,7 +38,7 @@ out=$("$C" check-fits --project-dir "$t/near" --strict 2>&1); rc=$?
 [ $rc -eq 3 ] && grep -q "^FAIL: .*untoleranced" <<< "$out" || die "(e) --strict: expected FAIL exit 3, rc=$rc"
 echo '{"contacts": [{"pair": ["blk_b", "blk_a"], "joint_type": "touch"}]}' > "$t/near/joints.json"
 out=$("$C" check-fits --project-dir "$t/near" --strict 2>&1); rc=$?
-[ $rc -eq 0 ] && ! grep -q "WARN" <<< "$out" || die "(f) declared pair must not WARN, rc=$rc"
+[ $rc -eq 2 ] && grep -q "^SKIP" <<< "$out" && ! grep -q "WARN" <<< "$out" || die "(f) declared pair without a fit: expected SKIP and no WARN, rc=$rc"
 rm "$t/near/joints.json"; rm -rf "$t/far"; mkdir -p "$t/far/build/positioned"; sh "$here/make_stls.sh" "$t/far/build/positioned" near 2.0
 out=$("$C" check-fits --project-dir "$t/far" --strict 2>&1); rc=$?
 [ $rc -eq 2 ] && grep -q "^SKIP" <<< "$out" || die "(f) 2 mm gap, no fits: expected SKIP, rc=$rc"
