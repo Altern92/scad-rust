@@ -298,7 +298,7 @@ fn motion_sweep_checks_combined_xy_corners_and_keeps_single_axis_control_pass() 
     );
     assert!(
         report.contains("a.stl <-> b.stl interfere with the motions combined at")
-            && report.contains("positions between them were not checked"),
+            && report.contains("maximum relative movement to a cell corner"),
         "{report}"
     );
     // A post inside the workspace, which no corner of the ranges reaches.
@@ -350,7 +350,7 @@ fn motion_sweep_checks_combined_xy_corners_and_keeps_single_axis_control_pass() 
         String::from_utf8_lossy(&clear_corners.stderr)
     );
     assert!(
-        report.contains("positions between them were not checked"),
+        report.contains("every grid cell is proven clear"),
         "{report}"
     );
     let _ = fs::remove_dir_all(dir);

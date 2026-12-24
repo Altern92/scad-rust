@@ -2024,6 +2024,34 @@ fn combined_motion_positions(motions: &[Value]) -> Vec<Vec<f64>> {
     positions
 }
 
+fn combined_cell_bound(
+    motions: &[Value],
+    motion_parts: &[Vec<(Value, usize)>],
+    parts: &[Part],
+) -> f64 {
+    motions
+        .iter()
+        .zip(motion_parts)
+        .map(|(motion, drivers)| {
+            let range = motion.get("range_deg").and_then(Value::as_array);
+            let lo = motion_angle(range.and_then(|values| values.first()), 0.0);
+            let hi = motion_angle(range.and_then(|values| values.get(1)), 360.0);
+            let count = combined_motion_positions(motions).len();
+            let per_axis = (count as f64)
+                .powf(1.0 / motions.len().max(1) as f64)
+                .floor()
+                .max(2.0);
+            let half_step = (hi - lo).abs() / (2.0 * (per_axis - 1.0));
+            drivers
+                .iter()
+                .map(|(driver, part)| {
+                    driver_speed_bound(driver, &parts[*part]).unwrap_or(f64::INFINITY) * half_step
+                })
+                .sum::<f64>()
+        })
+        .sum()
+}
+
 enum SweepError {
     Usage(String),
     Geometry(String),
@@ -2916,10 +2944,34 @@ pub fn run(
                 });
             }
         }
-        lines.push(format!(
-            "Combined motion check: {} position(s) on a grid over all motions; positions between them were not checked.",
-            positions.len()
-        ));
+        let proof_bound = combined_cell_bound(&motions, &motion_parts, &parts);
+        let mut minimum_clearance = f64::INFINITY;
+        let mut sampled_pairs = Vec::new();
+        for pair in &combined_pairs {
+            if pair.allow.is_some() {
+                sampled_pairs.push(format!(
+                    "{} <-> {}",
+                    base(&parts[pair.a].path),
+                    base(&parts[pair.b].path)
+                ));
+            }
+        }
+        lines.push(format!("Combined motion check: {} grid position(s); maximum relative movement to a cell corner is {:.3} mm.", positions.len(), proof_bound));
+        for pair in &sampled_pairs {
+            lines.push(format!("  sampled only (declared contact): {pair}"));
+        }
+        if motions.len() > 8 {
+            unverified = true;
+            let held = motions
+                .iter()
+                .skip(8)
+                .map(|m| string(m.get("id"), "motion"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(format!(
+                "INCONCLUSIVE: only the first 8 motions were varied; held still: {held}."
+            ));
+        }
         for (position_index, values) in positions.iter().enumerate() {
             let mut transforms = BTreeMap::new();
             let mut composed = true;
@@ -2955,6 +3007,9 @@ pub fn run(
                     ));
                     break;
                 }
+                Ok((clearance, _, _, _)) => {
+                    minimum_clearance = minimum_clearance.min(clearance);
+                }
                 Err(error) => {
                     unverified = true;
                     lines.push(format!(
@@ -2963,7 +3018,22 @@ pub fn run(
                     ));
                     break;
                 }
-                _ => {}
+            }
+        }
+        if !failed && combined_pairs.iter().any(|pair| pair.allow.is_none()) {
+            let required = combined_pairs
+                .iter()
+                .filter(|pair| pair.allow.is_none())
+                .map(|pair| pair.required)
+                .fold(0.0, f64::max);
+            if minimum_clearance > proof_bound + required {
+                lines.push(format!(
+                    "  PASS: every grid cell is proven clear; smallest margin {:.3} mm.",
+                    minimum_clearance - proof_bound - required
+                ));
+            } else {
+                unverified = true;
+                lines.push(format!("INCONCLUSIVE: combined grid cells remain unproven for {} position(s); narrow the motion ranges or use smaller motion steps.", positions.len()));
             }
         }
     }
