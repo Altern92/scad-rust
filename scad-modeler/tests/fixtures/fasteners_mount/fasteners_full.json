@@ -7,7 +7,7 @@
  ],
  "fasteners": [
   {
-   "name": "BK12 bolt 1",
+   "name": "BK12 bolt 1", "installed_before": ["leg"],
    "start": [
     15,
     10,
@@ -25,7 +25,7 @@
    "into": "plate"
   },
   {
-   "name": "BK12 bolt 2",
+   "name": "BK12 bolt 2", "installed_before": ["leg"],
    "start": [
     15,
     30,

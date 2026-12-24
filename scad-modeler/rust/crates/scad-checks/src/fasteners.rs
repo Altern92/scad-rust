@@ -1,4 +1,5 @@
 //! Positioned fastener path, engagement, mounting, and host-hole checks.
+use crate::motion_sweep::aabb;
 use scad_core::components::{nuts, socket_head_cap_screws};
 use scad_core::model::{ResolveError, resolve_name};
 use scad_core::record::{
@@ -591,6 +592,35 @@ struct ToolAccess {
     uncertainty_mm3: f64,
 }
 
+/// Positioned parts that go on after this screw is driven, so its tool never meets them (`installed_before`).
+fn parts_added_later(
+    f: &Value,
+    meshes: &[(String, std::rc::Rc<Mesh>, Containment)],
+) -> Result<Vec<String>, String> {
+    let Some(value) = f.get("installed_before") else {
+        return Ok(Vec::new());
+    };
+    let names = value
+        .as_array()
+        .ok_or("installed_before must be a list of part names")?;
+    names
+        .iter()
+        .map(|name| {
+            let name = name
+                .as_str()
+                .ok_or("installed_before must be a list of part names")?;
+            let part = resolve_name(meshes.iter().map(|m| m.0.as_str()), name)
+                .map_err(|_| format!("installed_before {name:?} matches no positioned STL"))?;
+            if text(f, "into").is_some_and(|into| selects(meshes, into, part)) {
+                return Err(format!(
+                    "installed_before names {name:?}, the part the screw threads into"
+                ));
+            }
+            Ok(part.to_owned())
+        })
+        .collect()
+}
+
 fn tool_access(
     f: &Value,
     meshes: &[(String, std::rc::Rc<Mesh>, Containment)],
@@ -649,7 +679,15 @@ fn tool_access(
         * facet_deviation;
     let mut blocked = Vec::new();
     let mut overlap_mm3: f64 = 0.0;
+    let later = parts_added_later(f, meshes)?;
+    let tool_bounds = aabb(&tool);
     for (part, mesh, _) in meshes {
+        let apart = aabb(mesh)
+            .zip(tool_bounds)
+            .is_some_and(|(a, b)| (0..3).any(|k| a[1][k] < b[0][k] || b[1][k] < a[0][k]));
+        if apart || later.contains(part) {
+            continue;
+        }
         let overlap = intersection(mesh, &tool)
             .map_err(|error| format!("Boolean intersection failed for {part}: {error}"))?;
         let volume = overlap.metrics().volume.abs();
@@ -1667,6 +1705,11 @@ pub(crate) fn run_with_assets(
                         "tool shank envelope"
                     }
                 ));
+                if let Some(later) = f.get("installed_before") {
+                    lines.push(format!(
+                        "       declared installed before {later}: tool access not checked against it"
+                    ));
+                }
                 pending_tool_records.push(tool_record(
                     format!("fasteners tool access {name}"),
                     &measured_paths,

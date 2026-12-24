@@ -27,7 +27,8 @@ own codes (0 PASS, 1 FAIL, 2 inconclusive, 5 usage error).
 2. **Conformance.** Replace tests for exit 1 and 2 with 3 and 5.
 3. **Springs and snaps.** Add `max_shear_mpa` or `max_strain` to the case in `loads.json`, from the material's data sheet.
 4. **Fasteners.** Add `"drive_type": "hex_key"`, `"screwdriver"` or `"wrench"`, together with `head_d` and `head_h`. With a
-   drive type but no head size the tool access is INCONCLUSIVE (exit 5).
+   drive type but no head size the tool access is INCONCLUSIVE (exit 5). If a part that is put on later covers the head,
+   list that part in the screw's `installed_before`, for example `["leg"]`; otherwise the tool counts as blocked (exit 3).
 5. **Monte Carlo stackups.** Widen the limits, tighten the tolerances until the worst case fits, or use measured
    `samples_file` data for every link of the chain. For a one-off print use `method: worst`.
 6. **A part moved by two or more motions.** For exit 5, read the pair and the place in the message, then widen the gap,

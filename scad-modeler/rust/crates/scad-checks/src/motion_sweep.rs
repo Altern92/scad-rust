@@ -744,7 +744,7 @@ fn composed_transforms(
     }
     Ok(poses)
 }
-fn aabb(mesh: &Mesh) -> Option<[[f64; 3]; 2]> {
+pub(crate) fn aabb(mesh: &Mesh) -> Option<[[f64; 3]; 2]> {
     mesh.metrics().bounds
 }
 fn overlap(a: [[f64; 3]; 2], b: [[f64; 3]; 2]) -> bool {

@@ -10,7 +10,8 @@ A check no longer passes on something it did not judge. `docs/migration-3.0.md` 
   grid positions. A clash between the old positions is exit 3; a gap too small to prove is INCONCLUSIVE, exit 5, and names
   the pair and the place (was PASS). Declared contacts without a clearance are still only sampled, and the report says so.
 - **Limits that were not declared:** `check-strength` exits 2 for a spring without `max_shear_mpa` or a snap without
-  `max_strain`; `check-fasteners` exits 2 for a fastener without a `drive_type` (both were 0).
+  `max_strain`; `check-fasteners` exits 2 for a fastener without a `drive_type` (both were 0). The new
+  `installed_before` list on a screw names parts that go on after it is driven, so they do not block its tool.
 - **Stackup Monte Carlo:** a sampled PASS whose worst case leaves the limits is INCONCLUSIVE, exit 5, unless every link
   uses measured `samples_file` data (was PASS).
 - **Nothing to check:** `check-fits` and `check-assembly-sequence` exit 2 when they checked nothing (was 0).

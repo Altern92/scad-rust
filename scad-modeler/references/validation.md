@@ -917,6 +917,8 @@ no limits: thresholds stay in `joints.json` / `loads.json` under `limits.lock`, 
   (exit 5); a FAIL stays FAIL.
   Tool access needs an explicit or inferred `drive_type`; if none is available, the overall check is NOT CHECKED
   (exit 2) unless another fastener, mount or crossing fails. Supported values are `hex_key`, `screwdriver` and `wrench`.
+  Parts that go on after the screw is driven are listed in its `installed_before` (e.g. `["leg"]`): tool access is not
+  checked against them, and the report says so. Head room is still checked against every part.
 
 **Two gates, opposite failure modes.** The stop hook (`hook stop-gate`) is **fail-open**: it is a
 reminder for the agent, exits 0 on its own errors and can be disabled (`SCAD_STOP_GATE=0`). The release
