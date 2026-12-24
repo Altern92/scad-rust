@@ -122,6 +122,7 @@ install:
 
 ```sh
 shasum -a 256 -c scad-check-<version>-<platform>.tar.gz.sha256   # sha256sum -c on Linux
+gh attestation verify scad-check-<version>-<platform>.tar.gz --repo <owner>/<repo>
 tar -xzf scad-check-<version>-<platform>.tar.gz
 cd scad-check-<version>-<platform>
 bash install.sh --bin scad-modeler/bin/scad-check --target "$HOME/.claude/skills"

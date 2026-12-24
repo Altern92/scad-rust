@@ -19,6 +19,9 @@ env:
   MANIFOLD_CSG_NO_SCCACHE: "1"
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     if: github.event_name != 'push' || github.ref_type == 'tag'

@@ -36,6 +36,9 @@ env:
   MANIFOLD_CSG_NO_SCCACHE: "1"
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
+permissions:
+  contents: read
+
 jobs:
   # AC-R31.3: a Rust source change must add a #[test] (scripts/check-fix-has-test.sh). Docs-only PRs do not run CI.
   fix-has-test:
