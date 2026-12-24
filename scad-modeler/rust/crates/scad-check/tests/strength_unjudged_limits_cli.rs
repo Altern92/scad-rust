@@ -40,6 +40,8 @@ fn run_strength(dir: &Path, cases: &str) -> (Option<i32>, String) {
         .args(["check-strength", "--project-dir"])
         .arg(dir)
         .env("SCAD_MODELER_SKILL_ROOT", skill_root())
+        .env("SCAD_RECEIPT_KEY", dir.join("throwaway-receipt.key"))
+        .env("SCAD_MODELER_LOG_DIR", dir.join("log"))
         .output()
         .expect("run scad-check check-strength");
     let text = format!(
@@ -48,6 +50,65 @@ fn run_strength(dir: &Path, cases: &str) -> (Option<i32>, String) {
         String::from_utf8_lossy(&output.stderr)
     );
     (output.status.code(), text)
+}
+
+#[test]
+fn spring_without_max_shear_is_not_checked_even_when_another_limit_holds() {
+    let dir = scratch("spring-no-max-shear");
+    let (code, text) = run_strength(
+        &dir,
+        r#"{"name":"spring","type":"spring","wire_d_mm":1,"mean_d_mm":8,"active_coils":8,"total_coils":10,"G_mpa":79300,"free_length_mm":30,"installed_length_mm":25,"working_length_mm":15,"min_force_N":1}"#,
+    );
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("no max_shear_mpa"), "{text}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn spring_with_max_shear_still_passes_when_within_limit() {
+    let dir = scratch("spring-judged-pass");
+    let (code, text) = run_strength(
+        &dir,
+        r#"{"name":"spring","type":"spring","wire_d_mm":1,"mean_d_mm":8,"active_coils":8,"total_coils":10,"G_mpa":79300,"free_length_mm":30,"installed_length_mm":25,"working_length_mm":15,"max_shear_mpa":900}"#,
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn snap_without_max_strain_is_not_checked_even_when_another_limit_holds() {
+    let dir = scratch("snap-no-max-strain");
+    let (code, text) = run_strength(
+        &dir,
+        r#"{"name":"snap","type":"snap","length_mm":15,"thickness_mm":1.5,"width_mm":5,"deflection_mm":1.2,"E_mpa":2000,"max_mate_force_N":100000}"#,
+    );
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("no max_strain"), "{text}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn snap_without_max_strain_is_not_checked_and_other_case_fail_wins() {
+    let dir = scratch("snap-no-max-strain");
+    let (code, text) = run_strength(
+        &dir,
+        r#"{"name":"snap","type":"snap","length_mm":15,"thickness_mm":1.5,"width_mm":5,"deflection_mm":1.2,"E_mpa":2000,"max_mate_force_N":100000},{"name":"bad-pullout","type":"screw_pullout","thread_d_mm":3,"pitch_mm":0.5,"engagement_mm":4,"force_N":200,"shear_mpa":10}"#,
+    );
+    assert_eq!(code, Some(3), "{text}");
+    assert!(text.contains("no max_strain"), "{text}");
+    assert!(text.contains("FAIL screw_pullout bad-pullout"), "{text}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn snap_with_max_strain_still_passes_when_within_limit() {
+    let dir = scratch("snap-judged-pass");
+    let (code, text) = run_strength(
+        &dir,
+        r#"{"name":"snap","type":"snap","length_mm":15,"thickness_mm":1.5,"width_mm":5,"deflection_mm":1.2,"E_mpa":2000,"max_strain":0.02}"#,
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let _ = fs::remove_dir_all(dir);
 }
 
 fn sub(a: P3, b: P3) -> P3 {
@@ -345,8 +406,7 @@ fn not_checked_outranks_pass_in_one_strength_run() {
 
 // ---------------------------------------------------------------- F-05: spring and snap stay as they are (DECISIONS)
 
-/// The repro spring without `max_shear_mpa` (tau 1722 MPa printed, not judged) keeps today's exit 0: the owner
-/// decides about it in a later task. A guard that this task does not widen the check.
+/// A spring without `max_shear_mpa` remains not checked even when another limit holds: exit 2.
 #[test]
 fn spring_without_max_shear_keeps_todays_verdict() {
     let dir = scratch("spring-unchanged");
@@ -354,11 +414,12 @@ fn spring_without_max_shear_keeps_todays_verdict() {
         &dir,
         r#"{"name":"sp","type":"spring","wire_d_mm":1,"mean_d_mm":8,"active_coils":8,"total_coils":10,"G_mpa":79300,"free_length_mm":40,"installed_length_mm":30,"working_length_mm":10.5}"#,
     );
-    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("no max_shear_mpa"), "{text}");
     let _ = fs::remove_dir_all(dir);
 }
 
-/// The repro snap without `max_strain` (strain 1.5 x 2 x 2 / 10^2 = 0.06, not judged) keeps today's exit 0.
+/// A snap without `max_strain` remains not checked: exit 2.
 #[test]
 fn snap_without_max_strain_keeps_todays_verdict() {
     let dir = scratch("snap-unchanged");
@@ -366,7 +427,8 @@ fn snap_without_max_strain_keeps_todays_verdict() {
         &dir,
         r#"{"name":"sn","type":"snap","length_mm":10,"thickness_mm":2,"width_mm":5,"deflection_mm":2,"E_mpa":2000}"#,
     );
-    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("no max_strain"), "{text}");
     let _ = fs::remove_dir_all(dir);
 }
 

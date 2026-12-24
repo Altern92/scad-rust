@@ -147,13 +147,16 @@ fn evaluate_monte_carlo(
         Some(v) => Some(number(v).ok_or_else(|| format!("chain {cn}: bad max_gap_mm"))?),
     };
     let mut nominal = 0.;
+    let mut width = 0.;
     let mut dist = Vec::new();
+    let mut sample_sources = Vec::new();
     for l in links {
         let sign = number(&l["sign"])
             .filter(|v| *v == 1. || *v == -1.)
             .ok_or_else(|| format!("chain {cn}: link {} sign must be 1 or -1", name(l)))?;
         let (mid, span) = band(l).map_err(|e| format!("chain {cn}: link {}: {e}", name(l)))?;
         nominal += sign * mid;
+        width += span;
         let d = l
             .get("dist")
             .ok_or_else(|| format!("chain {cn}: link {} missing dist", name(l)))?;
@@ -190,8 +193,14 @@ fn evaluate_monte_carlo(
                 let p = d["samples_file"].as_str().ok_or_else(|| {
                     format!("chain {cn}: link {} samples_file is required", name(l))
                 })?;
-                let vals = fs::read_to_string(project.join(p))
-                    .map_err(|e| format!("chain {cn}: link {} samples_file: {e}", name(l)))?
+                let sample_path = project.join(p);
+                let contents = fs::read_to_string(&sample_path)
+                    .map_err(|e| format!("chain {cn}: link {} samples_file: {e}", name(l)))?;
+                sample_sources.push((
+                    p.to_owned(),
+                    format!("{:x}", Sha256::digest(contents.as_bytes())),
+                ));
+                let vals = contents
                     .lines()
                     .map(|x| {
                         x.trim()
@@ -306,13 +315,35 @@ fn evaluate_monte_carlo(
     let half = z * ((rate * (1. - rate) / n + z * z / (4. * n * n)).sqrt()) / den;
     let lo = center - half;
     let hi = center + half;
-    let judged = if lo > max_scrap {
+    let mut judged = if lo > max_scrap {
         Judged::Fail
     } else if hi < max_scrap {
         Judged::Pass
     } else {
         Judged::Inconclusive
     };
+    let empirical_only =
+        !sample_sources.is_empty() && links.iter().all(|link| link["dist"]["dist"] == "empirical");
+    let worst_low = nominal - width;
+    let worst_high = nominal + width;
+    let min = chain
+        .get("min_gap_mm")
+        .map_or(Some(0.0), number)
+        .ok_or_else(|| format!("chain {cn}: bad min_gap_mm"))?;
+    let max = match chain.get("max_gap_mm").filter(|value| !value.is_null()) {
+        None => None,
+        Some(value) => Some(number(value).ok_or_else(|| format!("chain {cn}: bad max_gap_mm"))?),
+    };
+    if judged == Judged::Pass
+        && !empirical_only
+        && (worst_low < min - EPS || max.is_some_and(|limit| worst_high > limit + EPS))
+    {
+        let limit = max.map_or_else(|| "inf".to_owned(), |value| value.to_string());
+        lines.push(format!(
+            "       worst case {worst_low:.3} .. {worst_high:.3} leaves [{min}, {limit}]: most assemblies fit, not every one -- Hint: use method worst for a one-off print"
+        ));
+        judged = Judged::Inconclusive;
+    }
     let mut sens = devs
         .iter()
         .enumerate()
@@ -345,6 +376,12 @@ fn evaluate_monte_carlo(
     }
     sens.sort_by(|a, b| b.1.total_cmp(&a.1));
     lines.push(format!("{} chain {cn}: Monte Carlo scrap {rate:.6} (95% Wilson {lo:.6}..{hi:.6}); gap p0.135 {:.3}, p50 {:.3}, p99.865 {:.3}",if judged==Judged::Fail{"FAIL"}else if judged==Judged::Pass{"OK  "}else{"WARN"},pct(0.00135),pct(0.5),pct(0.99865)));
+    if empirical_only {
+        lines.push(
+            "       empirical distributions from hashed samples_file inputs are measured data"
+                .into(),
+        );
+    }
     for (n, v) in sens.iter().take(3) {
         lines.push(format!("       sensitivity {n}: {:.1}%", v * 100.));
     }
@@ -353,14 +390,46 @@ fn evaluate_monte_carlo(
         "stackup",
         env!("CARGO_PKG_VERSION"),
         judged,
-        EvidenceClass::Estimated,
+        if empirical_only {
+            EvidenceClass::Measured
+        } else {
+            EvidenceClass::Estimated
+        },
     );
     r.formulas = vec![formula::TOL_010, formula::TOL_009, formula::NUM_007];
     r.assumptions = vec![
-        "Monte Carlo statistical estimate from declared distributions; reproducible seed".into(),
+        if empirical_only {
+            "Monte Carlo estimate from hashed measured empirical samples; reproducible seed".into()
+        } else {
+            "Monte Carlo statistical estimate from declared distributions; reproducible seed".into()
+        },
         format!("{samples} samples; Wilson 95% interval"),
     ];
-    r.derived_from.requirement_source = Some(source.clone());
+    if empirical_only {
+        r.assumptions.extend(
+            sample_sources
+                .iter()
+                .map(|(path, hash)| format!("samples_file {path} sha256={hash}")),
+        );
+    }
+    r.derived_from.requirement_source = Some(if empirical_only {
+        let sample_identity = sample_sources
+            .iter()
+            .map(|(path, hash)| format!("{path}:{hash}"))
+            .collect::<Vec<_>>()
+            .join("|");
+        let identity = format!(
+            "{}|{}",
+            source.sha256.as_deref().unwrap_or(""),
+            sample_identity
+        );
+        Source {
+            name: format!("{} + empirical samples", source.name),
+            sha256: Some(format!("{:x}", Sha256::digest(identity.as_bytes()))),
+        }
+    } else {
+        source.clone()
+    });
     r.derived_from.solver = Some("stackup Monte Carlo 1D".into());
     r.measured = Some(Measured {
         value: rate,
@@ -727,7 +796,7 @@ mod tests {
     #[test]
     fn monte_carlo_normal_chain_is_seeded_and_reports_sensitivity() {
         let link = |n: &str, nom: f64, sign: f64, sd: f64| json!({"name":n,"nominal_mm":nom,"sign":sign,"tol_mm":1.0,"dist":{"dist":"normal","mean_offset_mm":0,"sd_mm":sd,"source":"analytic test distribution"}});
-        let chain = json!({"name":"mc","method":"monte_carlo","seed":42,"samples":100000,"max_scrap_rate":0.01,"min_gap_mm":-1.0,"links":[link("small",1.,1.,0.1),link("large",1.,-1.,0.2)]});
+        let chain = json!({"name":"mc","method":"monte_carlo","seed":42,"samples":100000,"max_scrap_rate":0.01,"min_gap_mm":-2.0,"links":[link("small",1.,1.,0.1),link("large",1.,-1.,0.2)]});
         let a = run_chains(std::slice::from_ref(&chain));
         let b = run_chains(&[chain]);
         assert_eq!(a.lines, b.lines);
@@ -742,14 +811,18 @@ mod tests {
         assert_eq!(records(&a)[0]["confidence"], 0.95);
     }
 
-    // AC-R35.2: a negative signed `mean_offset_mm` is read as is: -0.25 centres the gap at 0.75
-    // inside [0.7, 0.8] (PASS); +0.25 centres it at 1.25 (FAIL); a non-number is a usage error.
+    // AC-R35.2: a negative signed `mean_offset_mm` is read as is. Its sampled result passes,
+    // but the declared worst-case band crosses [0.7, 0.8], so the result is inconclusive.
     #[test]
     fn negative_mean_offset_is_accepted_and_shifts_the_gap() {
         let chain = |offset: Value| json!({"name":"off","method":"monte_carlo","seed":5,"samples":20000,"max_scrap_rate":0.01,"min_gap_mm":0.7,"max_gap_mm":0.8,"links":[{"name":"a","nominal_mm":1,"sign":1,"tol_mm":0.5,"dist":{"dist":"normal","mean_offset_mm":offset,"sd_mm":0.005,"source":"analytic test distribution"}}]});
         let negative = run_chains(&[chain(json!(-0.25))]);
-        assert_eq!(negative.verdict, Verdict::Pass, "{:?}", negative.lines);
-        assert_eq!(records(&negative)[0]["verdict"], "PASS");
+        assert!(
+            matches!(negative.verdict, Verdict::Inconclusive(_)),
+            "{:?}",
+            negative.lines
+        );
+        assert_eq!(records(&negative)[0]["verdict"], "INCONCLUSIVE");
         let positive = run_chains(&[chain(json!(0.25))]);
         assert_eq!(positive.verdict, Verdict::Fail, "{:?}", positive.lines);
         let garbage = run_chains(&[chain(json!("-0.25 mm"))]);
@@ -768,7 +841,11 @@ mod tests {
         let sigma = (0.1f64.powi(2) + 0.2f64.powi(2)).sqrt();
         let make_chain = |seed| json!({"name":"ac1","method":"monte_carlo","seed":seed,"samples":1000000,"max_scrap_rate":0.01,"min_gap_mm":-3.0*sigma,"max_gap_mm":3.0*sigma,"links":[link("small",1.,0.1),link("large",-1.,0.2)]});
         let out = run_chains(&[make_chain(111)]);
-        assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.lines);
+        assert!(
+            matches!(out.verdict, Verdict::Inconclusive(_)),
+            "{:?}",
+            out.lines
+        );
         let text = out.lines.join(" ");
         let rate = text
             .split("scrap ")
@@ -809,10 +886,15 @@ mod tests {
             let link = |n: &str, sign: f64, sd: f64| json!({"name":n,"nominal_mm":20,"sign":sign,"tol_mm":1,"dist":{"dist":"normal","mean_offset_mm":0,"sd_mm":sd,"source":"analytic test distribution"}});
             let c = json!({"name":"corr","method":"monte_carlo","seed":987,"samples":1000000,"max_scrap_rate":0.5,"min_gap_mm":40.0-3.0*sigma_ind,"max_gap_mm":40.0+3.0*sigma_ind,"correlated":[{"links":["a","b"],"rho":rho}],"links":[link("a",1.,0.1),link("b",1.,0.2)]});
             let o = run_chains(&[c]);
-            assert_eq!(o.verdict, Verdict::Pass, "{:?}", o.lines);
-            o.lines[0]
-                .split("scrap ")
-                .nth(1)
+            assert!(
+                matches!(o.verdict, Verdict::Inconclusive(_)),
+                "{:?}",
+                o.lines
+            );
+            o.lines
+                .iter()
+                .find(|line| line.contains("scrap "))
+                .and_then(|line| line.split("scrap ").nth(1))
                 .and_then(|x| x.split_whitespace().next())
                 .and_then(|x| x.parse::<f64>().ok())
                 .unwrap_or(1.)
@@ -889,6 +971,34 @@ mod tests {
     }
 
     #[test]
+    fn monte_carlo_pass_is_downgraded_when_worst_case_leaves_the_chain_limits() {
+        let project =
+            std::env::temp_dir().join(format!("scad-mc-worst-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&project).unwrap();
+        let stackup = json!({"chains":[{"name":"mc","method":"monte_carlo","seed":7,"samples":10000,"max_scrap_rate":0.01,"min_gap_mm":0.05,"links":[
+            {"name":"housing","nominal_mm":20.3,"sign":1,"tol_mm":0.1,"dist":{"dist":"normal","mean_offset_mm":0,"sd_mm":0.001,"source":"test"}},
+            {"name":"spacer","nominal_mm":20.0,"sign":-1,"tol_mm":0.2,"dist":{"dist":"normal","mean_offset_mm":0,"sd_mm":0.001,"source":"test"}}
+        ]}]});
+        fs::write(project.join("stackup.json"), stackup.to_string()).unwrap();
+        let out = run(&project, Path::new("stackup.json"));
+        assert!(matches!(out.verdict, Verdict::Inconclusive(_)), "{out:?}");
+        assert!(
+            out.lines.join("\n").contains(
+                "worst case 0.000 .. 0.600 leaves [0.05, inf]: most assemblies fit, not every one"
+            ),
+            "{out:?}"
+        );
+        let control = json!({"chains":[{"name":"control","method":"monte_carlo","seed":7,"samples":10000,"max_scrap_rate":0.01,"min_gap_mm":-1,"links":[
+            {"name":"a","nominal_mm":1,"sign":1,"tol_mm":0.1,"dist":{"dist":"normal","mean_offset_mm":0,"sd_mm":0.001,"source":"test"}},
+            {"name":"b","nominal_mm":1,"sign":-1,"tol_mm":0.1,"dist":{"dist":"normal","mean_offset_mm":0,"sd_mm":0.001,"source":"test"}}
+        ]}]});
+        fs::write(project.join("stackup.json"), control.to_string()).unwrap();
+        let out = run(&project, Path::new("stackup.json"));
+        assert!(matches!(out.verdict, Verdict::Pass), "{out:?}");
+        let _ = fs::remove_dir_all(project);
+    }
+
+    #[test]
     fn monte_carlo_rejects_empirical_samples_file_with_fewer_than_thirty_rows() {
         let dir = std::env::temp_dir().join(format!(
             "scad-stackup-empirical-{}",
@@ -917,6 +1027,38 @@ mod tests {
             out.verdict
         );
         assert!(fs::remove_dir_all(dir).is_ok());
+    }
+
+    #[test]
+    fn monte_carlo_all_empirical_files_are_hashed_measured_data_and_keep_the_sampled_verdict() {
+        let project =
+            std::env::temp_dir().join(format!("scad-mc-empirical-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("a.txt"), "0\n".repeat(30)).unwrap();
+        fs::write(project.join("b.txt"), "0\n".repeat(30)).unwrap();
+        let stackup = json!({"chains":[{"name":"empirical","method":"monte_carlo","seed":3,"samples":1000,"max_scrap_rate":0.1,"min_gap_mm":0.05,"links":[
+            {"name":"a","nominal_mm":20.3,"sign":1,"tol_mm":0.1,"dist":{"dist":"empirical","samples_file":"a.txt","source":"measured coupons"}},
+            {"name":"b","nominal_mm":20.0,"sign":-1,"tol_mm":0.2,"dist":{"dist":"empirical","samples_file":"b.txt","source":"measured coupons"}}
+        ]}]});
+        fs::write(project.join("stackup.json"), stackup.to_string()).unwrap();
+        let out = run(&project, Path::new("stackup.json"));
+        assert!(matches!(out.verdict, Verdict::Pass), "{out:?}");
+        assert!(
+            out.lines.join("\n").contains(
+                "empirical distributions from hashed samples_file inputs are measured data"
+            ),
+            "{out:?}"
+        );
+        let records = out.json.unwrap()["records"].as_array().unwrap().clone();
+        assert_eq!(records[0]["evidence_class"], "MEASURED");
+        assert_eq!(
+            records[0]["derived_from"]["requirement_source"]["sha256"]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
+        let _ = fs::remove_dir_all(project);
     }
 
     #[test]

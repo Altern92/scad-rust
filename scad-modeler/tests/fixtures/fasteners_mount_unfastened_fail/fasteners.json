@@ -21,7 +21,7 @@
    "d": 4,
    "length": 8,
    "head_d": 8.5,
-   "head_h": 5,
+   "head_h": 5, "drive_type": "hex_key",
    "into": "plate"
   },
   {
@@ -39,7 +39,7 @@
    "d": 4,
    "length": 8,
    "head_d": 8.5,
-   "head_h": 5,
+   "head_h": 5, "drive_type": "hex_key",
    "into": "plate"
   }
  ]

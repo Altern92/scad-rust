@@ -9,7 +9,7 @@
    "start": [-113.5, -87, 12],
    "axis": [0, 1, 0],
    "d": 4, "length": 20,
-   "head_d": 8, "head_h": 3.1,
+   "head_d": 8, "head_h": 3.1, "drive_type": "hex_key",
    "into": "frame_base",
    "thread_from": 3.3,
    "access_mm": 0}
