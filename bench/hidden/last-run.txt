@@ -1,5 +1,5 @@
-date=2026-12-19
-commit=e755d8c244d5562bbdd59746bc9155bb06477350
-scad_check_version=scad-check 2.1.0
+date=2026-12-24
+commit=b7731293d3f825c6f3a0e6391f74efff656a90e0
+scad_check_version=scad-check 3.0.0
 expected_sha256=240726669587dbd02a8cf08baf8e272e1db762e8ffad0018ebed5a6f66457d14
 counts=defects=12 caught=12 flagged_by_other_gate=0 missed=0 controls=5 controls_passed=5 false_alarms=0 errors=0
