@@ -977,8 +977,17 @@ fn driver_speed_bound(driver: &Value, part: &Part) -> Option<f64> {
 }
 
 fn composed_speed_bound(drivers: &[(&Value, usize)], part: &Part, lo: f64, hi: f64) -> Option<f64> {
+    let max_t = lo.abs().max(hi.abs());
+    let drivers: Vec<_> = drivers.iter().map(|(driver, _)| (*driver, max_t)).collect();
+    let total: f64 = composed_driver_speeds(&drivers, part)?.iter().sum();
+    total.is_finite().then_some(total)
+}
+
+/// Upper bound of the speed each driver alone gives any vertex of the part (mm per unit of its parameter), wherever
+/// the other drivers stand. Drivers are listed outermost first, each with the largest |parameter| it can reach.
+fn composed_driver_speeds(drivers: &[(&Value, f64)], part: &Part) -> Option<Vec<f64>> {
     if let [(driver, _)] = drivers {
-        return driver_speed_bound(driver, part);
+        return Some(vec![driver_speed_bound(driver, part)?]);
     }
     let bounds = part.bounds?;
     let center = std::array::from_fn(|i| (bounds[0][i] + bounds[1][i]) * 0.5);
@@ -988,9 +997,8 @@ fn composed_speed_bound(drivers: &[(&Value, usize)], part: &Part, lo: f64, hi: f
         .iter()
         .map(|p| norm(sub(*p, center)))
         .fold(0.0, f64::max);
-    let max_t = lo.abs().max(hi.abs());
     let mut translation_reach = 0.0;
-    for (driver, _) in drivers {
+    for (driver, max_t) in drivers {
         if string(driver.get("type"), "revolute") == "prismatic" {
             translation_reach += number(driver.get("ratio"), 1.0).abs() * max_t;
         }
@@ -1000,20 +1008,24 @@ fn composed_speed_bound(drivers: &[(&Value, usize)], part: &Part, lo: f64, hi: f
     // growing the bounding-sphere centre's reach: all prismatic travel, plus 2x the centre's distance
     // from each inner revolute axis (the chord of its swing).
     let mut swept_offset = translation_reach;
-    let mut total = 0.0;
+    let mut speeds = Vec::with_capacity(drivers.len());
     for (driver, _) in drivers.iter().rev() {
         let axis = unit(vec3(driver.get("axis"), [0.0, 0.0, 1.0]))?;
         let ratio = number(driver.get("ratio"), 1.0).abs();
         if string(driver.get("type"), "revolute") == "prismatic" {
-            total += ratio;
+            speeds.push(ratio);
         } else {
             let origin = motion_origin(driver.get("origin"));
             let offset = norm(cross(sub(center, origin), axis)) + swept_offset;
-            total += ratio.to_radians() * (offset + radius);
+            speeds.push(ratio.to_radians() * (offset + radius));
             swept_offset += 2.0 * offset;
         }
     }
-    total.is_finite().then_some(total)
+    speeds.reverse();
+    speeds
+        .iter()
+        .all(|speed| speed.is_finite())
+        .then_some(speeds)
 }
 
 /// Returns additional sample parameters for a pair. `None` means the interval
@@ -1246,6 +1258,8 @@ const SYMMETRY_TOL_MM: f64 = 0.01;
 /// Sweep sample-count cap; a finer sweep is a usage error instead of a hang or a wrapped count.
 const MAX_SWEEP_STEPS: f64 = 1_000_000.0;
 const MAX_COMBINED_POSITIONS: usize = 256;
+/// Poses measured per run to prove the space between the combined grid positions, over all pairs.
+const MAX_PROOF_POSITIONS: usize = 2048;
 
 /// Largest distance (mm) from a sampled point of the part, turned by one period, to the part
 /// itself; None when any point is further than `tol` or the query fails.
@@ -2022,6 +2036,143 @@ fn combined_motion_positions(motions: &[Value]) -> Vec<Vec<f64>> {
             .collect();
     }
     positions
+}
+
+/// The poses of all moved parts with every motion at its own parameter value; earlier motions carry later ones.
+fn combined_transforms(
+    motion_parts: &[Vec<(Value, usize)>],
+    values: &[f64],
+) -> Result<BTreeMap<usize, QueryPose>, String> {
+    let mut transforms = BTreeMap::new();
+    for (resolved, value) in motion_parts.iter().zip(values) {
+        for (part, pose) in composed_transforms(resolved, *value)? {
+            let current = transforms.entry(part).or_insert(QueryPose::IDENTITY);
+            *current = QueryPose::from_parts(
+                current.rotation * pose.translation + current.translation,
+                current.rotation * pose.rotation,
+            );
+        }
+    }
+    Ok(transforms)
+}
+
+/// For every motion, an upper bound of the relative movement of the pair in mm per unit of that motion's parameter.
+/// Leading drivers both parts share move them as one body and do not count.
+fn combined_pair_speeds(
+    pair: &Pair,
+    parts: &[Part],
+    motion_parts: &[Vec<(Value, usize)>],
+    ranges: &[(f64, f64)],
+) -> Result<Vec<f64>, String> {
+    let chain = |part: usize| -> Vec<(usize, &Value)> {
+        motion_parts
+            .iter()
+            .enumerate()
+            .flat_map(|(motion, drivers)| {
+                drivers
+                    .iter()
+                    .filter(move |(_, owner)| *owner == part)
+                    .map(move |(driver, _)| (motion, driver))
+            })
+            .collect()
+    };
+    let (a, b) = (chain(pair.a), chain(pair.b));
+    let shared = a
+        .iter()
+        .zip(&b)
+        .take_while(|((_, left), (_, right))| {
+            left.get("_driver_id").is_some() && left.get("_driver_id") == right.get("_driver_id")
+        })
+        .count();
+    let mut speeds = vec![0.0; ranges.len()];
+    for (part, drivers) in [(pair.a, &a[shared..]), (pair.b, &b[shared..])] {
+        if drivers.is_empty() {
+            continue;
+        }
+        let reach: Vec<_> = drivers
+            .iter()
+            .map(|(motion, driver)| {
+                (
+                    *driver,
+                    ranges[*motion].0.abs().max(ranges[*motion].1.abs()),
+                )
+            })
+            .collect();
+        let bounds = composed_driver_speeds(&reach, &parts[part])
+            .ok_or("non-finite or invalid driver speed bound")?;
+        for ((motion, _), speed) in drivers.iter().zip(bounds) {
+            speeds[*motion] += speed;
+        }
+    }
+    Ok(speeds)
+}
+
+enum CellProof {
+    /// Smallest clearance left over the required one after subtracting the movement inside a cell.
+    Clear {
+        margin: f64,
+        positions: usize,
+    },
+    /// A measured pose that breaks the required clearance (negative distance: penetration).
+    Violated {
+        values: Vec<f64>,
+        distance: f64,
+    },
+    Unproven {
+        cell: Vec<(f64, f64)>,
+    },
+}
+
+/// Proves that the pair keeps its clearance for every combination of the motions. A cell is clear when the distance at
+/// its middle exceeds the most the parts can approach each other inside it; otherwise it is halved along the motion
+/// that moves the pair most. Breadth first, so that the whole range is looked at before the limit is reached.
+fn prove_combined_pair(
+    pair: &Pair,
+    parts: &[Part],
+    motion_parts: &[Vec<(Value, usize)>],
+    ranges: &[(f64, f64)],
+    limit: usize,
+) -> Result<CellProof, String> {
+    let speeds = combined_pair_speeds(pair, parts, motion_parts, ranges)?;
+    let mut cells = std::collections::VecDeque::from([ranges.to_vec()]);
+    let (mut margin, mut positions) = (f64::INFINITY, 0);
+    while let Some(mut cell) = cells.pop_front() {
+        if positions == limit {
+            return Ok(CellProof::Unproven { cell });
+        }
+        positions += 1;
+        let values: Vec<f64> = cell.iter().map(|(lo, hi)| lo + (hi - lo) * 0.5).collect();
+        let poses = combined_transforms(motion_parts, &values)?;
+        let pose = |part| poses.get(&part).unwrap_or(&QueryPose::IDENTITY);
+        let (measured, hit, _) =
+            pair_measure(&parts[pair.a], pose(pair.a), &parts[pair.b], pose(pair.b))?;
+        let distance = if hit { -measured } else { measured };
+        if !distance.is_finite() {
+            return Err("clearance is not finite".into());
+        }
+        if hit || distance < pair.required {
+            return Ok(CellProof::Violated { values, distance });
+        }
+        let travel: Vec<f64> = cell
+            .iter()
+            .zip(&speeds)
+            .map(|((lo, hi), speed)| speed * (hi - lo).abs() * 0.5)
+            .collect();
+        let left = distance - pair.required - travel.iter().sum::<f64>();
+        if left > 0.0 {
+            margin = margin.min(left);
+            continue;
+        }
+        let widest = (0..cell.len())
+            .max_by(|left, right| travel[*left].total_cmp(&travel[*right]))
+            .ok_or("no motion to split")?;
+        let (lo, hi) = cell[widest];
+        let mut upper = cell.clone();
+        cell[widest] = (lo, values[widest]);
+        upper[widest] = (values[widest], hi);
+        cells.extend([cell, upper]);
+    }
+    Ok(CellProof::Clear { margin, positions })
 }
 
 enum SweepError {
@@ -2917,36 +3068,24 @@ pub fn run(
             }
         }
         lines.push(format!(
-            "Combined motion check: {} position(s) on a grid over all motions; positions between them were not checked.",
+            "Combined motion check: {} position(s) on a grid over all motions.",
             positions.len()
         ));
+        let mut grid_clear = true;
         for (position_index, values) in positions.iter().enumerate() {
-            let mut transforms = BTreeMap::new();
-            let mut composed = true;
-            for (resolved, value) in motion_parts.iter().zip(values) {
-                let Ok(motion_transforms) = composed_transforms(resolved, *value) else {
-                    unverified = true;
-                    composed = false;
-                    lines.push(format!(
-                        "INCONCLUSIVE: could not compose combined motion position {}.",
-                        position_index + 1
-                    ));
-                    break;
-                };
-                for (part, pose) in motion_transforms {
-                    let current = transforms.entry(part).or_insert(QueryPose::IDENTITY);
-                    *current = QueryPose::from_parts(
-                        current.rotation * pose.translation + current.translation,
-                        current.rotation * pose.rotation,
-                    );
-                }
-            }
-            if !composed {
+            let Ok(transforms) = combined_transforms(&motion_parts, values) else {
+                unverified = true;
+                grid_clear = false;
+                lines.push(format!(
+                    "INCONCLUSIVE: could not compose combined motion position {}.",
+                    position_index + 1
+                ));
                 break;
-            }
+            };
             match evaluate(&parts, &combined_pairs, &transforms) {
                 Ok((_, _, clashes, _)) if !clashes.is_empty() => {
                     failed = true;
+                    grid_clear = false;
                     let pair = &combined_pairs[clashes[0]];
                     lines.push(format!(
                         "FAIL: {} <-> {} interfere with the motions combined at {values:?} -- Hint: limit the ranges, or move the part that is in the way",
@@ -2957,6 +3096,7 @@ pub fn run(
                 }
                 Err(error) => {
                     unverified = true;
+                    grid_clear = false;
                     lines.push(format!(
                         "INCONCLUSIVE: combined motion position {}: {error}",
                         position_index + 1
@@ -2964,6 +3104,95 @@ pub fn run(
                     break;
                 }
                 _ => {}
+            }
+        }
+        let pair_name = |pair: &Pair| {
+            format!(
+                "{} <-> {}",
+                base(&parts[pair.a].path),
+                base(&parts[pair.b].path)
+            )
+        };
+        // A declared contact without a clearance touches by design: no margin can be proven, only sampled.
+        let (sampled, provable): (Vec<&Pair>, Vec<&Pair>) = combined_pairs
+            .iter()
+            .partition(|pair| pair.allow.is_some() && pair.required <= 0.0);
+        if grid_clear {
+            for pair in &sampled {
+                lines.push(format!(
+                    "  sampled only (declared contact; positions between the grid were not checked): {}",
+                    pair_name(pair)
+                ));
+            }
+            // The grid varies the first 8 motions only (2^8 positions).
+            if !sampled.is_empty() && motions.len() > 8 {
+                unverified = true;
+                sampled_clearance_inconclusive = true;
+                let held: Vec<_> = motions[8..]
+                    .iter()
+                    .map(|motion| string(motion.get("id"), "motion"))
+                    .collect();
+                lines.push(format!(
+                    "INCONCLUSIVE: the grid for declared contacts varies only the first 8 motions; held still: {}",
+                    held.join(", ")
+                ));
+            }
+            let ranges: Vec<(f64, f64)> = motions
+                .iter()
+                .map(|motion| {
+                    let range = motion.get("range_deg").and_then(Value::as_array);
+                    (
+                        motion_angle(range.and_then(|values| values.first()), 0.0),
+                        motion_angle(range.and_then(|values| values.get(1)), 360.0),
+                    )
+                })
+                .collect();
+            for pair in &provable {
+                let limit = (MAX_PROOF_POSITIONS / provable.len()).max(1);
+                match prove_combined_pair(pair, &parts, &motion_parts, &ranges, limit) {
+                    Ok(CellProof::Clear { margin, positions }) => lines.push(format!(
+                        "  proven clear at every combination of the motions: {}, smallest margin {margin:.3} mm ({positions} position(s))",
+                        pair_name(pair)
+                    )),
+                    Ok(CellProof::Violated { values, distance }) => {
+                        failed = true;
+                        lines.push(if distance < pair.required && distance >= 0.0 {
+                            format!(
+                                "FAIL: {} clearance {distance:.3} mm < {:.3} mm with the motions combined at {values:?} -- Hint: limit the ranges, or move the part that is in the way",
+                                pair_name(pair),
+                                pair.required
+                            )
+                        } else {
+                            format!(
+                                "FAIL: {} interfere with the motions combined at {values:?} -- Hint: limit the ranges, or move the part that is in the way",
+                                pair_name(pair)
+                            )
+                        });
+                    }
+                    Ok(CellProof::Unproven { cell }) => {
+                        unverified = true;
+                        sampled_clearance_inconclusive = true;
+                        let cell: Vec<_> = motions
+                            .iter()
+                            .zip(cell)
+                            .map(|(motion, (lo, hi))| {
+                                format!("{} {lo:.3}..{hi:.3}", string(motion.get("id"), "motion"))
+                            })
+                            .collect();
+                        lines.push(format!(
+                            "INCONCLUSIVE: {} not proven clear after {limit} combined position(s), for example at {} -- Hint: narrow the ranges, widen the gap, or declare the contact in joints.json if the parts touch by design",
+                            pair_name(pair),
+                            cell.join(", ")
+                        ));
+                    }
+                    Err(error) => {
+                        unverified = true;
+                        lines.push(format!(
+                            "INCONCLUSIVE: combined motions of {}: {error}",
+                            pair_name(pair)
+                        ));
+                    }
+                }
             }
         }
     }
