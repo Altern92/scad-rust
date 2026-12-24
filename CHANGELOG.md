@@ -19,7 +19,7 @@ A check no longer passes on something it did not judge. `docs/migration-3.0.md` 
   It judges every density from 1.0 to 7.85: exit 5 when only some of them tip the assembly over (was PASS).
 - **Excused parts still block:** in `check-assembly-sequence` a part under `inserted_before` or `flex` is excused from its own
   removal only. If it is in the way of another part, that part is trapped (exit 3, was 0). A part that one other part holds
-  on every side, such as a printed-in magnet, moves with that part as before.
+  on every side, such as a printed-in magnet, moves with that part; when it is under `flex`, it bends out of the way.
 - **Spring ends:** the solid length of a spring is `(N_t + 1) d` unless the case says `"ends": "ground"`, so a spring near
   coil bind can now FAIL.
 - **MCP:** `isError` is also `true` for exit 4 (a wrong call). FAIL, not checked and inconclusive are still results.

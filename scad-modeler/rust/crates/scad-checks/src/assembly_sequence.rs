@@ -1040,8 +1040,8 @@ pub(crate) fn run_with_assets(
             }
         }
     }
-    // An excused part that a single other part holds from every side (a magnet printed in, a snapped-on lid) moves with
-    // that part, so it cannot trap it. Any other excused part stays an obstacle.
+    // An excused part that a single other part holds from every side does not trap its holder: an `inserted_before` part
+    // (a printed-in magnet) moves with it and passes its own obstacles on to it, a `flex` part bends out.
     let held: Vec<(String, String)> = parts
         .keys()
         .filter(|name| exceptions.excused(name).is_some())
@@ -1055,10 +1055,42 @@ pub(crate) fn run_with_assets(
             Some((name.clone(), holder.clone()))
         })
         .collect();
+    let rank = |state: Option<&&'static str>| match state {
+        Some(&"free") => 0,
+        Some(&PRESSED) => 1,
+        Some(&"blocked") => 3,
+        _ => 2,
+    };
     for (name, holder) in held {
-        lines.push(format!(
-            "INFO: assembly_sequence, {name} is held inside {holder} on every side and moves with it: not checked as an obstacle"
-        ));
+        if exceptions
+            .excused(&name)
+            .is_some_and(|(kind, _)| *kind == "flex")
+        {
+            lines.push(format!(
+                "INFO: assembly_sequence, {name} is held inside {holder} on every side and bends out (flex): not an obstacle"
+            ));
+        } else {
+            lines.push(format!(
+                "INFO: assembly_sequence, {name} is held inside {holder} on every side and moves with it: it still blocks the other parts"
+            ));
+            for other in parts
+                .keys()
+                .filter(|other| **other != name && **other != holder)
+            {
+                for direction in 0..search_directions.len() {
+                    for (from, to) in [
+                        ((&name, other), (&holder, other)),
+                        ((other, &name), (other, &holder)),
+                    ] {
+                        let key = |(a, b): (&String, &String)| (a.clone(), b.clone(), direction);
+                        let own = matrix.get(&key(from)).copied();
+                        if rank(own.as_ref()) > rank(matrix.get(&key(to))) {
+                            matrix.insert(key(to), own.unwrap_or("unknown"));
+                        }
+                    }
+                }
+            }
+        }
         parts.remove(&name);
         matrix.retain(|(a, b, _), _| *a != name && *b != name);
     }

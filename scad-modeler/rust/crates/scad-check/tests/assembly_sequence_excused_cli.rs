@@ -145,7 +145,7 @@ fn an_excused_pin_held_inside_one_part_moves_with_it_exit_0() {
         let all = text(&output);
         assert_eq!(output.status.code(), Some(0), "{kind}: {all}");
         assert!(
-            all.contains("pin is held inside housing on every side and moves with it"),
+            all.contains("pin is held inside housing on every side"),
             "{kind}: {all}"
         );
     }
@@ -168,6 +168,46 @@ fn an_excused_pin_does_not_excuse_the_part_sealed_in_beside_it() {
     let all = text(&output);
     assert_eq!(output.status.code(), Some(3), "{all}");
     assert!(all.contains("FAIL: part ball is trapped"), "{all}");
+}
+
+/// A block in a box under a plate that the box's lip holds in. Placed before the box closed, the plate traps the block
+/// (exit 3; 2.x dropped the plate and exited 0). A plate that bends out (`flex`) does not (exit 0).
+#[test]
+fn a_held_plate_still_traps_the_block_under_it_unless_it_bends_out() {
+    let mut base = solid([0.0; 3], [10.0, 10.0, 1.0]);
+    for (min, max) in [
+        ([0.0, 0.0, 1.0], [2.0, 10.0, 8.0]),
+        ([8.0, 0.0, 1.0], [10.0, 10.0, 8.0]),
+        ([2.0, 0.0, 1.0], [8.0, 2.0, 8.0]),
+        ([2.0, 8.0, 1.0], [8.0, 10.0, 8.0]),
+        ([0.0, 0.0, 8.0], [3.0, 10.0, 9.0]),
+        ([7.0, 0.0, 8.0], [10.0, 10.0, 9.0]),
+        ([3.0, 0.0, 8.0], [7.0, 3.0, 9.0]),
+        ([3.0, 7.0, 8.0], [7.0, 10.0, 9.0]),
+    ] {
+        add_box(&mut base, min, max, false);
+    }
+    let project = Scratch::new("plate");
+    write_positioned(
+        &project.0,
+        &[
+            ("base", base),
+            ("block", solid([3.5, 3.5, 1.2], [6.5, 6.5, 5.0])),
+            ("plate", solid([2.2, 2.2, 6.8], [7.8, 7.8, 7.8])),
+        ],
+    );
+    for (kind, exit) in [("inserted_before", 3), ("flex", 0)] {
+        declare(&project.0, kind, "plate");
+        let output = project.run();
+        let all = text(&output);
+        assert_eq!(output.status.code(), Some(exit), "{kind}: {all}");
+        assert!(all.contains("plate is held inside base"), "{kind}: {all}");
+        assert_eq!(
+            all.contains("FAIL: part block is trapped"),
+            exit == 3,
+            "{kind}: {all}"
+        );
+    }
 }
 
 /// Negative control: the same project without any declaration is trapped too (exit 3, pin named as trapped).

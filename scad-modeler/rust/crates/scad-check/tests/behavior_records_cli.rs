@@ -34,16 +34,20 @@ impl Project {
         fs::write(self.0.join("behavior.json"), text).unwrap();
     }
 
+    /// Runs without `OPENSCAD`: the prebuilt meshes must be enough.
     fn run(&self) -> (Output, Value) {
+        self.run_command(|command| command.env_remove("OPENSCAD"))
+    }
+
+    fn run_command(&self, set: impl Fn(&mut Command) -> &mut Command) -> (Output, Value) {
         let result_path = self.0.join("result.json");
-        let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_scad-check"));
+        command
             .args(["check-behavior", "--project-dir"])
             .arg(&self.0)
             .args(["--result-json"])
-            .arg(&result_path)
-            .env_remove("OPENSCAD")
-            .output()
-            .unwrap();
+            .arg(&result_path);
+        let output = set(&mut command).output().unwrap();
         let json = fs::read(&result_path)
             .map(|bytes| serde_json::from_slice(&bytes).unwrap())
             .unwrap_or_else(|_| Value::Null);
@@ -237,7 +241,8 @@ fn tip_over_that_depends_on_an_unknown_density_exits_five() {
             r#"{{"bodies":{{"base":{{"render":[{{"PART":"base"}}]{base}}},"motor":{{"render":[{{"PART":"motor"}}]{motor}}}}},
             "joints":[{{"a":"base","b":"motor","max_gap":0.1,"why":"glued"}}],"ground":{{"z":0,"bodies":["base"]}}}}"#
         ));
-        let (output, json) = project.run();
+        // Rendered here, so the caller's `OPENSCAD` stays set: CI has no other OpenSCAD.
+        let (output, json) = project.run_command(|command| command);
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),

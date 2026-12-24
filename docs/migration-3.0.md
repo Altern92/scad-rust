@@ -10,7 +10,10 @@ passed on 2.1 can now exit 2, 3 or 5 without any change to the model.
 | `check-fits`, `check-assembly-sequence` | nothing was checked, also when `check-fits` only warned about an undeclared contact | 0 | 2 |
 | `conformance` | FAIL | 1 | 3 |
 | `conformance` | uncertainty zone | 2 | 5 |
+| `conformance` | a probability limit of exactly 0.5 | 0 | 4 |
 | `check-strength` | spring without `max_shear_mpa`, snap without `max_strain` | 0 | 2 |
+| `check-strength` | screw pull-out without `shear_mpa` | 0 | 2, or 5 above the default shear rule |
+| `check-strength` | beam above the default shear rule, no `shear_mpa` in the material | 0 | 5 |
 | `check-fasteners` | a fastener without a `drive_type` | 0 | 2 |
 | `check-strength` | spring near coil bind, `ends` not declared | 0 | 3 |
 | `check-behavior` | only some densities of a body without `mass_g` or `density` tip the assembly over | 0 | 5 |
@@ -28,7 +31,8 @@ own codes (0 PASS, 1 FAIL, 2 inconclusive, 5 usage error).
 1. **Fits and assembly sequence.** Exit 2 means that no declared pair was checked. Declare the `fit`, or treat 2 as "not
    applicable" in your script if the project has none.
 2. **Conformance.** Replace tests for exit 1 and 2 with 3 and 5.
-3. **Springs and snaps.** Add `max_shear_mpa` or `max_strain` to the case in `loads.json`, from the material's data sheet.
+3. **Springs and snaps.** Add `max_shear_mpa` or `max_strain` to the case in `loads.json`, from the material's data sheet. For
+   screw pull-out and beams, add `shear_mpa`.
 4. **Fasteners.** Add `"drive_type": "hex_key"`, `"screwdriver"` or `"wrench"`, together with `head_d` and `head_h`. With a
    drive type but no head size the tool access is INCONCLUSIVE (exit 5). If a part that is put on later covers the head,
    list that part in the screw's `installed_before`, for example `["leg"]`; otherwise the tool counts as blocked (exit 3).
