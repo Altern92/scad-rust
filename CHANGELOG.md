@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## Unreleased (3.0.0)
+
+A check no longer passes on something it did not judge. `docs/migration-3.0.md` lists each changed exit code and what to do.
+
+### Breaking changes
+
+- **Combined motions:** when two or more motions move one part, PASS needs a proof for every combination, not only for
+  grid positions. A clash between the old positions is exit 3; a gap too small to prove is INCONCLUSIVE, exit 5, and names
+  the pair and the place (was PASS). Declared contacts without a clearance are still only sampled, and the report says so.
+- **Limits that were not declared:** `check-strength` exits 2 for a spring without `max_shear_mpa` or a snap without
+  `max_strain`; `check-fasteners` exits 2 for a fastener without a `drive_type` (both were 0).
+- **Stackup Monte Carlo:** a sampled PASS whose worst case leaves the limits is INCONCLUSIVE, exit 5, unless every link
+  uses measured `samples_file` data (was PASS).
+- **Nothing to check:** `check-fits` and `check-assembly-sequence` exit 2 when they checked nothing (was 0).
+- **`conformance` uses the common exit codes:** 3 on FAIL and 5 in the uncertainty zone (was 1 and 2).
+- **release-gate:** an INCONCLUSIVE or FAIL check that no requirement selects blocks the release and is named, also when it
+  wrote no record. Select it with a requirement and an approved waiver to accept it.
 
 ### New
 
@@ -73,6 +89,22 @@
   values nor an `uncertainty` note. The Matsika-Klossa CTE profile now carries the source's ±5 ppm/K; the
   Issabayeva and Bartosiak RVE profiles state that the source reports no uncertainty. A custom materials file
   without uncertainty is now a usage error naming the profile.
+- **Beam shear and support stress:** shear comes from V*Q/(I*b) of the real section, and FEA stress at a support is
+  extrapolated past the excluded zone. A solid T or I section can now FAIL where 1.5 V/A passed.
+- **Scans:** `scan-deviation` needs coverage of the nominal part before it passes (`--max-uncovered-percent`, default 1);
+  `scan-register` never passes with an unobservable direction or more than 5 % unmatched points.
+- **Dimensions:** a part built only from straight primitives gets no tessellation allowance, so a box that is too short
+  FAILs. `limits.lock` also covers `stackup.json` and indented or included `$fn`, `$fa` and `$fs`.
+- **Resting contacts in motion:** a declared resting pair is searched every 0.1 mm of travel, at most 5000 probes. A clash
+  shorter than that can still be missed.
+- **Buried fin:** a thin feature deep inside another part no longer passes as a shallow contact.
+- **Misspelled motion key:** `Motion` or `motion_cases` in `joints.json` is an error instead of "nothing to sweep".
+- **STEP and PMI:** `check-step` and `pmi` no longer pass or fail for the wrong reason; declared validation properties that
+  cannot be compared are INCONCLUSIVE.
+- **Project boundary:** no writes or locks through symlinks, detector paths stay inside the project, and a FIFO input is a
+  usage error. `check-proportions` refuses a tolerance that overflows to infinity.
+- **Render timeout:** a timeout stops the whole process tree of the render, not only its parent. The sandboxed validator
+  signs only runs that passed.
 
 ### Tests
 
