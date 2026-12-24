@@ -1,0 +1,54 @@
+name: Diag macOS runner loss
+on:
+  push:
+    branches: [diag/macos-runner-loss]
+permissions:
+  contents: read
+jobs:
+  occt:
+    name: ${{ matrix.code }} ${{ matrix.n }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [main, pr384]
+        n: [1, 2]
+        include:
+          - { code: main, ref: 019a8be855774a9c1e1eb206e4216f5785424cd0 }
+          - { code: pr384, ref: 5f003c97ede9906c751d7b3cb56523e3b9674488 }
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+      F: --release --locked --no-fail-fast --features occt --manifest-path scad-modeler/rust/Cargo.toml
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: scad-modeler/rust
+          save-if: false
+      - name: Machine
+        run: sysctl hw.memsize hw.ncpu; df -h /; vm_stat | head -5
+      - name: Build tests
+        timeout-minutes: 20
+        run: cargo test $F -p scad-checks -p scad-check --no-run
+      - name: CLI tests
+        timeout-minutes: 12
+        run: |
+          (while sleep 10; do date +%T; sysctl -n vm.swapusage; ps -Aro %cpu=,rss=,comm= | head -4; done) & trap "kill $!" EXIT
+          cargo test $F -p scad-check
+      - name: Library tests
+        if: always()
+        timeout-minutes: 12
+        run: |
+          (while sleep 10; do date +%T; sysctl -n vm.swapusage; ps -Aro %cpu=,rss=,comm= | head -4; done) & trap "kill $!" EXIT
+          cargo test $F -p scad-checks
+      - name: Disk after
+        if: always()
+        run: df -h /
