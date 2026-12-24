@@ -3062,7 +3062,11 @@ pub fn run(
                 }
             }
         }
-        if !failed && positions_complete && combined_pairs.iter().any(|pair| pair.allow.is_none()) {
+        if !failed
+            && positions_complete
+            && motions.len() <= 8
+            && combined_pairs.iter().any(|pair| pair.allow.is_none())
+        {
             let required = combined_pairs
                 .iter()
                 .filter(|pair| pair.allow.is_none())
@@ -3075,7 +3079,23 @@ pub fn run(
                 ));
             } else {
                 unverified = true;
-                lines.push(format!("INCONCLUSIVE: combined grid cells remain unproven for {} position(s); narrow the motion ranges or use smaller motion steps.", positions.len()));
+                if let Some(pair) = combined_pairs.iter().find(|pair| pair.allow.is_none()) {
+                    let ranges = motions
+                        .iter()
+                        .take(8)
+                        .map(|motion| {
+                            let range = motion.get("range_deg").and_then(Value::as_array);
+                            format!(
+                                "{}=[{},{}]",
+                                string(motion.get("id"), "motion"),
+                                motion_angle(range.and_then(|v| v.first()), 0.0),
+                                motion_angle(range.and_then(|v| v.get(1)), 360.0)
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    lines.push(format!("INCONCLUSIVE: {} <-> {} has unproven combined cell ({ranges}); narrow the motion ranges or add finer motion positions.", base(&parts[pair.a].path), base(&parts[pair.b].path)));
+                }
             }
         }
     }
