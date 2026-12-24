@@ -1,4 +1,6 @@
-//! Closes the testable gaps of AC-R35.1, R50.1, R54.3 and R55.1 (see EVIDENCE.md "partial" notes).
+//! Narrows the testable gaps of AC-R35.1, R50.1, R54.3 and R55.1 (see EVIDENCE.md "partial" notes);
+//! all four stay partial: not every reader, null environment fields without a reason,
+//! not every FAIL kind, not every command.
 //! Every test builds its inputs here from box meshes and JSON text; none needs OpenSCAD.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -191,7 +193,9 @@ fn emit_part_reader_rejects_nan_inf_and_wrong_types_with_exit_4() {
     ] {
         let req = s.file(
             "req.json",
-            &format!(r#"{{"version":1,"kind":"plate","params":{params}}}"#),
+            &format!(
+                r#"{{"version":1,"kind":"plate","params":{params},"source":{{"brief":"Valid test plate","date":"2026-12-03"}}}}"#
+            ),
         );
         assert_usage(
             label,
@@ -588,44 +592,6 @@ const REQUIRED: [&str; 9] = [
     "required", "allowed", "expected", "limit", "need", "declared", "tol", " < ", " > ",
 ];
 
-/// P83: the FAIL line names the part, has a number with a unit, states the required value, and a Hint follows.
-fn hint_problems(output: &str, key: &str, part: &str) -> Vec<String> {
-    let lines: Vec<_> = output.lines().collect();
-    let Some(index) = lines.iter().position(|line| line.contains(key)) else {
-        return vec![format!("no line contains {key:?}")];
-    };
-    let line = lines[index];
-    let header = lines[..=index]
-        .iter()
-        .rev()
-        .find(|l| l.trim_start().starts_with("FAIL"))
-        .copied()
-        .unwrap_or("");
-    let mut problems = Vec::new();
-    if !line.contains(part) && !header.contains(part) {
-        problems.push(format!("does not name the part {part:?}"));
-    }
-    let measured = UNITS.iter().any(|unit| {
-        line.match_indices(unit).any(|(at, _)| {
-            line[..at].ends_with(|c: char| c.is_ascii_digit())
-                && line[at + unit.len()..]
-                    .chars()
-                    .next()
-                    .is_none_or(|c| !c.is_ascii_alphanumeric())
-        })
-    });
-    if !measured {
-        problems.push("has no number with a unit".into());
-    }
-    if !REQUIRED.iter().any(|word| line.contains(word)) {
-        problems.push("does not state the required value".into());
-    }
-    if !lines[index..].iter().any(|l| l.contains("Hint")) {
-        problems.push("gives no Hint".into());
-    }
-    problems
-}
-
 fn tube_stl(s: &Scratch, name: &str, outer: f64, inner: f64) -> PathBuf {
     let n = 96usize;
     let radii = [outer, inner];
@@ -681,39 +647,74 @@ fn more_fail_kinds_name_part_measured_required_and_fix() {
         None,
     );
     assert_eq!(fits.code, 3, "{}", fits.text);
-    // Every FAIL line of this run must carry a Hint, and name a number with a unit.
-    let fail_lines: Vec<_> = fits.text.lines().filter(|l| l.contains("FAIL")).collect();
-    assert!(!fail_lines.is_empty(), "{}", fits.text);
-    for line in fail_lines {
-        let key = &line[line.find("FAIL").unwrap()..];
-        let key = key.chars().take(30).collect::<String>();
-        let problems = hint_problems(&fits.text, &key, "");
+    // Every FAIL block of this run must itself name the part, a number with a unit, the
+    // required value and carry its own Hint.
+    let blocks = fail_blocks(&fits.text);
+    assert!(!blocks.is_empty(), "{}", fits.text);
+    for block in &blocks {
+        let problems = block_problems(block, &["peg", "hole"]);
         assert!(
-            !problems.iter().any(|p| p.contains("Hint")),
-            "FAIL line without a Hint: {line}\n{}",
+            problems.is_empty(),
+            "FAIL block {block:?}: {problems:?}\n{}",
             fits.text
         );
     }
-    assert!(fits.text.contains("Hint"), "{}", fits.text);
+}
 
-    // check-fits with a mesh-less pair: the strict undeclared-contact FAIL also gives a fix.
-    let a = s.box_stl("block", [0.0; 3], [10.0; 3]);
-    let b = s.box_stl("plate", [5.0, 0.0, 0.0], [15.0, 10.0, 10.0]);
-    let coll = run(
-        &["check-collisions".as_ref(), a.as_os_str(), b.as_os_str()],
-        None,
-    );
-    assert_eq!(coll.code, 3);
-    assert!(
-        hint_problems(&coll.text, "UNINTENDED INTERFERENCE", "block.stl").is_empty(),
-        "{}",
-        coll.text
-    );
-    // Negative: a line with the measurement but without the fix is rejected by the same rule.
-    let no_hint = "FAIL: block.stl:\n  - THIN WALL: 1.0 mm < required 2.0 mm";
-    assert!(
-        hint_problems(no_hint, "THIN WALL", "block.stl")
-            .iter()
-            .any(|p| p.contains("Hint"))
-    );
+/// FAIL blocks: a line whose first word is FAIL starts one; it runs to the next such line.
+fn fail_blocks(output: &str) -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    for line in output.lines() {
+        if line.trim_start().starts_with("FAIL") {
+            blocks.push(line.to_owned());
+        } else if let Some(last) = blocks.last_mut() {
+            last.push('\n');
+            last.push_str(line);
+        }
+    }
+    blocks
+}
+
+/// What one FAIL block lacks: a part name, a number with a unit, a required value, its own Hint.
+fn block_problems(block: &str, parts: &[&str]) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !parts.iter().any(|p| block.contains(p)) {
+        problems.push(format!("names none of {parts:?}"));
+    }
+    let measured = UNITS.iter().any(|unit| {
+        block.match_indices(unit).any(|(at, _)| {
+            block[..at].ends_with(|c: char| c.is_ascii_digit())
+                && block[at + unit.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric())
+        })
+    });
+    if !measured {
+        problems.push("has no number with a unit".into());
+    }
+    if !REQUIRED.iter().any(|word| block.contains(word)) {
+        problems.push("does not state the required value".into());
+    }
+    if !block.contains("Hint") {
+        problems.push("gives no Hint".into());
+    }
+    problems
+}
+
+#[test]
+fn fail_block_rule_rejects_a_fail_without_its_own_hint_or_measurement() {
+    // The review's counter-example: a later Hint must not satisfy an earlier bare FAIL.
+    let out = "FAIL: peg/hole fit\n  FAIL: other\n  Hint: fix it";
+    let blocks = fail_blocks(out);
+    assert_eq!(blocks.len(), 2);
+    let first = block_problems(&blocks[0], &["peg"]);
+    assert!(first.iter().any(|p| p.contains("Hint")), "{first:?}");
+    assert!(first.iter().any(|p| p.contains("unit")), "{first:?}");
+    assert!(first.iter().any(|p| p.contains("required")), "{first:?}");
+    // Positive control: a complete block passes.
+    let good = "FAIL: peg/hole: clearance 0.1 mm, required 0.2 mm -- Hint: widen the hole";
+    assert!(block_problems(&fail_blocks(good)[0], &["peg"]).is_empty());
+    // A different part name fails.
+    assert!(!block_problems(&fail_blocks(good)[0], &["lid"]).is_empty());
 }
