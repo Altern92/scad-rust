@@ -582,23 +582,18 @@ fn check_load(case: &LoadCase, mesh: &Mesh) -> Result<CaseReport, String> {
     let transverse = norm(minus(force, scale(axis, dot(force, axis))));
     let mut shear: f64 = 0.0;
     let mut shear_unresolved = 0;
-    // Bending is largest at the support itself, so judge the root section (station 0). When the support
-    // plane cannot be cut (it is the end face of the part), use the nearest section and move the load
-    // point along the axis by that distance, which scales its moment to the root's.
-    let root = Plane::new(support, axis)
-        .and_then(|plane| section_stress(mesh, &plane, at, force, case.reach))
-        .or_else(|| {
-            let offset = inset * length;
-            Plane::new(add(support, scale(axis, offset)), axis).and_then(|plane| {
-                section_stress(
-                    mesh,
-                    &plane,
-                    add(at, scale(axis, offset)),
-                    force,
-                    case.reach,
-                )
-            })
-        });
+    // Bending is largest at the support itself. A plane through the end face of the part cuts it only partly after a
+    // rotation, so cut just inside and move the load point by the same distance: the lever arm is the root's.
+    let offset = inset * length;
+    let root = Plane::new(add(support, scale(axis, offset)), axis).and_then(|plane| {
+        section_stress(
+            mesh,
+            &plane,
+            add(at, scale(axis, offset)),
+            force,
+            case.reach,
+        )
+    });
     if let Some((stress, area, _, _)) = root {
         worst = Some((stress, 0, area));
     }

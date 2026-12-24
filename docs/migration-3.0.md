@@ -7,7 +7,7 @@ passed on 2.1 can now exit 2, 3 or 5 without any change to the model.
 
 | Command | Situation | 2.1 | 3.0 |
 |---|---|---|---|
-| `check-fits`, `check-assembly-sequence` | nothing was checked | 0 | 2 |
+| `check-fits`, `check-assembly-sequence` | nothing was checked, also when `check-fits` only warned about an undeclared contact | 0 | 2 |
 | `conformance` | FAIL | 1 | 3 |
 | `conformance` | uncertainty zone | 2 | 5 |
 | `check-strength` | spring without `max_shear_mpa`, snap without `max_strain` | 0 | 2 |

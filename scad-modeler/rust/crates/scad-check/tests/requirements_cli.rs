@@ -1796,3 +1796,68 @@ fn release_gate_rejects_limit_keys_and_leaves_limits_lock_alone() {
     );
     assert!(!p.dir.join("requirements.lock").exists());
 }
+
+#[test]
+fn r53_1_fail_receipt_blocks_release_gate_even_with_other_checks_passing() {
+    let project = Project::new();
+    project.validate();
+    let spec = project.spec(
+        r#"{"schema":1,"requirements":[{"id":"REQ-001","require":"source lint","select":{"check":"scad_lint"}}],"profiles":{"print":{"requirements":["REQ-001"]}}}"#,
+    );
+    let clean_coverage = project.run(&["coverage", &spec]);
+    assert_eq!(
+        clean_coverage.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&clean_coverage.stdout)
+    );
+    project.resign(|receipt| {
+        receipt["checks"]["collisions"]["status"] = "FAIL".into();
+        receipt["checks"]["joints"]["status"] = "PASS".into();
+        receipt["checks"]["declarations"]["status"] = "PASS".into();
+        if let Some(records) = receipt["records"].as_array_mut() {
+            for record in records {
+                if record["check"] == "collisions"
+                    || record["check"] == "joints"
+                    || record["check"] == "declarations"
+                {
+                    record["verdict"] = "PASS".into();
+                }
+            }
+        }
+    });
+    let blocked = project.run(&["release-gate", &spec, "--profile", "print"]);
+    let output = format!(
+        "exit={:?}\nstdout:\n{}\nstderr:\n{}",
+        blocked.status.code(),
+        String::from_utf8_lossy(&blocked.stdout),
+        String::from_utf8_lossy(&blocked.stderr)
+    );
+    assert_eq!(blocked.status.code(), Some(3), "{output}");
+    assert!(output.contains("CHECK_RESULT collisions=FAIL"), "{output}");
+    assert!(output.contains("uncovered validation failure"), "{output}");
+
+    project.resign(|receipt| {
+        receipt["checks"]["collisions"]["status"] = "PASS".into();
+        receipt["checks"]["joints"]["status"] = "PASS".into();
+        receipt["checks"]["declarations"]["status"] = "PASS".into();
+        if let Some(records) = receipt["records"].as_array_mut() {
+            for record in records {
+                if record["check"] == "joints" || record["check"] == "declarations" {
+                    record["verdict"] = "PASS".into();
+                }
+            }
+        }
+    });
+    let pass = project.run(&["release-gate", &spec, "--profile", "print"]);
+    let pass_output = String::from_utf8_lossy(&pass.stdout);
+    assert_eq!(pass.status.code(), Some(2), "{pass_output}");
+    assert!(
+        pass_output.contains("HUMAN_APPROVAL WAITING"),
+        "{pass_output}"
+    );
+    assert!(
+        !pass_output.contains("RELEASE_STATUS: BLOCKED (uncovered validation failure)"),
+        "{pass_output}"
+    );
+}

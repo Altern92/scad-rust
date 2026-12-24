@@ -805,7 +805,7 @@ fn fastener_and_mount_results_carry_sampled_records_with_hashed_inputs() {
         let tool = by_id("fasteners tool access s1");
         assert_eq!(tool["verdict"], "PASS", "{text}");
         assert_eq!(tool["evidence_class"], "MEASURED", "{tool:#}");
-        assert_eq!(tool["measured"]["unit"], "mm^3 tool/part intersection");
+        assert_eq!(tool["measured"]["unit"], "mm^3");
         assert!(tool["measured"]["uncertainty"].is_object());
         let mount = by_id("fasteners mount bracket -> frame");
         assert_eq!(

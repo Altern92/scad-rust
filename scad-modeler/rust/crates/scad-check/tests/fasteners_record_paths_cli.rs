@@ -314,3 +314,38 @@ fn check_fasteners_inconclusive_tool_record_hashes_the_measured_files() {
     assert_eq!(tool["verdict"], "INCONCLUSIVE", "{context}");
     assert_geometry_is(tool, &measured, &context);
 }
+
+#[test]
+fn r68_2_missing_drive_type_is_not_checked_and_hex_key_control_passes() {
+    let root = sandbox("ac-r68-2");
+    let dir = root.0.join("project");
+    let [plate, block] = project(&dir, "hex_key");
+    let args = [
+        "--fasteners",
+        "fasteners.json",
+        plate.to_str().unwrap(),
+        block.to_str().unwrap(),
+    ];
+
+    let (control, _) = run(&root.0, &dir, &args);
+    assert_eq!(control.status.code(), Some(0), "hex-key control must PASS");
+
+    let mut declaration: Value =
+        serde_json::from_slice(&fs::read(dir.join("fasteners.json")).unwrap()).unwrap();
+    declaration["fasteners"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("drive_type");
+    fs::write(dir.join("fasteners.json"), declaration.to_string()).unwrap();
+    let (missing, json) = run(&root.0, &dir, &args);
+    let output = format!(
+        "stdout:\n{}\nstderr:\n{}\nresult:\n{json:#}",
+        String::from_utf8_lossy(&missing.stdout),
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    assert_eq!(missing.status.code(), Some(2), "{output}");
+    assert!(
+        output.contains("NOT CHECKED tool access bolt A: no drive_type"),
+        "{output}"
+    );
+}

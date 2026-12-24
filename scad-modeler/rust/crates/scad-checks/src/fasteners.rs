@@ -88,7 +88,7 @@ fn tool_record(
     );
     record.measured = Some(Measured {
         value: overlap_mm3,
-        unit: "mm^3 tool/part intersection".into(),
+        unit: "mm^3".into(),
         uncertainty: Some(interval),
         limit: uncertainty_mm3,
         sense: Sense::AtMost,
