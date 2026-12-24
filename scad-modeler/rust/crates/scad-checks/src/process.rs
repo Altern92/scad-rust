@@ -240,9 +240,12 @@ fn descendants_of(root: u32, table: &[(u32, u32)]) -> Vec<u32> {
     found
 }
 
-/// Stops (SIGSTOP, so nothing can fork any more), then kills the render's descendants and then
-/// the render itself. Only pids found below the render's own pid are signalled. Without a usable
-/// `ps` only the direct child is killed and `CHILDREN_MAY_RUN` is set.
+/// Kills the render's descendants, listing again until no new one appears, and then the render
+/// itself. Only pids found below the render's own pid are signalled. Without a usable `ps` only
+/// the direct child is killed and `CHILDREN_MAY_RUN` is set.
+/// No SIGSTOP first: on macOS, stopping a process that is still being started froze the machine.
+/// shortcut: a child forked between the listing and its parent's kill survives, use a cgroup or
+/// job object if that is ever seen.
 #[cfg(unix)]
 fn kill_tree(child: &mut Child) {
     kill_tree_and_record(child, process_table, &CHILDREN_MAY_RUN);
@@ -264,7 +267,6 @@ fn kill_tree_and_record(
 #[cfg(unix)]
 fn kill_tree_with(child: &mut Child, list: impl Fn() -> Option<Vec<(u32, u32)>>) -> bool {
     let root = child.id();
-    signal("STOP", root);
     let mut known: Vec<u32> = Vec::new();
     let mut listed = true;
     for _ in 0..64 {
@@ -280,12 +282,9 @@ fn kill_tree_with(child: &mut Child, list: impl Fn() -> Option<Vec<(u32, u32)>>)
             break;
         }
         for &pid in &fresh {
-            signal("STOP", pid);
+            signal("KILL", pid);
         }
         known.extend(fresh);
-    }
-    for &pid in &known {
-        signal("KILL", pid);
     }
     let _ = child.kill();
     let _ = child.wait();
