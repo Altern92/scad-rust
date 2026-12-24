@@ -17,7 +17,7 @@ TZ = is_undef(TZ) ? 20 : TZ;
 module tab() translate([0, 0, TZ]) difference() { cube([20, 20, 3]); translate([10, 10, -1]) cylinder(d=3.4, h=5, $fn=24); }
 if (MODE == "vit" && VIT == "tab") tab();
 S
-scr='"fasteners":[{"name":"tab M3","start":[10,10,23],"axis":[0,0,-1],"d":3,"length":12,"thread_from":3,"into":"block"}]'
+scr='"fasteners":[{"name":"tab M3","start":[10,10,23],"axis":[0,0,-1],"d":3,"length":12,"head_d":5.5,"head_h":2,"thread_from":3,"into":"block","drive_type":"hex_key"}]'
 run() { echo '{"purchased":{"tab":{"MODE":"vit","VIT":"tab","TZ":'"$1"'}},'"$scr"'}' > fasteners.json
         o=$("$SCAD_CHECK_BIN" check-fasteners --fasteners fasteners.json 2>&1); r=$?; }
 run 20; [ "$r" -eq 0 ] || die "baseline: screw on the purchased tab not PASS (rc $r)"
