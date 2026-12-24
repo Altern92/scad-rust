@@ -681,6 +681,25 @@ fn declared_press_fit_passes_when_rotating_pin_is_twenty_percent_inside() {
     assert!(!text.contains("IMPLAUSIBLE DECLARED OVERLAP"), "{text}");
 }
 
+#[test]
+fn declared_press_fit_fails_just_above_the_twenty_five_percent_swallow_boundary() {
+    // The rotated pin spans y=1.15..1.25, so a block beginning at 1.2249 contains 25.1%.
+    let outcome = rotating_pin_run(1.2249);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(text.contains("IMPLAUSIBLE DECLARED OVERLAP"), "{text}");
+    assert!(text.contains("t=90.00deg"), "{text}");
+}
+
+#[test]
+fn declared_press_fit_at_the_twenty_five_percent_boundary_stays_pass() {
+    // A block beginning at 1.225 contains exactly 25% of the same pin; the rule is more than 25%.
+    let outcome = rotating_pin_run(1.225);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(!text.contains("IMPLAUSIBLE DECLARED OVERLAP"), "{text}");
+}
+
 fn vertical_cylinder(center_x: f64, radius: f64, height: f64) -> Mesh {
     let segments = 48_u32;
     let mut vertices = Vec::new();
