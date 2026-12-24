@@ -449,14 +449,15 @@ fn export_step_preserves_nist_solid_count_and_rejects_garbage()
             .arg("--stl")
             .arg(stl)
             .output()?;
+        let line = String::from_utf8_lossy(&checked.stdout);
+        // The NIST source declares validation properties for several products, which are not compared: exit 5, not PASS.
+        let multi_product = line.contains("NOT CHECKED gvp: multi-product file");
         assert_eq!(
             checked.status.code(),
-            Some(0),
-            "{}\n{}",
-            String::from_utf8_lossy(&checked.stdout),
+            Some(if multi_product { 5 } else { 0 }),
+            "{line}\n{}",
             String::from_utf8_lossy(&checked.stderr)
         );
-        let line = String::from_utf8_lossy(&checked.stdout);
         let value = line
             .split(" solid(s)")
             .next()

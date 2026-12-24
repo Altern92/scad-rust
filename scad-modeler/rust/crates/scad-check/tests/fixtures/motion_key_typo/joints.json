@@ -1,0 +1,1 @@
+{"_comment":"clearance_mm is diametral: hole diameter minus peg diameter. The hole is 10+2*fit_gap, so d(clearance)/d(fit_gap) = 2.0.","contacts":[{"pair":["peg","hole"],"fit":{"peg":"peg","hole":"hole","clearance_mm":0.5,"param":"fit_gap","gain":2.0,"axis":[0,0,1],"at":[0,0,5]}}]}

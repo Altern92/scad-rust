@@ -13,5 +13,5 @@ o=$("$C" check-fits --project-dir "$t/ok" 2>&1); r=$?
 o=$("$C" check-fits --project-dir "$t/short" 2>&1); r=$?
 [ $r -eq 3 ] && grep -Eq "FAIL: .*seat (4\.9|5\.0) mm < seat_depth_mm 7" <<< "$o" || { echo "short: want FAIL seat 5.0 < 7, got $r"; echo "$o"; exit 1; }
 o=$("$C" check-fits --project-dir "$t/none" 2>&1); r=$?
-[ $r -eq 0 ] || { echo "none: want exit 0 (depth not declared), got $r"; echo "$o"; exit 1; }
+[ $r -eq 0 ] || { echo "none: want exit 0 (diameter checked, depth not declared), got $r"; echo "$o"; exit 1; }
 exit 0

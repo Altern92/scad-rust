@@ -158,11 +158,35 @@ fn glob_paths(pattern: &str) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
+/// A detector path must stay below the project: not absolute and without a `..` part (a `..`
+/// inside a file name such as `notes..txt` is not a part).
+fn inside_project(path: &str) -> Result<(), String> {
+    let path = path.trim();
+    let candidate = Path::new(path);
+    if candidate.is_absolute()
+        || candidate.has_root()
+        || path.starts_with('/')
+        || path.starts_with('\\')
+        || candidate.components().any(|part| {
+            matches!(
+                part,
+                std::path::Component::ParentDir | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(format!(
+            "unusable detector path (it must be relative to the project and contain no '..' part): {path}"
+        ));
+    }
+    Ok(())
+}
+
 fn evaluate_applies(expr: &str, project: &Path) -> Result<bool, String> {
     if expr == "always" {
         return Ok(true);
     }
     if let Some(list) = expr.strip_prefix("file_exists:") {
+        list.split(',').try_for_each(inside_project)?;
         return Ok(list.split(',').any(|p| project.join(p.trim()).is_file()));
     }
     if let Some(rest) = expr.strip_prefix("glob_min:") {
@@ -170,9 +194,11 @@ fn evaluate_applies(expr: &str, project: &Path) -> Result<bool, String> {
             return Err("invalid glob_min detector".into());
         };
         let n = n.parse::<usize>().map_err(|e| e.to_string())?;
+        inside_project(pattern)?;
         return Ok(glob_paths(&project.join(pattern.trim()).to_string_lossy())?.len() >= n);
     }
     if let Some(list) = expr.strip_prefix("glob_exists:") {
+        list.split(',').try_for_each(inside_project)?;
         for p in list.split(',') {
             if !glob_paths(&project.join(p.trim()).to_string_lossy())?.is_empty() {
                 return Ok(true);
@@ -181,6 +207,7 @@ fn evaluate_applies(expr: &str, project: &Path) -> Result<bool, String> {
         return Ok(false);
     }
     if let Some(rest) = expr.strip_prefix("json_true:") {
+        inside_project(rest.split_once('#').map_or(rest, |(path, _)| path))?;
         let Some((path, dotted)) = rest.split_once('#') else {
             return Ok(false);
         };
@@ -611,6 +638,27 @@ mod tests {
         assert!(evaluate_applies("file_exists:missing,joints.json", p.path()).unwrap_or(false));
         assert!(evaluate_applies("glob_min:1:parts/*.scad", p.path()).unwrap_or(false));
         assert!(evaluate_applies("json_true:joints.json#motion", p.path()).unwrap_or(false));
+    }
+    #[test]
+    fn detector_paths_outside_the_project_are_errors() {
+        let p = Temp::new();
+        assert!(fs::write(p.path().join("notes..txt"), "x").is_ok());
+        for bad in [
+            "file_exists:/etc/passwd",
+            "file_exists:a.txt,../x",
+            "glob_min:1:../*.json",
+            "glob_exists:parts/*.scad,/tmp/*.json",
+            "json_true:../x.json#a",
+            "json_true:/x.json#a",
+            "json_true:/x.json",
+        ] {
+            assert!(evaluate_applies(bad, p.path()).is_err(), "{bad}");
+        }
+        // Negative control: a `..` inside a file name is not a `..` part.
+        assert_eq!(
+            evaluate_applies("file_exists:notes..txt", p.path()),
+            Ok(true)
+        );
     }
     #[test]
     fn duplicate_ids_are_usage_manifest_error() {

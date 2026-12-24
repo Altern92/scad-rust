@@ -76,7 +76,7 @@ pub(crate) const TOOLS: [Tool; 5] = [
     Tool {
         name: "emit_part",
         subcommand: "emit-part",
-        description: "Generate a proposed OpenSCAD part from a GenKit requirements JSON inside the project root. The proposal is written only to build/mcp-proposals/<name>.scad; `check`: true only checks the requirements.",
+        description: "Generate a proposed OpenSCAD part from a GenKit requirements JSON inside the project root. Everything is written below build/mcp-proposals/ only: <name>.scad, and for a box_with_lid also parts/box.scad, parts/lid.scad, assembly.scad, joints.json, behavior.json and _genkit/. A symlink among those destinations is refused. `check`: true only checks the requirements.",
         read_only: false,
         input: emit_part_input,
         argv: emit_part_argv,
@@ -363,6 +363,22 @@ fn proposal(root: &Path, requirements: &Path) -> Result<PathBuf, &'static str> {
     let output = dir.join(format!("{stem}.scad"));
     if std::fs::symlink_metadata(&output).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err("the proposal path is a symlink");
+    }
+    // A box_with_lid writes several files; none of them, nor a parent below the proposals
+    // directory, may be a symlink (dangling or not).
+    let composite = std::fs::read_to_string(requirements)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok())
+        .is_some_and(|doc| doc["kind"] == "box_with_lid");
+    if composite
+        && scad_checks::genkit::symlink_among_destinations(
+            &dir,
+            &scad_checks::genkit::COMPOSITE_FILES,
+            Some(&output),
+        )
+        .is_some()
+    {
+        return Err("a destination below build/mcp-proposals is a symlink");
     }
     Ok(output)
 }

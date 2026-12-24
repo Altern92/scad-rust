@@ -629,6 +629,7 @@ fn semantic_rules(p: &Part21, out: &mut Report) {
                 limits.get("lower limit"),
             ) && (upper < nom
                 || upper < lower
+                || lower > nom
                 || upper.partial_cmp(lower) == Some(std::cmp::Ordering::Equal))
             {
                 out.findings.push(format!("R14 #{}: invalid dimension range lower={lower}, nominal={nom}, upper={upper} (SFA dimtol.tcl 331-334; CAx-IF RP §5.2.4)", dim.id));
@@ -643,14 +644,16 @@ fn strip_strings(input: &str) -> String {
     while let Some(x) = c.next() {
         if x == '\'' {
             if q && c.peek() == Some(&'\'') {
-                o.push(' ');
+                o.push_str("  ");
                 c.next();
             } else {
                 q = !q;
                 o.push(' ')
             }
+        } else if q {
+            o.extend(std::iter::repeat_n(' ', x.len_utf8()));
         } else {
-            o.push(if q { ' ' } else { x })
+            o.push(x)
         }
     }
     o

@@ -375,9 +375,10 @@
       },
       "exit_map": {
         "pass": 0,
-        "fail": 1,
+        "fail": 3,
         "degraded": null,
-        "usage": 4
+        "usage": 4,
+        "inconclusive": 5
       }
     },
     "mcp": {
@@ -752,6 +753,7 @@
         "tolerance-band": true,
         "sampling-radius": true,
         "sample-points": true,
+        "max-uncovered-percent": true,
         "out": true,
         "json": false,
         "help": false

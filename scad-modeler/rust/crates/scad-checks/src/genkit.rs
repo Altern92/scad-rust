@@ -365,9 +365,87 @@ fn generate(doc: &Value, label: &str, kit: Option<&Path>, include: &str) -> Resu
         .join(", ");
     Ok(format!(
         "// GENERATED: gen/emit_part.py from {label}\n// kind: {kind}\ninclude <{include}/lib.scad>\ninclude <{include}/{kind}.scad>\n\n{}\n\n$fn = 64;\nkit_{kind}({call});\n",
-        decls.join("\n")
+        decls.join("\n"),
+        label = clean_label(label),
     ))
 }
+
+/// The label goes into a `//` comment line of generated files: a control character (a newline in a
+/// requirements file name) must not start a new line there.
+fn clean_label(label: &str) -> String {
+    label
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// The first symlink (dangling or not) on `project/relative`, checked part by part with
+/// `symlink_metadata`. Only the parts below `project` are looked at: the project directory may
+/// itself sit below a symlink (`/var` on macOS).
+fn symlink_on_path(project: &Path, relative: &Path) -> Option<PathBuf> {
+    let mut path = project.to_path_buf();
+    for part in relative.components() {
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => return Some(path),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn symlink_in_tree(dir: &Path) -> Option<PathBuf> {
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).ok()?;
+        if meta.file_type().is_symlink() {
+            return Some(path);
+        }
+        if meta.is_dir()
+            && let Some(found) = symlink_in_tree(&path)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// The first symlink among the destinations of `emit-part`: `_genkit` and everything below it,
+/// the files in `files` (relative to `project`) and the output file `output`.
+pub fn symlink_among_destinations(
+    project: &Path,
+    files: &[&str],
+    output: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(found) = symlink_on_path(project, Path::new("_genkit")) {
+        return Some(found);
+    }
+    if let Some(found) = symlink_in_tree(&project.join("_genkit")) {
+        return Some(found);
+    }
+    for file in files {
+        if let Some(found) = symlink_on_path(project, Path::new(file)) {
+            return Some(found);
+        }
+    }
+    let output = output?;
+    match output.strip_prefix(project) {
+        Ok(relative) => symlink_on_path(project, relative),
+        Err(_) => fs::symlink_metadata(output)
+            .is_ok_and(|m| m.file_type().is_symlink())
+            .then(|| output.to_path_buf()),
+    }
+}
+
+/// The files a `box_with_lid` emit writes below the project directory.
+pub const COMPOSITE_FILES: [&str; 5] = [
+    "parts/box.scad",
+    "parts/lid.scad",
+    "assembly.scad",
+    "joints.json",
+    "behavior.json",
+];
 
 fn bundle(kit: Option<&Path>, out_dir: &Path) -> Result<String, String> {
     let mut contents: Vec<(PathBuf, Vec<u8>)> = if let Some(kit) = kit {
@@ -509,6 +587,7 @@ fn composite_files(
         .map(|(k, v)| format!("{k} = {}", param(v)))
         .collect::<Vec<_>>()
         .join(", ");
+    let label = clean_label(label);
     let assembly = format!(
         "// GENERATED: gen/emit_part.py from {label}\n// kind: box_with_lid (2-part assembly)\ninclude <{include}/lib.scad>\ninclude <{include}/box.scad>\ninclude <{include}/lid.scad>\n\n$fn = 64;\nBOX_H = {};\nLIP = {};\n\nmodule part_box() {{\n    kit_box({box_call});\n}}\nmodule part_lid() {{\n    translate([0, 0, BOX_H - LIP])\n        kit_lid({lid_call});\n}}\nmodule full_assembly() {{ part_box(); part_lid(); }}\n\nMODE = is_undef(MODE) ? \"assembly\" : MODE;\nPART = is_undef(PART) ? \"\" : PART;\n\nif (MODE == \"assembly\") full_assembly();\nelse if (MODE == \"part\") {{\n    if (PART == \"box\") part_box();\n    else if (PART == \"lid\") part_lid();\n    else assert(false, str(\"ERROR: unknown part '\", PART, \"'\"));\n}} else assert(false, str(\"ERROR: unknown MODE '\", MODE, \"'\"));\n",
         fmt(number("h")),
@@ -700,6 +779,18 @@ pub fn run(requirements: &Path, output: Option<&Path>, kit_root: Option<&Path>) 
                 abs_out.display()
             ));
         }
+        // Before anything is read or written through a link: any symlink, dangling or not, is
+        // refused and nothing is written.
+        if let Some(link) = symlink_among_destinations(
+            &project,
+            &COMPOSITE_FILES,
+            output_is_scad.then_some(abs_out.as_path()),
+        ) {
+            return err(format!(
+                "refusing to write through a symlink: {}",
+                link.display()
+            ));
+        }
         let include = match bundle(kit_root, &project) {
             Ok(v) => v,
             Err(e) => return err(e),
@@ -763,6 +854,12 @@ pub fn run(requirements: &Path, output: Option<&Path>, kit_root: Option<&Path>) 
         std::env::current_dir().unwrap_or_default().join(out)
     };
     let parent = abs_out.parent().unwrap_or(Path::new("."));
+    if let Some(link) = symlink_among_destinations(parent, &[], Some(&abs_out)) {
+        return err(format!(
+            "refusing to write through a symlink: {}",
+            link.display()
+        ));
+    }
     let include = match bundle(kit, parent) {
         Ok(v) => v,
         Err(e) => return err(e),
@@ -776,5 +873,80 @@ pub fn run(requirements: &Path, output: Option<&Path>, kit_root: Option<&Path>) 
             doc["kind"].as_str().unwrap_or("?")
         )),
         Err(e) => err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{COMPOSITE_FILES, clean_label, symlink_among_destinations};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "scad-genkit-{name}-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        assert!(fs::create_dir_all(&dir).is_ok());
+        dir
+    }
+
+    #[test]
+    fn labels_lose_control_characters_and_keep_the_rest() {
+        assert_eq!(clean_label("a\nb\r\tc"), "a b  c");
+        assert_eq!(clean_label("req/plate 1.json"), "req/plate 1.json");
+    }
+
+    #[test]
+    fn a_project_without_symlinks_has_none_among_its_destinations() {
+        let project = temp("plain");
+        assert!(fs::create_dir_all(project.join("parts")).is_ok());
+        assert!(fs::create_dir_all(project.join("_genkit/abc")).is_ok());
+        assert!(fs::write(project.join("parts/box.scad"), "").is_ok());
+        let output = project.join("assembly.scad");
+        assert_eq!(
+            symlink_among_destinations(&project, &COMPOSITE_FILES, Some(&output)),
+            None
+        );
+        let _ = fs::remove_dir_all(&project);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_among_destinations_are_found_dangling_or_not() {
+        use std::os::unix::fs::symlink;
+        let base = temp("links");
+        let project = base.join("project");
+        let outside = base.join("outside");
+        assert!(fs::create_dir_all(&project).is_ok());
+        assert!(fs::create_dir_all(&outside).is_ok());
+        let output = project.join("assembly.scad");
+        // A dangling link as a file, a link as a parent, a link nested below _genkit.
+        assert!(symlink(outside.join("nothing"), project.join("joints.json")).is_ok());
+        assert_eq!(
+            symlink_among_destinations(&project, &COMPOSITE_FILES, None),
+            Some(project.join("joints.json"))
+        );
+        assert!(fs::remove_file(project.join("joints.json")).is_ok());
+        assert!(symlink(&outside, project.join("parts")).is_ok());
+        assert_eq!(
+            symlink_among_destinations(&project, &COMPOSITE_FILES, None),
+            Some(project.join("parts"))
+        );
+        assert!(fs::remove_file(project.join("parts")).is_ok());
+        assert!(fs::create_dir_all(project.join("_genkit/abc")).is_ok());
+        assert!(symlink(&outside, project.join("_genkit/abc/helpers")).is_ok());
+        assert_eq!(
+            symlink_among_destinations(&project, &COMPOSITE_FILES, None),
+            Some(project.join("_genkit/abc/helpers"))
+        );
+        assert!(fs::remove_file(project.join("_genkit/abc/helpers")).is_ok());
+        assert!(symlink(outside.join("nothing"), &output).is_ok());
+        assert_eq!(
+            symlink_among_destinations(&project, &[], Some(&output)),
+            Some(output)
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 }

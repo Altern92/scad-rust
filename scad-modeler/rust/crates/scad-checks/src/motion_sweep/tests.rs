@@ -96,6 +96,42 @@ fn motion_joints_reject_non_objects_null_and_motions_typo() {
 }
 
 #[test]
+fn motion_joints_reject_any_case_motion_prefix_key_without_motion() {
+    let dir = std::env::temp_dir().join(format!("scad-motion-typo-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("joints.json");
+    let motion = r#"[{"id":"m","drivers":[{"part":"a"}]}]"#;
+    for key in [
+        "Motion",
+        "MOTIONS",
+        "motion_cases",
+        "Motions",
+        "MotionCases",
+    ] {
+        fs::write(&path, format!(r#"{{"contacts":[],"{key}":{motion}}}"#)).unwrap();
+        let error = read_joints(&path).expect_err(key);
+        assert!(error.contains(&format!("\"{key}\"")), "{key}: {error}");
+        assert!(error.contains("\"motion\""), "{key}: {error}");
+    }
+    // Comment keys, other unknown keys and a correctly spelled "motion" next to a
+    // look-alike keep today's behaviour.
+    for input in [
+        format!(r#"{{"_motion":{motion}}}"#),
+        format!(r#"{{"$motion":{motion}}}"#),
+        format!(r#"{{"_Motions":{motion},"notes":"x","kinematics":{motion}}}"#),
+        format!(r#"{{"motion":{motion},"Motion":{motion}}}"#),
+        format!(r#"{{"motion":[],"motion_cases":{motion}}}"#),
+    ] {
+        fs::write(&path, &input).unwrap();
+        assert!(read_joints(&path).is_ok(), "rejected {input}");
+    }
+    fs::write(&path, format!(r#"{{"motion":{motion},"Motion":[]}}"#)).unwrap();
+    let (_, motions, _) = read_joints(&path).unwrap();
+    assert_eq!(motions.len(), 1);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn one_driver_per_part_keeps_the_legacy_pose_bytes() {
     let drivers = vec![
         (
@@ -622,6 +658,27 @@ fn declared_press_fit_with_surface_interference_passes_motion_sweep() {
     let outcome = rotating_pin_run(1.24);
     let text = format!("{outcome:?}");
     assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+}
+
+// F-05 (audit 08): the 25 % declared-overlap limit decides these two. After the 90 deg turn the
+// pin spans y 1.15..1.25 (0.1 mm), so a block from y 1.22 holds 30 % of it and one from 1.23
+// holds 20 %. Both depths (0.03 and 0.02 mm) lie inside the declared 0..0.15 mm, so only the
+// fraction limit can make the first FAIL; a limit of 0.9 would pass it.
+#[test]
+fn declared_press_fit_fails_when_rotating_pin_is_thirty_percent_inside() {
+    let outcome = rotating_pin_run(1.22);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Fail, "{text}");
+    assert!(text.contains("IMPLAUSIBLE DECLARED OVERLAP"), "{text}");
+    assert!(text.contains("t=90.00deg"), "{text}");
+}
+
+#[test]
+fn declared_press_fit_passes_when_rotating_pin_is_twenty_percent_inside() {
+    let outcome = rotating_pin_run(1.23);
+    let text = format!("{outcome:?}");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(!text.contains("IMPLAUSIBLE DECLARED OVERLAP"), "{text}");
 }
 
 fn vertical_cylinder(center_x: f64, radius: f64, height: f64) -> Mesh {
@@ -2313,5 +2370,42 @@ fn h4_stops_with_zero_within_is_usage() {
 #[test]
 fn h4_a_range_far_from_zero_is_not_a_step_count_error() {
     let outcome = h4_stops("[1000000,1000001]", "");
+    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+}
+
+// Job 221 (audit fable-03, F-04): motion-sweep measures depth with the same
+// `collisions::bounded_depth_geometry`. At a pose where a 0.4 mm fin sits 12 mm deep in the block,
+// the overlap's thinnest dimension (0.400 mm) is not the penetration; a `[0, 0.4]` window must
+// fail there. slab04 (a real 0.4 mm face overlap) keeps today's depth and passes.
+#[allow(dead_code)]
+#[path = "../../tests/support/buried_fin_meshes.rs"]
+mod buried_fin_meshes;
+
+const BURIED_FIN_JOINTS: &str = r#"{"static":["a"],"contacts":[{"pair":["a","b"],"joint_type":"press_fit","expected_interference_mm":[0,0.4],"derivation":"audit 03: snap bead 0.4 mm radial interference"}],"motion":[{"id":"arm","range_deg":[0,0],"step_deg":1,"drivers":[{"part":"b","type":"revolute","axis":[0,0,1]}]}]}"#;
+
+#[test]
+fn buried_fin_pose_fails_a_0_4_mm_press_fit_window() {
+    let outcome = h4_run(
+        &[
+            ("a", buried_fin_meshes::cuboid([0.0; 3], [20.0; 3])),
+            ("b", buried_fin_meshes::fin_part(9.8, 10.2)),
+        ],
+        BURIED_FIN_JOINTS,
+    );
+    assert_eq!(outcome.verdict, Verdict::Fail, "{outcome:?}");
+}
+
+#[test]
+fn slab04_face_overlap_pose_passes_a_0_4_mm_press_fit_window() {
+    let outcome = h4_run(
+        &[
+            ("a", buried_fin_meshes::cuboid([0.0; 3], [20.0; 3])),
+            (
+                "b",
+                buried_fin_meshes::cuboid([19.6, 0.0, 0.0], [39.6, 20.0, 20.0]),
+            ),
+        ],
+        BURIED_FIN_JOINTS,
+    );
     assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
 }

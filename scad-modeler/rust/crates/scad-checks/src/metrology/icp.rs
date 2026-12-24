@@ -15,6 +15,8 @@ pub const DEGENERACY_CONDITION_LIMIT: f64 = 1.0e4;
 pub const SMOOTH_ANGLE_DEG: f64 = 30.;
 const MAX_ITERATIONS: usize = 100;
 const DEFAULT_TRIM_FRACTION: f64 = 0.8;
+/// 1 um: below the noise of any scanner, so a match this close to the cutoff is not an outlier.
+const OUTLIER_FLOOR_MM: f64 = 1e-3;
 /// Larger scans are subsampled with a fixed stride while iterating; final statistics use all points.
 const MAX_SOLVE_POINTS: usize = 50_000;
 
@@ -85,6 +87,7 @@ struct Surface<'a> {
     corner_normals: Vec<[Point; 3]>,
 }
 
+#[derive(Clone)]
 struct Pair {
     distance: f64,
     point: Point,
@@ -122,7 +125,9 @@ pub fn register(
     let starts = if let Some(t) = options.initial {
         vec![t]
     } else if options.multi_start {
-        axis_starts(&sample, nominal)
+        let mut starts = vec![Transform::IDENTITY];
+        starts.extend(axis_starts(&sample, nominal));
+        starts
     } else {
         vec![Transform::IDENTITY]
     };
@@ -132,7 +137,15 @@ pub fn register(
         let result = iterate(&sample, &surface, start, options)
             .and_then(|(t, iterations)| diagnose(&scan.points, &surface, t, iterations, options));
         match result {
-            Ok(r) if best.as_ref().is_none_or(|b| r.rms_mm < b.rms_mm) => best = Some(r),
+            Ok(r)
+                if best.as_ref().is_none_or(|b| {
+                    (r.matched_points, -r.rms_mm)
+                        .partial_cmp(&(b.matched_points, -b.rms_mm))
+                        .is_some_and(|order| order.is_gt())
+                }) =>
+            {
+                best = Some(r)
+            }
             Ok(_) => {}
             Err(e) => errors.push(e),
         }
@@ -161,9 +174,25 @@ fn iterate(
             ));
         }
         pairs.sort_by(|a, b| a.distance.total_cmp(&b.distance));
-        pairs.truncate(keep_count(points.len(), options.overlap_fraction));
-        let rms = rms(&pairs);
-        let (centre, scale, a, b) = system(&pairs, false);
+        // The farthest matches can be the only walls that see a small shift: without them the shift stays and looks
+        // unobservable. When all matches constrain more directions, this step uses them all. `diagnose` still trims,
+        // so an outlier alone never makes the final pose look observable.
+        let kept = pairs
+            .get(..keep_count(points.len(), options.overlap_fraction))
+            .unwrap_or(&pairs);
+        let weak = weak_directions(system(kept, true).2)?;
+        let (used, weak) = if weak.is_empty() {
+            (kept, weak)
+        } else {
+            let all = weak_directions(system(&pairs, true).2)?;
+            if all.len() < weak.len() {
+                (pairs.as_slice(), all)
+            } else {
+                (kept, weak)
+            }
+        };
+        let rms = rms(used);
+        let (centre, scale, a, b) = system(used, false);
         let svd = a.thin_svd().map_err(|e| format!("ICP SVD failed: {e:?}"))?;
         let (s, u, v) = (svd.S(), svd.U(), svd.V());
         let s_max = (0..6).map(|k| s[k]).fold(0., f64::max);
@@ -179,7 +208,7 @@ fn iterate(
         }
         // Directions the true (smoothed) surface does not constrain stay where the start put
         // them; otherwise facet noise drags a free rotation around and the solve never settles.
-        for weak in weak_directions(system(&pairs, true).2)? {
+        for weak in weak {
             let along = (0..6).map(|j| step[j] * weak[j]).sum::<f64>();
             for (x, w) in step.iter_mut().zip(weak) {
                 *x -= along * w;
@@ -208,8 +237,15 @@ fn diagnose(
 ) -> Result<IcpResult, String> {
     let all = matches(points, surface, &transform, options.max_match_mm)?;
     let matched = all.len();
-    let pairs = trim(all, points.len(), options)?;
-    let (centre, scale, a, _) = system(&pairs, true);
+    let pairs = trim(all.clone(), points.len(), options)?;
+    // On a near-exact scan the farthest 20 % can be every point of one wall, off by nanometres. Without them a well
+    // constrained translation looks unobservable, so matches within OUTLIER_FLOOR_MM of the cutoff count here.
+    let cutoff = pairs.last().map_or(0.0, |pair| pair.distance) + OUTLIER_FLOOR_MM;
+    let seen: Vec<Pair> = all
+        .into_iter()
+        .filter(|pair| pair.distance <= cutoff)
+        .collect();
+    let (centre, scale, a, _) = system(&seen, true);
     let (condition_number, weakest) = condition(a)?;
     let weak_direction = (condition_number > DEGENERACY_CONDITION_LIMIT).then(|| {
         // Undo the size scaling and move the twist from the centroid to the origin.
@@ -404,7 +440,7 @@ pub(crate) fn barycentric(a: Point, b: Point, c: Point, q: Point) -> [f64; 3] {
 
 fn axis_starts(points: &[Point], mesh: &Mesh) -> Vec<Transform> {
     let sc = centroid(points);
-    let mc = centroid(&mesh.vertices);
+    let mc = area_centroid(mesh);
     let mut out = Vec::new();
     for perm in [
         [0, 1, 2],
@@ -433,6 +469,23 @@ fn axis_starts(points: &[Point], mesh: &Mesh) -> Vec<Transform> {
         }
     }
     out
+}
+
+fn area_centroid(mesh: &Mesh) -> Point {
+    let mut weighted = [0.0; 3];
+    let mut total = 0.0;
+    for face in &mesh.faces {
+        let [a, b, c] = face.map(|i| mesh.vertices[i as usize]);
+        let area = norm(cross(sub(b, a), sub(c, a))) * 0.5;
+        let centre = mulv(add(add(a, b), c), 1.0 / 3.0);
+        weighted = add(weighted, mulv(centre, area));
+        total += area;
+    }
+    if total > 0.0 {
+        mulv(weighted, 1.0 / total)
+    } else {
+        centroid(&mesh.vertices)
+    }
 }
 
 /// Apply rotation `w` (rad) about `centre`, then translation `v`, after `t`.
@@ -651,6 +704,20 @@ mod tests {
         assert_eq!(result.unmatched_points, inliers * 3 / 7);
         assert!(result.weak_direction.is_none());
         assert!(result.overlap_fraction > 0.65 && result.overlap_fraction < 0.75);
+    }
+
+    #[test]
+    fn a_direction_no_scan_point_constrains_stays_weak_when_every_match_is_exact() {
+        let mesh = box_mesh();
+        let ends = |p: &Point| mesh.vertices.iter().any(|v| (v[0] - p[0]).abs() < 1e-9);
+        let all = box_surface();
+        let tube: Vec<Point> = all.iter().copied().filter(|p| !ends(p)).collect();
+        assert!(tube.len() > 6 && tube.len() < all.len());
+        let result = register(&cloud(all), &mesh, &IcpOptions::default()).unwrap();
+        assert!(result.weak_direction.is_none());
+        let result = register(&cloud(tube), &mesh, &IcpOptions::default()).unwrap();
+        let weak = result.weak_direction.expect("nothing constrains x");
+        assert!(weak[3].abs() > 0.99, "{weak:?}");
     }
 
     #[test]

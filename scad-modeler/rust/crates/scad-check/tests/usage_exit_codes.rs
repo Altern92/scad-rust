@@ -67,8 +67,9 @@ fn result_json_is_written_for_every_verdict_and_leaves_stdout_unchanged() {
         assert!(doc["records"].is_array());
         std::fs::remove_file(&out).unwrap();
     }
-    // check-fits with no positioned STLs is not checked: INCONCLUSIVE, exit 0.
-    run(&["--result-json", out_s, "check-fits", "--project-dir", dir_s]);
+    // check-fits with no positioned STLs is not checked: INCONCLUSIVE, exit 2.
+    let skipped = run(&["--result-json", out_s, "check-fits", "--project-dir", dir_s]);
+    assert_eq!(skipped.status.code(), Some(2));
     let doc: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
     assert_eq!(doc["verdict"], "INCONCLUSIVE");
@@ -153,7 +154,7 @@ fn explicitly_missing_check_fits_paths_are_usage_errors() {
         run(&["check-fits", "--project-dir", dir.to_str().unwrap()])
             .status
             .code(),
-        Some(0)
+        Some(2)
     );
     let _ = std::fs::remove_dir_all(dir);
 }

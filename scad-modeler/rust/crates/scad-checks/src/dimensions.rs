@@ -141,7 +141,10 @@ fn declared_resolution(path: &Path) -> [f64; 3] {
     out
 }
 
-fn parsed_vars(path: &Path) -> (f64, f64, f64, String) {
+/// Every `$fn`/`$fa`/`$fs` assignment `check-dimensions` reads, in order (includes first, then the
+/// file's own lines; any indentation; `//` comments stripped). The last one of a name wins. Only values
+/// really found are returned, never defaults; `check-limits` locks exactly these.
+pub(crate) fn found_resolution_vars(path: &Path) -> Vec<(String, f64)> {
     fn walk(path: &Path, depth: u8, seen: &mut Vec<PathBuf>) -> Vec<(String, f64)> {
         if depth > 1 || seen.iter().any(|p| p == path) {
             return vec![];
@@ -181,7 +184,11 @@ fn parsed_vars(path: &Path) -> (f64, f64, f64, String) {
         inherited.extend(local);
         inherited
     }
-    let found = walk(path, 0, &mut Vec::new());
+    walk(path, 0, &mut Vec::new())
+}
+
+fn parsed_vars(path: &Path) -> (f64, f64, f64, String) {
+    let found = found_resolution_vars(path);
     let lookup = |key: &str, default| {
         found
             .iter()
@@ -202,6 +209,179 @@ fn parsed_vars(path: &Path) -> (f64, f64, f64, String) {
         lookup("fs", 2.0),
         source,
     )
+}
+
+/// Primitives that never produce a curve.
+const STRAIGHT_PRIMITIVES: &[&str] = &["cube", "square", "polyhedron"];
+
+/// Is the argument text `rest` (just after a call's `(`) a numeric literal, with no variables, calls or
+/// loops? Only `points=`, `paths=` and `convexity=` may appear as argument names.
+fn literal_arguments(rest: &str) -> bool {
+    let mut depth = 1usize;
+    let mut end = None;
+    for (i, ch) in rest.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(end) = end else {
+        return false;
+    };
+    let mut args = rest[..end].to_string();
+    for name in ["points", "paths", "convexity"] {
+        args = args
+            .replace(&format!("{name}="), "")
+            .replace(&format!("{name} ="), "");
+    }
+    let chars: Vec<char> = args.chars().collect();
+    chars.iter().enumerate().all(|(i, &c)| {
+        if c == 'e' || c == 'E' {
+            // an exponent sits between a digit (or '.') and a digit or sign; a bare `e` is a variable
+            let before = i > 0 && (chars[i - 1].is_ascii_digit() || chars[i - 1] == '.');
+            let after = chars
+                .get(i + 1)
+                .is_some_and(|n| n.is_ascii_digit() || *n == '+' || *n == '-');
+            before && after
+        } else {
+            c.is_ascii_digit() || c.is_whitespace() || "[],.+-".contains(c)
+        }
+    })
+}
+
+/// Calls that neither create a curve nor hide one: transforms, booleans, control flow, math builtins.
+const NEUTRAL_CALLS: &[&str] = &[
+    "translate",
+    "rotate",
+    "scale",
+    "mirror",
+    "multmatrix",
+    "union",
+    "difference",
+    "intersection",
+    "color",
+    "hull",
+    "minkowski",
+    "linear_extrude",
+    "resize",
+    "render",
+    "projection",
+    "group",
+    "children",
+    "echo",
+    "assert",
+    "for",
+    "intersection_for",
+    "if",
+    "else",
+    "let",
+    "each",
+    "function",
+    "abs",
+    "sign",
+    "sin",
+    "cos",
+    "tan",
+    "asin",
+    "acos",
+    "atan",
+    "atan2",
+    "floor",
+    "round",
+    "ceil",
+    "ln",
+    "log",
+    "exp",
+    "pow",
+    "sqrt",
+    "min",
+    "max",
+    "len",
+    "norm",
+    "cross",
+    "concat",
+    "lookup",
+    "str",
+    "chr",
+    "ord",
+    "search",
+    "is_undef",
+    "is_list",
+    "is_num",
+    "is_bool",
+    "is_string",
+    "is_function",
+    "is_object",
+    "rands",
+    "version",
+    "version_num",
+    "parent_module",
+];
+
+/// Number of straight primitives in `path` and the files it includes/uses (one level, like
+/// `found_resolution_vars`), or `None` when a curve cannot be ruled out: an unknown module, `import`,
+/// `surface`, `text`, `rotate_extrude`, `cylinder`, `sphere`, any `offset` that is not `offset(delta=...)`,
+/// a deeper include, or an include that cannot be read. Modules defined in the same file are resolved.
+fn straight_primitive_count(path: &Path, depth: u8) -> Option<usize> {
+    if depth > 1 {
+        return None;
+    }
+    let raw = read_text(path).ok()?;
+    let txt = Regex::new(r"(?s)/\*.*?\*/|//[^\n]*")
+        .ok()?
+        .replace_all(&raw, "")
+        .into_owned();
+    let include = Regex::new(r"(?m)^\s*(?:include|use)\s*<([^>]+)>").ok()?;
+    let call = Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(").ok()?;
+    let define = Regex::new(r"\b(?:module|function)\s+([A-Za-z_][A-Za-z0-9_]*)").ok()?;
+    let defined: std::collections::HashSet<&str> = define
+        .captures_iter(&txt)
+        .filter_map(|c| c.get(1).map(|m| m.as_str()))
+        .collect();
+    let mut count = 0;
+    for c in include.captures_iter(&txt) {
+        let child = path
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(c.get(1).map_or("", |m| m.as_str()));
+        count += straight_primitive_count(&child, depth + 1)?;
+    }
+    for c in call.captures_iter(&txt) {
+        let (Some(whole), Some(name)) = (c.get(0), c.get(1)) else {
+            return None;
+        };
+        let name = name.as_str();
+        if STRAIGHT_PRIMITIVES.contains(&name) {
+            count += 1;
+        } else if name == "polygon" {
+            if !literal_arguments(&txt[whole.end()..]) {
+                return None;
+            }
+            count += 1;
+        } else if name == "offset" {
+            if !txt[whole.end()..].trim_start().starts_with("delta") {
+                return None;
+            }
+        } else if name == "linear_extrude" && txt.contains("twist") {
+            return None; // a twisted extrusion has curved sides
+        } else if !NEUTRAL_CALLS.contains(&name) && !defined.contains(name) {
+            return None;
+        }
+    }
+    Some(count)
+}
+
+/// May the part have a curved surface (so the mesh is a tessellation of it)? Only a source with at least
+/// one primitive, all of them known to be straight, rules curves out.
+fn may_have_curve(path: &Path) -> bool {
+    !straight_primitive_count(path, 0).is_some_and(|n| n > 0)
 }
 
 fn uses_offset_delta(path: &Path, seen: &mut Vec<PathBuf>) -> bool {
@@ -637,24 +817,26 @@ fn run_impl(
     } else {
         minkowski_sphere_term(scad, mink_fn, mink_fa, mink_fs)
     };
+    // A source whose primitives are all straight has no tessellation error: no allowance for it.
+    let curved = flat || may_have_curve(scad);
+    let tess = |e: f64| {
+        if curved {
+            tessellation::bbox_error_bound(e, fn_, fa, fs)
+        } else {
+            Ok(0.0)
+        }
+    };
     let mut tolerances = if flat {
         expected.map(|e| abs_tol.unwrap_or(0.0).max(rel_tol.unwrap_or(0.0) * e.abs()))
     } else {
-        expected.map(|e| {
-            tessellation::bbox_error_bound(e, fn_, fa, fs)
-                .unwrap_or(f64::INFINITY)
-                .max(floor)
-                + mink
-        })
+        expected.map(|e| tess(e).unwrap_or(f64::INFINITY).max(floor) + mink)
     };
     // P64: the part of each tolerance that is a proven bound (NUM-001 tessellation and
     // minkowski terms, or the flat tolerance the user declared); the 0.005 mm floor is empirical.
     let mut proven = if flat {
         tolerances
     } else {
-        expected.map(|e| {
-            tessellation::bbox_error_bound(e, fn_, fa, fs).map_or(0.0, |bound| bound + mink)
-        })
+        expected.map(|e| tess(e).map_or(0.0, |bound| bound + mink))
     };
     let mut basis;
     if flat {
@@ -683,8 +865,11 @@ fn run_impl(
                 format!("; +{mink:.4} mm minkowski-sphere term")
             } else {
                 String::new()
-            }
+            },
         );
+        if !curved {
+            basis.push_str("; straight-only source: no tessellation allowance");
+        }
         if let Ok(Some(declared)) = declared_tolerance(scad) {
             let label = format!(
                 "declared EXPECTED_BBOX_TOL {:?} (tightening only; capped by the {})",
@@ -1010,6 +1195,41 @@ mod tests {
     }
 
     #[test]
+    fn only_a_literal_polygon_rules_curves_out() {
+        let d = temp();
+        let check = |name: &str, src: &str| {
+            let p = d.join(name);
+            fs::write(&p, src).unwrap();
+            may_have_curve(&p)
+        };
+        // computed polygon: points sampled from a circle, so the allowance stays
+        assert!(check(
+            "computed.scad",
+            "linear_extrude(10) polygon([for (a=[0:7:359]) 50*[cos(a), sin(a)]]);"
+        ));
+        assert!(check(
+            "named.scad",
+            "pts=[[0,0],[1,0],[0,1]]; polygon(pts);"
+        ));
+        // a variable named e or E is not an exponent
+        assert!(check(
+            "var_e.scad",
+            "for (e = rings) linear_extrude(10) polygon(e);"
+        ));
+        assert!(check("var_big_e.scad", "polygon(E);"));
+        // negative control: a literal polygon is straight
+        assert!(!check(
+            "literal.scad",
+            "linear_extrude(10) polygon([[0,0],[10,0],[0,10.5]]);"
+        ));
+        assert!(!check(
+            "literal_named.scad",
+            "polygon(points=[[0,0],[10,0],[0,-1e1]], paths=[[0,1,2]]);"
+        ));
+        let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn minkowski_radius_forms_and_unsafe_scopes_are_covered() {
         let fixtures =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/minkowski_radius_forms");
@@ -1103,6 +1323,54 @@ mod tests {
                 "OpenSCAD defaults ($fa=12, $fs=2) -- none declared".into()
             )
         );
+        let _ = fs::remove_dir_all(d);
+        Ok(())
+    }
+
+    #[test]
+    fn found_resolution_vars_returns_only_values_in_the_file_at_any_indentation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let d = temp();
+        let p = d.join("part.scad");
+        fs::write(&p, "cube(1);\n")?;
+        assert!(found_resolution_vars(&p).is_empty());
+        fs::write(&p, "$fn = 64;\nmodule m() {\n  $fn = 5; // later\n}\n")?;
+        assert_eq!(
+            found_resolution_vars(&p),
+            vec![("fn".to_owned(), 64.0), ("fn".to_owned(), 5.0)]
+        );
+        let _ = fs::remove_dir_all(d);
+        Ok(())
+    }
+
+    #[test]
+    fn curve_detection_needs_a_primitive_and_only_straight_ones()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let d = temp();
+        let p = d.join("part.scad");
+        let curved = |text: &str| -> Result<bool, std::io::Error> {
+            fs::write(&p, text)?;
+            Ok(may_have_curve(&p))
+        };
+        assert!(!curved("translate([1,2,3]) cube([max(1,2), 3, 4]);\n")?);
+        assert!(!curved("module b() { cube(2); }\nb();\n")?);
+        assert!(!curved("linear_extrude(2) offset(delta=1) square(3);\n")?);
+        // negative controls: each keeps the allowance
+        assert!(curved("// nothing but a comment\n")?);
+        assert!(curved("cube(1); cylinder(r=1, h=1);\n")?);
+        assert!(curved("cube(1); sphere(1);\n")?);
+        assert!(curved("rotate_extrude() translate([4,0]) square(1);\n")?);
+        assert!(curved("linear_extrude(2) offset(r=1) square(3);\n")?);
+        assert!(curved("linear_extrude(9, twist=90) square(3);\n")?);
+        assert!(curved("cube(1); mystery();\n")?);
+        assert!(curved("cube(1); import(\"a.stl\");\n")?);
+        assert!(!curved("// sphere(1);\ncube(1); // cylinder(1);\n")?);
+        assert!(curved("include <missing.scad>\ncube(1);\n")?);
+        fs::write(d.join("a.scad"), "include <b.scad>\n")?;
+        fs::write(d.join("b.scad"), "cube(1);\n")?;
+        assert!(curved("include <a.scad>\ncube(1);\n")?, "deeper include");
+        fs::write(d.join("a.scad"), "cube(1);\n")?;
+        assert!(!curved("include <a.scad>\n")?);
         let _ = fs::remove_dir_all(d);
         Ok(())
     }
