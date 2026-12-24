@@ -414,9 +414,11 @@ the Rust tests and the fixtures on Linux and macOS.
 Confidence tiers are documented in `openscad-cad/references/confidence-tiers.md`. These skills
 aim for **Tier 5**, a motion-verified assembly.
 
-Motion checking is **sampling, not proof**: nothing is checked between two sampled positions.
-Adaptive refinement catches narrow clashes near the tightest point, but a narrow clash far from
-that minimum can still slip through. State the tier you rely on.
+[`docs/trust.md`](docs/trust.md) says what a PASS means, what it takes on trust, and which holes are known.
+
+Motion checking proves the clearance between positions only for the pairs it reports as continuous.
+Coupled motions and declared contacts are **sampled, not proven**: a narrow clash between two
+positions can slip through. State the tier you rely on.
 
 Not implemented, or only partly:
 
