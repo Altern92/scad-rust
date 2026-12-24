@@ -2036,20 +2036,52 @@ fn combined_cell_bound(
             let range = motion.get("range_deg").and_then(Value::as_array);
             let lo = motion_angle(range.and_then(|values| values.first()), 0.0);
             let hi = motion_angle(range.and_then(|values| values.get(1)), 360.0);
-            let count = combined_motion_positions(motions).len();
-            let per_axis = (count as f64)
-                .powf(1.0 / motions.len().max(1) as f64)
-                .floor()
-                .max(2.0);
+            let per_axis = combined_positions_per_motion(motions) as f64;
             let half_step = (hi - lo).abs() / (2.0 * (per_axis - 1.0));
             drivers
                 .iter()
                 .map(|(driver, part)| {
-                    driver_speed_bound(driver, &parts[*part]).unwrap_or(f64::INFINITY) * half_step
+                    let mut speed =
+                        driver_speed_bound(driver, &parts[*part]).unwrap_or(f64::INFINITY);
+                    // Earlier listed rotations carry every later translation. Inflate the
+                    // rotational lever arm by the full reach of all prismatic drivers.
+                    if string(driver.get("type"), "revolute") != "prismatic" {
+                        let reach: f64 = motions
+                            .iter()
+                            .map(|m| {
+                                let r = m.get("range_deg").and_then(Value::as_array);
+                                let travel = motion_angle(r.and_then(|v| v.first()), 0.0)
+                                    .abs()
+                                    .max(motion_angle(r.and_then(|v| v.get(1)), 360.0).abs());
+                                m.get("drivers")
+                                    .and_then(Value::as_array)
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|d| string(d.get("type"), "revolute") == "prismatic")
+                                    .map(|d| number(d.get("ratio"), 1.0).abs() * travel)
+                                    .sum::<f64>()
+                            })
+                            .sum();
+                        speed += number(driver.get("ratio"), 1.0).abs().to_radians() * reach;
+                    }
+                    speed * half_step
                 })
                 .sum::<f64>()
         })
         .sum()
+}
+
+fn combined_positions_per_motion(motions: &[Value]) -> usize {
+    let fits = |n: usize| {
+        u32::try_from(motions.len())
+            .ok()
+            .and_then(|k| n.checked_pow(k))
+            .is_some_and(|total| total <= MAX_COMBINED_POSITIONS)
+    };
+    (3..=MAX_COMBINED_POSITIONS)
+        .take_while(|n| fits(*n))
+        .last()
+        .unwrap_or(2)
 }
 
 enum SweepError {
@@ -2946,6 +2978,7 @@ pub fn run(
         }
         let proof_bound = combined_cell_bound(&motions, &motion_parts, &parts);
         let mut minimum_clearance = f64::INFINITY;
+        let mut positions_complete = true;
         let mut sampled_pairs = Vec::new();
         for pair in &combined_pairs {
             if pair.allow.is_some() {
@@ -2994,6 +3027,7 @@ pub fn run(
                 }
             }
             if !composed {
+                positions_complete = false;
                 break;
             }
             match evaluate(&parts, &combined_pairs, &transforms) {
@@ -3008,10 +3042,18 @@ pub fn run(
                     break;
                 }
                 Ok((clearance, _, _, _)) => {
-                    minimum_clearance = minimum_clearance.min(clearance);
+                    for pair in combined_pairs.iter().filter(|pair| pair.allow.is_none()) {
+                        if let Ok((pair_clearance, _, _, _)) =
+                            evaluate(&parts, std::slice::from_ref(pair), &transforms)
+                        {
+                            minimum_clearance = minimum_clearance.min(pair_clearance);
+                        }
+                    }
+                    let _ = clearance;
                 }
                 Err(error) => {
                     unverified = true;
+                    positions_complete = false;
                     lines.push(format!(
                         "INCONCLUSIVE: combined motion position {}: {error}",
                         position_index + 1
@@ -3020,7 +3062,7 @@ pub fn run(
                 }
             }
         }
-        if !failed && combined_pairs.iter().any(|pair| pair.allow.is_none()) {
+        if !failed && positions_complete && combined_pairs.iter().any(|pair| pair.allow.is_none()) {
             let required = combined_pairs
                 .iter()
                 .filter(|pair| pair.allow.is_none())
