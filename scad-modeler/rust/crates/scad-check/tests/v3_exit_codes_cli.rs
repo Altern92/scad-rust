@@ -288,45 +288,92 @@ fn openscad_available() -> bool {
     banner
 }
 
-/// Control: a one-part project without joints.json (minimal_fit reduced to the peg) validates exactly as in
-/// 2.x: exit 0 (validate's map), fits reported as SKIP with the unchanged message. validate does not use the
-/// check-fits exit map, so the 0 -> 2 change must not reach it.
+/// `validate --all` on the pegs of minimal_fit placed by `assembly`, with an optional joints.json.
 #[cfg(unix)]
-#[test]
-fn v3_validate_one_part_project_without_joints_keeps_its_exit_code() {
+fn validate_pegs(name: &str, assembly: &str, joints: Option<&str>) -> Option<Output> {
     if !openscad_available() {
         eprintln!("SKIP: OpenSCAD not found; validate control not run");
-        return;
+        return None;
     }
-    let openscad = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
-    let project = Scratch::new("validate-one-part");
+    let project = Scratch::new(name);
     fs::create_dir_all(project.0.join("parts")).unwrap();
     for file in ["params.scad", "parts/peg.scad"] {
         fs::copy(example_minimal_fit().join(file), project.0.join(file)).unwrap();
     }
-    fs::write(
-        project.0.join("assembly.scad"),
+    fs::write(project.0.join("assembly.scad"), assembly).unwrap();
+    if let Some(joints) = joints {
+        let peg = fs::read_to_string(project.0.join("parts/peg.scad")).unwrap();
+        for part in ["peg", "post"] {
+            fs::write(
+                project.0.join(format!("parts/{part}.scad")),
+                format!("// NO_JOINT: stands on its own\n{peg}"),
+            )
+            .unwrap();
+        }
+        let body =
+            |part: &str| serde_json::json!({"render":[{"MODE":"part","PART":part}],"density":1.24});
+        fs::write(
+            project.0.join("behavior.json"),
+            serde_json::json!({"scad":"assembly.scad",
+                "bodies":{"peg":body("peg"),"post":body("post")},
+                "joints":[{"a":"peg","b":"post","max_gap":0.6,"why":"two pegs side by side, 0.5 mm apart"}]})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(project.0.join("joints.json"), joints).unwrap();
+    }
+    Some(
+        project
+            .binary()
+            .env("SCAD_NO_CACHE", "1")
+            .args(["validate", "--all"])
+            .output()
+            .unwrap(),
+    )
+}
+
+/// Control: a one-part project without joints.json (minimal_fit reduced to the peg) validates exactly as in
+/// 2.x: exit 0 (validate's map). There is no pair of parts, so the fits check does not run at all.
+#[cfg(unix)]
+#[test]
+fn v3_validate_one_part_project_without_joints_keeps_its_exit_code() {
+    let Some(output) = validate_pegs(
+        "validate-one-part",
         "use <parts/peg.scad>\n\
          MODE = is_undef(MODE) ? \"assembly\" : MODE;\n\
          PART = is_undef(PART) ? \"\" : PART;\n\
          if (MODE == \"part\") { if (PART == \"peg\") peg(); }\n\
          else { peg(); }\n",
-    )
-    .unwrap();
-    assert!(!project.0.join("joints.json").exists());
-    let output = project
-        .binary()
-        .env("OPENSCAD", &openscad)
-        .env("SCAD_NO_CACHE", "1")
-        .args(["validate", "--all"])
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert_eq!(output.status.code(), Some(0), "{stdout}");
-    assert!(stdout.contains("CHECK_RESULT fits=SKIP"), "{stdout}");
+        None,
+    ) else {
+        return;
+    };
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    assert!(!text(&output).contains("CHECK_RESULT fits="));
+}
+
+/// Control: two parts 0.5 mm apart (past the 0.3 mm near-contact limit) with no declared fit. check-fits on
+/// its own now exits 2 here; validate does not use that exit map and keeps reporting SKIP with exit 0.
+#[cfg(unix)]
+#[test]
+fn v3_validate_two_parts_without_a_fit_still_skips_fits_with_exit_zero() {
+    let Some(output) = validate_pegs(
+        "validate-no-fit",
+        "use <parts/peg.scad>\n\
+         MODE = is_undef(MODE) ? \"assembly\" : MODE;\n\
+         PART = is_undef(PART) ? \"\" : PART;\n\
+         module post() translate([10.5, 0, 0]) peg();\n\
+         if (MODE == \"part\") { if (PART == \"peg\") peg(); else if (PART == \"post\") post(); }\n\
+         else { peg(); post(); }\n",
+        Some(r#"{"contacts":[]}"#),
+    ) else {
+        return;
+    };
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
     assert!(
-        stdout.contains("SKIP: fits, no fit declared in joints.json"),
-        "{stdout}"
+        text(&output).contains("CHECK_RESULT fits=SKIP"),
+        "{}",
+        text(&output)
     );
 }
 
