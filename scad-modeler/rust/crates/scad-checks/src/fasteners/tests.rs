@@ -885,6 +885,17 @@ fn untraceable_fastener_pass_is_inconclusive_and_fail_stays_fail() {
 }
 
 #[test]
+fn untraceable_fastener_wins_over_another_missing_drive_type() {
+    let mut untraceable = vec!["INCONCLUSIVE: fasteners: missing hash".to_owned()];
+    let mut lines = Vec::new();
+    let verdict = super::finish_verdict(false, false, true, &mut untraceable, &mut lines);
+    assert!(
+        matches!(verdict, Verdict::Inconclusive(ref reason) if reason == "fasteners-untraceable")
+    );
+    assert!(lines.iter().any(|line| line.contains("missing hash")));
+}
+
+#[test]
 fn fastener_records_name_and_hash_the_requirement_and_missing_source_is_inconclusive() {
     let dir = std::env::temp_dir().join(format!(
         "scad-fasteners-source-{}",

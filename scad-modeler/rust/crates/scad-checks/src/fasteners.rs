@@ -1748,22 +1748,37 @@ pub(crate) fn run_with_assets(
         }
     }
     // FAIL first; a PASS that cannot be traced to hashed inputs is INCONCLUSIVE, never PASS.
-    let verdict =
-        if nbad > 0 || !cross.is_empty() || mount_failures.contains(&true) || ntool_blocked > 0 {
-            Verdict::Fail
-        } else if ntool_unknown > 0 {
-            Verdict::Inconclusive("fasteners-tool-access-unknown".to_owned())
-        } else if ntool_missing > 0 {
-            Verdict::NotApplicable("none".to_owned())
-        } else if untraceable.is_empty() {
-            Verdict::Pass
-        } else {
-            lines.extend(untraceable);
-            Verdict::Inconclusive("fasteners-untraceable".to_owned())
-        };
+    let verdict = finish_verdict(
+        nbad > 0 || !cross.is_empty() || mount_failures.contains(&true) || ntool_blocked > 0,
+        ntool_unknown > 0,
+        ntool_missing > 0,
+        &mut untraceable,
+        &mut lines,
+    );
     Outcome {
         json: Some(serde_json::json!({ "records": records })),
         ..Outcome::new(verdict, lines)
+    }
+}
+
+fn finish_verdict(
+    failed: bool,
+    tool_unknown: bool,
+    tool_missing: bool,
+    untraceable: &mut Vec<String>,
+    lines: &mut Vec<String>,
+) -> Verdict {
+    if failed {
+        Verdict::Fail
+    } else if tool_unknown {
+        Verdict::Inconclusive("fasteners-tool-access-unknown".to_owned())
+    } else if !untraceable.is_empty() {
+        lines.append(untraceable);
+        Verdict::Inconclusive("fasteners-untraceable".to_owned())
+    } else if tool_missing {
+        Verdict::NotApplicable("none".to_owned())
+    } else {
+        Verdict::Pass
     }
 }
 
