@@ -1,7 +1,7 @@
 //! Compare two rendered geometries while separating material changes from rigid translation.
 
 use crate::{check_features, dynamics, model};
-use scad_core::{Outcome, Verdict, tessellation};
+use scad_core::{Checked, Outcome, Verdict, tessellation};
 use scad_mesh::{
     Mesh,
     boolean::{PreparedSolid, intersection_prepared},
@@ -342,11 +342,15 @@ pub fn run(a: &Path, b: &Path) -> Outcome {
                 .as_array()
                 .is_some_and(|v| !v.is_empty())
     });
+    let verdict = Checked::new(rows.len()).map_or_else(
+        || Verdict::NotApplicable("no-parts".into()),
+        Verdict::Passed,
+    );
     let outcome = Outcome::new(
         if tiny {
             Verdict::Inconclusive("mesh-error-bound".into())
         } else {
-            Verdict::Pass
+            verdict
         },
         lines,
     );
@@ -470,6 +474,30 @@ mod tests {
                 .unwrap_or(1.0)
                 .abs()
                 < 1e-6
+        );
+    }
+
+    #[test]
+    fn diff_count_is_the_number_of_part_pairs_compared() {
+        let left = temp();
+        let right = temp();
+        fs::create_dir_all(left.0.join("build/positioned")).unwrap_or_else(|e| panic!("left: {e}"));
+        fs::create_dir_all(right.0.join("build/positioned"))
+            .unwrap_or_else(|e| panic!("right: {e}"));
+        for name in ["a", "b"] {
+            write(
+                &left.0.join(format!("build/positioned/{name}.stl")),
+                &box_mesh(4),
+            );
+            write(
+                &right.0.join(format!("build/positioned/{name}.stl")),
+                &box_mesh(4),
+            );
+        }
+        let outcome = run(&left.0, &right.0);
+        assert_eq!(
+            outcome.verdict,
+            Checked::new(2).map_or(Verdict::NotApplicable("no-parts".into()), Verdict::Passed)
         );
     }
 

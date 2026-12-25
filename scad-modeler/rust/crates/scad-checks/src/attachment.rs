@@ -374,7 +374,9 @@ pub(crate) fn run_with_assets(
 
     let mut lines = Vec::new();
     let mut failures = Vec::new();
+    let mut judged_attachments = 0usize;
     for entry in &entries {
+        judged_attachments = judged_attachments.saturating_add(1);
         // Exact stem wins, else one case-insensitive match; several stay "multiple STLs".
         let stem = |name: &String| {
             Path::new(name)
@@ -482,7 +484,14 @@ pub(crate) fn run_with_assets(
             "OK: all {} declared attachment point(s) have material.",
             entries.len()
         ));
-        Outcome::new(Verdict::Pass, lines)
+        Outcome::new(
+            if entries.is_empty() {
+                Verdict::Done
+            } else {
+                judged_pass(judged_attachments)
+            },
+            lines,
+        )
     } else {
         lines.push(format!(
             "{} of {} declared attachment point(s) have a problem:",
@@ -690,4 +699,8 @@ mod formula_registry_tests {
             7.
         );
     }
+}
+
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }

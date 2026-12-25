@@ -143,7 +143,7 @@ fn err(message: impl Into<String>) -> Outcome {
     Outcome::new(Verdict::Usage(message.clone()), vec![]).with_stderr(vec![message])
 }
 fn ok(message: String) -> Outcome {
-    Outcome::new(Verdict::Pass, vec![message])
+    Outcome::new(Verdict::Done, vec![message])
 }
 fn num(p: &Value, k: &str) -> f64 {
     p.get(k)

@@ -2,7 +2,7 @@ use regex::Regex;
 use scad_core::record::{
     Bound, Geometry, Interval, Judged, Measured, Record, Sense, Source, judge,
 };
-use scad_core::{ExitMap, Outcome, Verdict, formula, markers};
+use scad_core::{Checked, ExitMap, Outcome, Verdict, formula, markers};
 use scad_geom2d::Ring;
 use scad_mesh::Mesh;
 use serde_json::json;
@@ -334,6 +334,7 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
     let mut unmeasured = Vec::new();
     let mut inconclusive = Vec::new();
     let mut records = Vec::new();
+    let mut judged_holes = 0usize;
     let basename = stl
         .file_name()
         .and_then(|part| part.to_str())
@@ -357,6 +358,7 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
             }
         };
         let expected = hole.diameter;
+        judged_holes += 1;
         let difference = flats - expected;
         let roundness_limit = flats / 30.0_f64.to_radians().cos() + tolerance;
         let (failed_before, inconclusive_before) = (failures.len(), inconclusive.len());
@@ -656,7 +658,16 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
         "OK: {} declared hole(s) within {tolerance:?} mm across-flats.",
         holes.len()
     ));
-    with_records(Outcome::new(Verdict::Pass, stdout), records)
+    with_records(
+        Outcome::new(
+            Verdict::Passed(
+                Checked::new(judged_holes)
+                    .unwrap_or_else(|| unreachable!("checked count is positive")),
+            ),
+            stdout,
+        ),
+        records,
+    )
 }
 
 fn with_records(outcome: Outcome, records: Vec<serde_json::Value>) -> Outcome {
@@ -841,6 +852,33 @@ mod tests {
     }
 
     #[test]
+    fn two_declared_holes_count_two_mesh_comparisons() {
+        let stem = std::env::temp_dir().join(format!(
+            "scad-features-count-{}",
+            scad_core::unique_suffix()
+        ));
+        let scad = stem.with_extension("scad");
+        let stl = stem.with_extension("stl");
+        fs::write(&stl, "").unwrap();
+        fs::write(
+            &scad,
+            "// EXPECTED_HOLE: [0, 0, 5, Z, 10]\n// EXPECTED_HOLE: [0, 0, 5, Z, 10]\n",
+        )
+        .unwrap();
+        let mesh = polygon_hole_mesh(10.0, 128);
+        let output = run_with_mesh(&stl, &scad, 0.05, &mesh);
+        assert_eq!(
+            output.verdict,
+            Verdict::Passed(
+                Checked::new(2).unwrap_or_else(|| unreachable!("checked count is positive"))
+            ),
+            "{output:?}"
+        );
+        let _ = fs::remove_file(stl);
+        let _ = fs::remove_file(scad);
+    }
+
+    #[test]
     fn coarse_fn8_hole_fails_with_inscribed_polygon_hint() {
         let result = check_hole(8.0, 8, 8.0);
         assert!(matches!(result.verdict, Verdict::Fail), "{result:?}");
@@ -855,7 +893,7 @@ mod tests {
     fn fine_polygon_hole_within_tolerance_passes() {
         let diameter = 10.0 / (std::f64::consts::PI / 128.0).cos();
         let result = check_hole(diameter, 128, 10.0);
-        assert!(matches!(result.verdict, Verdict::Pass), "{result:?}");
+        assert!(result.verdict.is_pass(), "{result:?}");
     }
 
     #[test]
@@ -987,7 +1025,7 @@ mod tests {
         let tube = stepped_tube(10.0, 10.0);
         assert!(tube.topology().is_watertight);
         let result = check_decl("[0, 0, 5, Z, 10, 10]", 0.05, &tube);
-        assert!(matches!(result.verdict, Verdict::Pass), "{result:?}");
+        assert!(result.verdict.is_pass(), "{result:?}");
         assert!(
             result
                 .lines
@@ -1028,7 +1066,7 @@ mod tests {
     #[test]
     fn depth_sections_keep_plain_bore_passing() {
         let result = check_decl("[0, 0, 30, Z, 10, 60]", 0.05, &straight_tube(60.0));
-        assert!(matches!(result.verdict, Verdict::Pass), "{result:?}");
+        assert!(result.verdict.is_pass(), "{result:?}");
     }
 
     #[test]
@@ -1094,7 +1132,7 @@ mod tests {
     #[test]
     fn hole_records_are_bounded_for_regular_sections_and_schema_valid() {
         let fine = check_hole(10.0 / (std::f64::consts::PI / 128.0).cos(), 128, 10.0);
-        assert_eq!(fine.verdict, Verdict::Pass);
+        assert!(fine.verdict.is_pass());
         let r = &records(&fine)[0];
         assert!(
             r["id"]
@@ -1117,7 +1155,7 @@ mod tests {
         }));
         // A regular hexagon is measured exactly too: no tightening for coarse small holes.
         let hexagon = check_hole(4.0 / (30.0_f64.to_radians()).cos(), 6, 4.0);
-        assert_eq!(hexagon.verdict, Verdict::Pass, "{hexagon:?}");
+        assert!(hexagon.verdict.is_pass(), "{hexagon:?}");
         assert_eq!(records(&hexagon)[0]["evidence_class"], "BOUNDED");
         let coarse = check_hole(8.0, 8, 8.0);
         assert_eq!(coarse.verdict, Verdict::Fail);

@@ -1,4 +1,4 @@
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{Checked, ExitMap, Outcome, Verdict};
 use std::fs;
 use std::path::Path;
 
@@ -7,7 +7,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[],
+    extra: &[("not-opted-in", 2)],
 };
 
 fn table_cells(line: &str) -> Option<Vec<String>> {
@@ -41,7 +41,7 @@ fn basename(path: &Path) -> &str {
 pub fn run(envelope_path: &Path) -> Outcome {
     if !envelope_path.is_file() {
         return Outcome::new(
-            Verdict::Pass,
+            Verdict::NotApplicable("not-opted-in".into()),
             vec![format!(
                 "WARNING: no {} found; skipping (not opted in). See templates/service_envelope.md if this assembly bears real load/vibration/thermal service.",
                 basename(envelope_path)
@@ -111,7 +111,7 @@ pub fn run(envelope_path: &Path) -> Outcome {
     }
 
     Outcome::new(
-        Verdict::Pass,
+        Checked::new(rows.len()).map_or(Verdict::Done, Verdict::Passed),
         vec![format!(
             "OK: {} -- all {} fields declared.",
             basename(envelope_path),
@@ -123,7 +123,7 @@ pub fn run(envelope_path: &Path) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::run;
-    use scad_core::Verdict;
+    use scad_core::{Checked, Verdict};
     use std::path::PathBuf;
 
     fn temp_file(label: &str, text: &str) -> PathBuf {
@@ -142,7 +142,7 @@ mod tests {
             "| Field | Value |\n|---|---|\n| Load | Mixed |\n| Life | TBD |\n",
         );
         let outcome = run(&path);
-        assert_eq!(outcome.verdict, Verdict::Pass);
+        assert_eq!(outcome.verdict, Verdict::Passed(Checked::new(2).unwrap()));
         assert_eq!(
             outcome.lines,
             [format!(
@@ -173,7 +173,10 @@ mod tests {
             std::process::id()
         ));
         let outcome = run(&path);
-        assert_eq!(outcome.verdict, Verdict::Pass);
+        assert_eq!(
+            outcome.verdict,
+            Verdict::NotApplicable("not-opted-in".into())
+        );
         assert!(outcome.lines[0].starts_with("WARNING: no "));
     }
 

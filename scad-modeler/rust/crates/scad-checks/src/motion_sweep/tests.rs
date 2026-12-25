@@ -568,7 +568,7 @@ fn static_entry_resolves_exactly_when_stems_differ_only_in_case() {
     let text = format!("{out:?}");
     assert!(!text.contains("static entry"), "{text}");
     assert!(!text.contains("unassigned part"), "{text}");
-    assert_eq!(out.verdict, Verdict::Pass, "{text}");
+    assert!(out.verdict.is_pass(), "{text}");
 }
 
 #[test]
@@ -657,7 +657,7 @@ fn declared_press_fit_fails_when_rotating_pin_is_swallowed_at_a_sample() {
 fn declared_press_fit_with_surface_interference_passes_motion_sweep() {
     let outcome = rotating_pin_run(1.24);
     let text = format!("{outcome:?}");
-    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(outcome.verdict.is_pass(), "{text}");
 }
 
 // F-05 (audit 08): the 25 % declared-overlap limit decides these two. After the 90 deg turn the
@@ -677,7 +677,7 @@ fn declared_press_fit_fails_when_rotating_pin_is_thirty_percent_inside() {
 fn declared_press_fit_passes_when_rotating_pin_is_twenty_percent_inside() {
     let outcome = rotating_pin_run(1.23);
     let text = format!("{outcome:?}");
-    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(outcome.verdict.is_pass(), "{text}");
     assert!(!text.contains("IMPLAUSIBLE DECLARED OVERLAP"), "{text}");
 }
 
@@ -1111,7 +1111,7 @@ fn coupled_revolute_cubes_colliding_only_between_coarse_samples_fail_continuousl
 fn coupled_revolute_pair_with_half_millimetre_margin_is_certified() {
     let outcome = coupled_revolute_run(2.0, 3.0, 0.5);
     let text = format!("{outcome:?}");
-    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(outcome.verdict.is_pass(), "{text}");
     assert!(text.contains("intervals certified"), "{text}");
 }
 
@@ -1179,7 +1179,7 @@ fn composed_slide_spin_finds_narrow_contact_between_coarse_samples() {
 #[test]
 fn composed_slide_spin_certifies_half_millimetre_clearance() {
     let outcome = composed_slide_spin_run(0.52, 0.0);
-    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    assert!(outcome.verdict.is_pass(), "{outcome:?}");
     assert!(format!("{outcome:?}").contains("intervals certified"));
 }
 
@@ -1212,7 +1212,7 @@ fn coupled_advancement_exhaustion_is_inconclusive() {
     let text = format!("{outcome:?}");
     let _ = fs::remove_dir_all(dir);
     assert!(text.contains("INCONCLUSIVE"), "{text}");
-    assert!(!matches!(outcome.verdict, Verdict::Pass), "{text}");
+    assert!(!outcome.verdict.is_pass(), "{text}");
     assert!(
         text.contains("continuous advancement left unresolved intervals"),
         "{text}"
@@ -1243,7 +1243,7 @@ fn close_linear_pass_is_certified_without_inventing_contact() {
 
     let outcome = run(&joints, &[moving, fixed], None, None);
     let text = format!("{outcome:?}");
-    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(outcome.verdict.is_pass(), "{text}");
     assert!(
         text.contains("continuous conservative advancement"),
         "{text}"
@@ -1323,7 +1323,7 @@ fn declared_contact_keeps_motion_clearance_unless_it_overrides_it() {
     )
     .unwrap();
     let outcome = run(&joints, &[moving, fixed], None, None);
-    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    assert!(outcome.verdict.is_pass(), "{outcome:?}");
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -1526,7 +1526,7 @@ fn declared_resting_contact_sliding_in_plane_falls_back_to_sampling_not_inconclu
     fs::write(&joints, declared).unwrap();
     let outcome = run(&joints, &[base.clone(), cover.clone()], None, None);
     let text = format!("{outcome:?}");
-    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(outcome.verdict.is_pass(), "{text}");
     assert!(text.contains("declared contact"), "{text}");
     assert!(
         text.contains("sampled, not continuous: coupled or unsupported motion paths"),
@@ -1555,7 +1555,7 @@ fn declared_resting_contact_sliding_in_plane_falls_back_to_sampling_not_inconclu
     // negative: the same motion without the declared contact is a collision, never PASS
     fs::write(&joints, declared.replace(r#"{"pair":["base","cover"],"joint_type":"resting","expected_interference_mm":[0.0,0.05]}"#, "")).unwrap();
     let outcome = run(&joints, &[base, cover], None, None);
-    assert_ne!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    assert!(!outcome.verdict.is_pass(), "{outcome:?}");
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -1654,9 +1654,9 @@ fn h4_a_stop_must_be_met_past_the_declared_end_not_the_other_one() {
     // A stopper 1.5 mm past the high end is met within 3 mm.
     let high = cube([12.5, 0.0, 0.0], [13.5, 1.0, 1.0]);
     let outcome = h4_slide(high, "10", "1", "high", "3");
-    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    assert!(outcome.verdict.is_pass(), "{outcome:?}");
     let outcome = h4_slide(low(), "10", "1", "low", "3");
-    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    assert!(outcome.verdict.is_pass(), "{outcome:?}");
     // 3.5 mm past the high end is further than within_deg allows: not a stop.
     let beyond = cube([14.5, 0.0, 0.0], [15.5, 1.0, 1.0]);
     let outcome = h4_slide(beyond, "10", "1", "high", "3");
@@ -1759,7 +1759,7 @@ fn h4_unresolved_continuous_interval_is_not_reported_as_checked() {
         ],
         r#"{"static":["fixed"],"motion":[{"id":"clear","range_deg":[0,1],"step_deg":1,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":0}]}]}"#,
     );
-    assert_eq!(clear.verdict, Verdict::Pass, "{clear:?}");
+    assert!(clear.verdict.is_pass(), "{clear:?}");
 }
 
 #[test]
@@ -1790,7 +1790,7 @@ fn h4_touching_stop_counts_as_engaged_without_clash() {
     // count within the 0.05 mm stop tolerance.
     let near = cube([11.03, 0.0, 0.0], [12.03, 1.0, 1.0]);
     let outcome = h4_slide(near, "10", "1", "high", "0.01");
-    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    assert!(outcome.verdict.is_pass(), "{outcome:?}");
 
     let far = cube([12.06, 0.0, 0.0], [13.06, 1.0, 1.0]);
     let outcome = h4_slide(far, "10", "1", "high", "0.01");
@@ -1823,7 +1823,7 @@ fn h4_continuous_clearance_violation_fails_at_first_contact() {
         ],
         r#"{"static":["fixed"],"motion":[{"id":"clearance","range_deg":[0,1],"step_deg":1,"min_clearance_mm":0.5,"drivers":[{"part":"moving","type":"prismatic","axis":[1,0,0],"ratio":0}]}]}"#,
     );
-    assert_eq!(clear.verdict, Verdict::Pass, "{clear:?}");
+    assert!(clear.verdict.is_pass(), "{clear:?}");
 }
 
 fn h4_rotary(joints_extra: &str, range: &str, step: &str, arm: Mesh, fixed: Mesh) -> Outcome {
@@ -1852,10 +1852,7 @@ fn h4_sampled_pair_is_swept_across_a_range_below_zero() {
     assert!(!text.contains("continuous collision"), "{text}");
     // Control: the same arm with the block moved out of reach passes.
     let far = cube([x + 1.0, y - 0.025, -0.025], [x + 1.05, y + 0.025, 0.025]);
-    assert_eq!(
-        h4_rotary("", "[-90,90]", "1", arm(), far).verdict,
-        Verdict::Pass
-    );
+    assert!(h4_rotary("", "[-90,90]", "1", arm(), far).verdict.is_pass());
 }
 
 #[test]
@@ -1882,7 +1879,7 @@ fn h4_sampled_declared_contact_still_owes_its_clearance() {
         arm(),
         fixed(),
     );
-    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    assert!(outcome.verdict.is_pass(), "{outcome:?}");
 }
 
 fn small_rotating_target(angle_deg: f64) -> Mesh {
@@ -1958,7 +1955,7 @@ fn stop_probes_detect_thin_plate_between_nominal_steps() {
     // a 0.3 mm plate 1.6 mm past the high end: the two probes (1.5 and 3.0 past) straddle it.
     let plate = cube([12.6, 0.0, 0.0], [12.9, 1.0, 1.0]);
     let outcome = h4_slide(plate, "10", "4", "high", "3");
-    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    assert!(outcome.verdict.is_pass(), "{outcome:?}");
     assert!(
         outcome
             .lines
@@ -2157,7 +2154,7 @@ fn sampled_motion_clearance_bound_controls_inconclusive_pass_and_fail() {
         &joints(1.0, 1.0, 0.1),
     );
     let clear_text = format!("{clear:?}");
-    assert_eq!(clear.verdict, Verdict::Pass, "{clear_text}");
+    assert!(clear.verdict.is_pass(), "{clear_text}");
     let clear_record = &clear.json.as_ref().unwrap()["records"][0];
     assert_eq!(clear_record["verdict"], "PASS");
     assert!(num::produced(&clear_record["measured"]["uncertainty"]["lo"]).unwrap() > 0.1);
@@ -2303,7 +2300,7 @@ fn h4_range_shorter_than_a_tooth_pitch_is_not_widened_from_zero() {
     // Corners reach the block from t = 13.1 deg on; [0, 10] is clear by 0.04 mm.
     let outcome = h4_square("[0,10]", cube([-1.0; 3], [1.0; 3]));
     let text = format!("{outcome:?}");
-    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(outcome.verdict.is_pass(), "{text}");
     assert!(!text.contains("gear periodicity"), "{text}");
 }
 
@@ -2311,7 +2308,7 @@ fn h4_range_shorter_than_a_tooth_pitch_is_not_widened_from_zero() {
 fn h4_range_shorter_than_a_tooth_pitch_is_not_widened_from_a_full_turn() {
     let outcome = h4_square("[360,370]", cube([-1.0; 3], [1.0; 3]));
     let text = format!("{outcome:?}");
-    assert_eq!(outcome.verdict, Verdict::Pass, "{text}");
+    assert!(outcome.verdict.is_pass(), "{text}");
     assert!(!text.contains("gear periodicity"), "{text}");
 }
 
@@ -2405,7 +2402,7 @@ fn h4_stops_with_zero_within_is_usage() {
 #[test]
 fn h4_a_range_far_from_zero_is_not_a_step_count_error() {
     let outcome = h4_stops("[1000000,1000001]", "");
-    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    assert!(outcome.verdict.is_pass(), "{outcome:?}");
 }
 
 // Job 221 (audit fable-03, F-04): motion-sweep measures depth with the same
@@ -2442,7 +2439,7 @@ fn slab04_face_overlap_pose_passes_a_0_4_mm_press_fit_window() {
         ],
         BURIED_FIN_JOINTS,
     );
-    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    assert!(outcome.verdict.is_pass(), "{outcome:?}");
 }
 
 /// Brute force: inside random cells no vertex moves farther from its place at the cell's middle than the bound allows.

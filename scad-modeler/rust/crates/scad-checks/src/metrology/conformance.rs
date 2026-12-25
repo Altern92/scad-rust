@@ -1,6 +1,6 @@
 //! Normal-distribution conformance decisions from combined standard uncertainty.
 use scad_core::record::{EvidenceClass, Judged, Measured, Record, Sense, UncertaintyKind};
-use scad_core::{Outcome, Verdict};
+use scad_core::{Checked, Outcome, Verdict};
 use serde_json::{Value, json};
 
 pub const RULE_ID: &str = "JCGM106-pc95 / ISO14253-1:2017 default (clauses not verified)";
@@ -247,7 +247,9 @@ pub fn record(r: &ResultValue, measured: bool) -> Result<Value, String> {
 
 pub fn outcome(r: &ResultValue) -> Outcome {
     let v = match r.decision {
-        Decision::Pass => Verdict::Pass,
+        Decision::Pass => Verdict::Passed(
+            Checked::new(1).unwrap_or_else(|| unreachable!("checked count is positive")),
+        ),
         Decision::Fail => Verdict::Fail,
         Decision::Inconclusive => Verdict::Inconclusive("uncertainty zone".into()),
     };
@@ -267,6 +269,27 @@ pub fn outcome(r: &ResultValue) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conformance_outcome_counts_each_assessed_result() {
+        for value in [0.0, 0.01] {
+            let result = assess(
+                value,
+                Some(-0.1),
+                Some(0.1),
+                &[("measurement".into(), 0.01)],
+                0.95,
+                0.95,
+            )
+            .unwrap();
+            assert_eq!(
+                outcome(&result).verdict,
+                Verdict::Passed(
+                    Checked::new(1).unwrap_or_else(|| unreachable!("checked count is positive"))
+                )
+            );
+        }
+    }
     fn parts() -> Vec<(String, f64)> {
         vec![
             ("scanner".into(), 0.012),

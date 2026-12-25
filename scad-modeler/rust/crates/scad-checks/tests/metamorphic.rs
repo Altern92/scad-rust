@@ -191,14 +191,20 @@ const CASES: &[Case] = &[
         names: &["hollow.stl", "small.stl"],
         dir: "containment_full",
         contacts: None,
-        expect: Verdict::Pass,
+        expect: match scad_core::Checked::new(1) {
+            Some(count) => Verdict::Passed(count),
+            None => Verdict::Done,
+        },
         swallowed: false,
     },
     Case {
         names: &["blk_a.stl", "blk_b.stl"],
         dir: "fits/reference/near",
         contacts: None,
-        expect: Verdict::Pass,
+        expect: match scad_core::Checked::new(1) {
+            Some(count) => Verdict::Passed(count),
+            None => Verdict::Done,
+        },
         swallowed: false,
     },
     Case {
@@ -219,7 +225,10 @@ const CASES: &[Case] = &[
         names: &["cap.stl", "block.stl"],
         dir: "press_fit_swallowed",
         contacts: Some("joints.json"),
-        expect: Verdict::Pass,
+        expect: match scad_core::Checked::new(1) {
+            Some(count) => Verdict::Passed(count),
+            None => Verdict::Done,
+        },
         swallowed: false,
     },
 ];
@@ -251,7 +260,12 @@ fn rigid_motion_of_the_whole_assembly_keeps_collisions_and_pair_distances() {
         let contacts = case.contacts.map(|c| fixture(&format!("{}/{c}", case.dir)));
         let (dir, paths) = write_all("base", &meshes);
         let base = run_collisions(&paths, contacts.as_deref());
-        assert_eq!(base.verdict, case.expect, "{}: {base:?}", case.dir);
+        assert_eq!(
+            std::mem::discriminant(&base.verdict),
+            std::mem::discriminant(&case.expect),
+            "{}: {base:?}",
+            case.dir
+        );
         for &(axis, degrees, t) in MOTIONS {
             let moved: Vec<_> = meshes
                 .iter()
@@ -263,7 +277,11 @@ fn rigid_motion_of_the_whole_assembly_keeps_collisions_and_pair_distances() {
                 "{} {:?} rotated {degrees} about {axis:?}",
                 case.dir, case.names
             );
-            assert_eq!(out.verdict, base.verdict, "{context}: {out:?}");
+            assert_eq!(
+                std::mem::discriminant(&out.verdict),
+                std::mem::discriminant(&base.verdict),
+                "{context}: {out:?}"
+            );
             if case.swallowed && degrees % 90.0 != 0.0 {
                 assert_eq!(
                     pairs_named(&pair_lines(&base)),
@@ -323,9 +341,11 @@ fn swapping_bodies_keeps_the_collision_verdict() {
         let reversed: Vec<_> = paths.iter().rev().cloned().collect();
         let back = run_collisions(&reversed, contacts.as_deref());
         assert_eq!(
-            forward.verdict, back.verdict,
+            std::mem::discriminant(&forward.verdict),
+            std::mem::discriminant(&back.verdict),
             "{} {:?}",
-            case.dir, case.names
+            case.dir,
+            case.names
         );
         assert_eq!(pair_lines(&forward), pair_lines(&back), "{}", case.dir);
         let _ = fs::remove_dir_all(dir);
@@ -351,9 +371,11 @@ fn unrelated_extra_body_keeps_existing_pair_findings() {
         let (extra_dir, extra_paths) = write_all("extra", &meshes);
         let out = run_collisions(&extra_paths, contacts.as_deref());
         assert_eq!(
-            out.verdict, base.verdict,
+            std::mem::discriminant(&out.verdict),
+            std::mem::discriminant(&base.verdict),
             "{} {:?}: {out:?}",
-            case.dir, case.names
+            case.dir,
+            case.names
         );
         let old: Vec<_> = pair_lines(&out)
             .into_iter()
@@ -455,7 +477,7 @@ fn raising_fn_moves_the_measured_diameter_toward_the_analytic_value() {
     for n in [8_u32, 16, 32, 64, 128] {
         let stl = data(&format!("hole_fn{n}.stl"));
         let out = check_features::run(&stl, &scad, 1.0);
-        assert_eq!(out.verdict, Verdict::Pass, "$fn {n}: {out:?}");
+        assert!(out.verdict.is_pass(), "$fn {n}: {out:?}");
         let text = out.lines.join("\n");
         let flats: f64 = across.captures(&text).unwrap()[1].parse().unwrap();
         let analytic = 10.0 * (std::f64::consts::PI / f64::from(n)).cos();

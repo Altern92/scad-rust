@@ -3,7 +3,7 @@ mod analytic;
 use scad_core::model::{Model, ResolveError};
 use scad_core::record::{EvidenceClass, Judged, Record, Source};
 use scad_core::units::{Force, Length, Stress};
-use scad_core::{ExitMap, Outcome, Verdict, formula, num};
+use scad_core::{Checked, ExitMap, Outcome, Verdict, formula, num};
 use scad_geom2d::{Point as PlanePoint, Ring};
 use scad_mesh::{Containment, Mesh, Point};
 use serde_json::Value;
@@ -1098,10 +1098,12 @@ fn measure(
         sha256: crate::validate::hash(&skill.join("references/materials.json")),
     };
     let mut total = 0;
+    let mut judged = 0;
     let mut inconclusive = false;
     let mut unjudged = false;
     let mut indices = BTreeMap::new();
     for entry in &insert_entries {
+        judged += 1;
         let id = entry["insert"].as_str().unwrap_or_default();
         let name = entry.get("name").and_then(Value::as_str).unwrap_or("?");
         let spec = table.get(id).ok_or_else(|| {
@@ -1145,6 +1147,7 @@ fn measure(
         total += report.append(lines, &format!("insert {id} {name}"));
     }
     for entry in cases {
+        judged += 1;
         let name = entry.get("name").and_then(Value::as_str).unwrap_or("?");
         // A present but non-finite or non-positive limit must not fall back to the default.
         for field in ["safety", "reach"] {
@@ -1293,7 +1296,7 @@ fn measure(
     } else if unjudged {
         Verdict::NotApplicable("none".into())
     } else {
-        Verdict::Pass
+        Checked::new(judged).map_or(Verdict::Done, Verdict::Passed)
     })
 }
 
@@ -1900,6 +1903,16 @@ mod tests {
     }
 
     #[test]
+    fn strength_pass_count_is_number_of_load_cases_judged() {
+        let press = |name: &str| json!({"name":name,"type":"press_fit","shaft_d_mm":10,"hub_od_mm":20,"hub_E_mpa":2000,"shaft_E_mpa":200000,"interference_mm":0.1,"hub_nu":0.35,"shaft_nu":0.3,"axis":[0,0,1]});
+        let (verdict, _) = records_for(json!([press("a"), press("b")]));
+        assert_eq!(
+            verdict,
+            scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
+    }
+
+    #[test]
     fn strength_pass_and_fail_records_carry_requirement_and_material_sources() {
         let press = |name: &str, delta: f64| json!({"name": name, "type": "press_fit", "shaft_d_mm": 10, "hub_od_mm": 20, "hub_E_mpa": 2000, "shaft_E_mpa": 200000, "interference_mm": delta, "hub_nu": 0.35, "shaft_nu": 0.3, "axis": [0, 0, 1]});
         let (_, records) = records_for(json!([press("pass", 0.1), press("fail", 0.2)]));
@@ -1952,7 +1965,7 @@ mod tests {
         assert_eq!(scad_core::record::push(record, &mut values), Ok(()));
         assert_ne!(values[0]["verdict"], "PASS");
         let verdict = scad_core::record::apply_readback(
-            scad_core::Verdict::Pass,
+            scad_core::Verdict::Passed(scad_core::Checked::new(1).unwrap()),
             &values,
             false,
             "record-inconclusive",

@@ -443,6 +443,20 @@ fn run_rules(
                 text: r.text,
                 tail: Some(gate_output.tail),
             });
+        } else if r.id == "R-11"
+            && gate == "scad-check check-assumptions --calc {project_dir}/calculations.md"
+            && matches!(
+                gate_output.verdict,
+                Some(Verdict::NotApplicable(ref reason)
+                    ) if reason == "no-assumptions-table" || reason == "no-critical-items"
+            )
+        {
+            results.push(ResultRow {
+                id: r.id,
+                status: "N/A".into(),
+                text: r.text,
+                tail: None,
+            });
         } else if let Some(pattern) = r.success.as_deref().filter(|s| !s.is_empty()) {
             let re = match Regex::new(pattern) {
                 Ok(r) => r,
@@ -600,7 +614,6 @@ pub fn run(project_dir: &Path, manifest_arg: Option<&Path>, allow_shell: bool) -
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use super::run_rules;
     use super::{evaluate_applies, read_manifest};
     use regex::Regex;
@@ -760,6 +773,105 @@ mod tests {
                     .any(|line| line.starts_with(&format!("[{status:<6}] {name}:"))),
                 "{name}: {status}: {out:?}"
             );
+        }
+    }
+
+    #[test]
+    fn r11_noncritical_rows_pass() {
+        let p = Temp::new();
+        fs::write(
+            p.path().join("calculations.md"),
+            "| Criticality | Status |\n|---|---|\n| Ordinary | Open |\n| Low | Open |\n",
+        )
+        .unwrap();
+        let out = run_rules(
+            vec![assumptions_rule()],
+            p.path(),
+            Path::new("manifest"),
+            p.path(),
+            false,
+        );
+        assert!(
+            out.lines
+                .iter()
+                .any(|line| line.starts_with("[PASS  ] R-11:"))
+        );
+        assert_eq!(out.verdict, scad_core::Verdict::Pass);
+    }
+
+    #[test]
+    fn r11_missing_log_is_na_and_does_not_fail_rules() {
+        let p = Temp::new();
+        fs::write(p.path().join("calculations.md"), "No assumptions log.\n").unwrap();
+        let out = run_rules(
+            vec![assumptions_rule()],
+            p.path(),
+            Path::new("manifest"),
+            p.path(),
+            false,
+        );
+        assert!(
+            out.lines
+                .iter()
+                .any(|line| line.starts_with("[N/A   ] R-11:"))
+        );
+        assert_eq!(out.verdict, scad_core::Verdict::Pass);
+    }
+
+    #[test]
+    fn r11_open_critical_row_fails() {
+        let p = Temp::new();
+        fs::write(
+            p.path().join("calculations.md"),
+            "| Criticality | Status |\n|---|---|\n| Critical | Open |\n",
+        )
+        .unwrap();
+        let out = run_rules(
+            vec![assumptions_rule()],
+            p.path(),
+            Path::new("manifest"),
+            p.path(),
+            false,
+        );
+        assert!(
+            out.lines
+                .iter()
+                .any(|line| line.starts_with("[FAIL  ] R-11:"))
+        );
+        assert_eq!(out.verdict, scad_core::Verdict::Fail);
+    }
+
+    #[test]
+    fn other_gate_not_applicable_remains_inconclusive() {
+        let p = Temp::new();
+        let rule = super::Rule {
+            id: "R-X".into(),
+            text: "other not applicable gate".into(),
+            applies: "always".into(),
+            kind: "auto".into(),
+            gate: Some(
+                "scad-check check-service-envelope --envelope {project_dir}/service_envelope.md"
+                    .into(),
+            ),
+            success: None,
+        };
+        let out = run_rules(vec![rule], p.path(), Path::new("manifest"), p.path(), false);
+        assert!(
+            out.lines
+                .iter()
+                .any(|line| line.starts_with("[INCONC] R-X:"))
+        );
+        assert_eq!(out.verdict, scad_core::Verdict::Fail);
+    }
+
+    fn assumptions_rule() -> super::Rule {
+        super::Rule {
+            id: "R-11".into(),
+            text: "assumptions are resolved".into(),
+            applies: "always".into(),
+            kind: "auto".into(),
+            gate: Some("scad-check check-assumptions --calc {project_dir}/calculations.md".into()),
+            success: None,
         }
     }
 
