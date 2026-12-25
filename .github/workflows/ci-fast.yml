@@ -70,6 +70,7 @@ jobs:
           workspaces: scad-modeler/rust
           save-if: ${{ github.ref == 'refs/heads/main' }}  # PR caches would evict main's (10 GB repo limit)
       - run: cargo fmt --all --check --manifest-path scad-modeler/rust/Cargo.toml
+      - run: cargo clippy --workspace --all-targets --locked --features scad-checks/manifold-rust --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
       # workspace tests render fixtures with OpenSCAD (e.g. scad-mesh golden_section)
       - name: Install OpenSCAD snapshot and headless rendering dependencies
         run: |

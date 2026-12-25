@@ -842,9 +842,7 @@ fn restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control() {
     );
 }
 
-// AC-R33.3: the 2 mm vent WARNs for fdm (exit 0) and FAILs for sla and sls (the 4 mm control is
-// restricted_drain_rejects_two_mm_vent_and_accepts_four_mm_control). Same arguments as the
-// fixture's run_test.sh. Slow: in the nextest `heavy` profile, not the merge gate.
+// AC-R33.3: use the fixture's fitting FDM bed so the WARN verdict is checked; SLA and SLS have no bed.
 #[test]
 fn small_vent_warns_for_fdm_and_fails_for_sla_and_sls() {
     use super::{PrintProcess, PrintabilityOptions};
@@ -853,6 +851,7 @@ fn small_vent_warns_for_fdm_and_fails_for_sla_and_sls() {
     let check = |stl: &str, process| {
         let options = PrintabilityOptions {
             process,
+            bed: (process == PrintProcess::Fdm).then_some([100.0; 3]),
             ..Default::default()
         };
         let path = fixture.join(stl);
