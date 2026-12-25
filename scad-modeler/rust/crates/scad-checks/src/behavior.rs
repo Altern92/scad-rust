@@ -2522,6 +2522,7 @@ fn run_inner(
         lines.push(format!("{}: {state}", gate.to_uppercase()));
     }
     lines.push(format!("BEHAVIOR: {pose_count} pose(s), {} bodies, {} joints, {} declared clearance pair(s), {total} failure(s)",names.len(),joints.len(),pair_clear.len()));
+    let judged_item_count = pose_count.saturating_mul(judged_gates.len());
     let mut records = Vec::new();
     let mut untraceable = Vec::new();
     for (gate, passed, failures) in judged_gates {
@@ -2575,7 +2576,11 @@ fn run_inner(
     let verdict = if total > 0 {
         Verdict::Fail
     } else if untraceable.is_empty() && tip_undecided.is_empty() {
-        Verdict::Pass
+        if judged_item_count == 0 {
+            Verdict::Done
+        } else {
+            judged_pass(judged_item_count)
+        }
     } else {
         lines.extend(
             tip_undecided
@@ -2602,6 +2607,10 @@ pub fn run(
     extra_defines: &[(String, String)],
 ) -> Outcome {
     run_inner(project_dir, behavior_file, model, extra_defines).unwrap_or_else(|e| e)
+}
+
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }
 
 #[cfg(test)]

@@ -53,7 +53,7 @@ fn usage(message: impl Into<String>) -> Outcome {
     let message = message.into();
     Outcome::new(Verdict::Usage(message.clone()), Vec::new()).with_stderr(vec![message])
 }
-fn motion_verdict(failed: bool, unverified: bool, degraded: bool) -> Verdict {
+fn motion_verdict(failed: bool, unverified: bool, degraded: bool, checked: usize) -> Verdict {
     if failed {
         return Verdict::Fail;
     }
@@ -66,7 +66,10 @@ fn motion_verdict(failed: bool, unverified: bool, degraded: bool) -> Verdict {
     if degraded {
         return Verdict::Degraded("non-watertight-mesh".into());
     }
-    Verdict::Pass
+    judged_pass(checked)
+}
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }
 fn fail(lines: Vec<String>) -> Outcome {
     Outcome::new(Verdict::Fail, lines)
@@ -2218,7 +2221,7 @@ fn run_one(
     contacts: &[Value],
     override_step: Option<Angle>,
     lines: &mut Vec<String>,
-) -> Result<(Value, f64), SweepError> {
+) -> Result<(Value, f64, usize), SweepError> {
     let id = string(m.get("id"), "motion");
     let drivers = m
         .get("drivers")
@@ -2280,7 +2283,11 @@ fn run_one(
     }
     if pairs.is_empty() {
         lines.push(format!("  '{id}': nothing to check -- no pair involving a moving part has different ordered drivers."));
-        return Ok((json!({"id":m.get("id"),"pass":true,"samples":0}), f64::NAN));
+        return Ok((
+            json!({"id":m.get("id"),"pass":true,"samples":0}),
+            f64::NAN,
+            0,
+        ));
     }
     let range = m.get("range_deg").and_then(Value::as_array);
     let mut lo = motion_angle(range.and_then(|v| v.first()), 0.0);
@@ -2784,7 +2791,7 @@ fn run_one(
             results.len()
         ));
     }
-    Ok((out, worst.1))
+    Ok((out, worst.1, pairs.len()))
 }
 
 /// Run the motion sweep for positioned STL files. Mesh queries use the same
@@ -2809,7 +2816,7 @@ pub fn run(
     let motions = expand(&raw_motions);
     if motions.is_empty() {
         return Outcome::new(
-            Verdict::Pass,
+            Verdict::Done,
             vec![format!(
                 "No 'motion' section in {} -- nothing to sweep. (check_collisions.py covers the static pose.)",
                 joints.display()
@@ -2954,13 +2961,15 @@ pub fn run(
         parts.len()
     ));
     let mut outs = Vec::new();
+    let mut judged_pairs = 0usize;
     let mut records = Vec::new();
     let mut failed = false;
     let mut unverified = false;
     let mut sampled_clearance_inconclusive = false;
     for m in &motions {
         match run_one(m, &parts, stls, &contacts, step_override, &mut lines) {
-            Ok((mut out, clearance)) => {
+            Ok((mut out, clearance, pair_count)) => {
+                judged_pairs = judged_pairs.saturating_add(pair_count);
                 let is_inconclusive = out["status"] == "INCONCLUSIVE";
                 failed |= out["pass"] == false && !is_inconclusive;
                 unverified |= is_inconclusive;
@@ -3234,7 +3243,10 @@ pub fn run(
         lines.push("Sampling caveat: a clash narrower than the step can be missed; lower --step-deg before concluding a design is clear.".into());
         return Outcome {
             json: Some(json!({"records": records})),
-            ..Outcome::new(motion_verdict(failed, unverified, degraded), lines)
+            ..Outcome::new(
+                motion_verdict(failed, unverified, degraded, judged_pairs),
+                lines,
+            )
         };
     }
     if sampled_clearance_inconclusive {
@@ -3249,7 +3261,10 @@ pub fn run(
     if unverified {
         return Outcome {
             json: Some(json!({"records": records})),
-            ..Outcome::new(motion_verdict(failed, unverified, degraded), lines)
+            ..Outcome::new(
+                motion_verdict(failed, unverified, degraded, judged_pairs),
+                lines,
+            )
         };
     }
     if degraded {
@@ -3258,13 +3273,19 @@ pub fn run(
         );
         return Outcome {
             json: Some(json!({"records": records})),
-            ..Outcome::new(motion_verdict(failed, unverified, degraded), lines)
+            ..Outcome::new(
+                motion_verdict(failed, unverified, degraded, judged_pairs),
+                lines,
+            )
         };
     }
     lines.push("\nOK: no interference or clearance violation at any sampled position.".into());
     Outcome {
         json: Some(json!({"records": records})),
-        ..Outcome::new(motion_verdict(failed, unverified, degraded), lines)
+        ..Outcome::new(
+            motion_verdict(failed, unverified, degraded, judged_pairs),
+            lines,
+        )
     }
 }
 

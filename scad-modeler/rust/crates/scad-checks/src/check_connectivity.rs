@@ -180,7 +180,8 @@ fn evaluate(
             "     note: {count} declared enclosed cavity/cavities (size(s) {sizes})."
         ));
     }
-    Outcome::new(Verdict::Pass, lines)
+    let judged = 1 + usize::from(expected_voids != "0" || !voids.is_empty());
+    Outcome::new(judged_pass(judged), lines)
 }
 
 pub fn run(stl: &Path, scad: Option<&Path>) -> Outcome {
@@ -241,6 +242,10 @@ fn run_impl(stl: &Path, scad: Option<&Path>, supplied_mesh: Option<&Mesh>) -> Ou
         declared(&text, &EXPECTED_CAVITIES, "0"),
         scad.is_some(),
     )
+}
+
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }
 
 #[cfg(test)]

@@ -792,12 +792,13 @@ fn evaluate_pairs(
     min_clearance: f64,
     touch_tolerance: f64,
     near_miss_tolerance: f64,
-) -> (Vec<String>, Vec<String>, bool) {
+) -> (Vec<String>, Vec<String>, bool, usize) {
     let mut failures = Vec::new();
     let mut notes = Vec::new();
     let mut degraded = false;
     let mut exact_pairs = 0;
     let mut far_pairs = 0;
+    let mut judged_pairs = 0usize;
     let reach = min_clearance.max(touch_tolerance).max(near_miss_tolerance) + 1e-6;
     for left in 0..parts.len() {
         for right in (left + 1)..parts.len() {
@@ -805,6 +806,9 @@ fn evaluate_pairs(
             let b = &parts[right];
             let declaration = match_contact(contacts, &a.path, &b.path);
             let gap = bounds_gap(a, b);
+            // The broad-phase comparison is itself a judgement: a close pair proceeds to
+            // the narrow phase, while a distant pair is cleared here.
+            judged_pairs = judged_pairs.saturating_add(1);
             if declaration.is_none() && gap.is_some_and(|gap| gap > reach) {
                 far_pairs += 1;
                 continue;
@@ -1060,7 +1064,7 @@ fn evaluate_pairs(
         "pairs: {exact_pairs} of {} clear pairs distance-tested exactly (the rest have bounding boxes more than {reach:.3} mm apart)",
         exact_pairs + far_pairs
     ));
-    (failures, notes, degraded)
+    (failures, notes, degraded, judged_pairs)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1173,7 +1177,7 @@ pub(crate) fn run_with_assets(
             bounds,
         });
     }
-    let (failures, notes, pair_degraded) = evaluate_pairs(
+    let (failures, notes, pair_degraded, judged_pairs) = evaluate_pairs(
         &parts,
         &contacts,
         min_clearance,
@@ -1224,7 +1228,18 @@ pub(crate) fn run_with_assets(
         "OK: no unintended interference and no clearance violations ({scope})."
     ));
     lines.push("Note: this is one static configuration only -- it says nothing about interference through motion or assembly feasibility.".to_owned());
-    with_records(Outcome::new(Verdict::Pass, lines))
+    with_records(Outcome::new(
+        if judged_pairs == 0 {
+            Verdict::Done
+        } else {
+            judged_pass(judged_pairs)
+        },
+        lines,
+    ))
+}
+
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }
 
 #[cfg(test)]
@@ -1582,7 +1597,7 @@ mod containment_tests {
                 mesh: std::rc::Rc::new(housing),
             },
         ];
-        let (failures, _, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.0);
+        let (failures, _, _, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.0);
         assert!(
             failures
                 .iter()
@@ -1627,7 +1642,7 @@ mod containment_tests {
             make_part("cube.stl", inner),
             make_part("hollow.stl", hollow),
         ];
-        let (failures, _, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.0);
+        let (failures, _, _, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.0);
         assert!(failures.is_empty(), "{failures:?}");
     }
 
@@ -1665,11 +1680,11 @@ mod containment_tests {
                 m
             }),
         ];
-        let (failures, notes, degraded) = evaluate_pairs(&parts, &[], 0.25, 0.05, 0.2);
+        let (failures, notes, degraded, _) = evaluate_pairs(&parts, &[], 0.25, 0.05, 0.2);
         assert!(failures.iter().any(|line| line == "INSUFFICIENT CLEARANCE: a.stl <-> b.stl gap 0.200 mm < required 0.250 mm -- Hint: open the gap at the source (move or resize one part), do not lower --min-clearance"), "{failures:?}");
         assert!(notes.iter().any(|line| line == "pairs: 1 of 1 clear pairs distance-tested exactly (the rest have bounding boxes more than 0.250 mm apart)"), "{notes:?}");
         assert!(!degraded);
-        let (failures, notes, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.25);
+        let (failures, notes, _, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.25);
         assert!(failures.is_empty(), "{failures:?}");
         assert!(
             notes
@@ -2011,6 +2026,21 @@ mod tests {
         )
         .unwrap();
         assert!((got - 2.0).abs() < 1e-3, "partial {got}");
+    }
+
+    #[test]
+    fn verdict_count_includes_far_pairs_cleared_by_broad_phase() {
+        let (dir, paths) = boxes(&[
+            ("a", [0., 0., 0.], [1., 1., 1.]),
+            ("b", [10., 0., 0.], [1., 1., 1.]),
+            ("c", [20., 0., 0.], [1., 1., 1.]),
+        ]);
+        let outcome = run(&paths, 0.0, None, false, 0.2, 0.5);
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Passed(scad_core::Checked::new(3).unwrap())
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// Write axis-aligned boxes as STL files `<name>.stl` in a fresh temp dir; return the dir and paths.
@@ -2359,7 +2389,7 @@ mod tests {
         ]);
         let out = run(&paths, 1.0, None, false, 0.2, 0.5);
         let text = all_lines(&out);
-        assert!(matches!(out.verdict, Verdict::Pass), "{text}");
+        assert!(out.verdict.is_pass(), "{text}");
         assert!(
             !text.contains("NEAR MISS") && !text.contains("INSUFFICIENT CLEARANCE"),
             "{text}"
