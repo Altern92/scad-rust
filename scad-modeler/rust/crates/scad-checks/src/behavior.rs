@@ -2626,31 +2626,46 @@ mod behavior_declaration_tests {
 
     #[test]
     fn one_pose_and_two_enabled_gates_pin_two_behavior_judgements() {
-        use std::process::Command;
-        let version =
-            Command::new(std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into()))
-                .arg("--version")
-                .output();
-        let available = version.as_ref().is_ok_and(|output| {
-            format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            )
-            .contains("OpenSCAD")
-        });
-        assert!(
-            available || env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
-            "SCAD_TEST_REQUIRE_TOOLS=1 but OpenSCAD version banner was not found"
-        );
-        if !available {
-            eprintln!("SKIP: OpenSCAD version banner unavailable");
-            return;
-        }
         let root = env::temp_dir().join(format!("behavior-count-{}", scad_core::unique_suffix()));
         fs::create_dir_all(root.join("parts")).unwrap();
         fs::write(root.join("parts/peg.scad"), "cube(10);\n").unwrap();
         fs::write(root.join("assembly.scad"), "cube(10);\n").unwrap();
+        let stl = root.join("peg.stl");
+        let vertices = [
+            [0., 0., 0.],
+            [10., 0., 0.],
+            [10., 10., 0.],
+            [0., 10., 0.],
+            [0., 0., 10.],
+            [10., 0., 10.],
+            [10., 10., 10.],
+            [0., 10., 10.],
+        ];
+        let faces = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let mut mesh = String::from("solid box\n");
+        for face in faces {
+            mesh.push_str("facet normal 0 0 1\n outer loop\n");
+            for index in face {
+                let [x, y, z] = vertices[index];
+                mesh.push_str(&format!(" vertex {x} {y} {z}\n"));
+            }
+            mesh.push_str(" endloop\nendfacet\n");
+        }
+        mesh.push_str("endsolid box\n");
+        fs::write(&stl, mesh).unwrap();
         let file = root.join("behavior.json");
         fs::write(
             &file,
@@ -2662,6 +2677,11 @@ mod behavior_declaration_tests {
                 id: scad_core::model::PartId("peg".into()),
                 scad: root.join("parts/peg.scad"),
                 material: None,
+            }],
+            instances: vec![scad_core::model::Instance {
+                id: scad_core::model::InstanceId("peg".into()),
+                part: Some(scad_core::model::PartId("peg".into())),
+                stl,
             }],
             ..Default::default()
         };
