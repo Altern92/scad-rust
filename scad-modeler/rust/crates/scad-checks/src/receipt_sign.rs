@@ -346,14 +346,43 @@ fn verified_signature_verdict() -> Verdict {
 
 #[cfg(test)]
 mod tests {
-    use super::verified_signature_verdict;
+    use super::run;
     use scad_core::{Checked, Verdict};
+    use std::{env, fs, process::Command};
 
     #[test]
     fn verified_receipt_counts_its_signature() {
+        let dir = env::temp_dir().join(format!("receipt-sign-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("receipt.key");
+        let status = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "receipt_sign::tests::receipt_sign_roundtrip_child",
+                "--nocapture",
+            ])
+            .env("SCAD_RECEIPT_KEY", &key)
+            .env("SCAD_RECEIPT_TEST_DIR", &dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn receipt_sign_roundtrip_child() {
+        let Some(dir) = env::var_os("SCAD_RECEIPT_TEST_DIR").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let receipt = dir.join("receipt.json");
+        fs::write(&receipt, br#"{"mode":"test"}"#).unwrap();
+        assert_eq!(run("sign", &receipt).verdict, Verdict::Done);
         assert_eq!(
-            verified_signature_verdict(),
-            Checked::new(1).map_or(Verdict::Done, Verdict::Passed)
+            run("verify", &receipt).verdict,
+            Verdict::Passed(Checked::new(1).unwrap())
         );
+
+        fs::write(&receipt, br#"{"mode":"tampered","hmac":"0000000000000000000000000000000000000000000000000000000000000000"}"#).unwrap();
+        assert_eq!(run("verify", &receipt).verdict, Verdict::Fail);
     }
 }
