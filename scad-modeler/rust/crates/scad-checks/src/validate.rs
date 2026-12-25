@@ -2564,7 +2564,11 @@ fn assembly_verdict_cache_key(
 fn cacheable_outcome(outcome: &Outcome) -> bool {
     matches!(
         outcome.verdict,
-        Verdict::Pass | Verdict::Fail | Verdict::NotApplicable(_)
+        Verdict::Pass
+            | Verdict::Passed(_)
+            | Verdict::Done
+            | Verdict::Fail
+            | Verdict::NotApplicable(_)
     ) && !outcome
         .lines
         .iter()
@@ -4147,6 +4151,17 @@ mod render_cache_tests {
             Verdict::NotApplicable("none".into()),
             Vec::new()
         )));
+    }
+
+    #[test]
+    fn assembly_cache_accepts_counted_and_done_outcomes() {
+        use scad_core::{Checked, Outcome, Verdict};
+
+        assert!(cacheable_outcome(&Outcome::new(
+            Verdict::Passed(Checked::new(1).unwrap()),
+            vec!["PASS".into()]
+        )));
+        assert!(cacheable_outcome(&Outcome::new(Verdict::Done, Vec::new())));
     }
 
     #[test]
