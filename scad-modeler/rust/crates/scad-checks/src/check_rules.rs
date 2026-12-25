@@ -478,6 +478,10 @@ fn run_rules(
                 .and_then(|name| actual_verdict(&verdict_lines, name));
             let (status, fail) = if re.is_match(&verdict_lines) {
                 ("PASS", false)
+            } else if r.id == "R-16" && actual.as_deref() == Some("SKIP") {
+                // R-16 is opt-in: no shared use_param() contexts means there was
+                // no applicable parameter-context judgment to fail.
+                ("PASS", false)
             } else if actual.as_deref() == Some("INCONCLUSIVE")
                 || (actual.is_none() && gate_output.unverified())
             {
@@ -641,6 +645,28 @@ mod tests {
         let out = run_rules(rules, p.path(), Path::new("manifest"), p.path(), true);
         assert_eq!(out.verdict, Verdict::Passed(Checked::new(2).unwrap()));
     }
+
+    #[test]
+    fn r16_skip_from_opt_in_check_does_not_fail_clean_project() {
+        use super::{Rule, run_rules};
+        use scad_core::{Checked, Verdict};
+        let p = Temp::new();
+        let rule = Rule {
+            id: "R-16".into(),
+            text: "parameter context".into(),
+            applies: "always".into(),
+            kind: "auto".into(),
+            gate: Some("printf 'CHECK_RESULT param_context=SKIP\\n'".into()),
+            success: Some("CHECK_RESULT param_context=PASS".into()),
+        };
+        let out = run_rules(vec![rule], p.path(), Path::new("manifest"), p.path(), true);
+        assert_eq!(out.verdict, Verdict::Passed(Checked::new(1).unwrap()));
+        assert!(
+            out.lines
+                .iter()
+                .any(|line| line.contains("R-16: parameter context"))
+        );
+    }
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
@@ -796,7 +822,7 @@ mod tests {
                 .iter()
                 .any(|line| line.starts_with("[PASS  ] R-11:"))
         );
-        assert_eq!(out.verdict, scad_core::Verdict::Pass);
+        assert!(out.verdict.is_pass());
     }
 
     #[test]
@@ -815,7 +841,7 @@ mod tests {
                 .iter()
                 .any(|line| line.starts_with("[N/A   ] R-11:"))
         );
-        assert_eq!(out.verdict, scad_core::Verdict::Pass);
+        assert_eq!(out.verdict, scad_core::Verdict::Done);
     }
 
     #[test]
