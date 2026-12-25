@@ -100,7 +100,7 @@ fn json_text() -> impl Strategy<Value = String> {
 }
 
 fn not_pass(verdict: &Verdict) -> bool {
-    *verdict != Verdict::Pass
+    !verdict.is_pass()
 }
 
 const BEHAVIOR: &str = r#"{"joints":[{"a":"arm","b":"base","max_gap":MAXGAP,"why":"measured"}],"clearance":{"default":0.0},"ground":{"tol":0.5}}"#;

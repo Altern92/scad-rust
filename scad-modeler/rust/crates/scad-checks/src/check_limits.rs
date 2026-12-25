@@ -962,10 +962,11 @@ pub fn check(project: &Path, brief: bool) -> Outcome {
             bad.push(format!(
                 "{k}: new opt-out (loosened; not in the approved limits) -- Hint: remove the opt-out, or show the user and approve --quote"
             ));
-        } else if let Some(base) = default_for(k, &locked)
-            && ((dir == "max" && *v > base + 1e-9) || (dir == "min" && *v < base - 1e-9))
-        {
-            bad.push(format!("{k}: new limit {} looser than the approved default {} it overrides (approved by \"{quote}\") -- Hint: use the approved default or tighter, or re-approve with approve --quote",py_g(*v),py_g(base)));
+        } else if let Some(base) = default_for(k, &locked) {
+            checked += 1;
+            if (dir == "max" && *v > base + 1e-9) || (dir == "min" && *v < base - 1e-9) {
+                bad.push(format!("{k}: new limit {} looser than the approved default {} it overrides (approved by \"{quote}\") -- Hint: use the approved default or tighter, or re-approve with approve --quote",py_g(*v),py_g(base)));
+            }
         }
     }
     for t in tight {
@@ -1273,6 +1274,11 @@ mod tests {
     fn new_limit_looser_than_its_approved_default_fails_and_a_tighter_one_passes() {
         let p = seeded("newdefault");
         assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Done);
+        let baseline = check(p.path(), false);
+        let baseline_count = match baseline.verdict {
+            Verdict::Passed(count) => count.get(),
+            other => panic!("expected a counted baseline, got {other:?}"),
+        };
         let behavior = |overlap: f64| {
             fs::write(p.path().join("behavior.json"), format!(r#"{{"joints":[{{"a":"arm","b":"base","max_gap":0.3,"why":"measured"}},{{"a":"arm","b":"lid","max_gap":0.3,"max_overlap_mm3":{overlap},"why":"pressed"}}],"clearance":{{"default":0.0}},"ground":{{"tol":0.5}}}}"#)).is_ok()
         };
@@ -1290,7 +1296,7 @@ mod tests {
         );
         assert!(behavior(0.01));
         let o = check(p.path(), false);
-        assert!(o.verdict.is_pass());
+        assert!(matches!(o.verdict, Verdict::Passed(count) if count.get() == baseline_count + 1));
     }
 
     #[test]

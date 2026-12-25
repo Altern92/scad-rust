@@ -1,7 +1,7 @@
 //! Informational audit of measured feature candidates against project declarations.
 
 use crate::scad_render::Scratch;
-use scad_core::{Checked, ExitMap, Outcome, Verdict, components};
+use scad_core::{ExitMap, Outcome, Verdict, components};
 use scad_mesh::Point;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -28,11 +28,6 @@ const SCENARIO_KINDS: &[&str] = &[
     "assembly",
     "maintenance",
 ];
-
-fn counted_verdict(features: usize, scenarios: usize, fmea: usize) -> Verdict {
-    let count = features.saturating_add(scenarios).saturating_add(fmea);
-    Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
-}
 
 #[derive(Clone)]
 struct MeasuredFeature {
@@ -810,27 +805,22 @@ pub fn run(project: &Path) -> Outcome {
     }
     let (findings, bolt_count, declared, undeclared) = audit_features(project, &features);
     let mut outcome = report(findings, bolt_count, declared, undeclared);
-    let scenario_count = match scenarios(project) {
+    match scenarios(project) {
         Ok((rows, lines, unverified)) => {
-            let count = rows.len();
             outcome.lines.extend(lines);
             outcome.json.get_or_insert_with(|| json!({"data":{}}))["data"]["scenarios"] =
                 json!({"required":rows,"coverage":{"unverified":unverified}});
-            count
         }
         Err(error) => return usage(error),
-    };
-    let fmea_count = match fmea(project, &features) {
+    }
+    match fmea(project, &features) {
         Ok((entries, lines, unverified)) => {
-            let count = entries.len();
             outcome.lines.extend(lines);
             outcome.json.get_or_insert_with(|| json!({"data":{}}))["data"]["fmea"] =
                 json!({"entries":entries,"coverage":{"unverified":unverified}});
-            count
         }
         Err(error) => return usage(error),
-    };
-    outcome.verdict = counted_verdict(features.len(), scenario_count, fmea_count);
+    }
     outcome.lines.splice(0..0, notes);
     outcome
 }
@@ -847,11 +837,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
-    fn audit_count_sums_features_scenarios_and_fmea_items() {
-        assert_eq!(
-            counted_verdict(1, 1, 0),
-            Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
-        );
+    fn informational_audit_report_returns_done() {
+        assert_eq!(report(vec![], 0, 0, 0).verdict, Verdict::Done);
     }
 
     static NEXT_PROJECT: AtomicUsize = AtomicUsize::new(0);

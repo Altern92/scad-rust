@@ -324,6 +324,7 @@ pub fn run(scad: &Path, parts_dir: Option<&Path>) -> Outcome {
     let cvars = clearance_vars(&assignments);
     let opted_out = find_opt_outs(scad);
     let mut failures = Vec::new();
+    let mut dependency_comparisons = 0usize;
     if !asserts.is_empty() && !cvars.is_empty() {
         let ids = identifiers();
         for (condition, line) in &asserts {
@@ -342,6 +343,7 @@ pub fn run(scad: &Path, parts_dir: Option<&Path>) -> Outcome {
                     if deps.contains(clearance) || opted_out.contains(clearance) {
                         continue;
                     }
+                    dependency_comparisons += 1;
                     let hits = find_clearance_applications(parts_dir, dep, clearance);
                     if !hits.is_empty() {
                         failures.push(format!("assert() at {}:{line} depends on '{dep}', but {} applies '{clearance}' directly to '{dep}' in geometry -- the assert's own formula never references '{clearance}'. Verify the assert's margin still holds once '{clearance}' is included, or add '// MARGIN_EXCLUDES_OK: {clearance}' if it genuinely doesn't apply here. Hint: add '{clearance}' to the assert's formula.", scad.display(), hits.join(", ")));
@@ -395,7 +397,8 @@ pub fn run(scad: &Path, parts_dir: Option<&Path>) -> Outcome {
         return Outcome::new(Verdict::Fail, lines);
     }
     Outcome::new(
-        Checked::new(scan_files.len()).map_or(Verdict::Done, Verdict::Passed),
+        Checked::new(scan_files.len().saturating_add(dependency_comparisons))
+            .map_or(Verdict::Done, Verdict::Passed),
         vec![format!(
             "OK: {} assert(s) in {} checked against {} clearance variable(s); {} file(s) checked for wrong-variable-family gaps -- nothing found.",
             asserts.len(),
@@ -442,6 +445,25 @@ mod tests {
             pass_out.verdict,
             Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
         );
+    }
+
+    #[test]
+    fn margin_provenance_counts_each_assert_clearance_comparison() {
+        let dir = std::env::temp_dir().join(format!(
+            "scad-margin-count-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let scad = dir.join("params.scad");
+        std::fs::write(
+            &scad,
+            "first_margin = 1;\nsecond_margin = 2;\ngear_clearance = 0.2;\nassert(first_margin > 0);\nassert(second_margin > 0);\n",
+        )
+        .unwrap();
+        let outcome = run(&scad, None);
+        assert_eq!(outcome.verdict, Verdict::Passed(Checked::new(3).unwrap()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

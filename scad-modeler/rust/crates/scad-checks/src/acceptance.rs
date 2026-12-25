@@ -283,14 +283,16 @@ fn check(dir: &Path) -> Outcome {
         || Verdict::NotApplicable("no-checks".into()),
         Verdict::Passed,
     );
-    Outcome::new(
-        verdict,
+    let lines = if verdict.is_pass() {
         vec![format!(
             "PASS: acceptance, {} part(s) match the approved spec (\"{}\")",
             parts.len(),
             quote
-        )],
-    )
+        )]
+    } else {
+        vec!["NOT CHECKED: acceptance has no declared values to compare".into()]
+    };
+    Outcome::new(verdict, lines)
 }
 
 fn format_utc_now() -> String {
@@ -468,10 +470,9 @@ mod tests {
             run("approve", &dir, Some("approved by user")).verdict,
             Verdict::Done
         );
-        assert_eq!(
-            run("check", &dir, None).verdict,
-            Verdict::NotApplicable("no-checks".into())
-        );
+        let outcome = run("check", &dir, None);
+        assert_eq!(outcome.verdict, Verdict::NotApplicable("no-checks".into()));
+        assert!(outcome.lines.iter().all(|line| !line.starts_with("PASS:")));
         let _ = fs::remove_dir_all(dir);
     }
 
