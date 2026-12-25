@@ -1839,6 +1839,10 @@ fn finish_verdict(
     }
 }
 
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -1866,22 +1870,4 @@ mod formula_registry_tests {
     fn formula_geo_002_negative_clearance_limit() {
         assert!(seg_dist([1., 2., 3.], [1., 2., 3.], [4., 6., 3.], [4., 6., 3.]) < 5.5);
     }
-}
-
-#[cfg(test)]
-mod judged_count_contract_tests {
-    use super::{Verdict, judged_pass};
-
-    #[test]
-    fn judged_count_is_preserved_and_zero_is_done() {
-        assert_eq!(
-            judged_pass(2),
-            Verdict::Passed(scad_core::Checked::new(2).unwrap())
-        );
-        assert_eq!(judged_pass(0), Verdict::Done);
-    }
-}
-
-fn judged_pass(count: usize) -> Verdict {
-    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }

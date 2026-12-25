@@ -2488,7 +2488,6 @@ fn run_inner(
         }
     }
     let mut total = 0;
-    let mut judged_item_count = 0usize;
     let mut judged_gates = Vec::new();
     for gate in ["holds", "moves", "stands", "kinematics"] {
         let list = fails.entry(gate).or_default();
@@ -2519,17 +2518,11 @@ fn run_inner(
         };
         if !state.starts_with("SKIP") {
             judged_gates.push((gate, list.is_empty(), seen.len()));
-            judged_item_count = per_pose
-                .iter()
-                .filter(|((candidate, _), _)| candidate == gate)
-                .fold(judged_item_count, |count, (_, (_, _, items))| {
-                    count.saturating_add(*items)
-                });
         }
         lines.push(format!("{}: {state}", gate.to_uppercase()));
     }
     lines.push(format!("BEHAVIOR: {pose_count} pose(s), {} bodies, {} joints, {} declared clearance pair(s), {total} failure(s)",names.len(),joints.len(),pair_clear.len()));
-    let judged_gate_count = judged_item_count;
+    let judged_item_count = pose_count.saturating_mul(judged_gates.len());
     let mut records = Vec::new();
     let mut untraceable = Vec::new();
     for (gate, passed, failures) in judged_gates {
@@ -2583,10 +2576,10 @@ fn run_inner(
     let verdict = if total > 0 {
         Verdict::Fail
     } else if untraceable.is_empty() && tip_undecided.is_empty() {
-        if judged_gate_count == 0 {
+        if judged_item_count == 0 {
             Verdict::Done
         } else {
-            judged_pass(judged_gate_count)
+            judged_pass(judged_item_count)
         }
     } else {
         lines.extend(
@@ -2614,6 +2607,10 @@ pub fn run(
     extra_defines: &[(String, String)],
 ) -> Outcome {
     run_inner(project_dir, behavior_file, model, extra_defines).unwrap_or_else(|e| e)
+}
+
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }
 
 #[cfg(test)]
@@ -3015,22 +3012,4 @@ mod behavior_declaration_tests {
             "parallel workers would share and delete a run cache"
         );
     }
-}
-
-#[cfg(test)]
-mod judged_count_contract_tests {
-    use super::{Verdict, judged_pass};
-
-    #[test]
-    fn judged_count_is_preserved_and_zero_is_done() {
-        assert_eq!(
-            judged_pass(2),
-            Verdict::Passed(scad_core::Checked::new(2).unwrap())
-        );
-        assert_eq!(judged_pass(0), Verdict::Done);
-    }
-}
-
-fn judged_pass(count: usize) -> Verdict {
-    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }

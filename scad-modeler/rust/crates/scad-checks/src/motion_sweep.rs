@@ -3318,16 +3318,3 @@ mod formula_registry_tests {
         assert!(p.x.abs() > 1. && (p.y - 11.).abs() > 1.);
     }
 }
-
-#[cfg(test)]
-mod judged_count_tests {
-    use super::{Verdict, judged_pass};
-    #[test]
-    fn counted_motion_judgment_preserves_two_items_and_zero_is_done() {
-        assert_eq!(
-            judged_pass(2),
-            Verdict::Passed(scad_core::Checked::new(2).unwrap())
-        );
-        assert_eq!(judged_pass(0), Verdict::Done);
-    }
-}

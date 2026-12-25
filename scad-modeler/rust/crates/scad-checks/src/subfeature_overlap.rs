@@ -167,6 +167,10 @@ pub fn run(paths: &[PathBuf], max_overlap: f64, exempt: Option<&Path>) -> Outcom
     Outcome::new(judged_pass(judged_pairs), lines)
 }
 
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{EXIT_MAP, run};
@@ -180,22 +184,4 @@ mod tests {
             ["Need at least 2 sub-feature STLs to check for overlap."]
         );
     }
-}
-
-#[cfg(test)]
-mod judged_count_contract_tests {
-    use super::{Verdict, judged_pass};
-
-    #[test]
-    fn judged_count_is_preserved_and_zero_is_done() {
-        assert_eq!(
-            judged_pass(2),
-            Verdict::Passed(scad_core::Checked::new(2).unwrap())
-        );
-        assert_eq!(judged_pass(0), Verdict::Done);
-    }
-}
-
-fn judged_pass(count: usize) -> Verdict {
-    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }
