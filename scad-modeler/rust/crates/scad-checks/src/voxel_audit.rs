@@ -262,12 +262,7 @@ mod tests {
         std::fs::write(&scad, "// EXPECTED_CAVITIES: 1\n").unwrap();
         let connectivity = crate::check_connectivity::run_with_mesh(&stl, &scad, &mesh);
         let _ = std::fs::remove_dir_all(root);
-        assert_eq!(
-            connectivity.verdict,
-            Verdict::Pass,
-            "{:?}",
-            connectivity.lines
-        );
+        assert!(connectivity.verdict.is_pass(), "{:?}", connectivity.lines);
         assert!(
             connectivity
                 .lines

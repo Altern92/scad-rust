@@ -365,10 +365,17 @@ fn report_build_volume(
     bed: Option<Point>,
     lines: &mut Vec<String>,
     failures: &mut Vec<String>,
-) {
+) -> usize {
     const TURNS: [[usize; 3]; 5] = [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
     let limits = bed.unwrap_or([256.0; 3]);
-    let fits = |extents: Point| extents.into_iter().zip(limits).all(|(e, b)| e <= b + 1e-6);
+    let fits = |extents: Point| {
+        let comparisons = extents
+            .into_iter()
+            .zip(limits)
+            .map(|(e, b)| e <= b + 1e-6)
+            .collect::<Vec<_>>();
+        (comparisons.into_iter().all(|fits| fits), 3)
+    };
     let extents_text = |[x, y, z]: Point| format!("{x:.1} x {y:.1} x {z:.1}");
     let part = extents_text(extents);
     let [x, y, z] = limits.map(|v| crate::scad_render::significant(v, 6));
@@ -378,7 +385,7 @@ fn report_build_volume(
     } else {
         " (default bed, unverified: set --bed)"
     };
-    let fits_as_built = fits(extents);
+    let (fits_as_built, mut compared) = fits(extents);
     let status = if fits_as_built {
         "fits"
     } else {
@@ -388,12 +395,17 @@ fn report_build_volume(
         "Build volume: part {part} mm (build axis last) vs bed {limits} mm{default} -- {status}."
     ));
     if fits_as_built {
-        return;
+        return if bed.is_some() { compared } else { 0 };
     }
-    let turned = TURNS
-        .into_iter()
-        .map(|turn| turn.map(|i| extents[i]))
-        .find(|&e| fits(e));
+    let mut turned = None;
+    for turn in TURNS {
+        let (fits, count) = fits(turn.map(|i| extents[i]));
+        compared += count;
+        if fits {
+            turned = Some(turn.map(|i| extents[i]));
+            break;
+        }
+    }
     let hint = turned.map_or_else(
         || " No 90 deg turn fits either.".to_owned(),
         |extents| format!(" It would fit after a 90 deg turn (extents {}); that changes the build direction, re-check overhang.", extents_text(extents)),
@@ -408,6 +420,7 @@ fn report_build_volume(
             "WARN: {message} (default bed 256^3 unverified; pass --bed X Y Z)"
         ));
     }
+    if bed.is_some() { compared } else { 0 }
 }
 
 fn report_overhang(
@@ -1381,7 +1394,7 @@ pub(crate) fn run_measured(
         degraded = true;
     }
     let extents = build_extents(mesh, axis);
-    report_build_volume(extents, options.bed, &mut lines, &mut failures);
+    judged += report_build_volume(extents, options.bed, &mut lines, &mut failures);
     let up = scale(axis, 1.0 / axis_length);
     let overhang =
         p38_overhang::analyze(mesh, &fs, up, overhang_deg, baseplate_eps, min_region_mm2);
@@ -1779,6 +1792,7 @@ pub(crate) fn run_measured(
         if let Some(max_thick) = options.max_thick {
             match thickest_section(mesh, max_thick) {
                 Some((thick, point, pitch)) => {
+                    judged += 1;
                     let verdict = thick_section_verdict(thick, pitch, max_thick);
                     let error = 3.0_f64.sqrt() * pitch;
                     let mut thick_record = record(

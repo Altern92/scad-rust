@@ -291,6 +291,36 @@ fn untraceable_data_does_not_hide_a_printability_failure() {
 }
 
 #[test]
+fn printability_count_includes_bed_axes_and_thick_section_comparisons() {
+    let path = std::env::temp_dir().join(format!("printability-count-{}.stl", std::process::id()));
+    let mesh = cube([0.0; 3], [10.0; 3], false);
+    let mut file = std::fs::File::create(&path).unwrap();
+    scad_mesh::write_stl(&mut file, &mesh).unwrap();
+
+    let result = super::run_with_options(
+        &path,
+        [0.0, 0.0, 1.0],
+        45.0,
+        0.4,
+        Some(0.0),
+        0,
+        0.05,
+        super::PrintabilityOptions {
+            bed: Some([200.0; 3]),
+            max_thick: Some(20.0),
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(
+        result.verdict,
+        Verdict::Passed(scad_core::Checked::new(4).unwrap()),
+        "three bed-axis comparisons and one thick-section limit are judged"
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn printability_numpy_choice_rng_matches_pinned_default_rng() {
     let ids = samples(2048, 1500);
     assert_eq!(ids.len(), 1500);
