@@ -1,7 +1,7 @@
 //! Analytic fatigue, bolted-joint and weld checks from metal_loads.json.
 use scad_core::num::{finite, finite_array, nonneg, optional, positive};
 use scad_core::record::{EvidenceClass, Judged, Measured, Record, Sense, Source};
-use scad_core::{Outcome, Verdict, formula};
+use scad_core::{Checked as JudgedCount, Outcome, Verdict, formula};
 use serde_json::Value;
 use std::{fs, path::Path};
 pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
@@ -937,7 +937,7 @@ pub fn run(project: &Path, loads: &Path) -> Outcome {
                     "missing-validation-record".into()
                 })
             } else {
-                Verdict::Pass
+                JudgedCount::new(cases.len()).map_or(Verdict::Done, Verdict::Passed)
             },
             lines,
         )
@@ -963,8 +963,12 @@ mod tests {
         });
         let mut values = Vec::new();
         scad_core::record::push(&record, &mut values).unwrap();
-        let verdict =
-            scad_core::record::apply_readback(Verdict::Pass, &values, false, "record-inconclusive");
+        let verdict = scad_core::record::apply_readback(
+            Verdict::Passed(JudgedCount::new(1).unwrap()),
+            &values,
+            false,
+            "record-inconclusive",
+        );
         assert_eq!(verdict, Verdict::Inconclusive("record-inconclusive".into()));
         assert_eq!(EXIT_MAP.code_for(&verdict), 5);
 
@@ -1005,7 +1009,7 @@ mod tests {
         assert_eq!(r.measured.as_ref().unwrap().sense, Sense::AtMost);
         assert!((r.measured.as_ref().unwrap().limit - 1.).abs() < f64::EPSILON);
         let outcome = run_cases(&json!([life_case(50., 1.)]));
-        assert_eq!(outcome.verdict, Verdict::Pass);
+        assert!(outcome.verdict.is_pass());
         assert!(outcome.lines[0].contains("D 0.703"));
         let record = &outcome.json.unwrap()["records"][0];
         assert_eq!(record["evidence_class"], "ESTIMATED");
@@ -1335,6 +1339,16 @@ mod tests {
             "metal_loads.json (case values)"
         );
         assert_eq!(records[2]["verdict"], "PASS");
+    }
+
+    #[test]
+    fn pass_count_is_number_of_metal_cases_judged() {
+        let case = json!({"name":"shaft_ok","type":"fatigue","material":"steel","Sut_mpa":690,"Sy_mpa":580,"surface":"machined","loading":"bending","d_mm":32,"reliability":50,"kt":1.7,"q":0.8,"safety":2,"sigma_a_mpa":60,"sigma_m_mpa":40,"criterion":"goodman"});
+        let outcome = run_cases(&json!([case.clone(), case]));
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Passed(JudgedCount::new(2).unwrap())
+        );
     }
 
     #[test]

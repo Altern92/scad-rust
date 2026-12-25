@@ -8,7 +8,7 @@ use crate::scad_render::significant;
 use scad_core::formula;
 use scad_core::model::Model;
 use scad_core::record::{EvidenceClass, Geometry, Judged, Measured, Record, Sense, Source};
-use scad_core::{ExitMap, Outcome, Verdict, num};
+use scad_core::{Checked, ExitMap, Outcome, Verdict, num};
 use scad_mesh::{Mesh, load};
 use serde_json::Value;
 use std::{
@@ -233,12 +233,23 @@ fn finish(mut lines: Vec<String>, records: &[Record], failures: usize, warnings:
         .collect();
     let warnings = warnings + untraceable.len();
     lines.extend(untraceable);
+    let judged_count = records
+        .iter()
+        .filter(|record| {
+            matches!(
+                record.verdict,
+                Judged::Pass | Judged::Fail | Judged::Inconclusive
+            )
+        })
+        .count();
     let verdict = if failures > 0 {
         Verdict::Fail
     } else if warnings > 0 {
         Verdict::Inconclusive(INCONCLUSIVE.into())
+    } else if judged_count == 0 {
+        Verdict::NotApplicable(NO_CASES.into())
     } else {
-        Verdict::Pass
+        Checked::new(judged_count).map_or(Verdict::Done, Verdict::Passed)
     };
     Outcome {
         json: Some(serde_json::json!({ "records": values })),
@@ -1228,7 +1239,7 @@ mod tests {
         );
         assert_eq!((failed, warned), (false, true));
         assert!(lines.join("\n").contains("25.0 %, 3.4 %"));
-        assert_eq!(EXIT_MAP.code_for(&Verdict::Pass), 0);
+        assert_eq!(EXIT_MAP.code_for(&Verdict::Done), 0);
         assert_eq!(EXIT_MAP.code_for(&Verdict::Fail), 3);
         assert_eq!(
             EXIT_MAP.code_for(&Verdict::Inconclusive(INCONCLUSIVE.into())),
@@ -1729,5 +1740,43 @@ mod tests {
         let mut fail = pass;
         fail.verdict = Judged::Fail;
         assert_eq!(finish(vec![], &[fail], 1, 0).verdict, Verdict::Fail);
+    }
+
+    #[test]
+    fn finish_counts_each_record_judged() {
+        let rec = record(
+            &Source {
+                name: "dynamics.json".into(),
+                sha256: Some("a".repeat(64)),
+            },
+            "axes",
+            "a",
+            Judged::Pass,
+            EvidenceClass::Estimated,
+            vec![],
+        );
+        let mut informational = rec.clone();
+        informational.verdict = Judged::NotApplicable;
+        let outcome = finish(vec![], &[rec.clone(), rec, informational], 0, 0);
+        assert_eq!(outcome.verdict, Verdict::Passed(Checked::new(2).unwrap()));
+    }
+
+    #[test]
+    fn finish_does_not_pass_when_only_informational_records_exist() {
+        let rec = record(
+            &Source {
+                name: "dynamics.json".into(),
+                sha256: Some("a".repeat(64)),
+            },
+            "bodies",
+            "arm.stl",
+            Judged::NotApplicable,
+            EvidenceClass::Estimated,
+            vec![],
+        );
+        assert_eq!(
+            finish(vec![], &[rec], 0, 0).verdict,
+            Verdict::NotApplicable(NO_CASES.into())
+        );
     }
 }
