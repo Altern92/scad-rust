@@ -4,7 +4,7 @@
 //! cannot change or loosen what limits.lock protects (schema `additionalProperties: false`).
 use scad_core::model::{Feature, FeatureGeometry, FeatureKind, Joint, Model, resolve_name};
 use scad_core::record::{Bound, EvidenceClass, Interval, Judged, Sense, judge};
-use scad_core::{ExitMap, Outcome, Verdict, num};
+use scad_core::{Checked, ExitMap, Outcome, Verdict, num};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -914,7 +914,12 @@ fn gate_status(rows: &[Row], selected: &[&Requirement], profile_min: Option<&str
     {
         return Verdict::NotApplicable("unverified".into());
     }
-    Verdict::Pass
+    Checked::new(
+        rows.iter()
+            .filter(|row| row.verdict == Covered::Pass)
+            .count(),
+    )
+    .map_or(Verdict::Done, Verdict::Passed)
 }
 
 fn record_subject(record: &Value, subject: &str) -> bool {
@@ -1093,7 +1098,12 @@ fn report(rows: &[Row]) -> (Verdict, Vec<String>, Value) {
         Some(Covered::Fail) => Verdict::Fail,
         Some(Covered::Inconclusive) => Verdict::Inconclusive("inconclusive".into()),
         Some(Covered::Unverified) | None => Verdict::NotApplicable("unverified".into()),
-        Some(Covered::Pass | Covered::Waived) => Verdict::Pass,
+        Some(Covered::Pass | Covered::Waived) => Checked::new(
+            rows.iter()
+                .filter(|row| row.verdict == Covered::Pass)
+                .count(),
+        )
+        .map_or(Verdict::Done, Verdict::Passed),
     };
     let json = Value::Array(
         rows.iter()
@@ -1513,7 +1523,7 @@ pub fn approval(
     if action == "status" {
         let state = approval_state(project, &spec, profile);
         let verdict = if state.approved {
-            Verdict::Pass
+            Verdict::Done
         } else {
             Verdict::NotApplicable("unapproved".into())
         };
@@ -1658,7 +1668,7 @@ pub fn approval(
         return usage(&format!("{LOCK}: {e}"));
     }
     Outcome::new(
-        Verdict::Pass,
+        Verdict::Done,
         vec![format!(
             "approved {} profile={profile} ({}, geometry {}): \"{quote}\"",
             file.display(),
@@ -1852,7 +1862,10 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
     if !unselected_inconclusives.is_empty() {
         return uncovered_inconclusive();
     }
-    if !gate_verdict.is_pass() && gate_verdict != Verdict::NotApplicable("evidence".into()) {
+    if !gate_verdict.is_pass()
+        && gate_verdict != Verdict::Done
+        && gate_verdict != Verdict::NotApplicable("evidence".into())
+    {
         return blocked(gate_verdict, lines, "coverage", Some(json));
     }
     let mut weak = false;
@@ -1896,7 +1909,14 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
         "RELEASE_STATUS: COMPLETE profile={profile} spec={} geometry={geometry}",
         &spec.sha256[..12]
     ));
-    let mut outcome = Outcome::new(Verdict::Pass, lines);
+    let judged = rows
+        .iter()
+        .filter(|row| row.verdict == Covered::Pass)
+        .count();
+    let mut outcome = Outcome::new(
+        Checked::new(judged.saturating_add(1)).map_or(Verdict::Done, Verdict::Passed),
+        lines,
+    );
     outcome.json = Some(serde_json::json!({"requirements": json}));
     outcome
 }
@@ -2695,7 +2715,7 @@ pub(crate) mod tests {
             std::slice::from_ref(&waiver),
             "2026-12-31",
         );
-        assert_eq!(verdict, Verdict::Pass);
+        assert_eq!(verdict, Verdict::Done);
         assert_eq!(rows[0].verdict, Covered::Waived);
         let (expired, rows) = variant_gate(
             &Spec {
@@ -2728,6 +2748,28 @@ pub(crate) mod tests {
         );
         assert_eq!(failed_gate, Verdict::Fail);
         assert_eq!(rows[0].verdict, Covered::Fail);
+    }
+
+    #[test]
+    fn variant_gate_reports_the_count_of_passed_requirements() {
+        let requirements = vec![req("R1", "fits", None), req("R2", "fits", None)];
+        let records = [
+            rec("record-1", "fits", "PASS", "MEASURED"),
+            rec("record-2", "fits", "PASS", "MEASURED"),
+        ];
+        let (verdict, rows) = variant_gate(
+            &Spec {
+                requirements,
+                profiles: BTreeMap::new(),
+                sha256: String::new(),
+            },
+            &records,
+            &[],
+            "2026-12-25",
+        );
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(verdict, Verdict::Passed(Checked::new(2).unwrap()));
     }
 
     #[test]
@@ -2879,7 +2921,7 @@ pub(crate) mod tests {
             rec(fit, "fits", "PASS", "BOUNDED"),
             rec("validate relations", "relations", "PASS", "UNKNOWN"),
         ];
-        assert_eq!(verdict(&pass), Verdict::Pass);
+        assert!(verdict(&pass).is_pass());
         let rows = matrix(&[&r1, &r2], &pass);
         assert_eq!(rows[0].evidence.as_deref(), Some("BOUNDED"));
         assert_eq!(
@@ -3150,11 +3192,11 @@ pub(crate) mod tests {
             gate(&r, &[], None),
             Verdict::NotApplicable("unverified".into())
         );
-        assert_eq!(gate(&r, std::slice::from_ref(&pass), None), Verdict::Pass);
+        assert!(gate(&r, std::slice::from_ref(&pass), None).is_pass());
         // MEASURED meets a MEASURED minimum and is below a PROVEN one.
         assert_eq!(
             gate(&r, std::slice::from_ref(&pass), Some("MEASURED")),
-            Verdict::Pass
+            Verdict::Passed(Checked::new(1).unwrap())
         );
         assert_eq!(
             gate(&r, std::slice::from_ref(&pass), Some("PROVEN")),

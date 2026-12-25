@@ -248,7 +248,11 @@ fn effective_verdict(
     }
     if let Some(gate) = gate {
         if outcome.is_pass() {
-            gate.clone()
+            if gate == &scad_core::Verdict::Done {
+                outcome.clone()
+            } else {
+                gate.clone()
+            }
         } else {
             outcome.clone()
         }
@@ -1121,7 +1125,7 @@ pub(crate) fn approve_variant(
     let today = scad_checks::requirements::today();
     let (gate_verdict, coverage_rows) =
         scad_checks::requirements::variant_gate(&spec, &records, &waivers, &today);
-    if !gate_verdict.is_pass() {
+    if !gate_verdict.is_pass() && gate_verdict != scad_core::Verdict::Done {
         let blocking_row = coverage_rows.iter().find(|row| {
             row.verdict != scad_checks::requirements::Covered::Pass
                 && row.verdict != scad_checks::requirements::Covered::Waived
@@ -1439,6 +1443,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn passed_outcome_with_done_gate_keeps_pass_bucket() {
+        let outcome = scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap());
+        let effective = effective_verdict(&outcome, Some(&scad_core::Verdict::Done), &json!([]));
+        assert_eq!(bucket(&effective), "PASS");
+    }
+
     fn gate_spec(min_evidence: Option<&str>) -> Spec {
         Spec {
             requirements: vec![Requirement {
@@ -1538,7 +1549,10 @@ mod tests {
         let (complete_gate, complete_rows) =
             requirements::variant_gate(&spec, &complete, &[], TODAY);
         let (missing_gate, missing_rows) = requirements::variant_gate(&spec, &missing, &[], TODAY);
-        assert_eq!(complete_gate, scad_core::Verdict::Pass);
+        assert_eq!(
+            complete_gate,
+            scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
         assert!(
             complete_rows
                 .iter()

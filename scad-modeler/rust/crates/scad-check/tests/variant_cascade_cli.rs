@@ -1557,6 +1557,50 @@ fn variant_approval_round_trip_waivers_tamper_and_refusals() {
     );
     assert_eq!(fail.status.code(), Some(3), "{}", text(&fail));
     assert_eq!(fs::read(&approved).unwrap(), original);
+
+    // An all-waived requirements gate is Done, but the validated variant still passes approval.
+    fs::write(
+        fixture.project.join("waivers.json"),
+        json!([
+            {"id":"W-FIT","requirement":"REQ-FIT","reason":"fit waived for this case","approver":"owner","expiry":"2027-06-30"},
+            {"id":"W-MATERIAL","requirement":"REQ-MATERIAL","reason":"material waived for this case","approver":"owner","expiry":"2027-06-30"},
+            {"id":"W-FEA","requirement":"REQ-FEA","reason":"FEA waived for this case","approver":"owner","expiry":"2027-06-30"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let receipt = fixture
+        .command()
+        .args(["validate", "--all"])
+        .output()
+        .unwrap();
+    assert!(
+        matches!(receipt.status.code(), Some(0 | 2 | 5)),
+        "{}",
+        text(&receipt)
+    );
+    let requirement_approval = approval(&fixture, TODAY, &["approve", "--quote", QUOTE]);
+    assert_eq!(
+        requirement_approval.status.code(),
+        Some(0),
+        "{}",
+        text(&requirement_approval)
+    );
+    let all_waived = explore(&[]);
+    let waived_variant = all_waived.variant("peg_shift", &json!(0));
+    assert_eq!(waived_variant["bucket"], "PASS", "{}", all_waived.context());
+    let waived_id = waived_variant["id"].as_str().unwrap();
+    let waived_approval = approval(
+        &fixture,
+        TODAY,
+        &["approve", "--variant", waived_id, "--quote", QUOTE],
+    );
+    assert_eq!(
+        waived_approval.status.code(),
+        Some(0),
+        "{}",
+        text(&waived_approval)
+    );
 }
 
 /// AC-R6.1: approval reruns preserve the concrete FAIL exit class.
