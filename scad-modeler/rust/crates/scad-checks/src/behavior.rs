@@ -2624,6 +2624,75 @@ mod behavior_declaration_tests {
     use sha2::{Digest, Sha256};
     use std::{collections::BTreeSet, env, fs, path::PathBuf};
 
+    #[test]
+    fn one_pose_and_two_enabled_gates_pin_two_behavior_judgements() {
+        let root = env::temp_dir().join(format!("behavior-count-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(root.join("parts")).unwrap();
+        fs::write(root.join("parts/peg.scad"), "cube(10);\n").unwrap();
+        fs::write(root.join("assembly.scad"), "cube(10);\n").unwrap();
+        let stl = root.join("peg.stl");
+        let vertices = [
+            [0., 0., 0.],
+            [10., 0., 0.],
+            [10., 10., 0.],
+            [0., 10., 0.],
+            [0., 0., 10.],
+            [10., 0., 10.],
+            [10., 10., 10.],
+            [0., 10., 10.],
+        ];
+        let faces = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let mut mesh = String::from("solid box\n");
+        for face in faces {
+            mesh.push_str("facet normal 0 0 1\n outer loop\n");
+            for index in face {
+                let [x, y, z] = vertices[index];
+                mesh.push_str(&format!(" vertex {x} {y} {z}\n"));
+            }
+            mesh.push_str(" endloop\nendfacet\n");
+        }
+        mesh.push_str("endsolid box\n");
+        fs::write(&stl, mesh).unwrap();
+        let file = root.join("behavior.json");
+        fs::write(
+            &file,
+            r#"{"bodies":{"body":{"render":[{"MODE":"part","PART":"peg"}]}}}"#,
+        )
+        .unwrap();
+        let model = scad_core::model::Model {
+            parts: vec![scad_core::model::Part {
+                id: scad_core::model::PartId("peg".into()),
+                scad: root.join("parts/peg.scad"),
+                material: None,
+            }],
+            instances: vec![scad_core::model::Instance {
+                id: scad_core::model::InstanceId("peg".into()),
+                part: Some(scad_core::model::PartId("peg".into())),
+                stl,
+            }],
+            ..Default::default()
+        };
+        let outcome = super::run(&root, &file, &model, &[]);
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        ); // 1 pose x holds + moves gates
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[cfg(unix)]
     #[test]
     fn truncated_behavior_renderer_output_fails_even_after_success_exit() {

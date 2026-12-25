@@ -511,6 +511,40 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn two_points_on_a_cylinder_pin_two_attachment_judgements() {
+        use scad_core::{Checked, Verdict};
+        use std::{f64::consts::TAU, fs};
+        let dir =
+            std::env::temp_dir().join(format!("attachment-count-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut vertices = Vec::new();
+        let n = 32_u32;
+        for z in [0.0, 10.0] {
+            for i in 0..n {
+                let a = TAU * f64::from(i) / f64::from(n);
+                vertices.push([5.0 * a.cos(), 5.0 * a.sin(), z]);
+            }
+        }
+        let mut faces = Vec::new();
+        for i in 0..n {
+            let j = (i + 1) % n;
+            faces.extend([[i, j, n + j], [i, n + j, n + i]]);
+        }
+        faces.extend((1..n - 1).flat_map(|i| [[0, i + 1, i], [n, n + i, n + i + 1]]));
+        let stl = dir.join("body.stl");
+        scad_mesh::write_stl(
+            &mut fs::File::create(&stl).unwrap(),
+            &Mesh { vertices, faces },
+        )
+        .unwrap();
+        let json = dir.join("attachments.json");
+        fs::write(&json, r#"[{"name":"left","part":"body","at":[0,0,3],"feature":"boss","min_material_mm":1},{"name":"right","part":"body","at":[0,0,7],"feature":"boss","min_material_mm":1}]"#).unwrap();
+        let out = run(&json, &[stl]);
+        assert_eq!(out.verdict, Verdict::Passed(Checked::new(2).unwrap())); // 2 declared attachment points
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn missing_declaration_is_usage_error() {
         let output = run(Path::new("unavailable/attachments.json"), &[]);
         assert_eq!(EXIT_MAP.code_for(&output.verdict), 4);
