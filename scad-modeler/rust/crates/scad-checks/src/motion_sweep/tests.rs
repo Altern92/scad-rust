@@ -437,7 +437,16 @@ fn manifold_rust_open_mesh_error_is_inconclusive_at_motion_checker_level() {
 #[cfg(feature = "manifold-rust")]
 #[test]
 fn fail_precedes_not_closed_inconclusive() {
-    assert_eq!(super::motion_verdict(true, true, false), Verdict::Fail);
+    assert_eq!(super::motion_verdict(true, true, false, 2), Verdict::Fail);
+}
+
+#[cfg(feature = "manifold-rust")]
+#[test]
+fn motion_verdict_counts_checked_pairs() {
+    assert_eq!(
+        super::motion_verdict(false, false, false, 2),
+        Verdict::Passed(scad_core::Checked::new(2).unwrap())
+    );
 }
 
 fn cone_mesh(axis: [f64; 3], shift: f64) -> Mesh {
