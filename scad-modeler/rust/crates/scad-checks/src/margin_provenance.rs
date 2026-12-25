@@ -1,5 +1,5 @@
 use regex::Regex;
-use scad_core::{Outcome, Verdict};
+use scad_core::{Checked, Outcome, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -395,7 +395,7 @@ pub fn run(scad: &Path, parts_dir: Option<&Path>) -> Outcome {
         return Outcome::new(Verdict::Fail, lines);
     }
     Outcome::new(
-        Verdict::Pass,
+        Checked::new(scan_files.len()).map_or(Verdict::Done, Verdict::Passed),
         vec![format!(
             "OK: {} assert(s) in {} checked against {} clearance variable(s); {} file(s) checked for wrong-variable-family gaps -- nothing found.",
             asserts.len(),
@@ -409,7 +409,7 @@ pub fn run(scad: &Path, parts_dir: Option<&Path>) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::run;
-    use scad_core::Verdict;
+    use scad_core::{Checked, Verdict};
     use std::path::Path;
 
     fn fixture(name: &str) -> String {
@@ -438,7 +438,10 @@ mod tests {
             Path::new(&format!("{pass}/params.scad")),
             Some(Path::new(&format!("{pass}/parts"))),
         );
-        assert_eq!(pass_out.verdict, Verdict::Pass);
+        assert_eq!(
+            pass_out.verdict,
+            Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
+        );
     }
 
     #[test]
@@ -460,7 +463,7 @@ mod tests {
             Path::new(&format!("{pass}/params.scad")),
             Some(Path::new(&format!("{pass}/parts"))),
         );
-        assert_eq!(pass_out.verdict, Verdict::Pass);
+        assert!(pass_out.verdict.is_pass());
     }
 }
 

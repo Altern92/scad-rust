@@ -1,5 +1,5 @@
 use hmac::{Hmac, Mac};
-use scad_core::{Outcome, Verdict};
+use scad_core::{Checked, Outcome, Verdict};
 use serde_json::Value;
 use sha2::Sha256;
 use std::io::{self, Write};
@@ -329,12 +329,31 @@ pub fn run(action: &str, path: &Path) -> Outcome {
         )),
     };
     match result {
-        Ok(true) => Outcome::new(Verdict::Pass, vec![]),
+        Ok(true) if action == "sign" => Outcome::new(Verdict::Done, vec![]),
+        Ok(true) => Outcome::new(verified_signature_verdict(), vec![]),
         Ok(false) => Outcome::new(Verdict::Fail, vec![]),
         Err(error) => {
             let diagnostic = format!("{}: {error}", path.display());
             Outcome::new(Verdict::Usage(diagnostic.clone()), vec![])
                 .with_stderr(vec![format!("ERROR: {diagnostic}")])
         }
+    }
+}
+
+fn verified_signature_verdict() -> Verdict {
+    Checked::new(1).map_or(Verdict::Done, Verdict::Passed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verified_signature_verdict;
+    use scad_core::{Checked, Verdict};
+
+    #[test]
+    fn verified_receipt_counts_its_signature() {
+        assert_eq!(
+            verified_signature_verdict(),
+            Checked::new(1).map_or(Verdict::Done, Verdict::Passed)
+        );
     }
 }

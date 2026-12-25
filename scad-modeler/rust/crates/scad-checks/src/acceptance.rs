@@ -1,5 +1,5 @@
 use regex::Regex;
-use scad_core::{Outcome, Verdict, num};
+use scad_core::{Checked, Outcome, Verdict, num};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -13,7 +13,7 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: Some(2),
     usage: 4,
-    extra: &[("no-spec", 2)],
+    extra: &[("no-spec", 2), ("no-checks", 2)],
 };
 
 fn sha256(path: &Path) -> Result<String, String> {
@@ -104,7 +104,7 @@ fn status(dir: &Path) -> Outcome {
     let lock = match fs::read(dir.join(LOCK)) {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return report(Verdict::Pass, "UNRECORDED", "WAITING");
+            return report(Verdict::Done, "UNRECORDED", "WAITING");
         }
         Err(_) => None,
     };
@@ -112,14 +112,14 @@ fn status(dir: &Path) -> Outcome {
         return report(Verdict::Fail, "UNVERIFIED", "UNVERIFIED");
     };
     if lock["sha256"].as_str() != Some(&hash) {
-        return report(Verdict::Pass, "CHANGED", "WAITING");
+        return report(Verdict::Done, "CHANGED", "WAITING");
     }
     let approval = if approval_quote(&lock).is_some() {
         "APPROVED"
     } else {
         "WAITING"
     };
-    report(Verdict::Pass, "MATCH", approval)
+    report(Verdict::Done, "MATCH", approval)
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -202,6 +202,7 @@ fn check(dir: &Path) -> Outcome {
     let bbox_re = bbox_re();
     let holes_re = holes_re();
     let mut errors = Vec::new();
+    let mut checked = 0usize;
     for (name, want) in &parts {
         let part = dir.join("parts").join(format!("{name}.scad"));
         if !part.is_file() {
@@ -214,6 +215,7 @@ fn check(dir: &Path) -> Outcome {
             String::from_utf8_lossy(&fs::read(&part).unwrap_or_default()).into_owned()
         });
         if let Some(want_bbox) = want.get("bbox") {
+            checked += 1;
             let captures = bbox_re.captures(&src);
             let got = captures.as_ref().and_then(|c| c.get(1)).and_then(|m| {
                 m.as_str()
@@ -254,6 +256,7 @@ fn check(dir: &Path) -> Outcome {
             }
         }
         if let Some(want_holes) = want.get("through_holes") {
+            checked += 1;
             let got = holes_re
                 .captures(&src)
                 .and_then(|c| c.get(1))
@@ -276,8 +279,12 @@ fn check(dir: &Path) -> Outcome {
         lines.push("  -> fix the PART to meet the approved numbers, or ask the user to change acceptance.json.".into());
         return Outcome::new(Verdict::Fail, lines);
     }
+    let verdict = Checked::new(checked).map_or_else(
+        || Verdict::NotApplicable("no-checks".into()),
+        Verdict::Passed,
+    );
     Outcome::new(
-        Verdict::Pass,
+        verdict,
         vec![format!(
             "PASS: acceptance, {} part(s) match the approved spec (\"{}\")",
             parts.len(),
@@ -337,7 +344,7 @@ pub fn emit(dir: &Path) -> Outcome {
             lines.push(format!("// EXPECTED_THROUGH_HOLES: {n}"));
         }
     }
-    Outcome::new(Verdict::Pass, lines)
+    Outcome::new(Verdict::Done, lines)
 }
 
 pub fn approve(dir: &Path, quote: Option<&str>) -> Outcome {
@@ -385,7 +392,7 @@ pub fn approve(dir: &Path, quote: Option<&str>) -> Outcome {
             .with_stderr(vec![format!("ERROR: {e}")]);
     }
     Outcome::new(
-        Verdict::Pass,
+        Verdict::Done,
         vec![format!("approved {SPEC} ({}): \"{quote}\"", &hash[..12])],
     )
 }
@@ -404,7 +411,7 @@ pub fn run(command: &str, dir: &Path, quote: Option<&str>) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::run;
-    use scad_core::Verdict;
+    use scad_core::{Checked, Verdict};
     use std::fs;
 
     fn fresh_dir(label: &str) -> std::path::PathBuf {
@@ -437,15 +444,34 @@ mod tests {
         assert_eq!(run("check", &dir, None).verdict, Verdict::Fail);
         assert_eq!(
             run("approve", &dir, Some("approved by user")).verdict,
-            Verdict::Pass
+            Verdict::Done
         );
-        assert_eq!(run("check", &dir, None).verdict, Verdict::Pass);
+        assert_eq!(
+            run("check", &dir, None).verdict,
+            Verdict::Passed(Checked::new(2).unwrap())
+        );
         fs::write(
             dir.join("parts/plate.scad"),
             "// EXPECTED_BBOX: [20, 10, 3]\n// EXPECTED_THROUGH_HOLES: 0\n",
         )
         .unwrap_or_else(|e| panic!("part rewrite: {e}"));
         assert_eq!(run("check", &dir, None).verdict, Verdict::Fail);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn approved_parts_without_expected_values_are_not_checked() {
+        let dir = fresh_dir("no-checks");
+        fs::write(dir.join("acceptance.json"), r#"{"parts":{"plate":{}}}"#).unwrap();
+        fs::write(dir.join("parts/plate.scad"), "cube([1, 1, 1]);\n").unwrap();
+        assert_eq!(
+            run("approve", &dir, Some("approved by user")).verdict,
+            Verdict::Done
+        );
+        assert_eq!(
+            run("check", &dir, None).verdict,
+            Verdict::NotApplicable("no-checks".into())
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -468,7 +494,7 @@ mod tests {
         assert_eq!(run("check", &dir, None).verdict, Verdict::Fail);
         assert_eq!(
             run("approve", &dir, Some("approved by user")).verdict,
-            Verdict::Pass
+            Verdict::Done
         );
         assert_eq!(
             run("status", &dir, None).lines,

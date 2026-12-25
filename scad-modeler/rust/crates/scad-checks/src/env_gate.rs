@@ -1,5 +1,5 @@
 use regex::Regex;
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{Checked, ExitMap, Outcome, Verdict};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::env;
@@ -207,6 +207,7 @@ fn evaluate(
     runtime: &Path,
 ) -> io::Result<Outcome> {
     let used = project_libraries(project);
+    let mut checked = usize::from(!matches!(mode, Mode::LibrariesJson)) + used.len();
     let mut identities = BTreeMap::new();
     let mut problems = Vec::new();
     if !matches!(mode, Mode::LibrariesJson) && !openscad_available(openscad, search) {
@@ -234,7 +235,7 @@ fn evaluate(
     }
     if matches!(mode, Mode::LibrariesJson) {
         return Ok(Outcome::new(
-            Verdict::Pass,
+            Verdict::Done,
             vec![serde_json::to_string(&identities)?],
         ));
     }
@@ -249,6 +250,7 @@ fn evaluate(
         fs::write(project.join("libs.lock"), lock)?;
     }
     for (name, want) in locked_libraries(project) {
+        checked += 1;
         let path = library_path(roots, &name);
         let have = match identities.get(&name) {
             Some(identity) => identity.clone(),
@@ -266,7 +268,10 @@ fn evaluate(
     let mut lines = vec![format!("ENV rust={}", runtime.display())];
     if problems.is_empty() {
         lines.push("CHECK_RESULT env=PASS".into());
-        return Ok(Outcome::new(Verdict::Pass, lines));
+        return Ok(Outcome::new(
+            Checked::new(checked).map_or(Verdict::Done, Verdict::Passed),
+            lines,
+        ));
     }
     lines.push("CHECK_RESULT env=FAIL".into());
     lines.extend(
@@ -356,6 +361,34 @@ mod tests {
         assert_eq!(gate.lines[1], "CHECK_RESULT env=FAIL");
         assert!(gate.lines[2].contains("OpenSCAD not found"));
         assert_eq!(gate.lines.len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn env_gate_count_includes_tool_and_used_library() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = Scratch::new()?;
+        scratch.write("project/assembly.scad", "include <BOSL2/std.scad>\n")?;
+        scratch.write("libs/BOSL2/std.scad", "// standard\n")?;
+        scratch.write("libs/BOSL2/version.scad", "BOSL_VERSION = [2, 0, 750];\n")?;
+        let openscad = scratch.0.join("openscad");
+        fs::write(&openscad, "#!/bin/sh\nexit 0\n")?;
+        fs::set_permissions(&openscad, fs::Permissions::from_mode(0o755))?;
+        let project = scratch.0.join("project");
+        let roots = [scratch.0.join("libs")];
+        let outcome = evaluate(
+            &project,
+            openscad.as_os_str(),
+            Mode::Check,
+            &roots,
+            None,
+            Path::new("/native/scad-check"),
+        )?;
+        assert_eq!(
+            outcome.verdict,
+            Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
+        );
         Ok(())
     }
 

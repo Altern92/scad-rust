@@ -1,5 +1,5 @@
 use regex::Regex;
-use scad_core::{Outcome, Verdict};
+use scad_core::{Checked, Outcome, Verdict};
 use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -236,6 +236,7 @@ pub fn check(file: Option<&Path>) -> Outcome {
         return Outcome::new(Verdict::Fail, vec![])
             .with_stderr(errors.into_iter().map(|e| format!("FAIL: {e}")).collect());
     }
+    let mut checked_entries = entries(&doc).len();
     let n = doc
         .get("entries")
         .and_then(Value::as_array)
@@ -260,12 +261,16 @@ pub fn check(file: Option<&Path>) -> Outcome {
                     .collect(),
             );
         }
+        checked_entries = checked_entries.saturating_add(entries(&local).len());
         lines.push(format!(
             "OK: local incidents validated in {}",
             path.display()
         ));
     }
-    Outcome::new(Verdict::Pass, lines)
+    Outcome::new(
+        Checked::new(checked_entries).map_or(Verdict::Done, Verdict::Passed),
+        lines,
+    )
 }
 
 pub fn list(file: Option<&Path>, date: Option<&str>) -> Outcome {
@@ -290,7 +295,7 @@ pub fn list(file: Option<&Path>, date: Option<&str>) -> Outcome {
         })
         .collect::<Vec<_>>();
     lines.push(format!("Total: {} incident(s)", selected.len()));
-    Outcome::new(Verdict::Pass, lines)
+    Outcome::new(Verdict::Done, lines)
 }
 
 pub fn search(file: Option<&Path>, query: &str, json_output: bool) -> Outcome {
@@ -331,7 +336,7 @@ pub fn search(file: Option<&Path>, query: &str, json_output: bool) -> Outcome {
         .collect();
     if json_output {
         let output = serde_json::to_string_pretty(&hits).unwrap_or_else(|_| "[]".into());
-        return Outcome::new(Verdict::Pass, vec![output]);
+        return Outcome::new(Verdict::Done, vec![output]);
     }
     let mut lines = Vec::new();
     for e in &hits {
@@ -354,7 +359,7 @@ pub fn search(file: Option<&Path>, query: &str, json_output: bool) -> Outcome {
         }
     }
     lines.push(format!("Matches: {}", hits.len()));
-    Outcome::new(Verdict::Pass, lines)
+    Outcome::new(Verdict::Done, lines)
 }
 
 pub fn show(file: Option<&Path>, id: &str) -> Outcome {
@@ -367,7 +372,7 @@ pub fn show(file: Option<&Path>, id: &str) -> Outcome {
         .find(|e| e.get("id").and_then(Value::as_str) == Some(id))
     {
         return Outcome::new(
-            Verdict::Pass,
+            Verdict::Done,
             vec![serde_json::to_string_pretty(&entry).unwrap_or_else(|_| "{}".into())],
         );
     }
@@ -511,7 +516,7 @@ pub fn add(file: Option<&Path>, input: NewIncident<'_>) -> Outcome {
         return emit_error(format!("ERROR: {e}"), 1);
     }
     Outcome::new(
-        Verdict::Pass,
+        Verdict::Done,
         vec![format!(
             "ADDED {id}: {} -> {}",
             input.title.trim(),
@@ -523,7 +528,7 @@ pub fn add(file: Option<&Path>, input: NewIncident<'_>) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::{NewIncident, add, check, list, search, show};
-    use scad_core::Verdict;
+    use scad_core::{Checked, Verdict};
     use std::fs;
 
     #[test]
@@ -542,7 +547,10 @@ mod tests {
         fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("temp dir: {e}"));
         let file = dir.join("INCIDENTS.json");
         fs::write(&file, r#"{"schema_version":1,"entries":[{"id":"INC-2026-11-02-01","date":"2026-11-02","title":"fixture title","where":"check_features.py","symptom":"bad result","root_cause":"edge case","fix":"handle it","promoted_to_rule":"Rule 1"}]}"#).unwrap_or_else(|e| panic!("database write: {e}"));
-        assert_eq!(check(Some(&file)).verdict, Verdict::Pass);
+        assert_eq!(
+            check(Some(&file)).verdict,
+            Checked::new(1).map_or(Verdict::Done, Verdict::Passed)
+        );
         assert_eq!(
             list(Some(&file), Some("2026-11-02")).lines,
             vec![
@@ -571,10 +579,13 @@ mod tests {
                 }
             )
             .verdict,
-            Verdict::Pass
+            Verdict::Done
         );
         assert!(fs::read_to_string(&file).is_ok_and(|s| s.contains("INC-2026-11-02-02")));
-        assert_eq!(check(Some(&file)).verdict, Verdict::Pass);
+        assert_eq!(
+            check(Some(&file)).verdict,
+            Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -182,7 +182,7 @@ proptest! {
         ), 0..4),
     ) {
         let p = seeded_limits("lock");
-        prop_assert_eq!(check_limits::approve(p.path(), "user approved").verdict, Verdict::Pass);
+        prop_assert_eq!(check_limits::approve(p.path(), "user approved").verdict, Verdict::Done);
         let path = p.path().join("limits.lock");
         let mut lock: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         if let Some(schema) = &schema {
@@ -220,7 +220,7 @@ proptest! {
         bad in prop::sample::select(vec!["1e999", "-1e999"]),
     ) {
         let p = seeded_limits("decl");
-        prop_assert_eq!(check_limits::approve(p.path(), "user approved").verdict, Verdict::Pass);
+        prop_assert_eq!(check_limits::approve(p.path(), "user approved").verdict, Verdict::Done);
         match which {
             0 => p.write("behavior.json", &BEHAVIOR.replace("MAXGAP", bad)),
             1 => p.write("joints.json", &JOINTS.replace("RANGEHI", "90").replace("STEP", bad)),
