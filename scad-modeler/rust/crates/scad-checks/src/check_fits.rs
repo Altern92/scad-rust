@@ -1081,7 +1081,7 @@ pub(crate) fn run_with_model(
 
 /// The fits check over these positioned STLs (stem = part name).
 fn judged_pass(count: usize) -> Verdict {
-    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Pass)
 }
 
 #[cfg(test)]
@@ -1721,7 +1721,7 @@ mod tests {
         let outcome = run_stls(&root, &stls, Some(&joints), options, None);
         assert_eq!(
             outcome.verdict,
-            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+            Verdict::Pass(scad_core::Checked::new(2).unwrap())
         ); // 2 declared fits measured
         let _ = fs::remove_dir_all(root);
     }

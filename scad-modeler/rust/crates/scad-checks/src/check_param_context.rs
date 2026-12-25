@@ -114,7 +114,7 @@ fn evaluate(sources: &[(PathBuf, String)]) -> Outcome {
 
     if failures.is_empty() {
         return Outcome::new(
-            Checked::new(judged_contexts).map_or(Verdict::Done, Verdict::Passed),
+            Checked::new(judged_contexts).map_or(Verdict::Done, Verdict::Pass),
             vec![format!(
                 "OK: {declaration_count} use_param() declaration(s) across {} parameter name(s), {checked_names} of them shared across ≥2 contexts -- every context has a matching assert().",
                 by_name.len()
@@ -180,7 +180,7 @@ mod tests {
         let out = super::evaluate(&sources);
         assert_eq!(
             out.verdict,
-            scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap())
+            scad_core::Verdict::Pass(scad_core::Checked::new(2).unwrap())
         );
     }
 }

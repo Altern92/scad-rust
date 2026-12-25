@@ -192,7 +192,7 @@ const CASES: &[Case] = &[
         dir: "containment_full",
         contacts: None,
         expect: match scad_core::Checked::new(1) {
-            Some(count) => Verdict::Passed(count),
+            Some(count) => Verdict::Pass(count),
             None => Verdict::Done,
         },
         swallowed: false,
@@ -202,7 +202,7 @@ const CASES: &[Case] = &[
         dir: "fits/reference/near",
         contacts: None,
         expect: match scad_core::Checked::new(1) {
-            Some(count) => Verdict::Passed(count),
+            Some(count) => Verdict::Pass(count),
             None => Verdict::Done,
         },
         swallowed: false,
@@ -226,7 +226,7 @@ const CASES: &[Case] = &[
         dir: "press_fit_swallowed",
         contacts: Some("joints.json"),
         expect: match scad_core::Checked::new(1) {
-            Some(count) => Verdict::Passed(count),
+            Some(count) => Verdict::Pass(count),
             None => Verdict::Done,
         },
         swallowed: false,

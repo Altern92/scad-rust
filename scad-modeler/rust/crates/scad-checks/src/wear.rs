@@ -16,6 +16,16 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     extra: &[("wear-data-insufficient", 5), ("record-inconclusive", 5)],
 };
 
+fn aggregate_verdict(judged: Judged, item_count: usize) -> Verdict {
+    match judged {
+        Judged::Pass => Checked::new(item_count).map_or(Verdict::Done, Verdict::Pass),
+        Judged::Fail => Verdict::Fail,
+        Judged::Inconclusive | Judged::NotApplicable | Judged::Skipped | Judged::Advisory => {
+            Verdict::Inconclusive("wear-data-insufficient".into())
+        }
+    }
+}
+
 // RTP sources state no test temperature; 23 C is the repository's ASTM D618 laboratory-condition
 // assumption. Ambient differences beyond 10 C in either direction are INCONCLUSIVE.
 const UNSTATED_TEST_AMBIENT_C: f64 = 23.0;
@@ -840,11 +850,7 @@ pub fn run(project: &Path, declaration: &Path) -> Outcome {
                 }
                 records.extend(generated);
                 record_error |= scad_core::record::downgraded(&records);
-                verdict = match (verdict, result) {
-                    (Judged::Fail, _) | (_, Judged::Fail) => Judged::Fail,
-                    (Judged::Inconclusive, _) | (_, Judged::Inconclusive) => Judged::Inconclusive,
-                    _ => Judged::Pass,
-                };
+                verdict = combine_judged(verdict, result);
             }
             Err(e) => {
                 item_errors.push(format!("wear.json item {index}: {e}"));
@@ -864,11 +870,7 @@ pub fn run(project: &Path, declaration: &Path) -> Outcome {
             json: Some(json!({"records": records})),
         };
     }
-    let result = match verdict {
-        Judged::Pass => Checked::new(items.len()).map_or(Verdict::Done, Verdict::Passed),
-        Judged::Fail => Verdict::Fail,
-        _ => Verdict::Inconclusive("wear-data-insufficient".into()),
-    };
+    let result = aggregate_verdict(verdict, items.len());
     let result =
         scad_core::record::apply_readback(result, &records, record_error, "record-inconclusive");
     Outcome {
@@ -879,9 +881,45 @@ pub fn run(project: &Path, declaration: &Path) -> Outcome {
     }
 }
 
+fn combine_judged(current: Judged, next: Judged) -> Judged {
+    use Judged::{Advisory, Fail, Inconclusive, NotApplicable, Pass, Skipped};
+    match (current, next) {
+        (Fail, _) | (_, Fail) => Fail,
+        (Inconclusive, _) | (_, Inconclusive) => Inconclusive,
+        (NotApplicable, _) | (_, NotApplicable) => Inconclusive,
+        (Skipped, _) | (_, Skipped) => Inconclusive,
+        (Advisory, _) | (_, Advisory) => Inconclusive,
+        (Pass, Pass) => Pass,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_nonpass_wear_judgment_stays_inconclusive() {
+        for judgment in [
+            Judged::Inconclusive,
+            Judged::NotApplicable,
+            Judged::Skipped,
+            Judged::Advisory,
+        ] {
+            assert_eq!(
+                aggregate_verdict(judgment, 1),
+                Verdict::Inconclusive("wear-data-insufficient".into())
+            );
+        }
+    }
+
+    #[test]
+    fn nonpass_record_kinds_cannot_turn_a_wear_aggregate_into_pass() {
+        for kind in [Judged::NotApplicable, Judged::Skipped, Judged::Advisory] {
+            assert_eq!(combine_judged(Judged::Pass, kind), Judged::Inconclusive);
+            assert_eq!(combine_judged(kind, Judged::Pass), Judged::Inconclusive);
+        }
+        assert_eq!(combine_judged(Judged::Pass, Judged::Fail), Judged::Fail);
+    }
 
     #[test]
     fn record_inconclusive_exit_is_five_and_fail_stays_fail() {
@@ -899,7 +937,7 @@ mod tests {
         let mut values = Vec::new();
         scad_core::record::push(&record, &mut values).unwrap();
         let verdict = scad_core::record::apply_readback(
-            Verdict::Passed(Checked::new(1).unwrap()),
+            Verdict::Pass(Checked::new(1).unwrap()),
             &values,
             false,
             "record-inconclusive",
@@ -1077,13 +1115,13 @@ mod tests {
         let passed = run_items(&[pass.clone()]);
         assert_eq!(
             passed.verdict,
-            Verdict::Passed(Checked::new(1).unwrap()),
+            Verdict::Pass(Checked::new(1).unwrap()),
             "{:?}",
             passed.lines
         );
         assert_eq!(notes(&passed), 1, "{:?}", passed.lines);
         let pair = run_items(&[pass.clone(), pass.clone()]);
-        assert_eq!(pair.verdict, Verdict::Passed(Checked::new(2).unwrap()));
+        assert_eq!(pair.verdict, Verdict::Pass(Checked::new(2).unwrap()));
         // Two items on the same row print the line once; a FAIL stays FAIL.
         let mixed = run_items(&[pass, fail]);
         assert_eq!(mixed.verdict, Verdict::Fail, "{:?}", mixed.lines);

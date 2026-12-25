@@ -1052,7 +1052,7 @@ pub(crate) fn run_with_assets(
         "OK: {checked} declared bore(s) clear along their full path."
     ));
     Outcome::new(
-        scad_core::Checked::new(checked).map_or(Verdict::Done, Verdict::Passed),
+        scad_core::Checked::new(checked).map_or(Verdict::Done, Verdict::Pass),
         notes,
     )
 }
@@ -1217,7 +1217,7 @@ mod tests {
         assert!(result.verdict.is_pass(), "{result:?}");
         assert_eq!(
             result.verdict,
-            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+            Verdict::Pass(scad_core::Checked::new(2).unwrap())
         );
     }
 

@@ -755,12 +755,12 @@ impl Search<'_> {
                 .into(),
         );
         let verdict = match insertion_verdict {
-            Verdict::Passed(count) => scad_core::Checked::new(removal_count)
-                .map_or(Verdict::Passed(count), |removals| {
-                    Verdict::Passed(count.add(removals))
+            Verdict::Pass(count) => scad_core::Checked::new(removal_count)
+                .map_or(Verdict::Pass(count), |removals| {
+                    Verdict::Pass(count.add(removals))
                 }),
             Verdict::Done => {
-                scad_core::Checked::new(removal_count).map_or(Verdict::Done, Verdict::Passed)
+                scad_core::Checked::new(removal_count).map_or(Verdict::Done, Verdict::Pass)
             }
             other => other,
         };
@@ -1151,7 +1151,7 @@ pub(crate) fn run_with_assets(
     {
         use scad_core::record::{EvidenceClass, Judged, Record};
         let judged = match outcome.verdict {
-            Verdict::Passed(_) => Judged::Pass,
+            Verdict::Pass(_) => Judged::Pass,
             Verdict::Done => Judged::Skipped,
             Verdict::Fail => Judged::Fail,
             _ => Judged::Inconclusive,
@@ -1208,7 +1208,7 @@ fn stls_for_records(
 }
 
 fn judged_pass(count: usize) -> Verdict {
-    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Pass)
 }
 
 #[cfg(test)]
@@ -1487,10 +1487,7 @@ mod formula_registry_tests {
         let search = insertion_search(None, &[0, 1, 2, 3, 5]);
         let mut lines = Vec::new();
         let (verdict, data) = search.check_insertion(&["cage".into(), "part".into()], &mut lines);
-        assert_eq!(
-            verdict,
-            Verdict::Passed(scad_core::Checked::new(2).unwrap())
-        );
+        assert_eq!(verdict, Verdict::Pass(scad_core::Checked::new(2).unwrap()));
         assert!(
             lines
                 .iter()

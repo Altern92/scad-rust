@@ -245,7 +245,7 @@ fn run_impl(stl: &Path, scad: Option<&Path>, supplied_mesh: Option<&Mesh>) -> Ou
 }
 
 fn judged_pass(count: usize) -> Verdict {
-    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Pass)
 }
 
 #[cfg(test)]

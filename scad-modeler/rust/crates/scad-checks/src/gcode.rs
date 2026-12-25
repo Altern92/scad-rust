@@ -293,7 +293,7 @@ pub fn run(
     } else if metrics.total_mm < MIN_EXTRUSION_MM {
         Verdict::Degraded("G-code has no extrusion moves".into())
     } else {
-        scad_core::Checked::new(judged).map_or(Verdict::Done, Verdict::Passed)
+        scad_core::Checked::new(judged).map_or(Verdict::Done, Verdict::Pass)
     };
     if metrics.total_mm < MIN_EXTRUSION_MM && fail.is_empty() {
         lines.push(
@@ -433,7 +433,7 @@ mod tests {
         let outcome = run(&gcode, None, None, None);
         assert_eq!(
             outcome.verdict,
-            Verdict::Passed(scad_core::Checked::new(3).unwrap())
+            Verdict::Pass(scad_core::Checked::new(3).unwrap())
         );
         let _ = fs::remove_dir_all(root);
     }

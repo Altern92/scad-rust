@@ -59,7 +59,7 @@ impl ImportStep {
                         .map_or(0, |properties| properties.len());
                     Outcome::new(
                         scad_core::Checked::new(compared)
-                            .map_or(scad_core::Verdict::Done, scad_core::Verdict::Passed),
+                            .map_or(scad_core::Verdict::Done, scad_core::Verdict::Pass),
                         lines,
                     )
                 }

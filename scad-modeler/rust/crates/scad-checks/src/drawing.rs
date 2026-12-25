@@ -671,7 +671,7 @@ fn run_internal(
         )
     } else {
         Outcome::new(
-            Verdict::Passed(
+            Verdict::Pass(
                 Checked::new(judged)
                     .unwrap_or_else(|| unreachable!("drawing dimensions were judged")),
             ),

@@ -18,10 +18,7 @@ const REGISTRATION_COMPARISON_COUNT: usize = 3; // observable direction, unmatch
 
 fn scan_envelope_mapping(judged: Judged, count: usize) -> (Verdict, i32) {
     match judged {
-        Judged::Pass => (
-            Checked::new(count).map_or(Verdict::Done, Verdict::Passed),
-            0,
-        ),
+        Judged::Pass => (Checked::new(count).map_or(Verdict::Done, Verdict::Pass), 0),
         Judged::Fail => (Verdict::Fail, 3),
         Judged::Inconclusive | Judged::NotApplicable | Judged::Skipped | Judged::Advisory => (
             Verdict::Inconclusive("scan comparison was not decisive".into()),
@@ -944,7 +941,7 @@ mod scan_register_tests {
         assert_eq!(output.exit_code, 0, "{}", output.stderr);
         assert_eq!(
             output.verdict,
-            (&scad_core::Verdict::Passed(scad_core::Checked::new(3).unwrap())).into()
+            (&scad_core::Verdict::Pass(scad_core::Checked::new(3).unwrap())).into()
         );
         assert_eq!(output.verdict.checked(), Some(3));
         fs::remove_dir_all(dir).unwrap();

@@ -269,7 +269,7 @@ fn evaluate(
     if problems.is_empty() {
         lines.push("CHECK_RESULT env=PASS".into());
         return Ok(Outcome::new(
-            Checked::new(checked).map_or(Verdict::Done, Verdict::Passed),
+            Checked::new(checked).map_or(Verdict::Done, Verdict::Pass),
             lines,
         ));
     }
@@ -388,7 +388,7 @@ mod tests {
         )?;
         assert_eq!(
             outcome.verdict,
-            Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
+            Checked::new(2).map_or(Verdict::Done, Verdict::Pass)
         );
         Ok(())
     }

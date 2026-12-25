@@ -155,7 +155,7 @@ pub(crate) fn run_with_artifacts(
     } else if unverified > 0 {
         Verdict::Degraded("unverified manufacturing checks".into())
     } else {
-        Checked::new(parts.len()).map_or(Verdict::Done, Verdict::Passed)
+        Checked::new(parts.len()).map_or(Verdict::Done, Verdict::Pass)
     };
     let mut summary = format!("DFM: {} part(s), {failures} failure(s)", parts.len());
     if unverified > 0 {
@@ -189,7 +189,7 @@ mod verdict_count_tests {
         let outcome = run_with_artifacts(&dfm, &build, None);
         assert_eq!(
             outcome.verdict,
-            Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
+            Checked::new(2).map_or(Verdict::Done, Verdict::Pass)
         );
         let _ = std::fs::remove_dir_all(root);
     }

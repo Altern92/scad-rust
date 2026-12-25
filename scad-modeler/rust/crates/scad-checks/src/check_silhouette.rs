@@ -394,7 +394,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     }
     if failures.is_empty() {
         Outcome::new(
-            Checked::new(judged).map_or(Verdict::Done, Verdict::Passed),
+            Checked::new(judged).map_or(Verdict::Done, Verdict::Pass),
             vec![format!(
                 "PASS: silhouette, {}: {}",
                 scad.display(),
@@ -464,7 +464,7 @@ mod tests {
         let out = run(&scad, &mesh);
         assert_eq!(
             out.verdict,
-            scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap())
+            scad_core::Verdict::Pass(scad_core::Checked::new(2).unwrap())
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

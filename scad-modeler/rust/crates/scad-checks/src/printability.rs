@@ -1906,7 +1906,7 @@ pub(crate) fn run_measured(
     Outcome {
         json: Some(json!({"records":records})),
         ..Outcome::new(
-            scad_core::Checked::new(judged).map_or(Verdict::Done, Verdict::Passed),
+            scad_core::Checked::new(judged).map_or(Verdict::Done, Verdict::Pass),
             lines,
         )
     }

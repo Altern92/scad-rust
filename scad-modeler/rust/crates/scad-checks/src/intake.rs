@@ -335,7 +335,7 @@ pub fn run(explicit: Option<&Path>, cwd: &Path) -> Outcome {
         ));
     }
     Outcome::new(
-        Checked::new(parameters.len().saturating_add(1)).map_or(Verdict::Done, Verdict::Passed),
+        Checked::new(parameters.len().saturating_add(1)).map_or(Verdict::Done, Verdict::Pass),
         lines,
     )
 }
@@ -383,7 +383,7 @@ mod tests {
         let outcome = run(Some(&manifest), &dir);
         assert_eq!(
             outcome.verdict,
-            Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
+            Checked::new(2).map_or(Verdict::Done, Verdict::Pass)
         );
         assert_eq!(MAP.code_for(&outcome.verdict), 0);
         assert!(outcome.lines[1].contains("still 'estimated'"));

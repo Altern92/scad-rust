@@ -341,7 +341,7 @@ pub fn run(action: &str, path: &Path) -> Outcome {
 }
 
 fn verified_signature_verdict() -> Verdict {
-    Checked::new(1).map_or(Verdict::Done, Verdict::Passed)
+    Checked::new(1).map_or(Verdict::Done, Verdict::Pass)
 }
 
 #[cfg(test)]
@@ -379,7 +379,7 @@ mod tests {
         assert_eq!(run("sign", &receipt).verdict, Verdict::Done);
         assert_eq!(
             run("verify", &receipt).verdict,
-            Verdict::Passed(Checked::new(1).unwrap())
+            Verdict::Pass(Checked::new(1).unwrap())
         );
 
         fs::write(&receipt, br#"{"mode":"tampered","hmac":"0000000000000000000000000000000000000000000000000000000000000000"}"#).unwrap();

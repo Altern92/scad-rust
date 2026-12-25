@@ -264,7 +264,7 @@ pub fn check(path: &Path) -> Result<(Report, Outcome), String> {
     Ok((
         r,
         Outcome::new(
-            Verdict::Passed(
+            Verdict::Pass(
                 Checked::new(judged)
                     .unwrap_or_else(|| unreachable!("semantic rules judged an item")),
             ),
@@ -780,7 +780,7 @@ mod tests {
         assert_eq!(report.semantic_entities, 2);
         assert_eq!(
             outcome.verdict,
-            Verdict::Passed(
+            Verdict::Pass(
                 Checked::new(4).unwrap_or_else(|| unreachable!("four tolerance rules were judged"))
             )
         );
@@ -844,7 +844,7 @@ mod tests {
             Outcome::new(Verdict::Done, r.warnings.clone())
         } else {
             Outcome::new(
-                Verdict::Passed(Checked::new(judged).unwrap()),
+                Verdict::Pass(Checked::new(judged).unwrap()),
                 r.warnings.clone(),
             )
         };

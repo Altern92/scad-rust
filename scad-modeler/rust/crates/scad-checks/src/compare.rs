@@ -782,7 +782,7 @@ pub fn compare(
         0
     };
     let verdict = match exit_code {
-        0 => Checked::new(entries.len()).map_or(Verdict::Done, Verdict::Passed),
+        0 => Checked::new(entries.len()).map_or(Verdict::Done, Verdict::Pass),
         2 => Verdict::Inconclusive("missing-comparison-data".into()),
         3 => Verdict::Fail,
         _ => Verdict::Inconclusive("inconclusive".into()),
@@ -956,7 +956,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(result.verdict, Verdict::Passed(Checked::new(2).unwrap()));
+        assert_eq!(result.verdict, Verdict::Pass(Checked::new(2).unwrap()));
     }
     #[test]
     fn csv_and_calculix_reject_duplicate_missing_and_overflow() {

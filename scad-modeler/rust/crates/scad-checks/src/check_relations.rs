@@ -929,7 +929,7 @@ pub(crate) fn run_coaxial_positioned_with_model(
 }
 
 fn judged_pass(count: usize) -> Verdict {
-    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Pass)
 }
 
 #[cfg(test)]
@@ -1142,7 +1142,7 @@ mod tests {
         let o = run_positioned(&root.0, Path::new("relations.json"), Some(&paths));
         assert_eq!(
             o.verdict,
-            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+            Verdict::Pass(scad_core::Checked::new(2).unwrap())
         ); // 2 declared relations
     }
 

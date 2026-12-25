@@ -919,7 +919,7 @@ fn gate_status(rows: &[Row], selected: &[&Requirement], profile_min: Option<&str
             .filter(|row| row.verdict == Covered::Pass)
             .count(),
     )
-    .map_or(Verdict::Done, Verdict::Passed)
+    .map_or(Verdict::Done, Verdict::Pass)
 }
 
 fn record_subject(record: &Value, subject: &str) -> bool {
@@ -1103,7 +1103,7 @@ fn report(rows: &[Row]) -> (Verdict, Vec<String>, Value) {
                 .filter(|row| row.verdict == Covered::Pass)
                 .count(),
         )
-        .map_or(Verdict::Done, Verdict::Passed),
+        .map_or(Verdict::Done, Verdict::Pass),
     };
     let json = Value::Array(
         rows.iter()
@@ -1914,7 +1914,7 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
         .filter(|row| row.verdict == Covered::Pass)
         .count();
     let mut outcome = Outcome::new(
-        Checked::new(judged.saturating_add(1)).map_or(Verdict::Done, Verdict::Passed),
+        Checked::new(judged.saturating_add(1)).map_or(Verdict::Done, Verdict::Pass),
         lines,
     );
     outcome.json = Some(serde_json::json!({"requirements": json}));
@@ -2769,7 +2769,7 @@ pub(crate) mod tests {
         );
 
         assert_eq!(rows.len(), 2);
-        assert_eq!(verdict, Verdict::Passed(Checked::new(2).unwrap()));
+        assert_eq!(verdict, Verdict::Pass(Checked::new(2).unwrap()));
     }
 
     #[test]
@@ -3196,7 +3196,7 @@ pub(crate) mod tests {
         // MEASURED meets a MEASURED minimum and is below a PROVEN one.
         assert_eq!(
             gate(&r, std::slice::from_ref(&pass), Some("MEASURED")),
-            Verdict::Passed(Checked::new(1).unwrap())
+            Verdict::Pass(Checked::new(1).unwrap())
         );
         assert_eq!(
             gate(&r, std::slice::from_ref(&pass), Some("PROVEN")),

@@ -833,7 +833,7 @@ pub fn run(
 }
 
 fn judged_pass(count: usize) -> Verdict {
-    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Pass)
 }
 
 #[cfg(test)]
@@ -1054,7 +1054,7 @@ mod tests {
         let outcome = run(&root, None, None, 0.4, 0.1, 2.0);
         assert_eq!(
             outcome.verdict,
-            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+            Verdict::Pass(scad_core::Checked::new(2).unwrap())
         ); // 2 service items
         fs::remove_dir_all(root).unwrap();
     }

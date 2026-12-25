@@ -558,10 +558,13 @@ fn evaluate(
              RSS {low_rss:.3} .. {high_rss:.3} (min {min}{limit}, {method_name})"
     ));
     lines.extend(details.into_iter().map(|detail| format!("       {detail}")));
-    let judged = match status {
-        "FAIL" => Judged::Fail,
-        "WARN" => Judged::Inconclusive,
-        _ => Judged::Pass,
+    let judged = if status == "FAIL" {
+        Judged::Fail
+    } else if status == "WARN" {
+        Judged::Inconclusive
+    } else {
+        // `status` is built above and can only be "OK  " here.
+        Judged::Pass
     };
     // The binding side: the limit the worst case comes closest to (or passes furthest).
     let upper = max.filter(|max| high_worst - max > min - low_worst);
@@ -725,7 +728,7 @@ pub fn run(project_dir: &Path, stackup: &Path) -> Outcome {
     } else if inconclusive > 0 {
         Verdict::Inconclusive("gauge".into())
     } else {
-        Checked::new(judged).map_or(Verdict::Done, Verdict::Passed)
+        Checked::new(judged).map_or(Verdict::Done, Verdict::Pass)
     };
     Outcome {
         json: Some(json!({ "records": records })),
@@ -794,7 +797,7 @@ mod tests {
     fn pass_count_is_number_of_chains_judged() {
         let chain = json!({"name":"count","links":[{"name":"a","nominal_mm":10,"sign":1,"tol_mm":0.1}],"min_gap_mm":0});
         let outcome = run_chains(&[chain.clone(), chain]);
-        assert_eq!(outcome.verdict, Verdict::Passed(Checked::new(2).unwrap()));
+        assert_eq!(outcome.verdict, Verdict::Pass(Checked::new(2).unwrap()));
     }
 
     // AC-R35.2: a negative signed `mean_offset_mm` is read as is. Its sampled result passes,
@@ -1121,7 +1124,7 @@ mod tests {
     fn chain_without_method_or_distribution_defaults_to_worst_case() {
         for (tol, verdict) in [
             (0.10, Verdict::Fail),
-            (0.05, Verdict::Passed(Checked::new(1).unwrap())),
+            (0.05, Verdict::Pass(Checked::new(1).unwrap())),
         ] {
             let mut chain = axial("worst", tol, Some(0.8));
             chain.as_object_mut().unwrap().remove("method");
