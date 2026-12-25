@@ -2631,10 +2631,19 @@ mod behavior_declaration_tests {
             Command::new(std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into()))
                 .arg("--version")
                 .output();
-        if !version
-            .as_ref()
-            .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("OpenSCAD"))
-        {
+        let available = version.as_ref().is_ok_and(|output| {
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .contains("OpenSCAD")
+        });
+        assert!(
+            available || env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+            "SCAD_TEST_REQUIRE_TOOLS=1 but OpenSCAD version banner was not found"
+        );
+        if !available {
             eprintln!("SKIP: OpenSCAD version banner unavailable");
             return;
         }
