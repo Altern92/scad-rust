@@ -80,7 +80,8 @@ fn group(c: &Candidate) -> u8 {
     match c.outcome.verdict {
         Verdict::Fail => 2,
         _ if !m.bed_fit => 2,
-        Verdict::Pass => 0,
+        Verdict::Pass | Verdict::Passed(_) => 0,
+        Verdict::Done => 1,
         _ => 1,
     }
 }
@@ -121,7 +122,7 @@ pub fn axis_arg(axis: Point) -> String {
 
 fn verdict_word(v: &Verdict) -> &'static str {
     match v {
-        Verdict::Pass => "PASS",
+        Verdict::Pass | Verdict::Passed(_) | Verdict::Done => "PASS",
         Verdict::Fail => "FAIL",
         Verdict::Degraded(_) => "DEGRADED",
         Verdict::Inconclusive(_) => "INCONCLUSIVE",
@@ -235,7 +236,8 @@ fn rank(
         ));
     }
     match overall {
-        Verdict::Pass => {}
+        Verdict::Pass | Verdict::Passed(_) => {}
+        Verdict::Done => lines.push("PASS: no orientation was judged.".into()),
         Verdict::Fail => lines.push(
             "FAIL: every orientation fails or does not fit the bed; the least bad one is first, its reasons below.".into(),
         ),

@@ -32,7 +32,7 @@ impl CliOutput {
         let stderr = lines_to_text(outcome.stderr_lines);
         let exit_code = exit_map.code_for(&outcome.verdict);
         let verdict = Some(match outcome.verdict {
-            Verdict::Pass => "PASS",
+            Verdict::Pass | Verdict::Passed(_) | Verdict::Done => "PASS",
             Verdict::Fail => "FAIL",
             Verdict::Degraded(_) => "DEGRADED",
             Verdict::Inconclusive(_) => "INCONCLUSIVE",
@@ -193,6 +193,24 @@ pub(crate) fn log_exit(name: &str, verdict: Option<&str>, code: i32) {
 
 #[cfg(test)]
 mod exit_log_tests {
+    use scad_core::{Checked, ExitMap, Outcome, Verdict};
+
+    #[test]
+    fn passed_and_done_use_pass_exit_and_envelope_verdict() {
+        let map = ExitMap {
+            pass: 0,
+            fail: 3,
+            degraded: None,
+            usage: 4,
+            extra: &[],
+        };
+        for verdict in [Verdict::Passed(Checked::new(4).unwrap()), Verdict::Done] {
+            let output = super::CliOutput::from_outcome(Outcome::new(verdict, Vec::new()), map);
+            assert_eq!(output.exit_code, 0);
+            assert_eq!(output.verdict, Some("PASS"));
+        }
+    }
+
     #[test]
     fn exit_log_line_names_command_verdict_and_code() {
         assert_eq!(

@@ -135,7 +135,8 @@ impl Status {
 
 fn status_for_outcome(verdict: &Verdict, degraded: Status) -> Status {
     match verdict {
-        Verdict::Pass => Status::Pass,
+        Verdict::Pass | Verdict::Passed(_) => Status::Pass,
+        Verdict::Done => Status::Skip,
         Verdict::NotApplicable(_) => Status::Skip,
         Verdict::Inconclusive(reason)
             if matches!(reason.as_str(), "gauge" | "record-inconclusive") =>
@@ -1576,7 +1577,7 @@ impl Validation<'_> {
             Verdict::Pass
         };
         let verdict = match self.output.verdict {
-            Verdict::Pass => "PASS",
+            Verdict::Pass | Verdict::Passed(_) | Verdict::Done => "PASS",
             Verdict::Fail => "FAIL",
             _ => "INCONCLUSIVE",
         };
@@ -1617,7 +1618,7 @@ impl Validation<'_> {
                     }
                     Err(error) => {
                         self.announce("receipt", Status::Inconclusive, &error);
-                        if self.output.verdict == Verdict::Pass {
+                        if self.output.verdict.is_pass() {
                             self.output.verdict = Verdict::Degraded("receipt".into());
                             record["verdict"] = json!("INCONCLUSIVE");
                         }
@@ -1662,7 +1663,7 @@ impl Validation<'_> {
                 Status::Inconclusive,
                 &format!("could not write a signed validation receipt: {error}"),
             );
-            if self.output.verdict == Verdict::Pass {
+            if self.output.verdict.is_pass() {
                 self.output.verdict = Verdict::Degraded("receipt".into());
             }
         }
@@ -1778,12 +1779,13 @@ impl Validation<'_> {
             .lines
             .push("NEXT: scad-check check-rules --project-dir .".into());
         let (verdict, summary) = match self.output.verdict {
-            Verdict::Pass => (
+            Verdict::Pass | Verdict::Passed(_) => (
                 "PASS",
                 format!(
                     "All executed checks passed ({pass} passed, {skip} not-applicable, {advisory} advisory)."
                 ),
             ),
+            Verdict::Done => ("PASS", "No checks were judged.".into()),
             Verdict::Fail => (
                 "FAIL",
                 "FAIL: at least one check above failed. See CHECK_RESULT lines for details.".into(),
@@ -2562,7 +2564,11 @@ fn assembly_verdict_cache_key(
 fn cacheable_outcome(outcome: &Outcome) -> bool {
     matches!(
         outcome.verdict,
-        Verdict::Pass | Verdict::Fail | Verdict::NotApplicable(_)
+        Verdict::Pass
+            | Verdict::Passed(_)
+            | Verdict::Done
+            | Verdict::Fail
+            | Verdict::NotApplicable(_)
     ) && !outcome
         .lines
         .iter()
@@ -2632,6 +2638,8 @@ fn assembly_verdict_cache_key_for_version(
 fn outcome_to_json(outcome: &Outcome) -> Value {
     let verdict = match &outcome.verdict {
         Verdict::Pass => json!(["pass", ""]),
+        Verdict::Passed(count) => json!(["passed", count.get().to_string()]),
+        Verdict::Done => json!(["done", ""]),
         Verdict::Fail => json!(["fail", ""]),
         Verdict::Degraded(v) => json!(["degraded", v]),
         Verdict::Inconclusive(v) => json!(["inconclusive", v]),
@@ -2648,6 +2656,8 @@ fn outcome_from_json(value: Option<&Value>) -> Option<Outcome> {
     let detail = parts.get(1)?.as_str()?.to_owned();
     let verdict = match kind {
         "pass" => Verdict::Pass,
+        "passed" => Verdict::Passed(scad_core::Checked::new(detail.parse().ok()?)?),
+        "done" if detail.is_empty() => Verdict::Done,
         "fail" => Verdict::Fail,
         "degraded" => Verdict::Degraded(detail),
         "inconclusive" => Verdict::Inconclusive(detail),
@@ -4013,6 +4023,33 @@ mod render_cache_tests {
     }
 
     #[test]
+    fn cached_passed_and_done_round_trip_and_invalid_counts_miss() {
+        let passed = Outcome::new(
+            Verdict::Passed(scad_core::Checked::new(7).unwrap()),
+            Vec::new(),
+        );
+        let done = Outcome::new(Verdict::Done, Vec::new());
+        assert_eq!(
+            outcome_from_json(Some(&outcome_to_json(&passed))),
+            Some(passed)
+        );
+        assert_eq!(outcome_from_json(Some(&outcome_to_json(&done))), Some(done));
+        for count in ["", "0", "-1", "abc"] {
+            let broken =
+                json!({"verdict": ["passed", count], "lines": [], "stderr": [], "json": null});
+            assert!(outcome_from_json(Some(&broken)).is_none(), "{broken}");
+        }
+        assert_eq!(
+            outcome_from_json(Some(
+                &json!({"verdict": ["pass", ""], "lines": [], "stderr": [], "json": null})
+            ))
+            .unwrap()
+            .verdict,
+            Verdict::Pass
+        );
+    }
+
+    #[test]
     fn assembly_verdict_key_changes_for_declarations_mesh_bytes_and_version() {
         let project = std::env::temp_dir().join(format!(
             "scad-assembly-key-{}-{}",
@@ -4114,6 +4151,17 @@ mod render_cache_tests {
             Verdict::NotApplicable("none".into()),
             Vec::new()
         )));
+    }
+
+    #[test]
+    fn assembly_cache_accepts_counted_and_done_outcomes() {
+        use scad_core::{Checked, Outcome, Verdict};
+
+        assert!(cacheable_outcome(&Outcome::new(
+            Verdict::Passed(Checked::new(1).unwrap()),
+            vec!["PASS".into()]
+        )));
+        assert!(cacheable_outcome(&Outcome::new(Verdict::Done, Vec::new())));
     }
 
     #[test]
@@ -6140,7 +6188,7 @@ fn run_validation(project: &Path, target: Option<&Path>) -> Outcome {
     let render_nanos_at_run_start = crate::process::openscad_process_nanos();
     let openscad = crate::process::openscad().into_os_string();
     let mut gate = env_gate::run(&project, Some(openscad.clone()), env_gate::Mode::Check);
-    if gate.verdict != Verdict::Pass {
+    if !gate.verdict.is_pass() {
         let mut result = gate;
         result.verdict = Verdict::Usage("environment".into());
         return result;

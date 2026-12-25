@@ -1133,7 +1133,8 @@ pub(crate) fn run_with_assets(
     {
         use scad_core::record::{EvidenceClass, Judged, Record};
         let judged = match outcome.verdict {
-            Verdict::Pass => Judged::Pass,
+            Verdict::Pass | Verdict::Passed(_) => Judged::Pass,
+            Verdict::Done => Judged::Skipped,
             Verdict::Fail => Judged::Fail,
             _ => Judged::Inconclusive,
         };

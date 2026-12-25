@@ -1131,7 +1131,7 @@ pub fn coverage(project: &Path, file: &Path) -> Outcome {
     let mut rows = matrix(&spec.requirements.iter().collect::<Vec<_>>(), &records);
     apply_feature_evolution(&mut rows, &spec, project);
     let (verdict, mut lines, json) = report(&rows);
-    lines.push(if verdict == Verdict::Pass {
+    lines.push(if verdict.is_pass() {
         "STATUS: PROPOSED_COMPLETE (a human release needs scad-check release-gate)".into()
     } else {
         "STATUS: INCOMPLETE".into()
@@ -1852,7 +1852,7 @@ pub fn release_gate(project: &Path, file: &Path, profile: &str) -> Outcome {
     if !unselected_inconclusives.is_empty() {
         return uncovered_inconclusive();
     }
-    if gate_verdict != Verdict::Pass && gate_verdict != Verdict::NotApplicable("evidence".into()) {
+    if !gate_verdict.is_pass() && gate_verdict != Verdict::NotApplicable("evidence".into()) {
         return blocked(gate_verdict, lines, "coverage", Some(json));
     }
     let mut weak = false;
