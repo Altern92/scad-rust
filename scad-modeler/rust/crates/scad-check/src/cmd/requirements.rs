@@ -162,9 +162,8 @@ impl Approval {
                     output.verdict =
                         (&scad_core::Verdict::Degraded("approval freshness is stale".into()))
                             .into();
-                    if let Some(data) = &mut output.data {
-                        data["verdict"] = serde_json::Value::String("DEGRADED".into());
-                    }
+                    let data = output.data.get_or_insert_with(|| serde_json::json!({}));
+                    data["verdict"] = serde_json::Value::String("NOT_CHECKED".into());
                 }
             }
         }
@@ -239,9 +238,8 @@ impl ReleaseGate {
                     output.verdict =
                         (&scad_core::Verdict::Degraded("approval freshness is stale".into()))
                             .into();
-                    if let Some(data) = &mut output.data {
-                        data["verdict"] = serde_json::Value::String("DEGRADED".into());
-                    }
+                    let data = output.data.get_or_insert_with(|| serde_json::json!({}));
+                    data["verdict"] = serde_json::Value::String("NOT_CHECKED".into());
                 }
             }
         }

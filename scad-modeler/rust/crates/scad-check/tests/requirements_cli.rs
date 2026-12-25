@@ -1479,11 +1479,20 @@ fn stale_approval_status_and_release_gate_return_not_checked_but_legacy_manifest
     assert_eq!(code(&status), 2, "{}", stdout(&status));
     let status_json: Value = serde_json::from_slice(&fs::read(&result).unwrap()).unwrap();
     assert_eq!(status_json["verdict"], "DEGRADED");
-    let stale_gate = p.run(&["release-gate", &spec, "--profile", "print"]);
+    assert_eq!(status_json["data"]["verdict"], "NOT_CHECKED");
+    let stale_gate = p
+        .binary()
+        .args(["release-gate", &spec, "--profile", "print", "--result-json"])
+        .arg(&result)
+        .output()
+        .unwrap();
     assert_eq!(code(&stale_gate), 2, "{}", stdout(&stale_gate));
     assert!(stdout(&stale_gate).contains("STALE"));
     assert!(stdout(&stale_gate).contains("RELEASE_STATUS: BLOCKED"));
     assert!(!says_complete(&stale_gate));
+    let gate_json: Value = serde_json::from_slice(&fs::read(&result).unwrap()).unwrap();
+    assert_eq!(gate_json["verdict"], "DEGRADED");
+    assert_eq!(gate_json["data"]["verdict"], "NOT_CHECKED");
 
     fs::write(&approved_path, fresh_approval).unwrap();
     let restored_gate = p.run(&["release-gate", &spec, "--profile", "print"]);

@@ -303,6 +303,6 @@ mod tests {
 
         assert_eq!(output.exit_code, 0, "{}", output.stderr);
         assert_eq!(output.verdict.name(), Some("PASS"));
-        assert_eq!(output.checked_count, Some(3));
+        assert_eq!(output.verdict.checked(), Some(3));
     }
 }

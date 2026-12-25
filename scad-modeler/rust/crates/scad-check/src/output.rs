@@ -7,24 +7,40 @@ pub(crate) const RESULT_SCHEMA_VERSION: &str = "1.3";
 
 /// Envelope verdict name. The inner field is private: outside this module it can only come from a `Verdict`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct VerdictName(Option<&'static str>);
+pub(crate) struct VerdictName {
+    name: Option<&'static str>,
+    #[cfg(test)]
+    checked: Option<usize>,
+}
 
 impl From<&Verdict> for VerdictName {
     fn from(verdict: &Verdict) -> Self {
-        Self(Some(match verdict {
-            Verdict::Pass | Verdict::Passed(_) | Verdict::Done => "PASS",
-            Verdict::Fail => "FAIL",
-            Verdict::Degraded(_) => "DEGRADED",
-            Verdict::Inconclusive(_) => "INCONCLUSIVE",
-            Verdict::NotApplicable(_) => "NOT_APPLICABLE",
-            Verdict::Usage(_) => "USAGE",
-        }))
+        Self {
+            name: Some(match verdict {
+                Verdict::Pass | Verdict::Passed(_) | Verdict::Done => "PASS",
+                Verdict::Fail => "FAIL",
+                Verdict::Degraded(_) => "DEGRADED",
+                Verdict::Inconclusive(_) => "INCONCLUSIVE",
+                Verdict::NotApplicable(_) => "NOT_APPLICABLE",
+                Verdict::Usage(_) => "USAGE",
+            }),
+            #[cfg(test)]
+            checked: match verdict {
+                Verdict::Passed(checked) => Some(checked.get()),
+                _ => None,
+            },
+        }
     }
 }
 
 impl VerdictName {
     pub(crate) fn name(self) -> Option<&'static str> {
-        self.0
+        self.name
+    }
+
+    #[cfg(test)]
+    pub(crate) fn checked(self) -> Option<usize> {
+        self.checked
     }
 }
 
@@ -47,8 +63,6 @@ pub(crate) struct CliOutput {
     pub(crate) inputs: Option<serde_json::Value>,
     pub(crate) scad_check_version: Option<String>,
     pub(crate) openscad_version: Option<String>,
-    #[cfg(test)]
-    pub(crate) checked_count: Option<usize>,
 }
 
 impl CliOutput {
@@ -119,11 +133,6 @@ impl CliOutput {
             inputs,
             scad_check_version,
             openscad_version,
-            #[cfg(test)]
-            checked_count: match outcome.verdict {
-                Verdict::Passed(checked) => Some(checked.get()),
-                _ => None,
-            },
         }
     }
 
@@ -261,6 +270,11 @@ mod exit_log_tests {
         for (verdict, expected) in cases {
             assert_eq!(super::VerdictName::from(&verdict).name(), expected);
         }
+        let one = super::VerdictName::from(&Verdict::Passed(Checked::new(1).unwrap()));
+        let two = super::VerdictName::from(&Verdict::Passed(Checked::new(2).unwrap()));
+        assert_ne!(one, two);
+        assert_eq!(one.checked(), Some(1));
+        assert_eq!(two.checked(), Some(2));
         assert_eq!(super::CliOutput::default().verdict.name(), None);
     }
 }

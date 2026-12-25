@@ -946,6 +946,7 @@ mod scan_register_tests {
             output.verdict,
             (&scad_core::Verdict::Passed(scad_core::Checked::new(3).unwrap())).into()
         );
+        assert_eq!(output.verdict.checked(), Some(3));
         fs::remove_dir_all(dir).unwrap();
     }
 
