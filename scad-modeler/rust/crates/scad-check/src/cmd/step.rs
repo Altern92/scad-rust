@@ -251,3 +251,58 @@ impl ExportStep {
         CliOutput::from_outcome(outcome, step::EXIT_MAP)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ImportStep;
+    use std::{fs, path::PathBuf};
+
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn import_step_counts_each_declared_validation_property() {
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("scad-step-count-{}", scad_core::unique_suffix())),
+        );
+        fs::create_dir(&scratch.0).expect("create scratch directory");
+        let step_path = scratch.0.join("box.step");
+        let stl_path = scratch.0.join("box.stl");
+        super::step::export_box_step(&step_path, [10.0, 10.0, 10.0]).expect("export box STEP");
+
+        let mut source = fs::read_to_string(&step_path).expect("read box STEP");
+        let data_end = source.rfind("ENDSEC;").expect("DATA ENDSEC");
+        source.insert_str(
+            data_end,
+            "#900001=PROPERTY_DEFINITION('geometric validation property','volume',#1);\n\
+             #900002=PROPERTY_DEFINITION_REPRESENTATION(#900001,#900003);\n\
+             #900003=REPRESENTATION('volume',(#900004),#1);\n\
+             #900004=MEASURE_REPRESENTATION_ITEM('volume',VOLUME_MEASURE(1000.));\n\
+             #900005=PROPERTY_DEFINITION('geometric validation property','surface area',#1);\n\
+             #900006=PROPERTY_DEFINITION_REPRESENTATION(#900005,#900007);\n\
+             #900007=REPRESENTATION('surface area',(#900008),#1);\n\
+             #900008=MEASURE_REPRESENTATION_ITEM('area',AREA_MEASURE(600.));\n\
+             #900009=PROPERTY_DEFINITION('geometric validation property','centroid',#1);\n\
+             #900010=PROPERTY_DEFINITION_REPRESENTATION(#900009,#900011);\n\
+             #900011=REPRESENTATION('centroid',(#900012),#1);\n\
+             #900012=CARTESIAN_POINT('',(5.,5.,5.));\n",
+        );
+        fs::write(&step_path, source).expect("write GVP declarations");
+
+        let output = ImportStep {
+            step: step_path,
+            output: stl_path,
+            json: false,
+        }
+        .run();
+
+        assert_eq!(output.exit_code, 0, "{}", output.stderr);
+        assert_eq!(output.verdict.name(), Some("PASS"));
+        assert_eq!(output.checked_count, Some(3));
+    }
+}

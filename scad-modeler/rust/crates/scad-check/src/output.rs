@@ -47,6 +47,8 @@ pub(crate) struct CliOutput {
     pub(crate) inputs: Option<serde_json::Value>,
     pub(crate) scad_check_version: Option<String>,
     pub(crate) openscad_version: Option<String>,
+    #[cfg(test)]
+    pub(crate) checked_count: Option<usize>,
 }
 
 impl CliOutput {
@@ -117,6 +119,11 @@ impl CliOutput {
             inputs,
             scad_check_version,
             openscad_version,
+            #[cfg(test)]
+            checked_count: match outcome.verdict {
+                Verdict::Passed(checked) => Some(checked.get()),
+                _ => None,
+            },
         }
     }
 
