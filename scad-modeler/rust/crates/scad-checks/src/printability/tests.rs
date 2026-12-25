@@ -1274,6 +1274,56 @@ fn zero_minimum_wall_skips_rays_and_satisfies_the_wall_check() {
 }
 
 #[test]
+fn drain_verdict_counts_decided_resin_check_but_not_fdm_warning() {
+    let path = std::env::temp_dir().join(format!(
+        "printability-drain-judged-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    std::fs::File::create(&path)
+        .and_then(|mut file| scad_mesh::write_stl(&mut file, &cube([0.0; 3], [10.0; 3], false)))
+        .unwrap();
+
+    let sla = super::run_with_options(
+        &path,
+        [0.0, 0.0, 1.0],
+        90.0,
+        0.4,
+        Some(0.0),
+        1,
+        0.05,
+        super::PrintabilityOptions {
+            process: super::PrintProcess::Sla,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        sla.verdict,
+        Verdict::Passed(scad_core::Checked::new(1).unwrap()),
+        "a decided solid drain check is one judged item"
+    );
+
+    let fdm = super::run_with_options(
+        &path,
+        [0.0, 0.0, 1.0],
+        90.0,
+        0.4,
+        Some(0.0),
+        1,
+        0.05,
+        super::PrintabilityOptions {
+            process: super::PrintProcess::Fdm,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        fdm.verdict,
+        Verdict::Degraded("printability-no-checks".into()),
+        "FDM drain only warns and no other check is active"
+    );
+    assert!(std::fs::remove_file(path).is_ok());
+}
+
+#[test]
 #[ignore = "AC-R28 item 2 is blocked: current area-per-ray estimate is not a defensible thickness bound; resolving it also changes wall verdicts in existing fixtures"]
 fn wall_thickness_resolution_blockers_reproduce_record_and_command_mismatch() {
     let path = std::env::temp_dir().join(format!(

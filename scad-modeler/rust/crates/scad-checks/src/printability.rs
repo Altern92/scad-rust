@@ -1658,6 +1658,7 @@ pub(crate) fn run_measured(
             if options.process == PrintProcess::Fdm {
                 lines.push(format!("WARN: {message} -- FDM prints it closed, but support inside it can never be removed."));
             } else {
+                judged += solids.len();
                 failures.push(format!("{message} -- uncured resin/unsintered powder stays inside ({}). Hint: add at least one drain hole of >= {} mm per cavity (two help it vent and rinse), or make the part solid.", options.process.name(), drain_hole_mm));
             }
         }
@@ -1667,6 +1668,12 @@ pub(crate) fn run_measured(
                     .then_some(shared_query.as_deref())
                     .flatten();
                 let drain = restricted_drain(solid, drain_hole_mm, reusable);
+                if options.process != PrintProcess::Fdm
+                    && drain.undecided.is_none()
+                    && !drain.unresolved
+                {
+                    judged += 1;
+                }
                 if let Some((_, _, _, pitch)) = drain.trapped {
                     let mut drain_record = record(
                         "printability drain path",
