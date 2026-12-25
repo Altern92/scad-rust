@@ -118,7 +118,7 @@ fn run_impl(stl: &Path, scad: &Path, shared: Option<&scad_mesh::Mesh>) -> Outcom
         );
     }
     Outcome::new(
-        Verdict::Passed(
+        Verdict::Pass(
             Checked::new(3).unwrap_or_else(|| unreachable!("three topology checks were judged")),
         ),
         vec![format!(
@@ -160,7 +160,7 @@ mod tests {
         let outcome = super::run_with_mesh(&stl, &scad, &tetrahedron);
         assert_eq!(
             outcome.verdict,
-            Verdict::Passed(Checked::new(3).unwrap_or_else(|| unreachable!("three checks passed")))
+            Verdict::Pass(Checked::new(3).unwrap_or_else(|| unreachable!("three checks passed")))
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -218,7 +218,7 @@ mod tests {
         let centre = [0.5, 0.5, 0.5];
         assert_eq!(
             super::run_with_mesh(&stl, &scad, &solid).verdict,
-            Verdict::Passed(
+            Verdict::Pass(
                 Checked::new(3)
                     .unwrap_or_else(|| unreachable!("three topology checks were judged"))
             )

@@ -472,7 +472,7 @@ fn drawing_run_counts_three_measured_bbox_dimensions() {
     let result = run(&project, &project.join("drawing.json"), &build, None, false);
     assert_eq!(
         result.verdict,
-        scad_core::Verdict::Passed(
+        scad_core::Verdict::Pass(
             scad_core::Checked::new(18)
                 .unwrap_or_else(|| unreachable!("three dimensions were compared in SVG and DXF"))
         ),

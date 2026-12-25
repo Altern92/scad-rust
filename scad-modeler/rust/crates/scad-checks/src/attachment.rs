@@ -540,7 +540,7 @@ mod tests {
         let json = dir.join("attachments.json");
         fs::write(&json, r#"[{"name":"left","part":"body","at":[0,0,3],"feature":"boss","min_material_mm":1},{"name":"right","part":"body","at":[0,0,7],"feature":"boss","min_material_mm":1}]"#).unwrap();
         let out = run(&json, &[stl]);
-        assert_eq!(out.verdict, Verdict::Passed(Checked::new(2).unwrap())); // 2 declared attachment points
+        assert_eq!(out.verdict, Verdict::Pass(Checked::new(2).unwrap())); // 2 declared attachment points
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -736,5 +736,5 @@ mod formula_registry_tests {
 }
 
 fn judged_pass(count: usize) -> Verdict {
-    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Pass)
 }

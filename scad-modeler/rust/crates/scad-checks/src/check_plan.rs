@@ -253,7 +253,7 @@ pub fn run(plan_path: &Path, layout_path: Option<&Path>) -> Outcome {
             .and_then(|s| s.to_str())
             .unwrap_or("plan.md");
         Outcome::new(
-            Checked::new(judged).map_or(Verdict::Done, Verdict::Passed),
+            Checked::new(judged).map_or(Verdict::Done, Verdict::Pass),
             vec![format!("OK: {name} -- {}.", notes.join("; "))],
         )
     } else {
@@ -296,7 +296,7 @@ mod tests {
         let out = super::run(&plan, None);
         assert_eq!(
             out.verdict,
-            scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap())
+            scad_core::Verdict::Pass(scad_core::Checked::new(2).unwrap())
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -310,7 +310,7 @@ mod tests {
         let out = super::run(&plan, None);
         assert_eq!(
             out.verdict,
-            scad_core::Verdict::Passed(scad_core::Checked::new(1).unwrap())
+            scad_core::Verdict::Pass(scad_core::Checked::new(1).unwrap())
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -326,7 +326,7 @@ mod tests {
         let out = super::run(&plan, Some(&layout));
         assert_eq!(
             out.verdict,
-            scad_core::Verdict::Passed(scad_core::Checked::new(4).unwrap())
+            scad_core::Verdict::Pass(scad_core::Checked::new(4).unwrap())
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

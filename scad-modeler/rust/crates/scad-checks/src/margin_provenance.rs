@@ -398,7 +398,7 @@ pub fn run(scad: &Path, parts_dir: Option<&Path>) -> Outcome {
     }
     Outcome::new(
         Checked::new(scan_files.len().saturating_add(dependency_comparisons))
-            .map_or(Verdict::Done, Verdict::Passed),
+            .map_or(Verdict::Done, Verdict::Pass),
         vec![format!(
             "OK: {} assert(s) in {} checked against {} clearance variable(s); {} file(s) checked for wrong-variable-family gaps -- nothing found.",
             asserts.len(),
@@ -443,7 +443,7 @@ mod tests {
         );
         assert_eq!(
             pass_out.verdict,
-            Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
+            Checked::new(2).map_or(Verdict::Done, Verdict::Pass)
         );
     }
 
@@ -462,7 +462,7 @@ mod tests {
         )
         .unwrap();
         let outcome = run(&scad, None);
-        assert_eq!(outcome.verdict, Verdict::Passed(Checked::new(3).unwrap()));
+        assert_eq!(outcome.verdict, Verdict::Pass(Checked::new(3).unwrap()));
         let _ = std::fs::remove_dir_all(dir);
     }
 

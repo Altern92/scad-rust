@@ -205,7 +205,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     }
     if failures.is_empty() {
         let outcome = Outcome::new(
-            judged_count(&names).map_or(Verdict::Done, Verdict::Passed),
+            judged_count(&names).map_or(Verdict::Done, Verdict::Pass),
             vec![format!(
                 "PASS: sensitivity, {} follows {}",
                 scad.display(),
@@ -376,7 +376,7 @@ mod tests {
         let output = run(&scad, &stl);
         assert_eq!(
             output.verdict,
-            scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap()),
+            scad_core::Verdict::Pass(scad_core::Checked::new(2).unwrap()),
             "{}",
             output.lines.join("\n")
         );

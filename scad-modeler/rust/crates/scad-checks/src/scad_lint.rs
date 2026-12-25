@@ -348,7 +348,7 @@ pub fn run(project: &Path, extras: &[PathBuf]) -> Outcome {
             );
         }
         Outcome::new(
-            Checked::new(files.len()).map_or(Verdict::Done, Verdict::Passed),
+            Checked::new(files.len()).map_or(Verdict::Done, Verdict::Pass),
             vec![format!(
                 "PASS: scad_lint, {} file(s), no computed-default or rounded-standard findings",
                 files.len()
@@ -383,7 +383,7 @@ mod tests {
         let outcome = run(&fixture("scad_lint_clean_pass"), &[]);
         assert_eq!(
             outcome.verdict,
-            Verdict::Passed(scad_core::Checked::new(3).unwrap()),
+            Verdict::Pass(scad_core::Checked::new(3).unwrap()),
             "{outcome:?}"
         );
         assert_eq!(

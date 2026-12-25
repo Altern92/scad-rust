@@ -279,10 +279,8 @@ fn check(dir: &Path) -> Outcome {
         lines.push("  -> fix the PART to meet the approved numbers, or ask the user to change acceptance.json.".into());
         return Outcome::new(Verdict::Fail, lines);
     }
-    let verdict = Checked::new(checked).map_or_else(
-        || Verdict::NotApplicable("no-checks".into()),
-        Verdict::Passed,
-    );
+    let verdict = Checked::new(checked)
+        .map_or_else(|| Verdict::NotApplicable("no-checks".into()), Verdict::Pass);
     let lines = if verdict.is_pass() {
         vec![format!(
             "PASS: acceptance, {} part(s) match the approved spec (\"{}\")",
@@ -450,7 +448,7 @@ mod tests {
         );
         assert_eq!(
             run("check", &dir, None).verdict,
-            Verdict::Passed(Checked::new(2).unwrap())
+            Verdict::Pass(Checked::new(2).unwrap())
         );
         fs::write(
             dir.join("parts/plate.scad"),

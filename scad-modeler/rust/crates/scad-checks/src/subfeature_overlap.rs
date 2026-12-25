@@ -168,7 +168,7 @@ pub fn run(paths: &[PathBuf], max_overlap: f64, exempt: Option<&Path>) -> Outcom
 }
 
 fn judged_pass(count: usize) -> Verdict {
-    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Pass)
 }
 
 #[cfg(test)]
@@ -218,7 +218,7 @@ mod tests {
             })
             .collect();
         let outcome = run(&paths, 0.1, None);
-        assert_eq!(outcome.verdict, Verdict::Passed(Checked::new(3).unwrap())); // 3 choose 2 sub-feature pairs
+        assert_eq!(outcome.verdict, Verdict::Pass(Checked::new(3).unwrap())); // 3 choose 2 sub-feature pairs
         let _ = fs::remove_dir_all(root);
     }
 

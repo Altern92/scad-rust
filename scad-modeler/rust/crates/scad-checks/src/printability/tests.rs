@@ -309,7 +309,7 @@ fn printability_count_includes_bed_axes_and_thick_section_comparisons() {
     // 12 cube faces + 3 bed axes + 1 thick-section limit.
     assert_eq!(
         result.verdict,
-        Verdict::Passed(scad_core::Checked::new(12 + 3 + 1).unwrap()),
+        Verdict::Pass(scad_core::Checked::new(12 + 3 + 1).unwrap()),
     );
     std::fs::remove_file(path).unwrap();
 }
@@ -1297,7 +1297,7 @@ fn drain_verdict_counts_decided_resin_check_but_not_fdm_warning() {
     );
     assert_eq!(
         sla.verdict,
-        Verdict::Passed(scad_core::Checked::new(1).unwrap()),
+        Verdict::Pass(scad_core::Checked::new(1).unwrap()),
         "a decided solid drain check is one judged item"
     );
 

@@ -342,10 +342,8 @@ pub fn run(a: &Path, b: &Path) -> Outcome {
                 .as_array()
                 .is_some_and(|v| !v.is_empty())
     });
-    let verdict = Checked::new(rows.len()).map_or_else(
-        || Verdict::NotApplicable("no-parts".into()),
-        Verdict::Passed,
-    );
+    let verdict = Checked::new(rows.len())
+        .map_or_else(|| Verdict::NotApplicable("no-parts".into()), Verdict::Pass);
     let outcome = Outcome::new(
         if tiny {
             Verdict::Inconclusive("mesh-error-bound".into())
@@ -497,7 +495,7 @@ mod tests {
         let outcome = run(&left.0, &right.0);
         assert_eq!(
             outcome.verdict,
-            Checked::new(2).map_or(Verdict::NotApplicable("no-parts".into()), Verdict::Passed)
+            Checked::new(2).map_or(Verdict::NotApplicable("no-parts".into()), Verdict::Pass)
         );
     }
 

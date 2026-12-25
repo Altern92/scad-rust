@@ -428,7 +428,7 @@ fn repair_with<F: Fn(&Path) -> Run>(project: &Path, max: usize, run: F) -> CliOu
             (&scad_core::Verdict::Fail).into()
         } else {
             (&scad_core::Checked::new(repair_data.len())
-                .map_or(scad_core::Verdict::Done, scad_core::Verdict::Passed))
+                .map_or(scad_core::Verdict::Done, scad_core::Verdict::Pass))
                 .into()
         },
         data: Some(json!({"repair":repair_data})),
@@ -517,7 +517,7 @@ mod tests {
         assert_eq!(output.exit_code, 0);
         assert_eq!(
             output.verdict,
-            (&scad_core::Verdict::Passed(scad_core::Checked::new(1).unwrap())).into()
+            (&scad_core::Verdict::Pass(scad_core::Checked::new(1).unwrap())).into()
         );
         assert_eq!(output.verdict.checked(), Some(1));
         assert_eq!(output.data.unwrap()["repair"][0]["accepted"], true);

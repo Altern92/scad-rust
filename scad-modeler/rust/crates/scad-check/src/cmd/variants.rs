@@ -193,11 +193,13 @@ fn shuffle<T>(values: &mut [T], rng: &mut SplitMix64) {
 
 fn bucket(verdict: &scad_core::Verdict) -> &'static str {
     match verdict {
-        scad_core::Verdict::Pass | scad_core::Verdict::Passed(_) => "PASS",
+        scad_core::Verdict::Pass(_) => "PASS",
         scad_core::Verdict::Done => "PROVISIONAL",
         scad_core::Verdict::Fail => "REJECTED",
-        // Not applicable, degraded, inconclusive: nothing proved the gate passes.
-        _ => "PROVISIONAL",
+        scad_core::Verdict::Degraded(_) => "PROVISIONAL",
+        scad_core::Verdict::Inconclusive(_) => "PROVISIONAL",
+        scad_core::Verdict::NotApplicable(_) => "PROVISIONAL",
+        scad_core::Verdict::Usage(_) => "PROVISIONAL",
     }
 }
 
@@ -524,8 +526,7 @@ impl Variants {
             stdout.push_str(&format!("REJECTIONS {check}={count}\n"));
         }
         let verdict = if pass > 0 {
-            scad_core::Checked::new(pass)
-                .map_or(scad_core::Verdict::Done, scad_core::Verdict::Passed)
+            scad_core::Checked::new(pass).map_or(scad_core::Verdict::Done, scad_core::Verdict::Pass)
         } else if rejected == 0 && provisional > 0 {
             scad_core::Verdict::Inconclusive("inconclusive".into())
         } else {
@@ -1455,7 +1456,7 @@ mod tests {
 
     #[test]
     fn passed_outcome_with_done_gate_keeps_pass_bucket() {
-        let outcome = scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap());
+        let outcome = scad_core::Verdict::Pass(scad_core::Checked::new(2).unwrap());
         let effective = effective_verdict(&outcome, Some(&scad_core::Verdict::Done), &json!([]));
         assert_eq!(bucket(&effective), "PASS");
     }
@@ -1561,7 +1562,7 @@ mod tests {
         let (missing_gate, missing_rows) = requirements::variant_gate(&spec, &missing, &[], TODAY);
         assert_eq!(
             complete_gate,
-            scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap())
+            scad_core::Verdict::Pass(scad_core::Checked::new(2).unwrap())
         );
         assert!(
             complete_rows
@@ -1612,7 +1613,12 @@ mod tests {
     #[test]
     fn fail_takes_precedence_over_missing_or_inconclusive_data() {
         assert_eq!(bucket(&scad_core::Verdict::Fail), "REJECTED");
-        assert_eq!(bucket(&scad_core::Verdict::Pass), "PASS");
+        assert_eq!(
+            bucket(&scad_core::Verdict::Pass(
+                scad_core::Checked::new(1).unwrap()
+            )),
+            "PASS"
+        );
         assert_eq!(
             bucket(&scad_core::Verdict::NotApplicable("no parts".into())),
             "PROVISIONAL"
@@ -1871,7 +1877,7 @@ mod tests {
         fs::write(&material, r#"{"PLA":{"hdT":55}}"#).unwrap();
         let record_id = "strength:part_a";
         let run = scad_core::Outcome {
-            verdict: scad_core::Verdict::Pass,
+            verdict: scad_core::Verdict::Pass(scad_core::Checked::new(1).unwrap()),
             lines: Vec::new(),
             stderr_lines: Vec::new(),
             json: Some(json!({"records":[{

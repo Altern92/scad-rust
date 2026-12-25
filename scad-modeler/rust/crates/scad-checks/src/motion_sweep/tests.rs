@@ -445,7 +445,7 @@ fn fail_precedes_not_closed_inconclusive() {
 fn motion_verdict_counts_checked_pairs() {
     assert_eq!(
         super::motion_verdict(false, false, false, 2),
-        Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        Verdict::Pass(scad_core::Checked::new(2).unwrap())
     );
 }
 
@@ -602,7 +602,7 @@ fn two_motion_entries_pin_two_swept_pairs() {
     let out = run(&joints, &stls, None, None);
     assert_eq!(
         out.verdict,
-        Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        Verdict::Pass(scad_core::Checked::new(2).unwrap())
     ); // 1 moving pair x 2 motion entries
     let _ = fs::remove_dir_all(dir);
 }

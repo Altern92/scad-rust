@@ -1191,7 +1191,7 @@ fn h4_a_mount_naming_no_positioned_part_fails() {
     assert!(verdicts[0].0.is_pass(), "control: {verdicts:?}");
     assert_eq!(
         verdicts[0].0,
-        scad_core::Checked::new(2).map_or(Verdict::Done, Verdict::Passed),
+        scad_core::Checked::new(2).map_or(Verdict::Done, Verdict::Pass),
         "one fastener and one required tool access were judged"
     );
     assert_eq!(verdicts[1].0, Verdict::Fail, "{verdicts:?}");

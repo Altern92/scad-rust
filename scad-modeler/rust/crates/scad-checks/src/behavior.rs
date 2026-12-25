@@ -2610,7 +2610,7 @@ pub fn run(
 }
 
 fn judged_pass(count: usize) -> Verdict {
-    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Pass)
 }
 
 #[cfg(test)]
@@ -2688,7 +2688,7 @@ mod behavior_declaration_tests {
         let outcome = super::run(&root, &file, &model, &[]);
         assert_eq!(
             outcome.verdict,
-            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+            Verdict::Pass(scad_core::Checked::new(2).unwrap())
         ); // 1 pose x holds + moves gates
         let _ = fs::remove_dir_all(root);
     }

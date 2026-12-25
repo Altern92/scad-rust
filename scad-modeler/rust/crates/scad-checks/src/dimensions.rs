@@ -810,7 +810,7 @@ fn run_impl(
         } else if volume_inconclusive {
             Verdict::Inconclusive("gauge".into())
         } else {
-            Verdict::Passed(Checked::new(volume_checked).unwrap_or_else(|| {
+            Verdict::Pass(Checked::new(volume_checked).unwrap_or_else(|| {
                 unreachable!("a passing volume-only check judged a declaration")
             }))
         };
@@ -1042,7 +1042,7 @@ fn run_impl(
         return volume_formula::attach(
             with_records(
                 Outcome::new(
-                    Verdict::Passed(
+                    Verdict::Pass(
                         Checked::new(records.len() + volume_checked)
                             .unwrap_or_else(|| unreachable!("bbox axes were judged")),
                     ),
@@ -1139,7 +1139,7 @@ mod tests {
         let output = run(&stl, &scad, None, None, None, None, None, FLOOR);
         assert_eq!(
             output.verdict,
-            Verdict::Passed(
+            Verdict::Pass(
                 Checked::new(3).unwrap_or_else(|| unreachable!("checked count is positive"))
             )
         );
@@ -1161,7 +1161,7 @@ mod tests {
         let output = run(&stl, &scad, None, None, None, None, None, FLOOR);
         assert_eq!(
             output.verdict,
-            Verdict::Passed(
+            Verdict::Pass(
                 Checked::new(2).unwrap_or_else(|| unreachable!("volume and mass were judged"))
             )
         );

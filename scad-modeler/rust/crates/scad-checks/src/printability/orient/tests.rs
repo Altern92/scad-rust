@@ -194,7 +194,7 @@ fn orient_print_output_is_identical_across_runs_and_the_cube_choice_is_stable() 
         assert!(first.verdict.is_pass());
         if index == 1 {
             let count = match first.verdict {
-                Verdict::Passed(count) => count.get(),
+                Verdict::Pass(count) => count.get(),
                 ref other => panic!("expected a counted pass, got {other:?}"),
             };
             // Six candidates, each comparing every face for overhang and wall thickness.
@@ -333,7 +333,7 @@ fn a_degraded_or_inconclusive_best_candidate_cannot_exit_0() {
             candidate([1.0, 0.0, 0.0], Verdict::Degraded("x".into()), 0.0),
             candidate(
                 [0.0, 1.0, 0.0],
-                Verdict::Passed(scad_core::Checked::new(1).unwrap()),
+                Verdict::Pass(scad_core::Checked::new(1).unwrap()),
                 5.0,
             ),
         ],
@@ -350,7 +350,7 @@ fn ranking_uses_every_measure_and_records_each_candidate() {
     let with = |axis, f: fn(&mut Measures)| {
         let mut c = candidate(
             axis,
-            Verdict::Passed(scad_core::Checked::new(1).unwrap()),
+            Verdict::Pass(scad_core::Checked::new(1).unwrap()),
             0.0,
         );
         if let Some(m) = c.measures.as_mut() {

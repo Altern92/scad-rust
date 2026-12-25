@@ -16,9 +16,25 @@ pub const MIN_QUOTE: usize = 8;
 
 /// A positive count of judged items.
 ///
+/// ```
+/// use scad_core::Checked;
+/// let count = Checked::new(1).unwrap();
+/// assert_eq!(count.get(), 1);
+/// ```
+///
 /// ```compile_fail
 /// use scad_core::Checked;
 /// let _count = Checked(std::num::NonZeroUsize::new(1).unwrap());
+/// ```
+///
+/// ```
+/// use scad_core::{Checked, Verdict};
+/// let _verdict = Verdict::Pass(Checked::new(1).unwrap());
+/// ```
+///
+/// ```compile_fail
+/// use scad_core::Verdict;
+/// let _verdict: Verdict = Verdict::Pass;
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Checked(std::num::NonZeroUsize);
@@ -57,8 +73,7 @@ mod component_registry;
 /// Semantic result of a checker, independent of its process exit convention.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Verdict {
-    Pass,
-    Passed(Checked),
+    Pass(Checked),
     Done,
     Fail,
     Degraded(String),
@@ -72,7 +87,7 @@ impl Verdict {
     /// Whether this verdict represents a successful judgment.
     #[must_use]
     pub const fn is_pass(&self) -> bool {
-        matches!(self, Self::Pass | Self::Passed(_))
+        matches!(self, Self::Pass(_))
     }
 }
 
@@ -118,8 +133,7 @@ impl ExitMap {
     #[must_use]
     pub fn code_for(self, verdict: &Verdict) -> i32 {
         match verdict {
-            Verdict::Pass => self.pass,
-            Verdict::Passed(_) | Verdict::Done => self.pass,
+            Verdict::Pass(_) | Verdict::Done => self.pass,
             Verdict::Fail => self.fail,
             Verdict::Degraded(_) => self.degraded.unwrap_or(self.fail),
             Verdict::Inconclusive(reason) => self
@@ -170,8 +184,7 @@ mod tests {
 
     #[test]
     fn verdict_is_pass_excludes_done() {
-        assert!(Verdict::Pass.is_pass());
-        assert!(Verdict::Passed(Checked::new(1).unwrap()).is_pass());
+        assert!(Verdict::Pass(Checked::new(1).unwrap()).is_pass());
         assert!(!Verdict::Done.is_pass());
     }
 

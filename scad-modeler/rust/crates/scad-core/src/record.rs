@@ -569,8 +569,12 @@ mod tests {
         let mut records = Vec::new();
         push(&pass, &mut records).unwrap();
         assert!(downgraded(&records));
-        let inconclusive =
-            apply_readback(crate::Verdict::Pass, &records, false, "record-inconclusive");
+        let inconclusive = apply_readback(
+            crate::Verdict::Pass(crate::Checked::new(1).unwrap()),
+            &records,
+            false,
+            "record-inconclusive",
+        );
         assert_eq!(
             inconclusive,
             crate::Verdict::Inconclusive("record-inconclusive".into())

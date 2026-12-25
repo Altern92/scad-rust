@@ -80,7 +80,7 @@ fn group(c: &Candidate) -> u8 {
     match c.outcome.verdict {
         Verdict::Fail => 2,
         _ if !m.bed_fit => 2,
-        Verdict::Passed(_) => 0,
+        Verdict::Pass(_) => 0,
         Verdict::Done => 1,
         _ => 1,
     }
@@ -106,7 +106,7 @@ fn rank_key(c: &Candidate) -> (u8, [i64; 5]) {
 /// Overall verdict from the best-ranked candidate: PASS only when it is itself a PASS that fits.
 fn verdict(best: &Candidate) -> Verdict {
     match (group(best), &best.outcome.verdict) {
-        (0, Verdict::Passed(count)) => Verdict::Passed(*count),
+        (0, Verdict::Pass(count)) => Verdict::Pass(*count),
         (2, _) => Verdict::Fail,
         (_, Verdict::Usage(message)) => Verdict::Usage(message.clone()),
         (1, v) => Verdict::Degraded(format!("best orientation is not a verified pass ({v:?})")),
@@ -122,13 +122,12 @@ pub fn axis_arg(axis: Point) -> String {
 
 fn verdict_word(v: &Verdict) -> &'static str {
     match v {
-        Verdict::Passed(_) | Verdict::Done => "PASS",
+        Verdict::Pass(_) | Verdict::Done => "PASS",
         Verdict::Fail => "FAIL",
         Verdict::Degraded(_) => "DEGRADED",
         Verdict::Inconclusive(_) => "INCONCLUSIVE",
         Verdict::NotApplicable(_) => "NOT_APPLICABLE",
         Verdict::Usage(_) => "USAGE",
-        _ => "PASS",
     }
 }
 
@@ -205,15 +204,15 @@ fn rank(
         );
     };
     let overall = match verdict(best) {
-        Verdict::Passed(_) => {
+        Verdict::Pass(_) => {
             let total = scored
                 .iter()
                 .filter_map(|candidate| match &candidate.outcome.verdict {
-                    Verdict::Passed(count) => Some(*count),
+                    Verdict::Pass(count) => Some(*count),
                     _ => None,
                 })
                 .reduce(scad_core::Checked::add);
-            total.map_or(Verdict::Done, Verdict::Passed)
+            total.map_or(Verdict::Done, Verdict::Pass)
         }
         other => other,
     };
@@ -249,7 +248,7 @@ fn rank(
         ));
     }
     match overall {
-        Verdict::Passed(_) => {}
+        Verdict::Pass(_) => {}
         Verdict::Done => lines.push("PASS: no orientation was judged.".into()),
         Verdict::Fail => lines.push(
             "FAIL: every orientation fails or does not fit the bed; the least bad one is first, its reasons below.".into(),

@@ -1239,7 +1239,7 @@ pub(crate) fn run_with_assets(
 }
 
 fn judged_pass(count: usize) -> Verdict {
-    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Pass)
 }
 
 #[cfg(test)]
@@ -2038,7 +2038,7 @@ mod tests {
         let outcome = run(&paths, 0.0, None, false, 0.2, 0.5);
         assert_eq!(
             outcome.verdict,
-            Verdict::Passed(scad_core::Checked::new(3).unwrap())
+            Verdict::Pass(scad_core::Checked::new(3).unwrap())
         );
         let _ = fs::remove_dir_all(dir);
     }

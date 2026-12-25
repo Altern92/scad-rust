@@ -17,7 +17,7 @@ impl From<&Verdict> for VerdictName {
     fn from(verdict: &Verdict) -> Self {
         Self {
             name: Some(match verdict {
-                Verdict::Pass | Verdict::Passed(_) | Verdict::Done => "PASS",
+                Verdict::Pass(_) | Verdict::Done => "PASS",
                 Verdict::Fail => "FAIL",
                 Verdict::Degraded(_) => "DEGRADED",
                 Verdict::Inconclusive(_) => "INCONCLUSIVE",
@@ -26,7 +26,7 @@ impl From<&Verdict> for VerdictName {
             }),
             #[cfg(test)]
             checked: match verdict {
-                Verdict::Passed(checked) => Some(checked.get()),
+                Verdict::Pass(checked) => Some(checked.get()),
                 _ => None,
             },
         }
@@ -235,7 +235,7 @@ mod exit_log_tests {
             usage: 4,
             extra: &[],
         };
-        for verdict in [Verdict::Passed(Checked::new(4).unwrap()), Verdict::Done] {
+        for verdict in [Verdict::Pass(Checked::new(4).unwrap()), Verdict::Done] {
             let output = super::CliOutput::from_outcome(Outcome::new(verdict, Vec::new()), map);
             assert_eq!(output.exit_code, 0);
             assert_eq!(output.verdict.name(), Some("PASS"));
@@ -255,8 +255,7 @@ mod exit_log_tests {
     fn every_verdict_has_its_envelope_name_and_default_is_unset() {
         let checked = Checked::new(1).unwrap();
         let cases = [
-            (Verdict::Pass, Some("PASS")),
-            (Verdict::Passed(checked), Some("PASS")),
+            (Verdict::Pass(checked), Some("PASS")),
             (Verdict::Done, Some("PASS")),
             (Verdict::Fail, Some("FAIL")),
             (Verdict::Degraded(String::new()), Some("DEGRADED")),
@@ -270,8 +269,8 @@ mod exit_log_tests {
         for (verdict, expected) in cases {
             assert_eq!(super::VerdictName::from(&verdict).name(), expected);
         }
-        let one = super::VerdictName::from(&Verdict::Passed(Checked::new(1).unwrap()));
-        let two = super::VerdictName::from(&Verdict::Passed(Checked::new(2).unwrap()));
+        let one = super::VerdictName::from(&Verdict::Pass(Checked::new(1).unwrap()));
+        let two = super::VerdictName::from(&Verdict::Pass(Checked::new(2).unwrap()));
         assert_ne!(one, two);
         assert_eq!(one.checked(), Some(1));
         assert_eq!(two.checked(), Some(2));

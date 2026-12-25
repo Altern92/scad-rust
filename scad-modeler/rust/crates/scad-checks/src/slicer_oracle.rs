@@ -243,7 +243,7 @@ fn run_with_config(
         if missed > 0 {
             Verdict::Fail
         } else {
-            scad_core::Checked::new(stls.len()).map_or(Verdict::Done, Verdict::Passed)
+            scad_core::Checked::new(stls.len()).map_or(Verdict::Done, Verdict::Pass)
         },
         lines,
     )
@@ -325,7 +325,7 @@ mod verdict_count_tests {
         let _ = fs::remove_dir_all(root);
         assert_eq!(
             outcome.verdict,
-            scad_core::Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
+            scad_core::Checked::new(2).map_or(Verdict::Done, Verdict::Pass)
         );
     }
 }

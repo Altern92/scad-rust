@@ -586,10 +586,10 @@ fn run_rules(
         Verdict::Fail
     } else if !never.is_empty() {
         lines.push(format!("OK: every applicable automated rule passed -- but only {} of {} automated rules had their antecedent fire (COVER above). Cite this FULL output (not a paraphrase) in the §8 report, including the manual-rule self-assessment, so the reader sees how much of the rule surface was actually exercised.",exercised.len(),exercised.len()+never.len()));
-        Checked::new(exercised.len()).map_or(Verdict::Done, Verdict::Passed)
+        Checked::new(exercised.len()).map_or(Verdict::Done, Verdict::Pass)
     } else {
         lines.push("OK: every applicable automated rule passed. Cite this FULL output (not a paraphrase) in the §8 report, including the manual-rule self-assessment above.".into());
-        Checked::new(exercised.len()).map_or(Verdict::Done, Verdict::Passed)
+        Checked::new(exercised.len()).map_or(Verdict::Done, Verdict::Pass)
     };
     Outcome::new(verdict, lines)
 }
@@ -644,7 +644,7 @@ mod tests {
             })
             .collect();
         let out = run_rules(rules, p.path(), Path::new("manifest"), p.path(), true);
-        assert_eq!(out.verdict, Verdict::Passed(Checked::new(2).unwrap()));
+        assert_eq!(out.verdict, Verdict::Pass(Checked::new(2).unwrap()));
     }
 
     #[test]

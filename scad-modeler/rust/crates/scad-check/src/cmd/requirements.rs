@@ -83,7 +83,7 @@ impl Approval {
                 Ok(checked) => CliOutput {
                     stdout: "APPROVED_VARIANT: VERIFIED\n".into(),
                     exit_code: 0,
-                    verdict: (&scad_core::Verdict::Passed(checked)).into(),
+                    verdict: (&scad_core::Verdict::Pass(checked)).into(),
                     data: Some(
                         serde_json::json!({"variant_approval":{"status":"VERIFIED","file":approved.display().to_string()}}),
                     ),

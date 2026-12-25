@@ -249,7 +249,7 @@ fn finish(mut lines: Vec<String>, records: &[Record], failures: usize, warnings:
     } else if judged_count == 0 {
         Verdict::NotApplicable(NO_CASES.into())
     } else {
-        Checked::new(judged_count).map_or(Verdict::Done, Verdict::Passed)
+        Checked::new(judged_count).map_or(Verdict::Done, Verdict::Pass)
     };
     Outcome {
         json: Some(serde_json::json!({ "records": values })),
@@ -1758,7 +1758,7 @@ mod tests {
         let mut informational = rec.clone();
         informational.verdict = Judged::NotApplicable;
         let outcome = finish(vec![], &[rec.clone(), rec, informational], 0, 0);
-        assert_eq!(outcome.verdict, Verdict::Passed(Checked::new(2).unwrap()));
+        assert_eq!(outcome.verdict, Verdict::Pass(Checked::new(2).unwrap()));
     }
 
     #[test]

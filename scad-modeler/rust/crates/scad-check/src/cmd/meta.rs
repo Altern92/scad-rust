@@ -224,7 +224,7 @@ fn doctor(json: bool) -> CliOutput {
         } else {
             let count = usize::from(openscad_found) + 1;
             (&scad_core::Checked::new(count)
-                .map_or(scad_core::Verdict::Done, scad_core::Verdict::Passed))
+                .map_or(scad_core::Verdict::Done, scad_core::Verdict::Pass))
                 .into()
         },
         ..Default::default()
@@ -389,7 +389,7 @@ difference() {
                     (&scad_core::Checked::new(
                         usize::from(dimensions) + usize::from(positive) + usize::from(negative),
                     )
-                    .map_or(scad_core::Verdict::Done, scad_core::Verdict::Passed))
+                    .map_or(scad_core::Verdict::Done, scad_core::Verdict::Pass))
                         .into()
                 } else {
                     (&scad_core::Verdict::Fail).into()
