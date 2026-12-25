@@ -110,7 +110,12 @@ impl Compare {
             Ok(CliOutput {
                 stdout: text,
                 exit_code: out.exit_code,
-                verdict: Some(out.verdict),
+                verdict: Some(match &out.verdict {
+                    scad_core::Verdict::Passed(_) | scad_core::Verdict::Done => "PASS",
+                    scad_core::Verdict::Fail => "FAIL",
+                    _ if out.exit_code == 2 => "INCONCLUSIVE",
+                    _ => "INCONCLUSIVE",
+                }),
                 records: out.records,
                 ..Default::default()
             })

@@ -1538,7 +1538,10 @@ mod tests {
         let (complete_gate, complete_rows) =
             requirements::variant_gate(&spec, &complete, &[], TODAY);
         let (missing_gate, missing_rows) = requirements::variant_gate(&spec, &missing, &[], TODAY);
-        assert_eq!(complete_gate, scad_core::Verdict::Pass);
+        assert_eq!(
+            complete_gate,
+            scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
         assert!(
             complete_rows
                 .iter()

@@ -1,6 +1,6 @@
 //! Independent comparisons of measured validation records with solver or physical references.
 use scad_core::{
-    ExitMap,
+    Checked, ExitMap, Verdict,
     record::{
         self, Bound, DerivedFrom, EvidenceClass, Geometry, Interval, Judged, Measured, Record,
         Sense, Source,
@@ -45,7 +45,7 @@ pub struct Reference {
 #[derive(Clone, Debug)]
 pub struct ResultSet {
     pub records: Vec<Value>,
-    pub verdict: &'static str,
+    pub verdict: Verdict,
     pub exit_code: i32,
 }
 
@@ -782,10 +782,10 @@ pub fn compare(
         0
     };
     let verdict = match exit_code {
-        0 => "PASS",
-        2 => "INCONCLUSIVE",
-        3 => "FAIL",
-        _ => "INCONCLUSIVE",
+        0 => Checked::new(entries.len()).map_or(Verdict::Done, Verdict::Passed),
+        2 => Verdict::Inconclusive("missing-comparison-data".into()),
+        3 => Verdict::Fail,
+        _ => Verdict::Inconclusive("inconclusive".into()),
     };
     Ok(ResultSet {
         records: generated,
@@ -932,8 +932,31 @@ mod tests {
         e.tol_abs = 0.1;
         let outside = compare(&source(), &[e], &refs(0.), "ref", Some("f".repeat(64))).unwrap();
         assert_eq!(outside.records[0]["verdict"], "FAIL");
-        assert_eq!(outside.verdict, "FAIL");
+        assert_eq!(outside.verdict, Verdict::Fail);
         assert_eq!(outside.exit_code, 3);
+    }
+
+    #[test]
+    fn compare_reports_the_number_of_judged_entries() {
+        let mut second_entry = entry();
+        second_entry.record_id = "r2".into();
+        second_entry.reference_key = "d2".into();
+        let mut second_record = source()["records"][0].clone();
+        second_record["id"] = json!("r2");
+        let source = json!({"records":[source()["records"][0].clone(), second_record]});
+        let mut references = refs(10.);
+        references.insert("d2".into(), refs(10.)["d"].clone());
+
+        let result = compare(
+            &source,
+            &[entry(), second_entry],
+            &references,
+            "ref",
+            Some("f".repeat(64)),
+        )
+        .unwrap();
+
+        assert_eq!(result.verdict, Verdict::Passed(Checked::new(2).unwrap()));
     }
     #[test]
     fn csv_and_calculix_reject_duplicate_missing_and_overflow() {

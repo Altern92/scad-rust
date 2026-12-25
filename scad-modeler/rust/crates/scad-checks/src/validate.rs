@@ -8,7 +8,7 @@ use crate::{
     scad_lint, scad_render::Scratch, strength, subfeature_overlap, validation_log,
 };
 use regex::Regex;
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{Checked, ExitMap, Outcome, Verdict};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -135,7 +135,7 @@ impl Status {
 
 fn status_for_outcome(verdict: &Verdict, degraded: Status) -> Status {
     match verdict {
-        Verdict::Pass | Verdict::Passed(_) => Status::Pass,
+        verdict if verdict.is_pass() => Status::Pass,
         Verdict::Done => Status::Skip,
         Verdict::NotApplicable(_) => Status::Skip,
         Verdict::Inconclusive(reason)
@@ -145,6 +145,13 @@ fn status_for_outcome(verdict: &Verdict, degraded: Status) -> Status {
         }
         Verdict::Degraded(_) | Verdict::Inconclusive(_) => degraded,
         Verdict::Fail | Verdict::Usage(_) => Status::Fail,
+        verdict => {
+            if verdict.is_pass() {
+                Status::Pass
+            } else {
+                Status::Fail
+            }
+        }
     }
 }
 
@@ -163,7 +170,7 @@ fn merge_coaxial_verdict(relations: &mut Outcome, coaxial: &Outcome) {
 #[cfg(test)]
 mod verdict_readback_tests {
     use super::{Status, merge_coaxial_verdict, status_for_outcome};
-    use scad_core::{Outcome, Verdict};
+    use scad_core::{Checked, Outcome, Verdict};
 
     #[test]
     fn coaxial_inconclusive_reaches_validate_and_existing_fail_wins() {
@@ -171,7 +178,7 @@ mod verdict_readback_tests {
             Verdict::Inconclusive("coaxial-data-missing".into()),
             Vec::new(),
         );
-        let mut relations = Outcome::new(Verdict::Pass, Vec::new());
+        let mut relations = Outcome::new(Verdict::Passed(Checked::new(1).unwrap()), Vec::new());
         merge_coaxial_verdict(&mut relations, &coaxial);
         assert_eq!(relations.verdict, coaxial.verdict);
         assert_eq!(
@@ -1569,15 +1576,20 @@ impl Validation<'_> {
         } else {
             ", single-part mode"
         };
+        let judged_passes = self
+            .announced
+            .iter()
+            .filter(|(check, status, _)| *status == Status::Pass && check != "receipt")
+            .count();
         self.output.verdict = if fail > 0 || other_failure {
             Verdict::Fail
         } else if inconclusive > 0 {
             Verdict::Degraded("inconclusive".into())
         } else {
-            Verdict::Pass
+            Checked::new(judged_passes).map_or(Verdict::Done, Verdict::Passed)
         };
         let verdict = match self.output.verdict {
-            Verdict::Pass | Verdict::Passed(_) | Verdict::Done => "PASS",
+            Verdict::Passed(_) | Verdict::Done => "PASS",
             Verdict::Fail => "FAIL",
             _ => "INCONCLUSIVE",
         };
@@ -1779,7 +1791,7 @@ impl Validation<'_> {
             .lines
             .push("NEXT: scad-check check-rules --project-dir .".into());
         let (verdict, summary) = match self.output.verdict {
-            Verdict::Pass | Verdict::Passed(_) => (
+            Verdict::Passed(_) => (
                 "PASS",
                 format!(
                     "All executed checks passed ({pass} passed, {skip} not-applicable, {advisory} advisory)."
@@ -2564,11 +2576,7 @@ fn assembly_verdict_cache_key(
 fn cacheable_outcome(outcome: &Outcome) -> bool {
     matches!(
         outcome.verdict,
-        Verdict::Pass
-            | Verdict::Passed(_)
-            | Verdict::Done
-            | Verdict::Fail
-            | Verdict::NotApplicable(_)
+        Verdict::Passed(_) | Verdict::Done | Verdict::Fail | Verdict::NotApplicable(_)
     ) && !outcome
         .lines
         .iter()
@@ -2637,7 +2645,6 @@ fn assembly_verdict_cache_key_for_version(
 
 fn outcome_to_json(outcome: &Outcome) -> Value {
     let verdict = match &outcome.verdict {
-        Verdict::Pass => json!(["pass", ""]),
         Verdict::Passed(count) => json!(["passed", count.get().to_string()]),
         Verdict::Done => json!(["done", ""]),
         Verdict::Fail => json!(["fail", ""]),
@@ -2645,6 +2652,8 @@ fn outcome_to_json(outcome: &Outcome) -> Value {
         Verdict::Inconclusive(v) => json!(["inconclusive", v]),
         Verdict::NotApplicable(v) => json!(["not_applicable", v]),
         Verdict::Usage(v) => json!(["usage", v]),
+        verdict if verdict.is_pass() => json!(["pass", ""]),
+        _ => json!(["pass", ""]),
     };
     json!({"verdict": verdict, "lines": outcome.lines, "stderr": outcome.stderr_lines, "json": outcome.json})
 }
@@ -2655,7 +2664,6 @@ fn outcome_from_json(value: Option<&Value>) -> Option<Outcome> {
     let kind = parts.first()?.as_str()?;
     let detail = parts.get(1)?.as_str()?.to_owned();
     let verdict = match kind {
-        "pass" => Verdict::Pass,
         "passed" => Verdict::Passed(scad_core::Checked::new(detail.parse().ok()?)?),
         "done" if detail.is_empty() => Verdict::Done,
         "fail" => Verdict::Fail,
@@ -3553,7 +3561,7 @@ mod render_cache_tests {
         has_dynamic_render_input, outcome_from_json, outcome_to_json, positioned_part_sources,
         render, render_cache_key_for_version, verdict_cache_key,
     };
-    use scad_core::{Outcome, Verdict};
+    use scad_core::{Checked, Outcome, Verdict};
     use serde_json::{Value, json};
     use std::fs;
     use std::path::PathBuf;
@@ -4039,13 +4047,11 @@ mod render_cache_tests {
                 json!({"verdict": ["passed", count], "lines": [], "stderr": [], "json": null});
             assert!(outcome_from_json(Some(&broken)).is_none(), "{broken}");
         }
-        assert_eq!(
+        assert!(
             outcome_from_json(Some(
                 &json!({"verdict": ["pass", ""], "lines": [], "stderr": [], "json": null})
             ))
-            .unwrap()
-            .verdict,
-            Verdict::Pass
+            .is_none()
         );
     }
 
@@ -4134,13 +4140,13 @@ mod render_cache_tests {
 
     #[test]
     fn assembly_cache_never_persists_inconclusive_outcomes() {
-        use scad_core::{Outcome, Verdict};
+        use scad_core::{Checked, Outcome, Verdict};
         assert!(!cacheable_outcome(&Outcome::new(
             Verdict::Inconclusive("timeout".into()),
             vec!["timed out".into()]
         )));
         assert!(cacheable_outcome(&Outcome::new(
-            Verdict::Pass,
+            Verdict::Passed(Checked::new(1).unwrap()),
             vec!["PASS".into()]
         )));
         assert!(cacheable_outcome(&Outcome::new(
@@ -4784,7 +4790,7 @@ mod render_cache_tests {
             openscad: "openscad".into(),
             backend: "Manifold".into(),
             mode: "--all".into(),
-            output: Outcome::new(Verdict::Pass, Vec::new()),
+            output: Outcome::new(Verdict::Passed(Checked::new(1).unwrap()), Vec::new()),
             coverage: [0; 6],
             cascade: false,
             rejected_by: None,
@@ -4810,6 +4816,38 @@ mod render_cache_tests {
             gate_timings: std::collections::BTreeMap::new(),
             reused_at_gate_start: 0,
         }
+    }
+
+    #[test]
+    fn validation_finish_reports_two_judged_passes_and_preserves_fail_precedence() {
+        let root = scratch("validation-checked-count");
+        let mut run = validation(&root);
+        run.mode = "single-part mode".into();
+        run.announce("first", super::Status::Pass, "");
+        run.announce("second", super::Status::Pass, "");
+        let result = run.finish(
+            Value::Null,
+            serde_json::Map::new(),
+            serde_json::Map::new(),
+            false,
+            None,
+        );
+        assert_eq!(result.verdict, Verdict::Passed(Checked::new(2).unwrap()));
+
+        let mut failed_run = validation(&root);
+        failed_run.mode = "single-part mode".into();
+        failed_run.announce("first", super::Status::Pass, "");
+        failed_run.announce("second", super::Status::Pass, "");
+        failed_run.announce("failure", super::Status::Fail, "");
+        let failed = failed_run.finish(
+            Value::Null,
+            serde_json::Map::new(),
+            serde_json::Map::new(),
+            false,
+            None,
+        );
+        assert_eq!(failed.verdict, Verdict::Fail);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -5251,7 +5289,7 @@ mod render_cache_tests {
             });
             run.cached_checker(name, &stl, &source, || {
                 calls += 1;
-                Outcome::new(Verdict::Pass, Vec::new())
+                Outcome::new(Verdict::Passed(Checked::new(1).unwrap()), Vec::new())
             });
             assert_eq!(calls, 2, "{name}: {verdict:?} was reused");
         }
@@ -5272,14 +5310,14 @@ mod render_cache_tests {
         let mut ran = false;
         run.cached_checker("check_d", &stl, &source, || {
             ran = true;
-            Outcome::new(Verdict::Pass, Vec::new())
+            Outcome::new(Verdict::Passed(Checked::new(1).unwrap()), Vec::new())
         });
         assert!(ran, "a stored Usage outcome was reused");
         // Positive control: the PASS just stored is reused.
         let mut ran = false;
         run.cached_checker("check_d", &stl, &source, || {
             ran = true;
-            Outcome::new(Verdict::Pass, Vec::new())
+            Outcome::new(Verdict::Passed(Checked::new(1).unwrap()), Vec::new())
         });
         assert!(!ran, "PASS was not reused");
         let _ = fs::remove_dir_all(root);
@@ -5303,7 +5341,7 @@ mod render_cache_tests {
         let mut ran = false;
         run.cached_checker("check_dimensions", &stl, &source, || {
             ran = true;
-            Outcome::new(Verdict::Pass, Vec::new())
+            Outcome::new(Verdict::Passed(Checked::new(1).unwrap()), Vec::new())
         });
         assert!(
             ran,
