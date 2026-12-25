@@ -18,6 +18,33 @@ pub const MIN_QUOTE: usize = 8;
 mod component_registry;
 
 /// Semantic result of a checker, independent of its process exit convention.
+/// A non-zero number of items that were actually judged.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Checked(std::num::NonZeroUsize);
+
+impl Checked {
+    #[must_use]
+    pub const fn new(count: usize) -> Option<Self> {
+        match std::num::NonZeroUsize::new(count) {
+            Some(count) => Some(Self(count)),
+            None => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0.get()
+    }
+
+    #[must_use]
+    pub const fn add(self, other: Self) -> Self {
+        match Self::new(self.get() + other.get()) {
+            Some(count) => count,
+            None => unreachable!(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Verdict {
     Pass,
@@ -104,6 +131,17 @@ pub fn unique_suffix() -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::Checked;
+
+    #[test]
+    fn checked_rejects_zero_and_preserves_positive_counts() {
+        assert_eq!(Checked::new(0), None);
+        assert_eq!(Checked::new(3).unwrap().get(), 3);
+        assert_eq!(
+            Checked::new(2).unwrap().add(Checked::new(4).unwrap()).get(),
+            6
+        );
+    }
 
     #[test]
     fn unique_suffix_names_the_process_so_parallel_test_processes_never_share_a_dir() {
