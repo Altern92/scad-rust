@@ -792,12 +792,13 @@ fn evaluate_pairs(
     min_clearance: f64,
     touch_tolerance: f64,
     near_miss_tolerance: f64,
-) -> (Vec<String>, Vec<String>, bool) {
+) -> (Vec<String>, Vec<String>, bool, usize) {
     let mut failures = Vec::new();
     let mut notes = Vec::new();
     let mut degraded = false;
     let mut exact_pairs = 0;
     let mut far_pairs = 0;
+    let mut judged_pairs = 0usize;
     let reach = min_clearance.max(touch_tolerance).max(near_miss_tolerance) + 1e-6;
     for left in 0..parts.len() {
         for right in (left + 1)..parts.len() {
@@ -809,6 +810,7 @@ fn evaluate_pairs(
                 far_pairs += 1;
                 continue;
             }
+            judged_pairs = judged_pairs.saturating_add(1);
             let label = make_label(&a.path, &b.path);
             let identity = QueryPose::IDENTITY;
             let hit = contact(&a.query, &identity, &b.query, &identity, 0.0);
@@ -1060,7 +1062,7 @@ fn evaluate_pairs(
         "pairs: {exact_pairs} of {} clear pairs distance-tested exactly (the rest have bounding boxes more than {reach:.3} mm apart)",
         exact_pairs + far_pairs
     ));
-    (failures, notes, degraded)
+    (failures, notes, degraded, judged_pairs)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1173,7 +1175,7 @@ pub(crate) fn run_with_assets(
             bounds,
         });
     }
-    let (failures, notes, pair_degraded) = evaluate_pairs(
+    let (failures, notes, pair_degraded, judged_pairs) = evaluate_pairs(
         &parts,
         &contacts,
         min_clearance,
@@ -1224,12 +1226,11 @@ pub(crate) fn run_with_assets(
         "OK: no unintended interference and no clearance violations ({scope})."
     ));
     lines.push("Note: this is one static configuration only -- it says nothing about interference through motion or assembly feasibility.".to_owned());
-    let pairs = paths.len() * (paths.len() - 1) / 2;
     with_records(Outcome::new(
-        if pairs == 0 {
+        if judged_pairs == 0 {
             Verdict::Done
         } else {
-            judged_pass(pairs)
+            judged_pass(judged_pairs)
         },
         lines,
     ))
@@ -1590,7 +1591,7 @@ mod containment_tests {
                 mesh: std::rc::Rc::new(housing),
             },
         ];
-        let (failures, _, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.0);
+        let (failures, _, _, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.0);
         assert!(
             failures
                 .iter()
@@ -1635,7 +1636,7 @@ mod containment_tests {
             make_part("cube.stl", inner),
             make_part("hollow.stl", hollow),
         ];
-        let (failures, _, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.0);
+        let (failures, _, _, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.0);
         assert!(failures.is_empty(), "{failures:?}");
     }
 
@@ -1673,11 +1674,11 @@ mod containment_tests {
                 m
             }),
         ];
-        let (failures, notes, degraded) = evaluate_pairs(&parts, &[], 0.25, 0.05, 0.2);
+        let (failures, notes, degraded, _) = evaluate_pairs(&parts, &[], 0.25, 0.05, 0.2);
         assert!(failures.iter().any(|line| line == "INSUFFICIENT CLEARANCE: a.stl <-> b.stl gap 0.200 mm < required 0.250 mm -- Hint: open the gap at the source (move or resize one part), do not lower --min-clearance"), "{failures:?}");
         assert!(notes.iter().any(|line| line == "pairs: 1 of 1 clear pairs distance-tested exactly (the rest have bounding boxes more than 0.250 mm apart)"), "{notes:?}");
         assert!(!degraded);
-        let (failures, notes, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.25);
+        let (failures, notes, _, _) = evaluate_pairs(&parts, &[], 0.0, 0.05, 0.25);
         assert!(failures.is_empty(), "{failures:?}");
         assert!(
             notes

@@ -126,6 +126,7 @@ pub fn run(paths: &[PathBuf], max_overlap: f64, exempt: Option<&Path>) -> Outcom
     let mut lines = Vec::new();
     let mut failures = Vec::new();
     let mut degraded = false;
+    let mut judged_pairs = 0usize;
     for (index, (a, left)) in meshes.iter().enumerate() {
         for (b, right) in &meshes[index + 1..] {
             let pair = format!("{a} <-> {b}");
@@ -134,6 +135,7 @@ pub fn run(paths: &[PathBuf], max_overlap: f64, exempt: Option<&Path>) -> Outcom
                 degraded = true;
                 continue;
             };
+            judged_pairs = judged_pairs.saturating_add(1);
             if volume <= max_overlap {
                 continue;
             }
@@ -162,8 +164,7 @@ pub fn run(paths: &[PathBuf], max_overlap: f64, exempt: Option<&Path>) -> Outcom
         "OK: no unintended overlap among {} sub-features (threshold {max_overlap:.2} mm^3).",
         paths.len()
     ));
-    let pairs = paths.len() * (paths.len() - 1) / 2;
-    Outcome::new(judged_pass(pairs), lines)
+    Outcome::new(judged_pass(judged_pairs), lines)
 }
 
 #[cfg(test)]

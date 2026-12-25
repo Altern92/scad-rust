@@ -1259,6 +1259,7 @@ fn run_stls_with_model(
     let mut warns = Vec::new();
     let mut oks = Vec::new();
     let mut inconclusive = Vec::new();
+    let mut judged_fits = 0usize;
     let mut records = Vec::new();
     let mut ctx = RecordContext {
         requirement,
@@ -1267,6 +1268,7 @@ fn run_stls_with_model(
         model,
     };
     for (pn, hn, f) in &fits {
+        judged_fits = judged_fits.saturating_add(1);
         let result = measure_fit(
             f, &parts[pn], &parts[hn], pn, hn, &options, &joints, &mut ctx,
         );
@@ -1357,14 +1359,14 @@ fn run_stls_with_model(
     }
     lines.push(format!(
         "PASS: fits, {} fit(s) checked, {} warning(s)",
-        fits.len(),
+        judged_fits,
         warns.len()
     ));
     with_records(Outcome::new(
-        if fits.is_empty() {
+        if judged_fits == 0 {
             Verdict::Done
         } else {
-            judged_pass(fits.len())
+            judged_pass(judged_fits)
         },
         lines,
     ))

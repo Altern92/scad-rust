@@ -754,7 +754,9 @@ pub(crate) fn run_positioned_with_model(
     let mut cache = HashMap::new();
     let mut lines = Vec::new();
     let mut failures = 0;
+    let mut judged_relations = 0usize;
     for rel in rels {
+        judged_relations = judged_relations.saturating_add(1);
         match check(rel, &mut cache, model, pos) {
             Ok((tag, head, out)) => {
                 lines.push(format!(
@@ -781,7 +783,7 @@ pub(crate) fn run_positioned_with_model(
             if rels.is_empty() {
                 Verdict::Done
             } else {
-                judged_pass(rels.len())
+                judged_pass(judged_relations)
             }
         } else {
             Verdict::Fail

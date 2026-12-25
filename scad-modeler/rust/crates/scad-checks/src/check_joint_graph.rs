@@ -810,17 +810,29 @@ pub(crate) fn run_with_assets(
             joined.insert(p);
         }
     }
-    let missing: Vec<_> = parts
-        .iter()
-        .filter(|p| !joined.contains(*p) && !excused.contains(*p))
-        .cloned()
-        .collect();
+    let mut joint_judged = 0usize;
+    let mut missing = Vec::new();
+    for part in &parts {
+        if excused.contains(part) {
+            continue;
+        }
+        joint_judged = joint_judged.saturating_add(1);
+        if !joined.contains(part) {
+            missing.push(part.clone());
+        }
+    }
     let retained: BTreeSet<_> = holders.iter().flat_map(hits).collect();
-    let unretained: Vec<_> = parts
-        .iter()
-        .filter(|p| !retained.contains(*p) && !ret_excused.contains(*p))
-        .cloned()
-        .collect();
+    let mut retention_judged = 0usize;
+    let mut unretained = Vec::new();
+    for part in &parts {
+        if ret_excused.contains(part) {
+            continue;
+        }
+        retention_judged = retention_judged.saturating_add(1);
+        if !retained.contains(part) {
+            unretained.push(part.clone());
+        }
+    }
     let mut seen = BTreeSet::new();
     let mut comps = Vec::<Vec<String>>::new();
     for p in &parts {
@@ -868,11 +880,12 @@ pub(crate) fn run_with_assets(
     lines.extend(findings);
     // The joints verdict stays the declaration-graph verdict; the Grübler estimate is advisory and its own record is
     // INCONCLUSIVE on any mismatch or unknown type (never PASS), so it cannot turn existing projects into exit 2.
+    let judged_parts = joint_judged.saturating_add(retention_judged);
     let mut outcome = Outcome::new(
         if parts.is_empty() {
             Verdict::Done
         } else {
-            judged_pass(parts.len())
+            judged_pass(judged_parts)
         },
         lines,
     );

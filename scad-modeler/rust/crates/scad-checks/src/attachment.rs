@@ -374,7 +374,9 @@ pub(crate) fn run_with_assets(
 
     let mut lines = Vec::new();
     let mut failures = Vec::new();
+    let mut judged_attachments = 0usize;
     for entry in &entries {
+        judged_attachments = judged_attachments.saturating_add(1);
         // Exact stem wins, else one case-insensitive match; several stay "multiple STLs".
         let stem = |name: &String| {
             Path::new(name)
@@ -486,7 +488,7 @@ pub(crate) fn run_with_assets(
             if entries.is_empty() {
                 Verdict::Done
             } else {
-                judged_pass(entries.len())
+                judged_pass(judged_attachments)
             },
             lines,
         )

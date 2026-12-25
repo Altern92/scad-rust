@@ -1669,7 +1669,12 @@ pub(crate) fn run_with_assets(
     let mut ntool_unknown = 0;
     let mut ntool_missing = 0;
     let mut ntool_blocked = 0;
+    let mut fastener_judged = 0usize;
+    let mut crossing_judged = 0usize;
+    let mut mount_judged = 0usize;
+    let mut ntool_judged = 0usize;
     for f in &fs {
+        fastener_judged = fastener_judged.saturating_add(1);
         let (errs, warns) = check_one(f, &meshes, &inserts);
         record(
             format!("fasteners {}", text(f, "name").unwrap_or("?")),
@@ -1686,6 +1691,7 @@ pub(crate) fn run_with_assets(
         let name = text(f, "name").unwrap_or("?");
         match tool_access(f, &meshes) {
             Ok(access) => {
+                ntool_judged = ntool_judged.saturating_add(1);
                 let blocked = !access.blocked.is_empty();
                 if blocked {
                     ntool_blocked += 1;
@@ -1725,6 +1731,7 @@ pub(crate) fn run_with_assets(
                 lines.push("       Hint: set drive_type to hex_key, screwdriver, or wrench".into());
             }
             Err(message) => {
+                ntool_judged = ntool_judged.saturating_add(1);
                 ntool_unknown += 1;
                 lines.push(format!("INCONCLUSIVE tool access {name}: {message}"));
                 pending_tool_records.push(inconclusive_tool_record(
@@ -1737,11 +1744,13 @@ pub(crate) fn run_with_assets(
     }
     let cross = crossings(&fs);
     for i in 0..cross.len() {
+        crossing_judged = crossing_judged.saturating_add(1);
         record(format!("fasteners crossing {}", i + 1), false);
     }
     lines.extend(cross.iter().map(|e| format!("FAIL {e}")));
     let mut mount_failures = Vec::new();
     for m in &mounts {
+        mount_judged = mount_judged.saturating_add(1);
         let part = text(m, "part").unwrap_or("?");
         let on = text(m, "on").unwrap_or("?");
         let k = mount_count(m, &fs, &meshes);
@@ -1797,12 +1806,7 @@ pub(crate) fn run_with_assets(
         ntool_missing > 0,
         &mut untraceable,
         &mut lines,
-        fs.len()
-            + cross.len()
-            + mounts.len()
-            + fs.iter()
-                .filter(|fastener| text(fastener, "drive_type").is_some())
-                .count(),
+        fastener_judged + crossing_judged + mount_judged + ntool_judged,
     );
     Outcome {
         json: Some(serde_json::json!({ "records": records })),

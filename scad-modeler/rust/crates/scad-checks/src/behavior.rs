@@ -2488,6 +2488,7 @@ fn run_inner(
         }
     }
     let mut total = 0;
+    let mut judged_item_count = 0usize;
     let mut judged_gates = Vec::new();
     for gate in ["holds", "moves", "stands", "kinematics"] {
         let list = fails.entry(gate).or_default();
@@ -2518,11 +2519,17 @@ fn run_inner(
         };
         if !state.starts_with("SKIP") {
             judged_gates.push((gate, list.is_empty(), seen.len()));
+            judged_item_count = per_pose
+                .iter()
+                .filter(|((candidate, _), _)| candidate == gate)
+                .fold(judged_item_count, |count, (_, (_, _, items))| {
+                    count.saturating_add(*items)
+                });
         }
         lines.push(format!("{}: {state}", gate.to_uppercase()));
     }
     lines.push(format!("BEHAVIOR: {pose_count} pose(s), {} bodies, {} joints, {} declared clearance pair(s), {total} failure(s)",names.len(),joints.len(),pair_clear.len()));
-    let judged_gate_count = judged_gates.len();
+    let judged_gate_count = judged_item_count;
     let mut records = Vec::new();
     let mut untraceable = Vec::new();
     for (gate, passed, failures) in judged_gates {

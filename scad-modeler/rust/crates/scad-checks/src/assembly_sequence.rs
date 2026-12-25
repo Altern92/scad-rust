@@ -738,6 +738,7 @@ impl Search<'_> {
                 lines,
             );
         };
+        let removal_count = order.len();
         let (insertion_verdict, insertion) = self.check_insertion(&insertion_order, &mut lines);
         lines.push(format!(
             "PASS: assembly_sequence, {} part(s) can be removed one by one{excluded}",
@@ -753,7 +754,16 @@ impl Search<'_> {
             "Assembly order = reverse of the above. Straight translations only; one static check."
                 .into(),
         );
-        let verdict = insertion_verdict;
+        let verdict = match insertion_verdict {
+            Verdict::Passed(count) => scad_core::Checked::new(removal_count)
+                .map_or(Verdict::Passed(count), |removals| {
+                    Verdict::Passed(count.add(removals))
+                }),
+            Verdict::Done => {
+                scad_core::Checked::new(removal_count).map_or(Verdict::Done, Verdict::Passed)
+            }
+            other => other,
+        };
         let mut outcome = Outcome::new(verdict, lines);
         outcome.json = Some(serde_json::json!({"data":{"insertion":insertion}}));
         outcome
