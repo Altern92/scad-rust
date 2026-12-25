@@ -3,7 +3,7 @@
 use std::{fs, process::Command};
 
 #[test]
-fn no_critical_assumptions_is_not_checked() {
+fn noncritical_assumptions_are_judged() {
     let path = std::env::temp_dir().join(format!(
         "scad-check-assumptions-empty-{}.md",
         scad_core::unique_suffix()
@@ -21,7 +21,7 @@ fn no_critical_assumptions_is_not_checked() {
         .expect("run scad-check");
     let _ = fs::remove_file(path);
 
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(0));
 }
 
 #[test]

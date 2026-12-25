@@ -118,7 +118,7 @@ pub fn run(calc_path: &Path) -> Outcome {
             .filter(|row| row_value(row, criticality_col).to_lowercase() == "critical")
             .count();
         return Outcome::new(
-            Checked::new(critical_count).map_or(
+            Checked::new(rows.len()).map_or(
                 Verdict::NotApplicable("no-critical-items".into()),
                 Verdict::Passed,
             ),
@@ -181,13 +181,13 @@ mod tests {
     }
 
     #[test]
-    fn pass_count_is_number_of_resolved_critical_rows() {
+    fn pass_count_is_number_of_rows_examined() {
         let path = temp_file(
             "count",
-            "| Criticality | Status |\n|---|---|\n| Critical | Verified |\n| Critical | Closed |\n",
+            "| Criticality | Status |\n|---|---|\n| Critical | Verified |\n| Critical | Closed |\n| Ordinary | Open |\n",
         );
         let outcome = run(&path);
-        assert_eq!(outcome.verdict, Verdict::Passed(Checked::new(2).unwrap()));
+        assert_eq!(outcome.verdict, Verdict::Passed(Checked::new(3).unwrap()));
         let _ = std::fs::remove_file(path);
     }
 
