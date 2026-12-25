@@ -642,6 +642,7 @@ fn judge_verdict(
             location(fin.stress_at)
         ));
     }
+    let mut judged_count = 1 + usize::from(case.max_disp.is_some());
     if let Some(limit) = case.max_disp
         && fin.displacement > limit
     {
@@ -716,6 +717,7 @@ fn judge_verdict(
             ),
         ] {
             let Some(target) = target else { continue };
+            judged_count += 1;
             let label = if label == "stress" {
                 let component = match targets.stress_component {
                     element::StressComponent::VonMises => None,
@@ -847,11 +849,7 @@ fn judge_verdict(
         // A benchmark validates its named response quantities. Peak stress can
         // remain mesh-sensitive at the clamped edge even when a nonsingular
         // midspan stress probe and tip deflection both converge.
-        return Checked::new(
-            1 + usize::from(targets.displacement_mm.is_some())
-                + usize::from(targets.stress_mpa.is_some()),
-        )
-        .map_or(Verdict::Done, Verdict::Passed);
+        return Checked::new(judged_count).map_or(Verdict::Done, Verdict::Passed);
     }
     let divergent = match convergence_result {
         Ok(result) => {
@@ -1096,8 +1094,19 @@ fn evaluate(case: &Case<'_>, lines: &mut Vec<String>) -> Judgement {
             case.name,
             lines,
         );
+        judgement.verdict = add_thermal_gap_checks(judgement.verdict, gap);
     }
     judgement
+}
+
+fn add_thermal_gap_checks(verdict: Verdict, gap: &ThermalGap) -> Verdict {
+    let Verdict::Passed(count) = verdict else {
+        return verdict;
+    };
+    let gap_checks = usize::from(gap.min_mm.is_some()) + usize::from(gap.max_mm.is_some());
+    Checked::new(gap_checks).map_or(Verdict::Passed(count), |extra| {
+        Verdict::Passed(count.add(extra))
+    })
 }
 
 pub(super) fn thermal_gap(
@@ -2441,15 +2450,64 @@ mod verdict_tests {
     #[test]
     fn judge_returns_finest_level_safety_factor_and_gci_when_available() {
         let c = case("judgement-metrics", 920.0, None);
-        let measurements = levels([100.0, 96.0, 92.0], [1.0, 0.96, 0.92], [100, 800, 6400]);
+        let measurements = levels([100.0, 95.0, 92.0], [1.0, 0.95, 0.92], [100, 800, 6400]);
         let mut lines = Vec::new();
         let result = judge(&c, &measurements, &mut lines);
-        assert_eq!(result.verdict, Verdict::Passed(Checked::new(3).unwrap()));
+        assert_eq!(result.verdict, Verdict::Degraded("not converged".into()));
         assert_eq!(result.safety_factor, Some(10.0));
         assert!(
             result
                 .gci_fine
                 .is_some_and(|gci| gci.is_finite() && gci >= 0.0)
+        );
+    }
+
+    #[test]
+    fn benchmark_count_includes_max_displacement_comparison() {
+        let mut c = case("benchmark-count", 920.0, None);
+        c.max_disp = Some(2.0);
+        c.benchmark = Some(BenchmarkTargets {
+            displacement_mm: Some(1.0145),
+            stress_mpa: None,
+            stress_at_mm: None,
+            stress_at_point_mm: None,
+            stress_component: element::StressComponent::VonMises,
+            tolerance_rel: 0.01,
+        });
+        let measurements = levels([32.0, 32.7, 32.9], [1.0, 1.01, 1.013], [100, 800, 6400]);
+        let mut lines = Vec::new();
+        let result = judge_verdict(&c, &measurements, &mut lines);
+        assert_eq!(result, Verdict::Passed(Checked::new(3).unwrap()));
+    }
+
+    #[test]
+    fn thermal_gap_counts_each_configured_bound() {
+        let gap = ThermalGap {
+            axis: 0,
+            a: Selector {
+                shape: Region::Box([0.0; 3], [1.0; 3]),
+                tolerance: 0.0,
+            },
+            b: Selector {
+                shape: Region::Box([2.0; 3], [3.0; 3]),
+                tolerance: 0.0,
+            },
+            min_mm: Some(0.9),
+            max_mm: Some(1.1),
+        };
+        let levels = levels([32.0, 32.7, 32.9], [1.0, 1.01, 1.013], [100, 800, 6400]);
+        let mut lines = Vec::new();
+        let result = judge_thermal_gap(
+            &gap,
+            &[(1.0, 1.0)],
+            &levels,
+            Verdict::Passed(Checked::new(3).unwrap()),
+            "thermal-gap-count",
+            &mut lines,
+        );
+        assert_eq!(
+            add_thermal_gap_checks(result, &gap),
+            Verdict::Passed(Checked::new(5).unwrap())
         );
     }
 

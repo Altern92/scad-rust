@@ -233,12 +233,23 @@ fn finish(mut lines: Vec<String>, records: &[Record], failures: usize, warnings:
         .collect();
     let warnings = warnings + untraceable.len();
     lines.extend(untraceable);
+    let judged_count = records
+        .iter()
+        .filter(|record| {
+            matches!(
+                record.verdict,
+                Judged::Pass | Judged::Fail | Judged::Inconclusive
+            )
+        })
+        .count();
     let verdict = if failures > 0 {
         Verdict::Fail
     } else if warnings > 0 {
         Verdict::Inconclusive(INCONCLUSIVE.into())
+    } else if judged_count == 0 {
+        Verdict::NotApplicable(NO_CASES.into())
     } else {
-        Checked::new(records.len()).map_or(Verdict::Done, Verdict::Passed)
+        Checked::new(judged_count).map_or(Verdict::Done, Verdict::Passed)
     };
     Outcome {
         json: Some(serde_json::json!({ "records": values })),
@@ -1744,7 +1755,28 @@ mod tests {
             EvidenceClass::Estimated,
             vec![],
         );
-        let outcome = finish(vec![], &[rec.clone(), rec], 0, 0);
+        let mut informational = rec.clone();
+        informational.verdict = Judged::NotApplicable;
+        let outcome = finish(vec![], &[rec.clone(), rec, informational], 0, 0);
         assert_eq!(outcome.verdict, Verdict::Passed(Checked::new(2).unwrap()));
+    }
+
+    #[test]
+    fn finish_does_not_pass_when_only_informational_records_exist() {
+        let rec = record(
+            &Source {
+                name: "dynamics.json".into(),
+                sha256: Some("a".repeat(64)),
+            },
+            "bodies",
+            "arm.stl",
+            Judged::NotApplicable,
+            EvidenceClass::Estimated,
+            vec![],
+        );
+        assert_eq!(
+            finish(vec![], &[rec], 0, 0).verdict,
+            Verdict::NotApplicable(NO_CASES.into())
+        );
     }
 }

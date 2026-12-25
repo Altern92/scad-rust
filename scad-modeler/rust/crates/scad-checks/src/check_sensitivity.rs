@@ -317,8 +317,27 @@ fn sensitivity_record(input: SensitivityRecordInput<'_>) -> Record {
 
 #[cfg(test)]
 mod tests {
-    use super::{EXIT_MAP, judged_count, run};
+    use super::{EXIT_MAP, run};
     use std::path::Path;
+
+    fn openscad_available() -> bool {
+        let banner = std::process::Command::new(crate::process::openscad())
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| {
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+                .contains("OpenSCAD")
+            });
+        assert!(
+            banner || std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+            "SCAD_TEST_REQUIRE_TOOLS=1 but OpenSCAD version banner was not found"
+        );
+        banner
+    }
 
     #[test]
     fn missing_source_is_usage_error() {
@@ -333,10 +352,35 @@ mod tests {
 
     #[test]
     fn pass_count_is_number_of_parameters_judged() {
+        if !openscad_available() {
+            eprintln!("SKIP: OpenSCAD unavailable");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "sensitivity-run-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let scad = root.join("part.scad");
+        let stl = root.join("part.stl");
+        std::fs::write(
+            &scad,
+            "// SENSITIVE_TO: width\n// SENSITIVE_TO: height\nwidth = 10;\nheight = 8;\ncube([width, height, 2]);\n",
+        )
+        .unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/fea_real/cantilever.stl");
+        std::fs::copy(fixture, &stl).unwrap();
+        let output = run(&scad, &stl);
         assert_eq!(
-            judged_count(&["width", "height"]).map(scad_core::Checked::get),
-            Some(2)
+            output.verdict,
+            scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap()),
+            "{}",
+            output.lines.join("\n")
         );
+        let _ = std::fs::remove_dir_all(root);
     }
 }
 
