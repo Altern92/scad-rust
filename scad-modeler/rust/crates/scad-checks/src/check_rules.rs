@@ -3,7 +3,7 @@ use crate::{
 };
 use glob::glob;
 use regex::Regex;
-use scad_core::{Outcome, Verdict};
+use scad_core::{Checked, Outcome, Verdict};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -567,10 +567,10 @@ fn run_rules(
         Verdict::Fail
     } else if !never.is_empty() {
         lines.push(format!("OK: every applicable automated rule passed -- but only {} of {} automated rules had their antecedent fire (COVER above). Cite this FULL output (not a paraphrase) in the §8 report, including the manual-rule self-assessment, so the reader sees how much of the rule surface was actually exercised.",exercised.len(),exercised.len()+never.len()));
-        Verdict::Pass
+        Checked::new(exercised.len()).map_or(Verdict::Done, Verdict::Passed)
     } else {
         lines.push("OK: every applicable automated rule passed. Cite this FULL output (not a paraphrase) in the §8 report, including the manual-rule self-assessment above.".into());
-        Verdict::Pass
+        Checked::new(exercised.len()).map_or(Verdict::Done, Verdict::Passed)
     };
     Outcome::new(verdict, lines)
 }
@@ -608,6 +608,26 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    #[test]
+    #[cfg(unix)]
+    fn pass_count_is_the_number_of_automated_rules_judged() {
+        use super::{Rule, run_rules};
+        use scad_core::{Checked, Verdict};
+        let p = Temp::new();
+        let rules = ["one", "two"]
+            .into_iter()
+            .map(|id| Rule {
+                id: id.into(),
+                text: id.into(),
+                applies: "always".into(),
+                kind: "auto".into(),
+                gate: Some("true".into()),
+                success: None,
+            })
+            .collect();
+        let out = run_rules(rules, p.path(), Path::new("manifest"), p.path(), true);
+        assert_eq!(out.verdict, Verdict::Passed(Checked::new(2).unwrap()));
+    }
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {

@@ -1,5 +1,5 @@
 use regex::Regex;
-use scad_core::{Outcome, Verdict};
+use scad_core::{Checked, Outcome, Verdict};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -342,7 +342,7 @@ pub fn run(project: &Path, extras: &[PathBuf]) -> Outcome {
         Outcome::new(Verdict::Fail, lines)
     } else {
         Outcome::new(
-            Verdict::Pass,
+            Checked::new(files.len()).map_or(Verdict::Done, Verdict::Passed),
             vec![format!(
                 "PASS: scad_lint, {} file(s), no computed-default or rounded-standard findings",
                 files.len()
@@ -375,7 +375,11 @@ mod tests {
     #[test]
     fn clean_fixture_passes_with_python_summary() {
         let outcome = run(&fixture("scad_lint_clean_pass"), &[]);
-        assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Passed(scad_core::Checked::new(3).unwrap()),
+            "{outcome:?}"
+        );
         assert_eq!(
             outcome.lines,
             ["PASS: scad_lint, 3 file(s), no computed-default or rounded-standard findings"]

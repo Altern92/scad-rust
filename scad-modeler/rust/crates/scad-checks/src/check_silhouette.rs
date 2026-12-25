@@ -2,7 +2,7 @@
 
 use image::GenericImageView;
 use regex::Regex;
-use scad_core::{Outcome, Verdict};
+use scad_core::{Checked, Outcome, Verdict};
 use scad_mesh::Mesh;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
@@ -351,6 +351,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     };
     let mut failures = Vec::new();
     let mut successes = Vec::new();
+    let judged = declarations.len();
     for decl in declarations {
         let reference_path = reference_path(scad, &decl.reference);
         if !reference_path.is_file() {
@@ -392,7 +393,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     }
     if failures.is_empty() {
         Outcome::new(
-            Verdict::Pass,
+            Checked::new(judged).map_or(Verdict::Done, Verdict::Passed),
             vec![format!(
                 "PASS: silhouette, {}: {}",
                 scad.display(),

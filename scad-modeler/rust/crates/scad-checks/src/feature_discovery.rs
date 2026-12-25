@@ -139,7 +139,7 @@ pub fn run(project: &Path) -> Outcome {
     );
     let mut lines = vec![summary];
     lines.extend(bearing_lines);
-    let mut outcome = Outcome::new(Verdict::Pass, lines);
+    let mut outcome = Outcome::new(Verdict::Done, lines);
     outcome.json = Some(json!({"data":{"features":features}}));
     outcome
 }
@@ -276,7 +276,7 @@ mod tests {
         std::fs::write(dir.join("parts/pin.scad"), "cylinder(d=8,h=12,$fn=64);\n").unwrap();
         let outcome = run(&dir);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(outcome.verdict, Verdict::Pass, "{:?}", outcome.lines);
+        assert_eq!(outcome.verdict, Verdict::Done, "{:?}", outcome.lines);
         assert!(outcome.lines[0].starts_with("Informational feature candidates"));
         let report = outcome.json.expect("discover-features JSON");
         assert!(report.get("records").is_none() && report.get("verdict").is_none());

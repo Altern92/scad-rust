@@ -1,5 +1,5 @@
 use regex::Regex;
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{Checked, ExitMap, Outcome, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -188,7 +188,7 @@ pub fn run(plan_path: &Path, layout_path: Option<&Path>) -> Outcome {
             .and_then(|s| s.to_str())
             .unwrap_or("plan.md");
         return Outcome::new(
-            Verdict::Pass,
+            Verdict::Done,
             vec![format!(
                 "WARNING: no {name} found; skipping (not opted in). See templates/plan.md if this assembly has a genuinely uncertain architecture (SKILL.md §0.5)."
             )],
@@ -209,6 +209,7 @@ pub fn run(plan_path: &Path, layout_path: Option<&Path>) -> Outcome {
     let mut failures = Vec::new();
     let mut notes = Vec::new();
 
+    let mut judged = 1usize;
     let (failure, note) = architecture_check(&plan_text, &sections);
     if let Some(message) = failure {
         failures.push(message);
@@ -220,6 +221,7 @@ pub fn run(plan_path: &Path, layout_path: Option<&Path>) -> Outcome {
     if let Some(message) = decision_check(&sections) {
         failures.push(message);
     } else {
+        judged += 1;
         notes.push("decision confirmed".to_owned());
     }
 
@@ -234,6 +236,9 @@ pub fn run(plan_path: &Path, layout_path: Option<&Path>) -> Outcome {
         failures.push(message);
     }
     if let Some(message) = note {
+        if !message.contains("skipped") {
+            judged += 1;
+        }
         notes.push(message);
     }
 
@@ -243,7 +248,7 @@ pub fn run(plan_path: &Path, layout_path: Option<&Path>) -> Outcome {
             .and_then(|s| s.to_str())
             .unwrap_or("plan.md");
         Outcome::new(
-            Verdict::Pass,
+            Checked::new(judged).map_or(Verdict::Done, Verdict::Passed),
             vec![format!("OK: {name} -- {}.", notes.join("; "))],
         )
     } else {
@@ -275,5 +280,19 @@ mod tests {
             architecture_check(exempt, &sections),
             (None, Some("exempt: flat spacer".to_owned())),
         );
+    }
+
+    #[test]
+    fn real_plan_check_counts_two_judgments() {
+        let dir = std::env::temp_dir().join(format!("plan-count-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = dir.join("plan.md");
+        std::fs::write(&plan, "## Architecture options\n| Option | Design |\n|---|---|\n| A | Plate |\n| B | Beam |\n\n## Decision\n| ID | Type | Impact | Text | Status |\n|---|---|---|---|---|\n| 1 | Decision | Low | Keep plate | Confirmed |\n").unwrap();
+        let out = super::run(&plan, None);
+        assert_eq!(
+            out.verdict,
+            scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

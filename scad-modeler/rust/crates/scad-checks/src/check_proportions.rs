@@ -1,5 +1,5 @@
 use regex::Regex;
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{Checked, ExitMap, Outcome, Verdict};
 use scad_mesh::{Mesh, Point};
 use std::{fs, path::Path, sync::LazyLock};
 
@@ -131,6 +131,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     };
     let mut failures = Vec::new();
     let mut successes = Vec::new();
+    let judged = declarations.len();
     for [numerator, denominator, value, tolerance] in declarations {
         let label = format!("{numerator}/{denominator} = {value} +- {tolerance}");
         let measured =
@@ -161,7 +162,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     }
     if failures.is_empty() {
         Outcome::new(
-            Verdict::Pass,
+            Checked::new(judged).map_or(Verdict::Done, Verdict::Passed),
             vec![format!(
                 "PASS: proportions, {}: {}",
                 scad.display(),
