@@ -957,10 +957,12 @@ fn seg_dist(p1: Point, q1: Point, p2: Point, q2: Point) -> f64 {
     }
     norm(sub(add(p1, scale(d1, s)), add(p2, scale(d2, t))))
 }
-fn crossings(fs: &[Value]) -> Vec<String> {
+fn crossings(fs: &[Value]) -> (Vec<String>, usize) {
     let mut out = Vec::new();
+    let mut judged = 0usize;
     for i in 0..fs.len() {
         for j in i + 1..fs.len() {
+            judged = judged.saturating_add(1);
             let a = cylinders(&fs[i]);
             let b = cylinders(&fs[j]);
             let gap = a
@@ -975,7 +977,7 @@ fn crossings(fs: &[Value]) -> Vec<String> {
             }
         }
     }
-    out
+    (out, judged)
 }
 fn mount_count(
     m: &Value,
@@ -1670,7 +1672,6 @@ pub(crate) fn run_with_assets(
     let mut ntool_missing = 0;
     let mut ntool_blocked = 0;
     let mut fastener_judged = 0usize;
-    let mut crossing_judged = 0usize;
     let mut mount_judged = 0usize;
     let mut ntool_judged = 0usize;
     for f in &fs {
@@ -1742,9 +1743,9 @@ pub(crate) fn run_with_assets(
             }
         }
     }
-    let cross = crossings(&fs);
+    let (cross, crossing_pairs_judged) = crossings(&fs);
+    let crossing_judged = crossing_pairs_judged;
     for i in 0..cross.len() {
-        crossing_judged = crossing_judged.saturating_add(1);
         record(format!("fasteners crossing {}", i + 1), false);
     }
     lines.extend(cross.iter().map(|e| format!("FAIL {e}")));

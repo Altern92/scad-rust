@@ -806,11 +806,13 @@ fn evaluate_pairs(
             let b = &parts[right];
             let declaration = match_contact(contacts, &a.path, &b.path);
             let gap = bounds_gap(a, b);
+            // The broad-phase comparison is itself a judgement: a close pair proceeds to
+            // the narrow phase, while a distant pair is cleared here.
+            judged_pairs = judged_pairs.saturating_add(1);
             if declaration.is_none() && gap.is_some_and(|gap| gap > reach) {
                 far_pairs += 1;
                 continue;
             }
-            judged_pairs = judged_pairs.saturating_add(1);
             let label = make_label(&a.path, &b.path);
             let identity = QueryPose::IDENTITY;
             let hit = contact(&a.query, &identity, &b.query, &identity, 0.0);
@@ -2020,6 +2022,21 @@ mod tests {
         )
         .unwrap();
         assert!((got - 2.0).abs() < 1e-3, "partial {got}");
+    }
+
+    #[test]
+    fn verdict_count_includes_far_pairs_cleared_by_broad_phase() {
+        let (dir, paths) = boxes(&[
+            ("a", [0., 0., 0.], [1., 1., 1.]),
+            ("b", [10., 0., 0.], [1., 1., 1.]),
+            ("c", [20., 0., 0.], [1., 1., 1.]),
+        ]);
+        let outcome = run(&paths, 0.0, None, false, 0.2, 0.5);
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Passed(scad_core::Checked::new(3).unwrap())
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// Write axis-aligned boxes as STL files `<name>.stl` in a fresh temp dir; return the dir and paths.

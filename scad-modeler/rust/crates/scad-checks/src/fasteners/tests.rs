@@ -403,8 +403,18 @@ fn crossing_margin_is_strict_and_inclusive_of_only_subthreshold_gaps() {
     let make = |name: &str, y: f64| json!({"name":name, "start":[0, y, 0], "axis":[1,0,0], "d":1, "length":10});
     let just_inside = vec![make("a", 0.), make("b", 1.8 + CROSS_MARGIN - 1e-6)];
     let just_outside = vec![make("a", 0.), make("b", 1.8 + CROSS_MARGIN + 1e-6)];
-    assert_eq!(crossings(&just_inside).len(), 1);
-    assert!(crossings(&just_outside).is_empty());
+    assert_eq!(crossings(&just_inside).0.len(), 1);
+    assert!(crossings(&just_outside).0.is_empty());
+}
+
+#[test]
+fn crossing_verdict_count_includes_pairs_that_do_not_cross() {
+    let fs = vec![
+        json!({"name":"a", "start":[0,0,0], "axis":[1,0,0], "d":1, "length":10}),
+        json!({"name":"b", "start":[100,0,0], "axis":[1,0,0], "d":1, "length":10}),
+        json!({"name":"c", "start":[200,0,0], "axis":[1,0,0], "d":1, "length":10}),
+    ];
+    assert_eq!(crossings(&fs).1, 3);
 }
 
 /// One 3 mm screw down the Z axis through a lid (hole r 1.85, z -3..0) into a base
