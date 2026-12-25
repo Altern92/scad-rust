@@ -524,7 +524,8 @@ impl Variants {
             stdout.push_str(&format!("REJECTIONS {check}={count}\n"));
         }
         let verdict = if pass > 0 {
-            scad_core::Verdict::Pass
+            scad_core::Checked::new(pass)
+                .map_or(scad_core::Verdict::Done, scad_core::Verdict::Passed)
         } else if rejected == 0 && provisional > 0 {
             scad_core::Verdict::Inconclusive("inconclusive".into())
         } else {
@@ -533,15 +534,7 @@ impl Variants {
         CliOutput {
             stdout,
             exit_code: EXIT_MAP.code_for(&verdict),
-            verdict: (&if pass > 0 {
-                scad_core::Checked::new(pass)
-                    .map_or(scad_core::Verdict::Done, scad_core::Verdict::Passed)
-            } else if rejected == 0 && provisional > 0 {
-                scad_core::Verdict::Inconclusive("inconclusive".into())
-            } else {
-                scad_core::Verdict::Fail
-            })
-                .into(),
+            verdict: (&verdict).into(),
             ..CliOutput::default()
         }
     }

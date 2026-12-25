@@ -912,14 +912,41 @@ mod scan_register_tests {
     }
 
     #[test]
-    fn passing_scan_comparisons_keep_their_checked_count() {
-        let (verdict, code) = scan_envelope_mapping(Judged::Pass, 17);
+    fn scan_deviation_counts_the_points_compared_by_the_command() {
+        use scad_mesh::{Mesh, write_stl};
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("scan-count-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let nominal = dir.join("nominal.stl");
+        let scan_path = dir.join("scan.xyz");
+        let out = dir.join("deviation.ply");
+        let mesh = Mesh {
+            vertices: vec![[0., 0., 0.], [10., 0., 0.], [0., 10., 0.]],
+            faces: vec![[0, 1, 2]],
+        };
+        write_stl(&mut fs::File::create(&nominal).unwrap(), &mesh).unwrap();
+        fs::write(&scan_path, "1 1 0\n2 1 0\n1 2 0\n").unwrap();
+
+        let output = super::ScanDeviation {
+            nominal,
+            scan: scan_path,
+            transform: None,
+            max_match: 2.0,
+            tolerance_band: 1.0,
+            sampling_radius: 1.0,
+            sample_points: None,
+            max_uncovered_percent: 100.0,
+            out,
+            json: false,
+        }
+        .run();
+        assert_eq!(output.exit_code, 0, "{}", output.stderr);
         assert_eq!(
-            verdict,
-            scad_core::Checked::new(17)
-                .map_or(scad_core::Verdict::Done, scad_core::Verdict::Passed)
+            output.verdict,
+            (&scad_core::Verdict::Passed(scad_core::Checked::new(3).unwrap())).into()
         );
-        assert_eq!(code, 0);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

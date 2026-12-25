@@ -515,6 +515,10 @@ mod tests {
             }
         });
         assert_eq!(output.exit_code, 0);
+        assert_eq!(
+            output.verdict,
+            (&scad_core::Verdict::Passed(scad_core::Checked::new(1).unwrap())).into()
+        );
         assert_eq!(output.data.unwrap()["repair"][0]["accepted"], true);
         assert!(output.stdout.contains("--- a/params.scad"));
         assert!(output.stdout.contains("+gap = 0.265000;"));
