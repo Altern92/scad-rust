@@ -364,6 +364,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
     fn env_gate_count_includes_tool_and_used_library() -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
