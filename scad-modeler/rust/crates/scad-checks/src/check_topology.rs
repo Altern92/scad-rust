@@ -1,5 +1,5 @@
 use regex::Regex;
-use scad_core::{ExitMap, Outcome, Verdict, markers};
+use scad_core::{Checked, ExitMap, Outcome, Verdict, markers};
 use std::{fs, path::Path, sync::LazyLock};
 
 pub const EXIT_MAP: ExitMap = ExitMap {
@@ -118,7 +118,9 @@ fn run_impl(stl: &Path, scad: &Path, shared: Option<&scad_mesh::Mesh>) -> Outcom
         );
     }
     Outcome::new(
-        Verdict::Pass,
+        Verdict::Passed(
+            Checked::new(3).unwrap_or_else(|| unreachable!("three topology checks were judged")),
+        ),
         vec![format!(
             "PASS: topology, {count} through-hole(s) ({detail})"
         )],
@@ -142,8 +144,30 @@ mod tests {
     }
 
     #[test]
+    fn topology_count_includes_each_successful_check() {
+        use scad_core::{Checked, Verdict};
+        use scad_mesh::Mesh;
+        let dir =
+            std::env::temp_dir().join(format!("scad-topo-count-{}", scad_core::unique_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (stl, scad) = (dir.join("part.stl"), dir.join("part.scad"));
+        std::fs::write(&stl, "solid x\nendsolid x\n").unwrap();
+        std::fs::write(&scad, "// EXPECTED_THROUGH_HOLES: 0\ncube(1);\n").unwrap();
+        let tetrahedron = Mesh {
+            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            faces: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        };
+        let outcome = super::run_with_mesh(&stl, &scad, &tetrahedron);
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Passed(Checked::new(3).unwrap_or_else(|| unreachable!("three checks passed")))
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn open_or_non_manifold_mesh_fails_topology_although_winding_numbers_call_it_solid() {
-        use scad_core::Verdict;
+        use scad_core::{Checked, Verdict};
         use scad_mesh::{Containment, Mesh};
         let dir =
             std::env::temp_dir().join(format!("scad-topo-gwn-{}", scad_core::unique_suffix()));
@@ -194,7 +218,10 @@ mod tests {
         let centre = [0.5, 0.5, 0.5];
         assert_eq!(
             super::run_with_mesh(&stl, &scad, &solid).verdict,
-            Verdict::Pass
+            Verdict::Passed(
+                Checked::new(3)
+                    .unwrap_or_else(|| unreachable!("three topology checks were judged"))
+            )
         );
         for mesh in [&open, &non_manifold] {
             // Generalized winding numbers still classify the centre as inside ...

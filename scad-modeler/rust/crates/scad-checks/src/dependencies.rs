@@ -377,7 +377,7 @@ fn run_change(
         }
     }
     lines.push(NOTE.into());
-    Outcome::new(Verdict::Pass, lines)
+    Outcome::new(Verdict::Done, lines)
 }
 
 pub fn run_all(scad: &Path) -> Outcome {
@@ -404,7 +404,7 @@ pub fn run_all(scad: &Path) -> Outcome {
     }
     let rendered =
         serde_json::to_string_pretty(&json!({"nodes":nodes,"edges":edges})).unwrap_or_default();
-    let mut outcome = Outcome::new(Verdict::Pass, vec![rendered]);
+    let mut outcome = Outcome::new(Verdict::Done, vec![rendered]);
     if assignments.is_empty() {
         outcome
             .stderr_lines

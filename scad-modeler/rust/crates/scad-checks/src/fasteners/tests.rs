@@ -403,8 +403,18 @@ fn crossing_margin_is_strict_and_inclusive_of_only_subthreshold_gaps() {
     let make = |name: &str, y: f64| json!({"name":name, "start":[0, y, 0], "axis":[1,0,0], "d":1, "length":10});
     let just_inside = vec![make("a", 0.), make("b", 1.8 + CROSS_MARGIN - 1e-6)];
     let just_outside = vec![make("a", 0.), make("b", 1.8 + CROSS_MARGIN + 1e-6)];
-    assert_eq!(crossings(&just_inside).len(), 1);
-    assert!(crossings(&just_outside).is_empty());
+    assert_eq!(crossings(&just_inside).0.len(), 1);
+    assert!(crossings(&just_outside).0.is_empty());
+}
+
+#[test]
+fn crossing_verdict_count_includes_pairs_that_do_not_cross() {
+    let fs = vec![
+        json!({"name":"a", "start":[0,0,0], "axis":[1,0,0], "d":1, "length":10}),
+        json!({"name":"b", "start":[100,0,0], "axis":[1,0,0], "d":1, "length":10}),
+        json!({"name":"c", "start":[200,0,0], "axis":[1,0,0], "d":1, "length":10}),
+    ];
+    assert_eq!(crossings(&fs).1, 3);
 }
 
 /// One 3 mm screw down the Z axis through a lid (hole r 1.85, z -3..0) into a base
@@ -814,7 +824,7 @@ fn fastener_and_mount_results_carry_sampled_records_with_hashed_inputs() {
             "{text}"
         );
         let all_pass = records.iter().all(|r| r["verdict"] == "PASS");
-        assert_eq!(matches!(out.verdict, Verdict::Pass), all_pass, "{out:?}");
+        assert_eq!(out.verdict.is_pass(), all_pass, "{out:?}");
         assert!(!mount_ok || all_pass == fastener_ok);
         let _ = fs::remove_dir_all(dir);
     }
@@ -888,7 +898,7 @@ fn untraceable_fastener_pass_is_inconclusive_and_fail_stays_fail() {
 fn untraceable_fastener_wins_over_another_missing_drive_type() {
     let mut untraceable = vec!["INCONCLUSIVE: fasteners: missing hash".to_owned()];
     let mut lines = Vec::new();
-    let verdict = super::finish_verdict(false, false, true, &mut untraceable, &mut lines);
+    let verdict = super::finish_verdict(false, false, true, &mut untraceable, &mut lines, 1);
     assert!(
         matches!(verdict, Verdict::Inconclusive(ref reason) if reason == "fasteners-untraceable")
     );
@@ -1010,7 +1020,7 @@ fn tool_access_passes_open_plate_and_names_lid_ten_mm_above_head() {
         Path::new("fasteners.json"),
         std::slice::from_ref(&plate_path),
     );
-    assert_eq!(open_run.verdict, Verdict::Pass, "{open_run:?}");
+    assert!(open_run.verdict.is_pass(), "{open_run:?}");
     assert!(
         open_run
             .lines
@@ -1141,7 +1151,7 @@ fn h4_unknown_tool_drive_on_an_otherwise_passing_screw_is_inconclusive() {
         );
     }
     let _ = fs::remove_dir_all(dir);
-    assert_eq!(verdicts[0], Verdict::Pass, "control: {verdicts:?}");
+    assert!(verdicts[0].is_pass(), "control: {verdicts:?}");
     assert!(
         matches!(verdicts[1], Verdict::Inconclusive(_)),
         "{verdicts:?}"
@@ -1178,7 +1188,12 @@ fn h4_a_mount_naming_no_positioned_part_fails() {
         verdicts.push((out.verdict, out.lines.join("\n")));
     }
     let _ = fs::remove_dir_all(dir);
-    assert_eq!(verdicts[0].0, Verdict::Pass, "control: {verdicts:?}");
+    assert!(verdicts[0].0.is_pass(), "control: {verdicts:?}");
+    assert_eq!(
+        verdicts[0].0,
+        scad_core::Checked::new(2).map_or(Verdict::Done, Verdict::Passed),
+        "one fastener and one required tool access were judged"
+    );
     assert_eq!(verdicts[1].0, Verdict::Fail, "{verdicts:?}");
     assert!(
         verdicts[1].1.contains("part matches no positioned STL"),
@@ -1258,7 +1273,7 @@ fn h4_existing_positioned_stl_is_used_without_declared_instances() {
 fn h4_no_fasteners_is_never_a_pass() {
     let (dir, out) = mount_project(&json!({"fasteners": []}));
     let _ = fs::remove_dir_all(dir);
-    assert!(!matches!(out.verdict, Verdict::Pass), "{out:?}");
+    assert!(!out.verdict.is_pass(), "{out:?}");
 }
 
 fn h4_covered_hole(radius: f64, shift: [f64; 2]) -> Outcome {
@@ -1401,7 +1416,7 @@ fn frame_with_covered_hole() -> (Mesh, Mesh) {
 fn no_mounts_passes_control_case() {
     let (frame, bracket) = frame_with_covered_hole();
     let out = run_mount_case(frame, bracket, json!([]));
-    assert_eq!(out.verdict, Verdict::Pass, "{out:?}");
+    assert!(out.verdict.is_pass(), "{out:?}");
 }
 
 #[test]

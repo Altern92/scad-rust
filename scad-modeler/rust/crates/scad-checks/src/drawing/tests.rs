@@ -91,7 +91,6 @@ fn dxf_decoder_rejects_undeclared_legacy_bytes_and_binary_dxf() {
     assert!(decode_dxf_text(b"0\nSECTION\n\xff").is_err());
     assert!(decode_dxf_text(b"AutoCAD Binary DXF\r\n\x1a\0payload").is_err());
 }
-use scad_core::Verdict;
 use std::{fs, path::PathBuf};
 
 #[test]
@@ -108,14 +107,15 @@ fn linked_stackup_nominal_must_match_verified_drawing_dimension() {
     assert!(fs::write(&stackup, r#"{"chains":[{"name":"axial","links":[{"name":"housing","drawing":"part.X","nominal_mm":10.0,"tol_mm":0.1}]}]}"#).is_ok());
     assert!(
         check_drawing_stackup(&root, "part", Some(&spec), &measured)
-            .is_ok_and(|fails| fails.is_empty())
+            .is_ok_and(|(fails, count)| fails.is_empty() && count == 2)
     );
     assert!(fs::write(&stackup, r#"{"chains":[{"name":"axial","links":[{"name":"housing","drawing":"part.X","nominal_mm":9.9,"tol_mm":0.1}]}]}"#).is_ok());
     let mismatch = check_drawing_stackup(&root, "part", Some(&spec), &measured);
-    assert!(mismatch.is_ok_and(|fails| {
-        fails.iter().any(|line| {
-            line.contains("drawing nominal is 10.000 mm") && line.contains("declares 9.900 mm")
-        })
+    assert!(mismatch.is_ok_and(|(fails, count)| {
+        count == 2
+            && fails.iter().any(|line| {
+                line.contains("drawing nominal is 10.000 mm") && line.contains("declares 9.900 mm")
+            })
     }));
     let _ = fs::remove_dir_all(root);
 }
@@ -172,7 +172,7 @@ fn inch_dimensions_and_tolerances_roundtrip_in_svg_and_dxf() {
     assert!(fs::write(&dxf, "0\nTEXT\n8\nDIM_X\n1\n1.0000 +0.0039/-0.0039\n").is_ok());
     assert!(
         gate_basic_dims(&svg, &dxf, &measured[..1], &labels, 0.01, true)
-            .is_ok_and(|(_, fail, _)| !fail)
+            .is_ok_and(|(_, fail, _, _)| !fail)
     );
     assert!(
         fs::write(
@@ -183,7 +183,7 @@ fn inch_dimensions_and_tolerances_roundtrip_in_svg_and_dxf() {
     );
     assert!(
         gate_basic_dims(&svg, &dxf, &measured[..1], &labels, 0.01, true)
-            .is_ok_and(|(_, fail, _)| fail)
+            .is_ok_and(|(_, fail, _, _)| fail)
     );
     let _ = fs::remove_dir_all(root);
 }
@@ -208,7 +208,7 @@ fn drawing_tolerance_readback_detects_a_hand_edited_svg_or_dxf_label() {
     );
     assert!(fs::write(&dxf, "0\nTEXT\n8\nDIM_X\n1\n60.00 +0.100/-0.100\n").is_ok());
     let good = gate_basic_dims(&svg, &dxf, &expected, &labels, 0.05, false);
-    assert!(good.is_ok_and(|(_, failed, _)| !failed));
+    assert!(good.is_ok_and(|(_, failed, _, _)| !failed));
     assert!(
         fs::write(
             &svg,
@@ -217,7 +217,7 @@ fn drawing_tolerance_readback_detects_a_hand_edited_svg_or_dxf_label() {
         .is_ok()
     );
     let edited = gate_basic_dims(&svg, &dxf, &expected, &labels, 0.05, false);
-    assert!(edited.is_ok_and(|(_, failed, _)| failed));
+    assert!(edited.is_ok_and(|(_, failed, _, _)| failed));
     let _ = fs::remove_dir_all(root);
 }
 
@@ -430,7 +430,12 @@ fn bom_counts_instances_and_keeps_purchased_mass_declared() {
     let declaration: PathBuf = project.join("drawing.json");
     fs::write(&declaration, r#"{"parts":{"plate":{"material":"PLA"}},"purchased":{"bearing":{"designation":"608-2Z","qty":2,"mass_g":12}}}"#).unwrap_or_else(|e| panic!("fixture write: {e}"));
     let result = run(&project, &declaration, &build, None, true);
-    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.lines);
+    assert_eq!(
+        result.verdict,
+        scad_core::Verdict::Done,
+        "{:?}",
+        result.lines
+    );
     let csv = fs::read_to_string(build.join("drawings/bom.csv"))
         .unwrap_or_else(|e| panic!("BOM output: {e}"));
     assert!(csv.contains("plate,2,PLA,0.2,0.00,part"), "{csv}");
@@ -443,4 +448,36 @@ fn bom_counts_instances_and_keeps_purchased_mass_declared() {
         "{csv}"
     );
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn drawing_run_counts_three_measured_bbox_dimensions() {
+    let nonce = scad_core::unique_suffix();
+    let project = std::env::temp_dir().join(format!("drawing-count-{nonce}"));
+    let build = project.join("build");
+    assert!(fs::create_dir_all(project.join("parts")).is_ok());
+    assert!(fs::create_dir_all(&build).is_ok());
+    assert!(fs::write(project.join("parts/part.scad"), "cube([1,1,1]);\n").is_ok());
+    assert!(fs::write(project.join("drawing.json"), r#"{"parts":{"part":{}}}"#).is_ok());
+    assert!(
+        fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/data/metamorphic/hole_fn8.stl"
+            ),
+            build.join("part.stl")
+        )
+        .is_ok()
+    );
+    let result = run(&project, &project.join("drawing.json"), &build, None, false);
+    assert_eq!(
+        result.verdict,
+        scad_core::Verdict::Passed(
+            scad_core::Checked::new(18)
+                .unwrap_or_else(|| unreachable!("three dimensions were compared in SVG and DXF"))
+        ),
+        "{:?}",
+        result.lines
+    );
+    let _ = fs::remove_dir_all(project);
 }

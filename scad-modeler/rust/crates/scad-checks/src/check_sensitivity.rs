@@ -2,7 +2,7 @@ use crate::scad_render::{RenderError, Scratch, general_six};
 use regex::Regex;
 use scad_core::model::PartId;
 use scad_core::record::{EvidenceClass, Geometry, Judged, Parametric, Record};
-use scad_core::{ExitMap, Outcome, Verdict, markers};
+use scad_core::{Checked, ExitMap, Outcome, Verdict, markers};
 use std::{
     collections::{BTreeSet, HashSet},
     fs,
@@ -51,6 +51,10 @@ pub fn value_of(name: &str, source: &str, includes: &[String]) -> Option<f64> {
 }
 
 const QUANTITIES: [&str; 6] = ["x", "y", "z", "volume", "area", "diagonal"];
+
+fn judged_count(names: &[&str]) -> Option<Checked> {
+    Checked::new(names.len())
+}
 
 fn signature(path: &Path) -> std::io::Result<[f64; 6]> {
     let metrics = scad_mesh::load(path)?.metrics();
@@ -201,7 +205,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     }
     if failures.is_empty() {
         let outcome = Outcome::new(
-            Verdict::Pass,
+            judged_count(&names).map_or(Verdict::Done, Verdict::Passed),
             vec![format!(
                 "PASS: sensitivity, {} follows {}",
                 scad.display(),
@@ -316,6 +320,25 @@ mod tests {
     use super::{EXIT_MAP, run};
     use std::path::Path;
 
+    fn openscad_available() -> bool {
+        let banner = std::process::Command::new(crate::process::openscad())
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| {
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+                .contains("OpenSCAD")
+            });
+        assert!(
+            banner || std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref() != Ok("1"),
+            "SCAD_TEST_REQUIRE_TOOLS=1 but OpenSCAD version banner was not found"
+        );
+        banner
+    }
+
     #[test]
     fn missing_source_is_usage_error() {
         let scad = Path::new("unavailable/sensitivity.scad");
@@ -325,6 +348,39 @@ mod tests {
             output.stderr_lines,
             ["ERROR: file not found: unavailable/sensitivity.scad"]
         );
+    }
+
+    #[test]
+    fn pass_count_is_number_of_parameters_judged() {
+        if !openscad_available() {
+            eprintln!("SKIP: OpenSCAD unavailable");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "sensitivity-run-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let scad = root.join("part.scad");
+        let stl = root.join("part.stl");
+        std::fs::write(
+            &scad,
+            "// SENSITIVE_TO: width\n// SENSITIVE_TO: height\nwidth = 10;\nheight = 8;\ncube([width, height, 2]);\n",
+        )
+        .unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/fea_real/cantilever.stl");
+        std::fs::copy(fixture, &stl).unwrap();
+        let output = run(&scad, &stl);
+        assert_eq!(
+            output.verdict,
+            scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap()),
+            "{}",
+            output.lines.join("\n")
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }
 

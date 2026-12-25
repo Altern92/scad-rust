@@ -957,10 +957,12 @@ fn seg_dist(p1: Point, q1: Point, p2: Point, q2: Point) -> f64 {
     }
     norm(sub(add(p1, scale(d1, s)), add(p2, scale(d2, t))))
 }
-fn crossings(fs: &[Value]) -> Vec<String> {
+fn crossings(fs: &[Value]) -> (Vec<String>, usize) {
     let mut out = Vec::new();
+    let mut judged = 0usize;
     for i in 0..fs.len() {
         for j in i + 1..fs.len() {
+            judged = judged.saturating_add(1);
             let a = cylinders(&fs[i]);
             let b = cylinders(&fs[j]);
             let gap = a
@@ -975,7 +977,7 @@ fn crossings(fs: &[Value]) -> Vec<String> {
             }
         }
     }
-    out
+    (out, judged)
 }
 fn mount_count(
     m: &Value,
@@ -1669,7 +1671,11 @@ pub(crate) fn run_with_assets(
     let mut ntool_unknown = 0;
     let mut ntool_missing = 0;
     let mut ntool_blocked = 0;
+    let mut fastener_judged = 0usize;
+    let mut mount_judged = 0usize;
+    let mut ntool_judged = 0usize;
     for f in &fs {
+        fastener_judged = fastener_judged.saturating_add(1);
         let (errs, warns) = check_one(f, &meshes, &inserts);
         record(
             format!("fasteners {}", text(f, "name").unwrap_or("?")),
@@ -1686,6 +1692,7 @@ pub(crate) fn run_with_assets(
         let name = text(f, "name").unwrap_or("?");
         match tool_access(f, &meshes) {
             Ok(access) => {
+                ntool_judged = ntool_judged.saturating_add(1);
                 let blocked = !access.blocked.is_empty();
                 if blocked {
                     ntool_blocked += 1;
@@ -1725,6 +1732,7 @@ pub(crate) fn run_with_assets(
                 lines.push("       Hint: set drive_type to hex_key, screwdriver, or wrench".into());
             }
             Err(message) => {
+                ntool_judged = ntool_judged.saturating_add(1);
                 ntool_unknown += 1;
                 lines.push(format!("INCONCLUSIVE tool access {name}: {message}"));
                 pending_tool_records.push(inconclusive_tool_record(
@@ -1735,13 +1743,15 @@ pub(crate) fn run_with_assets(
             }
         }
     }
-    let cross = crossings(&fs);
+    let (cross, crossing_pairs_judged) = crossings(&fs);
+    let crossing_judged = crossing_pairs_judged;
     for i in 0..cross.len() {
         record(format!("fasteners crossing {}", i + 1), false);
     }
     lines.extend(cross.iter().map(|e| format!("FAIL {e}")));
     let mut mount_failures = Vec::new();
     for m in &mounts {
+        mount_judged = mount_judged.saturating_add(1);
         let part = text(m, "part").unwrap_or("?");
         let on = text(m, "on").unwrap_or("?");
         let k = mount_count(m, &fs, &meshes);
@@ -1797,6 +1807,7 @@ pub(crate) fn run_with_assets(
         ntool_missing > 0,
         &mut untraceable,
         &mut lines,
+        fastener_judged + crossing_judged + mount_judged + ntool_judged,
     );
     Outcome {
         json: Some(serde_json::json!({ "records": records })),
@@ -1810,6 +1821,7 @@ fn finish_verdict(
     tool_missing: bool,
     untraceable: &mut Vec<String>,
     lines: &mut Vec<String>,
+    checked: usize,
 ) -> Verdict {
     if failed {
         Verdict::Fail
@@ -1820,9 +1832,15 @@ fn finish_verdict(
         Verdict::Inconclusive("fasteners-untraceable".to_owned())
     } else if tool_missing {
         Verdict::NotApplicable("none".to_owned())
+    } else if checked == 0 {
+        Verdict::Done
     } else {
-        Verdict::Pass
+        judged_pass(checked)
     }
+}
+
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }
 
 #[cfg(test)]

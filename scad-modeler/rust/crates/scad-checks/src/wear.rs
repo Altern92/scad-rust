@@ -1,7 +1,7 @@
 //! Cited PV limits and Archard wear estimates. The declaration is input, never evidence.
 
 use scad_core::record::{EvidenceClass, Judged, Measured, Record, Sense, Source};
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{Checked, ExitMap, Outcome, Verdict};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -865,7 +865,7 @@ pub fn run(project: &Path, declaration: &Path) -> Outcome {
         };
     }
     let result = match verdict {
-        Judged::Pass => Verdict::Pass,
+        Judged::Pass => Checked::new(items.len()).map_or(Verdict::Done, Verdict::Passed),
         Judged::Fail => Verdict::Fail,
         _ => Verdict::Inconclusive("wear-data-insufficient".into()),
     };
@@ -898,8 +898,12 @@ mod tests {
         });
         let mut values = Vec::new();
         scad_core::record::push(&record, &mut values).unwrap();
-        let verdict =
-            scad_core::record::apply_readback(Verdict::Pass, &values, false, "record-inconclusive");
+        let verdict = scad_core::record::apply_readback(
+            Verdict::Passed(Checked::new(1).unwrap()),
+            &values,
+            false,
+            "record-inconclusive",
+        );
         assert_eq!(verdict, Verdict::Inconclusive("record-inconclusive".into()));
         assert_eq!(EXIT_MAP.code_for(&verdict), 5);
 
@@ -1071,8 +1075,15 @@ mod tests {
                 .count()
         };
         let passed = run_items(&[pass.clone()]);
-        assert_eq!(passed.verdict, Verdict::Pass, "{:?}", passed.lines);
+        assert_eq!(
+            passed.verdict,
+            Verdict::Passed(Checked::new(1).unwrap()),
+            "{:?}",
+            passed.lines
+        );
         assert_eq!(notes(&passed), 1, "{:?}", passed.lines);
+        let pair = run_items(&[pass.clone(), pass.clone()]);
+        assert_eq!(pair.verdict, Verdict::Passed(Checked::new(2).unwrap()));
         // Two items on the same row print the line once; a FAIL stays FAIL.
         let mixed = run_items(&[pass, fail]);
         assert_eq!(mixed.verdict, Verdict::Fail, "{:?}", mixed.lines);
@@ -1084,7 +1095,7 @@ mod tests {
             49.0,
             0.25,
         )]);
-        assert_eq!(rtp.verdict, Verdict::Pass, "{:?}", rtp.lines);
+        assert!(rtp.verdict.is_pass(), "{:?}", rtp.lines);
         assert_eq!(notes(&rtp), 0, "{:?}", rtp.lines);
     }
 
@@ -1465,7 +1476,7 @@ mod tests {
         let fail = igus(60.0, 1.0);
         let mut unsure = igus(40.0, 0.5);
         unsure["counterface"] = json!("aluminium shaft");
-        assert_eq!(verdict(vec![pass.clone()]), Verdict::Pass);
+        assert!(verdict(vec![pass.clone()]).is_pass());
         assert_eq!(verdict(vec![fail]), Verdict::Fail);
         assert!(matches!(
             verdict(vec![pass, unsure]),

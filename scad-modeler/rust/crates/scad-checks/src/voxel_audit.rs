@@ -262,7 +262,12 @@ mod tests {
         std::fs::write(&scad, "// EXPECTED_CAVITIES: 1\n").unwrap();
         let connectivity = crate::check_connectivity::run_with_mesh(&stl, &scad, &mesh);
         let _ = std::fs::remove_dir_all(root);
-        assert!(connectivity.verdict.is_pass(), "{:?}", connectivity.lines);
+        assert_eq!(
+            connectivity.verdict,
+            scad_core::Checked::new(2).map_or(Verdict::Done, Verdict::Passed),
+            "one body and one cavity judgment: {:?}",
+            connectivity.lines
+        );
         assert!(
             connectivity
                 .lines

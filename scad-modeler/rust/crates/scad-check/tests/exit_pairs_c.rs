@@ -114,6 +114,43 @@ fn acceptance_check_of_an_unapproved_spec_is_fail() {
 }
 
 #[test]
+fn acceptance_check_with_no_expected_values_is_not_checked() {
+    let dir = scratch("acceptance-empty");
+    fs::create_dir_all(dir.join("parts")).unwrap();
+    fs::write(dir.join("acceptance.json"), r#"{"parts":{"plate":{}}}"#).unwrap();
+    fs::write(dir.join("parts/plate.scad"), "cube([1, 1, 1]);\n").unwrap();
+    let project = dir.to_string_lossy().into_owned();
+    let approved = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args([
+            "acceptance",
+            "approve",
+            "--quote",
+            "approved by user",
+            "--project-dir",
+            &project,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(approved.status.code(), Some(0));
+    let result = dir.join("result.json");
+    let checked = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args([
+            "acceptance",
+            "check",
+            "--project-dir",
+            &project,
+            "--result-json",
+        ])
+        .arg(&result)
+        .output()
+        .unwrap();
+    assert_eq!(checked.status.code(), Some(2));
+    let envelope: Value = serde_json::from_slice(&fs::read(result).unwrap()).unwrap();
+    assert_eq!(envelope["verdict"], "NOT_APPLICABLE");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn approval_of_a_provisional_variant_is_inconclusive() {
     let dir = scratch("approval");
     fs::create_dir_all(dir.join("build/variants")).unwrap();

@@ -5,7 +5,7 @@ use regex::Regex;
 use scad_core::record::{
     Bound, EvidenceClass, Geometry, Interval, Judged, Measured, Record, Sense, Source,
 };
-use scad_core::{Outcome, Verdict, formula, tessellation};
+use scad_core::{Checked, Outcome, Verdict, formula, tessellation};
 use scad_mesh;
 use serde_json::{Value, json};
 use std::fs;
@@ -16,7 +16,7 @@ pub const EXIT_MAP: scad_core::ExitMap = scad_core::ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("gauge", 5)],
+    extra: &[("gauge", 5), ("missing", 2)],
 };
 
 /// Relative allowance for double rounding in OpenSCAD's vertex arithmetic (translate, rotate,
@@ -763,7 +763,7 @@ fn run_impl(
         .is_ok_and(|pattern| pattern.is_match(&scad_source));
     if expected.is_none() && !has_volume_declaration {
         return Outcome::new(
-            Verdict::Pass,
+            Verdict::Done,
             vec![format!(
                 "WARNING: no '// EXPECTED_BBOX: [x, y, z]' line in {}; skipping.",
                 scad.display()
@@ -798,6 +798,10 @@ fn run_impl(
         };
     let (mut lines, volume_failed, volume_records) =
         volume_formula::check(stl, scad, &scad_source, metrics.volume.abs(), fn_, fa, fs);
+    let volume_checked = volume_records
+        .iter()
+        .filter(|record| record["verdict"] == "PASS")
+        .count();
     // Only volume_formula has written lines so far; its INCONCLUSIVE line is an untraceable PASS.
     let volume_inconclusive = lines.iter().any(|l| l.starts_with("INCONCLUSIVE:"));
     let Some(expected) = expected else {
@@ -806,7 +810,9 @@ fn run_impl(
         } else if volume_inconclusive {
             Verdict::Inconclusive("gauge".into())
         } else {
-            Verdict::Pass
+            Verdict::Passed(Checked::new(volume_checked).unwrap_or_else(|| {
+                unreachable!("a passing volume-only check judged a declaration")
+            }))
         };
         return volume_formula::attach(Outcome::new(verdict, lines), &volume_records);
     };
@@ -1034,7 +1040,16 @@ fn run_impl(
             actual[0], actual[1], actual[2], tolerances[0], tolerances[1], tolerances[2]
         ));
         return volume_formula::attach(
-            with_records(Outcome::new(Verdict::Pass, lines), records),
+            with_records(
+                Outcome::new(
+                    Verdict::Passed(
+                        Checked::new(records.len() + volume_checked)
+                            .unwrap_or_else(|| unreachable!("bbox axes were judged")),
+                    ),
+                    lines,
+                ),
+                records,
+            ),
             &volume_records,
         );
     }
@@ -1113,6 +1128,46 @@ mod tests {
         }
         fs::write(path, format!("solid box\n{s}endsolid box\n"))
     }
+
+    #[test]
+    fn bbox_pass_counts_each_axis_comparison() -> Result<(), Box<dyn std::error::Error>> {
+        let d = temp();
+        let scad = d.join("part.scad");
+        let stl = d.join("part.stl");
+        fs::write(&scad, "// EXPECTED_BBOX: [40, 20, 10]\n")?;
+        write_box(&stl, 40.0, 20.0, 10.0)?;
+        let output = run(&stl, &scad, None, None, None, None, None, FLOOR);
+        assert_eq!(
+            output.verdict,
+            Verdict::Passed(
+                Checked::new(3).unwrap_or_else(|| unreachable!("checked count is positive"))
+            )
+        );
+        let _ = fs::remove_dir_all(d);
+        Ok(())
+    }
+
+    #[test]
+    fn volume_only_pass_counts_volume_and_mass_comparisons()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let d = temp();
+        let scad = d.join("part.scad");
+        let stl = d.join("part.stl");
+        fs::write(
+            &scad,
+            "// EXPECTED_VOLUME: 8000\n// EXPECTED_MASS: 10 @ 1.25\n",
+        )?;
+        write_box(&stl, 20.0, 20.0, 20.0)?;
+        let output = run(&stl, &scad, None, None, None, None, None, FLOOR);
+        assert_eq!(
+            output.verdict,
+            Verdict::Passed(
+                Checked::new(2).unwrap_or_else(|| unreachable!("volume and mass were judged"))
+            )
+        );
+        let _ = fs::remove_dir_all(d);
+        Ok(())
+    }
     #[test]
     fn box_pass_and_gross_mismatch() -> Result<(), Box<dyn std::error::Error>> {
         let d = temp();
@@ -1123,9 +1178,10 @@ mod tests {
             "$fa = 2; $fs = 0.3;\n// EXPECTED_BBOX: [40, 20, 10]\n",
         )?;
         write_box(&stl, 40.0, 20.0, 10.0)?;
-        assert_eq!(
-            run(&stl, &scad, None, None, None, None, None, FLOOR).verdict,
-            Verdict::Pass
+        assert!(
+            run(&stl, &scad, None, None, None, None, None, FLOOR)
+                .verdict
+                .is_pass()
         );
         write_box(&stl, 30.0, 20.0, 10.0)?;
         assert_eq!(
@@ -1400,9 +1456,10 @@ mod tests {
         let stl = d.join("part.stl");
         fs::write(&scad, "// EXPECTED_BBOX: [10, 10, 10]\n")?;
         write_box(&stl, 10.125, 10., 10.)?;
-        assert_eq!(
-            run(&stl, &scad, None, None, None, Some(0.125), None, FLOOR).verdict,
-            Verdict::Pass
+        assert!(
+            run(&stl, &scad, None, None, None, Some(0.125), None, FLOOR)
+                .verdict
+                .is_pass()
         );
         write_box(&stl, 5., 10., 10.)?;
         assert_eq!(
@@ -1467,9 +1524,10 @@ mod tests {
         );
         // inside the shorter bound passes, just outside fails
         write_box(&stl, 40.0 - (t + FLOOR) * 0.9, 20.0, 10.0)?;
-        assert_eq!(
-            run(&stl, &scad, None, None, None, None, None, FLOOR).verdict,
-            Verdict::Pass
+        assert!(
+            run(&stl, &scad, None, None, None, None, None, FLOOR)
+                .verdict
+                .is_pass()
         );
         write_box(&stl, 40.0 - (t + FLOOR) * 1.1, 20.0, 10.0)?;
         assert_eq!(
@@ -1552,7 +1610,7 @@ mod tests {
         fs::write(&scad, "$fn = 8;\n// EXPECTED_BBOX: [40, 20, 10]\n")?;
         write_box(&stl, 40.0, 20.0, 10.0)?;
         let out = run(&stl, &scad, None, None, None, None, None, FLOOR);
-        assert_eq!(out.verdict, Verdict::Pass);
+        assert!(out.verdict.is_pass());
         let records = crate::schema_valid_records(&out);
         assert_eq!(records.len(), 3, "{records:#?}");
         for (r, axis) in records.iter().zip(["X", "Y", "Z"]) {
@@ -1648,13 +1706,13 @@ mod tests {
         }
         write_box(&stl, 40.000_000_000_001, 20.0, 10.0)?;
         let noise = run(&stl, &scad, None, None, None, None, None, FLOOR);
-        assert_eq!(noise.verdict, Verdict::Pass, "{noise:?}");
+        assert!(noise.verdict.is_pass(), "{noise:?}");
         // A declaration printed to fewer places states the extent only that far: `40.00` is
         // +-0.005 mm, which covers 40.003 (a rounded nominal such as `67.95` for gear tips).
         fs::write(&scad, "$fn = 8;\n// EXPECTED_BBOX: [40.00, 20, 10]\n")?;
         write_box(&stl, 40.003, 20.0, 10.0)?;
         let rounded = run(&stl, &scad, None, None, None, None, None, FLOOR);
-        assert_eq!(rounded.verdict, Verdict::Pass, "{rounded:?}");
+        assert!(rounded.verdict.is_pass(), "{rounded:?}");
         assert_eq!(
             crate::schema_valid_records(&rounded)[0]["evidence_class"],
             "BOUNDED"

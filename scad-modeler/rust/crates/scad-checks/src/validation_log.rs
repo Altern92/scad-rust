@@ -36,7 +36,7 @@ pub fn run(
     project: Option<&str>,
 ) -> Outcome {
     log_run(checker, exit_code, command, summary, project);
-    Outcome::new(Verdict::Pass, Vec::new())
+    Outcome::new(Verdict::Done, Vec::new())
 }
 
 /// Library-facing logging function for checkers that append their own result.

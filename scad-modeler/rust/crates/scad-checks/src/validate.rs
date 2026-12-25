@@ -4369,7 +4369,7 @@ mod render_cache_tests {
             warm.starts_with("\u{0}CACHE_HIT\n"),
             "warm render was not a cache hit"
         );
-        assert_eq!(verdict().verdict, Verdict::Pass);
+        assert!(verdict().verdict.is_pass());
         let (changed, log) = render("Manifold", &root, &source, &dest, &["W=30".into()], false)?;
         assert!(matches!(changed, Rendered::Geometry));
         assert!(

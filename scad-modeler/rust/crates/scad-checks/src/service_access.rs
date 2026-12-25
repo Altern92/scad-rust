@@ -820,7 +820,7 @@ pub fn run(
     } else if item_verdicts.contains(&Judged::Inconclusive) {
         Verdict::Inconclusive("unresolved-service-access".into())
     } else {
-        Verdict::Pass
+        judged_pass(item_verdicts.len())
     };
     let mut outcome = Outcome::new(verdict, lines);
     if outcome.json.is_none() {
@@ -830,6 +830,10 @@ pub fn run(
         json["records"] = Value::Array(records);
     }
     outcome
+}
+
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }
 
 #[cfg(test)]
@@ -1011,7 +1015,7 @@ mod tests {
             ]))]),
         );
         let outcome = run(&root, None, None, 0.4, 0.1, 2.0);
-        assert_eq!(outcome.verdict, Verdict::Pass);
+        assert!(outcome.verdict.is_pass());
         assert!(
             outcome
                 .lines
@@ -1051,7 +1055,7 @@ mod tests {
         item["paths"][0]["approach"]["length_mm"] = json!(3.0);
         write_declaration(&root, json!([item]));
         let outcome = run(&root, None, None, 0.4, 0.01, 2.0);
-        assert_eq!(outcome.verdict, Verdict::Pass, "{:?}", outcome.lines);
+        assert!(outcome.verdict.is_pass(), "{:?}", outcome.lines);
         let record = &outcome.json.as_ref().unwrap()["records"][0];
         let value = scad_core::num::produced(&record["measured"]["value"]).unwrap();
         let sampled = scad_core::num::produced(&record["measured"]["uncertainty"]["hi"]).unwrap();

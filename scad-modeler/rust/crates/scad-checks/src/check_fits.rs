@@ -1080,6 +1080,10 @@ pub(crate) fn run_with_model(
 }
 
 /// The fits check over these positioned STLs (stem = part name).
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
+}
+
 #[cfg(test)]
 fn run_stls(
     project_dir: &Path,
@@ -1259,6 +1263,7 @@ fn run_stls_with_model(
     let mut warns = Vec::new();
     let mut oks = Vec::new();
     let mut inconclusive = Vec::new();
+    let mut judged_fits = 0usize;
     let mut records = Vec::new();
     let mut ctx = RecordContext {
         requirement,
@@ -1267,6 +1272,7 @@ fn run_stls_with_model(
         model,
     };
     for (pn, hn, f) in &fits {
+        judged_fits = judged_fits.saturating_add(1);
         let result = measure_fit(
             f, &parts[pn], &parts[hn], pn, hn, &options, &joints, &mut ctx,
         );
@@ -1357,10 +1363,17 @@ fn run_stls_with_model(
     }
     lines.push(format!(
         "PASS: fits, {} fit(s) checked, {} warning(s)",
-        fits.len(),
+        judged_fits,
         warns.len()
     ));
-    with_records(Outcome::new(Verdict::Pass, lines))
+    with_records(Outcome::new(
+        if judged_fits == 0 {
+            Verdict::Done
+        } else {
+            judged_pass(judged_fits)
+        },
+        lines,
+    ))
 }
 
 #[cfg(test)]
@@ -1675,7 +1688,7 @@ mod tests {
         let tube = fit_case_with_bore(96, 22.2, 22.0, Some(20.0), fit, 0.05, &[]);
         let solid = fit_case_with_bore(96, 22.2, 24.0, None, fit, 0.05, &[]);
         assert_eq!(ring.verdict, Verdict::Fail, "ring OD 24 / ID 22: {ring:?}");
-        assert_eq!(tube.verdict, Verdict::Pass, "tube OD 22 / ID 20: {tube:?}");
+        assert!(tube.verdict.is_pass(), "tube OD 22 / ID 20: {tube:?}");
         assert_eq!(solid.verdict, Verdict::Fail, "solid OD 24: {solid:?}");
     }
 
@@ -1693,7 +1706,7 @@ mod tests {
         let fit = r#""clearance_mm":0.2"#;
         let bore = || prism(20.0, Some(11.1), 96);
         let good = fit_case_meshes(bore(), mesh, fit, 0.05, &[]);
-        assert_eq!(good.verdict, Verdict::Pass, "{good:?}");
+        assert!(good.verdict.is_pass(), "{good:?}");
     }
 
     fn record(outcome: &Outcome) -> Value {
@@ -1744,7 +1757,7 @@ mod tests {
     fn formula_tol_004_reference_clearance_fit() {
         // 128 facets: the proven interval stays inside 0.2 +- 0.05, so PASS with a BOUNDED record.
         let o = clearance_fit(128, 10.2, 0.2, 0.05);
-        assert_eq!(o.verdict, Verdict::Pass, "{o:?}");
+        assert!(o.verdict.is_pass(), "{o:?}");
         assert!(
             o.lines
                 .iter()
@@ -1802,10 +1815,7 @@ mod tests {
         let o = fit_case(128, 9.995, 9.990, fit, 0.05);
         assert_eq!(EXIT_MAP.code_for(&o.verdict), 5, "{o:?}");
         // Inside the class it still passes; beyond the band it still fails.
-        assert_eq!(
-            fit_case(128, 10.005, 9.990, fit, 0.05).verdict,
-            Verdict::Pass
-        );
+        assert!(fit_case(128, 10.005, 9.990, fit, 0.05).verdict.is_pass());
         assert_eq!(
             fit_case(128, 9.980, 9.970, fit, 0.05).verdict,
             Verdict::Fail
@@ -2178,7 +2188,7 @@ mod tests {
             0.05,
             &PARAM_FILES,
         );
-        assert_eq!(pass.verdict, Verdict::Pass, "{pass:?}");
+        assert!(pass.verdict.is_pass(), "{pass:?}");
         assert!(record(&pass).get("parametric").is_none());
         let odd = fit_case_with(
             128,

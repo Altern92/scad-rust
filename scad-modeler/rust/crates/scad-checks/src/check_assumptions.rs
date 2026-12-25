@@ -1,4 +1,4 @@
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{Checked, ExitMap, Outcome, Verdict};
 use std::fs;
 use std::path::Path;
 
@@ -7,7 +7,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[],
+    extra: &[("no-critical-items", 2), ("no-assumptions-table", 2)],
 };
 
 const RESOLVED_STATUSES: &[&str] = &["confirmed", "verified", "resolved", "closed"];
@@ -91,7 +91,7 @@ pub fn run(calc_path: &Path) -> Outcome {
     let lines: Vec<&str> = text.lines().collect();
     let Some((header, start)) = find_table(&lines) else {
         return Outcome::new(
-            Verdict::Pass,
+            Verdict::NotApplicable("no-assumptions-table".into()),
             vec![format!(
                 "WARNING: no decisions/assumptions log table (with a Criticality column) found in {}; skipping.",
                 calc_path.display()
@@ -118,7 +118,10 @@ pub fn run(calc_path: &Path) -> Outcome {
             .filter(|row| row_value(row, criticality_col).to_lowercase() == "critical")
             .count();
         return Outcome::new(
-            Verdict::Pass,
+            Checked::new(rows.len()).map_or(
+                Verdict::NotApplicable("no-critical-items".into()),
+                Verdict::Passed,
+            ),
             vec![format!(
                 "OK: {critical_count} critical item(s) in the log, all resolved ({} rows total).",
                 rows.len()
@@ -150,7 +153,7 @@ pub fn run(calc_path: &Path) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::run;
-    use scad_core::Verdict;
+    use scad_core::{Checked, Verdict};
     use std::path::PathBuf;
 
     fn temp_file(label: &str, text: &str) -> PathBuf {
@@ -169,11 +172,22 @@ mod tests {
             "| ID | Criticality | Statement | Status |\n|---|---|---|---|\n| A1 | Critical | Measured | Verified |\n| A2 | Ordinary | Cosmetic | Open |\n",
         );
         let outcome = run(&path);
-        assert_eq!(outcome.verdict, Verdict::Pass);
+        assert!(outcome.verdict.is_pass());
         assert_eq!(
             outcome.lines,
             ["OK: 1 critical item(s) in the log, all resolved (2 rows total)."]
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn pass_count_is_number_of_rows_examined() {
+        let path = temp_file(
+            "count",
+            "| Criticality | Status |\n|---|---|\n| Critical | Verified |\n| Critical | Closed |\n| Ordinary | Open |\n",
+        );
+        let outcome = run(&path);
+        assert_eq!(outcome.verdict, Verdict::Passed(Checked::new(3).unwrap()));
         let _ = std::fs::remove_file(path);
     }
 
