@@ -133,7 +133,7 @@ pub fn run(stls: &[PathBuf], pitch: f64, min_gap: f64) -> Outcome {
     }
     let mut out = Outcome::new(
         if errors.is_empty() {
-            Verdict::Pass
+            Verdict::Done
         } else {
             Verdict::Degraded("not checked".into())
         },
@@ -178,6 +178,13 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn successful_voxel_sampling_is_done_without_claiming_a_judgment() {
+        let stl = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/metamorphic/hole_fn8.stl");
+        let outcome = run(&[stl], 0.4, 0.4);
+        assert_eq!(outcome.verdict, Verdict::Done);
     }
 
     #[test]

@@ -146,6 +146,64 @@ fn variants_exit_zero_when_a_variant_passes_and_three_when_none_does() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn printability_with_no_evaluated_limit_exits_not_checked() {
+    let dir = fixture_dir("printability-no-checks");
+    let stl = dir.join("cube.stl");
+    box_stl(&stl, [0.0; 3], [10.0; 3]);
+    let result = dir.join("result.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args([
+            "check-printability",
+            "--min-wall",
+            "0",
+            "--overhang-deg",
+            "90",
+            "--stl",
+        ])
+        .arg(&stl)
+        .arg("--result-json")
+        .arg(&result)
+        .env("SCAD_NO_CACHE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let doc: Value = serde_json::from_slice(&fs::read(result).unwrap()).unwrap();
+    assert_eq!(doc["verdict"], "DEGRADED");
+    assert_eq!(doc["exit_code"], 2);
+    assert_eq!(doc["records"][0]["verdict"], "SKIPPED");
+    assert!(
+        doc["records"][0]
+            .get("measured")
+            .is_none_or(serde_json::Value::is_null)
+    );
+}
+
+#[test]
+fn printability_cube_with_default_overhang_limit_is_judged() {
+    let dir = fixture_dir("printability-cube-overhang-judged");
+    let stl = dir.join("cube.stl");
+    box_stl(&stl, [0.0; 3], [10.0; 3]);
+    let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["check-printability", "--min-wall", "0", "--stl"])
+        .arg(&stl)
+        .env("SCAD_NO_CACHE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn repair_project(root: &Path, gap: &str) {
     fs::create_dir_all(root.join("parts")).unwrap();
     fs::write(root.join("params.scad"), format!("gap = {gap};\n")).unwrap();

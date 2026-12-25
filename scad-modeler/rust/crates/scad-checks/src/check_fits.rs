@@ -1693,6 +1693,40 @@ mod tests {
     }
 
     #[test]
+    fn two_duplicate_declared_fits_pin_two_measurements() {
+        let n = 96;
+        let root =
+            std::env::temp_dir().join(format!("scad-fit-count-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(root.join("parts")).unwrap();
+        let stls: Vec<PathBuf> = [
+            ("hole", prism(20.0, Some(5.1), n)),
+            ("peg", prism(5.0, None, n)),
+        ]
+        .into_iter()
+        .map(|(name, mesh)| {
+            let path = root.join(format!("{name}.stl"));
+            scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+            path
+        })
+        .collect();
+        let joints = root.join("joints.json");
+        fs::write(&joints, r#"{"contacts":[{"pair":["peg","hole"],"fit":{"peg":"peg","hole":"hole","clearance_mm":0.2,"axis":[0,0,1],"at":[0,0,5]}},{"pair":["peg","hole"],"fit":{"peg":"peg","hole":"hole","clearance_mm":0.2,"axis":[0,0,1],"at":[0,0,5]}}]}"#).unwrap();
+        let options = FitOptions {
+            tolerance: 0.05,
+            measurement_tolerance: 0.01,
+            near_distance: 0.3,
+            minimum_area: 1.0,
+            strict: false,
+        };
+        let outcome = run_stls(&root, &stls, Some(&joints), options, None);
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        ); // 2 declared fits measured
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn bearing_peg_is_measured_on_its_outermost_ring() {
         // Three nested rings: six walls on every ray; only the last one is the peg's diameter.
         let mut mesh = prism(11.0, Some(9.0), 96);

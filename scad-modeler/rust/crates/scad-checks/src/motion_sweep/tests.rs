@@ -572,6 +572,33 @@ fn static_entry_resolves_exactly_when_stems_differ_only_in_case() {
 }
 
 #[test]
+fn two_motion_entries_pin_two_swept_pairs() {
+    let dir =
+        std::env::temp_dir().join(format!("scad-motion-count-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&dir).unwrap();
+    let stls: Vec<PathBuf> = [("a", 0.0), ("b", 100.0)]
+        .iter()
+        .map(|(name, x)| {
+            let path = dir.join(format!("{name}.stl"));
+            scad_mesh::write_stl(
+                &mut fs::File::create(&path).unwrap(),
+                &cube([*x, 0., 0.], [x + 10., 10., 10.]),
+            )
+            .unwrap();
+            path
+        })
+        .collect();
+    let joints = dir.join("joints.json");
+    fs::write(&joints, r#"{"motion":[{"id":"m1","range_deg":[0,10],"step_deg":5,"drivers":[{"part":"a","type":"prismatic","axis":[0,0,1]}]},{"id":"m2","range_deg":[0,10],"step_deg":5,"drivers":[{"part":"a","type":"prismatic","axis":[0,0,1]}]}]}"#).unwrap();
+    let out = run(&joints, &stls, None, None);
+    assert_eq!(
+        out.verdict,
+        Verdict::Passed(scad_core::Checked::new(2).unwrap())
+    ); // 1 moving pair x 2 motion entries
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn containment_detects_full_cube_overlap_but_preserves_cavity_clearance() {
     let cube_2mm = cube([4.0, 4.0, 4.0], [6.0, 6.0, 6.0]);
     let solid = cube([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);

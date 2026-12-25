@@ -1302,6 +1302,28 @@ mod tests {
         assert!(o.lines[0].contains("each have a joint"));
     }
     #[test]
+    fn connected_and_retained_graph_pins_both_part_judgements() {
+        let p = Temp::new();
+        for n in ["a", "b"] {
+            fs::write(p.path().join(format!("parts/{n}.scad")), "cube(1);\n").unwrap();
+        }
+        fs::write(
+            p.path().join("joints.json"),
+            r#"{"contacts":[{"pair":["a","b"]}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            p.path().join("attachments.json"),
+            r#"[{"part":"a","to":"b"},{"part":"b","to":"a"}]"#,
+        )
+        .unwrap();
+        let o = run(p.path(), None);
+        assert_eq!(
+            o.verdict,
+            Verdict::Passed(scad_core::Checked::new(4).unwrap())
+        ); // 2 parts for joints + 2 parts for retention
+    }
+    #[test]
     fn unjoined_and_unretained_parts_fail_both_gates() {
         let p = Temp::new();
         for n in ["a", "b"] {

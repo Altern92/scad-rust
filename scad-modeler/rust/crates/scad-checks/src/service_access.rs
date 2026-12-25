@@ -1043,6 +1043,22 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn two_clear_service_items_pin_two_judgements() {
+        let root = fixture_root();
+        setup_target(&root);
+        let mut a = base_item(json!([path("access-a", [-1.0, 0.0, 0.0])]));
+        let mut b = base_item(json!([path("access-b", [-1.0, 0.0, 0.0])]));
+        a["id"] = json!("service-a");
+        b["id"] = json!("service-b");
+        write_declaration(&root, json!([a, b]));
+        let outcome = run(&root, None, None, 0.4, 0.1, 2.0);
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        ); // 2 service items
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn engaged_tip_touching_the_target_withdraws_clear_with_a_proven_bound() {
         // Real engagement: the tip face touches the target; only the tip may come that close.
         let root = fixture_root();
