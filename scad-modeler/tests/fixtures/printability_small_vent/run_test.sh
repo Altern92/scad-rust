@@ -6,7 +6,12 @@ SCAD_CHECK_BIN=${SCAD_CHECK_BIN:-scad-check}
 out=
 run_case() {
     label=$1 expected=$2 stl=$3 process=$4
-    out=$("$SCAD_CHECK_BIN" check-printability --stl "$here/$stl" --process "$process" --overhang-deg 90 --wall-samples 1 --min-wall 0 2>&1)
+    bed_args=
+    if [ "$process" = fdm ]; then
+        bed_args='--bed 100 100 100'
+    fi
+    # shellcheck disable=SC2086
+    out=$("$SCAD_CHECK_BIN" check-printability --stl "$here/$stl" --process "$process" --overhang-deg 90 --wall-samples 1 --min-wall 0 $bed_args 2>&1)
     rc=$?
     if [ "$rc" -ne "$expected" ]; then
         echo "FAIL printability_small_vent: $label expected exit $expected, got $rc" >&2

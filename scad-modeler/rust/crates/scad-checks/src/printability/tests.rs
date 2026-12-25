@@ -248,7 +248,7 @@ fn printability_traceability_controls_pass_verdict_and_records() {
 
     let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, Some(0.0), 0, 0.05);
 
-    assert_eq!(result.verdict, Verdict::Pass);
+    assert!(result.verdict.is_pass());
     let records = result.json.unwrap()["records"].as_array().unwrap().clone();
     assert!(!records.is_empty());
     assert!(
@@ -285,6 +285,36 @@ fn untraceable_data_does_not_hide_a_printability_failure() {
 }
 
 #[test]
+fn printability_count_includes_bed_axes_and_thick_section_comparisons() {
+    let path = std::env::temp_dir().join(format!("printability-count-{}.stl", std::process::id()));
+    let mesh = cube([0.0; 3], [10.0; 3], false);
+    let mut file = std::fs::File::create(&path).unwrap();
+    scad_mesh::write_stl(&mut file, &mesh).unwrap();
+
+    let result = super::run_with_options(
+        &path,
+        [0.0, 0.0, 1.0],
+        45.0,
+        0.4,
+        Some(0.0),
+        0,
+        0.05,
+        super::PrintabilityOptions {
+            bed: Some([200.0; 3]),
+            max_thick: Some(20.0),
+            ..Default::default()
+        },
+    );
+
+    // 12 cube faces + 3 bed axes + 1 thick-section limit.
+    assert_eq!(
+        result.verdict,
+        Verdict::Passed(scad_core::Checked::new(12 + 3 + 1).unwrap()),
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn printability_numpy_choice_rng_matches_pinned_default_rng() {
     let ids = samples(2048, 1500);
     assert_eq!(ids.len(), 1500);
@@ -297,6 +327,7 @@ fn printability_numpy_choice_rng_matches_pinned_default_rng() {
 #[test]
 fn bridges_fail_only_when_the_span_exceeds_the_limit() {
     let overhang = super::p38_overhang::Overhang {
+        compared_faces: 2,
         total_down_area: 40.0,
         worst_angle: Some(0.0),
         regions: Vec::new(),
@@ -846,7 +877,7 @@ fn small_vent_warns_for_fdm_and_fails_for_sla_and_sls() {
             .collect();
         assert_eq!(trapped.len(), 1, "{process:?}: {text}");
         if process == PrintProcess::Fdm {
-            assert_eq!(narrow.verdict, Verdict::Pass, "{text}");
+            assert!(narrow.verdict.is_pass(), "{text}");
             assert!(trapped[0].starts_with("WARN: "), "{text}");
         } else {
             assert_eq!(narrow.verdict, Verdict::Fail, "{process:?}: {text}");
@@ -1243,6 +1274,56 @@ fn zero_minimum_wall_skips_rays_and_satisfies_the_wall_check() {
 }
 
 #[test]
+fn drain_verdict_counts_decided_resin_check_but_not_fdm_warning() {
+    let path = std::env::temp_dir().join(format!(
+        "printability-drain-judged-{}.stl",
+        scad_core::unique_suffix()
+    ));
+    std::fs::File::create(&path)
+        .and_then(|mut file| scad_mesh::write_stl(&mut file, &cube([0.0; 3], [10.0; 3], false)))
+        .unwrap();
+
+    let sla = super::run_with_options(
+        &path,
+        [0.0, 0.0, 1.0],
+        90.0,
+        0.4,
+        Some(0.0),
+        1,
+        0.05,
+        super::PrintabilityOptions {
+            process: super::PrintProcess::Sla,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        sla.verdict,
+        Verdict::Passed(scad_core::Checked::new(1).unwrap()),
+        "a decided solid drain check is one judged item"
+    );
+
+    let fdm = super::run_with_options(
+        &path,
+        [0.0, 0.0, 1.0],
+        90.0,
+        0.4,
+        Some(0.0),
+        1,
+        0.05,
+        super::PrintabilityOptions {
+            process: super::PrintProcess::Fdm,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        fdm.verdict,
+        Verdict::Degraded("printability-no-checks".into()),
+        "FDM drain only warns and no other check is active"
+    );
+    assert!(std::fs::remove_file(path).is_ok());
+}
+
+#[test]
 #[ignore = "AC-R28 item 2 is blocked: current area-per-ray estimate is not a defensible thickness bound; resolving it also changes wall verdicts in existing fixtures"]
 fn wall_thickness_resolution_blockers_reproduce_record_and_command_mismatch() {
     let path = std::env::temp_dir().join(format!(
@@ -1275,7 +1356,7 @@ fn wall_thickness_resolution_blockers_reproduce_record_and_command_mismatch() {
         .unwrap();
     // The record says INCONCLUSIVE while the command still returns PASS.
     assert_eq!(wall_record["verdict"], "INCONCLUSIVE");
-    assert!(matches!(near_limit.verdict, Verdict::Pass));
+    assert!(near_limit.verdict.is_pass());
 
     let comfortably_thick = run(&cube([0.0; 3], [10.0, 10.0, 5.0], false));
     let records = comfortably_thick.json.as_ref().unwrap()["records"]

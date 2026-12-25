@@ -1051,7 +1051,10 @@ pub(crate) fn run_with_assets(
     notes.push(format!(
         "OK: {checked} declared bore(s) clear along their full path."
     ));
-    Outcome::new(Verdict::Pass, notes)
+    Outcome::new(
+        scad_core::Checked::new(checked).map_or(Verdict::Done, Verdict::Passed),
+        notes,
+    )
 }
 
 #[cfg(test)]
@@ -1184,13 +1187,22 @@ mod tests {
         let bores = stem.with_extension("json");
         let mut file = File::create(&stl).expect("create temporary STL");
         scad_mesh::write_stl(&mut file, mesh).expect("write temporary STL");
-        let entry = serde_json::json!([{
-            "name": "D5",
-            "part": stl.file_stem().unwrap().to_string_lossy(),
-            "start": [0, 0, -0.95],
-            "end": [0, 0, 5.95],
-            "diameter": 5
-        }]);
+        let entry = serde_json::json!([
+            {
+                "name": "D5",
+                "part": stl.file_stem().unwrap().to_string_lossy(),
+                "start": [0, 0, -0.95],
+                "end": [0, 0, 5.95],
+                "diameter": 5
+            },
+            {
+                "name": "D5-copy",
+                "part": stl.file_stem().unwrap().to_string_lossy(),
+                "start": [0, 0, -0.95],
+                "end": [0, 0, 5.95],
+                "diameter": 5
+            }
+        ]);
         fs::write(&bores, entry.to_string()).expect("write temporary bores file");
         let result = run(&bores, std::slice::from_ref(&stl));
         let _ = fs::remove_file(stl);
@@ -1202,7 +1214,11 @@ mod tests {
     fn nominal_faceted_bore_has_no_gauge_intrusion() {
         let plate = faceted_bore_plate();
         let result = run_mesh_check(&plate);
-        assert!(matches!(result.verdict, Verdict::Pass), "{result:?}");
+        assert!(result.verdict.is_pass(), "{result:?}");
+        assert_eq!(
+            result.verdict,
+            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
     }
 
     #[test]

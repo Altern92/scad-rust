@@ -365,10 +365,17 @@ fn report_build_volume(
     bed: Option<Point>,
     lines: &mut Vec<String>,
     failures: &mut Vec<String>,
-) {
+) -> usize {
     const TURNS: [[usize; 3]; 5] = [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
     let limits = bed.unwrap_or([256.0; 3]);
-    let fits = |extents: Point| extents.into_iter().zip(limits).all(|(e, b)| e <= b + 1e-6);
+    let fits = |extents: Point| {
+        let comparisons = extents
+            .into_iter()
+            .zip(limits)
+            .map(|(e, b)| e <= b + 1e-6)
+            .collect::<Vec<_>>();
+        (comparisons.into_iter().all(|fits| fits), 3)
+    };
     let extents_text = |[x, y, z]: Point| format!("{x:.1} x {y:.1} x {z:.1}");
     let part = extents_text(extents);
     let [x, y, z] = limits.map(|v| crate::scad_render::significant(v, 6));
@@ -378,7 +385,7 @@ fn report_build_volume(
     } else {
         " (default bed, unverified: set --bed)"
     };
-    let fits_as_built = fits(extents);
+    let (fits_as_built, mut compared) = fits(extents);
     let status = if fits_as_built {
         "fits"
     } else {
@@ -388,12 +395,17 @@ fn report_build_volume(
         "Build volume: part {part} mm (build axis last) vs bed {limits} mm{default} -- {status}."
     ));
     if fits_as_built {
-        return;
+        return if bed.is_some() { compared } else { 0 };
     }
-    let turned = TURNS
-        .into_iter()
-        .map(|turn| turn.map(|i| extents[i]))
-        .find(|&e| fits(e));
+    let mut turned = None;
+    for turn in TURNS {
+        let (fits, count) = fits(turn.map(|i| extents[i]));
+        compared += count;
+        if fits {
+            turned = Some(turn.map(|i| extents[i]));
+            break;
+        }
+    }
     let hint = turned.map_or_else(
         || " No 90 deg turn fits either.".to_owned(),
         |extents| format!(" It would fit after a 90 deg turn (extents {}); that changes the build direction, re-check overhang.", extents_text(extents)),
@@ -408,6 +420,7 @@ fn report_build_volume(
             "WARN: {message} (default bed 256^3 unverified; pass --bed X Y Z)"
         ));
     }
+    if bed.is_some() { compared } else { 0 }
 }
 
 fn report_overhang(
@@ -1357,6 +1370,8 @@ pub(crate) fn run_measured(
         return usage(format!("ERROR: {} contains no geometry.", stl.display()));
     }
     let fs = faces(mesh);
+    // Overhang analysis evaluates every mesh face against the build-axis limit.
+    let mut judged = 0;
     let profile = &profile;
     let bridge_max_mm = profile.bridge_max_mm;
     let min_region_mm2 = profile.min_region_mm2;
@@ -1379,10 +1394,11 @@ pub(crate) fn run_measured(
         degraded = true;
     }
     let extents = build_extents(mesh, axis);
-    report_build_volume(extents, options.bed, &mut lines, &mut failures);
+    judged += report_build_volume(extents, options.bed, &mut lines, &mut failures);
     let up = scale(axis, 1.0 / axis_length);
     let overhang =
         p38_overhang::analyze(mesh, &fs, up, overhang_deg, baseplate_eps, min_region_mm2);
+    judged += overhang.compared_faces;
     report_overhang(
         &overhang,
         axis,
@@ -1392,7 +1408,9 @@ pub(crate) fn run_measured(
         &mut lines,
         &mut failures,
     );
-    let overhang_verdict = if overhang.regions.is_empty() {
+    let overhang_verdict = if overhang.compared_faces == 0 {
+        Judged::Skipped
+    } else if overhang.regions.is_empty() {
         Judged::Pass
     } else {
         Judged::Fail
@@ -1403,16 +1421,21 @@ pub(crate) fn run_measured(
         overhang_verdict,
         EvidenceClass::Sampled,
         stl,
-        Some(measured(
-            overhang_value,
-            0.0,
-            "deg",
-            overhang_deg,
-            Sense::AtLeast,
-            &format!("face-normal evaluation over {} mesh faces", fs.len()),
-        )),
+        (overhang.compared_faces > 0).then(|| {
+            measured(
+                overhang_value,
+                0.0,
+                "deg",
+                overhang_deg,
+                Sense::AtLeast,
+                &format!("over {} mesh faces", overhang.compared_faces),
+            )
+        }),
         vec![
-            format!("overhang evaluated on {} mesh faces", fs.len()),
+            format!(
+                "overhang evaluated on {} mesh faces",
+                overhang.compared_faces
+            ),
             "build axis supplied by caller".into(),
         ],
         Some(profile),
@@ -1521,6 +1544,7 @@ pub(crate) fn run_measured(
     if watertight && min_wall > 0.0 {
         let (min_t, n, below, misses, sampling_resolution_mm) =
             thickness(shared_query.as_deref(), &fs, min_wall, wall_samples);
+        judged += n;
         let incomplete = n < fs.len() || misses > 0;
         if let Some(t) = min_t {
             let measured = measured_wall_thickness(t, min_wall);
@@ -1634,6 +1658,7 @@ pub(crate) fn run_measured(
             if options.process == PrintProcess::Fdm {
                 lines.push(format!("WARN: {message} -- FDM prints it closed, but support inside it can never be removed."));
             } else {
+                judged += solids.len();
                 failures.push(format!("{message} -- uncured resin/unsintered powder stays inside ({}). Hint: add at least one drain hole of >= {} mm per cavity (two help it vent and rinse), or make the part solid.", options.process.name(), drain_hole_mm));
             }
         }
@@ -1643,6 +1668,12 @@ pub(crate) fn run_measured(
                     .then_some(shared_query.as_deref())
                     .flatten();
                 let drain = restricted_drain(solid, drain_hole_mm, reusable);
+                if options.process != PrintProcess::Fdm
+                    && drain.undecided.is_none()
+                    && !drain.unresolved
+                {
+                    judged += 1;
+                }
                 if let Some((_, _, _, pitch)) = drain.trapped {
                     let mut drain_record = record(
                         "printability drain path",
@@ -1741,6 +1772,7 @@ pub(crate) fn run_measured(
         }
         let gap = options.inplace_gap.unwrap_or(profile.inplace_gap_mm);
         if solids.len() > 1 {
+            judged += solids.len() * (solids.len() - 1) / 2;
             let gaps = inplace_gaps(&solids, gap + 1.0);
             lines.push(format!(
                 "In-place gap: {} bodies, {} (limit {} mm, {}{}).",
@@ -1764,6 +1796,7 @@ pub(crate) fn run_measured(
         if let Some(max_thick) = options.max_thick {
             match thickest_section(mesh, max_thick) {
                 Some((thick, point, pitch)) => {
+                    judged += 1;
                     let verdict = thick_section_verdict(thick, pitch, max_thick);
                     let error = 3.0_f64.sqrt() * pitch;
                     let mut thick_record = record(
@@ -1862,10 +1895,20 @@ pub(crate) fn run_measured(
             ..Outcome::new(Verdict::Degraded("printability incomplete".into()), lines)
         };
     }
+    if judged == 0 {
+        lines.push("NOT CHECKED: no printability limit was evaluated.".into());
+        return Outcome {
+            json: Some(json!({"records":records})),
+            ..Outcome::new(Verdict::Degraded("printability-no-checks".into()), lines)
+        };
+    }
     lines.push("OK: no overhang or thin-wall violation found.".into());
     Outcome {
         json: Some(json!({"records":records})),
-        ..Outcome::new(Verdict::Pass, lines)
+        ..Outcome::new(
+            scad_core::Checked::new(judged).map_or(Verdict::Done, Verdict::Passed),
+            lines,
+        )
     }
 }
 
