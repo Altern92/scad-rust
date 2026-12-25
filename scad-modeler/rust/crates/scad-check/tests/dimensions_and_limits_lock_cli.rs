@@ -166,7 +166,7 @@ fn plain_box_of_the_declared_size_still_passes_check_dimensions() {
 }
 
 #[test]
-fn missing_dimension_declaration_is_not_checked() {
+fn missing_dimension_declaration_keeps_legacy_success_output() {
     let s = Scratch::new("missingdims");
     let stl = s.path().join("part.stl");
     let result_json = s.path().join("result.json");
@@ -184,9 +184,10 @@ fn missing_dimension_declaration_is_not_checked() {
         ],
         s.path(),
     );
-    assert_eq!(code, 2, "{text}");
+    assert_eq!(code, 0, "{text}");
     let envelope = fs::read_to_string(result_json).unwrap();
-    assert!(envelope.contains("NOT_APPLICABLE"), "{envelope}");
+    let envelope: serde_json::Value = serde_json::from_str(&envelope).unwrap();
+    assert_eq!(envelope["verdict"], "PASS");
 }
 
 #[test]

@@ -107,12 +107,12 @@ fn linked_stackup_nominal_must_match_verified_drawing_dimension() {
     assert!(fs::write(&stackup, r#"{"chains":[{"name":"axial","links":[{"name":"housing","drawing":"part.X","nominal_mm":10.0,"tol_mm":0.1}]}]}"#).is_ok());
     assert!(
         check_drawing_stackup(&root, "part", Some(&spec), &measured)
-            .is_ok_and(|(fails, count)| fails.is_empty() && count == 3)
+            .is_ok_and(|(fails, count)| fails.is_empty() && count == 2)
     );
     assert!(fs::write(&stackup, r#"{"chains":[{"name":"axial","links":[{"name":"housing","drawing":"part.X","nominal_mm":9.9,"tol_mm":0.1}]}]}"#).is_ok());
     let mismatch = check_drawing_stackup(&root, "part", Some(&spec), &measured);
     assert!(mismatch.is_ok_and(|(fails, count)| {
-        count == 3
+        count == 2
             && fails.iter().any(|line| {
                 line.contains("drawing nominal is 10.000 mm") && line.contains("declares 9.900 mm")
             })

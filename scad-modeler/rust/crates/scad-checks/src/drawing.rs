@@ -817,7 +817,6 @@ fn check_drawing_stackup(
             if forms != 1 {
                 return Err(format!("{where_}: give exactly one of tol_mm, dev_mm, iso"));
             }
-            judged += 1;
             let pair = if let Some(v) = link.get("tol_mm") {
                 let t = num::finite(v, "tol_mm")
                     .map_err(|e| format!("{where_}: {e}"))?

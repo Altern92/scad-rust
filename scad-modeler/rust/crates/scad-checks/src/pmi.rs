@@ -236,8 +236,9 @@ impl Part21 {
                     .push(format!("#{} POSITION has no datum system", t.id));
             }
         }
+        let datum_rules_judged = out.tolerances.len();
         let judged = semantic_rules(self, &mut out);
-        (out, judged)
+        (out, judged + datum_rules_judged)
     }
 }
 pub fn check(path: &Path) -> Result<(Report, Outcome), String> {
@@ -780,7 +781,7 @@ mod tests {
         assert_eq!(
             outcome.verdict,
             Verdict::Passed(
-                Checked::new(2).unwrap_or_else(|| unreachable!("two tolerance rules were judged"))
+                Checked::new(4).unwrap_or_else(|| unreachable!("four tolerance rules were judged"))
             )
         );
     }

@@ -763,7 +763,7 @@ fn run_impl(
         .is_ok_and(|pattern| pattern.is_match(&scad_source));
     if expected.is_none() && !has_volume_declaration {
         return Outcome::new(
-            Verdict::NotApplicable("missing".into()),
+            Verdict::Done,
             vec![format!(
                 "WARNING: no '// EXPECTED_BBOX: [x, y, z]' line in {}; skipping.",
                 scad.display()

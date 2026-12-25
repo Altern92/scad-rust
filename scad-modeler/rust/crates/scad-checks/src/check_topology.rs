@@ -119,7 +119,7 @@ fn run_impl(stl: &Path, scad: &Path, shared: Option<&scad_mesh::Mesh>) -> Outcom
     }
     Outcome::new(
         Verdict::Passed(
-            Checked::new(1).unwrap_or_else(|| unreachable!("checked count is positive")),
+            Checked::new(3).unwrap_or_else(|| unreachable!("three topology checks were judged")),
         ),
         vec![format!(
             "PASS: topology, {count} through-hole(s) ({detail})"
@@ -141,6 +141,28 @@ mod tests {
             output.stderr_lines,
             ["ERROR: file not found: unavailable/topology.stl"]
         );
+    }
+
+    #[test]
+    fn topology_count_includes_each_successful_check() {
+        use scad_core::{Checked, Verdict};
+        use scad_mesh::Mesh;
+        let dir =
+            std::env::temp_dir().join(format!("scad-topo-count-{}", scad_core::unique_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (stl, scad) = (dir.join("part.stl"), dir.join("part.scad"));
+        std::fs::write(&stl, "solid x\nendsolid x\n").unwrap();
+        std::fs::write(&scad, "// EXPECTED_THROUGH_HOLES: 0\ncube(1);\n").unwrap();
+        let tetrahedron = Mesh {
+            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            faces: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        };
+        let outcome = super::run_with_mesh(&stl, &scad, &tetrahedron);
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Passed(Checked::new(3).unwrap_or_else(|| unreachable!("three checks passed")))
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -197,7 +219,8 @@ mod tests {
         assert_eq!(
             super::run_with_mesh(&stl, &scad, &solid).verdict,
             Verdict::Passed(
-                Checked::new(1).unwrap_or_else(|| unreachable!("checked count is positive"))
+                Checked::new(3)
+                    .unwrap_or_else(|| unreachable!("three topology checks were judged"))
             )
         );
         for mesh in [&open, &non_manifold] {
