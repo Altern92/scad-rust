@@ -300,12 +300,54 @@ pub fn run(paths: &[PathBuf], part: Option<&str>) -> Outcome {
             line[indentation / 2..].to_owned()
         })
         .collect();
-    Outcome::new(Verdict::Pass, lines)
+    Outcome::new(
+        if output.is_empty() {
+            Verdict::Done
+        } else {
+            scad_core::Checked::new(output.len()).map_or(Verdict::Done, Verdict::Passed)
+        },
+        lines,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_counts_the_cylindrical_bores_it_extracts() {
+        let openscad = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
+        let banner = std::process::Command::new(&openscad)
+            .arg("--version")
+            .output()
+            .ok()
+            .is_some_and(|output| {
+                String::from_utf8_lossy(&output.stdout).contains("OpenSCAD")
+                    || String::from_utf8_lossy(&output.stderr).contains("OpenSCAD")
+            });
+        if !banner {
+            assert_ne!(
+                std::env::var("SCAD_TEST_REQUIRE_TOOLS").as_deref(),
+                Ok("1"),
+                "OpenSCAD is required"
+            );
+            eprintln!("SKIP bore_candidates count test: OpenSCAD version banner unavailable");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "bore-candidates-count-{}",
+            scad_core::unique_suffix()
+        ));
+        assert!(std::fs::create_dir_all(&root).is_ok());
+        let scad = root.join("panel.scad");
+        assert!(std::fs::write(&scad, "difference() { cube([20,10,10]); translate([5,5,0]) cylinder(h=10,r=2); translate([15,5,0]) cylinder(h=10,r=2); }").is_ok());
+        let outcome = run(std::slice::from_ref(&scad), None);
+        assert_eq!(
+            outcome.verdict,
+            scad_core::Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn bore_candidates_follow_difference_polarity_and_skip_tapers() -> Result<(), String> {

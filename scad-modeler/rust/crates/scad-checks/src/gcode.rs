@@ -209,6 +209,7 @@ pub fn run(
         return usage(format!("unknown profile {id}"));
     };
     let mut fail = Vec::new();
+    let mut judged = 0usize;
     let mut lines = vec![format!(
         "support extrusion: {:.3} mm / {:.3} mm total ({:.1}%), source layer/Z {:?}",
         metrics.support_mm,
@@ -221,6 +222,7 @@ pub fn run(
         metrics.support_sources
     )];
     if let Some((len, layer, z)) = metrics.longest_bridge {
+        judged += 1;
         lines.push(format!(
             "longest bridge: {len:.3} mm, layer {layer}, Z {z:.3} mm"
         ));
@@ -229,6 +231,7 @@ pub fn run(
         }
     }
     if let Some(z) = metrics.first_height {
+        judged += 1;
         lines.push(format!(
             "first layer height: {z:.3} mm, source layer 1 Z {z:.3} mm"
         ));
@@ -247,6 +250,7 @@ pub fn run(
         ));
     }
     if metrics.support_mm > 0.0 {
+        judged += 1;
         lines.push(format!(
             "support present: {:.3} mm across {} layer(s)",
             metrics.support_mm, metrics.support_layers
@@ -273,19 +277,25 @@ pub fn run(
                     area,
                     footprint
                 ));
-                if footprint > 0.0 && area < footprint * 0.5 {
-                    fail.push("first-layer bbox is under 50% of the STL bottom footprint; Hint: reorient the part so it sits on the plate".into());
+                if footprint > 0.0 {
+                    judged += 1;
+                    if area < footprint * 0.5 {
+                        fail.push("first-layer bbox is under 50% of the STL bottom footprint; Hint: reorient the part so it sits on the plate".into());
+                    }
                 }
             }
             Err(error) => return usage(format!("{}: {error}", path.display())),
         }
     }
+    judged += 1;
     let verdict = if !fail.is_empty() {
         Verdict::Fail
     } else if metrics.total_mm < MIN_EXTRUSION_MM {
         Verdict::Degraded("G-code has no extrusion moves".into())
+    } else if judged == 0 {
+        Verdict::Done
     } else {
-        Verdict::Pass
+        scad_core::Checked::new(judged).map_or(Verdict::Done, Verdict::Passed)
     };
     if metrics.total_mm < MIN_EXTRUSION_MM && fail.is_empty() {
         lines.push(
@@ -412,6 +422,20 @@ mod tests {
                 .lines
                 .iter()
                 .any(|line| line.contains("no extrusion moves"))
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pass_count_is_the_number_of_gcode_limits_compared() {
+        let root = std::env::temp_dir().join(format!("gcode-count-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&root).unwrap();
+        let gcode = root.join("count.gcode");
+        fs::write(&gcode, ";TYPE:Bridge\nM83\nG1 Z0.2\nG1 X1 E1\nG1 X2 E1\n").unwrap();
+        let outcome = run(&gcode, None, None, None);
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Passed(scad_core::Checked::new(3).unwrap())
         );
         let _ = fs::remove_dir_all(root);
     }

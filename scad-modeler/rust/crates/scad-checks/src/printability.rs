@@ -1357,6 +1357,8 @@ pub(crate) fn run_measured(
         return usage(format!("ERROR: {} contains no geometry.", stl.display()));
     }
     let fs = faces(mesh);
+    // Overhang analysis evaluates every mesh face against the build-axis limit.
+    let mut judged = fs.len();
     let profile = &profile;
     let bridge_max_mm = profile.bridge_max_mm;
     let min_region_mm2 = profile.min_region_mm2;
@@ -1521,6 +1523,7 @@ pub(crate) fn run_measured(
     if watertight && min_wall > 0.0 {
         let (min_t, n, below, misses, sampling_resolution_mm) =
             thickness(shared_query.as_deref(), &fs, min_wall, wall_samples);
+        judged += n;
         let incomplete = n < fs.len() || misses > 0;
         if let Some(t) = min_t {
             let measured = measured_wall_thickness(t, min_wall);
@@ -1865,7 +1868,10 @@ pub(crate) fn run_measured(
     lines.push("OK: no overhang or thin-wall violation found.".into());
     Outcome {
         json: Some(json!({"records":records})),
-        ..Outcome::new(Verdict::Pass, lines)
+        ..Outcome::new(
+            scad_core::Checked::new(judged).map_or(Verdict::Done, Verdict::Passed),
+            lines,
+        )
     }
 }
 

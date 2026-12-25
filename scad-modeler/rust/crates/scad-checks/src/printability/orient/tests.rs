@@ -166,7 +166,7 @@ fn tee_picks_the_only_support_free_axis_and_upright_needs_support() {
     let path = write(&tee());
     let result = orient(&path, None);
     assert_eq!(best_axis(&result), [0.0, 0.0, -1.0], "{:?}", result.lines);
-    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.lines);
+    assert!(result.verdict.is_pass(), "{:?}", result.lines);
     assert_eq!(exit(&result), 0);
     assert!(result.lines[0].starts_with("BEST --build-axis=0,0,-1 (PASS"));
     // Negative: stem-down (+z) is not support-free, so the choice above is not vacuous.
@@ -179,16 +179,26 @@ fn tee_picks_the_only_support_free_axis_and_upright_needs_support() {
 fn orient_print_output_is_identical_across_runs_and_the_cube_choice_is_stable() {
     // AC-4: determinism, on a shape with a clear winner and on a fully symmetric cube.
     // Every face of the cube ties, so the first generated candidate (+x) must win.
-    for (mesh, expected) in [
+    for (index, (mesh, expected)) in [
         (tee(), [0.0, 0.0, -1.0]),
         (blocks(&cuboid([2, 2, 2]), 5.0), [1.0, 0.0, 0.0]),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let path = write(&mesh);
         let first = orient(&path, None);
         let second = orient(&path, None);
         assert_eq!(first, second);
         assert_eq!(best_axis(&first), expected);
-        assert_eq!(first.verdict, Verdict::Pass);
+        assert!(first.verdict.is_pass());
+        if index == 1 {
+            let count = match first.verdict {
+                Verdict::Passed(count) => count.get(),
+                ref other => panic!("expected a counted pass, got {other:?}"),
+            };
+            assert_eq!(count, 6 * 2 * mesh.faces.len());
+        }
         let _ = std::fs::remove_file(path);
     }
 }
@@ -247,7 +257,12 @@ fn best_axis_fed_back_to_check_printability_gives_the_same_verdict() {
         let axis: Vec<f64> = text.split(',').filter_map(|v| v.parse().ok()).collect();
         assert_eq!(axis.len(), 3, "{text}");
         let again = check(&path, [axis[0], axis[1], axis[2]], bed);
-        assert_eq!(again.verdict, result.verdict, "{:?}", again.lines);
+        assert_eq!(
+            std::mem::discriminant(&again.verdict),
+            std::mem::discriminant(&result.verdict),
+            "{:?}",
+            again.lines
+        );
         let _ = std::fs::remove_file(path);
     }
 }
@@ -315,7 +330,11 @@ fn a_degraded_or_inconclusive_best_candidate_cannot_exit_0() {
         stl,
         vec![
             candidate([1.0, 0.0, 0.0], Verdict::Degraded("x".into()), 0.0),
-            candidate([0.0, 1.0, 0.0], Verdict::Pass, 5.0),
+            candidate(
+                [0.0, 1.0, 0.0],
+                Verdict::Passed(scad_core::Checked::new(1).unwrap()),
+                5.0,
+            ),
         ],
         5,
         None,
@@ -328,7 +347,11 @@ fn a_degraded_or_inconclusive_best_candidate_cannot_exit_0() {
 fn ranking_uses_every_measure_and_records_each_candidate() {
     let stl = write(&blocks(&[[0, 0, 0]], 5.0));
     let with = |axis, f: fn(&mut Measures)| {
-        let mut c = candidate(axis, Verdict::Pass, 0.0);
+        let mut c = candidate(
+            axis,
+            Verdict::Passed(scad_core::Checked::new(1).unwrap()),
+            0.0,
+        );
         if let Some(m) = c.measures.as_mut() {
             f(m);
         }

@@ -5,7 +5,7 @@ mod cnc_sections;
 mod sheet;
 mod weld;
 
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{Checked, ExitMap, Outcome, Verdict};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -155,7 +155,7 @@ pub(crate) fn run_with_artifacts(
     } else if unverified > 0 {
         Verdict::Degraded("unverified manufacturing checks".into())
     } else {
-        Verdict::Pass
+        Checked::new(parts.len()).map_or(Verdict::Done, Verdict::Passed)
     };
     let mut summary = format!("DFM: {} part(s), {failures} failure(s)", parts.len());
     if unverified > 0 {
@@ -163,6 +163,36 @@ pub(crate) fn run_with_artifacts(
     }
     lines.push(summary);
     Outcome::new(verdict, lines)
+}
+
+#[cfg(test)]
+mod verdict_count_tests {
+    use super::*;
+
+    #[test]
+    fn two_sheet_parts_produce_a_counted_pass() {
+        let root = std::env::temp_dir().join(format!("dfm-count-{}", scad_core::unique_suffix()));
+        assert!(std::fs::create_dir_all(&root).is_ok());
+        let dfm = root.join("dfm.json");
+        let build = root.join("build");
+        let part = serde_json::json!({
+            "process":"sheet", "thickness_mm":1.0, "min_bend_radius_mm":1.0,
+            "width_mm":20.0, "k_factor":0.3, "flats_mm":[10.0]
+        });
+        assert!(
+            std::fs::write(
+                &dfm,
+                serde_json::json!({"parts":{"a":part,"b":part}}).to_string()
+            )
+            .is_ok()
+        );
+        let outcome = run_with_artifacts(&dfm, &build, None);
+        assert_eq!(
+            outcome.verdict,
+            Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 #[cfg(all(test, unix))]

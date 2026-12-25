@@ -248,7 +248,14 @@ fn printability_traceability_controls_pass_verdict_and_records() {
 
     let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, Some(0.0), 0, 0.05);
 
-    assert_eq!(result.verdict, Verdict::Pass);
+    assert!(result.verdict.is_pass());
+    assert_eq!(
+        match result.verdict {
+            Verdict::Passed(count) => count.get(),
+            other => panic!("expected a counted pass, got {other:?}"),
+        },
+        mesh.faces.len()
+    );
     let records = result.json.unwrap()["records"].as_array().unwrap().clone();
     assert!(!records.is_empty());
     assert!(
@@ -846,7 +853,7 @@ fn small_vent_warns_for_fdm_and_fails_for_sla_and_sls() {
             .collect();
         assert_eq!(trapped.len(), 1, "{process:?}: {text}");
         if process == PrintProcess::Fdm {
-            assert_eq!(narrow.verdict, Verdict::Pass, "{text}");
+            assert!(narrow.verdict.is_pass(), "{text}");
             assert!(trapped[0].starts_with("WARN: "), "{text}");
         } else {
             assert_eq!(narrow.verdict, Verdict::Fail, "{process:?}: {text}");
@@ -1275,7 +1282,7 @@ fn wall_thickness_resolution_blockers_reproduce_record_and_command_mismatch() {
         .unwrap();
     // The record says INCONCLUSIVE while the command still returns PASS.
     assert_eq!(wall_record["verdict"], "INCONCLUSIVE");
-    assert!(matches!(near_limit.verdict, Verdict::Pass));
+    assert!(near_limit.verdict.is_pass());
 
     let comfortably_thick = run(&cube([0.0; 3], [10.0, 10.0, 5.0], false));
     let records = comfortably_thick.json.as_ref().unwrap()["records"]

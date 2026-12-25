@@ -87,13 +87,27 @@ fn support_seconds(result: &Value) -> Option<f64> {
 
 /// Compare each STL's Rust overhang verdict with slicer generated support.
 pub fn run(stls: &[PathBuf], machine: &str, process: &str, filament: &str) -> Outcome {
-    if stls.is_empty() {
-        return usage("at least one STL is required".into());
-    }
     let binary = env::var_os("SLICER_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(format!("{APP}/MacOS/BambuStudio")));
-    if !executable(&binary) {
+    let root = env::var_os("SLICER_PROFILES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("{APP}/Resources/profiles/BBL")));
+    run_with_config(stls, machine, process, filament, &binary, &root)
+}
+
+fn run_with_config(
+    stls: &[PathBuf],
+    machine: &str,
+    process: &str,
+    filament: &str,
+    binary: &Path,
+    root: &Path,
+) -> Outcome {
+    if stls.is_empty() {
+        return usage("at least one STL is required".into());
+    }
+    if !executable(binary) {
         return Outcome::new(
             Verdict::Degraded("slicer unavailable".into()),
             vec![format!(
@@ -102,9 +116,6 @@ pub fn run(stls: &[PathBuf], machine: &str, process: &str, filament: &str) -> Ou
             )],
         );
     }
-    let root = env::var_os("SLICER_PROFILES")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("{APP}/Resources/profiles/BBL")));
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let work = env::temp_dir().join(format!("slicer_oracle_{}_{}", std::process::id(), id));
     if let Err(e) = fs::create_dir_all(&work) {
@@ -120,7 +131,7 @@ pub fn run(stls: &[PathBuf], machine: &str, process: &str, filament: &str) -> Ou
         .into_iter()
         .enumerate()
         {
-            let mut profile = flatten(&root, kind, name, &mut Vec::new())?;
+            let mut profile = flatten(root, kind, name, &mut Vec::new())?;
             if kind == "process" {
                 profile["enable_support"] = Value::String("1".into());
             }
@@ -151,7 +162,7 @@ pub fn run(stls: &[PathBuf], machine: &str, process: &str, filament: &str) -> Ou
             return usage(e.to_string());
         }
         let loaded = format!("{};{}", paths[0].display(), paths[1].display());
-        let mut command = Command::new(&binary);
+        let mut command = Command::new(binary);
         command
             .args(["--load-settings", &loaded, "--load-filaments"])
             .arg(&paths[2])
@@ -232,7 +243,7 @@ pub fn run(stls: &[PathBuf], machine: &str, process: &str, filament: &str) -> Ou
         if missed > 0 {
             Verdict::Fail
         } else {
-            Verdict::Pass
+            scad_core::Checked::new(stls.len()).map_or(Verdict::Done, Verdict::Passed)
         },
         lines,
     )
@@ -268,5 +279,53 @@ mod tests {
         );
         let _ = fs::remove_dir_all(root);
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod verdict_count_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn two_stls_compared_by_the_slicer_produce_a_counted_pass() {
+        let root = env::temp_dir().join(format!("slicer-count-{}", scad_core::unique_suffix()));
+        let profiles = root.join("profiles");
+        assert!(fs::create_dir_all(&profiles).is_ok());
+        for kind in ["machine", "process", "filament"] {
+            assert!(fs::create_dir_all(profiles.join(kind)).is_ok());
+            assert!(fs::write(profiles.join(kind).join("test.json"), "{}").is_ok());
+        }
+        let slicer = root.join("fake-slicer");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/metamorphic/hole_fn8.stl");
+        let has_overhang =
+            printability::run(&fixture, [0.0, 0.0, 1.0], 45.0, 0.4, None, 1500, 0.05)
+                .lines
+                .iter()
+                .any(|line| line.contains("UNSUPPORTED OVERHANG"));
+        let support = if has_overhang { "1" } else { "0" };
+        let script = format!(
+            "#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --outputdir ]; then shift; out=$1; fi\n  shift\ndone\nprintf '%s' '{{\"sliced_plates\":[{{\"feature_type_times\":{{\"Support\":{support}}}}}]}}' > \"$out/result.json\"\n"
+        );
+        assert!(fs::write(&slicer, script).is_ok());
+        assert!(fs::metadata(&slicer).is_ok_and(|metadata| {
+            let mut permissions = metadata.permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&slicer, permissions).is_ok()
+        }));
+        let outcome = run_with_config(
+            &[fixture.clone(), fixture],
+            "test",
+            "test",
+            "test",
+            &slicer,
+            &profiles,
+        );
+        let _ = fs::remove_dir_all(root);
+        assert_eq!(
+            outcome.verdict,
+            scad_core::Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
+        );
     }
 }
