@@ -3,7 +3,7 @@ use crate::{
 };
 use glob::glob;
 use regex::Regex;
-use scad_core::{Outcome, Verdict};
+use scad_core::{Checked, Outcome, Verdict};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -443,13 +443,18 @@ fn run_rules(
                 text: r.text,
                 tail: Some(gate_output.tail),
             });
-        } else if r.id == "R-11"
+        } else if (r.id == "R-11"
             && gate == "scad-check check-assumptions --calc {project_dir}/calculations.md"
             && matches!(
                 gate_output.verdict,
                 Some(Verdict::NotApplicable(ref reason)
                     ) if reason == "no-assumptions-table" || reason == "no-critical-items"
-            )
+            ))
+            || (r.id == "R-16"
+                && gate_output
+                    .output
+                    .lines()
+                    .any(|line| actual_verdict(line, "param_context").as_deref() == Some("SKIP")))
         {
             results.push(ResultRow {
                 id: r.id,
@@ -581,10 +586,10 @@ fn run_rules(
         Verdict::Fail
     } else if !never.is_empty() {
         lines.push(format!("OK: every applicable automated rule passed -- but only {} of {} automated rules had their antecedent fire (COVER above). Cite this FULL output (not a paraphrase) in the §8 report, including the manual-rule self-assessment, so the reader sees how much of the rule surface was actually exercised.",exercised.len(),exercised.len()+never.len()));
-        Verdict::Pass
+        Checked::new(exercised.len()).map_or(Verdict::Done, Verdict::Passed)
     } else {
         lines.push("OK: every applicable automated rule passed. Cite this FULL output (not a paraphrase) in the §8 report, including the manual-rule self-assessment above.".into());
-        Verdict::Pass
+        Checked::new(exercised.len()).map_or(Verdict::Done, Verdict::Passed)
     };
     Outcome::new(verdict, lines)
 }
@@ -621,6 +626,67 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    #[test]
+    #[cfg(unix)]
+    fn pass_count_is_the_number_of_automated_rules_judged() {
+        use super::{Rule, run_rules};
+        use scad_core::{Checked, Verdict};
+        let p = Temp::new();
+        let rules = ["one", "two"]
+            .into_iter()
+            .map(|id| Rule {
+                id: id.into(),
+                text: id.into(),
+                applies: "always".into(),
+                kind: "auto".into(),
+                gate: Some("true".into()),
+                success: None,
+            })
+            .collect();
+        let out = run_rules(rules, p.path(), Path::new("manifest"), p.path(), true);
+        assert_eq!(out.verdict, Verdict::Passed(Checked::new(2).unwrap()));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn r16_skip_from_opt_in_check_is_not_applicable() {
+        use super::{Rule, run_rules};
+        use scad_core::Verdict;
+        let p = Temp::new();
+        let rule = Rule {
+            id: "R-16".into(),
+            text: "parameter context".into(),
+            applies: "always".into(),
+            kind: "auto".into(),
+            gate: Some("printf 'CHECK_RESULT param_context=SKIP\\n'".into()),
+            success: Some("CHECK_RESULT param_context=PASS".into()),
+        };
+        let out = run_rules(vec![rule], p.path(), Path::new("manifest"), p.path(), true);
+        assert_eq!(out.verdict, Verdict::Done);
+        assert!(
+            out.lines
+                .iter()
+                .any(|line| line.starts_with("[N/A   ] R-16:"))
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn r16_fail_from_opt_in_check_is_a_failure() {
+        use super::{Rule, run_rules};
+        use scad_core::Verdict;
+        let p = Temp::new();
+        let rule = Rule {
+            id: "R-16".into(),
+            text: "parameter context".into(),
+            applies: "always".into(),
+            kind: "auto".into(),
+            gate: Some("printf 'CHECK_RESULT param_context=FAIL\\n'".into()),
+            success: Some("CHECK_RESULT param_context=PASS".into()),
+        };
+        let out = run_rules(vec![rule], p.path(), Path::new("manifest"), p.path(), true);
+        assert_eq!(out.verdict, Verdict::Fail);
+    }
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
@@ -776,7 +842,7 @@ mod tests {
                 .iter()
                 .any(|line| line.starts_with("[PASS  ] R-11:"))
         );
-        assert_eq!(out.verdict, scad_core::Verdict::Pass);
+        assert!(out.verdict.is_pass());
     }
 
     #[test]
@@ -795,7 +861,7 @@ mod tests {
                 .iter()
                 .any(|line| line.starts_with("[N/A   ] R-11:"))
         );
-        assert_eq!(out.verdict, scad_core::Verdict::Pass);
+        assert_eq!(out.verdict, scad_core::Verdict::Done);
     }
 
     #[test]

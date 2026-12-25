@@ -1,5 +1,5 @@
 use regex::Regex;
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{Checked, ExitMap, Outcome, Verdict};
 use scad_mesh::{Mesh, Point};
 use std::{fs, path::Path, sync::LazyLock};
 
@@ -131,6 +131,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     };
     let mut failures = Vec::new();
     let mut successes = Vec::new();
+    let mut judged = 0usize;
     for [numerator, denominator, value, tolerance] in declarations {
         let label = format!("{numerator}/{denominator} = {value} +- {tolerance}");
         let measured =
@@ -152,6 +153,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
             return input_error("a value in the ratio declaration is too large");
         }
         let ratio = numerator / denominator;
+        judged += 1;
         let line = format!("{label}: measured {ratio:.3}");
         if (ratio - value).abs() <= tolerance {
             successes.push(line);
@@ -161,7 +163,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     }
     if failures.is_empty() {
         Outcome::new(
-            Verdict::Pass,
+            Checked::new(judged).map_or(Verdict::Done, Verdict::Passed),
             vec![format!(
                 "PASS: proportions, {}: {}",
                 scad.display(),
@@ -187,6 +189,44 @@ mod tests {
             output.stderr_lines,
             ["ERROR: file not found: unavailable/proportions.scad"]
         );
+    }
+
+    #[test]
+    fn real_check_counts_each_ratio_comparison() {
+        let dir = std::env::temp_dir().join(format!("proportions-count-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (scad, mesh) = (dir.join("box.scad"), dir.join("box.stl"));
+        let at = |i: usize| [i & 1, (i >> 1) & 1, i >> 2].map(|bit| bit as f64 * 10.0);
+        let mut stl = String::from("solid box\n");
+        for quad in [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ] {
+            for corners in [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]] {
+                stl.push_str("facet normal 0 0 0\nouter loop\n");
+                for [x, y, z] in corners.map(at) {
+                    stl.push_str(&format!("vertex {x} {} {z}\n", y * 2.0));
+                }
+                stl.push_str("endloop\nendfacet\n");
+            }
+        }
+        stl.push_str("endsolid box\n");
+        std::fs::write(&mesh, stl).unwrap();
+        std::fs::write(
+            &scad,
+            "// PROPORTION: x/y = 0.5 +- 0.01\n// PROPORTION: z/x = 1 +- 0.01\n",
+        )
+        .unwrap();
+        let out = run(&scad, &mesh);
+        assert_eq!(
+            out.verdict,
+            scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -15,7 +15,7 @@ pub(crate) const CHECK_SCAD_LINT_EXIT: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[],
+    extra: &[("no-files", 2)],
 };
 pub(crate) const CHECK_PARAM_CONTEXT_EXIT: ExitMap = ExitMap {
     pass: 0,
@@ -38,6 +38,28 @@ impl CheckIntake {
             intake::run(manifest.as_deref(), std::path::Path::new(".")),
             intake::EXIT_MAP,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CheckScadLint;
+
+    #[test]
+    fn empty_scad_lint_project_exits_not_checked() {
+        let project = std::env::temp_dir().join(format!(
+            "scad-check-empty-lint-{}-{}",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        std::fs::create_dir_all(&project).unwrap();
+        let output = CheckScadLint {
+            project_dir: project.clone(),
+            scad: Vec::new(),
+        }
+        .run();
+        assert_eq!(output.exit_code, 2);
+        std::fs::remove_dir_all(project).unwrap();
     }
 }
 

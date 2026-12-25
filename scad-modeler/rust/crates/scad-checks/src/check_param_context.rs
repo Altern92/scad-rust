@@ -1,5 +1,5 @@
 use regex::Regex;
-use scad_core::{Outcome, Verdict};
+use scad_core::{Checked, Outcome, Verdict};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -82,13 +82,14 @@ fn evaluate(sources: &[(PathBuf, String)]) -> Outcome {
         }
     }
     if by_name.is_empty() {
-        return Outcome::new(Verdict::Pass, vec![
+        return Outcome::new(Verdict::Done, vec![
             "OK: no use_param() declarations found -- nothing to check (opt-in, see SKILL.md §2).".into(),
         ]);
     }
 
     let mut failures = Vec::new();
     let mut checked_names = 0;
+    let mut judged_contexts = 0;
     for (name, uses) in &by_name {
         let distinct_contexts: HashSet<_> = uses
             .iter()
@@ -99,6 +100,7 @@ fn evaluate(sources: &[(PathBuf, String)]) -> Outcome {
         }
         checked_names += 1;
         for usage in uses {
+            judged_contexts += 1;
             if !asserts_parameter(usage.source, name) {
                 let path = usage.path.display();
                 let context = usage.context;
@@ -112,7 +114,7 @@ fn evaluate(sources: &[(PathBuf, String)]) -> Outcome {
 
     if failures.is_empty() {
         return Outcome::new(
-            Verdict::Pass,
+            Checked::new(judged_contexts).map_or(Verdict::Done, Verdict::Passed),
             vec![format!(
                 "OK: {declaration_count} use_param() declaration(s) across {} parameter name(s), {checked_names} of them shared across ≥2 contexts -- every context has a matching assert().",
                 by_name.len()
@@ -161,5 +163,24 @@ mod tests {
         let result = run(Path::new("missing-parameter-fixture-directory"));
         assert!(matches!(result.verdict, Verdict::Usage(_)));
         assert!(!result.stderr_lines.is_empty());
+    }
+
+    #[test]
+    fn real_evaluation_counts_each_shared_context() {
+        let sources = vec![
+            (
+                "a.scad".into(),
+                "use_param(\"gap\",\"one\",\"x\"); assert(gap > 0);".into(),
+            ),
+            (
+                "b.scad".into(),
+                "use_param(\"gap\",\"two\",\"y\"); assert(gap > 0);".into(),
+            ),
+        ];
+        let out = super::evaluate(&sources);
+        assert_eq!(
+            out.verdict,
+            scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
     }
 }
