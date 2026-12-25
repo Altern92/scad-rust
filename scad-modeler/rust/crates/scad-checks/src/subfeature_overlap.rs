@@ -174,6 +174,53 @@ fn judged_pass(count: usize) -> Verdict {
 #[cfg(test)]
 mod tests {
     use super::{EXIT_MAP, run};
+    use scad_core::{Checked, Verdict};
+    use scad_mesh::Mesh;
+    use std::{fs, path::PathBuf};
+
+    #[test]
+    fn three_disjoint_subfeatures_pin_three_compared_pairs() {
+        let root =
+            std::env::temp_dir().join(format!("subfeature-count-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(&root).unwrap();
+        let paths: Vec<PathBuf> = (0..3)
+            .map(|i| {
+                let path = root.join(format!("{i}.stl"));
+                let x = i as f64 * 3.0;
+                let mesh = Mesh {
+                    vertices: vec![
+                        [x, 0., 0.],
+                        [x + 1., 0., 0.],
+                        [x + 1., 1., 0.],
+                        [x, 1., 0.],
+                        [x, 0., 1.],
+                        [x + 1., 0., 1.],
+                        [x + 1., 1., 1.],
+                        [x, 1., 1.],
+                    ],
+                    faces: vec![
+                        [0, 2, 1],
+                        [0, 3, 2],
+                        [4, 5, 6],
+                        [4, 6, 7],
+                        [0, 1, 5],
+                        [0, 5, 4],
+                        [1, 2, 6],
+                        [1, 6, 5],
+                        [2, 3, 7],
+                        [2, 7, 6],
+                        [3, 0, 4],
+                        [3, 4, 7],
+                    ],
+                };
+                scad_mesh::write_stl(&mut fs::File::create(&path).unwrap(), &mesh).unwrap();
+                path
+            })
+            .collect();
+        let outcome = run(&paths, 0.1, None);
+        assert_eq!(outcome.verdict, Verdict::Passed(Checked::new(3).unwrap())); // 3 choose 2 sub-feature pairs
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn missing_pair_is_usage_error() {

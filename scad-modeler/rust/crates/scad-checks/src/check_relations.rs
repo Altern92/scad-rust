@@ -1130,6 +1130,23 @@ mod tests {
     }
 
     #[test]
+    fn two_parallel_relations_pin_two_judgements() {
+        let root = Temp(
+            std::env::temp_dir().join(format!("scad-rel-count-{}", scad_core::unique_suffix())),
+        );
+        fs::create_dir_all(&root.0).unwrap();
+        fs::write(root.0.join("relations.json"), r#"{"relations":[{"type":"parallel","parts":["a","b"]},{"type":"parallel","parts":["a","b"]}]}"#).unwrap();
+        let paths = vec![root.0.join("a.stl"), root.0.join("b.stl")];
+        plate(&paths[0], 0.0);
+        plate(&paths[1], 10.0);
+        let o = run_positioned(&root.0, Path::new("relations.json"), Some(&paths));
+        assert_eq!(
+            o.verdict,
+            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        ); // 2 declared relations
+    }
+
+    #[test]
     fn case_only_duplicates_are_an_ambiguous_usage_error() {
         let o = run_case(["ARM", "base"], &["a/Arm.stl", "b/arm.stl", "c/base.stl"]);
         assert_eq!(EXIT_MAP.code_for(&o.verdict), 4, "{o:?}");

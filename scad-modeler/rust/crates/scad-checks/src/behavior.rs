@@ -2624,6 +2624,46 @@ mod behavior_declaration_tests {
     use sha2::{Digest, Sha256};
     use std::{collections::BTreeSet, env, fs, path::PathBuf};
 
+    #[test]
+    fn one_pose_and_two_enabled_gates_pin_two_behavior_judgements() {
+        use std::process::Command;
+        let version =
+            Command::new(std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into()))
+                .arg("--version")
+                .output();
+        if !version
+            .as_ref()
+            .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("OpenSCAD"))
+        {
+            eprintln!("SKIP: OpenSCAD version banner unavailable");
+            return;
+        }
+        let root = env::temp_dir().join(format!("behavior-count-{}", scad_core::unique_suffix()));
+        fs::create_dir_all(root.join("parts")).unwrap();
+        fs::write(root.join("parts/peg.scad"), "cube(10);\n").unwrap();
+        fs::write(root.join("assembly.scad"), "cube(10);\n").unwrap();
+        let file = root.join("behavior.json");
+        fs::write(
+            &file,
+            r#"{"bodies":{"body":{"render":[{"MODE":"part","PART":"peg"}]}}}"#,
+        )
+        .unwrap();
+        let model = scad_core::model::Model {
+            parts: vec![scad_core::model::Part {
+                id: scad_core::model::PartId("peg".into()),
+                scad: root.join("parts/peg.scad"),
+                material: None,
+            }],
+            ..Default::default()
+        };
+        let outcome = super::run(&root, &file, &model, &[]);
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        ); // 1 pose x holds + moves gates
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[cfg(unix)]
     #[test]
     fn truncated_behavior_renderer_output_fails_even_after_success_exit() {
