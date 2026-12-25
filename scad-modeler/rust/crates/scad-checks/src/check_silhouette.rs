@@ -351,7 +351,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     };
     let mut failures = Vec::new();
     let mut successes = Vec::new();
-    let judged = declarations.len();
+    let mut judged = 0usize;
     for decl in declarations {
         let reference_path = reference_path(scad, &decl.reference);
         if !reference_path.is_file() {
@@ -381,6 +381,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
             ));
         };
         let score = iou(&reference, &projected);
+        judged += 1;
         let result = format!(
             "{} vs {}: IoU {score:.3} (need >= {})",
             decl.view, decl.reference, decl.threshold_text
@@ -425,6 +426,47 @@ mod tests {
     fn missing_source_is_usage_error() {
         let outcome = run(Path::new("unavailable/model.scad"), Path::new("model.stl"));
         assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 4);
+    }
+
+    #[test]
+    fn real_check_counts_each_silhouette_comparison() {
+        let dir = std::env::temp_dir().join(format!("silhouette-count-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (scad, mesh) = (dir.join("box.scad"), dir.join("box.stl"));
+        let at = |i: usize| [i & 1, (i >> 1) & 1, i >> 2].map(|bit| bit as f64 * 10.0);
+        let mut stl = String::from("solid box\n");
+        for quad in [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ] {
+            for corners in [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]] {
+                stl.push_str("facet normal 0 0 0\nouter loop\n");
+                for [x, y, z] in corners.map(at) {
+                    stl.push_str(&format!("vertex {x} {y} {z}\n"));
+                }
+                stl.push_str("endloop\nendfacet\n");
+            }
+        }
+        stl.push_str("endsolid box\n");
+        std::fs::write(&mesh, stl).unwrap();
+        let pgm = "P2\n2 2\n255\n0 0\n0 0\n";
+        std::fs::write(dir.join("front.pgm"), pgm).unwrap();
+        std::fs::write(dir.join("top.pgm"), pgm).unwrap();
+        std::fs::write(
+            &scad,
+            "// SILHOUETTE: front front.pgm >= 0.9\n// SILHOUETTE: top top.pgm >= 0.9\n",
+        )
+        .unwrap();
+        let out = run(&scad, &mesh);
+        assert_eq!(
+            out.verdict,
+            scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

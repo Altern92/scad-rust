@@ -9,7 +9,7 @@ pub const EXIT_MAP: ExitMap = ExitMap {
     fail: 3,
     degraded: None,
     usage: 4,
-    extra: &[("read", 1)],
+    extra: &[("read", 1), ("missing plan", 2)],
 };
 
 fn section_map(lines: &[&str]) -> BTreeMap<String, Vec<String>> {
@@ -135,11 +135,12 @@ fn layout_names(layout_text: &str) -> Vec<String> {
 fn parts_check(
     sections: &BTreeMap<String, Vec<String>>,
     layout_path: Option<&Path>,
-) -> Result<(Option<String>, Option<String>), String> {
+) -> Result<(Option<String>, Option<String>, usize), String> {
     let Some(path) = layout_path.filter(|p| p.is_file()) else {
         return Ok((
             None,
             Some("no layout.scad given/found -- skipped".to_owned()),
+            0,
         ));
     };
     let layout_text = fs::read_to_string(path)
@@ -149,6 +150,7 @@ fn parts_check(
         return Ok((
             None,
             Some("layout.scad has no LAYOUT entries yet -- skipped".to_owned()),
+            0,
         ));
     }
     let planned: Vec<String> = sections
@@ -172,11 +174,13 @@ fn parts_check(
                 missing.join(", ")
             )),
             None,
+            0,
         ));
     }
     Ok((
         None,
         Some(format!("{} layout part(s), all planned", names.len())),
+        names.len(),
     ))
 }
 
@@ -188,7 +192,7 @@ pub fn run(plan_path: &Path, layout_path: Option<&Path>) -> Outcome {
             .and_then(|s| s.to_str())
             .unwrap_or("plan.md");
         return Outcome::new(
-            Verdict::Done,
+            Verdict::NotApplicable("missing plan".into()),
             vec![format!(
                 "WARNING: no {name} found; skipping (not opted in). See templates/plan.md if this assembly has a genuinely uncertain architecture (SKILL.md §0.5)."
             )],
@@ -209,12 +213,15 @@ pub fn run(plan_path: &Path, layout_path: Option<&Path>) -> Outcome {
     let mut failures = Vec::new();
     let mut notes = Vec::new();
 
-    let mut judged = 1usize;
+    let mut judged = 0usize;
     let (failure, note) = architecture_check(&plan_text, &sections);
     if let Some(message) = failure {
         failures.push(message);
     }
     if let Some(message) = note {
+        if !message.starts_with("exempt:") {
+            judged += 1;
+        }
         notes.push(message);
     }
 
@@ -225,7 +232,7 @@ pub fn run(plan_path: &Path, layout_path: Option<&Path>) -> Outcome {
         notes.push("decision confirmed".to_owned());
     }
 
-    let (failure, note) = match parts_check(&sections, layout_path) {
+    let (failure, note, parts_judged) = match parts_check(&sections, layout_path) {
         Ok(result) => result,
         Err(error) => {
             return Outcome::new(Verdict::Inconclusive("read".into()), Vec::new())
@@ -236,11 +243,9 @@ pub fn run(plan_path: &Path, layout_path: Option<&Path>) -> Outcome {
         failures.push(message);
     }
     if let Some(message) = note {
-        if !message.contains("skipped") {
-            judged += 1;
-        }
         notes.push(message);
     }
+    judged += parts_judged;
 
     if failures.is_empty() {
         let name = plan_path
@@ -292,6 +297,36 @@ mod tests {
         assert_eq!(
             out.verdict,
             scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn exempt_plan_counts_only_the_confirmed_decision() {
+        let dir = std::env::temp_dir().join(format!("plan-exempt-count-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = dir.join("plan.md");
+        std::fs::write(&plan, "<!-- PLAN_EXEMPT: flat spacer -->\n\n## Decision\n| ID | Type | Impact | Text | Status |\n|---|---|---|---|---|\n| 1 | Decision | Low | Keep plate | Confirmed |\n").unwrap();
+        let out = super::run(&plan, None);
+        assert_eq!(
+            out.verdict,
+            scad_core::Verdict::Passed(scad_core::Checked::new(1).unwrap())
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn real_plan_check_counts_each_layout_part_comparison() {
+        let dir = std::env::temp_dir().join(format!("plan-layout-count-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = dir.join("plan.md");
+        let layout = dir.join("layout.scad");
+        std::fs::write(&plan, "## Architecture options\n| Option | Design |\n|---|---|\n| A | Plate |\n| B | Beam |\n\n## Decision\n| ID | Type | Impact | Text | Status |\n|---|---|---|---|---|\n| 1 | Decision | Low | Keep plate | Confirmed |\n\n## Parts and dependency order\n| Part | Order |\n|---|---|\n| base | 1 |\n| cover | 2 |\n").unwrap();
+        std::fs::write(&layout, "LAYOUT = [[\"base\", 0], [\"cover\", 1]];\n").unwrap();
+        let out = super::run(&plan, Some(&layout));
+        assert_eq!(
+            out.verdict,
+            scad_core::Verdict::Passed(scad_core::Checked::new(4).unwrap())
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

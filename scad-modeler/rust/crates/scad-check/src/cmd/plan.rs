@@ -316,6 +316,17 @@ mod tests {
     }
 
     #[test]
+    fn missing_plan_is_not_checked() {
+        let path = std::env::temp_dir().join(format!(
+            "scad-check-missing-plan-{}-{}.md",
+            std::process::id(),
+            scad_core::unique_suffix()
+        ));
+        let output = check_plan_cli(&args(&["--plan", path.to_str().unwrap_or_default()]));
+        assert_eq!(output.exit_code, 2);
+    }
+
+    #[test]
     fn invalid_utf8_layout_is_a_stderr_error_with_python_exit_code() {
         let dir = std::env::temp_dir();
         let plan = dir.join(format!("scad-check-plan-{}.md", std::process::id()));

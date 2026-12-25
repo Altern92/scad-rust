@@ -341,6 +341,12 @@ pub fn run(project: &Path, extras: &[PathBuf]) -> Outcome {
         ));
         Outcome::new(Verdict::Fail, lines)
     } else {
+        if files.is_empty() {
+            return Outcome::new(
+                Verdict::NotApplicable("no-files".into()),
+                vec!["SKIP: scad_lint, no SCAD files to inspect".into()],
+            );
+        }
         Outcome::new(
             Checked::new(files.len()).map_or(Verdict::Done, Verdict::Passed),
             vec![format!(
@@ -384,6 +390,15 @@ mod tests {
             outcome.lines,
             ["PASS: scad_lint, 3 file(s), no computed-default or rounded-standard findings"]
         );
+    }
+
+    #[test]
+    fn empty_project_is_not_checked() {
+        let dir = std::env::temp_dir().join(format!("scad-lint-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let outcome = run(&dir, &[]);
+        assert_eq!(outcome.verdict, Verdict::NotApplicable("no-files".into()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
