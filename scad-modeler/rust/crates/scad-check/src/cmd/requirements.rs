@@ -80,10 +80,10 @@ impl Approval {
                 &approved,
                 requested_profile.as_deref(),
             ) {
-                Ok(()) => CliOutput {
+                Ok(checked) => CliOutput {
                     stdout: "APPROVED_VARIANT: VERIFIED\n".into(),
                     exit_code: 0,
-                    verdict: Some("PASS"),
+                    verdict: (&scad_core::Verdict::Passed(checked)).into(),
                     data: Some(
                         serde_json::json!({"variant_approval":{"status":"VERIFIED","file":approved.display().to_string()}}),
                     ),
@@ -112,7 +112,7 @@ impl Approval {
                 Ok(()) => CliOutput {
                     stdout: format!("APPROVED_VARIANT: {variant}\n"),
                     exit_code: 0,
-                    verdict: Some("PASS"),
+                    verdict: (&scad_core::Verdict::Done).into(),
                     data: Some(
                         serde_json::json!({"variant_approval":{"status":"APPROVED","variant":variant}}),
                     ),
@@ -159,10 +159,11 @@ impl Approval {
                         stale.join("; ")
                     ));
                     output.exit_code = 2;
-                    output.verdict = Some("NOT_CHECKED");
-                    if let Some(data) = &mut output.data {
-                        data["verdict"] = serde_json::Value::String("NOT_CHECKED".into());
-                    }
+                    output.verdict =
+                        (&scad_core::Verdict::Degraded("approval freshness is stale".into()))
+                            .into();
+                    let data = output.data.get_or_insert_with(|| serde_json::json!({}));
+                    data["verdict"] = serde_json::Value::String("NOT_CHECKED".into());
                 }
             }
         }
@@ -185,11 +186,11 @@ impl Approval {
 
 /// Verdict label of a variant approval refusal, read from its exit code (requirements::EXIT_MAP):
 /// a REJECTED variant or failed verification is 3, a PROVISIONAL variant or inconclusive rerun 5.
-fn variant_verdict(exit_code: i32) -> Option<&'static str> {
+fn variant_verdict(exit_code: i32) -> crate::output::VerdictName {
     match exit_code {
-        3 => Some("FAIL"),
-        5 => Some("INCONCLUSIVE"),
-        _ => None,
+        3 => (&scad_core::Verdict::Fail).into(),
+        5 => (&scad_core::Verdict::Inconclusive("variant approval is inconclusive".into())).into(),
+        _ => crate::output::VerdictName::default(),
     }
 }
 
@@ -234,10 +235,11 @@ impl ReleaseGate {
                         stale.join("; ")
                     );
                     output.exit_code = 2;
-                    output.verdict = Some("NOT_CHECKED");
-                    if let Some(data) = &mut output.data {
-                        data["verdict"] = serde_json::Value::String("NOT_CHECKED".into());
-                    }
+                    output.verdict =
+                        (&scad_core::Verdict::Degraded("approval freshness is stale".into()))
+                            .into();
+                    let data = output.data.get_or_insert_with(|| serde_json::json!({}));
+                    data["verdict"] = serde_json::Value::String("NOT_CHECKED".into());
                 }
             }
         }

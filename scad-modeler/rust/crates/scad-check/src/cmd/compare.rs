@@ -110,11 +110,7 @@ impl Compare {
             Ok(CliOutput {
                 stdout: text,
                 exit_code: out.exit_code,
-                verdict: Some(match &out.verdict {
-                    scad_core::Verdict::Passed(_) | scad_core::Verdict::Done => "PASS",
-                    scad_core::Verdict::Fail => "FAIL",
-                    _ => "INCONCLUSIVE",
-                }),
+                verdict: (&out.verdict).into(),
                 records: out.records,
                 ..Default::default()
             })
@@ -122,7 +118,7 @@ impl Compare {
         run().unwrap_or_else(|e| CliOutput {
             stderr: format!("ERROR: {e}\n"),
             exit_code: 4,
-            verdict: Some("USAGE"),
+            verdict: (&scad_core::Verdict::Usage(e.to_string())).into(),
             ..Default::default()
         })
     }

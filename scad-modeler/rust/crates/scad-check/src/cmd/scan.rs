@@ -5,6 +5,7 @@ use scad_checks::metrology::scan;
 use scad_core::record::{
     self, DerivedFrom, EvidenceClass, Geometry, Judged, Measured, Record, Sense,
 };
+use scad_core::{Checked, Verdict};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -13,6 +14,22 @@ const STL_COARSE_START_POINTS: usize = 5_000;
 const DEFAULT_MAX_UNCOVERED_PERCENT: f64 = 1.0;
 const MAX_REJECTED_SCAN_PERCENT: f64 = 1.0;
 const MAX_REGISTRATION_UNMATCHED_PERCENT: f64 = 5.0;
+const REGISTRATION_COMPARISON_COUNT: usize = 3; // observable direction, unmatched share, rejected share
+
+fn scan_envelope_mapping(judged: Judged, count: usize) -> (Verdict, i32) {
+    match judged {
+        Judged::Pass => (
+            Checked::new(count).map_or(Verdict::Done, Verdict::Passed),
+            0,
+        ),
+        Judged::Fail => (Verdict::Fail, 3),
+        Judged::Inconclusive | Judged::NotApplicable | Judged::Skipped | Judged::Advisory => (
+            Verdict::Inconclusive("scan comparison was not decisive".into()),
+            5,
+        ),
+    }
+}
+
 use std::{
     io::{BufWriter, Read, Write},
     path::PathBuf,
@@ -109,7 +126,7 @@ impl ScanInfo {
                 CliOutput {
                     stdout,
                     exit_code: 0,
-                    verdict: Some("PASS"),
+                    verdict: (&scad_core::Verdict::Done).into(),
                     records,
                     data: Some(data),
                     ..Default::default()
@@ -548,18 +565,12 @@ impl ScanDeviation {
                 r.orientation_warning
             )
         };
+        let comparison_count = r.matched;
+        let (semantic_verdict, exit_code) = scan_envelope_mapping(verdict, comparison_count);
         CliOutput {
             stdout,
-            exit_code: match verdict {
-                Judged::Fail => 3,
-                Judged::Inconclusive => 5,
-                _ => 0,
-            },
-            verdict: Some(match verdict {
-                Judged::Fail => "FAIL",
-                Judged::Inconclusive => "INCONCLUSIVE",
-                _ => "PASS",
-            }),
+            exit_code,
+            verdict: (&semantic_verdict).into(),
             records,
             data: Some(data),
             ..Default::default()
@@ -715,7 +726,7 @@ impl ScanRegister {
                     return CliOutput {
                         stdout: format!("INCONCLUSIVE: {e}\n"),
                         exit_code: 5,
-                        verdict: Some("INCONCLUSIVE"),
+                        verdict: (&Verdict::Inconclusive(e.clone())).into(),
                         records,
                         data: Some(record.resolve),
                         ..Default::default()
@@ -869,18 +880,12 @@ impl ScanRegister {
                 }
             )
         };
+        let (semantic_verdict, exit_code) =
+            scan_envelope_mapping(verdict, REGISTRATION_COMPARISON_COUNT);
         CliOutput {
             stdout,
-            exit_code: if verdict == Judged::Inconclusive {
-                5
-            } else {
-                0
-            },
-            verdict: Some(if verdict == Judged::Inconclusive {
-                "INCONCLUSIVE"
-            } else {
-                "PASS"
-            }),
+            exit_code,
+            verdict: (&semantic_verdict).into(),
             records,
             data: Some(data),
             ..Default::default()
@@ -892,8 +897,58 @@ impl ScanRegister {
 mod scan_register_tests {
     use super::{
         Judged, registration_verdict, rejected_share, sample_cloud_points, scan,
-        stl_registration_sample,
+        scan_envelope_mapping, stl_registration_sample,
     };
+
+    #[test]
+    fn failed_judgment_maps_to_fail_and_exit_three() {
+        let (verdict, code) = scan_envelope_mapping(Judged::Fail, 3);
+        assert_eq!(verdict, scad_core::Verdict::Fail);
+        assert_eq!(code, 3);
+        assert_eq!(
+            crate::output::VerdictName::from(&verdict).name(),
+            Some("FAIL")
+        );
+    }
+
+    #[test]
+    fn scan_deviation_counts_the_points_compared_by_the_command() {
+        use scad_mesh::{Mesh, write_stl};
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("scan-count-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let nominal = dir.join("nominal.stl");
+        let scan_path = dir.join("scan.xyz");
+        let out = dir.join("deviation.ply");
+        let mesh = Mesh {
+            vertices: vec![[0., 0., 0.], [10., 0., 0.], [0., 10., 0.]],
+            faces: vec![[0, 1, 2]],
+        };
+        write_stl(&mut fs::File::create(&nominal).unwrap(), &mesh).unwrap();
+        fs::write(&scan_path, "1 1 0\n2 1 0\n1 2 0\n").unwrap();
+
+        let output = super::ScanDeviation {
+            nominal,
+            scan: scan_path,
+            transform: None,
+            max_match: 2.0,
+            tolerance_band: 1.0,
+            sampling_radius: 1.0,
+            sample_points: None,
+            max_uncovered_percent: 100.0,
+            out,
+            json: false,
+        }
+        .run();
+        assert_eq!(output.exit_code, 0, "{}", output.stderr);
+        assert_eq!(
+            output.verdict,
+            (&scad_core::Verdict::Passed(scad_core::Checked::new(3).unwrap())).into()
+        );
+        assert_eq!(output.verdict.checked(), Some(3));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn registration_failure_takes_precedence_over_dropped_point_inconclusive() {

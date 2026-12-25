@@ -255,11 +255,11 @@ document.querySelectorAll('.row').forEach(el=>el.onclick=()=>{{let r=R[+el.datas
                 format!("{}\n", reasons.join("\n"))
             },
             exit_code,
-            verdict: Some(if reasons.is_empty() {
-                "PASS"
+            verdict: if reasons.is_empty() {
+                (&scad_core::Verdict::Done).into()
             } else {
-                "DEGRADED"
-            }),
+                (&scad_core::Verdict::Degraded("viewer geometry has reasons".into())).into()
+            },
             ..Default::default()
         }
     }

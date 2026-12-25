@@ -524,7 +524,8 @@ impl Variants {
             stdout.push_str(&format!("REJECTIONS {check}={count}\n"));
         }
         let verdict = if pass > 0 {
-            scad_core::Verdict::Pass
+            scad_core::Checked::new(pass)
+                .map_or(scad_core::Verdict::Done, scad_core::Verdict::Passed)
         } else if rejected == 0 && provisional > 0 {
             scad_core::Verdict::Inconclusive("inconclusive".into())
         } else {
@@ -533,13 +534,7 @@ impl Variants {
         CliOutput {
             stdout,
             exit_code: EXIT_MAP.code_for(&verdict),
-            verdict: Some(match verdict {
-                scad_core::Verdict::Pass
-                | scad_core::Verdict::Passed(_)
-                | scad_core::Verdict::Done => "PASS",
-                scad_core::Verdict::Inconclusive(_) => "INCONCLUSIVE",
-                _ => "FAIL",
-            }),
+            verdict: (&verdict).into(),
             ..CliOutput::default()
         }
     }
@@ -1246,7 +1241,7 @@ pub(crate) fn verify_approved(
     project: &std::path::Path,
     file: &std::path::Path,
     requested_profile: Option<&str>,
-) -> Result<(), (i32, String)> {
+) -> Result<scad_core::Checked, (i32, String)> {
     let project = fs::canonicalize(project).map_err(|e| (4, e.to_string()))?;
     let path = if file.is_absolute() {
         file.to_path_buf()
@@ -1268,6 +1263,7 @@ pub(crate) fn verify_approved(
     if approved["model_hash"] != variant_lock["model_hash"] {
         return Err((3, "verification failed: field model_hash changed".into()));
     }
+    let mut compared = 1usize;
     if approved["parameters"] != variant_lock["parameters"] {
         let changed = approved["parameters"]
             .as_object()
@@ -1281,12 +1277,19 @@ pub(crate) fn verify_approved(
             format!("verification failed: field parameters.{changed} changed"),
         ));
     }
+    compared += approved["parameters"]
+        .as_object()
+        .map_or(1, serde_json::Map::len);
     if approved["verdicts"] != variant_lock["verdicts"] {
         return Err((3, "verification failed: field verdicts changed".into()));
     }
+    compared += approved["verdicts"]
+        .as_object()
+        .map_or(1, serde_json::Map::len);
     if !scad_checks::receipt_sign::verify(&approved) {
         return Err((3, "verification failed: field signature is invalid".into()));
     }
+    compared += 1;
     if approved.get("freshness").is_some() {
         let stale = stale_freshness(&approved, freshness_profile(&approved, requested_profile));
         if !stale.is_empty() {
@@ -1300,6 +1303,7 @@ pub(crate) fn verify_approved(
     if approved["model_hash"].as_str() != Some(&current_hash) {
         return Err((3, "verification failed: field model_hash changed".into()));
     }
+    compared += 1;
     let overrides = approved["parameters"]
         .as_object()
         .ok_or((3, "verification failed: field parameters is invalid".into()))?;
@@ -1349,6 +1353,7 @@ pub(crate) fn verify_approved(
             ),
         ));
     }
+    compared += verdicts.as_object().map_or(1, serde_json::Map::len);
     let tool_version = run
         .json
         .as_ref()
@@ -1358,16 +1363,21 @@ pub(crate) fn verify_approved(
     if tool_version != approved["tool_versions"]["openscad"] {
         return Err((3, "verification failed: field tool_versions changed".into()));
     }
+    compared += 1;
     if approved["tool_versions"]["scad_check"].as_str() != Some(scad_checks::checker_version()) {
         return Err((3, "verification failed: field tool_versions changed".into()));
     }
+    compared += 1;
     if !run.verdict.is_pass() {
         return Err((
             3,
             format!("verification failed: rerun verdict {:?}", run.verdict),
         ));
     }
-    Ok(())
+    let Some(checked) = scad_core::Checked::new(compared) else {
+        return Err((5, "verification compared no fields".into()));
+    };
+    Ok(checked)
 }
 
 fn usage(message: &str) -> CliOutput {
