@@ -248,13 +248,10 @@ fn printability_traceability_controls_pass_verdict_and_records() {
 
     let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, Some(0.0), 0, 0.05);
 
-    assert!(result.verdict.is_pass());
     assert_eq!(
-        match result.verdict {
-            Verdict::Passed(count) => count.get(),
-            other => panic!("expected a counted pass, got {other:?}"),
-        },
-        mesh.faces.len()
+        result.verdict,
+        Verdict::Degraded("printability-no-checks".into()),
+        "cube faces resting on the plate and disabled wall checks are not judged"
     );
     let records = result.json.unwrap()["records"].as_array().unwrap().clone();
     assert!(!records.is_empty());
@@ -263,7 +260,8 @@ fn printability_traceability_controls_pass_verdict_and_records() {
             .iter()
             .all(|record| record["evidence_class"] == "SAMPLED")
     );
-    assert!(records.iter().all(|record| record["verdict"] == "PASS"));
+    assert_eq!(records[0]["verdict"], "SKIPPED");
+    assert!(records.iter().all(|record| record["verdict"] == "SKIPPED"));
     assert!(records.iter().all(|record| {
         record["derived_from"]["geometry"][0]["sha256"]
             .as_str()
@@ -284,7 +282,8 @@ fn untraceable_data_does_not_hide_a_printability_failure() {
         result.lines
     );
     let records = result.json.unwrap()["records"].as_array().unwrap().clone();
-    assert_eq!(records.len(), 1);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["verdict"], "SKIPPED");
     assert!(records.iter().any(|record| {
         record["verdict"] == "FAIL" && record["derived_from"]["geometry"][0]["sha256"].is_null()
     }));
@@ -304,6 +303,7 @@ fn printability_numpy_choice_rng_matches_pinned_default_rng() {
 #[test]
 fn bridges_fail_only_when_the_span_exceeds_the_limit() {
     let overhang = super::p38_overhang::Overhang {
+        compared_faces: 2,
         total_down_area: 40.0,
         worst_angle: Some(0.0),
         regions: Vec::new(),

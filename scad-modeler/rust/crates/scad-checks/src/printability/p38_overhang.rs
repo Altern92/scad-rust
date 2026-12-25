@@ -7,6 +7,7 @@ const FACET_TOL_DEG: f64 = 1.0;
 const CARRIED_COVER: f64 = 0.8;
 
 pub(super) struct Overhang {
+    pub compared_faces: usize,
     pub total_down_area: f64,
     pub worst_angle: Option<f64>,
     pub regions: Vec<(f64, Point)>,
@@ -282,6 +283,7 @@ pub(super) fn analyze(
         .map(|(_, c)| vector_angle_from_cosine(*c))
         .collect();
     let worst_angle = theta.iter().copied().min_by(f64::total_cmp);
+    let compared_faces = if angle < 90.0 { down.len() } else { 0 };
     let mut flagged = vec![false; faces.len()];
     for ((i, _), t) in down.iter().zip(&theta) {
         if *t < 90.0 - angle - FACET_TOL_DEG {
@@ -289,6 +291,7 @@ pub(super) fn analyze(
         }
     }
     let mut out = Overhang {
+        compared_faces,
         total_down_area,
         worst_angle,
         regions: Vec::new(),
@@ -327,6 +330,47 @@ pub(super) fn analyze(
     }
     out.kept_faces.sort_unstable();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analyze_counts_only_faces_compared_with_the_overhang_limit() {
+        let mesh = Mesh {
+            vertices: Vec::new(),
+            faces: vec![[0, 0, 0]; 4],
+        };
+        let faces = [
+            Face {
+                vertices: [[0.0; 3]; 3],
+                center: [0.0, 0.0, 0.0],
+                normal: [0.0, 0.0, -1.0],
+                area: 1.0,
+            },
+            Face {
+                vertices: [[0.0; 3]; 3],
+                center: [0.0, 0.0, 1.0],
+                normal: [0.0, 0.0, -1.0],
+                area: 1.0,
+            },
+            Face {
+                vertices: [[0.0; 3]; 3],
+                center: [0.0, 0.0, 2.0],
+                normal: [0.0, 0.0, -1.0],
+                area: 1.0,
+            },
+            Face {
+                vertices: [[0.0; 3]; 3],
+                center: [0.0, 0.0, 3.0],
+                normal: [0.0, 0.0, 1.0],
+                area: 1.0,
+            },
+        ];
+        let overhang = analyze(&mesh, &faces, [0.0, 0.0, 1.0], 45.0, 0.05, 0.0);
+        assert_eq!(overhang.compared_faces, 2);
+    }
 }
 
 fn vector_angle_from_cosine(cosine: f64) -> f64 {

@@ -1358,7 +1358,7 @@ pub(crate) fn run_measured(
     }
     let fs = faces(mesh);
     // Overhang analysis evaluates every mesh face against the build-axis limit.
-    let mut judged = fs.len();
+    let mut judged = 0;
     let profile = &profile;
     let bridge_max_mm = profile.bridge_max_mm;
     let min_region_mm2 = profile.min_region_mm2;
@@ -1385,6 +1385,7 @@ pub(crate) fn run_measured(
     let up = scale(axis, 1.0 / axis_length);
     let overhang =
         p38_overhang::analyze(mesh, &fs, up, overhang_deg, baseplate_eps, min_region_mm2);
+    judged += overhang.compared_faces;
     report_overhang(
         &overhang,
         axis,
@@ -1394,7 +1395,9 @@ pub(crate) fn run_measured(
         &mut lines,
         &mut failures,
     );
-    let overhang_verdict = if overhang.regions.is_empty() {
+    let overhang_verdict = if overhang.compared_faces == 0 {
+        Judged::Skipped
+    } else if overhang.regions.is_empty() {
         Judged::Pass
     } else {
         Judged::Fail
@@ -1405,16 +1408,24 @@ pub(crate) fn run_measured(
         overhang_verdict,
         EvidenceClass::Sampled,
         stl,
-        Some(measured(
-            overhang_value,
-            0.0,
-            "deg",
-            overhang_deg,
-            Sense::AtLeast,
-            &format!("face-normal evaluation over {} mesh faces", fs.len()),
-        )),
+        (overhang.compared_faces > 0).then(|| {
+            measured(
+                overhang_value,
+                0.0,
+                "deg",
+                overhang_deg,
+                Sense::AtLeast,
+                &format!(
+                    "face-normal evaluation over {} compared mesh faces",
+                    overhang.compared_faces
+                ),
+            )
+        }),
         vec![
-            format!("overhang evaluated on {} mesh faces", fs.len()),
+            format!(
+                "overhang evaluated on {} mesh faces",
+                overhang.compared_faces
+            ),
             "build axis supplied by caller".into(),
         ],
         Some(profile),
@@ -1744,6 +1755,7 @@ pub(crate) fn run_measured(
         }
         let gap = options.inplace_gap.unwrap_or(profile.inplace_gap_mm);
         if solids.len() > 1 {
+            judged += solids.len() * (solids.len() - 1) / 2;
             let gaps = inplace_gaps(&solids, gap + 1.0);
             lines.push(format!(
                 "In-place gap: {} bodies, {} (limit {} mm, {}{}).",
@@ -1863,6 +1875,13 @@ pub(crate) fn run_measured(
         return Outcome {
             json: Some(json!({"records":records})),
             ..Outcome::new(Verdict::Degraded("printability incomplete".into()), lines)
+        };
+    }
+    if judged == 0 {
+        lines.push("NOT CHECKED: no printability limit was evaluated.".into());
+        return Outcome {
+            json: Some(json!({"records":records})),
+            ..Outcome::new(Verdict::Degraded("printability-no-checks".into()), lines)
         };
     }
     lines.push("OK: no overhang or thin-wall violation found.".into());

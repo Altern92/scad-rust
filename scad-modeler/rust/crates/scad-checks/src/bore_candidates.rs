@@ -300,14 +300,7 @@ pub fn run(paths: &[PathBuf], part: Option<&str>) -> Outcome {
             line[indentation / 2..].to_owned()
         })
         .collect();
-    Outcome::new(
-        if output.is_empty() {
-            Verdict::Done
-        } else {
-            scad_core::Checked::new(output.len()).map_or(Verdict::Done, Verdict::Passed)
-        },
-        lines,
-    )
+    Outcome::new(Verdict::Done, lines)
 }
 
 #[cfg(test)]
@@ -315,7 +308,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn run_counts_the_cylindrical_bores_it_extracts() {
+    fn run_reports_done_after_extracting_cylindrical_bores_without_judging_them() {
         let openscad = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
         let banner = std::process::Command::new(&openscad)
             .arg("--version")
@@ -342,10 +335,7 @@ mod tests {
         let scad = root.join("panel.scad");
         assert!(std::fs::write(&scad, "difference() { cube([20,10,10]); translate([5,5,0]) cylinder(h=10,r=2); translate([15,5,0]) cylinder(h=10,r=2); }").is_ok());
         let outcome = run(std::slice::from_ref(&scad), None);
-        assert_eq!(
-            outcome.verdict,
-            scad_core::Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
-        );
+        assert_eq!(outcome.verdict, Verdict::Done);
         let _ = std::fs::remove_dir_all(root);
     }
 
