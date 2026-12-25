@@ -38,7 +38,9 @@ impl Mcp {
             ..Default::default()
         };
         // Serving until stdin closes is the only PASS; exit 4 is a usage error.
-        output.verdict = (output.exit_code == 0).then_some("PASS");
+        if output.exit_code == 0 {
+            output.verdict = (&scad_core::Verdict::Done).into();
+        }
         output
     }
 }
@@ -188,6 +190,7 @@ fn doctor(json: bool) -> CliOutput {
     } else {
         2
     };
+    let openscad_found = openscad.is_some();
     let mut stdout = String::new();
     if json {
         stdout = serde_json::json!({"openscad": openscad.as_ref().map(|(p,v,manifold,summary)| serde_json::json!({"path":p,"version":v,"manifold":manifold,"summary":summary})), "bosl2": bosl.as_ref().map(|p|p.display().to_string()), "scad_check_version": env!("CARGO_PKG_VERSION"), "gmsh": Command::new("gmsh").arg("--version").output().ok().filter(|o|o.status.success()).map(|o|String::from_utf8_lossy(&o.stdout).trim().to_owned()), "calibration_status":cal_status,"calibration_reason":cal_reason,"max_tier":tier}).to_string()+"\n";
@@ -214,13 +217,16 @@ fn doctor(json: bool) -> CliOutput {
         } else {
             0
         },
-        verdict: Some(if tier == 0 {
-            "FAIL"
+        verdict: if tier == 0 {
+            (&scad_core::Verdict::Fail).into()
         } else if cal_status != "ok" {
-            "DEGRADED"
+            (&scad_core::Verdict::Degraded("calibration is not ok".into())).into()
         } else {
-            "PASS"
-        }),
+            let count = usize::from(openscad_found) + 1;
+            (&scad_core::Checked::new(count)
+                .map_or(scad_core::Verdict::Done, scad_core::Verdict::Passed))
+                .into()
+        },
         ..Default::default()
     }
 }
@@ -296,7 +302,7 @@ difference() {
             stdout: String::new(),
             stderr: "FAIL: patterns.scad not found -- is the openscad-cad skill present?\n".into(),
             exit_code: 3,
-            verdict: Some("FAIL"),
+            verdict: (&scad_core::Verdict::Fail).into(),
             ..Default::default()
         };
     };
@@ -379,11 +385,15 @@ difference() {
                 } else {
                     3
                 },
-                verdict: Some(if dimensions && positive && negative {
-                    "PASS"
+                verdict: if dimensions && positive && negative {
+                    (&scad_core::Checked::new(
+                        usize::from(dimensions) + usize::from(positive) + usize::from(negative),
+                    )
+                    .map_or(scad_core::Verdict::Done, scad_core::Verdict::Passed))
+                        .into()
                 } else {
-                    "FAIL"
-                }),
+                    (&scad_core::Verdict::Fail).into()
+                },
                 ..Default::default()
             }
         }
@@ -394,14 +404,14 @@ difference() {
                 String::from_utf8_lossy(&output.stderr).trim()
             ),
             exit_code: 3,
-            verdict: Some("FAIL"),
+            verdict: (&scad_core::Verdict::Fail).into(),
             ..Default::default()
         },
         Err(error) => CliOutput {
             stdout: String::new(),
             stderr: format!("FAIL: could not run OpenSCAD: {error}\n"),
             exit_code: 3,
-            verdict: Some("FAIL"),
+            verdict: (&scad_core::Verdict::Fail).into(),
             ..Default::default()
         },
     };

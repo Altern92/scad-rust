@@ -1478,7 +1478,7 @@ fn stale_approval_status_and_release_gate_return_not_checked_but_legacy_manifest
         .unwrap();
     assert_eq!(code(&status), 2, "{}", stdout(&status));
     let status_json: Value = serde_json::from_slice(&fs::read(&result).unwrap()).unwrap();
-    assert_ne!(status_json["verdict"], "PASS");
+    assert_eq!(status_json["verdict"], "DEGRADED");
     let stale_gate = p.run(&["release-gate", &spec, "--profile", "print"]);
     assert_eq!(code(&stale_gate), 2, "{}", stdout(&stale_gate));
     assert!(stdout(&stale_gate).contains("STALE"));

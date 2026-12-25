@@ -5,6 +5,29 @@ use std::path::PathBuf;
 
 pub(crate) const RESULT_SCHEMA_VERSION: &str = "1.3";
 
+/// Envelope verdict name. The inner field is private: outside this module it can only come from a `Verdict`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct VerdictName(Option<&'static str>);
+
+impl From<&Verdict> for VerdictName {
+    fn from(verdict: &Verdict) -> Self {
+        Self(Some(match verdict {
+            Verdict::Pass | Verdict::Passed(_) | Verdict::Done => "PASS",
+            Verdict::Fail => "FAIL",
+            Verdict::Degraded(_) => "DEGRADED",
+            Verdict::Inconclusive(_) => "INCONCLUSIVE",
+            Verdict::NotApplicable(_) => "NOT_APPLICABLE",
+            Verdict::Usage(_) => "USAGE",
+        }))
+    }
+}
+
+impl VerdictName {
+    pub(crate) fn name(self) -> Option<&'static str> {
+        self.0
+    }
+}
+
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(crate) struct CliOutput {
     pub(crate) stdout: String,
@@ -12,7 +35,7 @@ pub(crate) struct CliOutput {
     pub(crate) exit_code: i32,
     /// Verdict name and Validation Records for `--result-json`; `from_outcome` sets them, and hand-built
     /// outputs of judging commands set `verdict` so the exit log (AC-R27.1) can check their exit.
-    pub(crate) verdict: Option<&'static str>,
+    pub(crate) verdict: VerdictName,
     pub(crate) records: Vec<serde_json::Value>,
     /// Requirement coverage rows (coverage, test, release-gate) for `--result-json`.
     pub(crate) requirements: Option<serde_json::Value>,
@@ -31,14 +54,6 @@ impl CliOutput {
         let stdout = lines_to_text(outcome.lines);
         let stderr = lines_to_text(outcome.stderr_lines);
         let exit_code = exit_map.code_for(&outcome.verdict);
-        let verdict = Some(match outcome.verdict {
-            Verdict::Pass | Verdict::Passed(_) | Verdict::Done => "PASS",
-            Verdict::Fail => "FAIL",
-            Verdict::Degraded(_) => "DEGRADED",
-            Verdict::Inconclusive(_) => "INCONCLUSIVE",
-            Verdict::NotApplicable(_) => "NOT_APPLICABLE",
-            Verdict::Usage(_) => "USAGE",
-        });
         let records = outcome
             .json
             .as_ref()
@@ -94,7 +109,7 @@ impl CliOutput {
             stdout,
             stderr,
             exit_code,
-            verdict,
+            verdict: (&outcome.verdict).into(),
             records,
             requirements,
             data,
@@ -109,7 +124,7 @@ impl CliOutput {
     fn write_result(&self, path: &std::path::Path, command: &str) -> std::io::Result<()> {
         let mut doc = serde_json::json!({
             "schema_version": RESULT_SCHEMA_VERSION, "command": command,
-            "exit_code": self.exit_code, "verdict": self.verdict, "records": self.records,
+            "exit_code": self.exit_code, "verdict": self.verdict.name(), "records": self.records,
         });
         if let Some(rows) = &self.requirements {
             doc["requirements"] = rows.clone();
@@ -155,7 +170,7 @@ pub(crate) fn emit_with_result(output: CliOutput, result_json: Option<PathBuf>, 
     let written = result_json
         .as_ref()
         .map(|path| (path, output.write_result(path, name)));
-    let verdict = output.verdict;
+    let verdict = output.verdict.name();
     let code = emit(output);
     match written {
         Some((path, Err(error))) => {
@@ -207,7 +222,7 @@ mod exit_log_tests {
         for verdict in [Verdict::Passed(Checked::new(4).unwrap()), Verdict::Done] {
             let output = super::CliOutput::from_outcome(Outcome::new(verdict, Vec::new()), map);
             assert_eq!(output.exit_code, 0);
-            assert_eq!(output.verdict, Some("PASS"));
+            assert_eq!(output.verdict.name(), Some("PASS"));
         }
     }
 
@@ -218,5 +233,27 @@ mod exit_log_tests {
             "check-fits\tFAIL\t3\n"
         );
         assert_eq!(super::exit_log_line("doctor", None, 0), "doctor\t-\t0\n");
+    }
+
+    #[test]
+    fn every_verdict_has_its_envelope_name_and_default_is_unset() {
+        let checked = Checked::new(1).unwrap();
+        let cases = [
+            (Verdict::Pass, Some("PASS")),
+            (Verdict::Passed(checked), Some("PASS")),
+            (Verdict::Done, Some("PASS")),
+            (Verdict::Fail, Some("FAIL")),
+            (Verdict::Degraded(String::new()), Some("DEGRADED")),
+            (Verdict::Inconclusive(String::new()), Some("INCONCLUSIVE")),
+            (
+                Verdict::NotApplicable(String::new()),
+                Some("NOT_APPLICABLE"),
+            ),
+            (Verdict::Usage(String::new()), Some("USAGE")),
+        ];
+        for (verdict, expected) in cases {
+            assert_eq!(super::VerdictName::from(&verdict).name(), expected);
+        }
+        assert_eq!(super::CliOutput::default().verdict.name(), None);
     }
 }

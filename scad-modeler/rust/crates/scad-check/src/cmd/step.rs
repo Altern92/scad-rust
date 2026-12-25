@@ -50,7 +50,18 @@ impl ImportStep {
                             format!("NOTE faceted export, declared deviation {} mm", deviation),
                         );
                     }
-                    Outcome::new(scad_core::Verdict::Pass, lines)
+                    let compared = std::fs::read_to_string(&input)
+                        .ok()
+                        .and_then(|source| {
+                            scad_checks::step::geometric_validation_properties(&source).ok()
+                        })
+                        .filter(|_| !lines.iter().any(|line| line.starts_with("NOT CHECKED gvp")))
+                        .map_or(0, |properties| properties.len());
+                    Outcome::new(
+                        scad_core::Checked::new(compared)
+                            .map_or(scad_core::Verdict::Done, scad_core::Verdict::Passed),
+                        lines,
+                    )
                 }
                 Err(error) if error.starts_with("FAIL gvp ") => {
                     Outcome::new(scad_core::Verdict::Fail, vec![]).with_stderr(vec![error])
@@ -216,7 +227,7 @@ impl ExportStep {
         };
         let outcome = match result {
             Ok(()) => Outcome::new(
-                scad_core::Verdict::Pass,
+                scad_core::Verdict::Done,
                 vec![format!("STEP {}", output.display())],
             ),
             Err(error)

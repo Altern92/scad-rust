@@ -424,7 +424,13 @@ fn repair_with<F: Fn(&Path) -> Run>(project: &Path, max: usize, run: F) -> CliOu
     CliOutput {
         stdout: format!("{}\n", lines.join("\n")),
         exit_code: if failed { 3 } else { 0 },
-        verdict: Some(if failed { "FAIL" } else { "PASS" }),
+        verdict: if failed {
+            (&scad_core::Verdict::Fail).into()
+        } else {
+            (&scad_core::Checked::new(repair_data.len())
+                .map_or(scad_core::Verdict::Done, scad_core::Verdict::Passed))
+                .into()
+        },
         data: Some(json!({"repair":repair_data})),
         ..Default::default()
     }

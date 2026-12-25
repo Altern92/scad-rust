@@ -47,7 +47,7 @@ impl Materials {
                 CliOutput {
                     stdout,
                     exit_code: 0,
-                    verdict: Some("PASS"),
+                    verdict: (&scad_core::Verdict::Done).into(),
                     ..CliOutput::default()
                 }
             }
