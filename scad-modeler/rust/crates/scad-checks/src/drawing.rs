@@ -409,6 +409,7 @@ fn run_internal(
     let mut missing_current_stl = false;
     let mut feature_failures = Vec::new();
     let mut stackup_failures = Vec::new();
+    let mut judged = 0usize;
     for part in &targets {
         let stl = build.join(format!("{part}.stl"));
         if current_stls.is_some_and(|paths| !paths.iter().any(|p| same_existing_path(p, &stl))) {
@@ -458,6 +459,10 @@ fn run_internal(
             Err(e) => return usage(e),
         };
         let (feature_dims, features_unsupported) = measure_features(&mesh, &features);
+        let feature_judged = features
+            .iter()
+            .filter(|feature| feature_dims.iter().any(|(name, _)| name == &feature.name))
+            .count();
         for (name, actual) in &feature_dims {
             if let Some(decl) = features.iter().find(|f| f.name == *name) {
                 let nominal = (decl.to[decl.axis] - decl.from[decl.axis]).abs();
@@ -603,11 +608,13 @@ fn run_internal(
                 }
             }
         }
-        let (mut dim_lines, dim_fail, dim_extra) =
+        let (mut dim_lines, dim_fail, dim_extra, dim_judged) =
             match gate_basic_dims(&svg_path, &dxf_path, &measured, &labels, tolerance, inches) {
                 Ok(v) => v,
                 Err(e) => return usage(e),
             };
+        judged += dim_judged;
+        judged += feature_judged;
         if dim_fail {
             all_lines.append(&mut dim_lines);
             all_lines.push(
@@ -620,7 +627,10 @@ fn run_internal(
             unsupported = true;
         }
         match check_drawing_stackup(project, part, spec, &measured) {
-            Ok(fails) => stackup_failures.extend(fails),
+            Ok((fails, stackup_judged)) => {
+                stackup_failures.extend(fails);
+                judged += stackup_judged;
+            }
             Err(e) => return usage(e),
         }
         all_lines.push(format!(
@@ -662,8 +672,8 @@ fn run_internal(
     } else {
         Outcome::new(
             Verdict::Passed(
-                Checked::new(targets.len() * 3)
-                    .unwrap_or_else(|| unreachable!("at least one drawing target was judged")),
+                Checked::new(judged)
+                    .unwrap_or_else(|| unreachable!("drawing dimensions were judged")),
             ),
             all_lines,
         )
@@ -759,16 +769,17 @@ fn check_drawing_stackup(
     part: &str,
     spec: Option<&Value>,
     measured: &[(String, f64)],
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, usize), String> {
     let path = project.join("stackup.json");
     if !path.is_file() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     }
     let cfg = load_json(&path)?;
     let Some(chains) = cfg.get("chains").and_then(Value::as_array) else {
         return Err("stackup.json needs a chains array".into());
     };
     let mut fails = Vec::new();
+    let mut judged = 0;
     for chain in chains {
         let cname = chain.get("name").and_then(Value::as_str).unwrap_or("?");
         let Some(links) = chain.get("links").and_then(Value::as_array) else {
@@ -791,6 +802,7 @@ fn check_drawing_stackup(
                     "{where_}: drawing dimension {reference} does not exist"
                 ));
             };
+            judged += 1;
             let nominal_link = num::finite(&link["nominal_mm"], "nominal_mm")
                 .map_err(|e| format!("{where_}: {e}"))?;
             if (nominal_link - nominal).abs() > 1e-6 {
@@ -805,6 +817,7 @@ fn check_drawing_stackup(
             if forms != 1 {
                 return Err(format!("{where_}: give exactly one of tol_mm, dev_mm, iso"));
             }
+            judged += 1;
             let pair = if let Some(v) = link.get("tol_mm") {
                 let t = num::finite(v, "tol_mm")
                     .map_err(|e| format!("{where_}: {e}"))?
@@ -846,9 +859,10 @@ fn check_drawing_stackup(
             if got.is_none_or(|(lo, hi)| (lo - pair.0).abs() > 1e-6 || (hi - pair.1).abs() > 1e-6) {
                 fails.push(format!("FAIL: {part}: {key} drawing tolerance does not match {where_} (expected {:+.3}/{:+.3}) -- Hint: declare the stack-up tolerance in drawing.json",pair.1,pair.0));
             }
+            judged += 1;
         }
     }
-    Ok(fails)
+    Ok((fails, judged))
 }
 
 // Numeric values are bounded by the validated geometry and sampling limits in this routine.
@@ -1510,19 +1524,21 @@ fn gate_basic_dims(
     labels: &BTreeMap<String, String>,
     tolerance: f64,
     inches: bool,
-) -> Result<(Vec<String>, bool, bool), String> {
+) -> Result<(Vec<String>, bool, bool, usize), String> {
     let expected = measured
         .iter()
         .map(|(k, v)| (k.clone(), *v))
         .collect::<BTreeMap<_, _>>();
     let mut failures = Vec::new();
     let mut extra = false;
+    let mut judged = 0;
     for (path, dims) in [(svg, read_svg_dims(svg)?), (dxf, read_dxf_dims(dxf)?)] {
         let source = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("drawing");
         for key in expected.keys() {
+            judged += 1;
             if !dims.contains_key(key) {
                 failures.push(format!(
                     "FAIL: {source}: dimension {key} missing (mesh measures {:.3}{}, the drawing must show it) -- Hint: add the dimension to the drawing declaration, or regenerate the drawing",
@@ -1536,6 +1552,7 @@ fn gate_basic_dims(
                 extra = true;
                 continue;
             };
+            judged += 1;
             let want_text = labels.get(&key).map(String::as_str).unwrap_or("");
             let numeric_text = text
                 .trim_start_matches('Ø')
@@ -1547,6 +1564,7 @@ fn gate_basic_dims(
                 failures.push(format!("FAIL: {source}: {key} states {state}, mesh measures {want:.2} (tolerance/declaration mismatch; expected {want_text}) -- Hint: correct the drawing annotation or regenerate it from the current STL."));
             }
             if !key.starts_with("SCALE_") {
+                judged += 1;
                 let numeric_mm =
                     numeric_text.map(|value| if inches { value * 25.4 } else { value });
                 let quantization_tolerance = if inches { 0.00127 } else { 0.0 };
@@ -1559,7 +1577,7 @@ fn gate_basic_dims(
         }
     }
     let failed = !failures.is_empty();
-    Ok((failures, failed, extra))
+    Ok((failures, failed, extra, judged))
 }
 
 fn read_svg_dims(path: &Path) -> Result<BTreeMap<String, String>, String> {

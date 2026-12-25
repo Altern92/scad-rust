@@ -763,7 +763,7 @@ fn run_impl(
         .is_ok_and(|pattern| pattern.is_match(&scad_source));
     if expected.is_none() && !has_volume_declaration {
         return Outcome::new(
-            Verdict::Inconclusive("missing".into()),
+            Verdict::NotApplicable("missing".into()),
             vec![format!(
                 "WARNING: no '// EXPECTED_BBOX: [x, y, z]' line in {}; skipping.",
                 scad.display()
@@ -798,6 +798,10 @@ fn run_impl(
         };
     let (mut lines, volume_failed, volume_records) =
         volume_formula::check(stl, scad, &scad_source, metrics.volume.abs(), fn_, fa, fs);
+    let volume_checked = volume_records
+        .iter()
+        .filter(|record| record["verdict"] == "PASS")
+        .count();
     // Only volume_formula has written lines so far; its INCONCLUSIVE line is an untraceable PASS.
     let volume_inconclusive = lines.iter().any(|l| l.starts_with("INCONCLUSIVE:"));
     let Some(expected) = expected else {
@@ -806,9 +810,9 @@ fn run_impl(
         } else if volume_inconclusive {
             Verdict::Inconclusive("gauge".into())
         } else {
-            Verdict::Passed(
-                Checked::new(1).unwrap_or_else(|| unreachable!("checked count is positive")),
-            )
+            Verdict::Passed(Checked::new(volume_checked).unwrap_or_else(|| {
+                unreachable!("a passing volume-only check judged a declaration")
+            }))
         };
         return volume_formula::attach(Outcome::new(verdict, lines), &volume_records);
     };
@@ -1039,8 +1043,8 @@ fn run_impl(
             with_records(
                 Outcome::new(
                     Verdict::Passed(
-                        Checked::new(3)
-                            .unwrap_or_else(|| unreachable!("checked count is positive")),
+                        Checked::new(records.len() + volume_checked)
+                            .unwrap_or_else(|| unreachable!("bbox axes were judged")),
                     ),
                     lines,
                 ),
@@ -1137,6 +1141,28 @@ mod tests {
             output.verdict,
             Verdict::Passed(
                 Checked::new(3).unwrap_or_else(|| unreachable!("checked count is positive"))
+            )
+        );
+        let _ = fs::remove_dir_all(d);
+        Ok(())
+    }
+
+    #[test]
+    fn volume_only_pass_counts_volume_and_mass_comparisons()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let d = temp();
+        let scad = d.join("part.scad");
+        let stl = d.join("part.stl");
+        fs::write(
+            &scad,
+            "// EXPECTED_VOLUME: 8000\n// EXPECTED_MASS: 10 @ 1.25\n",
+        )?;
+        write_box(&stl, 20.0, 20.0, 20.0)?;
+        let output = run(&stl, &scad, None, None, None, None, None, FLOOR);
+        assert_eq!(
+            output.verdict,
+            Verdict::Passed(
+                Checked::new(2).unwrap_or_else(|| unreachable!("volume and mass were judged"))
             )
         );
         let _ = fs::remove_dir_all(d);

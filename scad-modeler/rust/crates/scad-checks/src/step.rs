@@ -1990,6 +1990,7 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
     };
     let area_relative_error = (brep_metrics.area - stl_metrics.area).abs()
         / brep_metrics.area.abs().max(stl_metrics.area.abs());
+    let mut judged = 0usize;
     if !brep_metrics.volume.is_finite()
         || !stl_metrics.volume.is_finite()
         || brep_metrics.volume <= 0.0
@@ -2013,11 +2014,13 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
             "FAIL {head} -- Hint: the STEP and the STL are not the same shape (a stale file, or two different objects exported); rebuild both from the part script"
         ));
     }
+    judged += 1;
     if bounds_error > STL_TOLERANCE_MM || centroid_error > STL_TOLERANCE_MM {
         return fail(format!(
             "FAIL {head} -- Hint: the STEP and STL bounds or volume centroid differ by more than {STL_TOLERANCE_MM:.2} mm"
         ));
     }
+    judged += 2;
     if !area_relative_error.is_finite() || area_relative_error > MAX_STEP_STL_AREA_RELATIVE_CHANGE {
         return fail(format!(
             "FAIL {head}, surface area relative error {:.3}% -- Hint: the STEP and STL surface areas differ by more than {:.1}%",
@@ -2025,12 +2028,14 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
             MAX_STEP_STL_AREA_RELATIVE_CHANGE * 100.0
         ));
     }
+    judged += 1;
     if stl_topology.body_count != solids || stl_topology.split_count != solids {
         return fail(format!(
             "FAIL {head} -- Hint: STEP has {solids} disjoint solid(s), but STL has {} body component(s) and {} face component(s)",
             stl_topology.body_count, stl_topology.split_count
         ));
     }
+    judged += 2;
     if !proven || !stl_is_volume {
         return Outcome::new(
             Verdict::Inconclusive("step-inconclusive".to_owned()),
@@ -2047,6 +2052,9 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
             "FAIL {head} -- through-hole count differs: STEP {step_genus}, STL {stl_genus}"
         ));
     }
+    if step_topology.is_volume && stl_is_volume {
+        judged += 1;
+    }
     match check_geometric_validation_properties(step) {
         Ok(lines) if lines.iter().any(|line| line.starts_with("FAIL gvp ")) => {
             return fail(lines.join("\n"));
@@ -2062,7 +2070,12 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
                 lines,
             );
         }
-        Ok(_) => {}
+        Ok(lines) => {
+            judged += lines
+                .iter()
+                .filter(|line| line.starts_with("PASS gvp "))
+                .count()
+        }
         Err(error) if error.starts_with("FAIL gvp ") => return fail(error),
         Err(error) => {
             return Outcome::new(
@@ -2073,7 +2086,7 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
     }
     Outcome::new(
         Verdict::Passed(
-            Checked::new(6).unwrap_or_else(|| unreachable!("checked count is positive")),
+            Checked::new(judged).unwrap_or_else(|| unreachable!("STEP comparisons were judged")),
         ),
         vec![format!("OK   {head}")],
     )
@@ -3212,7 +3225,8 @@ mod tests {
         assert_eq!(
             run(&box_step, &box_stl).verdict,
             Verdict::Passed(
-                Checked::new(6).unwrap_or_else(|| unreachable!("checked count is positive"))
+                Checked::new(7)
+                    .unwrap_or_else(|| unreachable!("seven STEP comparisons were judged"))
             )
         );
 

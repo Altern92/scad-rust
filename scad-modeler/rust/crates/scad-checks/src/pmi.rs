@@ -138,6 +138,10 @@ impl Part21 {
     }
 
     pub fn report(&self) -> Report {
+        self.report_with_count().0
+    }
+
+    fn report_with_count(&self) -> (Report, usize) {
         let mut out = Report::default();
         let systems: BTreeMap<u64, Vec<u64>> = self
             .entities
@@ -232,13 +236,13 @@ impl Part21 {
                     .push(format!("#{} POSITION has no datum system", t.id));
             }
         }
-        semantic_rules(self, &mut out);
-        out
+        let judged = semantic_rules(self, &mut out);
+        (out, judged)
     }
 }
 pub fn check(path: &Path) -> Result<(Report, Outcome), String> {
     let p = read(path)?;
-    let r = p.report();
+    let (r, judged) = p.report_with_count();
     let mut messages = r.findings.clone();
     messages.extend(r.warnings.clone());
     if !r.findings.is_empty() {
@@ -253,17 +257,21 @@ pub fn check(path: &Path) -> Result<(Report, Outcome), String> {
             ),
         ));
     }
+    if judged == 0 {
+        return Ok((r, Outcome::new(Verdict::Done, messages)));
+    }
     Ok((
-        r.clone(),
+        r,
         Outcome::new(
             Verdict::Passed(
-                Checked::new(r.semantic_entities)
-                    .unwrap_or_else(|| unreachable!("checked count is positive")),
+                Checked::new(judged)
+                    .unwrap_or_else(|| unreachable!("semantic rules judged an item")),
             ),
             messages,
         ),
     ))
 }
+
 fn allowed(k: &str) -> Vec<usize> {
     match k {
         "FLATNESS" | "CYLINDRICITY" | "STRAIGHTNESS" | "ROUNDNESS" => vec![0],
@@ -464,7 +472,8 @@ fn component_args<'a>(s: &'a str, name: &str) -> Vec<&'a str> {
         .map(|p| args(&s[p + name.len()..]))
         .unwrap_or_default()
 }
-fn semantic_rules(p: &Part21, out: &mut Report) {
+fn semantic_rules(p: &Part21, out: &mut Report) -> usize {
+    let mut judged = 0;
     // R4: no datum can occur twice in one datum system.
     for system in p
         .entities
@@ -480,7 +489,12 @@ fn semantic_rules(p: &Part21, out: &mut Report) {
             .map(|d| d.id)
             .collect();
         let mut seen = std::collections::BTreeSet::new();
-        if datum_ids.iter().any(|id| !seen.insert(*id)) {
+        let mut repeated = false;
+        for id in datum_ids {
+            judged += 1;
+            repeated |= !seen.insert(id);
+        }
+        if repeated {
             out.findings.push(format!(
                 "R4 #{}: datum system repeats a datum (CAx-IF RP §6.9.7; SFA geotol.tcl 655-666)",
                 system.id
@@ -493,6 +507,7 @@ fn semantic_rules(p: &Part21, out: &mut Report) {
         .values()
         .filter(|e| e.kinds.iter().any(|k| k == "DATUM"))
     {
+        judged += 1;
         let related = p
             .entities
             .values()
@@ -528,6 +543,7 @@ fn semantic_rules(p: &Part21, out: &mut Report) {
         .values()
         .filter(|e| e.kinds.iter().any(|k| k == "DATUM"))
     {
+        judged += 1;
         let a = args(&datum.body);
         let product_shape = a
             .get(2)
@@ -558,6 +574,7 @@ fn semantic_rules(p: &Part21, out: &mut Report) {
     for (shape, datums) in datum_ids {
         let mut seen = std::collections::BTreeSet::new();
         for (id, name) in datums {
+            judged += 1;
             if !seen.insert(name.clone()) {
                 out.findings.push(format!("R7 #{id}: duplicate DATUM identification '{name}' for product definition shape #{shape} (SFA geotol.tcl 906-940, 958)"));
             }
@@ -569,6 +586,7 @@ fn semantic_rules(p: &Part21, out: &mut Report) {
         .values()
         .filter(|e| e.kinds.iter().any(|k| PMI_KINDS.contains(&k.as_str())))
     {
+        judged += 1;
         let component = if tol.body.contains("GEOMETRIC_TOLERANCE(") {
             "GEOMETRIC_TOLERANCE"
         } else {
@@ -589,6 +607,7 @@ fn semantic_rules(p: &Part21, out: &mut Report) {
         .values()
         .filter(|e| e.kinds.iter().any(|k| k == "COMMON_DATUM"))
     {
+        judged += 1;
         let count = references(&e.body)
             .into_iter()
             .filter(|id| {
@@ -636,15 +655,19 @@ fn semantic_rules(p: &Part21, out: &mut Report) {
                 limits.get("nominal value"),
                 limits.get("upper limit"),
                 limits.get("lower limit"),
-            ) && (upper < nom
-                || upper < lower
-                || lower > nom
-                || upper.partial_cmp(lower) == Some(std::cmp::Ordering::Equal))
-            {
-                out.findings.push(format!("R14 #{}: invalid dimension range lower={lower}, nominal={nom}, upper={upper} (SFA dimtol.tcl 331-334; CAx-IF RP §5.2.4)", dim.id));
+            ) {
+                judged += 1;
+                if upper < nom
+                    || upper < lower
+                    || lower > nom
+                    || upper.partial_cmp(lower) == Some(std::cmp::Ordering::Equal)
+                {
+                    out.findings.push(format!("R14 #{}: invalid dimension range lower={lower}, nominal={nom}, upper={upper} (SFA dimtol.tcl 331-334; CAx-IF RP §5.2.4)", dim.id));
+                }
             }
         }
     }
+    judged
 }
 fn strip_strings(input: &str) -> String {
     let mut o = String::with_capacity(input.len());
@@ -739,18 +762,25 @@ mod tests {
     fn dimensions_alone_are_semantic_pmi() {
         let (report, outcome) = check_from_text("#1=DIMENSIONAL_SIZE('diameter',$,#2,#3);");
         assert_eq!(report.semantic_entities, 1);
+        assert_eq!(outcome.verdict, Verdict::Done);
         assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 0);
     }
     #[test]
     fn two_semantic_entities_are_counted_in_the_real_check() {
-        let (report, outcome) = check_from_text(
-            "#1=DIMENSIONAL_SIZE('diameter',$,#2,#3);#4=DIMENSIONAL_SIZE('width',$,#5,#6);",
-        );
+        let path =
+            std::env::temp_dir().join(format!("pmi-check-{}.stp", scad_core::unique_suffix()));
+        fs::write(
+            &path,
+            "#1=FLATNESS_TOLERANCE('f',#2,#3,#4);#5=FLATNESS_TOLERANCE('g',#2,#3,#4);#2=SHAPE_ASPECT();#3=LENGTH_MEASURE_WITH_UNIT(1.,#7);#4=SHAPE_ASPECT();#7=SI_UNIT($,.MILLI.,.METRE.);",
+        )
+        .unwrap_or_else(|e| panic!("write PMI fixture: {e}"));
+        let (report, outcome) = check(&path).unwrap_or_else(|e| panic!("check PMI fixture: {e}"));
+        let _ = fs::remove_file(path);
         assert_eq!(report.semantic_entities, 2);
         assert_eq!(
             outcome.verdict,
             Verdict::Passed(
-                Checked::new(2).unwrap_or_else(|| unreachable!("checked count is positive"))
+                Checked::new(2).unwrap_or_else(|| unreachable!("two tolerance rules were judged"))
             )
         );
     }
@@ -804,17 +834,16 @@ mod tests {
         );
     }
     fn check_from_text(s: &str) -> (Report, Outcome) {
-        let r = parse(s).unwrap().report();
+        let (r, judged) = parse(s).unwrap().report_with_count();
         let o = if !r.findings.is_empty() {
             Outcome::new(Verdict::Fail, r.findings.clone())
         } else if r.semantic_entities == 0 {
             Outcome::new(Verdict::Inconclusive("no-semantic-pmi".into()), vec![])
+        } else if judged == 0 {
+            Outcome::new(Verdict::Done, r.warnings.clone())
         } else {
             Outcome::new(
-                Verdict::Passed(
-                    Checked::new(r.semantic_entities)
-                        .unwrap_or_else(|| unreachable!("checked count is positive")),
-                ),
+                Verdict::Passed(Checked::new(judged).unwrap()),
                 r.warnings.clone(),
             )
         };

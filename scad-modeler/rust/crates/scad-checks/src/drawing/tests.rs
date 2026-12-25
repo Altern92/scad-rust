@@ -107,14 +107,15 @@ fn linked_stackup_nominal_must_match_verified_drawing_dimension() {
     assert!(fs::write(&stackup, r#"{"chains":[{"name":"axial","links":[{"name":"housing","drawing":"part.X","nominal_mm":10.0,"tol_mm":0.1}]}]}"#).is_ok());
     assert!(
         check_drawing_stackup(&root, "part", Some(&spec), &measured)
-            .is_ok_and(|fails| fails.is_empty())
+            .is_ok_and(|(fails, count)| fails.is_empty() && count == 3)
     );
     assert!(fs::write(&stackup, r#"{"chains":[{"name":"axial","links":[{"name":"housing","drawing":"part.X","nominal_mm":9.9,"tol_mm":0.1}]}]}"#).is_ok());
     let mismatch = check_drawing_stackup(&root, "part", Some(&spec), &measured);
-    assert!(mismatch.is_ok_and(|fails| {
-        fails.iter().any(|line| {
-            line.contains("drawing nominal is 10.000 mm") && line.contains("declares 9.900 mm")
-        })
+    assert!(mismatch.is_ok_and(|(fails, count)| {
+        count == 3
+            && fails.iter().any(|line| {
+                line.contains("drawing nominal is 10.000 mm") && line.contains("declares 9.900 mm")
+            })
     }));
     let _ = fs::remove_dir_all(root);
 }
@@ -171,7 +172,7 @@ fn inch_dimensions_and_tolerances_roundtrip_in_svg_and_dxf() {
     assert!(fs::write(&dxf, "0\nTEXT\n8\nDIM_X\n1\n1.0000 +0.0039/-0.0039\n").is_ok());
     assert!(
         gate_basic_dims(&svg, &dxf, &measured[..1], &labels, 0.01, true)
-            .is_ok_and(|(_, fail, _)| !fail)
+            .is_ok_and(|(_, fail, _, _)| !fail)
     );
     assert!(
         fs::write(
@@ -182,7 +183,7 @@ fn inch_dimensions_and_tolerances_roundtrip_in_svg_and_dxf() {
     );
     assert!(
         gate_basic_dims(&svg, &dxf, &measured[..1], &labels, 0.01, true)
-            .is_ok_and(|(_, fail, _)| fail)
+            .is_ok_and(|(_, fail, _, _)| fail)
     );
     let _ = fs::remove_dir_all(root);
 }
@@ -207,7 +208,7 @@ fn drawing_tolerance_readback_detects_a_hand_edited_svg_or_dxf_label() {
     );
     assert!(fs::write(&dxf, "0\nTEXT\n8\nDIM_X\n1\n60.00 +0.100/-0.100\n").is_ok());
     let good = gate_basic_dims(&svg, &dxf, &expected, &labels, 0.05, false);
-    assert!(good.is_ok_and(|(_, failed, _)| !failed));
+    assert!(good.is_ok_and(|(_, failed, _, _)| !failed));
     assert!(
         fs::write(
             &svg,
@@ -216,7 +217,7 @@ fn drawing_tolerance_readback_detects_a_hand_edited_svg_or_dxf_label() {
         .is_ok()
     );
     let edited = gate_basic_dims(&svg, &dxf, &expected, &labels, 0.05, false);
-    assert!(edited.is_ok_and(|(_, failed, _)| failed));
+    assert!(edited.is_ok_and(|(_, failed, _, _)| failed));
     let _ = fs::remove_dir_all(root);
 }
 
@@ -472,8 +473,8 @@ fn drawing_run_counts_three_measured_bbox_dimensions() {
     assert_eq!(
         result.verdict,
         scad_core::Verdict::Passed(
-            scad_core::Checked::new(3)
-                .unwrap_or_else(|| unreachable!("three dimensions were judged"))
+            scad_core::Checked::new(18)
+                .unwrap_or_else(|| unreachable!("three dimensions were compared in SVG and DXF"))
         ),
         "{:?}",
         result.lines
