@@ -1,6 +1,6 @@
 use jsonschema::error::{TypeKind, ValidationError, ValidationErrorKind};
 use jsonschema::{Validator, validator_for};
-use scad_core::{Outcome, Verdict};
+use scad_core::{Checked, Outcome, Verdict};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -334,13 +334,16 @@ pub fn run(explicit: Option<&Path>, cwd: &Path) -> Outcome {
             estimated.len()
         ));
     }
-    Outcome::new(Verdict::Pass, lines)
+    Outcome::new(
+        Checked::new(parameters.len().saturating_add(1)).map_or(Verdict::Done, Verdict::Passed),
+        lines,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::run;
-    use scad_core::{ExitMap, Verdict};
+    use scad_core::{Checked, ExitMap, Verdict};
     use serde_json::{Value, json};
     use std::fs;
     use std::path::PathBuf;
@@ -378,7 +381,10 @@ mod tests {
         assert!(fs::write(&path, valid_manifest().to_string()).is_ok());
         let manifest = PathBuf::from("manifest.json");
         let outcome = run(Some(&manifest), &dir);
-        assert_eq!(outcome.verdict, Verdict::Pass);
+        assert_eq!(
+            outcome.verdict,
+            Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
+        );
         assert_eq!(MAP.code_for(&outcome.verdict), 0);
         assert!(outcome.lines[1].contains("still 'estimated'"));
         let _ = fs::remove_dir_all(dir);
@@ -449,7 +455,7 @@ mod tests {
         let dir = temp_dir("default-requirements");
         assert!(fs::write(dir.join("requirements.json"), valid_manifest().to_string()).is_ok());
         let outcome = run(None, &dir);
-        assert_eq!(outcome.verdict, Verdict::Pass);
+        assert!(outcome.verdict.is_pass());
         assert!(outcome.lines[0].starts_with("OK: requirements.json"));
         let _ = fs::remove_dir_all(dir);
     }

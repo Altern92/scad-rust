@@ -1,5 +1,5 @@
 use regex::Regex;
-use scad_core::{Outcome, Verdict};
+use scad_core::{Checked, Outcome, Verdict};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -922,7 +922,9 @@ pub fn check(project: &Path, brief: bool) -> Outcome {
     }
     let mut bad = Vec::new();
     let mut tight = Vec::new();
+    let mut checked = 0usize;
     for (k, (v0, dir)) in &locked {
+        checked += 1;
         let Some((v, _)) = inv.limits.get(k) else {
             if dir == "eq" {
                 bad.push(format!("{k}: removed (approved by \"{quote}\") -- Hint: put the declaration back in the source"));
@@ -960,10 +962,11 @@ pub fn check(project: &Path, brief: bool) -> Outcome {
             bad.push(format!(
                 "{k}: new opt-out (loosened; not in the approved limits) -- Hint: remove the opt-out, or show the user and approve --quote"
             ));
-        } else if let Some(base) = default_for(k, &locked)
-            && ((dir == "max" && *v > base + 1e-9) || (dir == "min" && *v < base - 1e-9))
-        {
-            bad.push(format!("{k}: new limit {} looser than the approved default {} it overrides (approved by \"{quote}\") -- Hint: use the approved default or tighter, or re-approve with approve --quote",py_g(*v),py_g(base)));
+        } else if let Some(base) = default_for(k, &locked) {
+            checked += 1;
+            if (dir == "max" && *v > base + 1e-9) || (dir == "min" && *v < base - 1e-9) {
+                bad.push(format!("{k}: new limit {} looser than the approved default {} it overrides (approved by \"{quote}\") -- Hint: use the approved default or tighter, or re-approve with approve --quote",py_g(*v),py_g(base)));
+            }
         }
     }
     for t in tight {
@@ -987,7 +990,9 @@ pub fn check(project: &Path, brief: bool) -> Outcome {
     } else if !relock.is_empty() {
         Outcome::new(Verdict::NotApplicable("relock".into()), lines)
     } else {
-        Outcome::new(Verdict::Pass, lines)
+        let verdict = Checked::new(checked)
+            .map_or_else(|| Verdict::NotApplicable("no-lock".into()), Verdict::Passed);
+        Outcome::new(verdict, lines)
     }
 }
 
@@ -1019,7 +1024,7 @@ pub fn approve(project: &Path, quote: &str) -> Outcome {
         return usage(format!("could not write {LOCK}"));
     }
     Outcome::new(
-        Verdict::Pass,
+        Verdict::Done,
         vec![format!(
             "approved {} limit(s): \"{}\"",
             inv.limits.len(),
@@ -1059,7 +1064,7 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{approve, check};
+    use super::{approve, check, inventory};
     use scad_core::Verdict;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1134,10 +1139,13 @@ mod tests {
     fn approval_creates_lock_and_check_detects_a_loosened_limit() {
         let p = seeded("approve");
         let approved = approve(p.path(), "user approved");
-        assert_eq!(approved.verdict, Verdict::Pass);
+        assert_eq!(approved.verdict, Verdict::Done);
         assert!(p.path().join("limits.lock").is_file());
         let clean = check(p.path(), false);
-        assert_eq!(clean.verdict, Verdict::Pass);
+        let expected = inventory(p.path()).map_or(0, |inventory| inventory.limits.len());
+        assert!(
+            matches!(clean.verdict, Verdict::Passed(count) if count.get() == expected && expected >= 2)
+        );
         let path = p.path().join("behavior.json");
         let edited = fs::read_to_string(&path)
             .unwrap_or_default()
@@ -1160,7 +1168,7 @@ mod tests {
         fs::write(&joints, r#"{"contacts":[{"pair":["bore","pin"],"coaxial":{"axis":[0,0,1],"angle_tol_deg":0.5,"offset_tol_mm":0.1}}]}"#).unwrap();
         assert_eq!(
             approve(p.path(), "user approved coaxial limits").verdict,
-            Verdict::Pass
+            Verdict::Done
         );
         let edited = fs::read_to_string(&joints).unwrap().replace("0.1", "0.8");
         fs::write(joints, edited).unwrap();
@@ -1179,7 +1187,7 @@ mod tests {
     #[test]
     fn removing_an_approved_opt_out_passes() {
         let p = seeded("optoutgone");
-        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Pass);
+        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Done);
         assert!(
             fs::write(
                 p.path().join("parts/a.scad"),
@@ -1188,7 +1196,7 @@ mod tests {
             .is_ok()
         );
         let o = check(p.path(), false);
-        assert_eq!(o.verdict, Verdict::Pass, "{:?}", o.lines);
+        assert!(o.verdict.is_pass());
     }
 
     // H4 (bundle A): limits read from .scad text: a coarser $fs or $fn, a changed
@@ -1214,7 +1222,7 @@ mod tests {
         ] {
             let p = seeded("scadlimits");
             assert!(fs::write(p.path().join("parts/a.scad"), base).is_ok());
-            assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Pass);
+            assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Done);
             assert!(fs::write(p.path().join("parts/a.scad"), base.replace(edit.0, edit.1)).is_ok());
             let o = check(p.path(), false);
             assert_eq!(o.verdict, Verdict::Fail, "{key}: {:?}", o.lines);
@@ -1237,7 +1245,7 @@ mod tests {
             fs::write(p.path().join("loads.json"), format!(r#"{{"cases":[{{"name":"fit","type":"press_fit","axis":{axis},"force_N":[0,0,-10]}}]}}"#)).is_ok()
         };
         assert!(loads("[0,0,1]"));
-        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Pass);
+        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Done);
         assert!(loads("[1,0,0]"));
         let o = check(p.path(), false);
         assert_eq!(o.verdict, Verdict::Fail, "{:?}", o.lines);
@@ -1248,13 +1256,13 @@ mod tests {
     #[test]
     fn explicit_load_case_default_matches_the_implicit_one() {
         let p = seeded("explicitdefault");
-        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Pass);
+        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Done);
         let loads = |extra: &str| {
             fs::write(p.path().join("loads.json"), format!(r#"{{"cases":[{{"name":"load","force_N":[0,0,-10],"source":"estimate: verify"{extra}}}]}}"#)).is_ok()
         };
         assert!(loads(r#","material":"PETG Basic","print_up":[0,0,1]"#));
         let o = check(p.path(), false);
-        assert_eq!(o.verdict, Verdict::Pass, "{:?}", o.lines);
+        assert!(o.verdict.is_pass());
         assert!(loads(r#","print_up":[1,0,0]"#));
         let o = check(p.path(), false);
         assert_eq!(o.verdict, Verdict::Fail, "{:?}", o.lines);
@@ -1265,7 +1273,12 @@ mod tests {
     #[test]
     fn new_limit_looser_than_its_approved_default_fails_and_a_tighter_one_passes() {
         let p = seeded("newdefault");
-        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Pass);
+        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Done);
+        let baseline = check(p.path(), false);
+        let baseline_count = match baseline.verdict {
+            Verdict::Passed(count) => count.get(),
+            other => panic!("expected a counted baseline, got {other:?}"),
+        };
         let behavior = |overlap: f64| {
             fs::write(p.path().join("behavior.json"), format!(r#"{{"joints":[{{"a":"arm","b":"base","max_gap":0.3,"why":"measured"}},{{"a":"arm","b":"lid","max_gap":0.3,"max_overlap_mm3":{overlap},"why":"pressed"}}],"clearance":{{"default":0.0}},"ground":{{"tol":0.5}}}}"#)).is_ok()
         };
@@ -1283,13 +1296,13 @@ mod tests {
         );
         assert!(behavior(0.01));
         let o = check(p.path(), false);
-        assert_eq!(o.verdict, Verdict::Pass, "{:?}", o.lines);
+        assert!(matches!(o.verdict, Verdict::Passed(count) if count.get() == baseline_count + 1));
     }
 
     #[test]
     fn looser_duplicate_row_cannot_hide_behind_the_locked_one() {
         let p = seeded("dup");
-        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Pass);
+        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Done);
         // Same joint pair twice: the looser 5.0 first, the approved 0.3 last.
         assert!(fs::write(p.path().join("behavior.json"), r#"{"joints":[{"a":"arm","b":"base","max_gap":5.0},{"a":"arm","b":"base","max_gap":0.3,"why":"measured"}],"clearance":{"default":0.0},"ground":{"tol":0.5}}"#).is_ok());
         let o = check(p.path(), false);
@@ -1304,15 +1317,15 @@ mod tests {
         fs::write(&file, r#"{"bodies":{}}"#).unwrap();
         assert_eq!(
             approve(project.path(), "approved parts").verdict,
-            Verdict::Pass
+            Verdict::Done
         );
         fs::write(&file, r#"{"bodies":{},"spares":["shaft"]}"#).unwrap();
         assert_eq!(check(project.path(), false).verdict, Verdict::Fail);
         assert_eq!(
             approve(project.path(), "approved spare shaft").verdict,
-            Verdict::Pass
+            Verdict::Done
         );
-        assert_eq!(check(project.path(), false).verdict, Verdict::Pass);
+        assert!(check(project.path(), false).verdict.is_pass());
         fs::write(&file, r#"{"bodies":{},"spares":["other_shaft"]}"#).unwrap();
         assert_eq!(check(project.path(), false).verdict, Verdict::Fail);
     }
@@ -1330,7 +1343,7 @@ mod tests {
         );
         assert_eq!(
             approve(p.path(), "approved default joint overlap").verdict,
-            Verdict::Pass
+            Verdict::Done
         );
         let edited = r#"{"joints":[{"a":"arm","b":"base","max_gap":0.3,"max_overlap_mm3":20,"derivation":"press fit"}]}"#;
         assert!(fs::write(&path, edited).is_ok());

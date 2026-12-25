@@ -332,7 +332,7 @@ fn report(findings: Vec<Value>, bolt_count: usize, declared: usize, undeclared: 
             .filter_map(|finding| finding["message"].as_str())
             .map(|message| format!("UNVERIFIED: {message}")),
     );
-    let mut outcome = Outcome::new(Verdict::Pass, lines);
+    let mut outcome = Outcome::new(Verdict::Done, lines);
     outcome.json = Some(json!({"data":{"audit":findings}}));
     outcome
 }
@@ -836,6 +836,11 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[test]
+    fn informational_audit_report_returns_done() {
+        assert_eq!(report(vec![], 0, 0, 0).verdict, Verdict::Done);
+    }
+
     static NEXT_PROJECT: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
@@ -1333,7 +1338,7 @@ mod tests {
             json!({"diameter_mm":3.4,"axis_point_mm":[1.0,2.0,3.0]}),
         );
         let outcome = report(vec![item], 4, 2, 2);
-        assert!(matches!(outcome.verdict, Verdict::Pass));
+        assert_eq!(outcome.verdict, Verdict::Done);
         assert!(outcome.lines[0].contains("4 bolt-size holes found, 2 declared, 2 undeclared"));
         assert!(outcome.lines[1].starts_with("UNVERIFIED:"));
         assert_eq!(

@@ -198,7 +198,7 @@ pub fn run(paths: &[PathBuf]) -> Outcome {
             }
         }
     }
-    with_data(Outcome::new(Verdict::Pass, lines), extents)
+    with_data(Outcome::new(Verdict::Done, lines), extents)
 }
 
 #[cfg(test)]

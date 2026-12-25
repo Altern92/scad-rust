@@ -308,6 +308,15 @@ fn check(s: &Scratch) -> (i32, String) {
     )
 }
 
+#[test]
+fn empty_limits_lock_is_not_a_pass() {
+    let s = Scratch::new("empty-lock");
+    s.file("limits.lock", r#"{"schema":3,"limits":{}}"#);
+    let (code, text) = check(&s);
+    assert_eq!(code, 2, "an empty lock judges no limits: {text}");
+    assert!(text.contains("LIMITS: 0 locked"), "{text}");
+}
+
 fn lock(s: &Scratch) -> serde_json::Value {
     serde_json::from_str(&fs::read_to_string(s.path().join("limits.lock")).unwrap()).unwrap()
 }
