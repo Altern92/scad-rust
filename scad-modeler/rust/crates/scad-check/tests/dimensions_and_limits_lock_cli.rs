@@ -166,6 +166,31 @@ fn plain_box_of_the_declared_size_still_passes_check_dimensions() {
 }
 
 #[test]
+fn missing_dimension_declaration_keeps_legacy_success_output() {
+    let s = Scratch::new("missingdims");
+    let stl = s.path().join("part.stl");
+    let result_json = s.path().join("result.json");
+    write_stl(&stl, &box_tris([20.0; 3]));
+    s.file("parts/part.scad", "cube([20,20,20]);\n");
+    let (code, text) = run(
+        &[
+            "check-dimensions",
+            "--stl",
+            stl.to_str().unwrap(),
+            "--scad",
+            s.path().join("parts/part.scad").to_str().unwrap(),
+            "--result-json",
+            result_json.to_str().unwrap(),
+        ],
+        s.path(),
+    );
+    assert_eq!(code, 0, "{text}");
+    let envelope = fs::read_to_string(result_json).unwrap();
+    let envelope: serde_json::Value = serde_json::from_str(&envelope).unwrap();
+    assert_eq!(envelope["verdict"], "PASS");
+}
+
+#[test]
 fn unused_module_fn_5_no_longer_widens_a_plain_box_to_19_mm() {
     let s = Scratch::new("boxfn");
     let (code, text) = dims(
