@@ -193,7 +193,8 @@ fn shuffle<T>(values: &mut [T], rng: &mut SplitMix64) {
 
 fn bucket(verdict: &scad_core::Verdict) -> &'static str {
     match verdict {
-        scad_core::Verdict::Pass => "PASS",
+        scad_core::Verdict::Pass | scad_core::Verdict::Passed(_) => "PASS",
+        scad_core::Verdict::Done => "PROVISIONAL",
         scad_core::Verdict::Fail => "REJECTED",
         // Not applicable, degraded, inconclusive: nothing proved the gate passes.
         _ => "PROVISIONAL",
@@ -246,7 +247,7 @@ fn effective_verdict(
         return scad_core::Verdict::Fail;
     }
     if let Some(gate) = gate {
-        if outcome == &scad_core::Verdict::Pass {
+        if outcome.is_pass() {
             gate.clone()
         } else {
             outcome.clone()
@@ -529,7 +530,9 @@ impl Variants {
             stdout,
             exit_code: EXIT_MAP.code_for(&verdict),
             verdict: Some(match verdict {
-                scad_core::Verdict::Pass => "PASS",
+                scad_core::Verdict::Pass
+                | scad_core::Verdict::Passed(_)
+                | scad_core::Verdict::Done => "PASS",
                 scad_core::Verdict::Inconclusive(_) => "INCONCLUSIVE",
                 _ => "FAIL",
             }),
@@ -1085,7 +1088,7 @@ pub(crate) fn approve_variant(
         true,
     )
     .map_err(|e| (4, e))?;
-    if run.verdict != scad_core::Verdict::Pass {
+    if !run.verdict.is_pass() {
         return Err((
             match run.verdict {
                 scad_core::Verdict::Fail => 3,
@@ -1118,7 +1121,7 @@ pub(crate) fn approve_variant(
     let today = scad_checks::requirements::today();
     let (gate_verdict, coverage_rows) =
         scad_checks::requirements::variant_gate(&spec, &records, &waivers, &today);
-    if gate_verdict != scad_core::Verdict::Pass {
+    if !gate_verdict.is_pass() {
         let blocking_row = coverage_rows.iter().find(|row| {
             row.verdict != scad_checks::requirements::Covered::Pass
                 && row.verdict != scad_checks::requirements::Covered::Waived
@@ -1354,7 +1357,7 @@ pub(crate) fn verify_approved(
     if approved["tool_versions"]["scad_check"].as_str() != Some(scad_checks::checker_version()) {
         return Err((3, "verification failed: field tool_versions changed".into()));
     }
-    if run.verdict != scad_core::Verdict::Pass {
+    if !run.verdict.is_pass() {
         return Err((
             3,
             format!("verification failed: rerun verdict {:?}", run.verdict),

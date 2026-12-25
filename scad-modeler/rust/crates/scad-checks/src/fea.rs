@@ -1208,7 +1208,8 @@ fn record_for(
     declaration: &Path,
 ) -> Record {
     let judged = match verdict {
-        Verdict::Pass => Judged::Pass,
+        Verdict::Pass | Verdict::Passed(_) => Judged::Pass,
+        Verdict::Done => Judged::Skipped,
         Verdict::Fail => Judged::Fail,
         _ => Judged::Inconclusive,
     };
@@ -1384,7 +1385,7 @@ fn apply_record_readback(
     push_failed: bool,
     lines: &mut Vec<String>,
 ) -> Verdict {
-    let downgraded = verdict == Verdict::Pass && record::downgraded(records);
+    let downgraded = verdict.is_pass() && record::downgraded(records);
     let verdict = record::apply_readback(verdict, records, push_failed, "record-inconclusive");
     if downgraded {
         lines.push("INCONCLUSIVE FEA validation record readback downgraded a PASS".into());
@@ -1521,7 +1522,7 @@ pub(crate) fn run_positioned_with_model(
         } else {
             Verdict::Inconclusive("material-source-missing".into())
         };
-        if case_verdict == Verdict::Pass && case.benchmark.is_none() {
+        if case_verdict.is_pass() && case.benchmark.is_none() {
             let detail = match (evaluated.safety_factor, case.model_form_factor) {
                 (Some(_), None) => {
                     Some("declare model_form_factor to bound model-form uncertainty".to_owned())
@@ -1557,12 +1558,13 @@ pub(crate) fn run_positioned_with_model(
             record_push_failed = true;
         } else if let Some(value) = records.last_mut() {
             add_verification_status(value);
-            if case_verdict == Verdict::Pass && value["verdict"] == "INCONCLUSIVE" {
+            if case_verdict.is_pass() && value["verdict"] == "INCONCLUSIVE" {
                 readback_downgraded_count += 1;
             }
         }
         match case_verdict {
-            Verdict::Pass => {}
+            Verdict::Pass | Verdict::Passed(_) => {}
+            Verdict::Done => unverified += 1,
             Verdict::Fail => failures += 1,
             Verdict::NotApplicable(_) => {
                 unverified += 1;

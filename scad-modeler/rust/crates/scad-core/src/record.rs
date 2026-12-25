@@ -525,7 +525,7 @@ pub fn apply_readback(
 ) -> crate::Verdict {
     if verdict == crate::Verdict::Fail {
         crate::Verdict::Fail
-    } else if verdict == crate::Verdict::Pass && (push_failed || downgraded(records)) {
+    } else if verdict.is_pass() && (push_failed || downgraded(records)) {
         crate::Verdict::Inconclusive(reason.to_owned())
     } else {
         verdict

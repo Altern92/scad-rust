@@ -14,6 +14,43 @@ pub mod units;
 /// Minimum length for a human approval quote.
 pub const MIN_QUOTE: usize = 8;
 
+/// A positive count of judged items.
+///
+/// ```compile_fail
+/// use scad_core::Checked;
+/// let _count = Checked(std::num::NonZeroUsize::new(1).unwrap());
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Checked(std::num::NonZeroUsize);
+
+impl Checked {
+    /// Creates a checked count, rejecting zero.
+    #[must_use]
+    pub const fn new(value: usize) -> Option<Self> {
+        match std::num::NonZeroUsize::new(value) {
+            Some(value) => Some(Self(value)),
+            None => None,
+        }
+    }
+
+    /// Returns the number of judged items.
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0.get()
+    }
+
+    /// Adds two counts without overflowing or producing zero.
+    #[must_use]
+    pub const fn add(self, other: Self) -> Self {
+        let sum = self.get().saturating_add(other.get());
+        // Both inputs are positive, so saturating addition cannot produce zero.
+        Self(match std::num::NonZeroUsize::new(sum) {
+            Some(value) => value,
+            None => std::num::NonZeroUsize::MIN,
+        })
+    }
+}
+
 #[cfg(test)]
 mod component_registry;
 
@@ -21,12 +58,22 @@ mod component_registry;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Verdict {
     Pass,
+    Passed(Checked),
+    Done,
     Fail,
     Degraded(String),
     Inconclusive(String),
     /// The check's subject is absent or not declared, so no assessment applies.
     NotApplicable(String),
     Usage(String),
+}
+
+impl Verdict {
+    /// Whether this verdict represents a successful judgment.
+    #[must_use]
+    pub const fn is_pass(&self) -> bool {
+        matches!(self, Self::Pass | Self::Passed(_))
+    }
 }
 
 /// Output contract shared by checkers and the CLI renderer.
@@ -72,6 +119,7 @@ impl ExitMap {
     pub fn code_for(self, verdict: &Verdict) -> i32 {
         match verdict {
             Verdict::Pass => self.pass,
+            Verdict::Passed(_) | Verdict::Done => self.pass,
             Verdict::Fail => self.fail,
             Verdict::Degraded(_) => self.degraded.unwrap_or(self.fail),
             Verdict::Inconclusive(reason) => self
@@ -111,7 +159,21 @@ mod tests {
         assert!(a.starts_with(&format!("{}-", std::process::id())), "{a}");
         assert_ne!(a, unique_suffix());
     }
-    use super::{ExitMap, Verdict, unique_suffix};
+    use super::{Checked, ExitMap, Verdict, unique_suffix};
+
+    #[test]
+    fn checked_rejects_zero_and_saturates_addition() {
+        assert_eq!(Checked::new(0), None);
+        let max = Checked::new(usize::MAX).unwrap();
+        assert_eq!(max.add(Checked::new(1).unwrap()).get(), usize::MAX);
+    }
+
+    #[test]
+    fn verdict_is_pass_excludes_done() {
+        assert!(Verdict::Pass.is_pass());
+        assert!(Verdict::Passed(Checked::new(1).unwrap()).is_pass());
+        assert!(!Verdict::Done.is_pass());
+    }
 
     #[test]
     fn unique_suffix_never_repeats_within_a_process() {
