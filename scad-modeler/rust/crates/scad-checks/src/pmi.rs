@@ -1,5 +1,5 @@
 //! Minimal Part 21 semantic PMI reader and CAx-IF Table 12 checker.
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{Checked, ExitMap, Outcome, Verdict};
 use std::{collections::BTreeMap, fs, path::Path};
 
 pub const EXIT_MAP: ExitMap = ExitMap {
@@ -253,7 +253,16 @@ pub fn check(path: &Path) -> Result<(Report, Outcome), String> {
             ),
         ));
     }
-    Ok((r.clone(), Outcome::new(Verdict::Pass, messages)))
+    Ok((
+        r.clone(),
+        Outcome::new(
+            Verdict::Passed(
+                Checked::new(r.semantic_entities)
+                    .unwrap_or_else(|| unreachable!("checked count is positive")),
+            ),
+            messages,
+        ),
+    ))
 }
 fn allowed(k: &str) -> Vec<usize> {
     match k {
@@ -733,6 +742,19 @@ mod tests {
         assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 0);
     }
     #[test]
+    fn two_semantic_entities_are_counted_in_the_real_check() {
+        let (report, outcome) = check_from_text(
+            "#1=DIMENSIONAL_SIZE('diameter',$,#2,#3);#4=DIMENSIONAL_SIZE('width',$,#5,#6);",
+        );
+        assert_eq!(report.semantic_entities, 2);
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Passed(
+                Checked::new(2).unwrap_or_else(|| unreachable!("checked count is positive"))
+            )
+        );
+    }
+    #[test]
     fn nist_ctc01_counts_and_semantic_rules_match_published_oracle() {
         let input =
             include_str!("../../scad-check/tests/fixtures/pmi/nist_ctc_01_asme1_ap242-e1.stp");
@@ -788,7 +810,13 @@ mod tests {
         } else if r.semantic_entities == 0 {
             Outcome::new(Verdict::Inconclusive("no-semantic-pmi".into()), vec![])
         } else {
-            Outcome::new(Verdict::Pass, r.warnings.clone())
+            Outcome::new(
+                Verdict::Passed(
+                    Checked::new(r.semantic_entities)
+                        .unwrap_or_else(|| unreachable!("checked count is positive")),
+                ),
+                r.warnings.clone(),
+            )
         };
         (r, o)
     }

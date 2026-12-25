@@ -91,7 +91,6 @@ fn dxf_decoder_rejects_undeclared_legacy_bytes_and_binary_dxf() {
     assert!(decode_dxf_text(b"0\nSECTION\n\xff").is_err());
     assert!(decode_dxf_text(b"AutoCAD Binary DXF\r\n\x1a\0payload").is_err());
 }
-use scad_core::Verdict;
 use std::{fs, path::PathBuf};
 
 #[test]
@@ -430,7 +429,12 @@ fn bom_counts_instances_and_keeps_purchased_mass_declared() {
     let declaration: PathBuf = project.join("drawing.json");
     fs::write(&declaration, r#"{"parts":{"plate":{"material":"PLA"}},"purchased":{"bearing":{"designation":"608-2Z","qty":2,"mass_g":12}}}"#).unwrap_or_else(|e| panic!("fixture write: {e}"));
     let result = run(&project, &declaration, &build, None, true);
-    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.lines);
+    assert_eq!(
+        result.verdict,
+        scad_core::Verdict::Done,
+        "{:?}",
+        result.lines
+    );
     let csv = fs::read_to_string(build.join("drawings/bom.csv"))
         .unwrap_or_else(|e| panic!("BOM output: {e}"));
     assert!(csv.contains("plate,2,PLA,0.2,0.00,part"), "{csv}");
@@ -443,4 +447,36 @@ fn bom_counts_instances_and_keeps_purchased_mass_declared() {
         "{csv}"
     );
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn drawing_run_counts_three_measured_bbox_dimensions() {
+    let nonce = scad_core::unique_suffix();
+    let project = std::env::temp_dir().join(format!("drawing-count-{nonce}"));
+    let build = project.join("build");
+    assert!(fs::create_dir_all(project.join("parts")).is_ok());
+    assert!(fs::create_dir_all(&build).is_ok());
+    assert!(fs::write(project.join("parts/part.scad"), "cube([1,1,1]);\n").is_ok());
+    assert!(fs::write(project.join("drawing.json"), r#"{"parts":{"part":{}}}"#).is_ok());
+    assert!(
+        fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/data/metamorphic/hole_fn8.stl"
+            ),
+            build.join("part.stl")
+        )
+        .is_ok()
+    );
+    let result = run(&project, &project.join("drawing.json"), &build, None, false);
+    assert_eq!(
+        result.verdict,
+        scad_core::Verdict::Passed(
+            scad_core::Checked::new(3)
+                .unwrap_or_else(|| unreachable!("three dimensions were judged"))
+        ),
+        "{:?}",
+        result.lines
+    );
+    let _ = fs::remove_dir_all(project);
 }

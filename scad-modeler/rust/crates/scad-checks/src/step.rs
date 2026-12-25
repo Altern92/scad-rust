@@ -7,7 +7,7 @@
 //! a finer tessellation for curved shells. Unsupported free-form geometry stays
 //! INCONCLUSIVE.
 
-use scad_core::{ExitMap, Outcome, Verdict};
+use scad_core::{Checked, ExitMap, Outcome, Verdict};
 #[cfg(feature = "occt")]
 use std::process::Command;
 use std::{
@@ -2071,7 +2071,12 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
             );
         }
     }
-    Outcome::new(Verdict::Pass, vec![format!("OK   {head}")])
+    Outcome::new(
+        Verdict::Passed(
+            Checked::new(6).unwrap_or_else(|| unreachable!("checked count is positive")),
+        ),
+        vec![format!("OK   {head}")],
+    )
 }
 
 /// Import validated, disjoint millimetre STEP solids as a compound triangle mesh.
@@ -2791,7 +2796,7 @@ mod tests {
     #[test]
     fn scanner_reads_gvp_even_when_unrelated_step_syntax_is_unparsable() {
         let gvp = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('a','',(''),(''),'','','');\nFILE_SCHEMA(('AP214'));\nENDSEC;\nDATA;\n#1=PROPERTY_DEFINITION('geometric validation property','volume',$);\n#2=PROPERTY_DEFINITION_REPRESENTATION(#1,#3);\n#3=REPRESENTATION('volume',(#4),$);\n#4=MEASURE_REPRESENTATION_ITEM('volume',VOLUME_MEASURE(1000.),$);\nENDSEC;\nEND-ISO-10303-21;\n";
-        let read = geometric_validation_properties(gvp).expect("parsable file");
+        let read = geometric_validation_properties(gvp).unwrap();
         assert_eq!(read.len(), 1);
         assert_eq!(read[0].kind, GvpKind::Volume);
         // The same declarations next to an entity ruststep cannot parse remain readable.
@@ -3091,9 +3096,7 @@ mod tests {
             inspect_step(&translated).map_err(|error| io::Error::other(error.to_string()))?;
         assert_eq!(translated_solids, 2);
         assert!(translated_proven, "{details}");
-        let translated_bounds = translated_metrics
-            .bounds
-            .expect("translated fixture has bounds");
+        let translated_bounds = translated_metrics.bounds.unwrap();
         assert!((translated_bounds[1][0] - 110.0).abs() < 1.0e-6);
         assert_eq!(run(&translated, &stl).verdict, Verdict::Fail);
         let rotated_source = fixture.replace(
@@ -3109,7 +3112,7 @@ mod tests {
             inspect_step(&rotated).map_err(|error| io::Error::other(error.to_string()))?;
         assert_eq!(rotated_solids, 2);
         assert!(rotated_proven, "{details}");
-        let rotated_bounds = rotated_metrics.bounds.expect("rotated fixture has bounds");
+        let rotated_bounds = rotated_metrics.bounds.unwrap();
         assert!((rotated_bounds[0][0] + 8.0).abs() < 1.0e-6);
         assert_eq!(run(&rotated, &stl).verdict, Verdict::Fail);
         export_stl_step(&stl, &roundtrip, 0.01)?;
@@ -3206,7 +3209,12 @@ mod tests {
         let box_mesh = scad_mesh::load(&box_stl)?;
         assert!((box_mesh.metrics().volume - 480.0).abs() < 1e-8);
         assert!((box_mesh.metrics().area - 376.0).abs() < 1e-8);
-        assert_eq!(run(&box_step, &box_stl).verdict, Verdict::Pass);
+        assert_eq!(
+            run(&box_step, &box_stl).verdict,
+            Verdict::Passed(
+                Checked::new(6).unwrap_or_else(|| unreachable!("checked count is positive"))
+            )
+        );
 
         let sphere_step = std::env::temp_dir().join(format!("scad-step-{suffix}-sphere.step"));
         let sphere_stl = std::env::temp_dir().join(format!("scad-step-{suffix}-sphere.stl"));
@@ -3226,7 +3234,7 @@ mod tests {
             "sphere mesh volume {} differs from analytic volume {analytic_sphere_volume}",
             sphere_mesh.metrics().volume
         );
-        assert_eq!(run(&sphere_step, &sphere_stl).verdict, Verdict::Pass);
+        assert!(run(&sphere_step, &sphere_stl).verdict.is_pass());
         let analytic_sphere_area = 4.0 * std::f64::consts::PI * 10.0_f64.powi(2);
         assert!(
             (sphere_mesh.metrics().area - analytic_sphere_area).abs() / analytic_sphere_area
@@ -3292,7 +3300,7 @@ mod tests {
             "cone mesh area {} differs from analytic area {analytic_cone_area}",
             cone_mesh.metrics().area
         );
-        assert_eq!(run(&cone_step, &cone_stl).verdict, Verdict::Pass);
+        assert!(run(&cone_step, &cone_stl).verdict.is_pass());
 
         // OCCT refines against its 0.001 mm deflection target and requires
         // volume error <= 0.5% plus a 0.1 rad surface-normal bound.
@@ -3321,7 +3329,7 @@ mod tests {
         assert!(
             (torus_mesh.metrics().area - analytic_torus_area).abs() / analytic_torus_area < 0.005
         );
-        assert_eq!(run(&torus_step, &torus_stl).verdict, Verdict::Pass);
+        assert!(run(&torus_step, &torus_stl).verdict.is_pass());
 
         let garbage = std::env::temp_dir().join(format!("scad-step-{suffix}-garbage.step"));
         fs::write(&garbage, "not a STEP document")?;

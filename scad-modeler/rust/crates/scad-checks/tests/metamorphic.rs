@@ -251,7 +251,12 @@ fn rigid_motion_of_the_whole_assembly_keeps_collisions_and_pair_distances() {
         let contacts = case.contacts.map(|c| fixture(&format!("{}/{c}", case.dir)));
         let (dir, paths) = write_all("base", &meshes);
         let base = run_collisions(&paths, contacts.as_deref());
-        assert_eq!(base.verdict, case.expect, "{}: {base:?}", case.dir);
+        assert_eq!(
+            std::mem::discriminant(&base.verdict),
+            std::mem::discriminant(&case.expect),
+            "{}: {base:?}",
+            case.dir
+        );
         for &(axis, degrees, t) in MOTIONS {
             let moved: Vec<_> = meshes
                 .iter()
@@ -455,7 +460,7 @@ fn raising_fn_moves_the_measured_diameter_toward_the_analytic_value() {
     for n in [8_u32, 16, 32, 64, 128] {
         let stl = data(&format!("hole_fn{n}.stl"));
         let out = check_features::run(&stl, &scad, 1.0);
-        assert_eq!(out.verdict, Verdict::Pass, "$fn {n}: {out:?}");
+        assert!(out.verdict.is_pass(), "$fn {n}: {out:?}");
         let text = out.lines.join("\n");
         let flats: f64 = across.captures(&text).unwrap()[1].parse().unwrap();
         let analytic = 10.0 * (std::f64::consts::PI / f64::from(n)).cos();

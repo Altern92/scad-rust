@@ -1,5 +1,5 @@
 use regex::Regex;
-use scad_core::{ExitMap, Outcome, Verdict, markers};
+use scad_core::{Checked, ExitMap, Outcome, Verdict, markers};
 use std::{fs, path::Path, sync::LazyLock};
 
 pub const EXIT_MAP: ExitMap = ExitMap {
@@ -118,7 +118,9 @@ fn run_impl(stl: &Path, scad: &Path, shared: Option<&scad_mesh::Mesh>) -> Outcom
         );
     }
     Outcome::new(
-        Verdict::Pass,
+        Verdict::Passed(
+            Checked::new(1).unwrap_or_else(|| unreachable!("checked count is positive")),
+        ),
         vec![format!(
             "PASS: topology, {count} through-hole(s) ({detail})"
         )],
@@ -143,7 +145,7 @@ mod tests {
 
     #[test]
     fn open_or_non_manifold_mesh_fails_topology_although_winding_numbers_call_it_solid() {
-        use scad_core::Verdict;
+        use scad_core::{Checked, Verdict};
         use scad_mesh::{Containment, Mesh};
         let dir =
             std::env::temp_dir().join(format!("scad-topo-gwn-{}", scad_core::unique_suffix()));
@@ -194,7 +196,9 @@ mod tests {
         let centre = [0.5, 0.5, 0.5];
         assert_eq!(
             super::run_with_mesh(&stl, &scad, &solid).verdict,
-            Verdict::Pass
+            Verdict::Passed(
+                Checked::new(1).unwrap_or_else(|| unreachable!("checked count is positive"))
+            )
         );
         for mesh in [&open, &non_manifold] {
             // Generalized winding numbers still classify the centre as inside ...

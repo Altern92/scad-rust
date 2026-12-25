@@ -9,7 +9,7 @@ use crate::fit_limits;
 use geo::{Area, BooleanOps, Coord, LineString, MultiLineString, MultiPolygon, Polygon};
 use regex::Regex;
 use scad_core::model::Model;
-use scad_core::{ExitMap, Outcome, Verdict, num};
+use scad_core::{Checked, ExitMap, Outcome, Verdict, num};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -249,7 +249,7 @@ fn bom(project: &Path, config: &Value, build: &Path) -> Outcome {
         return usage(format!("{}: {e}", out.display()));
     }
     Outcome::new(
-        Verdict::Pass,
+        Verdict::Done,
         vec![format!(
             "PASS: {}: {} part file(s), {} placed, {} fastener(s), {} purchased item(s)",
             out.display(),
@@ -660,7 +660,13 @@ fn run_internal(
             all_lines,
         )
     } else {
-        Outcome::new(Verdict::Pass, all_lines)
+        Outcome::new(
+            Verdict::Passed(
+                Checked::new(targets.len() * 3)
+                    .unwrap_or_else(|| unreachable!("at least one drawing target was judged")),
+            ),
+            all_lines,
+        )
     }
 }
 
