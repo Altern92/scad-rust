@@ -2,7 +2,7 @@ use crate::scad_render::{RenderError, Scratch, general_six};
 use regex::Regex;
 use scad_core::model::PartId;
 use scad_core::record::{EvidenceClass, Geometry, Judged, Parametric, Record};
-use scad_core::{ExitMap, Outcome, Verdict, markers};
+use scad_core::{Checked, ExitMap, Outcome, Verdict, markers};
 use std::{
     collections::{BTreeSet, HashSet},
     fs,
@@ -51,6 +51,10 @@ pub fn value_of(name: &str, source: &str, includes: &[String]) -> Option<f64> {
 }
 
 const QUANTITIES: [&str; 6] = ["x", "y", "z", "volume", "area", "diagonal"];
+
+fn judged_count(names: &[&str]) -> Option<Checked> {
+    Checked::new(names.len())
+}
 
 fn signature(path: &Path) -> std::io::Result<[f64; 6]> {
     let metrics = scad_mesh::load(path)?.metrics();
@@ -201,7 +205,7 @@ pub fn run(scad: &Path, stl: &Path) -> Outcome {
     }
     if failures.is_empty() {
         let outcome = Outcome::new(
-            Verdict::Pass,
+            judged_count(&names).map_or(Verdict::Done, Verdict::Passed),
             vec![format!(
                 "PASS: sensitivity, {} follows {}",
                 scad.display(),
@@ -313,7 +317,7 @@ fn sensitivity_record(input: SensitivityRecordInput<'_>) -> Record {
 
 #[cfg(test)]
 mod tests {
-    use super::{EXIT_MAP, run};
+    use super::{EXIT_MAP, judged_count, run};
     use std::path::Path;
 
     #[test]
@@ -324,6 +328,14 @@ mod tests {
         assert_eq!(
             output.stderr_lines,
             ["ERROR: file not found: unavailable/sensitivity.scad"]
+        );
+    }
+
+    #[test]
+    fn pass_count_is_number_of_parameters_judged() {
+        assert_eq!(
+            judged_count(&["width", "height"]).map(scad_core::Checked::get),
+            Some(2)
         );
     }
 }

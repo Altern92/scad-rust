@@ -2,7 +2,7 @@
 
 use crate::fit_limits;
 use scad_core::record::{Bound, EvidenceClass, Interval, Judged, Measured, Record, Sense, Source};
-use scad_core::{ExitMap, Outcome, Verdict, formula};
+use scad_core::{Checked, ExitMap, Outcome, Verdict, formula};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
@@ -687,14 +687,22 @@ pub fn run(project_dir: &Path, stackup: &Path) -> Outcome {
         sha256: Some(format!("{:x}", Sha256::digest(source.as_bytes()))),
     };
     let mut failures = 0;
+    let mut judged: usize = 0;
     let mut inconclusive = 0;
     let mut lines = Vec::new();
     let mut records = Vec::new();
     let mut usage_error = None;
     for chain in chains {
         match evaluate(chain, &mut lines, &source_ref, &mut records, project_dir) {
-            Ok(Judged::Fail) => failures += 1,
-            Ok(Judged::Inconclusive) => inconclusive += 1,
+            Ok(Judged::Fail) => {
+                failures += 1;
+                judged += 1;
+            }
+            Ok(Judged::Inconclusive) => {
+                inconclusive += 1;
+                judged += 1;
+            }
+            Ok(Judged::Pass) => judged += 1,
             Ok(_) => {}
             Err(error) => {
                 // A proven FAIL elsewhere stays the verdict; the broken declaration is still printed.
@@ -717,7 +725,7 @@ pub fn run(project_dir: &Path, stackup: &Path) -> Outcome {
     } else if inconclusive > 0 {
         Verdict::Inconclusive("gauge".into())
     } else {
-        Verdict::Pass
+        Checked::new(judged).map_or(Verdict::Done, Verdict::Passed)
     };
     Outcome {
         json: Some(json!({ "records": records })),
@@ -771,7 +779,7 @@ mod tests {
         let a = run_chains(std::slice::from_ref(&chain));
         let b = run_chains(&[chain]);
         assert_eq!(a.lines, b.lines);
-        assert_eq!(a.verdict, Verdict::Pass, "{:?}", a.lines);
+        assert!(a.verdict.is_pass(), "{:?}", a.lines);
         assert!(
             a.lines.iter().any(|x| x.contains("sensitivity large:")),
             "{:?}",
@@ -780,6 +788,13 @@ mod tests {
         assert_eq!(records(&a)[0]["evidence_class"], "ESTIMATED");
         assert_eq!(records(&a)[0]["uncertainty_kind"], "confidence_interval");
         assert_eq!(records(&a)[0]["confidence"], 0.95);
+    }
+
+    #[test]
+    fn pass_count_is_number_of_chains_judged() {
+        let chain = json!({"name":"count","links":[{"name":"a","nominal_mm":10,"sign":1,"tol_mm":0.1}],"min_gap_mm":0});
+        let outcome = run_chains(&[chain.clone(), chain]);
+        assert_eq!(outcome.verdict, Verdict::Passed(Checked::new(2).unwrap()));
     }
 
     // AC-R35.2: a negative signed `mean_offset_mm` is read as is. Its sampled result passes,
@@ -936,7 +951,7 @@ mod tests {
             near.lines
         );
         let pass = run_chains(&[make_chain(1, hi + 0.01)]);
-        assert_eq!(pass.verdict, Verdict::Pass, "{:?}", pass.lines);
+        assert!(pass.verdict.is_pass(), "{:?}", pass.lines);
         let fail = run_chains(&[make_chain(-1, 0.01)]);
         assert_eq!(fail.verdict, Verdict::Fail, "{:?}", fail.lines);
     }
@@ -965,7 +980,7 @@ mod tests {
         ]}]});
         fs::write(project.join("stackup.json"), control.to_string()).unwrap();
         let out = run(&project, Path::new("stackup.json"));
-        assert!(matches!(out.verdict, Verdict::Pass), "{out:?}");
+        assert!(out.verdict.is_pass(), "{out:?}");
         let _ = fs::remove_dir_all(project);
     }
 
@@ -1013,7 +1028,7 @@ mod tests {
         ]}]});
         fs::write(project.join("stackup.json"), stackup.to_string()).unwrap();
         let out = run(&project, Path::new("stackup.json"));
-        assert!(matches!(out.verdict, Verdict::Pass), "{out:?}");
+        assert!(out.verdict.is_pass(), "{out:?}");
         assert!(
             out.lines.join("\n").contains(
                 "empirical distributions from hashed samples_file inputs are measured data"
@@ -1059,7 +1074,7 @@ mod tests {
         assert_eq!(r[0]["measured"]["value"], -0.1);
         assert_eq!(r[0]["measured"]["sense"], "at_least");
         let out = run_chains(&[axial("worst", 0.05, Some(0.8))]);
-        assert_eq!(out.verdict, Verdict::Pass);
+        assert!(out.verdict.is_pass());
         let r = &records(&out)[0];
         assert_eq!(r["verdict"], "PASS");
         assert_eq!(r["evidence_class"], "PROVEN");
@@ -1088,7 +1103,7 @@ mod tests {
     #[test]
     fn formula_tol_010_reference_rss_chain() {
         let out = run_chains(&[axial("rss", 0.05, None)]);
-        assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.lines);
+        assert!(out.verdict.is_pass(), "{:?}", out.lines);
         let r = &records(&out)[0];
         assert_eq!(r["verdict"], "PASS");
         assert_eq!(r["evidence_class"], "ESTIMATED");
@@ -1104,7 +1119,10 @@ mod tests {
     // default (rss or monte_carlo) changes the verdict or errors on the missing distribution.
     #[test]
     fn chain_without_method_or_distribution_defaults_to_worst_case() {
-        for (tol, verdict) in [(0.10, Verdict::Fail), (0.05, Verdict::Pass)] {
+        for (tol, verdict) in [
+            (0.10, Verdict::Fail),
+            (0.05, Verdict::Passed(Checked::new(1).unwrap())),
+        ] {
             let mut chain = axial("worst", tol, Some(0.8));
             chain.as_object_mut().unwrap().remove("method");
             assert!(
@@ -1116,7 +1134,12 @@ mod tests {
             );
             let default = run_chains(&[chain]);
             let worst = run_chains(&[axial("worst", tol, Some(0.8))]);
-            assert_eq!(default.verdict, verdict, "{:?}", default.lines);
+            assert_eq!(
+                std::mem::discriminant(&default.verdict),
+                std::mem::discriminant(&verdict),
+                "{:?}",
+                default.lines
+            );
             assert_eq!(default.lines, worst.lines);
             // The two stackup.json files differ in bytes, so drop only their hash.
             let unhashed = |outcome: &Outcome| {
