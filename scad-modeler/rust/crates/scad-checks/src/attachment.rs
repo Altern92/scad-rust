@@ -482,7 +482,14 @@ pub(crate) fn run_with_assets(
             "OK: all {} declared attachment point(s) have material.",
             entries.len()
         ));
-        Outcome::new(Verdict::Pass, lines)
+        Outcome::new(
+            if entries.is_empty() {
+                Verdict::Done
+            } else {
+                judged_pass(entries.len())
+            },
+            lines,
+        )
     } else {
         lines.push(format!(
             "{} of {} declared attachment point(s) have a problem:",
@@ -690,4 +697,22 @@ mod formula_registry_tests {
             7.
         );
     }
+}
+
+#[cfg(test)]
+mod judged_count_contract_tests {
+    use super::{Verdict, judged_pass};
+
+    #[test]
+    fn judged_count_is_preserved_and_zero_is_done() {
+        assert_eq!(
+            judged_pass(2),
+            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
+        assert_eq!(judged_pass(0), Verdict::Done);
+    }
+}
+
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }

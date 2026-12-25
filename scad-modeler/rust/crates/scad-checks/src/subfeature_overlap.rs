@@ -162,7 +162,8 @@ pub fn run(paths: &[PathBuf], max_overlap: f64, exempt: Option<&Path>) -> Outcom
         "OK: no unintended overlap among {} sub-features (threshold {max_overlap:.2} mm^3).",
         paths.len()
     ));
-    Outcome::new(Verdict::Pass, lines)
+    let pairs = paths.len() * (paths.len() - 1) / 2;
+    Outcome::new(judged_pass(pairs), lines)
 }
 
 #[cfg(test)]
@@ -178,4 +179,22 @@ mod tests {
             ["Need at least 2 sub-feature STLs to check for overlap."]
         );
     }
+}
+
+#[cfg(test)]
+mod judged_count_contract_tests {
+    use super::{Verdict, judged_pass};
+
+    #[test]
+    fn judged_count_is_preserved_and_zero_is_done() {
+        assert_eq!(
+            judged_pass(2),
+            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
+        assert_eq!(judged_pass(0), Verdict::Done);
+    }
+}
+
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }

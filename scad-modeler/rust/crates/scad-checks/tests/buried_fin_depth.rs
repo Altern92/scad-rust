@@ -137,7 +137,7 @@ fn slab04_face_overlap_keeps_its_depth_and_passes() {
         "slab04",
     );
     let all = text(&outcome);
-    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    assert!(outcome.verdict.is_pass(), "{outcome:?}");
     assert!(all.contains("penetration depth 0.400 mm"), "{all}");
 }
 
@@ -173,6 +173,6 @@ fn cylindrical_press_fit_pin_with_a_thin_long_ring_overlap_passes() {
         "pin",
     );
     let all = text(&outcome);
-    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    assert!(outcome.verdict.is_pass(), "{outcome:?}");
     assert!(all.contains("OK (intentional press_fit)"), "{all}");
 }

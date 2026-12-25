@@ -2522,6 +2522,7 @@ fn run_inner(
         lines.push(format!("{}: {state}", gate.to_uppercase()));
     }
     lines.push(format!("BEHAVIOR: {pose_count} pose(s), {} bodies, {} joints, {} declared clearance pair(s), {total} failure(s)",names.len(),joints.len(),pair_clear.len()));
+    let judged_gate_count = judged_gates.len();
     let mut records = Vec::new();
     let mut untraceable = Vec::new();
     for (gate, passed, failures) in judged_gates {
@@ -2575,7 +2576,11 @@ fn run_inner(
     let verdict = if total > 0 {
         Verdict::Fail
     } else if untraceable.is_empty() && tip_undecided.is_empty() {
-        Verdict::Pass
+        if judged_gate_count == 0 {
+            Verdict::Done
+        } else {
+            judged_pass(judged_gate_count)
+        }
     } else {
         lines.extend(
             tip_undecided
@@ -3003,4 +3008,22 @@ mod behavior_declaration_tests {
             "parallel workers would share and delete a run cache"
         );
     }
+}
+
+#[cfg(test)]
+mod judged_count_contract_tests {
+    use super::{Verdict, judged_pass};
+
+    #[test]
+    fn judged_count_is_preserved_and_zero_is_done() {
+        assert_eq!(
+            judged_pass(2),
+            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
+        assert_eq!(judged_pass(0), Verdict::Done);
+    }
+}
+
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }

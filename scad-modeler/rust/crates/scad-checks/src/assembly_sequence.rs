@@ -464,7 +464,15 @@ impl Search<'_> {
                 return (Verdict::Fail, serde_json::Value::Array(findings));
             }
         }
-        (Verdict::Pass, serde_json::Value::Array(findings))
+        let checked = findings.len();
+        (
+            if checked == 0 {
+                Verdict::Done
+            } else {
+                judged_pass(checked)
+            },
+            serde_json::Value::Array(findings),
+        )
     }
 
     fn find_order(&self, mut lines: Vec<String>) -> Outcome {
@@ -1133,7 +1141,7 @@ pub(crate) fn run_with_assets(
     {
         use scad_core::record::{EvidenceClass, Judged, Record};
         let judged = match outcome.verdict {
-            Verdict::Pass | Verdict::Passed(_) => Judged::Pass,
+            Verdict::Passed(_) => Judged::Pass,
             Verdict::Done => Judged::Skipped,
             Verdict::Fail => Judged::Fail,
             _ => Judged::Inconclusive,
@@ -1465,7 +1473,10 @@ mod formula_registry_tests {
         let search = insertion_search(None, &[0, 1, 2, 3, 5]);
         let mut lines = Vec::new();
         let (verdict, data) = search.check_insertion(&["cage".into(), "part".into()], &mut lines);
-        assert_eq!(verdict, Verdict::Pass);
+        assert_eq!(
+            verdict,
+            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
         assert!(
             lines
                 .iter()
@@ -1504,7 +1515,7 @@ mod formula_registry_tests {
         search.exceptions = Box::leak(exceptions);
         let mut lines = Vec::new();
         let (verdict, _) = search.check_insertion(&["cage".into(), "part".into()], &mut lines);
-        assert_eq!(verdict, Verdict::Pass, "{lines:?}");
+        assert!(verdict.is_pass(), "{lines:?}");
         assert!(
             lines
                 .iter()
@@ -1534,7 +1545,7 @@ mod formula_registry_tests {
         let search = insertion_search(Some([0., 0., 1.]), &[5]);
         let mut lines = Vec::new();
         let (verdict, _) = search.check_insertion(&["cage".into(), "part".into()], &mut lines);
-        assert_eq!(verdict, Verdict::Pass);
+        assert!(verdict.is_pass());
         assert!(
             lines
                 .iter()
@@ -1558,7 +1569,7 @@ mod formula_registry_tests {
         );
         // The two boxes touch at t=0 and cannot separate by any direction except ±Z.
         let outcome = run_with_assets(&root, Some(&positioned), None, 0.0, 30.0, None);
-        assert_eq!(outcome.verdict, scad_core::Verdict::Pass);
+        assert!(outcome.verdict.is_pass());
         let away = matrix_state(&outcome, "moving", "stationary", "+0.000, +0.000, +1.000");
         assert_eq!(away, "free");
         let json = outcome.json.unwrap();
@@ -1676,12 +1687,7 @@ mod formula_registry_tests {
     fn an_excused_part_that_blocks_nobody_stays_pass_and_is_inserted_first() {
         // beta leaves freely past alpha; alpha itself could not leave (blocked by beta) and is excused.
         let outcome = excused_alpha("blocked", "free");
-        assert_eq!(
-            outcome.verdict,
-            scad_core::Verdict::Pass,
-            "{:?}",
-            outcome.lines
-        );
+        assert!(outcome.verdict.is_pass(), "{:?}", outcome.lines);
         let text = outcome.lines.join("\n");
         assert!(text.contains("alpha stays in place"), "{text}");
         assert!(
@@ -1690,7 +1696,7 @@ mod formula_registry_tests {
         );
         // Control: if alpha can also leave, it is simply removed in order.
         let free = excused_alpha("free", "free");
-        assert_eq!(free.verdict, scad_core::Verdict::Pass, "{:?}", free.lines);
+        assert!(free.verdict.is_pass(), "{:?}", free.lines);
     }
 
     #[test]
@@ -1790,4 +1796,22 @@ mod formula_registry_tests {
         );
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[cfg(test)]
+mod judged_count_contract_tests {
+    use super::{Verdict, judged_pass};
+
+    #[test]
+    fn judged_count_is_preserved_and_zero_is_done() {
+        assert_eq!(
+            judged_pass(2),
+            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
+        assert_eq!(judged_pass(0), Verdict::Done);
+    }
+}
+
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }

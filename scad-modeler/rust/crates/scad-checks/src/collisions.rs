@@ -1224,7 +1224,15 @@ pub(crate) fn run_with_assets(
         "OK: no unintended interference and no clearance violations ({scope})."
     ));
     lines.push("Note: this is one static configuration only -- it says nothing about interference through motion or assembly feasibility.".to_owned());
-    with_records(Outcome::new(Verdict::Pass, lines))
+    let pairs = paths.len() * (paths.len() - 1) / 2;
+    with_records(Outcome::new(
+        if pairs == 0 {
+            Verdict::Done
+        } else {
+            judged_pass(pairs)
+        },
+        lines,
+    ))
 }
 
 #[cfg(test)]
@@ -2359,7 +2367,7 @@ mod tests {
         ]);
         let out = run(&paths, 1.0, None, false, 0.2, 0.5);
         let text = all_lines(&out);
-        assert!(matches!(out.verdict, Verdict::Pass), "{text}");
+        assert!(out.verdict.is_pass(), "{text}");
         assert!(
             !text.contains("NEAR MISS") && !text.contains("INSUFFICIENT CLEARANCE"),
             "{text}"
@@ -2434,4 +2442,22 @@ mod formula_registry_tests {
         let b: [[f64; 3]; 2] = [[0.5, 0.5, 0.5], [2., 2., 2.]];
         assert_eq!(aabb_gap(a, b), 0.);
     }
+}
+
+#[cfg(test)]
+mod judged_count_contract_tests {
+    use super::{Verdict, judged_pass};
+
+    #[test]
+    fn judged_count_is_preserved_and_zero_is_done() {
+        assert_eq!(
+            judged_pass(2),
+            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
+        assert_eq!(judged_pass(0), Verdict::Done);
+    }
+}
+
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }

@@ -1797,6 +1797,12 @@ pub(crate) fn run_with_assets(
         ntool_missing > 0,
         &mut untraceable,
         &mut lines,
+        fs.len()
+            + cross.len()
+            + mounts.len()
+            + fs.iter()
+                .filter(|fastener| text(fastener, "drive_type").is_some())
+                .count(),
     );
     Outcome {
         json: Some(serde_json::json!({ "records": records })),
@@ -1810,6 +1816,7 @@ fn finish_verdict(
     tool_missing: bool,
     untraceable: &mut Vec<String>,
     lines: &mut Vec<String>,
+    checked: usize,
 ) -> Verdict {
     if failed {
         Verdict::Fail
@@ -1820,8 +1827,10 @@ fn finish_verdict(
         Verdict::Inconclusive("fasteners-untraceable".to_owned())
     } else if tool_missing {
         Verdict::NotApplicable("none".to_owned())
+    } else if checked == 0 {
+        Verdict::Done
     } else {
-        Verdict::Pass
+        judged_pass(checked)
     }
 }
 
@@ -1852,4 +1861,22 @@ mod formula_registry_tests {
     fn formula_geo_002_negative_clearance_limit() {
         assert!(seg_dist([1., 2., 3.], [1., 2., 3.], [4., 6., 3.], [4., 6., 3.]) < 5.5);
     }
+}
+
+#[cfg(test)]
+mod judged_count_contract_tests {
+    use super::{Verdict, judged_pass};
+
+    #[test]
+    fn judged_count_is_preserved_and_zero_is_done() {
+        assert_eq!(
+            judged_pass(2),
+            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
+        assert_eq!(judged_pass(0), Verdict::Done);
+    }
+}
+
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }

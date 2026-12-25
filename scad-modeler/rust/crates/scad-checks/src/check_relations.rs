@@ -778,7 +778,11 @@ pub(crate) fn run_positioned_with_model(
     ));
     Outcome::new(
         if failures == 0 {
-            Verdict::Pass
+            if rels.is_empty() {
+                Verdict::Done
+            } else {
+                judged_pass(rels.len())
+            }
         } else {
             Verdict::Fail
         },
@@ -820,6 +824,7 @@ pub(crate) fn run_coaxial_positioned_with_model(
         .into_iter()
         .filter(|joint| joint.get("coaxial").is_some())
         .collect();
+    let judged_contact_count = contacts.len();
     if contacts.is_empty() {
         return Outcome::new(Verdict::NotApplicable("none".into()), Vec::new());
     }
@@ -910,7 +915,11 @@ pub(crate) fn run_coaxial_positioned_with_model(
     } else if scad_core::record::downgraded(&records) {
         Verdict::Inconclusive("record-inconclusive".into())
     } else {
-        Verdict::Pass
+        if judged_contact_count == 0 {
+            Verdict::Done
+        } else {
+            judged_pass(judged_contact_count)
+        }
     };
     let mut outcome = Outcome::new(verdict, lines);
     outcome.json = Some(serde_json::json!({"records": records}));
@@ -1005,7 +1014,7 @@ mod tests {
     #[test]
     fn joint_coaxial_record_passes_within_locked_tolerance() {
         let outcome = coaxial_case(0.05, Some(serde_json::json!([0, 0, 1])));
-        assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+        assert!(outcome.verdict.is_pass(), "{outcome:?}");
         let records = outcome.json.unwrap()["records"].as_array().unwrap().clone();
         assert_eq!(records[0]["id"], "joints.json contacts[bore|pin]");
         assert_eq!(records[0]["verdict"], "PASS");
@@ -1110,7 +1119,7 @@ mod tests {
     #[test]
     fn case_differing_name_resolves_to_the_positioned_part() {
         let o = run_case(["arm", "base"], &["a/Arm.stl", "b/base.stl"]);
-        assert_eq!(o.verdict, Verdict::Pass, "{o:?}");
+        assert!(o.verdict.is_pass(), "{o:?}");
         assert!(o.lines[0].starts_with("OK   parallel arm ~ base"), "{o:?}");
     }
 
@@ -1130,4 +1139,22 @@ mod tests {
             "{o:?}"
         );
     }
+}
+
+#[cfg(test)]
+mod judged_count_contract_tests {
+    use super::{Verdict, judged_pass};
+
+    #[test]
+    fn judged_count_is_preserved_and_zero_is_done() {
+        assert_eq!(
+            judged_pass(2),
+            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
+        assert_eq!(judged_pass(0), Verdict::Done);
+    }
+}
+
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }

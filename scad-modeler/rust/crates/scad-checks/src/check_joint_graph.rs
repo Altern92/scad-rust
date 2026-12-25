@@ -503,8 +503,13 @@ fn contact_geometry(
         info.push(format!(
             "PASS: contact_geometry, {measured} declared joint(s) touch within {MAX_GAP_MM:.1} mm or are bridged by modelled purchased parts (INFO lines)"
         ));
+        let input_verdict = if measured == 0 {
+            Verdict::Done
+        } else {
+            judged_pass(measured)
+        };
         let verdict = scad_core::record::apply_readback(
-            Verdict::Pass,
+            input_verdict,
             &readback_records,
             readback_push_failed,
             "record-inconclusive",
@@ -863,7 +868,14 @@ pub(crate) fn run_with_assets(
     lines.extend(findings);
     // The joints verdict stays the declaration-graph verdict; the Grübler estimate is advisory and its own record is
     // INCONCLUSIVE on any mismatch or unknown type (never PASS), so it cannot turn existing projects into exit 2.
-    let mut outcome = Outcome::new(Verdict::Pass, lines);
+    let mut outcome = Outcome::new(
+        if parts.is_empty() {
+            Verdict::Done
+        } else {
+            judged_pass(parts.len())
+        },
+        lines,
+    );
     let mut result = serde_json::Map::new();
     result.insert("data".into(), serde_json::json!({"kinematics": data}));
     let mut record = scad_core::record::Record::new(
@@ -1078,7 +1090,7 @@ mod tests {
             r#"{"contacts":[{"pair":["a","b"],"joint_type":"touching"}]}"#,
         );
         let outcome = run(p.path(), Some(&p.path().join("build/positioned")));
-        assert_eq!(outcome.verdict, Verdict::Pass);
+        assert!(outcome.verdict.is_pass());
         let record = &outcome.json.as_ref().unwrap()["records"][0];
         assert_eq!(record["check"], "joint-contact");
         assert_eq!(record["evidence_class"], "MEASURED");
@@ -1107,7 +1119,7 @@ mod tests {
         write_box_stl(&positioned.join("a.stl"), 0.0, 1.0);
         write_box_stl(&positioned.join("b.stl"), 1.25, 2.25);
         let outcome = run(p.path(), Some(&positioned));
-        assert_eq!(outcome.verdict, Verdict::Pass);
+        assert!(outcome.verdict.is_pass());
         let json = outcome.json.unwrap();
         let sha = json["records"][0]["derived_from"]["requirement_source"]["sha256"]
             .as_str()
@@ -1148,7 +1160,7 @@ mod tests {
         )
         .unwrap();
         let outcome = run(p.path(), Some(&p.path().join("build/positioned")));
-        assert_eq!(outcome.verdict, Verdict::Pass);
+        assert!(outcome.verdict.is_pass());
         assert_eq!(EXIT_MAP.code_for(&outcome.verdict), 0);
     }
 
@@ -1166,7 +1178,7 @@ mod tests {
         write_box_stl(&positioned.join("spur.stl"), 1.25, 2.25);
 
         let outcome = run(project.path(), Some(&positioned));
-        assert_eq!(outcome.verdict, Verdict::Pass);
+        assert!(outcome.verdict.is_pass());
         let records = outcome.json.as_ref().unwrap()["records"]
             .as_array()
             .unwrap();
@@ -1190,7 +1202,7 @@ mod tests {
             r#"{"contacts":[{"pair":["a","b"],"joint_type":"press_fit","expected_interference_mm":[0.05,0.15],"derivation":"test overlap"}]}"#,
         );
         let outcome = run(p.path(), Some(&p.path().join("build/positioned")));
-        assert_eq!(outcome.verdict, Verdict::Pass);
+        assert!(outcome.verdict.is_pass());
         let measured = &outcome.json.as_ref().unwrap()["records"][0]["measured"];
         assert!(
             (scad_core::num::produced(&measured["value"]).unwrap() + 0.1).abs() < 1e-5,
@@ -1269,7 +1281,7 @@ mod tests {
             .is_ok()
         );
         let o = run(p.path(), None);
-        assert_eq!(o.verdict, Verdict::Pass);
+        assert!(o.verdict.is_pass());
         assert!(o.lines[0].contains("each have a joint"));
     }
     #[test]
@@ -1338,4 +1350,22 @@ mod tests {
         assert_eq!(o.verdict, Verdict::NotApplicable("none".into()));
         assert!(o.lines.iter().any(|line| line.starts_with("SKIP")));
     }
+}
+
+#[cfg(test)]
+mod judged_count_contract_tests {
+    use super::{Verdict, judged_pass};
+
+    #[test]
+    fn judged_count_is_preserved_and_zero_is_done() {
+        assert_eq!(
+            judged_pass(2),
+            Verdict::Passed(scad_core::Checked::new(2).unwrap())
+        );
+        assert_eq!(judged_pass(0), Verdict::Done);
+    }
+}
+
+fn judged_pass(count: usize) -> Verdict {
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
 }
