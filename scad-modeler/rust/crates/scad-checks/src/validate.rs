@@ -2576,7 +2576,13 @@ fn assembly_verdict_cache_key(
 fn cacheable_outcome(outcome: &Outcome) -> bool {
     matches!(
         outcome.verdict,
-        Verdict::Passed(_) | Verdict::Done | Verdict::Fail | Verdict::NotApplicable(_)
+        // The two standalone declaration checkers still return the pre-migration `Pass`.
+        // Keep their cache entries readable until step 308 migrates those checkers.
+        Verdict::Pass
+            | Verdict::Passed(_)
+            | Verdict::Done
+            | Verdict::Fail
+            | Verdict::NotApplicable(_)
     ) && !outcome
         .lines
         .iter()
@@ -2665,6 +2671,8 @@ fn outcome_from_json(value: Option<&Value>) -> Option<Outcome> {
     let detail = parts.get(1)?.as_str()?.to_owned();
     let verdict = match kind {
         "passed" => Verdict::Passed(scad_core::Checked::new(detail.parse().ok()?)?),
+        // Migration compatibility for check_proportions and check_silhouette.
+        "pass" if detail.is_empty() => Verdict::Pass,
         "done" if detail.is_empty() => Verdict::Done,
         "fail" => Verdict::Fail,
         "degraded" => Verdict::Degraded(detail),
@@ -4047,12 +4055,16 @@ mod render_cache_tests {
                 json!({"verdict": ["passed", count], "lines": [], "stderr": [], "json": null});
             assert!(outcome_from_json(Some(&broken)).is_none(), "{broken}");
         }
-        assert!(
-            outcome_from_json(Some(
-                &json!({"verdict": ["pass", ""], "lines": [], "stderr": [], "json": null})
-            ))
-            .is_none()
-        );
+        let legacy_pass = Outcome::new(Verdict::Pass, Vec::new());
+        let legacy_json = json!({"verdict": ["pass", ""], "lines": [], "stderr": [], "json": null});
+        assert!(cacheable_outcome(&legacy_pass));
+        assert_eq!(outcome_from_json(Some(&legacy_json)), Some(legacy_pass));
+        for invalid in [
+            json!({"verdict": ["pass", "unexpected"], "lines": [], "stderr": [], "json": null}),
+            json!({"verdict": ["passed", "0"], "lines": [], "stderr": [], "json": null}),
+        ] {
+            assert!(outcome_from_json(Some(&invalid)).is_none(), "{invalid}");
+        }
     }
 
     #[test]
