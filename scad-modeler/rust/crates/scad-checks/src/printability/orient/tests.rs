@@ -197,7 +197,8 @@ fn orient_print_output_is_identical_across_runs_and_the_cube_choice_is_stable() 
                 Verdict::Passed(count) => count.get(),
                 ref other => panic!("expected a counted pass, got {other:?}"),
             };
-            assert_eq!(count, 6 * mesh.faces.len());
+            // Six candidates, each comparing every face for overhang and wall thickness.
+            assert_eq!(count, 6 * (mesh.faces.len() + mesh.faces.len()));
         }
         let _ = std::fs::remove_file(path);
     }

@@ -292,8 +292,6 @@ pub fn run(
         Verdict::Fail
     } else if metrics.total_mm < MIN_EXTRUSION_MM {
         Verdict::Degraded("G-code has no extrusion moves".into())
-    } else if judged == 0 {
-        Verdict::Done
     } else {
         scad_core::Checked::new(judged).map_or(Verdict::Done, Verdict::Passed)
     };

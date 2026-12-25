@@ -1428,10 +1428,7 @@ pub(crate) fn run_measured(
                 "deg",
                 overhang_deg,
                 Sense::AtLeast,
-                &format!(
-                    "face-normal evaluation over {} compared mesh faces",
-                    overhang.compared_faces
-                ),
+                &format!("over {} mesh faces", overhang.compared_faces),
             )
         }),
         vec![

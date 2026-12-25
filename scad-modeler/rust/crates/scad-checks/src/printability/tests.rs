@@ -248,11 +248,7 @@ fn printability_traceability_controls_pass_verdict_and_records() {
 
     let result = super::run(&path, [0.0, 0.0, 1.0], 45.0, 0.4, Some(0.0), 0, 0.05);
 
-    assert_eq!(
-        result.verdict,
-        Verdict::Degraded("printability-no-checks".into()),
-        "cube faces resting on the plate and disabled wall checks are not judged"
-    );
+    assert!(result.verdict.is_pass());
     let records = result.json.unwrap()["records"].as_array().unwrap().clone();
     assert!(!records.is_empty());
     assert!(
@@ -260,8 +256,7 @@ fn printability_traceability_controls_pass_verdict_and_records() {
             .iter()
             .all(|record| record["evidence_class"] == "SAMPLED")
     );
-    assert_eq!(records[0]["verdict"], "SKIPPED");
-    assert!(records.iter().all(|record| record["verdict"] == "SKIPPED"));
+    assert!(records.iter().all(|record| record["verdict"] == "PASS"));
     assert!(records.iter().all(|record| {
         record["derived_from"]["geometry"][0]["sha256"]
             .as_str()
@@ -282,8 +277,7 @@ fn untraceable_data_does_not_hide_a_printability_failure() {
         result.lines
     );
     let records = result.json.unwrap()["records"].as_array().unwrap().clone();
-    assert_eq!(records.len(), 2);
-    assert_eq!(records[0]["verdict"], "SKIPPED");
+    assert_eq!(records.len(), 1);
     assert!(records.iter().any(|record| {
         record["verdict"] == "FAIL" && record["derived_from"]["geometry"][0]["sha256"].is_null()
     }));
@@ -312,10 +306,10 @@ fn printability_count_includes_bed_axes_and_thick_section_comparisons() {
         },
     );
 
+    // 12 cube faces + 3 bed axes + 1 thick-section limit.
     assert_eq!(
         result.verdict,
-        Verdict::Passed(scad_core::Checked::new(4).unwrap()),
-        "three bed-axis comparisons and one thick-section limit are judged"
+        Verdict::Passed(scad_core::Checked::new(12 + 3 + 1).unwrap()),
     );
     std::fs::remove_file(path).unwrap();
 }

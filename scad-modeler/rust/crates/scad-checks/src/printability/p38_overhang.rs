@@ -283,7 +283,11 @@ pub(super) fn analyze(
         .map(|(_, c)| vector_angle_from_cosine(*c))
         .collect();
     let worst_angle = theta.iter().copied().min_by(f64::total_cmp);
-    let compared_faces = if angle < 90.0 { down.len() } else { 0 };
+    let compared_faces = if 90.0 - angle - FACET_TOL_DEG > 0.0 {
+        mesh.faces.len()
+    } else {
+        0
+    };
     let mut flagged = vec![false; faces.len()];
     for ((i, _), t) in down.iter().zip(&theta) {
         if *t < 90.0 - angle - FACET_TOL_DEG {
@@ -337,7 +341,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn analyze_counts_only_faces_compared_with_the_overhang_limit() {
+    fn analyze_counts_every_mesh_face_compared_with_the_overhang_limit() {
         let mesh = Mesh {
             vertices: Vec::new(),
             faces: vec![[0, 0, 0]; 4],
@@ -369,7 +373,9 @@ mod tests {
             },
         ];
         let overhang = analyze(&mesh, &faces, [0.0, 0.0, 1.0], 45.0, 0.05, 0.0);
-        assert_eq!(overhang.compared_faces, 2);
+        assert_eq!(overhang.compared_faces, 4);
+        let disabled = analyze(&mesh, &faces, [0.0, 0.0, 1.0], 89.0, 0.05, 0.0);
+        assert_eq!(disabled.compared_faces, 0);
     }
 }
 

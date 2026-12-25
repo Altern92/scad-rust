@@ -153,7 +153,14 @@ fn printability_with_no_evaluated_limit_exits_not_checked() {
     box_stl(&stl, [0.0; 3], [10.0; 3]);
     let result = dir.join("result.json");
     let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
-        .args(["check-printability", "--min-wall", "0", "--stl"])
+        .args([
+            "check-printability",
+            "--min-wall",
+            "0",
+            "--overhang-deg",
+            "90",
+            "--stl",
+        ])
         .arg(&stl)
         .arg("--result-json")
         .arg(&result)
@@ -175,6 +182,26 @@ fn printability_with_no_evaluated_limit_exits_not_checked() {
             .get("measured")
             .is_none_or(serde_json::Value::is_null)
     );
+}
+
+#[test]
+fn printability_cube_with_default_overhang_limit_is_judged() {
+    let dir = fixture_dir("printability-cube-overhang-judged");
+    let stl = dir.join("cube.stl");
+    box_stl(&stl, [0.0; 3], [10.0; 3]);
+    let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .args(["check-printability", "--min-wall", "0", "--stl"])
+        .arg(&stl)
+        .env("SCAD_NO_CACHE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let _ = fs::remove_dir_all(dir);
 }
 
 fn repair_project(root: &Path, gap: &str) {
