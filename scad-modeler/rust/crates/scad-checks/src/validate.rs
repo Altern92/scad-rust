@@ -1630,7 +1630,7 @@ impl Validation<'_> {
                     }
                     Err(error) => {
                         self.announce("receipt", Status::Inconclusive, &error);
-                        if self.output.verdict.is_pass() {
+                        if self.output.verdict.is_pass() || self.output.verdict == Verdict::Done {
                             self.output.verdict = Verdict::Degraded("receipt".into());
                             record["verdict"] = json!("INCONCLUSIVE");
                         }
@@ -1675,7 +1675,7 @@ impl Validation<'_> {
                 Status::Inconclusive,
                 &format!("could not write a signed validation receipt: {error}"),
             );
-            if self.output.verdict.is_pass() {
+            if self.output.verdict.is_pass() || self.output.verdict == Verdict::Done {
                 self.output.verdict = Verdict::Degraded("receipt".into());
             }
         }
@@ -4847,6 +4847,21 @@ mod render_cache_tests {
             None,
         );
         assert_eq!(failed.verdict, Verdict::Fail);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn receipt_write_failure_degrades_done_validation() {
+        let root = scratch("validation-done-receipt-failure");
+        fs::create_dir_all(root.join("build/.validation_state.json")).unwrap();
+        let result = validation(&root).finish(
+            Value::Null,
+            serde_json::Map::new(),
+            serde_json::Map::new(),
+            false,
+            None,
+        );
+        assert_eq!(result.verdict, Verdict::Degraded("receipt".into()));
         let _ = fs::remove_dir_all(root);
     }
 
