@@ -443,13 +443,18 @@ fn run_rules(
                 text: r.text,
                 tail: Some(gate_output.tail),
             });
-        } else if r.id == "R-11"
+        } else if (r.id == "R-11"
             && gate == "scad-check check-assumptions --calc {project_dir}/calculations.md"
             && matches!(
                 gate_output.verdict,
                 Some(Verdict::NotApplicable(ref reason)
                     ) if reason == "no-assumptions-table" || reason == "no-critical-items"
-            )
+            ))
+            || (r.id == "R-16"
+                && gate_output
+                    .output
+                    .lines()
+                    .any(|line| actual_verdict(line, "param_context").as_deref() == Some("SKIP")))
         {
             results.push(ResultRow {
                 id: r.id,
@@ -477,10 +482,6 @@ fn run_rules(
                 .as_deref()
                 .and_then(|name| actual_verdict(&verdict_lines, name));
             let (status, fail) = if re.is_match(&verdict_lines) {
-                ("PASS", false)
-            } else if r.id == "R-16" && actual.as_deref() == Some("SKIP") {
-                // R-16 is opt-in: no shared use_param() contexts means there was
-                // no applicable parameter-context judgment to fail.
                 ("PASS", false)
             } else if actual.as_deref() == Some("INCONCLUSIVE")
                 || (actual.is_none() && gate_output.unverified())
@@ -647,9 +648,10 @@ mod tests {
     }
 
     #[test]
-    fn r16_skip_from_opt_in_check_does_not_fail_clean_project() {
+    #[cfg(unix)]
+    fn r16_skip_from_opt_in_check_is_not_applicable() {
         use super::{Rule, run_rules};
-        use scad_core::{Checked, Verdict};
+        use scad_core::Verdict;
         let p = Temp::new();
         let rule = Rule {
             id: "R-16".into(),
@@ -660,12 +662,30 @@ mod tests {
             success: Some("CHECK_RESULT param_context=PASS".into()),
         };
         let out = run_rules(vec![rule], p.path(), Path::new("manifest"), p.path(), true);
-        assert_eq!(out.verdict, Verdict::Passed(Checked::new(1).unwrap()));
+        assert_eq!(out.verdict, Verdict::Done);
         assert!(
             out.lines
                 .iter()
-                .any(|line| line.contains("R-16: parameter context"))
+                .any(|line| line.starts_with("[N/A   ] R-16:"))
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn r16_fail_from_opt_in_check_is_a_failure() {
+        use super::{Rule, run_rules};
+        use scad_core::Verdict;
+        let p = Temp::new();
+        let rule = Rule {
+            id: "R-16".into(),
+            text: "parameter context".into(),
+            applies: "always".into(),
+            kind: "auto".into(),
+            gate: Some("printf 'CHECK_RESULT param_context=FAIL\\n'".into()),
+            success: Some("CHECK_RESULT param_context=PASS".into()),
+        };
+        let out = run_rules(vec![rule], p.path(), Path::new("manifest"), p.path(), true);
+        assert_eq!(out.verdict, Verdict::Fail);
     }
     struct Temp(PathBuf);
     impl Temp {
