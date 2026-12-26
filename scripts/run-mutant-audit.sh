@@ -35,10 +35,10 @@ case "$rc" in
     missed_count=0
     timeout_count=0
     if [ -s "mutants.out/missed.txt" ]; then
-      missed_count=$(wc -l < "mutants.out/missed.txt")
+      missed_count=$(( $(wc -l < "mutants.out/missed.txt") ))
     fi
     if [ -s "mutants.out/timeout.txt" ]; then
-      timeout_count=$(wc -l < "mutants.out/timeout.txt")
+      timeout_count=$(( $(wc -l < "mutants.out/timeout.txt") ))
     fi
     echo "::warning::cargo-mutants shard $shard reported $missed_count missed mutant(s) and $timeout_count timed out mutant(s); add survivors to the test backlog."
     {
