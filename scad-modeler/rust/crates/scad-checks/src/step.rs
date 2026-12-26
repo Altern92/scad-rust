@@ -2861,6 +2861,30 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_step_is_error_with_no_gvp_and_not_compared_when_gvp_is_declared() {
+        let missing = std::env::temp_dir().join(format!(
+            "step-gvp-missing-{}.step",
+            scad_core::unique_suffix()
+        ));
+        assert!(check_geometric_validation_properties(&missing).is_err());
+
+        let declared = std::env::temp_dir().join(format!(
+            "step-gvp-declared-{}.step",
+            scad_core::unique_suffix()
+        ));
+        std::fs::write(
+            &declared,
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nENDSEC;\nDATA;\n#1=PROPERTY_DEFINITION('geometric validation property','volume',$);\n#2=PROPERTY_DEFINITION_REPRESENTATION(#1,#3);\n#3=REPRESENTATION('volume',(#4),$);\n#4=MEASURE_REPRESENTATION_ITEM('volume',VOLUME_MEASURE(1.),$);\n#9=(;\nENDSEC;\nEND-ISO-10303-21;\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            check_geometric_validation_properties(&declared),
+            Ok(GvpCheck::DeclaredButNotCompared { .. })
+        ));
+        let _ = std::fs::remove_file(declared);
+    }
+
+    #[test]
     fn scanner_reads_nist_ap242_gvp_by_measure_item_type() {
         let text = "#4335=PROPERTY_DEFINITION('geometric validation property','volume of NIST Complex Test Case 1',#4269);#4305=PROPERTY_DEFINITION_REPRESENTATION(#4335,#4320);#4320=REPRESENTATION('',(#635,#636,#3942),#4351);#635=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(14644822.6361138),#639);#636=MEASURE_REPRESENTATION_ITEM('wetted area measure',AREA_MEASURE(807080.802199914),#640);#3942=CARTESIAN_POINT('centre point',(-2.29264395139875,-1.36345168588643,-32.2974419857648));";
         let values = geometric_validation_properties(text).unwrap();

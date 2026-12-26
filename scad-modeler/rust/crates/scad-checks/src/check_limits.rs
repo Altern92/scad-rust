@@ -1300,6 +1300,33 @@ mod tests {
     }
 
     #[test]
+    fn new_max_limit_above_its_approved_default_fails_with_tolerance() {
+        let p = seeded("max-default-tolerance");
+        assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Done);
+        let behavior = |overlap: f64| {
+            fs::write(p.path().join("behavior.json"), format!(r#"{{"joints":[{{"a":"arm","b":"base","max_gap":0.3,"why":"measured"}},{{"a":"arm","b":"lid","max_gap":0.3,"max_overlap_mm3":{overlap},"why":"pressed"}}],"clearance":{{"default":0.0}},"ground":{{"tol":0.5}}}}"#)).is_ok()
+        };
+        for value in [0.01, 0.01 - 0.9e-9, 0.01 - 1.1e-9] {
+            assert!(behavior(value));
+            assert!(check(p.path(), false).verdict.is_pass(), "{value}");
+        }
+        for value in [0.01 + 0.9e-9, 0.01 + 1.1e-9, 0.5] {
+            assert!(behavior(value));
+            let outcome = check(p.path(), false);
+            if value <= 0.01 + 1e-9 {
+                assert!(outcome.verdict.is_pass(), "{value}: {:?}", outcome.lines);
+            } else {
+                assert_eq!(
+                    outcome.verdict,
+                    Verdict::Fail,
+                    "{value}: {:?}",
+                    outcome.lines
+                );
+            }
+        }
+    }
+
+    #[test]
     fn new_default_limits_use_directional_one_nanometer_tolerance() {
         let p = seeded("default-tolerance");
         fs::write(

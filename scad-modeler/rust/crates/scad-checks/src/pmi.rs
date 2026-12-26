@@ -785,12 +785,33 @@ mod tests {
             )
         );
     }
+
+    #[test]
+    fn report_with_count_adds_datum_and_tolerance_rule_counts() {
+        let text = "#1=DATUM('',#9,.F.,'A');#2=FLATNESS_TOLERANCE('f',#3,#4,#5);#3=LENGTH_MEASURE_WITH_UNIT(1.,#7);#4=SHAPE_ASPECT();#5=SHAPE_ASPECT();#7=SI_UNIT($,.MILLI.,.METRE.);";
+        let (report, judged) = parse(text).unwrap().report_with_count();
+        assert_eq!(report.tolerances.len(), 1);
+        assert_eq!(report.semantic_entities, 2);
+        // One tolerance table rule, plus R6/R7 and R8.
+        assert_eq!(judged, 4);
+    }
+
+    #[test]
+    fn semantic_entity_with_no_judged_rules_has_zero_count() {
+        let (report, judged) = parse("#1=DIMENSIONAL_SIZE('diameter',$,#2,#3);")
+            .unwrap()
+            .report_with_count();
+        assert_eq!(report.semantic_entities, 1);
+        assert!(report.findings.is_empty());
+        assert_eq!(judged, 0);
+    }
     #[test]
     fn nist_ctc01_counts_and_semantic_rules_match_published_oracle() {
         let input =
             include_str!("../../scad-check/tests/fixtures/pmi/nist_ctc_01_asme1_ap242-e1.stp");
         let p = parse(input).unwrap();
-        let r = p.report();
+        let (r, judged) = p.report_with_count();
+        assert_eq!(judged, 27);
         for (kind, expected) in [
             ("FLATNESS", 1),
             ("PERPENDICULARITY", 1),
@@ -929,7 +950,10 @@ mod tests {
             "scad-pmi-missing-and-fail-{}.stp",
             std::process::id()
         ));
-        std::fs::write(&path, "#1=COMMON_DATUM('',$());").unwrap();
+        let text = "#1=COMMON_DATUM('',$());";
+        let (_, judged) = parse(text).unwrap().report_with_count();
+        assert_eq!(judged, 1);
+        std::fs::write(&path, text).unwrap();
         let (report, outcome) = check(&path).unwrap();
         let _ = std::fs::remove_file(path);
         assert_eq!(report.semantic_entities, 0);
