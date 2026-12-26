@@ -217,6 +217,25 @@ mod verdict_readback_tests {
             Status::Inconclusive
         );
     }
+
+    #[test]
+    fn status_maps_pass_done_and_fail_to_distinct_gate_states() {
+        assert_eq!(
+            status_for_outcome(
+                &Verdict::Pass(scad_core::Checked::new(1).unwrap()),
+                Status::Fail
+            ),
+            Status::Pass
+        );
+        assert_eq!(
+            status_for_outcome(&Verdict::Done, Status::Fail),
+            Status::Skip
+        );
+        assert_eq!(
+            status_for_outcome(&Verdict::Fail, Status::Inconclusive),
+            Status::Fail
+        );
+    }
 }
 
 struct Validation<'a> {
@@ -4053,6 +4072,9 @@ mod render_cache_tests {
         ] {
             assert!(outcome_from_json(Some(&invalid)).is_none(), "{invalid}");
         }
+        let malformed_done =
+            json!({"verdict": ["done", "cached detail"], "lines": [], "stderr": [], "json": null});
+        assert!(outcome_from_json(Some(&malformed_done)).is_none());
     }
 
     #[test]
@@ -4862,6 +4884,61 @@ mod render_cache_tests {
             None,
         );
         assert_eq!(result.verdict, Verdict::Degraded("receipt".into()));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn finish_reports_pass_and_done_summaries_and_snapshot_failure_downgrades_pass() {
+        let root = scratch("validation-verdict-summary");
+        let mut passing = validation(&root);
+        passing.mode = "single-part mode".into();
+        passing.announce("dimensions", super::Status::Pass, "measured");
+        let passed = passing.finish(
+            Value::Null,
+            serde_json::Map::new(),
+            serde_json::Map::new(),
+            false,
+            None,
+        );
+        assert_eq!(passed.verdict, Verdict::Pass(Checked::new(1).unwrap()));
+        assert!(
+            passed
+                .lines
+                .iter()
+                .any(|line| line.starts_with("All executed checks passed (1 passed"))
+        );
+
+        let empty = validation(&root);
+        let done = empty.finish(
+            Value::Null,
+            serde_json::Map::new(),
+            serde_json::Map::new(),
+            false,
+            None,
+        );
+        assert_eq!(done.verdict, Verdict::Done);
+        assert!(
+            done.lines
+                .iter()
+                .any(|line| line == "No checks were judged.")
+        );
+
+        let mut snapshot_failed = validation(&root);
+        snapshot_failed.announce("dimensions", super::Status::Pass, "measured");
+        let failed_snapshot = snapshot_failed.finish(
+            Value::Null,
+            serde_json::Map::new(),
+            serde_json::Map::new(),
+            false,
+            Some(&[root.join("missing-render.stl")]),
+        );
+        assert_eq!(failed_snapshot.verdict, Verdict::Degraded("receipt".into()));
+        assert!(
+            failed_snapshot
+                .lines
+                .iter()
+                .any(|line| { line.contains("receipt") && line.contains("INCONCLUSIVE") })
+        );
         let _ = fs::remove_dir_all(root);
     }
 

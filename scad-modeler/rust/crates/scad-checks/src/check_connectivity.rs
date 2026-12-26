@@ -252,6 +252,80 @@ fn judged_pass(count: usize) -> Verdict {
 mod tests {
     use super::*;
 
+    fn unit_cube() -> Mesh {
+        Mesh {
+            vertices: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [0.0, 1.0, 1.0],
+            ],
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        }
+    }
+
+    fn cube_with_enclosed_void() -> Mesh {
+        let outer = unit_cube();
+        let mut vertices = outer.vertices.clone();
+        vertices.extend(outer.vertices.iter().map(|point| {
+            [
+                0.25 + point[0] * 0.5,
+                0.25 + point[1] * 0.5,
+                0.25 + point[2] * 0.5,
+            ]
+        }));
+        let mut faces = outer.faces.clone();
+        faces.extend(
+            outer
+                .faces
+                .iter()
+                .map(|face| [face[0] + 8, face[2] + 8, face[1] + 8]),
+        );
+        Mesh { vertices, faces }
+    }
+
+    #[test]
+    fn solid_mesh_pass_counts_only_the_judged_body_check() {
+        let outcome = evaluate(&unit_cube(), "cube.stl", "1", "0", true);
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Pass(scad_core::Checked::new(1).unwrap())
+        );
+        assert!(outcome.lines[0].starts_with("OK:"));
+    }
+
+    #[test]
+    fn matching_enclosed_void_counts_the_cavity_judgment() {
+        let outcome = evaluate(&cube_with_enclosed_void(), "hollow.stl", "1", "1", true);
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Pass(scad_core::Checked::new(2).unwrap())
+        );
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.contains("declared enclosed cavity"))
+        );
+    }
+
     #[test]
     fn sliver_cavities_are_summarized_by_count() {
         let metrics = |bounds| Metrics {
