@@ -974,6 +974,12 @@ pub(crate) fn effective_verdict(record: &Value) -> &str {
     if uncertainty.is_null() {
         return "PASS";
     }
+    if uncertainty
+        .as_object()
+        .is_some_and(serde_json::Map::is_empty)
+    {
+        return "INCONCLUSIVE";
+    }
     let Some(lo) = num::produced(&uncertainty["lo"]) else {
         return "INCONCLUSIVE";
     };
