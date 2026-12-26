@@ -40,7 +40,21 @@ impl ImportStep {
         } = self;
         let outcome = match step::import_step_stl(&input, &output) {
             Ok(()) => match step::check_geometric_validation_properties(&input) {
-                Ok(mut lines) => {
+                Ok(result) => {
+                    let (verdict, mut lines) = match result {
+                        step::GvpCheck::NoneDeclared => {
+                            (scad_core::Verdict::Done, vec!["NOT CHECKED gvp".to_owned()])
+                        }
+                        step::GvpCheck::Compared { count, lines } => (
+                            scad_core::Checked::new(count)
+                                .map_or(scad_core::Verdict::Done, scad_core::Verdict::Pass),
+                            lines,
+                        ),
+                        step::GvpCheck::DeclaredButNotCompared { reason } => (
+                            scad_core::Verdict::Degraded(reason.clone()),
+                            vec![format!("NOT CHECKED gvp: {reason}")],
+                        ),
+                    };
                     lines.insert(0, format!("STL {}", output.display()));
                     if let Ok(source) = std::fs::read_to_string(&input)
                         && let Some(deviation) = step::faceted_deviation_mm(&source)
@@ -50,18 +64,7 @@ impl ImportStep {
                             format!("NOTE faceted export, declared deviation {} mm", deviation),
                         );
                     }
-                    let compared = std::fs::read_to_string(&input)
-                        .ok()
-                        .and_then(|source| {
-                            scad_checks::step::geometric_validation_properties(&source).ok()
-                        })
-                        .filter(|_| !lines.iter().any(|line| line.starts_with("NOT CHECKED gvp")))
-                        .map_or(0, |properties| properties.len());
-                    Outcome::new(
-                        scad_core::Checked::new(compared)
-                            .map_or(scad_core::Verdict::Done, scad_core::Verdict::Pass),
-                        lines,
-                    )
+                    Outcome::new(verdict, lines)
                 }
                 Err(error) if error.starts_with("FAIL gvp ") => {
                     Outcome::new(scad_core::Verdict::Fail, vec![]).with_stderr(vec![error])
@@ -92,24 +95,19 @@ impl ImportStep {
                         || error.to_string().starts_with("STEP importer could not ")
                         || error.to_string().starts_with("STEP failed proof:")) =>
             {
-                // An unproven import never yields FAIL (exit 3 needs a proven defect); only say why it is NOT CHECKED.
-                match step::check_geometric_validation_properties(&input) {
-                    Ok(lines)
-                        if lines
-                            .iter()
-                            .any(|line| line.contains("unknown geometric length unit")) =>
-                    {
-                        Outcome::new(
-                            scad_core::Verdict::Inconclusive("step-inconclusive".to_owned()),
-                            lines,
-                        )
-                    }
-                    _ => Outcome::new(
-                        scad_core::Verdict::Inconclusive("step-inconclusive".to_owned()),
-                        vec![],
-                    )
-                    .with_stderr(vec![format!("NOT CHECKED STEP import: {error}")]),
+                // No STL was written, so this remains an inconclusive import even if
+                // the file also contains declarations that could not be compared.
+                let mut lines = Vec::new();
+                if let Ok(step::GvpCheck::DeclaredButNotCompared { reason }) =
+                    step::check_geometric_validation_properties(&input)
+                {
+                    lines.push(format!("NOT CHECKED gvp: {reason}"));
                 }
+                Outcome::new(
+                    scad_core::Verdict::Inconclusive("step-inconclusive".to_owned()),
+                    lines,
+                )
+                .with_stderr(vec![format!("NOT CHECKED STEP import: {error}")])
             }
             Err(error)
                 if error.to_string().contains("assembly occurrence")
