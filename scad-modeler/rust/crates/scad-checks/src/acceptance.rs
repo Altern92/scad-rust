@@ -410,7 +410,7 @@ pub fn run(command: &str, dir: &Path, quote: Option<&str>) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::run;
+    use super::{LOCK, SPEC, run, status};
     use scad_core::{Checked, Verdict};
     use std::fs;
 
@@ -457,6 +457,18 @@ mod tests {
         .unwrap_or_else(|e| panic!("part rewrite: {e}"));
         assert_eq!(run("check", &dir, None).verdict, Verdict::Fail);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn status_distinguishes_missing_lock_from_unreadable_lock() {
+        let dir = fresh_dir("status-lock-read-errors");
+        fs::write(dir.join(SPEC), "{}").unwrap();
+        assert_eq!(status(&dir).verdict, Verdict::Done);
+
+        // A directory at the lock path exists, but cannot be read as a lock file.
+        fs::create_dir(dir.join(LOCK)).unwrap();
+        assert_eq!(status(&dir).verdict, Verdict::Fail);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
