@@ -1053,6 +1053,26 @@ fn approval(fixture: &Fixture, today: &str, args: &[&str]) -> Output {
         .unwrap()
 }
 
+fn approval_with_result(
+    fixture: &Fixture,
+    today: &str,
+    args: &[&str],
+    label: &str,
+) -> (Output, Value) {
+    let path = fixture.root.join(format!("{label}-result.json"));
+    let output = fixture
+        .command()
+        .env("SCAD_CHECK_TODAY", today)
+        .arg("approval")
+        .args(args)
+        .arg("--result-json")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let record = read_json(&path);
+    (output, record)
+}
+
 fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
@@ -1205,12 +1225,15 @@ fn variant_approval_round_trip_waivers_tamper_and_refusals() {
     );
     assert!(!approved.exists(), "a gate refusal wrote approved.json");
     let before: Value = read_json(&lock);
-    let ok = approval(
+    let (ok, approved_result) = approval_with_result(
         &fixture,
         TODAY,
         &["approve", "--variant", &id, "--quote", QUOTE],
+        "approved-variant",
     );
     assert_eq!(ok.status.code(), Some(0), "{}", text(&ok));
+    assert_eq!(approved_result["exit_code"], 0);
+    assert_eq!(approved_result["verdict"], "DONE");
     let approved_document = read_json(&approved);
     assert!(
         approved_document["freshness"]
@@ -1322,8 +1345,11 @@ fn variant_approval_round_trip_waivers_tamper_and_refusals() {
 
     // Round trip: verify needs no build output.
     fs::remove_dir_all(fixture.project.join("build")).unwrap();
-    let verified = approval(&fixture, TODAY, &["verify"]);
+    let (verified, verified_result) =
+        approval_with_result(&fixture, TODAY, &["verify"], "verified-variant");
     assert_eq!(verified.status.code(), Some(0), "{}", text(&verified));
+    assert_eq!(verified_result["exit_code"], 0);
+    assert_eq!(verified_result["verdict"], "PASS");
     let unchanged_bytes = fs::read(&approved).unwrap();
     let library_entry = approved_document["freshness"]
         .as_array()
@@ -1341,13 +1367,20 @@ fn variant_approval_round_trip_waivers_tamper_and_refusals() {
     );
 
     // The profile is an approval input and is checked before verification reruns the model.
-    let profile_stale = approval(&fixture, TODAY, &["verify", "--profile", "print"]);
+    let (profile_stale, refused_result) = approval_with_result(
+        &fixture,
+        TODAY,
+        &["verify", "--profile", "print"],
+        "refused-variant",
+    );
     assert_eq!(
         profile_stale.status.code(),
         Some(3),
         "{}",
         text(&profile_stale)
     );
+    assert_eq!(refused_result["exit_code"], 3);
+    assert_eq!(refused_result["verdict"], "FAIL");
     assert!(
         text(&profile_stale).contains("requirements profile changed"),
         "{}",

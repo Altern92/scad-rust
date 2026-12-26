@@ -194,6 +194,21 @@ fn variant_verdict(exit_code: i32) -> crate::output::VerdictName {
     }
 }
 
+#[cfg(test)]
+mod variant_verdict_tests {
+    use super::variant_verdict;
+
+    #[test]
+    fn variant_refusal_exit_three_is_fail() {
+        assert_eq!(variant_verdict(3).name(), Some("FAIL"));
+    }
+
+    #[test]
+    fn provisional_variant_exit_five_is_inconclusive() {
+        assert_eq!(variant_verdict(5).name(), Some("INCONCLUSIVE"));
+    }
+}
+
 #[derive(Debug, clap::Args)]
 pub(crate) struct ReleaseGate {
     /// Project test file (default <project-dir>/scad_tests.json).
