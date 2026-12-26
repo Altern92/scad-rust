@@ -943,6 +943,21 @@ mod tests {
         assert_rule_pair(bad, fixed, "R14");
     }
     #[test]
+    fn r14_accepts_upper_limit_equal_to_nominal() {
+        let equal = "#1=DIMENSIONAL_SIZE(#9,'diameter');#2=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#1,#3);#3=SHAPE_DIMENSION_REPRESENTATION('',(#4,#5,#6),#9);#4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(5.),#9,'nominal value');#5=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(5.),#9,'upper limit');#6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(4.),#9,'lower limit');";
+        let (report, outcome) = check_from_text(equal);
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Pass(scad_core::Checked::new(1).unwrap())
+        );
+        assert!(
+            !report
+                .findings
+                .iter()
+                .any(|finding| finding.starts_with("R14"))
+        );
+    }
+    #[test]
     fn nist_oracle_counts_when_directory_is_configured() {
         let Ok(dir) = std::env::var("SCAD_NIST_PMI_DIR") else {
             println!("SKIP: SCAD_NIST_PMI_DIR is not set");

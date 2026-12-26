@@ -1300,6 +1300,33 @@ mod tests {
     }
 
     #[test]
+    fn new_default_limits_use_directional_one_nanometer_tolerance() {
+        let p = seeded("default-tolerance");
+        fs::write(
+            p.path().join("joints.json"),
+            r#"{"motion":[{"id":"swing","range_deg":[0,90],"step_deg":2,"min_clearance_mm":1.0,"drivers":[]}],"contacts":[{"pair":["arm","base"]},{"pair":["arm","lid"]}]}"#,
+        ).unwrap();
+        assert_eq!(approve(p.path(), "approved").verdict, Verdict::Done);
+        let contact = |clearance: f64| {
+            let joints = serde_json::json!({"motion":[{"id":"swing","range_deg":[0,90],"step_deg":2,"min_clearance_mm":1.0,"drivers":[]}],"contacts":[{"pair":["arm","base"]},{"pair":["arm","lid"],"min_clearance_mm":clearance}]});
+            fs::write(
+                p.path().join("joints.json"),
+                serde_json::to_vec(&joints).unwrap(),
+            )
+            .unwrap();
+        };
+        // A newly introduced minimum clearance is looser when it falls below the approved default.
+        contact(1.0 - 1.1e-9);
+        assert_eq!(check(p.path(), false).verdict, Verdict::Fail);
+        contact(1.0 - 0.9e-9);
+        assert!(check(p.path(), false).verdict.is_pass());
+        contact(1.0 + 0.9e-9);
+        assert!(check(p.path(), false).verdict.is_pass());
+        contact(1.0 + 1.1e-9);
+        assert!(check(p.path(), false).verdict.is_pass());
+    }
+
+    #[test]
     fn looser_duplicate_row_cannot_hide_behind_the_locked_one() {
         let p = seeded("dup");
         assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Done);
