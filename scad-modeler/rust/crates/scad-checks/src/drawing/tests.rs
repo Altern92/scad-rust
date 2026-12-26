@@ -121,6 +121,26 @@ fn linked_stackup_nominal_must_match_verified_drawing_dimension() {
 }
 
 #[test]
+fn basic_dimension_gate_counts_presence_text_and_numeric_checks_in_both_files() {
+    let root = std::env::temp_dir().join(format!("drawing-judged-{}", scad_core::unique_suffix()));
+    fs::create_dir_all(&root).unwrap();
+    let svg = root.join("part.svg");
+    let dxf = root.join("part.dxf");
+    fs::write(&svg, r#"<svg><text data-dim="X">10.00</text></svg>"#).unwrap();
+    fs::write(
+        &dxf,
+        "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\nDIM_X\n1\n10.00\n0\nENDSEC\n",
+    )
+    .unwrap();
+    let measured = vec![("X".to_owned(), 10.0)];
+    let labels = [("X".to_owned(), "10.00".to_owned())].into_iter().collect();
+    let result = gate_basic_dims(&svg, &dxf, &measured, &labels, 0.01, false).unwrap();
+    assert_eq!(result.3, 6);
+    assert!(!result.1, "{:?}", result.0);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn csv_escapes_cells_with_quotes_and_commas() {
     assert_eq!(csv_cell("a,\"b\""), "\"a,\"\"b\"\"\"");
 }
