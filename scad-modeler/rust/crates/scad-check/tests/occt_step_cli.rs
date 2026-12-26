@@ -415,6 +415,12 @@ fn export_step_preserves_nist_solid_count_and_rejects_garbage()
         "{}",
         String::from_utf8_lossy(&source_parts.stderr)
     );
+    let source_stdout = String::from_utf8_lossy(&source_parts.stdout);
+    assert_eq!(
+        source_stdout.matches("PASS gvp ").count(),
+        3,
+        "{source_stdout}"
+    );
     let exported = cli()
         .args(["export-step", "--step"])
         .arg(&source)
@@ -436,10 +442,17 @@ fn export_step_preserves_nist_solid_count_and_rejects_garbage()
         .output()?;
     assert_eq!(
         output_parts.status.code(),
-        Some(0),
-        "{}",
+        Some(2),
+        "{}{}",
+        String::from_utf8_lossy(&output_parts.stdout),
         String::from_utf8_lossy(&output_parts.stderr)
     );
+    let output_stdout = String::from_utf8_lossy(&output_parts.stdout);
+    assert!(
+        output_stdout.contains("NOT CHECKED gvp: multi-product file"),
+        "{output_stdout}"
+    );
+    assert!(output_stl.exists(), "successful import must write the STL");
     let solid_count = |step: &std::path::Path,
                        stl: &std::path::Path|
      -> Result<usize, Box<dyn std::error::Error>> {

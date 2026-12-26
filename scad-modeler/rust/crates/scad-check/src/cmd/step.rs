@@ -95,18 +95,19 @@ impl ImportStep {
                         || error.to_string().starts_with("STEP importer could not ")
                         || error.to_string().starts_with("STEP failed proof:")) =>
             {
-                // An unproven import never yields FAIL (exit 3 needs a proven defect); only say why it is NOT CHECKED.
-                match step::check_geometric_validation_properties(&input) {
-                    Ok(step::GvpCheck::DeclaredButNotCompared { reason }) => Outcome::new(
-                        scad_core::Verdict::Degraded(reason.clone()),
-                        vec![format!("NOT CHECKED gvp: {reason}")],
-                    ),
-                    _ => Outcome::new(
-                        scad_core::Verdict::Inconclusive("step-inconclusive".to_owned()),
-                        vec![],
-                    )
-                    .with_stderr(vec![format!("NOT CHECKED STEP import: {error}")]),
+                // No STL was written, so this remains an inconclusive import even if
+                // the file also contains declarations that could not be compared.
+                let mut lines = Vec::new();
+                if let Ok(step::GvpCheck::DeclaredButNotCompared { reason }) =
+                    step::check_geometric_validation_properties(&input)
+                {
+                    lines.push(format!("NOT CHECKED gvp: {reason}"));
                 }
+                Outcome::new(
+                    scad_core::Verdict::Inconclusive("step-inconclusive".to_owned()),
+                    lines,
+                )
+                .with_stderr(vec![format!("NOT CHECKED STEP import: {error}")])
             }
             Err(error)
                 if error.to_string().contains("assembly occurrence")

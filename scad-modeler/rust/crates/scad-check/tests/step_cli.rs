@@ -1308,6 +1308,7 @@ fn import_step_checks_geometric_validation_properties() -> Result<(), Box<dyn st
         String::from_utf8_lossy(&no_gvp.stderr)
     );
     assert!(String::from_utf8_lossy(&no_gvp.stdout).contains("NOT CHECKED gvp"));
+    assert!(scratch.0.join("no-gvp.stl").exists());
 
     let multi = scratch.0.join("multi-product.step");
     let multi_result = scratch.0.join("multi-result.json");
@@ -1368,7 +1369,16 @@ fn import_step_checks_geometric_validation_properties() -> Result<(), Box<dyn st
     assert!(all.contains("NOT CHECKED gvp:"), "{all}");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&fs::read(missing_unit_json)?)?["verdict"],
-        "DEGRADED"
+        "INCONCLUSIVE"
+    );
+    assert!(
+        !missing_unit_stl.exists(),
+        "failed import must not write an STL"
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("NOT CHECKED STEP import:"),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
     );
 
     let unparsable = scratch.0.join("unparsable.step");
@@ -1402,7 +1412,16 @@ fn import_step_checks_geometric_validation_properties() -> Result<(), Box<dyn st
     );
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&fs::read(unparsable_json)?)?["verdict"],
-        "DEGRADED"
+        "INCONCLUSIVE"
+    );
+    assert!(
+        !unparsable_stl.exists(),
+        "failed import must not write an STL"
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("NOT CHECKED STEP import:"),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
     );
 
     Ok(())
