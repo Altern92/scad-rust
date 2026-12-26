@@ -166,10 +166,41 @@ fn overhang_fail_record_locates_the_flagged_facets() {
         .unwrap()
         .clone();
     assert_eq!(record["verdict"], "FAIL", "{record}");
+    assert!(
+        record.get("measured").is_some_and(|value| !value.is_null()),
+        "compared faces must retain a measurement: {record}"
+    );
     assert_eq!(record["location"]["geometry"], path.display().to_string());
     assert_eq!(
         record["location"]["bbox_mm"],
         serde_json::json!([[0.0, 0.0, 1.0], [2.0, 2.0, 1.0]])
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn overhang_record_has_no_measurement_when_no_faces_were_compared() {
+    let path = std::env::temp_dir().join(format!(
+        "printability-no-overhang-{}.stl",
+        std::process::id()
+    ));
+    let mesh = cube([0.0; 3], [10.0; 3], false);
+    let mut file = std::fs::File::create(&path).unwrap();
+    scad_mesh::write_stl(&mut file, &mesh).unwrap();
+    let outcome = super::run(&path, [0.0, 0.0, 1.0], 89.0, 0.4, Some(0.0), 0, 0.05);
+    let record = outcome.json.unwrap()["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "printability overhang")
+        .unwrap()
+        .clone();
+    assert_eq!(record["verdict"], "SKIPPED", "{record}");
+    assert!(
+        record
+            .get("measured")
+            .is_none_or(serde_json::Value::is_null),
+        "{record}"
     );
     let _ = std::fs::remove_file(path);
 }
@@ -951,6 +982,71 @@ fn build_volume_uses_declared_bed_and_build_axis() {
     super::report_build_volume(turned_extents, bed, &mut lines, &mut failures);
     assert!(failures.is_empty());
     assert!(lines.last().unwrap().ends_with("-- fits."));
+}
+
+#[test]
+fn build_volume_returns_the_exact_number_of_comparisons() {
+    let mut lines = Vec::new();
+    let mut failures = Vec::new();
+    assert_eq!(
+        super::report_build_volume([10.0; 3], Some([20.0; 3]), &mut lines, &mut failures),
+        3
+    );
+    assert_eq!(
+        super::report_build_volume([300.0; 3], Some([20.0; 3]), &mut lines, &mut failures),
+        18
+    );
+    assert_eq!(
+        super::report_build_volume([10.0; 3], None, &mut lines, &mut failures),
+        0
+    );
+}
+
+#[test]
+fn in_place_gap_judges_exact_body_pair_counts_for_two_three_and_four_bodies() {
+    for bodies in [2usize, 3, 4] {
+        let mut mesh = Mesh::default();
+        for index in 0..bodies {
+            let mut part = cube(
+                [index as f64 * 20.0, 0.0, 0.0],
+                [index as f64 * 20.0 + 10.0, 10.0, 10.0],
+                false,
+            );
+            let base =
+                u32::try_from(mesh.vertices.len()).expect("fixture has fewer than u32 vertices");
+            mesh.vertices.append(&mut part.vertices);
+            mesh.faces.extend(
+                part.faces
+                    .into_iter()
+                    .map(|face| face.map(|vertex| vertex + base)),
+            );
+        }
+        let path = std::env::temp_dir().join(format!(
+            "printability-body-count-{bodies}-{}.stl",
+            std::process::id()
+        ));
+        let mut file = std::fs::File::create(&path).unwrap();
+        scad_mesh::write_stl(&mut file, &mesh).unwrap();
+        let outcome = super::run_with_options(
+            &path,
+            [0.0, 0.0, 1.0],
+            45.0,
+            0.4,
+            Some(0.0),
+            0,
+            0.05,
+            super::PrintabilityOptions::default(),
+        );
+        let count = match outcome.verdict {
+            Verdict::Pass(count) => count.get(),
+            other => panic!(
+                "expected PASS for {bodies} separated bodies, got {other:?}: {:?}",
+                outcome.lines
+            ),
+        };
+        assert_eq!(count, bodies * 12 + bodies * (bodies - 1) / 2);
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[test]

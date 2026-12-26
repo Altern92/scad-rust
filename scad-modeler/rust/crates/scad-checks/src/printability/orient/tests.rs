@@ -345,6 +345,35 @@ fn a_degraded_or_inconclusive_best_candidate_cannot_exit_0() {
 }
 
 #[test]
+fn rank_keeps_unmeasured_candidates_degraded_and_preserves_fail_as_fail() {
+    let stl = Path::new("unused.stl");
+    let mut unmeasured = candidate(
+        [1.0, 0.0, 0.0],
+        Verdict::Pass(scad_core::Checked::new(4).unwrap()),
+        0.0,
+    );
+    unmeasured.measures = None;
+    let none_judged = rank(stl, vec![unmeasured], 5, None);
+    assert!(matches!(none_judged.verdict, Verdict::Degraded(_)));
+    assert!(
+        none_judged
+            .lines
+            .iter()
+            .any(|line| line.contains("not a verified pass")),
+        "{:?}",
+        none_judged.lines
+    );
+
+    let failed = rank(
+        stl,
+        vec![candidate([0.0, 1.0, 0.0], Verdict::Fail, 0.0)],
+        5,
+        None,
+    );
+    assert_eq!(failed.verdict, Verdict::Fail);
+}
+
+#[test]
 fn ranking_uses_every_measure_and_records_each_candidate() {
     let stl = write(&blocks(&[[0, 0, 0]], 5.0));
     let with = |axis, f: fn(&mut Measures)| {

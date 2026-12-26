@@ -431,6 +431,12 @@ fn manifold_rust_open_mesh_error_is_inconclusive_at_motion_checker_level() {
         matches!(outcome.verdict, Verdict::Inconclusive(_)),
         "{outcome:?}"
     );
+    assert!(
+        outcome.json.as_ref().is_some_and(|json| json["records"]
+            .as_array()
+            .is_some_and(|records| !records.is_empty())),
+        "degraded/inconclusive outcomes must retain the records gathered before the return: {outcome:?}"
+    );
     let _ = fs::remove_dir_all(dir);
 }
 
