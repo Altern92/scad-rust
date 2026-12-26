@@ -123,3 +123,21 @@ impl Compare {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Compare;
+
+    #[test]
+    fn compare_usage_error_has_usage_verdict() {
+        let output = Compare {
+            result: "missing-result.json".into(),
+            reference: "missing.csv".into(),
+            spec: "missing-spec.json".into(),
+            ccx_units: None,
+        }
+        .run();
+        assert_eq!(output.exit_code, 4);
+        assert_eq!(output.verdict.name(), Some("USAGE"));
+    }
+}

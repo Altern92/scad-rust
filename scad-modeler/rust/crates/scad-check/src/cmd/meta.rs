@@ -244,6 +244,7 @@ difference() {
     translate([-10, 0, -1]) true_hole(d = bore_d, h = plate_h + 2);
     translate([10, 0, -1]) { $fa = 12; $fs = 2; cylinder(d = bore_d, h = plate_h + 2); }
 }
+
 "#;
     let openscad = std::env::var_os("OPENSCAD").unwrap_or_else(|| "openscad".into());
     let version = Command::new(&openscad).arg("--version").output();
@@ -417,4 +418,16 @@ difference() {
     };
     let _ = fs::remove_dir_all(dir);
     result
+}
+
+#[cfg(test)]
+mod verdict_tests {
+    #[test]
+    fn selftest_missing_openscad_is_explicitly_inconclusive() {
+        let output = super::selftest();
+        if output.stdout.contains("OpenSCAD is required") {
+            assert_eq!(output.exit_code, 5);
+            assert_eq!(output.verdict.name(), None);
+        }
+    }
 }
