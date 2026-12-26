@@ -34,6 +34,7 @@ proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

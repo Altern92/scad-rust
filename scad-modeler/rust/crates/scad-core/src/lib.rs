@@ -67,6 +67,33 @@ impl Checked {
     }
 }
 
+#[cfg(kani)]
+mod checked_proofs {
+    use super::Checked;
+    #[kani::proof]
+    fn checked_new_is_nonzero() {
+        let value: usize = kani::any();
+        let result = Checked::new(value);
+        if let Some(checked) = result {
+            kani::assert(
+                checked.get() != 0 && checked.get() == value,
+                "checked is positive and unchanged",
+            );
+        }
+    }
+    #[kani::proof]
+    fn checked_add_is_nonzero_and_monotonic() {
+        let a: usize = kani::any();
+        let b: usize = kani::any();
+        kani::assume(a > 0 && b > 0);
+        let sum = Checked::new(a).unwrap().add(Checked::new(b).unwrap()).get();
+        kani::assert(
+            sum != 0 && sum >= a && sum >= b,
+            "checked add is positive and monotonic",
+        );
+    }
+}
+
 #[cfg(test)]
 mod component_registry;
 
@@ -148,6 +175,77 @@ impl ExitMap {
                 .unwrap_or(self.fail),
             Verdict::Usage(_) => self.usage,
         }
+    }
+}
+
+#[cfg(kani)]
+mod exit_map_proofs {
+    use super::{Checked, ExitMap, Verdict};
+    #[kani::proof]
+    fn only_success_verdicts_return_pass_code() {
+        let pass: i32 = kani::any();
+        let fail: i32 = kani::any();
+        let degraded: i32 = kani::any();
+        let has_degraded: bool = kani::any();
+        let usage: i32 = kani::any();
+        kani::assume(pass != fail && pass != usage);
+        kani::assume(!has_degraded || pass != degraded);
+        kani::assume(
+            pass != 10 && pass != 11 && pass != 12 && pass != 13 && pass != 14 && pass != 15,
+        );
+        let map = ExitMap {
+            pass,
+            fail,
+            degraded: has_degraded.then_some(degraded),
+            usage,
+            extra: &[
+                ("e0", 10),
+                ("e1", 11),
+                ("e2", 12),
+                ("e3", 13),
+                ("e4", 14),
+                ("e5", 15),
+            ],
+        };
+        let code = |v: Verdict| map.code_for(&v);
+        kani::assert(code(Verdict::Fail) != pass, "fail code differs");
+        kani::assert(
+            code(Verdict::Degraded(String::new())) != pass,
+            "degraded code differs",
+        );
+        kani::assert(
+            code(Verdict::Usage(String::new())) != pass,
+            "usage code differs",
+        );
+        kani::assert(
+            code(Verdict::Inconclusive("e0".into())) != pass,
+            "extra code differs",
+        );
+        kani::assert(
+            code(Verdict::NotApplicable("e1".into())) != pass,
+            "extra code differs",
+        );
+        kani::assert(
+            code(Verdict::Inconclusive("e2".into())) != pass,
+            "extra code differs",
+        );
+        kani::assert(
+            code(Verdict::Inconclusive("e3".into())) != pass,
+            "extra code differs",
+        );
+        kani::assert(
+            code(Verdict::Inconclusive("e4".into())) != pass,
+            "extra code differs",
+        );
+        kani::assert(
+            code(Verdict::Inconclusive("e5".into())) != pass,
+            "extra code differs",
+        );
+        kani::assert(
+            code(Verdict::Pass(Checked::new(1).unwrap())) == pass,
+            "pass maps to pass code",
+        );
+        kani::assert(code(Verdict::Done) == pass, "done maps to pass code");
     }
 }
 

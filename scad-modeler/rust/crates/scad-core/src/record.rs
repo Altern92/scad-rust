@@ -136,12 +136,21 @@ impl Judged {
 }
 
 /// NUM-007: PASS only when the whole interval meets the limit, FAIL only when none of it does.
-/// A NaN bound compares false both ways and gives INCONCLUSIVE.
+/// A malformed interval (`lo > hi`, including unordered NaN bounds), or a non-finite limit,
+/// gives INCONCLUSIVE. One-sided infinite intervals are valid when the compared endpoint is finite.
 #[must_use]
 pub fn judge(value: &Interval, limit: f64, sense: Sense) -> Judged {
+    if !limit.is_finite()
+        || !matches!(
+            value.lo.partial_cmp(&value.hi),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        )
+    {
+        return Judged::Inconclusive;
+    }
     let (pass, fail) = match sense {
-        Sense::AtLeast => (value.lo >= limit, value.hi < limit),
-        Sense::AtMost => (value.hi <= limit, value.lo > limit),
+        Sense::AtLeast => (value.lo.is_finite() && value.lo >= limit, value.hi < limit),
+        Sense::AtMost => (value.hi.is_finite() && value.hi <= limit, value.lo > limit),
     };
     if pass && !fail {
         Judged::Pass
@@ -515,6 +524,10 @@ pub fn downgraded(records: &[Value]) -> bool {
         .any(|record| record["verdict"] == "INCONCLUSIVE")
 }
 
+fn owned_reason(reason: &str) -> String {
+    reason.to_owned()
+}
+
 /// Apply serialized record readback to a checker outcome while preserving known failures.
 #[must_use]
 pub fn apply_readback(
@@ -526,7 +539,7 @@ pub fn apply_readback(
     if verdict == crate::Verdict::Fail {
         crate::Verdict::Fail
     } else if verdict.is_pass() && (push_failed || downgraded(records)) {
-        crate::Verdict::Inconclusive(reason.to_owned())
+        crate::Verdict::Inconclusive(owned_reason(reason))
     } else {
         verdict
     }
@@ -1031,5 +1044,142 @@ mod tests {
             );
             assert!(!independent(&a, &b), "{name}");
         }
+    }
+
+    #[test]
+    fn num_007_rejects_broken_or_nonfinite_compared_interval_inputs() {
+        let p = Bound::Proven;
+        for sense in [Sense::AtLeast, Sense::AtMost] {
+            for (lo, hi, limit) in [
+                (2.0, f64::NAN, 1.0),
+                (2.0, 1.0, 1.0),
+                (f64::NAN, 2.0, 1.0),
+                (0.0, 1.0, f64::INFINITY),
+            ] {
+                assert_eq!(
+                    judge(&interval(lo, hi, p), limit, sense),
+                    Judged::Inconclusive,
+                    "{lo} {hi} {limit} {sense:?}"
+                );
+            }
+        }
+        assert_eq!(
+            judge(
+                &interval(f64::INFINITY, f64::INFINITY, p),
+                1.0,
+                Sense::AtLeast
+            ),
+            Judged::Inconclusive
+        );
+        assert_eq!(
+            judge(
+                &interval(f64::NEG_INFINITY, f64::NEG_INFINITY, p),
+                1.0,
+                Sense::AtMost
+            ),
+            Judged::Inconclusive
+        );
+        assert_eq!(
+            judge(&interval(1.0, f64::INFINITY, p), 1.0, Sense::AtLeast),
+            Judged::Pass
+        );
+        assert_eq!(
+            judge(&interval(f64::NEG_INFINITY, 1.0, p), 1.0, Sense::AtMost),
+            Judged::Pass
+        );
+        assert_eq!(
+            judge(
+                &interval(f64::NEG_INFINITY, f64::NEG_INFINITY, p),
+                1.0,
+                Sense::AtLeast
+            ),
+            Judged::Fail
+        );
+        assert_eq!(
+            judge(
+                &interval(f64::INFINITY, f64::INFINITY, p),
+                1.0,
+                Sense::AtMost
+            ),
+            Judged::Fail
+        );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[allow(dead_code)]
+    fn reason_stub(_: &str) -> String {
+        String::new()
+    }
+
+    #[kani::proof]
+    fn judge_verdict_rules() {
+        let lo: f64 = kani::any();
+        let hi: f64 = kani::any();
+        let limit: f64 = kani::any();
+        let at_least: bool = kani::any();
+        let sense = if at_least {
+            Sense::AtLeast
+        } else {
+            Sense::AtMost
+        };
+        let got = judge(
+            &Interval {
+                lo,
+                hi,
+                bound: Bound::Proven,
+                basis: String::new(),
+            },
+            limit,
+            sense,
+        );
+        let ordered = lo <= hi;
+        let finite_limit = limit.is_finite();
+        let (pass, fail) = match sense {
+            Sense::AtLeast => (lo.is_finite() && lo >= limit, hi < limit),
+            Sense::AtMost => (hi.is_finite() && hi <= limit, lo > limit),
+        };
+        if got == Judged::Pass {
+            kani::assert(finite_limit && ordered && pass, "pass must cover interval");
+        }
+        if got == Judged::Fail {
+            kani::assert(
+                finite_limit && ordered && fail,
+                "fail must exclude interval",
+            );
+        }
+        if lo.is_nan() || hi.is_nan() || limit.is_nan() {
+            kani::assert(
+                got != Judged::Pass && got != Judged::Fail,
+                "NaN is inconclusive",
+            );
+        }
+    }
+
+    #[kani::proof]
+    #[kani::stub(super::owned_reason, reason_stub)]
+    fn readback_preserves_failure_and_never_promotes() {
+        let is_fail: bool = kani::any();
+        let is_pass: bool = kani::any();
+        let push_failed: bool = kani::any();
+        kani::assume(!(is_fail && is_pass));
+        let verdict = if is_fail {
+            crate::Verdict::Fail
+        } else if is_pass {
+            crate::Verdict::Pass(crate::Checked::new(1).unwrap())
+        } else {
+            crate::Verdict::Done
+        };
+        let got = apply_readback(verdict, &[], push_failed, "reason");
+        if is_fail {
+            kani::assert(got == crate::Verdict::Fail, "fail remains fail");
+        }
+        if matches!(got, crate::Verdict::Pass(_)) {
+            kani::assert(is_pass, "readback cannot promote");
+        }
+        // Record-list downgrades are intentionally outside this proof.
     }
 }
