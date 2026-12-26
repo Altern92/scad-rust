@@ -1117,6 +1117,14 @@ mod tests {
             Judged::Fail
         );
     }
+
+    #[test]
+    fn num_007_equal_interval_at_limit_passes_for_both_senses() {
+        let p = Bound::Proven;
+        for sense in [Sense::AtLeast, Sense::AtMost] {
+            assert_eq!(judge(&interval(1.0, 1.0, p), 1.0, sense), Judged::Pass);
+        }
+    }
 }
 
 #[cfg(kani)]
