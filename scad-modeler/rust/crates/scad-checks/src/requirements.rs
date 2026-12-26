@@ -3086,6 +3086,15 @@ pub(crate) mod tests {
     fn damaged_declared_interval_cannot_keep_a_pass() {
         let record = |measured| serde_json::json!({"verdict":"PASS", "measured":measured});
 
+        // A stored FAIL has precedence over damaged or missing measurement data.
+        assert_eq!(
+            effective_verdict(&serde_json::json!({
+                "verdict":"FAIL",
+                "measured":{"uncertainty":{"hi":2},"limit":1,"sense":"at_least"}
+            })),
+            "FAIL"
+        );
+
         assert_eq!(
             effective_verdict(&record(
                 serde_json::json!({"uncertainty":{"hi":2},"limit":1,"sense":"at_least"})

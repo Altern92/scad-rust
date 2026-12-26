@@ -456,6 +456,33 @@ fn check_wide_coverage_requires_every_part_to_pass() {
 }
 
 #[test]
+fn coverage_rechecks_a_damaged_interval_in_a_signed_receipt() {
+    let p = Project::new();
+    p.validate();
+    let spec = p.spec(&tests_file(
+        &[r#"{"id":"DIM","require":"all dimensions","select":{"check":"dimensions"}}"#],
+        "",
+    ));
+    p.resign(|receipt| {
+        receipt["checks"]["dimensions"]["status"] = "PASS".into();
+        let records = receipt["records"].as_array_mut().unwrap();
+        records.retain(|record| record["check"] != "dimensions");
+        for part in ["board", "lid"] {
+            records.push(serde_json::json!({
+                "id": format!("parts/{part}.scad dimensions"),
+                "check":"dimensions",
+                "verdict":"PASS",
+                "evidence_class":"MEASURED",
+                "measured":{"uncertainty":{"hi":2},"limit":1,"sense":"at_least"}
+            }));
+        }
+    });
+    let out = p.run(&["coverage", &spec]);
+    assert_eq!(code(&out), 5, "{}", stdout(&out));
+    assert!(stdout(&out).contains("REQUIREMENT DIM INCONCLUSIVE"));
+}
+
+#[test]
 fn dimensions_check_wide_subjects_skip_parts_with_no_bbox() {
     let p = Project::new();
     fs::write(
