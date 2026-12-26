@@ -90,7 +90,18 @@ fn in_range_error(x: f64, field: &str, lo: f64, hi: f64) -> String {
 mod proofs {
     use super::*;
 
+    #[allow(dead_code)]
+    fn error_stub(_: f64, _: &str) -> String {
+        String::new()
+    }
+
+    #[allow(dead_code)]
+    fn range_error_stub(_: f64, _: &str, _: f64, _: f64) -> String {
+        String::new()
+    }
+
     #[kani::proof]
+    #[kani::stub(positive_error, error_stub)]
     fn positive_ok_is_finite_positive_unchanged() {
         let x: f64 = kani::any();
         if let Ok(y) = positive(x, "x") {
@@ -101,6 +112,7 @@ mod proofs {
         }
     }
     #[kani::proof]
+    #[kani::stub(nonneg_error, error_stub)]
     fn nonneg_ok_is_finite_nonnegative_unchanged() {
         let x: f64 = kani::any();
         if let Ok(y) = nonneg(x, "x") {
@@ -111,6 +123,7 @@ mod proofs {
         }
     }
     #[kani::proof]
+    #[kani::stub(in_range_error, range_error_stub)]
     fn in_range_ok_is_finite_in_range_unchanged() {
         let x: f64 = kani::any();
         let lo: f64 = kani::any();

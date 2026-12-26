@@ -157,6 +157,10 @@ pub struct ExitMap {
 }
 
 impl ExitMap {
+    fn reason_matches(name: &str, reason: &str) -> bool {
+        name == reason
+    }
+
     #[must_use]
     pub fn code_for(self, verdict: &Verdict) -> i32 {
         match verdict {
@@ -166,12 +170,12 @@ impl ExitMap {
             Verdict::Inconclusive(reason) => self
                 .extra
                 .iter()
-                .find_map(|(name, code)| (*name == reason).then_some(*code))
+                .find_map(|(name, code)| Self::reason_matches(name, reason).then_some(*code))
                 .unwrap_or(self.fail),
             Verdict::NotApplicable(reason) => self
                 .extra
                 .iter()
-                .find_map(|(name, code)| (*name == reason).then_some(*code))
+                .find_map(|(name, code)| Self::reason_matches(name, reason).then_some(*code))
                 .unwrap_or(self.fail),
             Verdict::Usage(_) => self.usage,
         }
@@ -181,7 +185,14 @@ impl ExitMap {
 #[cfg(kani)]
 mod exit_map_proofs {
     use super::{Checked, ExitMap, Verdict};
+
+    #[allow(dead_code)]
+    fn any_reason_match(_: &str, _: &str) -> bool {
+        kani::any()
+    }
+
     #[kani::proof]
+    #[kani::stub(ExitMap::reason_matches, any_reason_match)]
     fn only_success_verdicts_return_pass_code() {
         let pass: i32 = kani::any();
         let fail: i32 = kani::any();
