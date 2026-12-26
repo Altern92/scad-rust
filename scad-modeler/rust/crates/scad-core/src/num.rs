@@ -52,7 +52,7 @@ pub fn positive(x: f64, field: &str) -> Result<f64, String> {
     if x.is_finite() && x > 0.0 {
         Ok(x)
     } else {
-        Err(format!("{field} must be > 0 (got {x})"))
+        Err(positive_error(x, field))
     }
 }
 
@@ -61,7 +61,7 @@ pub fn nonneg(x: f64, field: &str) -> Result<f64, String> {
     if x.is_finite() && x >= 0.0 {
         Ok(x)
     } else {
-        Err(format!("{field} must be >= 0 (got {x})"))
+        Err(nonneg_error(x, field))
     }
 }
 
@@ -70,7 +70,70 @@ pub fn in_range(x: f64, field: &str, lo: f64, hi: f64) -> Result<f64, String> {
     if x.is_finite() && (lo..=hi).contains(&x) {
         Ok(x)
     } else {
-        Err(format!("{field} must be in [{lo}, {hi}] (got {x})"))
+        Err(in_range_error(x, field, lo, hi))
+    }
+}
+
+fn positive_error(x: f64, field: &str) -> String {
+    format!("{field} must be > 0 (got {x})")
+}
+
+fn nonneg_error(x: f64, field: &str) -> String {
+    format!("{field} must be >= 0 (got {x})")
+}
+
+fn in_range_error(x: f64, field: &str, lo: f64, hi: f64) -> String {
+    format!("{field} must be in [{lo}, {hi}] (got {x})")
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[allow(dead_code)]
+    fn error_stub(_: f64, _: &str) -> String {
+        String::new()
+    }
+
+    #[allow(dead_code)]
+    fn range_error_stub(_: f64, _: &str, _: f64, _: f64) -> String {
+        String::new()
+    }
+
+    #[kani::proof]
+    #[kani::stub(positive_error, error_stub)]
+    fn positive_ok_is_finite_positive_unchanged() {
+        let x: f64 = kani::any();
+        if let Ok(y) = positive(x, "x") {
+            kani::assert(
+                y.is_finite() && y > 0.0 && y == x,
+                "positive result contract",
+            );
+        }
+    }
+    #[kani::proof]
+    #[kani::stub(nonneg_error, error_stub)]
+    fn nonneg_ok_is_finite_nonnegative_unchanged() {
+        let x: f64 = kani::any();
+        if let Ok(y) = nonneg(x, "x") {
+            kani::assert(
+                y.is_finite() && y >= 0.0 && y == x,
+                "nonneg result contract",
+            );
+        }
+    }
+    #[kani::proof]
+    #[kani::stub(in_range_error, range_error_stub)]
+    fn in_range_ok_is_finite_in_range_unchanged() {
+        let x: f64 = kani::any();
+        let lo: f64 = kani::any();
+        let hi: f64 = kani::any();
+        if let Ok(y) = in_range(x, "x", lo, hi) {
+            kani::assert(
+                y.is_finite() && lo <= y && y <= hi && y == x,
+                "range result contract",
+            );
+        }
     }
 }
 
