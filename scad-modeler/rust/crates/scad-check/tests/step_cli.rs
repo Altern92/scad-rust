@@ -483,22 +483,37 @@ fn inch_gvp_and_unknown_context_unit_are_reported() -> Result<(), Box<dyn std::e
     let unknown = inch.replace("'INCH'", "'FURLONG'");
     let unknown_path = scratch.0.join("unknown.step");
     fs::write(&unknown_path, unknown)?;
+    let unknown_stl = scratch.0.join("unknown.stl");
+    let result_json = scratch.0.join("unknown-result.json");
     let run = Command::new(binary)
         .args(["import-step", "--step"])
         .arg(&unknown_path)
         .arg("--output")
-        .arg(scratch.0.join("unknown.stl"))
+        .arg(&unknown_stl)
+        .args(["--result-json"])
+        .arg(&result_json)
         .output()?;
     let output = format!(
         "{}{}",
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)
     );
-    assert!(matches!(run.status.code(), Some(0 | 2)), "{output}");
+    assert_eq!(run.status.code(), Some(2), "{output}");
     assert!(
         output.contains("NOT CHECKED gvp") && output.contains("FURLONG"),
         "{output}"
     );
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("NOT CHECKED STEP import:"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(result_json)?)?["verdict"],
+        "INCONCLUSIVE"
+    );
+    assert!(!unknown_stl.exists(), "failed import must not write an STL");
+
     Ok(())
 }
 
@@ -1242,6 +1257,7 @@ fn import_step_checks_geometric_validation_properties() -> Result<(), Box<dyn st
     assert!(stdout.contains("PASS gvp volume"), "{stdout}");
     assert!(stdout.contains("PASS gvp area"), "{stdout}");
     assert!(stdout.contains("PASS gvp centroid"), "{stdout}");
+    assert_eq!(stdout.matches("PASS gvp ").count(), 3, "{stdout}");
 
     let wrong = scratch.0.join("wrong.step");
     let mut wrong_text = base_text.clone();
@@ -1297,6 +1313,122 @@ fn import_step_checks_geometric_validation_properties() -> Result<(), Box<dyn st
         String::from_utf8_lossy(&no_gvp.stderr)
     );
     assert!(String::from_utf8_lossy(&no_gvp.stdout).contains("NOT CHECKED gvp"));
+    assert!(scratch.0.join("no-gvp.stl").exists());
+
+    let multi = scratch.0.join("multi-product.step");
+    let multi_result = scratch.0.join("multi-result.json");
+    let mut multi_text = base_text.clone();
+    multi_text.insert_str(end, "#999001=PRODUCT_DEFINITION_SHAPE('','',#1);\n#999002=PRODUCT_DEFINITION_SHAPE('','',#1);\n");
+    multi_text.insert_str(multi_text.rfind("ENDSEC;").unwrap(), properties);
+    fs::write(&multi, multi_text)?;
+    let result = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(&multi)
+        .args(["--output"])
+        .arg(scratch.0.join("multi.stl"))
+        .args(["--result-json"])
+        .arg(&multi_result)
+        .output()?;
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(result.status.code(), Some(2), "{all}");
+    assert!(all.contains("NOT CHECKED gvp: multi-product file"), "{all}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(multi_result)?)?["verdict"],
+        "DEGRADED"
+    );
+    assert!(
+        scratch.0.join("multi.stl").exists(),
+        "STL must still be written"
+    );
+
+    let missing_unit = scratch.0.join("missing-unit.step");
+    let length_unit = base_text
+        .lines()
+        .find(|line| line.contains("LENGTH_UNIT") && line.contains("SI_UNIT"))
+        .expect("exported length unit")
+        .to_owned();
+    let mut missing_unit_text = base_text.replace(&length_unit, "");
+    let end = missing_unit_text.rfind("ENDSEC;").expect("DATA ENDSEC");
+    missing_unit_text.insert_str(end, properties);
+    fs::write(&missing_unit, missing_unit_text)?;
+    let missing_unit_stl = scratch.0.join("missing-unit.stl");
+    let missing_unit_json = scratch.0.join("missing-unit-result.json");
+    let result = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(&missing_unit)
+        .arg("--output")
+        .arg(&missing_unit_stl)
+        .args(["--result-json"])
+        .arg(&missing_unit_json)
+        .output()?;
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(result.status.code(), Some(2), "{all}");
+    assert!(all.contains("NOT CHECKED gvp:"), "{all}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(missing_unit_json)?)?["verdict"],
+        "INCONCLUSIVE"
+    );
+    assert!(
+        !missing_unit_stl.exists(),
+        "failed import must not write an STL"
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("NOT CHECKED STEP import:"),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    let unparsable = scratch.0.join("unparsable.step");
+    let mut unparsable_text = base_text.clone();
+    let end = unparsable_text.rfind("ENDSEC;").expect("DATA ENDSEC");
+    unparsable_text.insert_str(end, properties);
+    unparsable_text.insert_str(
+        unparsable_text.rfind("ENDSEC;").expect("DATA ENDSEC"),
+        "#999998=(;\n",
+    );
+    fs::write(&unparsable, unparsable_text)?;
+    let unparsable_stl = scratch.0.join("unparsable.stl");
+    let unparsable_json = scratch.0.join("unparsable-result.json");
+    let result = Command::new(binary)
+        .args(["import-step", "--step"])
+        .arg(&unparsable)
+        .arg("--output")
+        .arg(&unparsable_stl)
+        .args(["--result-json"])
+        .arg(&unparsable_json)
+        .output()?;
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(result.status.code(), Some(2), "{all}");
+    assert!(
+        all.contains("NOT CHECKED gvp: ruststep cannot parse"),
+        "{all}"
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(unparsable_json)?)?["verdict"],
+        "INCONCLUSIVE"
+    );
+    assert!(
+        !unparsable_stl.exists(),
+        "failed import must not write an STL"
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("NOT CHECKED STEP import:"),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
     Ok(())
 }
 

@@ -2056,26 +2056,17 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
         judged += 1;
     }
     match check_geometric_validation_properties(step) {
-        Ok(lines) if lines.iter().any(|line| line.starts_with("FAIL gvp ")) => {
-            return fail(lines.join("\n"));
-        }
-        Ok(mut lines)
-            if lines
-                .iter()
-                .any(|line| line.starts_with("NOT CHECKED gvp:")) =>
-        {
-            lines.insert(0, format!("NOT CHECKED {head}"));
+        Ok(GvpCheck::DeclaredButNotCompared { reason }) => {
             return Outcome::new(
                 Verdict::Inconclusive("step-gvp-inconclusive".to_owned()),
-                lines,
+                vec![
+                    format!("NOT CHECKED {head}"),
+                    format!("NOT CHECKED gvp: {reason}"),
+                ],
             );
         }
-        Ok(lines) => {
-            judged += lines
-                .iter()
-                .filter(|line| line.starts_with("PASS gvp "))
-                .count()
-        }
+        Ok(GvpCheck::Compared { count, .. }) => judged += count,
+        Ok(GvpCheck::NoneDeclared) => {}
         Err(error) if error.starts_with("FAIL gvp ") => return fail(error),
         Err(error) => {
             return Outcome::new(
@@ -2106,33 +2097,54 @@ pub fn import_mesh(input: &Path) -> Result<scad_mesh::Mesh, String> {
     Ok(mesh)
 }
 
+/// Result of checking STEP geometric validation property declarations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GvpCheck {
+    NoneDeclared,
+    Compared { count: usize, lines: Vec<String> },
+    DeclaredButNotCompared { reason: String },
+}
+
 /// Compare single-solid, millimetre GVP declarations with the imported mesh.
-pub fn check_geometric_validation_properties(input: &Path) -> Result<Vec<String>, String> {
+pub fn check_geometric_validation_properties(input: &Path) -> Result<GvpCheck, String> {
     let source = fs::read_to_string(input).map_err(|error| error.to_string())?;
-    let properties = geometric_validation_properties(&source)?;
+    let properties = match geometric_validation_properties(&source) {
+        Ok(properties) => properties,
+        Err(reason)
+            if source
+                .to_ascii_uppercase()
+                .contains("GEOMETRIC VALIDATION PROPERTY") =>
+        {
+            return Ok(GvpCheck::DeclaredButNotCompared {
+                reason: format!("declared GVP could not be read: {reason}"),
+            });
+        }
+        Err(error) => return Err(error),
+    };
     if properties.is_empty() {
-        return Ok(vec!["NOT CHECKED gvp".to_owned()]);
+        return Ok(GvpCheck::NoneDeclared);
     }
-    #[cfg(not(feature = "occt"))]
-    if ruststep::parser::parse(&source).is_err() {
-        return Ok(vec![
-            "NOT CHECKED gvp: ruststep cannot parse this file, declared GVP were not read"
-                .to_owned(),
-        ]);
-    }
+    // AP242 files can contain valid complex entities that ruststep does not
+    // understand. The independent entity scanner can still provide units and
+    // product structure, so use it when it has enough information to compare.
     let parsed = ruststep::parser::parse(&source).ok();
     let scale = if let Some(data) = parsed.as_ref().and_then(|exchange| exchange.data.first()) {
         match geometric_length_scale_mm(data) {
             Ok(scale) => scale,
-            Err(reason) => return Ok(vec![format!("NOT CHECKED gvp: {reason}")]),
+            Err(reason) => return Ok(GvpCheck::DeclaredButNotCompared { reason }),
         }
     } else {
         match scanner_gvp_length_scale_mm(&source) {
             Some(scale) => scale,
             None => {
-                return Ok(vec![
-                    "NOT CHECKED gvp: geometric length unit is unavailable".to_owned(),
-                ]);
+                let reason = if parsed.is_none() {
+                    "ruststep cannot parse this file, declared GVP were not read"
+                } else {
+                    "geometric length unit is unavailable"
+                };
+                return Ok(GvpCheck::DeclaredButNotCompared {
+                    reason: reason.to_owned(),
+                });
             }
         }
     };
@@ -2158,9 +2170,18 @@ pub fn check_geometric_validation_properties(input: &Path) -> Result<Vec<String>
                 .count()
         };
     if product_shapes != 1 {
-        return Ok(vec!["NOT CHECKED gvp: multi-product file".to_owned()]);
+        return Ok(GvpCheck::DeclaredButNotCompared {
+            reason: "multi-product file".to_owned(),
+        });
     }
-    let (_, _, _, mesh, _) = imported_step_mesh(input)?;
+    let (_, _, _, mesh, _) = match imported_step_mesh(input) {
+        Ok(imported) => imported,
+        Err(reason) => {
+            return Ok(GvpCheck::DeclaredButNotCompared {
+                reason: format!("STEP mesh unavailable: {reason}"),
+            });
+        }
+    };
     let metrics = mesh.metrics();
     let center = metrics
         .center_mass
@@ -2217,7 +2238,10 @@ pub fn check_geometric_validation_properties(input: &Path) -> Result<Vec<String>
             ));
         }
     }
-    Ok(lines)
+    Ok(GvpCheck::Compared {
+        count: lines.len(),
+        lines,
+    })
 }
 
 fn scanner_gvp_length_scale_mm(text: &str) -> Option<f64> {
@@ -2818,6 +2842,22 @@ mod tests {
             "#4=MEASURE_REPRESENTATION_ITEM('volume',VOLUME_MEASURE(1000.),$);\n#9=(;",
         );
         assert_eq!(geometric_validation_properties(&broken).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn declared_gvp_with_unparseable_step_has_a_typed_not_compared_reason() {
+        let input = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nENDSEC;\nDATA;\n#1=PROPERTY_DEFINITION('geometric validation property','volume',$);\n#2=PROPERTY_DEFINITION_REPRESENTATION(#1,#3);\n#3=REPRESENTATION('volume',(#4),$);\n#4=MEASURE_REPRESENTATION_ITEM('volume',VOLUME_MEASURE(1.),$);\n#9=(;\nENDSEC;\nEND-ISO-10303-21;\n";
+        let path =
+            std::env::temp_dir().join(format!("step-gvp-{}.step", scad_core::unique_suffix()));
+        std::fs::write(&path, input).unwrap();
+        let checked = check_geometric_validation_properties(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert_eq!(
+            checked,
+            GvpCheck::DeclaredButNotCompared {
+                reason: "ruststep cannot parse this file, declared GVP were not read".to_owned()
+            }
+        );
     }
 
     #[test]
