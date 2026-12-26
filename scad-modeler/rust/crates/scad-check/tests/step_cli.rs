@@ -503,11 +503,16 @@ fn inch_gvp_and_unknown_context_unit_are_reported() -> Result<(), Box<dyn std::e
         output.contains("NOT CHECKED gvp") && output.contains("FURLONG"),
         "{output}"
     );
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("NOT CHECKED STEP import:"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&fs::read(result_json)?)?["verdict"],
-        "DEGRADED"
+        "INCONCLUSIVE"
     );
-    assert!(unknown_stl.exists(), "STL must still be written");
+    assert!(!unknown_stl.exists(), "failed import must not write an STL");
 
     Ok(())
 }
