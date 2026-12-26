@@ -47,7 +47,7 @@ impl ImportStep {
                         }
                         step::GvpCheck::Compared { count, lines } => (
                             scad_core::Checked::new(count)
-                                .map_or(scad_core::Verdict::Done, scad_core::Verdict::Passed),
+                                .map_or(scad_core::Verdict::Done, scad_core::Verdict::Pass),
                             lines,
                         ),
                         step::GvpCheck::DeclaredButNotCompared { reason } => (
