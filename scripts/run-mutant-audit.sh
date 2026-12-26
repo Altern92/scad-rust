@@ -32,22 +32,27 @@ case "$rc" in
     exit 0
     ;;
   2|3)
-    if [ "$rc" -eq 2 ]; then
-      label="missed mutants"
-      file="missed.txt"
-    else
-      label="timed out mutants"
-      file="timeout.txt"
+    missed_count=0
+    timeout_count=0
+    if [ -s "mutants.out/missed.txt" ]; then
+      missed_count=$(wc -l < "mutants.out/missed.txt")
     fi
-    echo "::warning::cargo-mutants shard $shard reported $label; add survivors to the test backlog."
+    if [ -s "mutants.out/timeout.txt" ]; then
+      timeout_count=$(wc -l < "mutants.out/timeout.txt")
+    fi
+    echo "::warning::cargo-mutants shard $shard reported $missed_count missed mutant(s) and $timeout_count timed out mutant(s); add survivors to the test backlog."
     {
-      echo "### cargo-mutants shard $shard: $label"
-      if [ -s "mutants.out/$file" ]; then
+      if [ -s "mutants.out/missed.txt" ]; then
+        echo "### cargo-mutants shard $shard: missed mutants"
         echo '```text'
-        cat "mutants.out/$file"
+        cat "mutants.out/missed.txt"
         echo '```'
-      else
-        echo "cargo-mutants returned $rc; $file is empty or absent."
+      fi
+      if [ -s "mutants.out/timeout.txt" ]; then
+        echo "### cargo-mutants shard $shard: timed out mutants"
+        echo '```text'
+        cat "mutants.out/timeout.txt"
+        echo '```'
       fi
     } >> "${summary:-/dev/null}"
     exit 0

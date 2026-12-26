@@ -72,6 +72,8 @@ jobs:
       - run: cargo fmt --all --check --manifest-path scad-modeler/rust/Cargo.toml
       - run: cargo clippy --workspace --all-targets --locked --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
       - run: cargo clippy --workspace --all-targets --locked --features scad-checks/manifold-rust --manifest-path scad-modeler/rust/Cargo.toml -- -D warnings
+      - name: Check weekly mutant audit status handling
+        run: bash scripts/test_run_mutant_audit.sh
       # workspace tests render fixtures with OpenSCAD (e.g. scad-mesh golden_section)
       - name: Install OpenSCAD snapshot and headless rendering dependencies
         run: |

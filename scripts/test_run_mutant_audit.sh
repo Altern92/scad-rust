@@ -13,9 +13,11 @@ chmod +x "$t/bin/cargo"
 printf 'diff --git a/src/lib.rs b/src/lib.rs\n' > "$t/changes.diff"
 
 run_case() {
-  local code=$1 expected=$2
-  printf 'mutant_%s\n' "$code" > "$t/work/mutants.out/missed.txt"
-  printf 'timeout_%s\n' "$code" > "$t/work/mutants.out/timeout.txt"
+  local code=$1 expected=$2 lists=${3:-filled}
+  if [ "$lists" = filled ]; then
+    printf 'mutant_%s\n' "$code" > "$t/work/mutants.out/missed.txt"
+    printf 'timeout_%s\n' "$code" > "$t/work/mutants.out/timeout.txt"
+  fi
   : > "$t/summary"
   local actual=0
   (cd "$t/work" && PATH="$t/bin:$PATH" CARGO_ARGS="$t/args" CARGO_RC="$code" GITHUB_STEP_SUMMARY="$t/summary" \
@@ -32,7 +34,17 @@ grep -Fq 'mutant_2' "$t/summary" || { echo 'missed mutant list absent from summa
 grep -Fq '::warning::' "$t/stdout" || { echo 'missed mutant warning annotation absent' >&2; exit 1; }
 run_case 3 0
 grep -Fq 'timeout_3' "$t/summary" || { echo 'timeout list absent from summary' >&2; exit 1; }
+grep -Fq 'mutant_3' "$t/summary" || { echo 'missed list absent when timeout also exists' >&2; exit 1; }
+grep -Fq '1 missed mutant(s) and 1 timed out mutant(s)' "$t/stdout" || { echo 'combined warning counts absent' >&2; exit 1; }
 grep -Fq '::warning::' "$t/stdout" || { echo 'timeout warning annotation absent' >&2; exit 1; }
+
+: > "$t/work/mutants.out/missed.txt"
+: > "$t/work/mutants.out/timeout.txt"
+run_case 2 0 empty
+if grep -Fq '###' "$t/summary"; then
+  echo 'empty lists produced summary headings' >&2; exit 1
+fi
+grep -Fq '0 missed mutant(s) and 0 timed out mutant(s)' "$t/stdout" || { echo 'empty-list counts absent' >&2; exit 1; }
 run_case 4 4
 
 : > "$t/empty.diff"
