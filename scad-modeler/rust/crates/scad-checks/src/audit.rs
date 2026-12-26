@@ -645,7 +645,7 @@ fn scenarios(project: &Path) -> Result<(Vec<Value>, Vec<String>, usize), String>
                     .find(|r| r["check"] == check && r["id"].as_str() == Some(name));
                 if let Some(record) = record {
                     found = true;
-                    match scenario_record_verdict(record) {
+                    match crate::requirements::effective_verdict(record) {
                         "FAIL" => failed = true,
                         "PASS" => {}
                         _ => all_pass = false,
@@ -706,10 +706,6 @@ fn scenarios(project: &Path) -> Result<(Vec<Value>, Vec<String>, usize), String>
         rows.push(json!({"id":id,"kind":kind,"covered_by":names,"verdict":verdict,"worst_case":worst_case,"reason":reason}));
     }
     Ok((rows, lines, unverified))
-}
-
-fn scenario_record_verdict(record: &Value) -> &str {
-    crate::requirements::effective_verdict(record)
 }
 
 /// Render project part sources, discover their measured mesh features, and compare them to declarations.
@@ -846,25 +842,6 @@ mod tests {
     #[test]
     fn informational_audit_report_returns_done() {
         assert_eq!(report(vec![], 0, 0, 0).verdict, Verdict::Done);
-    }
-
-    #[test]
-    fn scenario_record_verdict_preserves_fail_precedence() {
-        let damaged = json!({
-            "check":"dynamics", "id":"beam_modal", "verdict":"PASS",
-            "measured":{"uncertainty":{"hi":2},"limit":1,"sense":"at_least"}
-        });
-        assert_eq!(scenario_record_verdict(&damaged), "INCONCLUSIVE");
-        let complete = json!({
-            "check":"dynamics", "id":"beam_modal", "verdict":"PASS",
-            "measured":{"uncertainty":{"lo":1.1,"hi":1.2,"bound":"proven"},"limit":1,"sense":"at_least"}
-        });
-        assert_eq!(scenario_record_verdict(&complete), "PASS");
-        let no_interval = json!({
-            "check":"dynamics", "id":"beam_modal", "verdict":"PASS",
-            "measured":{"uncertainty":null,"limit":1,"sense":"at_least"}
-        });
-        assert_eq!(scenario_record_verdict(&no_interval), "PASS");
     }
 
     static NEXT_PROJECT: AtomicUsize = AtomicUsize::new(0);
