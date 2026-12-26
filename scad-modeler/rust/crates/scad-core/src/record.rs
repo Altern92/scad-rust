@@ -614,6 +614,19 @@ mod tests {
     }
 
     #[test]
+    fn apply_readback_push_failure_downgrades_only_pass() {
+        let pass = crate::Verdict::Pass(crate::Checked::new(1).unwrap());
+        assert_eq!(
+            apply_readback(pass.clone(), &[], true, "record-inconclusive"),
+            crate::Verdict::Inconclusive("record-inconclusive".into())
+        );
+        assert_eq!(
+            apply_readback(pass.clone(), &[], false, "record-inconclusive"),
+            pass
+        );
+    }
+
+    #[test]
     fn location_serializes_and_rejects_invalid_bounds() {
         let mut r = Record::new("x", "check", "1.0.0", Judged::Fail, EvidenceClass::Measured);
         r.location = Some(Location {
@@ -1171,6 +1184,23 @@ mod proofs {
         let got = apply_readback(verdict, &[], push_failed, "reason");
         if variant == 0 {
             kani::assert(got == crate::Verdict::Fail, "fail remains fail");
+        }
+        if push_failed {
+            kani::assert(
+                !matches!(got, crate::Verdict::Pass(_)),
+                "push failure cannot pass",
+            );
+        } else {
+            kani::assert(
+                matches!(got, crate::Verdict::Pass(_)) == (variant == 1)
+                    && matches!(got, crate::Verdict::Fail) == (variant == 0)
+                    && matches!(got, crate::Verdict::Done) == (variant == 2)
+                    && matches!(got, crate::Verdict::Degraded(_)) == (variant == 3)
+                    && matches!(got, crate::Verdict::Inconclusive(_)) == (variant == 4)
+                    && matches!(got, crate::Verdict::NotApplicable(_)) == (variant == 5)
+                    && matches!(got, crate::Verdict::Usage(_)) == (variant == 6),
+                "empty readback preserves the input variant",
+            );
         }
         if matches!(got, crate::Verdict::Pass(_)) {
             kani::assert(variant == 1, "readback cannot promote");

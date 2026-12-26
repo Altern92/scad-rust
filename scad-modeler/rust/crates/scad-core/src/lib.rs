@@ -67,6 +67,7 @@ impl Checked {
     }
 }
 
+// Run the proof harnesses with: cargo kani -p scad-core -Z stubbing
 #[cfg(kani)]
 mod checked_proofs {
     use super::Checked;
