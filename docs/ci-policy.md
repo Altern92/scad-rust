@@ -16,7 +16,7 @@ showing it can fail.
 | T1 deps | PR that touches `Cargo.toml`, `Cargo.lock`, `deny.toml`, toolchain | `ci-deps.yml` | `cargo deny check licenses advisories sources` (all features), MSRV 1.98 | that PR's merge |
 | T2 nightly | Tue, Thu, Sat, Sun 01:17 UTC | `ci-nightly.yml` | clippy `-D warnings`, `--no-default-features`, the slow tests of §8 (nextest profile `heavy`; the other workspace tests already run by `ci-fast.yml` on each push to `main`) | nothing (reviewed) |
 | T3 full | Mon, Wed, Fri 01:37 UTC; on demand | `ci-full.yml` | full matrix: lint incl. `--all-features`, Linux + macOS tests, OpenSCAD and BOSL2 fixtures, seeded-defect benchmark and reference projects (Linux), Gmsh, OCCT, install test | nothing (reviewed); moves `last-verified` |
-| T4 weekly | Saturday 02:07 UTC; on demand | `ci-weekly.yml` | `ci-deps.yml` + `cargo-mutants --in-diff` on the last 8 days of Rust changes | nothing (reviewed) |
+| T4 weekly | Saturday 02:07 UTC; on demand | `ci-weekly.yml` | `ci-deps.yml` + release-profile `cargo-mutants --in-place --in-diff` with nextest (`ci` profile), split into 8 shards over at most 4 runners; missed and timed-out mutant lists are independently summarized for the backlog | nothing (reviewed) |
 | T5 release | tag `v*` | `release.yml` | calls `ci-full.yml` and `ci-deps.yml` on the tagged commit, then builds archives | the release |
 
 Scheduled times are approximate: GitHub may delay scheduled runs. Docs-only PRs (`docs/**`, `NEXT.md`, `VISION.md`,
@@ -65,7 +65,7 @@ git fetch --tags && git checkout last-verified
 | Compilation error, false PASS, wrong engineering result, security advisory | fix first; stop merging into the affected component until fixed |
 | Failing unit test or fixture, macOS-only failure | issue in the backlog, assigned to a quality pass; unrelated work continues |
 | Clippy warning, formatting | fixed in the next maintenance PR |
-| Surviving mutant | added to the test backlog (R2 / H4 rules in `NEXT.md`) |
+| Surviving or timed-out mutant | reported with each nonempty list in the weekly shard's job summary and added to the test backlog (R2 / H4 rules in `NEXT.md`); cargo-mutants 27.1.0 documents code 2 as “Found some mutants that were not covered by tests.” and code 3 as “Some tests timed out” ([exit codes](https://mutants.rs/exit-codes.html)) |
 | Failed release verification | no release |
 
 `last-verified` does not move while T3 is red.

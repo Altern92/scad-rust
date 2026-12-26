@@ -20,7 +20,12 @@ jobs:
 
   mutants:
     runs-on: ubuntu-latest
-    timeout-minutes: 340
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     env:
       MANIFOLD_CSG_NO_SCCACHE: "1"
       CMAKE_POLICY_VERSION_MINIMUM: "3.5"
@@ -39,6 +44,9 @@ jobs:
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3; prebuilt binary instead of compiling it every week
         with:
           tool: cargo-mutants@27.1.0
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-nextest
       - name: Diff of the Rust workspace since the last audit
         env:
           SINCE: ${{ inputs.since }}
@@ -47,16 +55,17 @@ jobs:
           base="${SINCE:-$(git rev-list -1 --before='8 days ago' HEAD)}"
           git diff --relative=scad-modeler/rust "$base" HEAD -- scad-modeler/rust > "$RUNNER_TEMP/changes.diff"
           echo "base=$base, diff lines: $(wc -l < "$RUNNER_TEMP/changes.diff")"
+      - name: Check weekly mutant audit status handling
+        run: bash scripts/test_run_mutant_audit.sh
       - name: Mutate changed code
         working-directory: scad-modeler/rust
+        env:
+          SHARD: ${{ matrix.shard }}/8
         run: |
-          if [ ! -s "$RUNNER_TEMP/changes.diff" ]; then echo "no Rust changes"; exit 0; fi
-          # --in-place: build.rs and include_str! read ../../../formulas, materials, profiles, outside this workspace,
-          # which a cargo-mutants copy of scad-modeler/rust lacks. In-place mode cannot run parallel jobs.
-          cargo mutants --in-place --in-diff "$RUNNER_TEMP/changes.diff"
+          bash ../../scripts/run-mutant-audit.sh "$RUNNER_TEMP/changes.diff" "$SHARD"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: mutants-out
+          name: mutants-out-${{ matrix.shard }}
           path: scad-modeler/rust/mutants.out
           if-no-files-found: ignore
