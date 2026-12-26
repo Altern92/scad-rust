@@ -268,7 +268,18 @@ fn scan_register_cylinder_is_inconclusive_exit_five_with_axis_named() {
             if k % 2 == 0 { 20. } else { -20. },
         ]);
     }
-    let output = run_register("cylinder", &Mesh { vertices, faces }, &points, &["--json"]);
+    let result_path = std::env::temp_dir().join(format!(
+        "scan-register-cylinder-result-{}.json",
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&result_path);
+    let result_arg = result_path.to_string_lossy().into_owned();
+    let output = run_register(
+        "cylinder",
+        &Mesh { vertices, faces },
+        &points,
+        &["--json", "--result-json", &result_arg],
+    );
     assert_eq!(
         output.status.code(),
         Some(5),
@@ -279,6 +290,11 @@ fn scan_register_cylinder_is_inconclusive_exit_five_with_axis_named() {
     let weak = data["degenerate_direction"].as_array().unwrap();
     assert!(weak[2].as_f64().unwrap().abs() > 0.999, "{weak:?}");
     assert!(data["condition_number"].as_f64().unwrap() > data["condition_limit"].as_f64().unwrap());
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(&result_path).unwrap()).unwrap();
+    assert_eq!(record["exit_code"], 5);
+    assert_eq!(record["verdict"], "INCONCLUSIVE");
+    let _ = fs::remove_file(result_path);
 }
 
 #[test]

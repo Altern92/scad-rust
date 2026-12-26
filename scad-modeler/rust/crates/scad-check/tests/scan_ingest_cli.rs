@@ -180,6 +180,27 @@ fn json_cli_reports_scaled_bounds_and_scan_counts() {
 }
 
 #[test]
+fn scan_info_pass_writes_done_verdict_to_result_json() {
+    let scratch = Scratch::new();
+    let path = scratch.file("points.xyz");
+    let result_path = scratch.file("result.json");
+    fs::write(&path, "1 2 3\n4 5 6\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+        .arg("scan-info")
+        .arg(&path)
+        .arg("--result-json")
+        .arg(&result_path)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(result_path).unwrap()).unwrap();
+    assert_eq!(record["command"], "scan-info");
+    assert_eq!(record["exit_code"], 0);
+    assert_eq!(record["verdict"], "PASS");
+}
+
+#[test]
 fn e57_non_unit_and_zero_pose_quaternions_are_usage_errors() {
     let scratch = Scratch::new();
     for (name, quaternion) in [
