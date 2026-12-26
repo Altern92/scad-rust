@@ -188,24 +188,26 @@ mod exit_map_proofs {
         let degraded: i32 = kani::any();
         let has_degraded: bool = kani::any();
         let usage: i32 = kani::any();
+        let extras: [i32; 6] = kani::any();
         kani::assume(pass != fail && pass != usage);
         kani::assume(!has_degraded || pass != degraded);
-        kani::assume(
-            pass != 10 && pass != 11 && pass != 12 && pass != 13 && pass != 14 && pass != 15,
-        );
+        for code in extras {
+            kani::assume(pass != code);
+        }
+        let extra = Box::leak(Box::new([
+            ("e0", extras[0]),
+            ("e1", extras[1]),
+            ("e2", extras[2]),
+            ("e3", extras[3]),
+            ("e4", extras[4]),
+            ("e5", extras[5]),
+        ]));
         let map = ExitMap {
             pass,
             fail,
             degraded: has_degraded.then_some(degraded),
             usage,
-            extra: &[
-                ("e0", 10),
-                ("e1", 11),
-                ("e2", 12),
-                ("e3", 13),
-                ("e4", 14),
-                ("e5", 15),
-            ],
+            extra,
         };
         let code = |v: Verdict| map.code_for(&v);
         kani::assert(code(Verdict::Fail) != pass, "fail code differs");
@@ -240,6 +242,14 @@ mod exit_map_proofs {
         kani::assert(
             code(Verdict::Inconclusive("e5".into())) != pass,
             "extra code differs",
+        );
+        kani::assert(
+            code(Verdict::NotApplicable("unknown".into())) != pass,
+            "unknown extra falls back to fail",
+        );
+        kani::assert(
+            code(Verdict::Inconclusive("unknown".into())) != pass,
+            "unknown extra falls back to fail",
         );
         kani::assert(
             code(Verdict::Pass(Checked::new(1).unwrap())) == pass,

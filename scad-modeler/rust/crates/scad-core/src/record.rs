@@ -1110,11 +1110,6 @@ mod tests {
 mod proofs {
     use super::*;
 
-    #[allow(dead_code)]
-    fn reason_stub(_: &str) -> String {
-        String::new()
-    }
-
     #[kani::proof]
     fn judge_verdict_rules() {
         let lo: f64 = kani::any();
@@ -1160,25 +1155,25 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::stub(super::owned_reason, reason_stub)]
     fn readback_preserves_failure_and_never_promotes() {
-        let is_fail: bool = kani::any();
-        let is_pass: bool = kani::any();
+        let variant: u8 = kani::any();
         let push_failed: bool = kani::any();
-        kani::assume(!(is_fail && is_pass));
-        let verdict = if is_fail {
-            crate::Verdict::Fail
-        } else if is_pass {
-            crate::Verdict::Pass(crate::Checked::new(1).unwrap())
-        } else {
-            crate::Verdict::Done
+        kani::assume(variant <= 6);
+        let verdict = match variant {
+            0 => crate::Verdict::Fail,
+            1 => crate::Verdict::Pass(crate::Checked::new(1).unwrap()),
+            2 => crate::Verdict::Done,
+            3 => crate::Verdict::Degraded("x".into()),
+            4 => crate::Verdict::Inconclusive("x".into()),
+            5 => crate::Verdict::NotApplicable("x".into()),
+            _ => crate::Verdict::Usage("x".into()),
         };
         let got = apply_readback(verdict, &[], push_failed, "reason");
-        if is_fail {
+        if variant == 0 {
             kani::assert(got == crate::Verdict::Fail, "fail remains fail");
         }
         if matches!(got, crate::Verdict::Pass(_)) {
-            kani::assert(is_pass, "readback cannot promote");
+            kani::assert(variant == 1, "readback cannot promote");
         }
         // Record-list downgrades are intentionally outside this proof.
     }
