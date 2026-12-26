@@ -502,13 +502,6 @@ fn fmea(
 }
 
 fn scenarios(project: &Path) -> Result<(Vec<Value>, Vec<String>, usize), String> {
-    scenarios_from_inputs(project, None)
-}
-
-fn scenarios_from_inputs(
-    project: &Path,
-    injected_records: Option<&[Value]>,
-) -> Result<(Vec<Value>, Vec<String>, usize), String> {
     let path = project.join("scenarios.json");
     if !path.is_file() {
         return Ok((Vec::new(), Vec::new(), 0));
@@ -589,19 +582,14 @@ fn scenarios_from_inputs(
         .unwrap_or_else(|_| project.to_path_buf());
     let receipt =
         crate::validate::verified_receipt(&receipt_project, &receipt_project.join("build"));
-    let (receipt, mut receipt_reason) = match receipt {
+    let (receipt, receipt_reason) = match receipt {
         Ok((r, _)) => (Some(r), None),
         Err(e) => (None, Some(e.to_owned())),
     };
-    if injected_records.is_some() {
-        receipt_reason = None;
-    }
-    let records = injected_records.or_else(|| {
-        receipt
-            .as_ref()
-            .and_then(|r| r["records"].as_array())
-            .map(Vec::as_slice)
-    });
+    let records = receipt
+        .as_ref()
+        .and_then(|r| r["records"].as_array())
+        .map(Vec::as_slice);
     let mut rows = Vec::new();
     let mut lines = Vec::new();
     let mut unverified = 0;
@@ -651,17 +639,10 @@ fn scenarios_from_inputs(
                 } else {
                     "metal"
                 };
-                let record_id = if source == "dynamics" {
-                    name.strip_prefix("dynamics.json modal[")
-                        .and_then(|name| name.strip_suffix(']'))
-                        .unwrap_or(name)
-                } else {
-                    name
-                };
                 let record = records
                     .into_iter()
                     .flatten()
-                    .find(|r| r["check"] == check && r["id"].as_str() == Some(record_id));
+                    .find(|r| r["check"] == check && r["id"].as_str() == Some(name));
                 if let Some(record) = record {
                     found = true;
                     match scenario_record_verdict(record) {
@@ -865,49 +846,6 @@ mod tests {
     #[test]
     fn informational_audit_report_returns_done() {
         assert_eq!(report(vec![], 0, 0, 0).verdict, Verdict::Done);
-    }
-
-    #[test]
-    fn scenarios_apply_effective_verdict_to_stored_dynamics_records() {
-        let dir = project();
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("scenarios.json"),
-            r#"{"required":[{"id":"normal","kind":"normal","reason":"test"}]}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("dynamics.json"),
-            r#"{"modal":[{"name":"beam_modal","excitations":[{"scenario":"normal"}]}]}"#,
-        )
-        .unwrap();
-        std::fs::write(dir.join("loads.json"), r#"{"cases":[]}"#).unwrap();
-        // Exercise the scenario loop with each stored record by substituting the receipt reader.
-        for (record, expected) in [
-            (
-                json!({"check":"dynamics","id":"beam_modal","verdict":"PASS","measured":{"uncertainty":{"hi":2},"limit":1,"sense":"at_least"}}),
-                "UNVERIFIED",
-            ),
-            (
-                json!({"check":"dynamics","id":"beam_modal","verdict":"PASS","measured":{"uncertainty":{"lo":1.1,"hi":1.2,"bound":"proven"},"limit":1,"sense":"at_least"}}),
-                "PASS",
-            ),
-            (
-                json!({"check":"dynamics","id":"beam_modal","verdict":"PASS","measured":{"uncertainty":null,"limit":1,"sense":"at_least"}}),
-                "PASS",
-            ),
-        ] {
-            let (rows, _, _) = scenarios_with_records(&dir, Some(&[record])).unwrap();
-            assert_eq!(rows[0]["verdict"], expected);
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn scenarios_with_records(
-        project: &Path,
-        injected: Option<&[Value]>,
-    ) -> Result<(Vec<Value>, Vec<String>, usize), String> {
-        scenarios_from_inputs(project, injected)
     }
 
     #[test]
