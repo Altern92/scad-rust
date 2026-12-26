@@ -483,6 +483,62 @@ fn coverage_rechecks_a_damaged_interval_in_a_signed_receipt() {
 }
 
 #[test]
+fn audit_rechecks_signed_dynamics_pass_intervals_for_scenarios() {
+    fn check(record_verdict: &str, uncertainty: Value, expected: &str) {
+        let p = Project::new();
+        fs::write(
+            p.dir.join("scenarios.json"),
+            r#"{"required":[{"id":"use","kind":"normal","reason":"everyday handling"}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            p.dir.join("dynamics.json"),
+            r#"{"modal":[{"name":"beam_modal","part":"board","E_mpa":210000,"nu":0.3,"density_kg_m3":7850,"min_freq_hz":1,"h_mm":[40,20,10],"max_dofs":500000,"fixed":[{"plane":"x","at":0,"dof":"xyz"}],"excitations":[{"scenario":"use","source":"test motor","rpm":600,"orders":[1,2],"separation":0.2,"reason":"test margin"}]}]}"#,
+        )
+        .unwrap();
+        p.validate();
+        p.resign(|receipt| {
+            let records = receipt["records"].as_array_mut().unwrap();
+            records.retain(|record| record["check"] != "dynamics");
+            records.push(serde_json::json!({
+                "id":"dynamics.json modal[beam_modal]",
+                "check":"dynamics",
+                "verdict":record_verdict,
+                "evidence_class":"MEASURED",
+                "measured":{"uncertainty":uncertainty,"limit":1,"sense":"at_least"}
+            }));
+        });
+        let result = p.root.join("audit.json");
+        let out = p
+            .binary()
+            .arg("audit")
+            .arg(&p.dir)
+            .args(["--result-json"])
+            .arg(&result)
+            .output()
+            .unwrap();
+        assert!(result.is_file(), "{}", stdout(&out));
+        let json: Value = serde_json::from_slice(&fs::read(result).unwrap()).unwrap();
+        let row = json["data"]["scenarios"]["required"]
+            .as_array()
+            .unwrap_or_else(|| panic!("scenario result missing: {json:#}\n{}", stdout(&out)))
+            .iter()
+            .find(|row| row["id"] == "use")
+            .unwrap();
+        assert_eq!(row["verdict"], expected, "{row:#}\n{}", stdout(&out));
+    }
+
+    check("PASS", serde_json::json!({"hi":2}), "UNVERIFIED");
+    check(
+        "PASS",
+        serde_json::json!({"lo":1.1,"hi":1.2,"bound":"proven"}),
+        "PASS",
+    );
+    check("PASS", Value::Null, "PASS");
+    check("FAIL", serde_json::json!({"hi":2}), "FAIL");
+}
+
+#[test]
 fn dimensions_check_wide_subjects_skip_parts_with_no_bbox() {
     let p = Project::new();
     fs::write(

@@ -586,7 +586,10 @@ fn scenarios(project: &Path) -> Result<(Vec<Value>, Vec<String>, usize), String>
         Ok((r, _)) => (Some(r), None),
         Err(e) => (None, Some(e.to_owned())),
     };
-    let records = receipt.as_ref().and_then(|r| r["records"].as_array());
+    let records = receipt
+        .as_ref()
+        .and_then(|r| r["records"].as_array())
+        .map(Vec::as_slice);
     let mut rows = Vec::new();
     let mut lines = Vec::new();
     let mut unverified = 0;
@@ -639,10 +642,10 @@ fn scenarios(project: &Path) -> Result<(Vec<Value>, Vec<String>, usize), String>
                 let record = records
                     .into_iter()
                     .flatten()
-                    .find(|r| r["check"] == check && r["id"].as_str() == Some(name.as_str()));
+                    .find(|r| r["check"] == check && r["id"].as_str() == Some(name));
                 if let Some(record) = record {
                     found = true;
-                    match record["verdict"].as_str().unwrap_or("") {
+                    match crate::requirements::effective_verdict(record) {
                         "FAIL" => failed = true,
                         "PASS" => {}
                         _ => all_pass = false,

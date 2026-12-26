@@ -963,7 +963,7 @@ fn record_parent_check(check: &str) -> Option<&'static str> {
     }
 }
 
-fn effective_verdict(record: &Value) -> &str {
+pub(crate) fn effective_verdict(record: &Value) -> &str {
     if record["verdict"] != "PASS" {
         return record["verdict"].as_str().unwrap_or("INCONCLUSIVE");
     }
@@ -971,11 +971,7 @@ fn effective_verdict(record: &Value) -> &str {
     let uncertainty = &measured["uncertainty"];
     // Exact and yes/no records have no uncertainty payload (serialized as null, or with
     // no measured payload at all). Once any interval metadata is present, validate it.
-    if uncertainty.is_null()
-        || uncertainty
-            .as_object()
-            .is_some_and(serde_json::Map::is_empty)
-    {
+    if uncertainty.is_null() {
         return "PASS";
     }
     let Some(lo) = num::produced(&uncertainty["lo"]) else {
@@ -3110,6 +3106,10 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(effective_verdict(&record(serde_json::Value::Null)), "PASS");
+        assert_eq!(
+            effective_verdict(&record(serde_json::json!({"uncertainty":{}}))),
+            "INCONCLUSIVE"
+        );
         assert_eq!(
             effective_verdict(&record(
                 serde_json::json!({"uncertainty":{"lo":1.1,"hi":1.2,"bound":"proven"},"limit":1,"sense":"at_least"})

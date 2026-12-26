@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased (3.1)
+
+More cases where nothing was checked no longer exit 0. A script that expects 0 from them must accept exit 2.
+
+### Changed
+
+- **Nothing to check is exit 2 (was 0):** `check-limits` with an empty `limits.lock`, `acceptance check` when no part has
+  expected values, `check-dynamics` with masses only, `check-printability` when no limit was evaluated, `check-plan`
+  without a `plan.md`, `check-service-envelope` without a `service_envelope.md`, `check-assumptions` without an
+  assumptions table, and `check-scad-lint` without SCAD files.
+- **`import-step`:** when the STEP file declares validation properties that could not be compared, the result is
+  DEGRADED, exit 2, and names the reason (was 0). The STL is still written. A failed import is INCONCLUSIVE.
+- **Damaged intervals:** a stored PASS whose measured interval has no readable lower end counts as INCONCLUSIVE in
+  `requirements` coverage, exit 5 (was PASS), and `audit` reports its scenario as UNVERIFIED (was PASS). A new
+  measurement with a broken interval (NaN, or the lower end above the upper) is INCONCLUSIVE.
+- **Stale approval:** the JSON `verdict` of `requirements status` and `release-gate` is `DEGRADED` (was `NOT_CHECKED`).
+  `data.verdict` is still `NOT_CHECKED` and the exit code is still 2.
+
+### Internal
+
+- A PASS inside the program now carries the number of items that were judged, and zero items cannot make one.
+- Eight Kani proofs cover the verdict rules in `scad-core`. They run in the full CI.
+
 ## 3.0.0 — 2026-12-24
 
 A check no longer passes on something it did not judge. `docs/migration-3.0.md` lists each changed exit code and what to do.
