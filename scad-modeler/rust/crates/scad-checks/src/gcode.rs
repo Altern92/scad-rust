@@ -540,4 +540,59 @@ mod tests {
         );
         let _ = fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn stl_bottom_footprint_accepts_exactly_half_and_rejects_below_half() {
+        let root = std::env::temp_dir().join(format!(
+            "gcode-half-footprint-{}",
+            scad_core::unique_suffix()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let stl = root.join("part.stl");
+        let mesh = scad_mesh::Mesh {
+            vertices: vec![
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [10.0, 10.0, 0.0],
+                [0.0, 10.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [10.0, 0.0, 1.0],
+                [10.0, 10.0, 1.0],
+                [0.0, 10.0, 1.0],
+            ],
+            faces: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        };
+        let mut bytes = Vec::new();
+        scad_mesh::write_stl(&mut bytes, &mesh).unwrap();
+        fs::write(&stl, bytes).unwrap();
+        let gcode = root.join("part.gcode");
+        fs::write(
+            &gcode,
+            ";LAYER_CHANGE\n;Z:0.2\n;TYPE:First layer\nM82\nG1 X0 Y0 E0.2\nG1 X5 Y10 E0.3\n",
+        )
+        .unwrap();
+        assert!(run(&gcode, None, None, Some(&stl)).verdict.is_pass());
+        fs::write(
+            &gcode,
+            ";LAYER_CHANGE\n;Z:0.2\n;TYPE:First layer\nM82\nG1 X0 Y0 E0.2\nG1 X4 Y10 E0.3\n",
+        )
+        .unwrap();
+        let failed = run(&gcode, None, None, Some(&stl));
+        assert_eq!(EXIT_MAP.code_for(&failed.verdict), 3);
+        assert!(failed.lines.iter().any(|line| line.contains("under 50%")));
+        let _ = fs::remove_dir_all(root);
+    }
 }

@@ -785,12 +785,33 @@ mod tests {
             )
         );
     }
+
+    #[test]
+    fn report_with_count_adds_datum_and_tolerance_rule_counts() {
+        let text = "#1=DATUM('',#9,.F.,'A');#2=FLATNESS_TOLERANCE('f',#3,#4,#5);#3=LENGTH_MEASURE_WITH_UNIT(1.,#7);#4=SHAPE_ASPECT();#5=SHAPE_ASPECT();#7=SI_UNIT($,.MILLI.,.METRE.);";
+        let (report, judged) = parse(text).unwrap().report_with_count();
+        assert_eq!(report.tolerances.len(), 1);
+        assert_eq!(report.semantic_entities, 2);
+        // One tolerance table rule, plus R6/R7 and R8.
+        assert_eq!(judged, 4);
+    }
+
+    #[test]
+    fn semantic_entity_with_no_judged_rules_has_zero_count() {
+        let (report, judged) = parse("#1=DIMENSIONAL_SIZE('diameter',$,#2,#3);")
+            .unwrap()
+            .report_with_count();
+        assert_eq!(report.semantic_entities, 1);
+        assert!(report.findings.is_empty());
+        assert_eq!(judged, 0);
+    }
     #[test]
     fn nist_ctc01_counts_and_semantic_rules_match_published_oracle() {
         let input =
             include_str!("../../scad-check/tests/fixtures/pmi/nist_ctc_01_asme1_ap242-e1.stp");
         let p = parse(input).unwrap();
-        let r = p.report();
+        let (r, judged) = p.report_with_count();
+        assert_eq!(judged, 27);
         for (kind, expected) in [
             ("FLATNESS", 1),
             ("PERPENDICULARITY", 1),
@@ -929,7 +950,10 @@ mod tests {
             "scad-pmi-missing-and-fail-{}.stp",
             std::process::id()
         ));
-        std::fs::write(&path, "#1=COMMON_DATUM('',$());").unwrap();
+        let text = "#1=COMMON_DATUM('',$());";
+        let (_, judged) = parse(text).unwrap().report_with_count();
+        assert_eq!(judged, 1);
+        std::fs::write(&path, text).unwrap();
         let (report, outcome) = check(&path).unwrap();
         let _ = std::fs::remove_file(path);
         assert_eq!(report.semantic_entities, 0);
@@ -941,6 +965,21 @@ mod tests {
         let bad = "#1=DIMENSIONAL_SIZE(#9,'diameter');#2=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#1,#3);#3=SHAPE_DIMENSION_REPRESENTATION('',(#4,#5,#6),#9);#4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(5.),#9,'nominal value');#5=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(4.),#9,'upper limit');#6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(3.),#9,'lower limit');";
         let fixed = "#1=DIMENSIONAL_SIZE(#9,'diameter');#2=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#1,#3);#3=SHAPE_DIMENSION_REPRESENTATION('',(#4,#5,#6),#9);#4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(5.),#9,'nominal value');#5=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(6.),#9,'upper limit');#6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(4.),#9,'lower limit');";
         assert_rule_pair(bad, fixed, "R14");
+    }
+    #[test]
+    fn r14_accepts_upper_limit_equal_to_nominal() {
+        let equal = "#1=DIMENSIONAL_SIZE(#9,'diameter');#2=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#1,#3);#3=SHAPE_DIMENSION_REPRESENTATION('',(#4,#5,#6),#9);#4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(5.),#9,'nominal value');#5=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(5.),#9,'upper limit');#6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(4.),#9,'lower limit');";
+        let (report, outcome) = check_from_text(equal);
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Pass(scad_core::Checked::new(1).unwrap())
+        );
+        assert!(
+            !report
+                .findings
+                .iter()
+                .any(|finding| finding.starts_with("R14"))
+        );
     }
     #[test]
     fn nist_oracle_counts_when_directory_is_configured() {
