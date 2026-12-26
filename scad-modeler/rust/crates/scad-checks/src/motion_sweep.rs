@@ -69,7 +69,7 @@ fn motion_verdict(failed: bool, unverified: bool, degraded: bool, checked: usize
     judged_pass(checked)
 }
 fn judged_pass(count: usize) -> Verdict {
-    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Pass)
 }
 fn fail(lines: Vec<String>) -> Outcome {
     Outcome::new(Verdict::Fail, lines)

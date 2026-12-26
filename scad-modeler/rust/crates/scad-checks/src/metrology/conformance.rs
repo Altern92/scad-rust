@@ -247,7 +247,7 @@ pub fn record(r: &ResultValue, measured: bool) -> Result<Value, String> {
 
 pub fn outcome(r: &ResultValue) -> Outcome {
     let v = match r.decision {
-        Decision::Pass => Verdict::Passed(
+        Decision::Pass => Verdict::Pass(
             Checked::new(1).unwrap_or_else(|| unreachable!("checked count is positive")),
         ),
         Decision::Fail => Verdict::Fail,
@@ -284,7 +284,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 outcome(&result).verdict,
-                Verdict::Passed(
+                Verdict::Pass(
                     Checked::new(1).unwrap_or_else(|| unreachable!("checked count is positive"))
                 )
             );

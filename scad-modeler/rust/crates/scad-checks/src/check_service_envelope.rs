@@ -111,7 +111,7 @@ pub fn run(envelope_path: &Path) -> Outcome {
     }
 
     Outcome::new(
-        Checked::new(rows.len()).map_or(Verdict::Done, Verdict::Passed),
+        Checked::new(rows.len()).map_or(Verdict::Done, Verdict::Pass),
         vec![format!(
             "OK: {} -- all {} fields declared.",
             basename(envelope_path),
@@ -142,7 +142,7 @@ mod tests {
             "| Field | Value |\n|---|---|\n| Load | Mixed |\n| Life | TBD |\n",
         );
         let outcome = run(&path);
-        assert_eq!(outcome.verdict, Verdict::Passed(Checked::new(2).unwrap()));
+        assert_eq!(outcome.verdict, Verdict::Pass(Checked::new(2).unwrap()));
         assert_eq!(
             outcome.lines,
             [format!(

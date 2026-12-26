@@ -991,7 +991,7 @@ pub fn check(project: &Path, brief: bool) -> Outcome {
         Outcome::new(Verdict::NotApplicable("relock".into()), lines)
     } else {
         let verdict = Checked::new(checked)
-            .map_or_else(|| Verdict::NotApplicable("no-lock".into()), Verdict::Passed);
+            .map_or_else(|| Verdict::NotApplicable("no-lock".into()), Verdict::Pass);
         Outcome::new(verdict, lines)
     }
 }
@@ -1144,7 +1144,7 @@ mod tests {
         let clean = check(p.path(), false);
         let expected = inventory(p.path()).map_or(0, |inventory| inventory.limits.len());
         assert!(
-            matches!(clean.verdict, Verdict::Passed(count) if count.get() == expected && expected >= 2)
+            matches!(clean.verdict, Verdict::Pass(count) if count.get() == expected && expected >= 2)
         );
         let path = p.path().join("behavior.json");
         let edited = fs::read_to_string(&path)
@@ -1276,7 +1276,7 @@ mod tests {
         assert_eq!(approve(p.path(), "user approved").verdict, Verdict::Done);
         let baseline = check(p.path(), false);
         let baseline_count = match baseline.verdict {
-            Verdict::Passed(count) => count.get(),
+            Verdict::Pass(count) => count.get(),
             other => panic!("expected a counted baseline, got {other:?}"),
         };
         let behavior = |overlap: f64| {
@@ -1296,7 +1296,7 @@ mod tests {
         );
         assert!(behavior(0.01));
         let o = check(p.path(), false);
-        assert!(matches!(o.verdict, Verdict::Passed(count) if count.get() == baseline_count + 1));
+        assert!(matches!(o.verdict, Verdict::Pass(count) if count.get() == baseline_count + 1));
     }
 
     #[test]

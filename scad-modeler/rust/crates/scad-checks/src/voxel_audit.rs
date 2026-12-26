@@ -264,7 +264,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
         assert_eq!(
             connectivity.verdict,
-            scad_core::Checked::new(2).map_or(Verdict::Done, Verdict::Passed),
+            scad_core::Checked::new(2).map_or(Verdict::Done, Verdict::Pass),
             "one body and one cavity judgment: {:?}",
             connectivity.lines
         );

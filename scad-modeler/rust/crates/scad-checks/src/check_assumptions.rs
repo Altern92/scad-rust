@@ -120,7 +120,7 @@ pub fn run(calc_path: &Path) -> Outcome {
         return Outcome::new(
             Checked::new(rows.len()).map_or(
                 Verdict::NotApplicable("no-critical-items".into()),
-                Verdict::Passed,
+                Verdict::Pass,
             ),
             vec![format!(
                 "OK: {critical_count} critical item(s) in the log, all resolved ({} rows total).",
@@ -187,7 +187,7 @@ mod tests {
             "| Criticality | Status |\n|---|---|\n| Critical | Verified |\n| Critical | Closed |\n| Ordinary | Open |\n",
         );
         let outcome = run(&path);
-        assert_eq!(outcome.verdict, Verdict::Passed(Checked::new(3).unwrap()));
+        assert_eq!(outcome.verdict, Verdict::Pass(Checked::new(3).unwrap()));
         let _ = std::fs::remove_file(path);
     }
 

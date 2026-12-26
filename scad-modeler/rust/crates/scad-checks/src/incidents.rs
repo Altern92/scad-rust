@@ -268,7 +268,7 @@ pub fn check(file: Option<&Path>) -> Outcome {
         ));
     }
     Outcome::new(
-        Checked::new(checked_entries).map_or(Verdict::Done, Verdict::Passed),
+        Checked::new(checked_entries).map_or(Verdict::Done, Verdict::Pass),
         lines,
     )
 }
@@ -549,7 +549,7 @@ mod tests {
         fs::write(&file, r#"{"schema_version":1,"entries":[{"id":"INC-2026-11-02-01","date":"2026-11-02","title":"fixture title","where":"check_features.py","symptom":"bad result","root_cause":"edge case","fix":"handle it","promoted_to_rule":"Rule 1"}]}"#).unwrap_or_else(|e| panic!("database write: {e}"));
         assert_eq!(
             check(Some(&file)).verdict,
-            Checked::new(1).map_or(Verdict::Done, Verdict::Passed)
+            Checked::new(1).map_or(Verdict::Done, Verdict::Pass)
         );
         assert_eq!(
             list(Some(&file), Some("2026-11-02")).lines,
@@ -584,7 +584,7 @@ mod tests {
         assert!(fs::read_to_string(&file).is_ok_and(|s| s.contains("INC-2026-11-02-02")));
         assert_eq!(
             check(Some(&file)).verdict,
-            Checked::new(2).map_or(Verdict::Done, Verdict::Passed)
+            Checked::new(2).map_or(Verdict::Done, Verdict::Pass)
         );
         let _ = fs::remove_dir_all(dir);
     }

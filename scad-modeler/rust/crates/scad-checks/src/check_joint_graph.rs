@@ -924,7 +924,7 @@ fn usage(message: String) -> Outcome {
 }
 
 fn judged_pass(count: usize) -> Verdict {
-    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Passed)
+    scad_core::Checked::new(count).map_or(Verdict::Done, Verdict::Pass)
 }
 
 #[cfg(test)]
@@ -1320,7 +1320,7 @@ mod tests {
         let o = run(p.path(), None);
         assert_eq!(
             o.verdict,
-            Verdict::Passed(scad_core::Checked::new(4).unwrap())
+            Verdict::Pass(scad_core::Checked::new(4).unwrap())
         ); // 2 parts for joints + 2 parts for retention
     }
     #[test]

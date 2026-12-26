@@ -660,7 +660,7 @@ fn run_impl(stl: &Path, scad: &Path, tolerance: f64, supplied_mesh: Option<&Mesh
     ));
     with_records(
         Outcome::new(
-            Verdict::Passed(
+            Verdict::Pass(
                 Checked::new(judged_holes)
                     .unwrap_or_else(|| unreachable!("checked count is positive")),
             ),
@@ -869,7 +869,7 @@ mod tests {
         let output = run_with_mesh(&stl, &scad, 0.05, &mesh);
         assert_eq!(
             output.verdict,
-            Verdict::Passed(
+            Verdict::Pass(
                 Checked::new(2).unwrap_or_else(|| unreachable!("checked count is positive"))
             ),
             "{output:?}"

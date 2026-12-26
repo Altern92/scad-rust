@@ -2076,7 +2076,7 @@ pub fn run(step: &Path, stl: &Path) -> Outcome {
         }
     }
     Outcome::new(
-        Verdict::Passed(
+        Verdict::Pass(
             Checked::new(judged).unwrap_or_else(|| unreachable!("STEP comparisons were judged")),
         ),
         vec![format!("OK   {head}")],
@@ -3264,7 +3264,7 @@ mod tests {
         assert!((box_mesh.metrics().area - 376.0).abs() < 1e-8);
         assert_eq!(
             run(&box_step, &box_stl).verdict,
-            Verdict::Passed(
+            Verdict::Pass(
                 Checked::new(7)
                     .unwrap_or_else(|| unreachable!("seven STEP comparisons were judged"))
             )

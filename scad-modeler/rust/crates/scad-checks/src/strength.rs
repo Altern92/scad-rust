@@ -1296,7 +1296,7 @@ fn measure(
     } else if unjudged {
         Verdict::NotApplicable("none".into())
     } else {
-        Checked::new(judged).map_or(Verdict::Done, Verdict::Passed)
+        Checked::new(judged).map_or(Verdict::Done, Verdict::Pass)
     })
 }
 
@@ -1908,7 +1908,7 @@ mod tests {
         let (verdict, _) = records_for(json!([press("a"), press("b")]));
         assert_eq!(
             verdict,
-            scad_core::Verdict::Passed(scad_core::Checked::new(2).unwrap())
+            scad_core::Verdict::Pass(scad_core::Checked::new(2).unwrap())
         );
     }
 
@@ -1965,7 +1965,7 @@ mod tests {
         assert_eq!(scad_core::record::push(record, &mut values), Ok(()));
         assert_ne!(values[0]["verdict"], "PASS");
         let verdict = scad_core::record::apply_readback(
-            scad_core::Verdict::Passed(scad_core::Checked::new(1).unwrap()),
+            scad_core::Verdict::Pass(scad_core::Checked::new(1).unwrap()),
             &values,
             false,
             "record-inconclusive",
