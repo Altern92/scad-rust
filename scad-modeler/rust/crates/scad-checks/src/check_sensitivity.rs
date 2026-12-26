@@ -400,3 +400,17 @@ mod formula_registry_tests {
         assert!(relative > 1e-3);
     }
 }
+
+#[cfg(test)]
+mod judged_count_tests {
+    use super::judged_count;
+
+    #[test]
+    fn judged_count_returns_exact_nonzero_count_and_none_for_empty_input() {
+        assert_eq!(
+            judged_count(&["width", "height"]),
+            Some(scad_core::Checked::new(2).unwrap())
+        );
+        assert_eq!(judged_count(&[]), None);
+    }
+}

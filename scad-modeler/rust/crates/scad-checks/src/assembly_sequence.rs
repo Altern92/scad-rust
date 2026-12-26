@@ -1403,12 +1403,14 @@ mod formula_registry_tests {
         )
         .unwrap();
         let outcome = run_with_assets(&root, Some(&positioned), None, 0.0, 30.0, None);
+        assert!(outcome.verdict.is_pass(), "{outcome:?}");
         let record = outcome.json.as_ref().unwrap()["records"]
             .as_array()
             .unwrap()
             .iter()
             .find(|record| record["check"] == "assembly-insertion")
             .expect("assembly insertion record");
+        assert_eq!(record["verdict"], "PASS");
         assert_eq!(record["resolve"]["sampling_step_unit"], "mm");
         assert!(
             scad_core::num::produced(&record["resolve"]["sampling_step_mm"])
