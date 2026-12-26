@@ -968,16 +968,26 @@ fn effective_verdict(record: &Value) -> &str {
         return record["verdict"].as_str().unwrap_or("INCONCLUSIVE");
     }
     let measured = &record["measured"];
-    let Some(lo) = num::produced(&measured["uncertainty"]["lo"]) else {
+    let uncertainty = &measured["uncertainty"];
+    // Exact and yes/no records have no uncertainty payload (serialized as null, or with
+    // no measured payload at all). Once any interval metadata is present, validate it.
+    if uncertainty.is_null()
+        || uncertainty
+            .as_object()
+            .is_some_and(serde_json::Map::is_empty)
+    {
         return "PASS";
+    }
+    let Some(lo) = num::produced(&uncertainty["lo"]) else {
+        return "INCONCLUSIVE";
     };
-    let Some(hi) = num::produced(&measured["uncertainty"]["hi"]) else {
+    let Some(hi) = num::produced(&uncertainty["hi"]) else {
         return "INCONCLUSIVE";
     };
     let Some(limit) = num::produced(&measured["limit"]) else {
         return "INCONCLUSIVE";
     };
-    let bound = match measured["uncertainty"]["bound"].as_str() {
+    let bound = match uncertainty["bound"].as_str() {
         Some("proven") => Bound::Proven,
         Some("empirical") => Bound::Empirical,
         _ => return "INCONCLUSIVE",
@@ -3069,6 +3079,48 @@ pub(crate) mod tests {
         assert_eq!(
             matrix(&[&requirement], &[record])[0].verdict,
             Covered::Inconclusive
+        );
+    }
+
+    #[test]
+    fn damaged_declared_interval_cannot_keep_a_pass() {
+        let record = |measured| serde_json::json!({"verdict":"PASS", "measured":measured});
+
+        // A stored FAIL has precedence over damaged or missing measurement data.
+        assert_eq!(
+            effective_verdict(&serde_json::json!({
+                "verdict":"FAIL",
+                "measured":{"uncertainty":{"hi":2},"limit":1,"sense":"at_least"}
+            })),
+            "FAIL"
+        );
+
+        assert_eq!(
+            effective_verdict(&record(
+                serde_json::json!({"uncertainty":{"hi":2},"limit":1,"sense":"at_least"})
+            )),
+            "INCONCLUSIVE"
+        );
+        for lo in [serde_json::Value::Null, serde_json::json!("0")] {
+            assert_eq!(
+                effective_verdict(&record(
+                    serde_json::json!({"uncertainty":{"lo":lo,"hi":2,"bound":"proven"},"limit":1,"sense":"at_least"})
+                )),
+                "INCONCLUSIVE"
+            );
+        }
+        assert_eq!(effective_verdict(&record(serde_json::Value::Null)), "PASS");
+        assert_eq!(
+            effective_verdict(&record(
+                serde_json::json!({"uncertainty":{"lo":1.1,"hi":1.2,"bound":"proven"},"limit":1,"sense":"at_least"})
+            )),
+            "PASS"
+        );
+        assert_eq!(
+            effective_verdict(&record(
+                serde_json::json!({"uncertainty":{"lo":0.8,"hi":0.9,"bound":"proven"},"limit":1,"sense":"at_least"})
+            )),
+            "INCONCLUSIVE"
         );
     }
 
