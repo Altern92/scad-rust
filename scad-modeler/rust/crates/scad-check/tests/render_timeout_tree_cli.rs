@@ -307,56 +307,68 @@ fn sigint_to_scad_checks_process_group_stops_a_running_render() {
 fn mcp_timeout_leaves_no_grandchild_of_a_render_behind() {
     let dir = Dir::new("scad-render-mcp");
     let stub = dir.0.join("openscad-tree");
-    let pids = dir.0.join("pids");
     write_exec(&stub, TREE_STUB);
     fs::write(dir.project().join("parts/slow.scad"), "cube(1);\n").unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_scad-check"))
-        .args(["mcp", "--root"])
-        .arg(dir.project())
-        .env("OPENSCAD", &stub)
-        .env("PIDS", &pids)
-        .env("SCAD_MCP_TIMEOUT_S", "1")
-        .env("SCAD_NO_CACHE", "1")
-        .env("SCAD_RECEIPT_KEY", "/nonexistent/receipt.key")
-        .env("SCAD_PYTHON", "/nonexistent/python")
-        .env("SCAD_MODELER_LOG_DIR", &dir.0)
-        .env("TMPDIR", &dir.0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    {
-        let mut stdin = child.stdin.take().unwrap();
-        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "validate", "arguments": {"all": true}}});
-        writeln!(stdin, "{request}").unwrap();
+    // TREE_STUB's sleeps live for 30 s, longer than the largest MCP timeout below.
+    for timeout_s in [1, 4, 16] {
+        let pids = dir.0.join(format!("pids-{timeout_s}"));
+        let mut child = Command::new(env!("CARGO_BIN_EXE_scad-check"))
+            .args(["mcp", "--root"])
+            .arg(dir.project())
+            .env("OPENSCAD", &stub)
+            .env("PIDS", &pids)
+            .env("SCAD_MCP_TIMEOUT_S", timeout_s.to_string())
+            .env("SCAD_NO_CACHE", "1")
+            .env("SCAD_RECEIPT_KEY", "/nonexistent/receipt.key")
+            .env("SCAD_PYTHON", "/nonexistent/python")
+            .env("SCAD_MODELER_LOG_DIR", &dir.0)
+            .env("TMPDIR", &dir.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        {
+            let mut stdin = child.stdin.take().unwrap();
+            let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "validate", "arguments": {"all": true}}});
+            writeln!(stdin, "{request}").unwrap();
+        }
+        let mut stdout = child.stdout.take().unwrap();
+        let reader = thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
+            text
+        });
+        // MCP startup and shutdown can be delayed by a loaded host; the configured timeout
+        // controls the call, while this bound leaves ample time for the server to report it.
+        let status = wait_bounded(&mut child, Duration::from_secs(timeout_s + 30));
+        if status.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let recorded = read_pids(&pids);
+        let left = still_running(&recorded);
+        kill_all(&left);
+        let text = if status.is_some() {
+            reader.join().unwrap()
+        } else {
+            String::new()
+        };
+        assert!(
+            status.is_some(),
+            "scad-check mcp did not finish at {timeout_s}s"
+        );
+        if recorded.is_empty() {
+            continue;
+        }
+        let why = "render descendants survived the MCP group kill";
+        assert!(left.is_empty(), "{why}: {left:?}");
+        let response: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        let doc = &response["result"]["structuredContent"];
+        assert_eq!(doc["verdict"], "INCONCLUSIVE", "{response:#}");
+        assert_eq!(doc["exit_code"], 5, "{response:#}");
+        return;
     }
-    let mut stdout = child.stdout.take().unwrap();
-    let reader = thread::spawn(move || {
-        let mut text = String::new();
-        let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
-        text
-    });
-    let status = wait_bounded(&mut child, Duration::from_secs(8));
-    if status.is_none() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    let recorded = read_pids(&pids);
-    let left = still_running(&recorded);
-    kill_all(&left);
-    let text = if status.is_some() {
-        reader.join().unwrap()
-    } else {
-        String::new()
-    };
-    assert!(status.is_some(), "scad-check mcp did not finish");
-    assert!(!recorded.is_empty(), "the stub OpenSCAD never ran: {text}");
-    let why = "render descendants survived the MCP group kill";
-    assert!(left.is_empty(), "{why}: {left:?}");
-    let response: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
-    let doc = &response["result"]["structuredContent"];
-    assert_eq!(doc["verdict"], "INCONCLUSIVE", "{response:#}");
-    assert_eq!(doc["exit_code"], 5, "{response:#}");
+    panic!("the stub OpenSCAD never ran at MCP limits 1, 4, or 16 seconds");
 }

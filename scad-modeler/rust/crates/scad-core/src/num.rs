@@ -213,4 +213,15 @@ mod tests {
         assert!(positive(f64::INFINITY, "f").is_err() && nonneg(f64::INFINITY, "t").is_err());
         assert!(in_range(f64::INFINITY, "a", 0.0, f64::INFINITY).is_err());
     }
+
+    #[test]
+    fn range_errors_name_the_field_and_rejected_value() {
+        let nonneg_error = nonneg(-2.5, "clearance").unwrap_err();
+        assert!(nonneg_error.contains("clearance"), "{nonneg_error}");
+        assert!(nonneg_error.contains("-2.5"), "{nonneg_error}");
+
+        let in_range_error = in_range(12.5, "angle", 0.0, 10.0).unwrap_err();
+        assert!(in_range_error.contains("angle"), "{in_range_error}");
+        assert!(in_range_error.contains("12.5"), "{in_range_error}");
+    }
 }
